@@ -41,7 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 and 89 `SendServerSetCamera` and `RevertCamera` |
+//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
@@ -138,6 +138,8 @@ pub const SLOT_CREATE_SHIP_RESP: i32 = 61;
 pub const SLOT_REQUEST_SPACE_SCRIPT: i32 = 62;
 /// `IClient` slot 66.
 pub const SLOT_SET_REPUTATION: i32 = 66;
+/// `IClient` slot 89.
+pub const SLOT_REVERT_CAMERA: i32 = 89;
 /// `IClient` slot 72.
 pub const SLOT_SET_MISSION_OBJECTIVES: i32 = 72;
 /// `IClient` slot 73.
@@ -279,6 +281,9 @@ pub struct PlayerState {
     /// The player's weapon groups (`G_WeaponGroups`), read from the
     /// server's block (`ReadFromServer`).
     pub weapon_groups: crate::hud::weapon_groups::WeaponGroups,
+    /// The player's ship's request callback (`FClientShipGameobj` +0xec)
+    /// while it is the maneuver bar's, and the answers slot 83 handed it.
+    pub hud_request: crate::hud::maneuver_input::HudRequestSlot,
     /// The comm inboxes (`G_CommInboxPlayer`, `G_CommInboxOther`) the
     /// server's comm messages land in (`ClientSendComm`).
     pub comm: crate::hud::comm::CommInboxes,
@@ -291,9 +296,10 @@ pub struct PlayerState {
     /// the client plays right after the delivery
     /// (`ClientContext::tick_local_server`).
     pub sound_effects: Vec<u32>,
-    /// The script camera's requests (`SetupSpaceScriptCamera`), in order,
+    /// The space camera's requests (`SetupSpaceScriptCamera`, and
+    /// `RequestSpaceCameraMode` from `SendServerRevertCamera`), in order,
     /// for the in-flight controller to take.
-    pub space_scripts: Vec<crate::space_camera_script::ScriptRequest>,
+    pub space_scripts: Vec<crate::space_camera_script::SpaceCameraRequest>,
     /// The player's ship archetype (`SendServerSetShipArch`, and the
     /// selected character's, `ApplyCharacterSelectEquipFields`).
     pub ship_arch: u32,
@@ -545,6 +551,7 @@ impl ClientReceiver {
                 ServerMessage::Launch(m) => self.launch(c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
+                ServerMessage::RevertCamera(_) => self.revert_camera(c),
                 ServerMessage::SetReputation(m) => self.set_reputation(world, c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
                 ServerMessage::ReplaceMissionObjective(m) => {
@@ -876,11 +883,29 @@ impl ClientReceiver {
         let name = &info.name[..info.name.len().min(args::SPACE_SCRIPT_NAME_SIZE)];
         self.player
             .space_scripts
-            .push(crate::space_camera_script::ScriptRequest {
-                object: object.handle,
-                name: neuron_core::hash::c_str(name).to_vec(),
-                transform,
-            });
+            .push(crate::space_camera_script::SpaceCameraRequest::Script(
+                crate::space_camera_script::ScriptRequest {
+                    object: object.handle,
+                    name: neuron_core::hash::c_str(name).to_vec(),
+                    transform,
+                },
+            ));
+    }
+
+    /// `IClientImpl::SendServerRevertCamera` (slot 89,
+    /// `client_iclient_space.cpp:1650`): `RequestSpaceCameraMode("player")`,
+    /// queued for the in-flight controller
+    /// ([`PlayerState::space_scripts`]), which switches to the player's
+    /// camera when it exists (a mission's `Act_RevertCam`).
+    fn revert_camera(&mut self, client_id: u32) {
+        self.call(SLOT_REVERT_CAMERA, "SendServerRevertCamera", |a| {
+            a.uint("ClientId", client_id);
+        });
+        self.player
+            .space_scripts
+            .push(crate::space_camera_script::SpaceCameraRequest::Mode(
+                b"player",
+            ));
     }
 
     /// `IClientImpl::SendServerSetReputation` (slot 66,
@@ -1466,7 +1491,9 @@ impl ClientReceiver {
     /// (type, response, extra)` on the found object: without a pending
     /// request ("stale request detected") nothing more; otherwise the
     /// requesting behaviour hears the answer (its `OnResult`, the world's
-    /// `request_returned`), and on the player's ship the docking voice line
+    /// `request_returned`, or the maneuver bar's while it holds the
+    /// player's ship's callback, [`PlayerState::hud_request`]), and on the
+    /// player's ship the docking voice line
     /// goes to the NeuroNet queue ([`dock_voice`]). In single player the
     /// player's ship's requests are the client's (D1292).
     fn request_returned(&mut self, world: Option<&mut World>, client_id: u32, m: &RequestReturned) {
@@ -1483,10 +1510,19 @@ impl ClientReceiver {
         let Some((_, object)) = self.objects.find(m.object_id, 0) else {
             return;
         };
-        let pending = object
-            .handle
-            .zip(world)
-            .and_then(|(h, w)| w.request_returned(h, request_type, response, extra));
+        // The player's ship's callback is the maneuver bar's while its
+        // formation request waits (`HUD_Maneuvers::OnResult`, which the
+        // bar runs with its next commands).
+        let pending = if m.object_id == self.player.character_id
+            && self.player.hud_request.hear(request_type, response, extra)
+        {
+            Some(false)
+        } else {
+            object
+                .handle
+                .zip(world)
+                .and_then(|(h, w)| w.request_returned(h, request_type, response, extra))
+        };
         if pending.is_none() {
             neuron_core::diag::dump(
                 neuron_core::diag::DumpFlags::WARNING,
@@ -3525,6 +3561,46 @@ mod tests {
         );
     }
 
+    /// While the maneuver bar holds the player's ship's callback (its
+    /// formation request), the ship's next answer is the bar's, whatever
+    /// its type; the callback answers false and is dropped; the docking
+    /// voice line still follows the answer. Another ship's answer is not
+    /// the bar's.
+    #[test]
+    fn the_maneuver_bar_hears_the_players_answer() {
+        let mut r = landing_receiver(11);
+        let answer = |object_id, request_type, response| {
+            ToClient::Server(
+                RequestReturned {
+                    object_id,
+                    request_type,
+                    response,
+                    field_26: 0,
+                }
+                .into(),
+            )
+        };
+        r.player.hud_request.pending = true;
+        r.deliver(None, 1, answer(12, 1, 0));
+        assert!(r.player.hud_request.pending);
+        assert!(r.player.hud_request.answers.is_empty());
+        r.deliver(None, 1, answer(11, 1, 0xff));
+        assert!(!r.player.hud_request.pending);
+        assert_eq!(r.player.hud_request.answers, [[1, -1, 0]]);
+        // A dock answer heard by the bar is still voiced.
+        r.player.hud_request.pending = true;
+        r.deliver(None, 1, answer(11, 0, 4));
+        assert_eq!(r.player.hud_request.answers, [[1, -1, 0], [0, 4, 0]]);
+        assert_eq!(
+            r.player.nn_voice_requests,
+            [(neuron_core::id::create_id(b"dock_granted"), false)]
+        );
+        // Without the bar's callback the answer goes to the world (none
+        // here: stale).
+        r.deliver(None, 1, answer(11, 1, 0));
+        assert_eq!(r.player.hud_request.answers.len(), 2);
+    }
+
     #[test]
     fn the_docking_voice_lines_follow_the_answer() {
         assert_eq!(dock_voice(0, 0), Some(&b"dock_denied_hostile"[..]));
@@ -3646,14 +3722,34 @@ mod tests {
     }
 
     #[test]
+    fn revert_camera_asks_for_the_player_camera() {
+        let mut r = ClientReceiver::new(true);
+        let revert = game_sim::protocol::to_client::RevertCamera::default();
+        r.deliver(None, 1, ToClient::Server(revert.into()));
+        assert_eq!(
+            r.player.space_scripts,
+            [crate::space_camera_script::SpaceCameraRequest::Mode(
+                b"player"
+            )]
+        );
+        assert!(r.unported.is_empty(), "{:?}", r.unported);
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("\"slot\":89,\"m\":\"SendServerRevertCamera\""),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
     fn an_unhandled_message_is_counted_and_writes_no_line() {
         let mut r = ClientReceiver::new(true);
         for _ in 0..2 {
-            let revert = game_sim::protocol::to_client::RevertCamera::default();
-            r.deliver(None, 1, ToClient::Server(revert.into()));
+            let camera = game_sim::protocol::to_client::SetCamera::default();
+            r.deliver(None, 1, ToClient::Server(camera.into()));
         }
         assert_eq!(
-            r.unported.get("FLPACKET_SERVER_REVERT_CAMERA"),
+            r.unported.get("FLPACKET_SERVER_SET_CAMERA"),
             Some(&2),
             "{:?}",
             r.unported

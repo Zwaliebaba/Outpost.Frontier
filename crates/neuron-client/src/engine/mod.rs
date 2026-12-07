@@ -234,6 +234,20 @@ impl ModelId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EffectId(usize);
 
+impl EffectId {
+    /// The effect's slot, for a caller that keeps effects by number.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+    /// The effect of a slot [`EffectId::index`] gave; a slot whose effect
+    /// was destroyed names none, and the calls on it do nothing.
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+}
+
 /// A deformable model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeformableId(usize);
@@ -352,10 +366,15 @@ pub struct RoomScene {
 /// A character of the room: its body and the level of each part
 /// (`PickLods`; -1 for none), or `None` when its bounding sphere is out
 /// of the room camera's view (`MiscUtilSphereInView`) and it is not drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoomCharacterDraw {
     pub body: DeformableId,
     pub lods: Option<[i32; 4]>,
+    /// `RoomControlLightObject` (`ApplyObjectLighting`) before the body's
+    /// draw: its fog enable, then its ambient and lights; `None` leaves
+    /// the room pass's white ambient and no lights.
+    pub fog: bool,
+    pub lighting: Option<light::ModelLighting>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).
@@ -1470,6 +1489,30 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `SetJointParams(instance, 0, params)` on each instance below the
+    /// model's root in the tree's depth-first order (`GetRelatedInstance`
+    /// with flags 0), each joint's own parameters (`GetJointParams` with
+    /// index 0; none for a fixed joint); the walk stops at the shorter of
+    /// the tree and the list. The parts' world transforms follow at the
+    /// model's next [`Self::set_model_transform`].
+    pub fn set_model_joint_params(&mut self, model: ModelId, params: &[Vec<f32>]) {
+        let Some(Some(m)) = self.models.get(model.0) else {
+            return;
+        };
+        let root = Some(m.root);
+        let mut scene = self.scene.borrow_mut();
+        let mut cursor = scene.related_instance(root, 0, None);
+        for values in params {
+            let Some(node) = cursor else {
+                break;
+            };
+            if !values.is_empty() {
+                scene.set_joint_params(Some(node), 0, values);
+            }
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+    }
+
     /// `PhySys_SplitInstance`'s engine half for a client model
     /// (`DetachInstance`): the part of `model`'s instance tree named by the
     /// CRC `part` (the first in the tree's depth-first order, not the root)
@@ -1814,8 +1857,63 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// Places an effect (transform slot 0 of its folder).
     pub fn set_effect_transform(&mut self, effect: EffectId, transform: &[f32; 12]) {
+        self.set_effect_transform_slot(effect, 0, transform);
+    }
+
+    /// An effect of the loaded libraries by its key (a visual effect's
+    /// `effect_crc`), under a folder node of its own, which the frame
+    /// composes, updates and draws (`ParticleEffectCreateParticleFx` for a
+    /// scene script's particle system, `FSceneScriptPsys::Start`). The
+    /// visual effect's libraries are the caller's ([`Engine::vis_add_ref`]).
+    ///
+    /// # Errors
+    ///
+    /// The libraries have no such effect, or one of its nodes is missing.
+    pub fn create_effect_crc(&mut self, effect_crc: u32) -> Result<EffectId, EngineError> {
+        let mut side = self.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &self.scene,
+            data: self.data.as_ref(),
+            meshes: Some(&mut self.fx_meshes),
+        };
+        let parent = self.particles.create_node(NodeClass::Node);
+        match self
+            .particles
+            .create_effect(parent, effect_crc, &mut services)
+        {
+            Ok(effect) => {
+                self.effects
+                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Engine)));
+                Ok(EffectId(self.effects.len() - 1))
+            }
+            Err(e) => {
+                self.particles.release(parent, &mut services);
+                Err(EngineError::Effect(format!("{effect_crc:#x}: {e:?}")))
+            }
+        }
+    }
+
+    /// Places an effect through one of its folder's transform slots
+    /// (`IFxEffect::Slot3(slot, transform)`).
+    pub fn set_effect_transform_slot(
+        &mut self,
+        effect: EffectId,
+        slot: u32,
+        transform: &[f32; 12],
+    ) {
         if let Some(Some(live)) = self.effects.get(effect.0) {
-            live.effect.set_transform(&mut self.particles, 0, transform);
+            live.effect
+                .set_transform(&mut self.particles, slot, transform);
+        }
+    }
+
+    /// An effect's outer time (`IFxEffect::Slot6`, a script particle
+    /// system's `sparam`).
+    pub fn set_effect_outer_time(&mut self, effect: EffectId, value: f32) {
+        if let Some(Some(live)) = self.effects.get_mut(effect.0) {
+            live.effect.set_outer_time(&mut self.particles, value);
         }
     }
 

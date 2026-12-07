@@ -281,6 +281,49 @@ impl WorldContacts {
     }
 }
 
+/// What `IsEntryTarget` reads at the draw (D2003): the player's waypoint
+/// records (their positions, objects and `AutoId`s), the best path's first
+/// point (its resolved object id and position) and the live HUD waypoint,
+/// read each frame without the rebuild's scan of the system.
+pub fn waypoint_targets(
+    world: &World,
+    objects: &ClientObjects,
+    ship: Option<ObjHandle>,
+    nav: &mut NavView<'_>,
+    hud_waypoint: Option<Vector>,
+) -> super::rebuild::WaypointTargets {
+    let system = ship
+        .and_then(|h| world.get(h))
+        .map_or(0, |o| o.physical.system);
+    let waypoints = (0..nav.waypoints.count())
+        .filter_map(|i| nav.waypoints.get(i32::try_from(i).ok()?))
+        .map(|r| NavWaypoint {
+            pos: r.pos,
+            system: r.system_id,
+            object_id: r.object_id,
+            auto_id: r.auto_id,
+            object: None,
+        })
+        .collect();
+    let places = WorldPlaces {
+        world,
+        objects,
+        system,
+    };
+    let best_path_first = nav.best_paths.waypoint(0).map(|wp| NavPoint {
+        object: resolve_object(wp, nav.resolver, &places).map(|id| ContactObject {
+            id,
+            ..ContactObject::default()
+        }),
+        position: resolve_position(wp, nav.resolver, &places),
+    });
+    super::rebuild::WaypointTargets {
+        waypoints,
+        best_path_first,
+        hud_waypoint,
+    }
+}
+
 impl ContactSource for WorldContacts {
     fn paused(&self) -> bool {
         self.paused

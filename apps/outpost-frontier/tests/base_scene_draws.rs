@@ -793,6 +793,10 @@ fn the_bar_places_its_characters() {
 /// 9.8 s after the landing's 2175.
 const CIGARETTE_FRAME: u32 = 2520;
 
+/// The frame the smoke is judged by: the scene starts the smoke at 68.8 s
+/// and the cigarette's glow at 75.8 s, for 5.6 s and 2 s.
+const SMOKE_FRAME: u32 = 5100;
+
 #[test]
 fn the_smokers_cigarette_follows_his_hand() {
     if !outdir().join("data").join("SHIPS").is_dir() {
@@ -801,14 +805,29 @@ fn the_smokers_cigarette_follows_his_hand() {
     }
     let user = user_folder("cigarette");
     let mut judged = None;
-    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    // The most script particle systems with an effect, and engine effects
+    // drawn, in one frame; the visual effects that had one.
+    let mut psys = (0, 0);
+    let mut started = std::collections::BTreeSet::new();
+    let longer = |text: String| text.replace("\nquit", "\nwait 2400\nquit");
     drive_with(
         "basic_play.txt",
         longer,
         false,
         &user,
-        CIGARETTE_FRAME,
-        &mut |cx, _| {
+        SMOKE_FRAME,
+        &mut |cx, drawn| {
+            psys.0 = psys.0.max(cx.core.script_psys.effects());
+            psys.1 = psys.1.max(drawn.report.effects);
+            started.extend(
+                cx.core
+                    .script_psys
+                    .effect_names()
+                    .map(|n| String::from_utf8_lossy(n).to_ascii_lowercase()),
+            );
+            if cx.core.frame >= SMOKE_FRAME {
+                return true;
+            }
             if cx.core.frame != CIGARETTE_FRAME {
                 return false;
             }
@@ -843,7 +862,7 @@ fn the_smokers_cigarette_follows_his_hand() {
                         .collect::<Vec<_>>()
                 });
             judged = found;
-            true
+            false
         },
     );
     let _ = fs::remove_dir_all(&user);
@@ -870,6 +889,18 @@ fn the_smokers_cigarette_follows_his_hand() {
             .all(|(_, detached, joined)| !detached && !joined),
         "the vehicles stay free: {props:?}"
     );
+    // PT1: the scene's particle systems (the cigarette's glow and the
+    // city's smoke) are the engine's effects, drawn with the room.
+    println!("script particle systems with an effect, engine effects drawn: {psys:?}");
+    assert!(
+        psys.0 > 0,
+        "the scene starts its particle systems: {psys:?}"
+    );
+    assert!(psys.1 > 0, "the engine draws them: {psys:?}");
+    println!("visual effects started: {started:?}");
+    for name in ["rtc_sydsmoke", "rtc_cigaretteglow"] {
+        assert!(started.contains(name), "{name} starts: {started:?}");
+    }
 }
 
 /// The trader room's conversation is heard (the owner's report of no
@@ -958,6 +989,60 @@ fn the_trader_rooms_conversation_is_heard() {
     assert!(
         !heard.iter().any(|l| l.starts_with("GCS_Rellan_")),
         "the player's replies have no archive: {heard:?}"
+    );
+}
+
+/// The room characters' own lighting (PT6, `RoomControlLightObject`):
+/// `basic_play.txt` to the first frame a room character is drawn with its
+/// lighting, in Sinclair's arrival scene. Its story characters (Trent,
+/// Syd, the medics) are spawned with `LIT_DYNAMIC` only, so `SetFlags`
+/// leaves them lit but not "visible": `ApplyObjectLighting` gives them a
+/// black ambient and the room's nearest lights, where the room pass's
+/// white ambient lit them before.
+#[test]
+fn the_room_characters_take_their_lighting() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("character-lighting");
+    let mut judged = None;
+    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    drive_with(
+        "basic_play.txt",
+        longer,
+        false,
+        &user,
+        CIGARETTE_FRAME,
+        &mut |cx, drawn| {
+            if drawn.report.room_lit_characters == 0 {
+                return false;
+            }
+            judged = Some((
+                cx.core.frame,
+                drawn.report.room_lit_characters,
+                cx.interface.room_character_draws(),
+            ));
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let (frame, lit, draws) = judged.expect("a room character is drawn with its own lighting");
+    for d in &draws {
+        println!(
+            "frame {frame}: body {:?} fog {} lighting {:?}",
+            d.body,
+            d.fog,
+            d.lighting.as_ref().map(|l| (l.ambient, l.lights.len()))
+        );
+    }
+    assert_eq!(lit, draws.len(), "each drawn character has its lighting");
+    assert!(
+        draws.iter().any(|d| d
+            .lighting
+            .as_ref()
+            .is_some_and(|l| l.ambient & 0x00ff_ffff == 0 && !l.lights.is_empty())),
+        "a story character is lit by the room's lights on a black ambient: {draws:?}"
     );
 }
 
@@ -1147,5 +1232,101 @@ fn the_menu_buttons_scroll_their_animated_materials() {
     assert!(
         transformed >= 10,
         "{transformed} draws scroll their texture"
+    );
+}
+
+/// The cursor resting on a navigation bar icon shows the rollover naming
+/// the room (PT3): in the first base, once the opening's pop-up is
+/// closed, the cursor is put on the equipment dealer's room icon, and a
+/// second later the rollover is up and no letterbox stops its draw. The
+/// opening's letterboxed landing had left the services' letterbox flag up
+/// in the base, which the rollover's draw reads (`IsLetterboxVisible`).
+#[test]
+fn a_nav_bar_icon_shows_its_rollover() {
+    use neuron_client::ui::message::Input;
+    use neuron_client::ui::tree::{ACTIVE, VISIBLE};
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("nav-rollover");
+    let past_the_popup =
+        |text: String| text.replace("\nquit", "\nwait 3500\nclickat MMOkButton\nwait 900\nquit");
+    let mut hovered_at = None;
+    let mut seen = None;
+    drive_with(
+        "basic_play.txt",
+        past_the_popup,
+        false,
+        &user,
+        TRADER_LAST_FRAME,
+        &mut |cx, _| {
+            let frame = cx.core.frame;
+            let Some(ui) = cx.interface.ui_mut() else {
+                return false;
+            };
+            if hovered_at.is_none() {
+                if frame < 6100 || !ui.cursor_drawn {
+                    return false;
+                }
+                let Some(bar) = ui.find_by_name(b"NavBar") else {
+                    return false;
+                };
+                let shown = |ui: &Ui, c| {
+                    ui.node(c)
+                        .is_some_and(|n| n.flags & (ACTIVE | VISIBLE) == ACTIVE | VISIBLE)
+                };
+                // The owner's icon: the equipment dealer's room.
+                let button = ui.children(bar).into_iter().find(|&c| {
+                    shown(ui, c) && ui.win_control(c).is_some_and(|w| w.tooltip_ids == 0x528)
+                });
+                let Some(button) = button else {
+                    return false;
+                };
+                let position = ui.node(button).map(|n| n.position).unwrap();
+                let control = ui.win_control(button).unwrap();
+                let p = [
+                    f64::from(position.x + control.offset.x + control.hit_offset.x),
+                    f64::from(position.y + control.offset.y + control.hit_offset.y),
+                    f64::from(position.z + control.offset.z + control.hit_offset.z),
+                ];
+                let ids = control.tooltip_ids;
+                let cam = &ui.camera;
+                let m = cam.world.m;
+                let l: [f64; 3] = std::array::from_fn(|a| {
+                    f64::from(m[0][a]) * p[0]
+                        + f64::from(m[1][a]) * p[1]
+                        + f64::from(m[2][a]) * p[2]
+                });
+                let x = f64::from(cam.screen_center_x) + l[0] * f64::from(cam.x_scale) / -l[2];
+                let y = f64::from(cam.screen_center_y) + l[1] * f64::from(cam.y_scale) / -l[2];
+                #[allow(clippy::cast_possible_truncation)]
+                let (x, y) = ((x + 0.5) as i32, (y + 0.5) as i32);
+                let picked = ui.handle(Input::Move { x, y });
+                println!(
+                    "frame {frame}: cursor on {:?} (tooltip {ids:#x}) at {x},{y}; picked {picked}",
+                    String::from_utf8_lossy(ui.node(button).unwrap().name())
+                );
+                hovered_at = Some(frame);
+                return false;
+            }
+            if frame < hovered_at.unwrap() + 30 {
+                return false;
+            }
+            let rollover = ui.rollover.and_then(|r| ui.node(r)).map(|n| n.flags);
+            let letterbox = ui.services.letterbox_visible();
+            seen = Some((rollover, letterbox));
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let Some((rollover, letterbox)) = seen else {
+        panic!("the bar was never usable");
+    };
+    println!("rollover flags {rollover:?}; letterbox {letterbox}");
+    assert!(!letterbox, "no letterbox in the base");
+    assert!(
+        rollover.is_some_and(|f| f & VISIBLE != 0),
+        "the rollover is up"
     );
 }

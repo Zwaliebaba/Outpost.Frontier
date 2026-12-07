@@ -236,7 +236,8 @@ fn narrow(v: f64) -> f32 {
     f
 }
 
-/// The solar, asteroid and ship archetypes' LOD companions by nickname.
+/// The solar, asteroid, ship and equipment archetypes' LOD companions by
+/// nickname (every companion's `FCliObj::ReadValue` reads `LODranges`).
 #[derive(Clone, Debug, Default)]
 pub struct ArchLodDb {
     /// By archetype nickname id.
@@ -244,7 +245,9 @@ pub struct ArchLodDb {
 }
 
 impl ArchLodDb {
-    /// Every `[Data] solar`, `asteroids` and `ships` file of `config`.
+    /// Every `[Data] solar`, `asteroids`, `ships` and `equipment` file of
+    /// `config` (the mounted items' models take their archetype's ranges,
+    /// D1418, PT14).
     #[must_use]
     pub fn from_config(source: &dyn DataSource, config: &DataConfig) -> Self {
         let mut db = Self::default();
@@ -252,7 +255,8 @@ impl ArchLodDb {
             let key = &entry.key;
             if (key.eq_ignore_ascii_case(b"solar")
                 || key.eq_ignore_ascii_case(b"asteroids")
-                || key.eq_ignore_ascii_case(b"ships"))
+                || key.eq_ignore_ascii_case(b"ships")
+                || key.eq_ignore_ascii_case(b"equipment"))
                 && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
             {
                 db.read(&mut reader);

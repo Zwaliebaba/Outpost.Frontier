@@ -54,6 +54,8 @@ use crate::receiver::PlayerState;
 
 /// `interface\InfocardMap.ini` (`FInfocardMap::Load`).
 pub const INFOCARD_MAP_INI: &[u8] = b"interface\\InfocardMap.ini";
+/// `LoadMissionCreatedSolars`'s file.
+pub const MISSION_CREATED_SOLARS_INI: &[u8] = b"Universe\\MissionCreatedSolars.ini";
 
 /// The client's state a frame's [`PanelSources::fill`] reads.
 #[derive(Clone, Copy)]
@@ -79,6 +81,9 @@ pub struct PanelFrame<'a> {
     /// The player's system in space (`GetPlayerStarSystemIdbaseline`), 0
     /// for none.
     pub space_system: u32,
+    /// In space, the player's ship's position (`GetPlayerObjRW`), `None`
+    /// docked or without a ship.
+    pub player_position: Option<neuron_core::math::Vector>,
     /// The ship view's model of the player's ship, `None` for none.
     pub ship_model: Option<&'a Rc<super::ship_hardpoints::ShipModel>>,
     /// `SinglePlayer()`.
@@ -118,7 +123,7 @@ struct BaseSources {
 #[derive(Clone, Debug, Default)]
 pub struct PanelSources {
     /// `G_InfocardMap`, while the NeuroNet system is up.
-    pub infocard_map: Option<BTreeMap<u32, InfocardMapEntry>>,
+    pub infocard_map: Option<Rc<BTreeMap<u32, InfocardMapEntry>>>,
     base: Option<BaseSources>,
     /// The server whose game data the tables below came from.
     tables_server: Option<u64>,
@@ -128,6 +133,9 @@ pub struct PanelSources {
     history_generation: Option<u32>,
     /// The base's feeling's system object.
     feeling: Option<FeelingSource>,
+    /// `G_MissionCreatedSolars`, read once (`G_bMissionCreatedSolarsLoaded`;
+    /// empty without the file).
+    mission_solars: Option<Vec<help::MissionCreatedSolar>>,
 }
 
 impl PanelSources {
@@ -138,10 +146,10 @@ impl PanelSources {
             return;
         }
         let text = source.and_then(|s| s.read(INFOCARD_MAP_INI));
-        self.infocard_map = Some(
+        self.infocard_map = Some(Rc::new(
             text.map(|t| help::load_infocard_map(&t))
                 .unwrap_or_default(),
-        );
+        ));
     }
 
     /// `InfocardMapDestroy` (`NnSystemShutdown`).
@@ -173,13 +181,14 @@ impl PanelSources {
                 || b.loads != frame.base_loads
                 || b.market.as_ref().map(|v| &v.market) != frame.market
         }) {
+            let object = self.base_object(frame, system);
             self.base = Some(BaseSources {
                 base_id: frame.base_id,
                 loads: frame.base_loads,
                 market: data
                     .zip(frame.market)
                     .map(|(d, m)| Rc::new(MarketView::build(d, m.clone()))),
-                object: Self::base_object(frame, system),
+                object,
             });
         }
         let player = frame.player;
@@ -214,6 +223,7 @@ impl PanelSources {
                 .collect()
         });
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
+        inputs.navmap.route_generation = player.map_or(0, |p| p.best_paths.route_generation);
 
         inputs.help.docked = docked;
         inputs.help.base_id = frame.base_id;
@@ -222,12 +232,20 @@ impl PanelSources {
         let object = self.base.as_ref().and_then(|b| b.object);
         inputs.help.base_ids_info = object.map_or(0, |(ids_info, _, _)| ids_info);
         inputs.help.visit_flags = object.map_or(0, |(_, flags, nickname)| flags | visit(nickname));
+        inputs.help.infocard_map.clone_from(&self.infocard_map);
         inputs.help.infocard = object.and_then(|(ids_info, _, _)| {
             self.infocard_map
                 .as_ref()
                 .and_then(|m| m.get(&ids_info.cast_unsigned()))
                 .copied()
         });
+        inputs.help.player_position = frame.player_position.filter(|_| !docked);
+        inputs.help.nav_map_scale = inputs.navmap.player_system_nav_map_scale;
+        inputs.help.zone = inputs
+            .help
+            .player_position
+            .zip(data)
+            .and_then(|(pos, d)| zone_at(d, system, pos, &visit));
 
         let inventory = &mut inputs.inventory;
         inventory.market = self.base.as_ref().and_then(|b| b.market.clone());
@@ -352,19 +370,83 @@ impl PanelSources {
 
     /// The system object that is the docked base among its system's
     /// objects (the system file read through the session's data).
-    fn base_object(frame: &PanelFrame<'_>, system: u32) -> Option<(i32, u8, u32)> {
+    fn base_object(&mut self, frame: &PanelFrame<'_>, system: u32) -> Option<(i32, u8, u32)> {
         let (data, source) = (frame.data?, frame.source?);
         let system = data.universe.systems.get(&system)?;
         let objects =
             data.universe
                 .system_objects(source, system, &data.strings, &mut Reports::default());
-        help::base_object(&objects, frame.base_id)
-            .map(|o| (o.ids_info, o.visit, create_id(&o.nickname)))
+        let found = help::base_object(&objects, frame.base_id)
+            .map(|o| (o.ids_info, o.visit, create_id(&o.nickname)));
+        if found.is_some_and(|(ids_info, _, _)| ids_info != 0) {
+            return found;
+        }
+        // A mission-created base's `ids_info`, with the visit bits the
+        // passes left (none without a match); nothing without one.
+        let solars = self.mission_solars.get_or_insert_with(|| {
+            source
+                .read(MISSION_CREATED_SOLARS_INI)
+                .map(|t| help::load_mission_created_solars(&t))
+                .unwrap_or_default()
+        });
+        match solars.iter().find(|s| s.base_id == frame.base_id) {
+            Some(solar) => {
+                let (_, visit, nickname) = found.unwrap_or((0, 0, 0));
+                Some((solar.ids_info, visit, nickname))
+            }
+            None => found,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+/// `NavMapZoneAt(system, pos, 1, 0, 0)` (`nn_navmap_update.cpp:636`): of
+/// the zones the system's zone tree finds for a 0.1 sphere at `pos`, the
+/// named ones the player knows (the visit map's flags of the zone OR its
+/// own visit byte, bit 0) holding `pos` across x and z, the one of the
+/// smallest radius (a strictly smaller one wins): its name's and its
+/// info's ids.
+fn zone_at(
+    data: &game_sim::data::config::GameData,
+    system: u32,
+    pos: neuron_core::math::Vector,
+    visit: &dyn Fn(u32) -> u8,
+) -> Option<(i32, i32)> {
+    let (tree, zones) = data.universe.zone_tree(system);
+    let mut found = game_sim::data::spatial::QueryResult::default();
+    let sphere = game_sim::data::zone::query::Sphere {
+        center: pos,
+        radius: 0.1,
+    };
+    if tree.query_sphere(&sphere, &mut found) == 0 {
+        return None;
+    }
+    let mut best: Option<(i32, i32)> = None;
+    let mut best_radius = 1.0e20_f32;
+    for zone in found
+        .items
+        .iter()
+        .filter_map(|&h| zones.get(usize::try_from(h).ok()?.checked_sub(1)?))
+    {
+        if zone.ids_name == 0 {
+            continue;
+        }
+        if (visit(zone.nickname) | zone.visit) & 1 == 0 {
+            continue;
+        }
+        if !zone.in_zone_xz(pos, 0.0) {
+            continue;
+        }
+        let radius = zone.radius();
+        if radius < best_radius {
+            best_radius = radius;
+            best = Some((zone.ids_name, zone.ids_info));
+        }
+    }
+    best
+}
 
 /// `EquipDescList::get_cargo_space_occupied` over the player's records:
 /// each cargo-bay line's count times its archetype's volume (0 for an

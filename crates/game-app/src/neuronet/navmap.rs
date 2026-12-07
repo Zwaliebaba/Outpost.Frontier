@@ -19,8 +19,9 @@
 //! `BuildSystemItems` and `PlaceItems`, the universe view), the draw, the
 //! mouse (the objective rows' scroll and clicks among it), the hover tips,
 //! the zoom and the transitions, the mission filter's zones, the
-//! route-changed refresh, the briefing's controls, the slide's sound and
-//! the multiplayer group positions.
+//! route-changed refresh, the slide's sound and the multiplayer group
+//! positions. The briefing's mode (its text, its continue button and event
+//! 0xf) is ported.
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
 use neuron_client::ui::children::{
@@ -128,7 +129,7 @@ pub(crate) fn format_number(format: &[u16], n: i32) -> Vec<u16> {
 /// row band of `z * scale + 2700` and the column band of `x * scale`, and
 /// ids 0x54d's format with the row's caption (ids 0x515 + row) and the
 /// column's (0x506 + column), 0x10 characters each.
-fn sector_name(ui: &Ui, pos: Vector, scale: Option<f32>) -> Vec<u16> {
+pub(crate) fn sector_name(ui: &Ui, pos: Vector, scale: Option<f32>) -> Vec<u16> {
     let scale = f64::from(scale.unwrap_or(1.0));
     let row_coord = (scale * f64::from(pos.z) + 2700.0) as f32;
     let column_coord = (scale * f64::from(pos.x)) as f32;
@@ -259,7 +260,7 @@ pub fn objective_rows(
 /// it.
 #[derive(Clone, Debug, Default)]
 pub struct NavMapInput {
-    /// `IsMissionBriefingNavMapUp()`. The briefing's controls are D1170's.
+    /// `IsMissionBriefingNavMapUp()`: the mission briefing's map.
     pub briefing: bool,
     /// `GetPlayerStarSystemIdbaseline()`.
     pub player_system: u32,
@@ -277,6 +278,9 @@ pub struct NavMapInput {
     /// The first route of `G_BestPaths` (`BestPathGetFirst`), `None` with
     /// an empty map.
     pub route: Option<BestPath>,
+    /// `G_bNavMapRouteChanged` as the count of its raises
+    /// ([`crate::best_path::BestPaths::route_generation`]).
+    pub route_generation: u32,
 }
 
 impl NavMapInput {
@@ -341,6 +345,11 @@ impl Default for NavMapStatics {
 /// The window's controls (`+0x3a8..` in the reference).
 #[derive(Clone, Debug, Default)]
 pub struct Controls {
+    /// `+0xf18`, `+0xf1c`, `+0xf20`: the briefing's text, continue button
+    /// and its caption (briefing only).
+    pub mission_briefing_text: Option<NodeId>,
+    pub continue_button: Option<NodeId>,
+    pub continue_text: Option<NodeId>,
     pub right_window: Option<NodeId>,
     pub left_window: Option<NodeId>,
     pub universe_button: Option<NodeId>,
@@ -543,9 +552,10 @@ fn make_multi_line(ui: &mut Ui, id: Option<NodeId>) {
 }
 
 impl Controls {
-    /// `Create`'s controls, in its order (the briefing's are D1170's).
+    /// `Create`'s controls, in its order (`briefing`: the mission
+    /// briefing's, `IsMissionBriefingNavMapUp`).
     #[allow(clippy::too_many_lines)]
-    fn create(ui: &mut Ui, id: NodeId) -> Self {
+    fn create(ui: &mut Ui, id: NodeId, briefing: bool) -> Self {
         let mut c = Controls::default();
         let zero = Vector::ZERO;
         c.right_window = static_control(
@@ -593,6 +603,43 @@ impl Controls {
             small,
             0x409,
         );
+        // The briefing: no close button; the briefing's text, the continue
+        // button and its caption.
+        if briefing {
+            if let Some(n) = c.close_button.and_then(|b| ui.node_mut(b)) {
+                n.flags &= 0xfc;
+            }
+            c.mission_briefing_text = text(
+                ui,
+                id,
+                b"MissionBriefingText",
+                b"MissionObjective",
+                v(-0.76, 0.47, 0.0),
+                1.48,
+                0.06,
+                0x627,
+                1,
+            );
+            c.continue_button = wire_button(
+                ui,
+                id,
+                b"NavMapContinueButton",
+                v(-0.004, -0.443, 0.0),
+                v(0.153, 0.036, 0.0),
+                0x326,
+            );
+            c.continue_text = text(
+                ui,
+                id,
+                b"NavMapContinueText",
+                b"ButtonText",
+                v(-0.76, -0.418, 0.0),
+                1.51,
+                0.03,
+                0x48e,
+                1,
+            );
+        }
         c.ship_button = button(
             ui,
             id,
@@ -1218,6 +1265,9 @@ pub struct NeuroNetNavMap {
     pub object_tools_shown: bool,
     /// `LastWaypointCount` (-1 until `Update` first compares it).
     pub last_waypoint_count: i32,
+    /// The route count `RefreshObjectives` last saw: a different one in the
+    /// input is `G_bNavMapRouteChanged` set.
+    pub route_seen: u32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
 }
@@ -1239,8 +1289,9 @@ impl NeuroNetNavMap {
     /// rows in the idle colour) or of the first route's records, shown
     /// with their texts, the rows after them hidden, and the scroll bar's
     /// range over the listed records. `G_bNavMapRouteChanged`, which it
-    /// clears, has no port store (D1170).
+    /// clears, is the route count it records ([`NavMapInput::route_generation`]).
     fn refresh_objectives(&mut self, ui: &mut Ui) {
+        self.route_seen = self.input.route_generation;
         let c = self.c.clone();
         let rows = objective_rows(
             ui,
@@ -1289,9 +1340,9 @@ impl NeuroNetNavMap {
     /// some and no best path with a text, else the best path; and on a new
     /// waypoint count the "clear all waypoints" button (hidden without
     /// waypoints or over the best path) and the rows again. The map's
-    /// waypoint and best-path markers, the mission zones they refresh,
-    /// the route-changed refresh (`G_bNavMapRouteChanged`) and
-    /// `BuildJumpLinks` (the universe view's) are D1170's.
+    /// waypoint and best-path markers, the mission zones they refresh and
+    /// `BuildJumpLinks` (the universe view's) are D1170's. A changed route
+    /// (`G_bNavMapRouteChanged`) refreshes the rows and the mission info.
     fn follow_objectives(&mut self, ui: &mut Ui) {
         let count = self.input.waypoint_count();
         let has_text = self.input.best_path_has_text();
@@ -1303,6 +1354,10 @@ impl NeuroNetNavMap {
                 self.best_path_objectives = true;
                 self.refresh_objectives(ui);
             }
+        }
+        if self.input.route_generation != self.route_seen {
+            self.refresh_objectives(ui);
+            self.refresh_mission_info(ui);
         }
         if count != self.last_waypoint_count {
             self.last_waypoint_count = count;
@@ -1669,7 +1724,12 @@ impl Widget for NeuroNetNavMap {
             b"",
         );
         let mut made = Controls::default();
-        ui.lend(id, self, |ui| made = Controls::create(ui, id));
+        let briefing = self.input.briefing;
+        ui.lend(id, self, |ui| made = Controls::create(ui, id, briefing));
+        // The briefing's event 0xf (`RegisterEvent`).
+        if briefing {
+            ui.services.register_event(id, 0xf);
+        }
         // The map's own pick box, set after the side panels.
         self.control.half_extents = v(0.35, 0.33, 0.0);
         self.c = made;
@@ -1725,8 +1785,28 @@ impl Widget for NeuroNetNavMap {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The destructors: `Event::Handler`'s (the briefing's event) and
+    /// `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.input.briefing {
+            ui.services.unregister_event(id, 0xf);
+        }
         base::on_delete(ui, id, &mut self.control);
+    }
+    /// `NeuroNetNavMap::SetProperty`'s click on the briefing's continue
+    /// button: the continue asked of the briefing
+    /// (`RequestMissionBriefingContinue`) and the window closed (0xEF02).
+    /// The map's other clicks are D1170's.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.continue_button == Some(from) => {
+                self.continue_briefing(ui, id);
+                1
+            }
+            _ => 0,
+        }
     }
     /// `NeuroNetNavMap::Update`'s window part: `Win3D`'s update, the slide,
     /// the side panels and the ship button (shown unless the player's own
@@ -1810,6 +1890,49 @@ impl Widget for NeuroNetNavMap {
                 true
             }
             _ => base::broadcast(ui, id, self, msg),
+        }
+    }
+}
+
+impl NeuroNetNavMap {
+    /// `RequestMissionBriefingContinue()` and `Slot23(0xEF02)`.
+    fn continue_briefing(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.request(crate::client::ClientRequest::MissionBriefingContinue);
+        let _ = self.broadcast(ui, id, 0xef02, 0, 0);
+    }
+}
+
+/// `NeuroNetNavMap::OnEvent`: in the briefing, 0xf continues it
+/// (`RequestMissionBriefingContinue`, the window closed) and is taken;
+/// anything else is not.
+pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
+    ui.with_widget(id, false, |w, ui| {
+        let Some(map) = w.as_any_mut().downcast_mut::<NeuroNetNavMap>() else {
+            return false;
+        };
+        if msg != 0xf || !map.input.briefing {
+            return false;
+        }
+        map.continue_briefing(ui, id);
+        true
+    })
+}
+
+/// The client's state for the open navigation maps, each frame, as the
+/// reference's map reads its globals: the input, each map keeping its
+/// briefing mode.
+pub fn refresh_input(ui: &mut Ui, input: &NavMapInput) {
+    let maps: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NeuroNetNavMap>(id).is_some())
+        .collect();
+    for id in maps {
+        if let Some(map) = ui.widget_mut::<NeuroNetNavMap>(id) {
+            let briefing = map.input.briefing;
+            map.input = NavMapInput {
+                briefing,
+                ..input.clone()
+            };
         }
     }
 }
@@ -2119,6 +2242,70 @@ mod tests {
         assert_eq!(m.statics.filter_mode, 3);
     }
 
+    fn continues(ui: &mut Ui) -> usize {
+        let mut n = 0;
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && matches!(*r, crate::client::ClientRequest::MissionBriefingContinue)
+            {
+                n += 1;
+            }
+        });
+        n
+    }
+
+    /// In the briefing the map has no close button but the briefing's text
+    /// and its continue button and caption; the button's click asks the
+    /// briefing to continue and closes the map.
+    #[test]
+    fn the_briefing_map_continues_on_its_button() {
+        let mut ui = strings_ui();
+        let briefing = NavMapInput {
+            briefing: true,
+            ..NavMapInput::default()
+        };
+        let id = window(&mut ui, briefing.clone());
+        let (c, _) = map(&ui, id);
+        let name =
+            |ui: &Ui, n: Option<NodeId>| ui.node(n.expect("made")).map(|n| n.name().to_vec());
+        assert_eq!(
+            name(&ui, c.mission_briefing_text).as_deref(),
+            Some(&b"MissionBriefingText"[..])
+        );
+        assert_eq!(
+            name(&ui, c.continue_button).as_deref(),
+            Some(&b"NavMapContinueButton"[..])
+        );
+        assert_eq!(
+            name(&ui, c.continue_text).as_deref(),
+            Some(&b"NavMapContinueText"[..])
+        );
+        let flags = ui.node(c.close_button.unwrap()).unwrap().flags;
+        assert_eq!(flags & 3, 0, "no close button");
+        let answer = ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: c.continue_button.unwrap(),
+                value: 0,
+            },
+        );
+        assert_eq!(answer, 1);
+        assert_eq!(continues(&mut ui), 1);
+        assert!(ui.node(id).is_none(), "closed");
+
+        // Event 0xf continues it too; outside the briefing it is not taken.
+        let id = window(&mut ui, briefing);
+        assert!(on_event(&mut ui, id, 0xf));
+        assert_eq!(continues(&mut ui), 1);
+        assert!(ui.node(id).is_none());
+        let id = window(&mut ui, NavMapInput::default());
+        let (c, _) = map(&ui, id);
+        assert!(c.continue_button.is_none());
+        assert!(!on_event(&mut ui, id, 0xf));
+        assert_eq!(continues(&mut ui), 0);
+    }
+
     #[test]
     fn a_route_of_kind_7_or_8_hides_the_abort_button() {
         for (kind, hidden) in [(7, true), (8, true), (9, false)] {
@@ -2193,6 +2380,59 @@ mod tests {
             row_states(&ui, &c)[0].2.as_deref(),
             Some("OBJECTIVE 1\nDock at Manhattan")
         );
+    }
+
+    /// The open map reads the client's route each frame
+    /// ([`refresh_input`]), keeping its briefing mode; a changed route
+    /// (`G_bNavMapRouteChanged`, raised by `BestPathObjectivesChanged`)
+    /// lists the new route's records at the next update, and an unchanged
+    /// count leaves the rows as they are.
+    #[test]
+    fn a_changed_route_refreshes_the_rows() {
+        let mut ui = strings_ui();
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                briefing: true,
+                route: Some(route(&[0xa], TEXT)),
+                ..NavMapInput::default()
+            },
+        );
+        let first = |ui: &Ui| {
+            let (c, _) = map(ui, id);
+            row_states(ui, &c)[0].2.clone()
+        };
+        assert_eq!(
+            first(&ui).as_deref(),
+            Some("OBJECTIVE 1\nDock at Manhattan")
+        );
+        // The first update's new waypoint count lists the rows once.
+        update(&mut ui, id);
+        // The client's route changes without a raise: the rows stay.
+        let mut input = NavMapInput {
+            route: Some(route(&[3], TEXT)),
+            ..NavMapInput::default()
+        };
+        refresh_input(&mut ui, &input);
+        update(&mut ui, id);
+        assert_eq!(
+            first(&ui).as_deref(),
+            Some("OBJECTIVE 1\nDock at Manhattan")
+        );
+        let w = ui.node(id).and_then(|n| n.widget()).unwrap();
+        assert!(
+            w.as_any()
+                .downcast_ref::<NeuroNetNavMap>()
+                .unwrap()
+                .input
+                .briefing,
+            "the map keeps its briefing mode"
+        );
+        // Raised: the new route's records.
+        input.route_generation = 1;
+        refresh_input(&mut ui, &input);
+        update(&mut ui, id);
+        assert_eq!(first(&ui).as_deref(), Some("Destroy the convoy"));
     }
 
     #[test]

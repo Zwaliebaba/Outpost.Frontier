@@ -72,6 +72,7 @@ fn the_wheel_steps_the_throttle_by_a_fifth() {
             0.0,
             1.0 / 30.0,
             &mut Vec::new(),
+            &mut Default::default(),
         );
         // The behaviour takes the throttle at its tick.
         for _ in 0..2 {

@@ -43,8 +43,8 @@ use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
     Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptLight, ScriptSound, SharedComponent, SharedDeforms, SharedPool, SharedSoundEvents,
-    SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
+    ScriptLight, ScriptPsys, ScriptSound, SharedComponent, SharedDeforms, SharedPool,
+    SharedSoundEvents, SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -635,6 +635,7 @@ struct SpawnCx<'b, 'a> {
     leftovers: &'b SharedLeftovers,
     deforms: &'b SharedDeforms,
     room_props: &'b SharedRoomProps,
+    psys: &'b super::scene_components::SharedPsys,
 }
 
 /// The spawn's writes to a compound's room object (`SpawnCompound`'s
@@ -1053,6 +1054,8 @@ impl GfScript {
         let count = player.live_entity_count() as i32;
         let handles: Vec<i32> = player.entity_handles().collect();
         let mut spawned: Vec<Option<SharedComponent>> = vec![None; count.max(0) as usize];
+        // `LastScene`: the last SCENE entity's object, made or not.
+        let mut last_scene: Option<SharedComponent> = None;
         let file = self.script_file.clone().unwrap_or_default();
         self.scene = sc.cx.engine.as_deref().and_then(|e| e.scene_handle());
         for index in 0..count {
@@ -1180,6 +1183,12 @@ impl GfScript {
                             c.light_group = snap.lt_grp;
                             c.layer = snap.srt_grp;
                             c.render_mode = 0;
+                            // The spawn's `SetFlags` (`FSceneScriptDeformable`:
+                            // no null check): visible, lit, fog.
+                            let flags = snap.flags.cast_unsigned();
+                            c.visible = (flags >> 1) & 1 != 0;
+                            c.lit = (flags >> 2) & 1 != 0;
+                            c.fog = user(b"nofog").is_none();
                         }
                         let deformable = Deformable::new(
                             character.clone(),
@@ -1441,9 +1450,52 @@ impl GfScript {
                     );
                     make(ComponentKind::Light(Box::new(light)))
                 }
+                entity::PSYS => {
+                    // Without a "priority" the "script_particles" slider
+                    // decides.
+                    let on = user(b"priority").is_some()
+                        || sc.cx.game.is_none_or(|game| {
+                            game.rtc_slider
+                                .is_enabled(b"script_particles", sc.cx.reports)
+                        });
+                    let template = snap.template_name.unwrap_or_default();
+                    if !on {
+                        None
+                    } else if eq_ignore_case(template, b"PlayerShipEngines") {
+                        // `SceneScript_PlayerEnginePsys`: the Gf ship's
+                        // engine effects, not ported (D1705).
+                        None
+                    } else if eq_ignore_case(template, b"PlayerShipHover")
+                        && sc.room.and_then(|r| sc.cx.rooms.player_ship(r)).is_none()
+                    {
+                        // "PlayerShipHover" only while the Gf ship exists.
+                        None
+                    } else if reference {
+                        // `SpawnPsys`: nothing for a reference.
+                        None
+                    } else {
+                        make(ComponentKind::Psys(Box::new(ScriptPsys::bind(
+                            template,
+                            sc.psys.clone(),
+                        ))))
+                    }
+                }
                 _ => None,
             };
+            if snap.kind == entity::SCENE {
+                last_scene.clone_from(&object);
+            }
             spawned[index as usize] = object;
+        }
+        // `SetScene(LastScene)` on every object: a DEFORMABLE's character
+        // takes the scene as its ambient source (`AmbientSource`, no gate),
+        // cleared without a scene.
+        for object in spawned.iter().flatten() {
+            if let ComponentKind::Deformable(d) = &object.borrow().kind {
+                d.character.borrow_mut().ambient_source = last_scene
+                    .as_ref()
+                    .map(super::character_object::AmbientSource::new);
+            }
         }
         // `SetSpawnTable`: each voice line finds its speaker's character
         // among the spawned DEFORMABLE entities and resolves its message.
@@ -1792,6 +1844,7 @@ pub struct ScriptSequence {
     deforms: SharedDeforms,
     /// The manager's props for the rooms.
     room_props: SharedRoomProps,
+    psys: super::scene_components::SharedPsys,
 }
 
 impl ScriptSequence {
@@ -1809,6 +1862,7 @@ impl ScriptSequence {
             leftovers: SharedLeftovers::default(),
             deforms: SharedDeforms::default(),
             room_props: SharedRoomProps::default(),
+            psys: super::scene_components::SharedPsys::default(),
             id,
             pool,
             created,
@@ -1995,6 +2049,7 @@ impl ScriptSequence {
                 leftovers: &self.leftovers,
                 deforms: &self.deforms,
                 room_props: &self.room_props,
+                psys: &self.psys,
             };
             script.start(entry.engine.as_mut(), entry.file.as_deref(), flags, spawn);
             if self.findable {
@@ -2388,6 +2443,8 @@ pub struct ScriptManager {
     pub deforms: SharedDeforms,
     /// The props the scripts gave to their rooms, for the host.
     pub room_props: SharedRoomProps,
+    /// The scripts' particle systems' commands, for the client.
+    pub psys: super::scene_components::SharedPsys,
 }
 
 impl ScriptManager {
@@ -2402,6 +2459,7 @@ impl ScriptManager {
         sequence.leftovers = self.leftovers.clone();
         sequence.deforms = self.deforms.clone();
         sequence.room_props = self.room_props.clone();
+        sequence.psys = self.psys.clone();
         self.sequences.push((id, sequence));
         id
     }

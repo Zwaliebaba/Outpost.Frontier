@@ -58,6 +58,10 @@ pub struct ParticleEffect {
     pub flags: u8,
     /// +0x80 the `PARTICLEFX_LOD` blend.
     pub lod: f32,
+    /// `FParticleEffectCruise` (0x90 bytes, an NPC engine's cruise effect,
+    /// `ParticleEffectCreateCruise`): its +0x84 intensity, 1.0 from the
+    /// constructor; `None` for a plain particle effect.
+    pub cruise: Option<f32>,
 }
 
 impl ParticleEffect {
@@ -72,6 +76,30 @@ impl ParticleEffect {
             run_time: -1.0,
             flags: 0,
             lod: 1.0,
+            cruise: None,
+        }
+    }
+
+    /// `ParticleEffectCreateCruise`'s constructor: type 0, the intensity
+    /// 1.0.
+    #[must_use]
+    pub fn new_cruise() -> Self {
+        Self {
+            cruise: Some(1.0),
+            ..Self::new(0)
+        }
+    }
+
+    /// `GetWorldPos`'s radius (slot +0x08): the type's, or for a cruise
+    /// effect the intensity times it, at least 10 (the product on the FPU,
+    /// strictly below 10.0 giving 10).
+    fn world_radius(&self) -> f32 {
+        match self.cruise {
+            None => self.radius,
+            Some(scale) => {
+                let product = f64::from(scale) * f64::from(self.radius);
+                if product < 10.0 { 10.0 } else { product as f32 }
+            }
         }
     }
 
@@ -95,6 +123,59 @@ impl ParticleEffect {
             return;
         };
         fx.set_lod(handle, clamp_unit(lod));
+    }
+
+    /// `FParticleEffect::UpdateVisibility` (slot +0x14).
+    fn plain_visibility(&mut self, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
+        if !frame.particles {
+            return false;
+        }
+        let host = frame.host;
+        if let Some(watch) = self.base.watch
+            && host.watched(watch)
+            && host.hides_particles(watch, self.base.world_transform(host).translation)
+        {
+            return false;
+        }
+        let perf = frame.generic_effect_perf;
+        if !(self.base.priority >= perf) {
+            return self.visible();
+        }
+        let position = self.base.world_transform(host).translation;
+        let radius = self.world_radius();
+        let view = transform_xform(&cam.view, position);
+        let neg_z = -view.z;
+        let far_edge = (f64::from(neg_z) + f64::from(radius)) as f32;
+        if !(cam.z_near < far_edge) {
+            return self.visible();
+        }
+        let info = &frame.types[self.base.type_id];
+        let near_distance = f64::from(neg_z) - f64::from(radius);
+        let threshold = (f64::from(info.pbubble_far) - f64::from(info.pbubble_near))
+            * (1.0 - f64::from(perf))
+            + f64::from(info.pbubble_near);
+        if !(threshold > near_distance) {
+            return self.visible();
+        }
+        if frame.particle_lod {
+            match host.lod_blend(self.base.type_id, neg_z) {
+                Some(blend) => self.lod = blend,
+                None => {
+                    self.lod = 0.0;
+                    return self.visible();
+                }
+            }
+        }
+        let r = f64::from(radius);
+        let dist_x = f64::from(view.x.abs()) * f64::from(cam.plane_x[0])
+            + f64::from(view.z) * f64::from(cam.plane_x[2]);
+        let inside = dist_x <= r && {
+            let dist_y = f64::from(view.y.abs()) * f64::from(cam.plane_y[1])
+                + f64::from(view.z) * f64::from(cam.plane_y[2]);
+            dist_y <= r
+        };
+        self.flags = (self.flags & !VISIBLE) | u8::from(inside);
+        self.visible()
     }
 
     /// `ParticleEffectCreateParticleFxNodes`: once started, the
@@ -263,56 +344,23 @@ impl SpaceEffect for ParticleEffect {
         true
     }
 
-    /// `FParticleEffect::UpdateVisibility`.
-    fn update_visibility(&mut self, _dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
-        if !frame.particles {
-            return false;
+    /// `FParticleEffect::UpdateVisibility`, or for a cruise effect
+    /// `FParticleEffectCruise::UpdateVisibility`: the LOD blend saved
+    /// first, the plain answer into bit 0; a hidden cruise effect whose
+    /// saved blend was above 0 stays visible while the blend fades by
+    /// `dt * 0.5` a tick (strictly below 0 clamped to 0).
+    fn update_visibility(&mut self, dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
+        if self.cruise.is_none() {
+            return self.plain_visibility(cam, frame);
         }
-        let host = frame.host;
-        if let Some(watch) = self.base.watch
-            && host.watched(watch)
-            && host.hides_particles(watch, self.base.world_transform(host).translation)
-        {
-            return false;
+        let saved = self.lod;
+        let visible = self.plain_visibility(cam, frame);
+        self.flags = (self.flags & !VISIBLE) | u8::from(visible);
+        if !self.visible() && saved > 0.0 {
+            let faded = f64::from(saved) - f64::from(dt) * 0.5;
+            self.lod = if faded < 0.0 { 0.0 } else { faded as f32 };
+            self.flags |= VISIBLE;
         }
-        let perf = frame.generic_effect_perf;
-        if !(self.base.priority >= perf) {
-            return self.visible();
-        }
-        let position = self.base.world_transform(host).translation;
-        let radius = self.radius;
-        let view = transform_xform(&cam.view, position);
-        let neg_z = -view.z;
-        let far_edge = (f64::from(neg_z) + f64::from(radius)) as f32;
-        if !(cam.z_near < far_edge) {
-            return self.visible();
-        }
-        let info = &frame.types[self.base.type_id];
-        let near_distance = f64::from(neg_z) - f64::from(radius);
-        let threshold = (f64::from(info.pbubble_far) - f64::from(info.pbubble_near))
-            * (1.0 - f64::from(perf))
-            + f64::from(info.pbubble_near);
-        if !(threshold > near_distance) {
-            return self.visible();
-        }
-        if frame.particle_lod {
-            match host.lod_blend(self.base.type_id, neg_z) {
-                Some(blend) => self.lod = blend,
-                None => {
-                    self.lod = 0.0;
-                    return self.visible();
-                }
-            }
-        }
-        let r = f64::from(radius);
-        let dist_x = f64::from(view.x.abs()) * f64::from(cam.plane_x[0])
-            + f64::from(view.z) * f64::from(cam.plane_x[2]);
-        let inside = dist_x <= r && {
-            let dist_y = f64::from(view.y.abs()) * f64::from(cam.plane_y[1])
-                + f64::from(view.z) * f64::from(cam.plane_y[2]);
-            dist_y <= r
-        };
-        self.flags = (self.flags & !VISIBLE) | u8::from(inside);
         self.visible()
     }
 
@@ -394,6 +442,10 @@ impl SpaceEffect for ParticleEffect {
     /// `FParticleEffect::SetIntensity` (slot +0x0c): clamped to [0, 1]
     /// into the particle-system effect, when there is one.
     fn set_intensity(&mut self, intensity: f32, fx: &mut dyn ParticleHost) {
+        // `FParticleEffectCruise::SetIntensity`: the raw value kept first.
+        if self.cruise.is_some() {
+            self.cruise = Some(intensity);
+        }
         if let Some(handle) = self.fx {
             fx.set_intensity(handle, clamp_unit(intensity));
         }
@@ -559,6 +611,48 @@ mod tests {
             vis_effect: Some(vis(b"full", 0x1111)),
             vis_generic: Some(vis(b"cheap", 0x2222)),
         }
+    }
+
+    /// `FParticleEffectCruise` (D1435): hidden, its LOD blend fades by
+    /// `dt * 0.5` while it stays visible, until the blend saved at the
+    /// tick's start is 0; its radius is the intensity times the type's,
+    /// at least 10, and `SetIntensity` keeps the raw value.
+    #[test]
+    fn a_hidden_cruise_effect_fades_its_lod_and_stays_visible() {
+        let types = types();
+        let mut fx = Recorder::default();
+        let mut cruise = ParticleEffect::new_cruise();
+        cruise.radius = 30.0;
+        // Behind the camera: the plain test answers the old bit (0).
+        cruise.base.local.translation = Vector::new(0.0, 0.0, 100.0);
+        let f = frame(&types, 0.5);
+        let mut plain = cruise.clone();
+        plain.cruise = None;
+        assert!(!plain.update_visibility(0.5, &CAM, &f));
+        assert!(
+            (plain.lod - 1.0).abs() < f32::EPSILON,
+            "a plain one keeps it"
+        );
+        assert!(cruise.update_visibility(0.5, &CAM, &f), "kept visible");
+        assert!((cruise.lod - 0.75).abs() < f32::EPSILON);
+        // The bit it set is what the plain test's early answer reads next:
+        // still visible, the blend kept.
+        assert!(cruise.update_visibility(0.5, &CAM, &f));
+        assert!((cruise.lod - 0.75).abs() < f32::EPSILON);
+        // From a cleared bit: strictly below 0 is clamped to 0.
+        cruise.flags &= !VISIBLE;
+        cruise.lod = 0.1;
+        assert!(cruise.update_visibility(1.0, &CAM, &f));
+        assert!(cruise.lod == 0.0, "clamped at 0");
+        // No blend left to fade: hidden.
+        cruise.flags &= !VISIBLE;
+        assert!(!cruise.update_visibility(0.5, &CAM, &f));
+        // The radius: 1.0 * 30, then 0.2 * 30 = 6 raised to 10.
+        assert!((cruise.world_radius() - 30.0).abs() < f32::EPSILON);
+        cruise.set_intensity(0.2, &mut fx);
+        assert_eq!(cruise.cruise, Some(0.2));
+        assert!((cruise.world_radius() - 10.0).abs() < f32::EPSILON);
+        assert!((plain.world_radius() - 30.0).abs() < f32::EPSILON);
     }
 
     #[test]

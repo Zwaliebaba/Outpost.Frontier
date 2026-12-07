@@ -28,6 +28,9 @@ pub struct ClientServiceState {
     pub nn_screen_up: bool,
     pub location_in_transition: bool,
     pub docked: bool,
+    /// `G_bMissionBriefingContinue`: the briefing's nav map asked the
+    /// briefing to leave.
+    pub mission_briefing_continue: bool,
     /// The client's performance options (`FindPerfOption`'s registry) once
     /// the start-up loaded them; `None` leaves the question to the given
     /// services.
@@ -51,8 +54,9 @@ pub struct ClientServiceState {
     /// (`PlayerState::session_flags`) and sends the server the new word
     /// (`crate::session_flags::set_game_session_flags`).
     pub session_writes: Vec<(u32, bool)>,
-    /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
-    /// state sets it from the client's letterbox after each update.
+    /// The cinematic letterbox is up (`IsLetterboxVisible`): the client
+    /// sets it from its letterbox before each interface update, and the
+    /// space state again after its own update.
     pub letterbox: bool,
     /// `ShouldSkipLocalServerTick` (the server tick's pause depth above
     /// zero, in single player): the client sets it whenever the depth

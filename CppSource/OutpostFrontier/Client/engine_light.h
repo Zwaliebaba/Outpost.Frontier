@@ -233,6 +233,10 @@ bool EngineLightSample(FEngineLight* Light, float const* Point, float* OutDir3,
 // [1] = bits 8..15, [2] = bits 0..7. Nothing when OutRgb is null.
 void EngineLightGetAmbientRgbBytes(unsigned char* OutRgb);
 
+// Oracle instrumentation (PT15): the D3D lights of the registered list (the lights the last
+// EngineLightApplyList set for the object being drawn), at most Max, in list order.
+unsigned EngineLightOracleRegistered(FD3dLight8 const** Out, unsigned Max);
+
 // — per-object dynamic light for the nearby-collect path. Camera is used
 // when the field != 0 (soft path: camera slot +0x40 → TransformXform/Rotate via
 // Acquire3DMathEngine / the field, then SetLight). HW path (state 0) skips that arm.
