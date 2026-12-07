@@ -914,6 +914,59 @@ fn a_routes_briefing_waits_for_its_continue() {
     });
 }
 
+/// PT19: the briefing's base is the player's (`SetPlayerBase`), so the
+/// player's system (`GetPlayerStarSystemIdbaseline`), whose space music
+/// the briefing's first frame starts, is that base's system; with the
+/// base cleared at the continue it is the character's again.
+#[test]
+fn the_briefings_base_gives_the_player_its_system() {
+    use crate::best_path::{BestPath, BestPathWaypoint};
+    use crate::client_state::Environment;
+    let calls = Calls::default();
+    let mut start = {
+        let calls = Rc::clone(&calls);
+        move |_: &LocalServerRequest| {
+            let (client, end) = loopback();
+            let mut data = GameData::default();
+            data.universe.bases.insert(
+                7,
+                game_sim::data::universe::Base {
+                    nickname_id: 7,
+                    system: 9,
+                    ..Default::default()
+                },
+            );
+            let server = Server {
+                world: World::new(Arc::new(data), WorldConfig::default()),
+                end,
+                calls: Rc::clone(&calls),
+            };
+            Some((Box::new(server) as Box<dyn Session>, client))
+        }
+    };
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let _ = crate::boot_interface::create_briefing_parent(cx.interface.ui().unwrap());
+        let link = cx.core.link.as_mut().unwrap();
+        let mut path = BestPath::default();
+        path.waypoints.push(BestPathWaypoint::default());
+        link.receiver.player.best_paths.paths.insert(1, path);
+        link.receiver.login.selected = Some(Default::default());
+        cx.core.gameflow_location_base = 7;
+        assert_eq!(cx.core.player_star_system(), 0, "no base, no system");
+        let mut briefing = MissionBriefing::default();
+        assert!(Environment::init(&mut briefing, cx, 0));
+        assert_eq!(Environment::update(&mut briefing, cx, 0.03), 0);
+        assert_eq!(
+            cx.core.player_star_system(),
+            9,
+            "the briefing base's system"
+        );
+        cx.core.services.borrow_mut().mission_briefing_continue = true;
+        assert_eq!(Environment::update(&mut briefing, cx, 0.03), 2);
+        assert_eq!(cx.core.player_star_system(), 0);
+    });
+}
+
 /// A NeuroNet window's calls on the client served in the interface's
 /// update (decision O70; D2023): a scan notice whose scanner is gone closes
 /// in its own update and is deleted before the update returns.
