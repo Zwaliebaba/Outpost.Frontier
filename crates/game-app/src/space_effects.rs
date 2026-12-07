@@ -175,9 +175,9 @@ impl SpaceEffects {
     /// `~FClientGameobj`'s `CliEffectListClear(list, none)` on the object
     /// `watch`'s list, which is dropped: every node stopped (frozen to the
     /// world at its pose) and released. When the world removed the object
-    /// first, its effects leave its instances where they are attached,
-    /// keeping their local frames (D1416), which spares the stop's freeze
-    /// the gone object (D1404).
+    /// first, its effects leave its instances at the world transform the
+    /// last walk saw (D1416), which spares the stop's freeze the gone
+    /// object (D1404).
     pub fn clear_object_list(
         &mut self,
         watch: u32,
@@ -190,12 +190,10 @@ impl SpaceEffects {
         if !host.watched(watch) {
             for node in &list.nodes {
                 if let Some(p) = node.particle.and_then(|id| self.particles.get_mut(id)) {
-                    let local = p.base.local;
-                    p.base.attach(None, -1, local);
+                    p.base.detach_at_last_world();
                 }
                 if let Some(b) = node.beam.and_then(|id| self.beams.get_mut(id)) {
-                    let local = b.base.local;
-                    b.base.attach(None, -1, local);
+                    b.base.detach_at_last_world();
                 }
             }
         }
