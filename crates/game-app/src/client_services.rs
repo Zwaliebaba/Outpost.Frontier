@@ -28,6 +28,9 @@ pub struct ClientServiceState {
     pub nn_screen_up: bool,
     pub location_in_transition: bool,
     pub docked: bool,
+    /// `G_bMissionBriefingContinue`: the briefing's nav map asked the
+    /// briefing to leave.
+    pub mission_briefing_continue: bool,
     /// The client's performance options (`FindPerfOption`'s registry) once
     /// the start-up loaded them; `None` leaves the question to the given
     /// services.
