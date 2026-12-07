@@ -895,7 +895,23 @@ def moves_anm():
         anim_map("Object map", "pelvis", None, anim_channel(2, 0.6, 6, rows([
             [0.0, 0.0, 0.0] + quat("y", 0.0), [0.0, 0.1, 0.2] + quat("y", 0.25)]))),
     ])
-    return utf([Node(b'Animation', [Node(b'Script', [walk, wave, nod])])])
+    # The characters' packed channels (PT7): a root object channel of positions and axis-angle
+    # rotations (0x82) and a joint channel of axis-angle rotations (0x80), each frame stamped.
+    turn = Node(b'Turn', [
+        Leaf(b'Root height', f32s([0.97])),
+        anim_map("Object map 0", "pelvis", None, anim_channel(4, -1.0, 0x82, b''.join(
+            f32s([t, x, y, z]) + axis_y(a) for t, x, y, z, a in
+            [(0.0, 0.0, 0.0, 0.0, 0.0), (0.3, 0.05, 0.01, 0.1, 0.04),
+             (0.7, 0.1, 0.0, 0.25, -0.03), (1.2, 0.2, 0.02, 0.4, 0.06)]))),
+        anim_map("Joint map 0", "pelvis", "spine", anim_channel(3, -1.0, 0x80, b''.join(
+            f32s([t]) + axis_y(a) for t, a in [(0.0, 0.0), (0.5, 0.2), (1.2, -0.1)]))),
+    ])
+    return utf([Node(b'Animation', [Node(b'Script', [walk, wave, nod, turn])])])
+
+
+def axis_y(angle):
+    """A packed axis-angle rotation about y: the axis times the angle over pi, as i16."""
+    return struct.pack('<3h', 0, int(round(angle / math.pi * 32767)), 0)
 
 
 def play(anim, time=0.0, blend=0.0, speed=1.0, scale=1.0, flags=0, twist=-1.0):
@@ -999,11 +1015,21 @@ def case_anim_late_pose():
     return ops
 
 
+def case_anim_late_packed():
+    # PT7: the late start and the pose of case 7 on an animation whose channels are packed and
+    # stamped, as the characters' are (the bar fixture's PUTDNL_DRINK_BAR from 3.9 s).
+    ops = model() + [play("Turn", time=0.5, flags=0)] + walks(0.0333, 0.1) + ["count", "destroyall"]
+    ops += [play("Turn", time=0.5, flags=0)]
+    ops += ["posepos " + hs([1.0, 0.97, 2.0]), "poseori " + hs(rot("y", 3.1))]
+    ops += walks(0.0333, 0.0333, 0.1, 0.3) + ["count", "destroyall"]
+    return ops
+
+
 def anim_list():
     return [" ; ".join(case()) for case in (case_anim_loop, case_anim_once, case_anim_keys,
                                             case_anim_chain, case_anim_aim_chain,
                                             case_anim_aim_single, case_anim_late_start,
-                                            case_anim_late_pose)]
+                                            case_anim_late_pose, case_anim_late_packed)]
 
 
 def write_bytes(relative, data, check):
