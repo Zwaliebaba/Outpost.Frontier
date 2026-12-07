@@ -580,6 +580,7 @@ fn spawn_placement(
 /// its system, keeping its orientation.
 fn move_mission_player(cx: &mut Cx<'_>, id: ControllerId, position: Vector, radius_sq: f32) {
     let ship = spawn::player_ship_id(cx, id);
+    eprintln!("PT18DBG move_player ship {ship} to {position:?}");
     if ship == 0 {
         return;
     }

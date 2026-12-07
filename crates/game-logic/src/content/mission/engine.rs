@@ -993,6 +993,7 @@ fn on_base_enter(cx: &mut Cx<'_>, id: ControllerId, message: &ControllerMessage<
 /// objectives renumbered, or, with an active NN path, the path rebuilt,
 /// every objective hidden and the path sent; the restore flag cleared.
 fn on_space_enter(cx: &mut Cx<'_>, id: ControllerId, message: &ControllerMessage<'_>) {
+    eprintln!("PT18DBG mission on_space_enter {id:?}");
     scenes::send_costume_hints(cx, id);
     dispatch(cx, id, message.id(), &Parms::Message(message));
     let Some(s) = script(cx, id) else { return };

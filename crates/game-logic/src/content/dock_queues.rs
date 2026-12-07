@@ -839,11 +839,14 @@ fn distance_squared(a: Vector, b: Vector) -> f64 {
 /// times the target's radius; any other type false.
 pub fn is_ship_at_dock_point(cx: &Cx<'_>, system: u32, ship: u32, target: u32, index: i32) -> bool {
     let Ok(info) = api::space_obj::terminal_info(cx, target, index) else {
+        eprintln!("PT18DBG no terminal {target} {index}");
         return false;
     };
+    eprintln!("PT18DBG at? ship {ship} target {target} idx {index} type {} found {} loc {:?}", info.value, ships::find_in_system(cx, system, ship).is_some(), api::space_obj::location(cx, ship).ok().map(|l| l.0));
     let Ok((hardpoint, orientation)) = api::space_obj::hardpoint(cx, target, &info.name) else {
         return false;
     };
+    eprintln!("PT18DBG hardpoint {} {:?}", String::from_utf8_lossy(&info.name), hardpoint);
     // FindSystemInfo is not null-tested (D843).
     if ships::find_in_system(cx, system, ship).is_none() {
         return false;
@@ -1051,6 +1054,7 @@ pub fn apply_terminal_states(cx: &mut Cx<'_>) {
 /// `FDockQueueEntry` for a ship that enters the docking list as launched
 /// (`inside` set): SpaceSupport's `SpaceEnter` and `SystemEnter`.
 pub fn push_launched(cx: &mut Cx<'_>, system: u32, ship: u32, target: u32, index: i32) {
+    eprintln!("PT18DBG push_launched sys {system} ship {ship} target {target} idx {index}");
     let time = now(cx);
     let q = queues(cx);
     let mut entry = q.new_entry(time);
