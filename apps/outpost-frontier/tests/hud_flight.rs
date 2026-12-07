@@ -1982,6 +1982,11 @@ fn fly_probe_with(
         .jump_effect_path
         .clone_from(&config.jump_effect);
     let mut states = client_states();
+    if let Ok(v) = std::env::var("PROBE_RTC") {
+        let i = game_app::perf_options::PerfOptions::find(b"rtc_performance").unwrap();
+        let _ = cx.core.preferences.perf.set_value(i, v.parse().unwrap());
+        let _ = cx.core.preferences.perf.apply_changed();
+    }
     states.enter(&mut cx, ClientStateId::Intro.raw());
     let group = cx.core.keymap.register_group(
         b"IDR_ALWAYS_PRESENT",
@@ -2048,8 +2053,48 @@ fn fly_probe_with(
             std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
         }
         tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+        if name == "m01-bar" && [3600u32, 3720, 3870].contains(&cx.core.frame) {
+            let room = cx.core.location.current_room;
+            if let Some(rt) = cx.core.location_parts.runtimes.get(&room) {
+                println!(
+                    "orient f{} near {} far {} fov {} vp {:?} pos {:?}",
+                    cx.core.frame,
+                    rt.camera.z_near,
+                    rt.camera.z_far,
+                    rt.camera.half_fov_x_deg,
+                    rt.camera.viewport,
+                    rt.camera.position
+                );
+            }
+        }
+        if name == "m01-bar" && (3700..4700).contains(&cx.core.frame) && cx.core.frame % 30 == 0 {
+            let room = cx.core.location.current_room;
+            let parts = &cx.core.location_parts;
+            if let Some(rt) = parts.runtimes.get(&room) {
+                let c = &rt.camera;
+                let o = c.orientation;
+                println!(
+                    "cam f{} room {room:#x} pos {:?} fwd(-z) [{:.3},{:.3},{:.3}] fov {}",
+                    cx.core.frame, c.position, -o[2], -o[5], -o[8], c.half_fov_x_deg
+                );
+            }
+            let pool = parts.sequences.pool.borrow();
+            let active = pool.active;
+            let slots: Vec<_> = (0..pool.occupied.len())
+                .filter(|&i| pool.occupied[i])
+                .map(|i| {
+                    (
+                        i,
+                        pool.priority[i],
+                        pool.can_be_active[i],
+                        pool.slots[i].pos,
+                    )
+                })
+                .collect();
+            println!("  pool active {active} {slots:?}");
+        }
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
-        let _ = cx.interface.frame(
+        let report = cx.interface.frame(
             FrameInput {
                 ui_updated: true,
                 sounds_ticked,
@@ -2059,15 +2104,26 @@ fn fly_probe_with(
             &mut Viewer,
         );
         let f = cx.core.frame;
+        if name == "m01-bar" && [3600u32, 3700, 3720, 3750, 3870, 4200].contains(&f) {
+            println!("report f{f} {report:?}");
+        }
         if name == "m01-bar" && (f == 3712 || f == 4912 || f == 5400) {
             let hotspots = Rc::clone(&cx.core.events.borrow().hotspots);
             let tracker = hotspots.borrow();
             let room = tracker.current_room;
             for h in tracker.hotspots.iter().filter(|h| h.room == room) {
-                println!("hotspot key {} enabled {} root {:?}", h.character_key, h.enabled, h.root);
+                println!(
+                    "hotspot key {} enabled {} root {:?}",
+                    h.character_key, h.enabled, h.root
+                );
             }
-            if let Some(m) = cx.core.link.as_ref().and_then(|l| l.receiver.location.room(room)) {
-                for (k, c) in &m.characters.items {
+            if let Some(m) = cx
+                .core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.location.room(room))
+            {
+                for (k, c) in m.characters.keys().zip(m.characters.values()) {
                     println!(
                         "character {k}: {:?} session {} type {}",
                         c.name_ansi.as_deref().map(String::from_utf8_lossy),
@@ -2098,7 +2154,8 @@ fn fly_probe_with(
                         b.room_switch,
                         b.disabled,
                         b.open,
-                        ui.node(b.control).map(|n| String::from_utf8_lossy(n.name()).into_owned())
+                        ui.node(b.control)
+                            .map(|n| String::from_utf8_lossy(n.name()).into_owned())
                     );
                 }
             }
