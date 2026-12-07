@@ -513,9 +513,14 @@ impl World {
         let reputation = data.reputation.clone();
         let mut scene = Engine::new();
         scene.add_component(Box::new(Hardpoints::new()));
-        scene.add_component(Box::new(
-            neuron_core::scene::mesh_sphere::MeshSpheres::default(),
-        ));
+        // A single-player server shares the client process's engine and its
+        // render manager (`NeuronComponents.ini`, with `VMesh`); a server
+        // on its own has the server's (`NeuronComponentssrv.ini`, D1420).
+        scene.add_component(Box::new(if config.single_player {
+            neuron_core::scene::mesh_sphere::MeshSpheres::client()
+        } else {
+            neuron_core::scene::mesh_sphere::MeshSpheres::server()
+        }));
         let beam_arch = scene
             .create_compound_archetype(b"BEAM_ARCH", neuron_core::hash::name_crc32(b"BEAM_ARCH"));
         Self {
