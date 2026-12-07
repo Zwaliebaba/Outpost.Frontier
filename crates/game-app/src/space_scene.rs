@@ -1116,6 +1116,18 @@ impl SpaceScene {
             .is_some_and(|e| e.model.is_some() && e.visible)
     }
 
+    /// How many of the object's mounted items' models the frame draws
+    /// (D1418, PT14).
+    #[must_use]
+    pub fn equipment_drawn(&self, key: GameobjKey) -> usize {
+        self.objects.get(&key).map_or(0, |e| {
+            e.equipment
+                .iter()
+                .filter(|i| i.model.is_some() && i.visible && e.visible)
+                .count()
+        })
+    }
+
     /// The models of the objects (for tests and reports).
     #[must_use]
     pub fn object_model(&self, key: GameobjKey) -> Option<usize> {
