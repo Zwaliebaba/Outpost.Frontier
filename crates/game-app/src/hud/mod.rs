@@ -458,6 +458,9 @@ pub struct EventGates {
     pub key_down: bool,
     /// `GetClientMouseWheel`: the frame's wheel delta (`G_MouseWheel`).
     pub wheel: i32,
+    /// `KeyMapIsCommandHeld` of the four strafe commands (0x85 to 0x88)
+    /// at the event ([`crate::hud_events::HudEvents::strafe_held`]).
+    pub strafe_held: [bool; 4],
 }
 
 /// `HudTargetBase::HitTest`'s gate: the cursor drawn, the player's
@@ -499,6 +502,7 @@ pub fn on_event(
     msg: u32,
     record: &neuron_client::ui::services::HudRecord,
     wheel: i32,
+    strafe_held: [bool; 4],
 ) -> Option<bool> {
     if ui
         .widget::<targetable_objects::HudTargetableObjects>(node)
@@ -518,6 +522,7 @@ pub fn on_event(
         player_ship: ui.services.player_ship(),
         key_down: record.down,
         wheel,
+        strafe_held,
     };
     let taken = ui.with_widget(node, false, |w, ui| {
         let any = w.as_any_mut();

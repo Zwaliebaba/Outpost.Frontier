@@ -148,6 +148,7 @@ fn open_on_view() -> (Ui, NodeId) {
         player_ship: true,
         key_down: true,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     assert!(ui.with_widget(id, false, |w, ui| {
         w.as_any_mut()
