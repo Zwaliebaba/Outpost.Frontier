@@ -1019,6 +1019,9 @@ impl SpaceApp {
             self.weapon_data.effects.lods,
         );
         self.effects.types = crate::space_effects::walk_types(&types);
+        // `IsFirstPersonCameraCurrent()`, which the walk's beams read.
+        self.effects.walk.first_person =
+            self.cameras.active() == Some(SpaceCameraMode::FirstPerson);
         self.effects.lod = self.cameras.active_camera().map(|c| {
             #[allow(clippy::cast_possible_truncation)]
             let x_scale_over_near = c.camera.x_scale_over_near() as f32;

@@ -4459,6 +4459,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
         app.surface_hits = interface.game_option(crate::hit_effects::OPT_SURFACE_HIT_EFFECTS) != 0;
+        // The effects' walk: `GetGameOption(PARTICLEFX_LOD)` (the LOD
+        // blend of `FParticleEffect::UpdateVisibility`) and
+        // `ShouldSkipLocalServerTick()` (the frozen `TickDraw`).
+        app.effects.walk.particle_lod =
+            interface.game_option(crate::space_effects::OPT_PARTICLEFX_LOD) != 0;
+        app.effects.walk.server_paused = core.clock.skip_local_server_tick(!core.multiplayer);
         app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
