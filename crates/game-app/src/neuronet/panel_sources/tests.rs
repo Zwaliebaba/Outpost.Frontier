@@ -111,6 +111,7 @@ fn docked<'a>(
     PanelFrame {
         data: Some(data),
         source: Some(files),
+        cli: None,
         server: 1,
         player: Some(player),
         story_star: None,
@@ -260,6 +261,7 @@ fn without_a_session_or_a_link_the_inputs_are_empty() {
         &PanelFrame {
             data: None,
             source: None,
+            cli: None,
             server: 0,
             player: None,
             story_star: None,
@@ -535,6 +537,60 @@ fn a_mission_created_base_gives_the_help_its_infocard() {
     let none = create_id(b"Li01_98_Base");
     sources.fill(&frame(none), &mut inputs);
     assert_eq!(inputs.help.base_ids_info, 0);
+}
+
+/// The navigation map's system view: the player's system's objects with
+/// a solar archetype, each with the archetype's type and radius and the
+/// companion's `shape_name`, read once per system; the visit-map flags of
+/// each every frame.
+#[test]
+fn the_navmap_reads_the_systems_solar_objects() {
+    let (mut data, mut files) = world();
+    let mut planet = game_sim::data::archetype::eq_obj::Solar::default();
+    planet.eq_obj.root.object_type = 2;
+    planet.solar_radius = 1500.0;
+    data.archetypes
+        .solars
+        .insert(create_id(b"planet_a"), planet);
+    files.0.insert(
+        b"universe\\li01.ini".to_vec(),
+        b"[Object]\nnickname = Li01_01\nids_info = 4660\nvisit = 2\nbase = Li01_01_Base\n\
+          [Object]\nnickname = Li01_planet\narchetype = planet_a\npos = 100, 0, -200\nids_name = 77\nvisit = 1\n"
+            .to_vec(),
+    );
+    let mut cli = crate::cli_arch::CliArchDb::default();
+    let mut reader = neuron_core::ini::IniReader::new();
+    assert!(reader.open_memory(b"[Solar]\nnickname = planet_a\nshape_name = NAV_planet\n"));
+    cli.read_solars(&mut reader);
+    let (mut player, market) = (player(), market());
+    player.visited.insert(create_id(b"Li01_planet"), 4);
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(
+        &PanelFrame {
+            cli: Some(&cli),
+            ..docked(&data, &files, &player, &market, 1)
+        },
+        &mut inputs,
+    );
+    let system = inputs.navmap.system.clone().expect("the player's system");
+    assert_eq!(system.system, create_id(SYSTEM));
+    assert_eq!(system.nav_map_scale, 1.0);
+    let [object] = &system.objects[..] else {
+        panic!("one solar object: {:?}", system.objects);
+    };
+    assert_eq!(object.id, create_id(b"Li01_planet"));
+    assert_eq!((object.object_type, object.solar_radius), (2, 1500.0));
+    assert_eq!(object.shape_name, b"NAV_planet");
+    assert_eq!((object.ids_name, object.visit), (77, 1));
+    assert_eq!(object.pos, Vector::new(100.0, 0.0, -200.0));
+    assert_eq!(inputs.navmap.object_visits, [4]);
+    // Read once: the same system keeps its objects.
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert!(std::rc::Rc::ptr_eq(
+        inputs.navmap.system.as_ref().unwrap(),
+        &system
+    ));
 }
 
 /// A ship package's addons as rows: the count, health and equipped bit as
