@@ -129,7 +129,7 @@ pub(crate) fn format_number(format: &[u16], n: i32) -> Vec<u16> {
 /// row band of `z * scale + 2700` and the column band of `x * scale`, and
 /// ids 0x54d's format with the row's caption (ids 0x515 + row) and the
 /// column's (0x506 + column), 0x10 characters each.
-fn sector_name(ui: &Ui, pos: Vector, scale: Option<f32>) -> Vec<u16> {
+pub(crate) fn sector_name(ui: &Ui, pos: Vector, scale: Option<f32>) -> Vec<u16> {
     let scale = f64::from(scale.unwrap_or(1.0));
     let row_coord = (scale * f64::from(pos.z) + 2700.0) as f32;
     let column_coord = (scale * f64::from(pos.x)) as f32;
