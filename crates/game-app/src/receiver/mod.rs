@@ -281,6 +281,9 @@ pub struct PlayerState {
     /// The player's weapon groups (`G_WeaponGroups`), read from the
     /// server's block (`ReadFromServer`).
     pub weapon_groups: crate::hud::weapon_groups::WeaponGroups,
+    /// The player's ship's request callback (`FClientShipGameobj` +0xec)
+    /// while it is the maneuver bar's, and the answers slot 83 handed it.
+    pub hud_request: crate::hud::maneuver_input::HudRequestSlot,
     /// The comm inboxes (`G_CommInboxPlayer`, `G_CommInboxOther`) the
     /// server's comm messages land in (`ClientSendComm`).
     pub comm: crate::hud::comm::CommInboxes,
@@ -1488,7 +1491,9 @@ impl ClientReceiver {
     /// (type, response, extra)` on the found object: without a pending
     /// request ("stale request detected") nothing more; otherwise the
     /// requesting behaviour hears the answer (its `OnResult`, the world's
-    /// `request_returned`), and on the player's ship the docking voice line
+    /// `request_returned`, or the maneuver bar's while it holds the
+    /// player's ship's callback, [`PlayerState::hud_request`]), and on the
+    /// player's ship the docking voice line
     /// goes to the NeuroNet queue ([`dock_voice`]). In single player the
     /// player's ship's requests are the client's (D1292).
     fn request_returned(&mut self, world: Option<&mut World>, client_id: u32, m: &RequestReturned) {
@@ -1505,10 +1510,19 @@ impl ClientReceiver {
         let Some((_, object)) = self.objects.find(m.object_id, 0) else {
             return;
         };
-        let pending = object
-            .handle
-            .zip(world)
-            .and_then(|(h, w)| w.request_returned(h, request_type, response, extra));
+        // The player's ship's callback is the maneuver bar's while its
+        // formation request waits (`HUD_Maneuvers::OnResult`, which the
+        // bar runs with its next commands).
+        let pending = if m.object_id == self.player.character_id
+            && self.player.hud_request.hear(request_type, response, extra)
+        {
+            Some(false)
+        } else {
+            object
+                .handle
+                .zip(world)
+                .and_then(|(h, w)| w.request_returned(h, request_type, response, extra))
+        };
         if pending.is_none() {
             neuron_core::diag::dump(
                 neuron_core::diag::DumpFlags::WARNING,
@@ -3545,6 +3559,46 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":83,"m":"SendServerRequestReturned","a":{"ClientId":1,"ShipId":11,"RequestType":254,"Response":4,"Extra":-1}}"#,
             ]
         );
+    }
+
+    /// While the maneuver bar holds the player's ship's callback (its
+    /// formation request), the ship's next answer is the bar's, whatever
+    /// its type; the callback answers false and is dropped; the docking
+    /// voice line still follows the answer. Another ship's answer is not
+    /// the bar's.
+    #[test]
+    fn the_maneuver_bar_hears_the_players_answer() {
+        let mut r = landing_receiver(11);
+        let answer = |object_id, request_type, response| {
+            ToClient::Server(
+                RequestReturned {
+                    object_id,
+                    request_type,
+                    response,
+                    field_26: 0,
+                }
+                .into(),
+            )
+        };
+        r.player.hud_request.pending = true;
+        r.deliver(None, 1, answer(12, 1, 0));
+        assert!(r.player.hud_request.pending);
+        assert!(r.player.hud_request.answers.is_empty());
+        r.deliver(None, 1, answer(11, 1, 0xff));
+        assert!(!r.player.hud_request.pending);
+        assert_eq!(r.player.hud_request.answers, [[1, -1, 0]]);
+        // A dock answer heard by the bar is still voiced.
+        r.player.hud_request.pending = true;
+        r.deliver(None, 1, answer(11, 0, 4));
+        assert_eq!(r.player.hud_request.answers, [[1, -1, 0], [0, 4, 0]]);
+        assert_eq!(
+            r.player.nn_voice_requests,
+            [(neuron_core::id::create_id(b"dock_granted"), false)]
+        );
+        // Without the bar's callback the answer goes to the world (none
+        // here: stale).
+        r.deliver(None, 1, answer(11, 1, 0));
+        assert_eq!(r.player.hud_request.answers.len(), 2);
     }
 
     #[test]

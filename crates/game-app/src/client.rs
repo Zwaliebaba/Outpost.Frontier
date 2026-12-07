@@ -1609,6 +1609,7 @@ impl RequestParts<'_> {
                 fires: &mut fires,
                 voices: &mut *self.nn_voice_requests,
                 toggles: &mut *self.status_toggles,
+                hud_request: &mut player.hud_request,
             },
         );
         for message in messages {
@@ -3070,6 +3071,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 fires: &mut core.hud_fires,
                 voices: &mut core.nn_voice_requests,
                 toggles: &mut core.status_toggles,
+                hud_request: &mut player.hud_request,
             },
         );
         for message in messages {
