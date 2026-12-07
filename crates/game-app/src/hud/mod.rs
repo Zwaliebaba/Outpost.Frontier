@@ -713,6 +713,36 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 view
             })
         });
+        // A waypoint's line in the information window (`ShowObjectInfo`):
+        // the HUD waypoint's entry, a route's with its record's marker.
+        let target = target.map(|t| {
+            t.map(|mut view| {
+                if view.info.type_bits & 0x200 != 0 {
+                    view.info.waypoint = player
+                        .world
+                        .as_deref()
+                        .and_then(|world| waypoint::entry(ui, world))
+                        .map(|(user, index)| {
+                            if user {
+                                crate::neuronet::help::WaypointLine::User(index)
+                            } else {
+                                crate::neuronet::help::WaypointLine::Route(
+                                    player
+                                        .nav
+                                        .as_ref()
+                                        .and_then(|n| n.best_paths.waypoint(index))
+                                        .map(|w| {
+                                            crate::neuronet::news::fmt_sprintf(
+                                                ui, &w.marker, 0x1000,
+                                            )
+                                        }),
+                                )
+                            }
+                        });
+                }
+                view
+            })
+        });
         target::set_player_target(ui, window, target);
         // The session flags, the formation (single player's test of the
         // player's ship) and the connection for the trade button.
@@ -875,6 +905,7 @@ pub fn apply_panel_commands(
         fires,
         voices,
         toggles: toggles_state,
+        hud_request: _,
     } = client;
     let mut out = Vec::new();
     // `GetAimPoint` of the targetable objects, where the fire commands aim.
@@ -1190,6 +1221,7 @@ pub fn apply_commands(
         ship,
         PlayerCommandState {
             voices: &mut *client.voices,
+            hud_request: &mut *client.hud_request,
             ..client
         },
     );
@@ -1217,15 +1249,12 @@ pub fn apply_commands(
             rate,
             frame_time,
             client.voices,
+            client.hud_request,
         );
         if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
             b.set_bar_state(&state);
         }
-        out.extend(
-            packets
-                .into_iter()
-                .map(|p| ToServer::Client(game_sim::protocol::ClientMessage::SetManeuver(p))),
-        );
+        out.extend(packets.into_iter().map(ToServer::Client));
     }
     let selection = ui
         .find_by_name(contact_list::NAME)
@@ -1307,6 +1336,9 @@ pub struct PlayerCommandState<'a> {
     pub voices: &'a mut Vec<(u32, bool)>,
     /// The status panel's auto-level and auto-avoidance toggles.
     pub toggles: &'a mut status::StatusToggles,
+    /// The player's ship's request callback while it is the maneuver
+    /// bar's (the receiver's [`crate::receiver::PlayerState::hud_request`]).
+    pub hud_request: &'a mut maneuver_input::HudRequestSlot,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

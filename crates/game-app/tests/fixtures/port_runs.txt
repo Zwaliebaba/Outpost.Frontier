@@ -33,6 +33,11 @@
 # port-v1 enters the first base's bar (bar_screens.txt) for its shot beside the C++ run's
 # bar-entry shot: the bar's characters (D1712).
 #
+# port-r1 plays the first base's dealer screens and bar (base_screens.txt) for its charpos
+# records beside the C++ run's (PT6, PT7): the bar's entry scene samples its characters every
+# 30 frames. It is judged only to the main menu's exit dumps (exit-closed), before the
+# multiplayer prompt, which the port does not open yet (P6.1).
+#
 # port-j1 clicks the lady in the bar (bar_juni.txt, D1723) and is judged with iclient.jsonl to
 # her scene's start: the server's reply to the click (GFObjSelect).
 #
@@ -47,6 +52,7 @@ port-e1    environment_visit.txt  e1  space  space,space-later  fade
 port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
 port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclient,fade
 port-v1    bar_screens.txt        v1  bar-entry  base  fade
+port-r1    base_screens.txt       r1  exit-closed  -  fade
 port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed  fade
 port-m1    menu_flash.txt         m1  options  -  fade
@@ -62,7 +68,7 @@ port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114
 # port-mp1 is Gate G5.1's NeuroNet mission message (P5.11): Mission_01a's start save past the
 # opening's cityscape scene, whose end asks the server for a pop-up; its close sets the next
 # objective, whose banner opens with the mission-log icon's flight out of the button.
-port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-120  fade
+port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-120,closed-123,closed-126,closed-129,closed-132,closed-135,closed-138,closed-141,closed-144,closed-147,closed-150,closed-180  fade
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
 # 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
 # select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and

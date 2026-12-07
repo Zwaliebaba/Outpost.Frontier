@@ -316,6 +316,7 @@ fn apply(ui: &mut Ui, world: &mut World, me: ObjHandle) -> Vec<game_sim::protoco
             fires: &mut Vec::new(),
             voices: &mut Vec::new(),
             toggles: &mut crate::hud::status::StatusToggles::default(),
+            hud_request: &mut crate::hud::maneuver_input::HudRequestSlot::default(),
         },
     )
 }
@@ -431,4 +432,36 @@ fn verify_target_resets_a_sub_target_not_on_the_target() {
     let rooted = world.get(other).unwrap().engine.instance.is_some();
     assert_eq!(sub(&world), if rooted { 1 } else { SUBOBJ_ID_NONE });
     assert!(!world.is_descendant(None, None));
+}
+
+/// The information window's view of a target ship (`ShowObjectInfo`'s
+/// reads): visited (not a solar), its name, its attitude, its hull as a
+/// truncated percentage, no shield without a shield, its group; with type
+/// bits outside 0x7f0100 none of those lines.
+#[test]
+fn the_view_carries_what_the_information_window_shows_of_a_ship() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let other = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 500.0));
+    {
+        let o = world.get_mut(other).unwrap();
+        o.simple.type_bits = 0x1_0000;
+        o.simple.hit_pts = 199.0;
+        o.simple.max_hit_pts = 300.0;
+        o.as_ship_mut().unwrap().group_name_id = 0x1234;
+    }
+    target(&mut world, me, other);
+    let info = view_of(&mut world, me).unwrap().info;
+    assert_eq!(info.visit, 1);
+    assert_eq!(info.type_bits, 0x1_0000);
+    assert!(info.attitude.is_some());
+    // 199 / 300 * 100 = 66.33: truncated.
+    assert_eq!(info.hull, Some(66));
+    assert_eq!(info.shield, None);
+    assert_eq!(info.group, 0x1234);
+    assert_eq!(info.loot_info, None);
+    assert_eq!(info.waypoint, None);
+    world.get_mut(other).unwrap().simple.type_bits = 0x2;
+    let info = view_of(&mut world, me).unwrap().info;
+    assert_eq!((info.attitude, info.hull, info.group), (None, None, 0));
 }

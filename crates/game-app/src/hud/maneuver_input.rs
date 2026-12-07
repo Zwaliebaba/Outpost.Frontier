@@ -9,13 +9,20 @@
 //! The voices (`QueueManeuverVoice`, `NnVoiceEnqueueByName`) go to the
 //! client's NeuroNet voice queue through [`apply`]'s `voices`.
 //!
-//! Not yet: the formation request (`IObjAffect` slot 23 and `OnResult`) and a strafe key's release
-//! finding another strafe key still held (`KeyMapIsCommandHeld`), D2005.
+//! The formation (0xa) asks the server for the player's ship to join the
+//! formation of its target or the target's leader (`IObjAffect` slot 23,
+//! `FClientShipGameobj::slot_5c`: `IServer::RequestEvent`) with the bar as
+//! the ship's request callback ([`HudRequestSlot`]); the receiver hands
+//! the answer back and [`apply`] runs the bar's `OnResult` with it first.
+//!
+//! Not yet: a strafe key's release finding another strafe key still held
+//! (`KeyMapIsCommandHeld`), D2005.
 
 use game_sim::ai::behavior::{DirectiveOp, DockOp, EvaluateResult, FaceOp, GotoOp, TrailOp};
 use game_sim::ai::world::StrafeDir;
 use game_sim::object::{ObjHandle, World};
-use game_sim::protocol::to_server::SetManeuver;
+use game_sim::protocol::ClientMessage;
+use game_sim::protocol::to_server::{RequestEvent, SetManeuver};
 use neuron_core::math::Vector;
 
 use crate::player_behavior::{FlightFrame, PlayerFlight, PlayerShip};
@@ -57,6 +64,41 @@ pub struct BarState {
     pub trail_field14: f32,
     pub field3a4: i32,
     pub field3a8: i32,
+    /// +0x38c `FormationState`: 0; 1 with the request sent; 2 or 3 after
+    /// `OnResult`.
+    pub formation_state: i32,
+    /// +0x390 `FormationTarget`: the id of the ship whose formation the
+    /// request asks to join.
+    pub formation_target: Option<u32>,
+    /// The bar became the ship's request callback (`slot_5c`'s callback).
+    pub request_sent: bool,
+}
+
+/// The player's ship's request callback (`FClientShipGameobj` +0xec) while
+/// it is the bar's (`HUD_Maneuvers`'s `IObjAffect::RequestCB` face), and the
+/// answers the receiver handed it (`SendServerRequestReturned`'s
+/// `RequestReturned(Result, Code, Extra)`), for [`apply`] to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HudRequestSlot {
+    /// The bar holds the ship's callback.
+    pub pending: bool,
+    /// The answers it heard, in order: (type, response, extra).
+    pub answers: Vec<[i32; 3]>,
+}
+
+impl HudRequestSlot {
+    /// `FClientShipGameobj::RequestReturned`'s callback step with the bar
+    /// as the callback: the answer is kept for its `OnResult`, which always
+    /// answers false, so the callback is dropped. False when the bar does
+    /// not hold the callback.
+    pub fn hear(&mut self, kind: i32, response: i32, extra: i32) -> bool {
+        if !self.pending {
+            return false;
+        }
+        self.pending = false;
+        self.answers.push([kind, response, extra]);
+        true
+    }
 }
 
 /// The point `distance` along the ship's z axis (`PointAlongShipZ`).
@@ -74,14 +116,16 @@ fn point_along_z(world: &World, ship: ObjHandle, distance: f32) -> Vector {
 
 /// `RequestManeuver(id, bFlag)`: the directive for the behaviour on the
 /// player's behaviour manager, then, with a target, `IServer::SetManeuver`.
-/// The formation (0xa) asks the ship for a formation request, which waits
-/// (D2005).
+/// The formation (0xa) without `flag` asks the server for the formation
+/// and returns at once; with `flag` (the accepted request) it sets the
+/// formation directive.
 pub fn request(
     world: &mut World,
     ship: ObjHandle,
-    bar: &BarState,
+    bar: &mut BarState,
     id: i32,
-    packets: &mut Vec<SetManeuver>,
+    flag: bool,
+    packets: &mut Vec<ClientMessage>,
 ) -> bool {
     let target = world
         .inspect(ship)
@@ -194,8 +238,44 @@ pub fn request(
             }
             r
         }
-        // The formation request (D2005).
-        0xa => return true,
+        0xa => {
+            if flag {
+                // The accepted request: the op is set, the result is not
+                // kept (`DirectiveFormationOp`, op type 16).
+                let _ = set(world, info, Some(&DirectiveOp::Other(16)));
+                false
+            } else if bar.formation_state == 1 {
+                false
+            } else {
+                // Watch the target, or its formation leader, then ask the
+                // server (`slot_5c(1, &TargetId, &0, 0, this)`).
+                let Some(watched) = target_id else {
+                    return true;
+                };
+                let watched = target
+                    .and_then(|t| world.ai_view(t))
+                    .and_then(|v| v.formation_leader)
+                    .filter(|&l| world.find(l).is_some())
+                    .unwrap_or(watched);
+                bar.formation_target = Some(watched);
+                bar.formation_state = 1;
+                let current = world
+                    .behavior_manager(ship)
+                    .map_or(-1, |m| m.state.behavior);
+                if current == 7 {
+                    let _ = set(world, [0, 0, id], None);
+                }
+                packets.push(ClientMessage::RequestEvent(RequestEvent {
+                    event_type: 1,
+                    arg1: world.get(ship).map_or(0, |o| o.simple.id),
+                    arg2: watched,
+                    arg3: 0,
+                    field_10: 0,
+                }));
+                bar.request_sent = true;
+                return true;
+            }
+        }
         7 => {
             let Some(t) = target_id else {
                 return false;
@@ -210,13 +290,45 @@ pub fn request(
         _ => false,
     };
     if let Some(t) = target_id {
-        packets.push(SetManeuver {
+        packets.push(ClientMessage::SetManeuver(SetManeuver {
             field_00: world.get(ship).map_or(0, |o| o.simple.id),
             object_id: t,
             field_08: id.cast_unsigned(),
-        });
+        }));
     }
     result
+}
+
+/// `HUD_Maneuvers::OnResult(Type, Response, Extra)`: a formation answer
+/// (type 1) sets the formation state; joined (0) sets the formation
+/// directive, refused for being together already (-1) only the state, any
+/// other refusal returns to free flight.
+fn on_result(
+    world: &mut World,
+    ship: Option<ObjHandle>,
+    bar: &mut BarState,
+    answer: [i32; 3],
+    packets: &mut Vec<ClientMessage>,
+) {
+    let [kind, response, _] = answer;
+    if kind != 1 {
+        return;
+    }
+    match response {
+        0 => {
+            bar.formation_state = 2;
+            if let Some(h) = ship {
+                request(world, h, bar, 0xa, true, packets);
+            }
+        }
+        -1 => bar.formation_state = 2,
+        _ => {
+            bar.formation_state = 3;
+            if let Some(h) = ship {
+                request(world, h, bar, -1, false, packets);
+            }
+        }
+    }
 }
 
 /// `QueueManeuverVoice(id)`: `NnVoiceEnqueue(id, 0)`.
@@ -233,7 +345,7 @@ fn activate(
     ship: ObjHandle,
     bar: &mut BarState,
     index: usize,
-    packets: &mut Vec<SetManeuver>,
+    packets: &mut Vec<ClientMessage>,
     voices: &mut Vec<(u32, bool)>,
 ) {
     let Some(&id) = bar.behavior_ids.get(index) else {
@@ -242,7 +354,7 @@ fn activate(
     bar.field3a4 = -1;
     bar.field3a8 = -1;
     if id == -1 {
-        request(world, ship, bar, -1, packets);
+        request(world, ship, bar, -1, false, packets);
         queue_voice(voices, b"cancelled");
         return;
     }
@@ -253,14 +365,14 @@ fn activate(
         if current == -1 || current == 0x13 {
             return;
         }
-        request(world, ship, bar, id, packets);
+        request(world, ship, bar, id, false, packets);
         return;
     }
     let answer = world.with_behavior_manager(ship, |m, w| m.external_player_evaluate(w, ship, id));
     if answer != Some(EvaluateResult::Skip) {
         let name = bar.names.get(index).cloned().unwrap_or_default();
         queue_voice(voices, &name);
-        request(world, ship, bar, id, packets);
+        request(world, ship, bar, id, false, packets);
         if id == 3 {
             bar.trail_distance = 100.0;
             bar.trail_field14 = 0.0;
@@ -272,9 +384,13 @@ fn activate(
     }
 }
 
-/// The bar's commands applied in order, and its throttle ramp (`rate`,
-/// `Update`'s first step); the `SetManeuver` packets for the server. The
-/// voices they ask for are added to `voices` (`NnVoiceEnqueue`).
+/// The bar's `OnResult` with the answers its request heard
+/// (`hud_request`), then its commands applied in order, and its throttle
+/// ramp (`rate`, `Update`'s first step); the `SetManeuver` and
+/// `RequestEvent` packets for the server. The voices they ask for are
+/// added to `voices` (`NnVoiceEnqueue`). A formation request sent makes
+/// the bar the ship's request callback.
+#[allow(clippy::too_many_arguments)]
 pub fn apply(
     world: &mut World,
     ship: Option<ObjHandle>,
@@ -283,14 +399,37 @@ pub fn apply(
     rate: f32,
     frame_time: f64,
     voices: &mut Vec<(u32, bool)>,
-) -> Vec<SetManeuver> {
+    hud_request: &mut HudRequestSlot,
+) -> Vec<ClientMessage> {
     let mut packets = Vec::new();
+    let ship = ship.filter(|&h| world.ensure_behavior_manager(h));
+    for answer in std::mem::take(&mut hud_request.answers) {
+        on_result(world, ship, bar, answer, &mut packets);
+    }
+    bar.request_sent = false;
+    let packets = apply_commands(
+        world, ship, bar, commands, rate, frame_time, voices, packets,
+    );
+    if bar.request_sent {
+        hud_request.pending = true;
+    }
+    packets
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_commands(
+    world: &mut World,
+    ship: Option<ObjHandle>,
+    bar: &mut BarState,
+    commands: &[ManeuverCommand],
+    rate: f32,
+    frame_time: f64,
+    voices: &mut Vec<(u32, bool)>,
+    mut packets: Vec<ClientMessage>,
+) -> Vec<ClientMessage> {
     let Some(h) = ship else {
         return packets;
     };
-    if !world.ensure_behavior_manager(h) {
-        return packets;
-    }
     // `SetPlayerThrottle` and `GetLastPlayerThrottle` read and write the
     // ship's throttle; the module's copy only answers without a ship.
     let mut flight = PlayerFlight::default();
@@ -361,7 +500,7 @@ pub fn apply(
                 }
             }
             ManeuverCommand::Request(id) => {
-                request(world, h, bar, id, &mut packets);
+                request(world, h, bar, id, false, &mut packets);
             }
             ManeuverCommand::Activate(index) => {
                 activate(world, h, bar, index, &mut packets, voices);
@@ -376,7 +515,7 @@ pub fn apply(
                 let now = world.behavior_manager(h).map_or(-1, |m| m.state.behavior);
                 let mut cancelled = false;
                 if now != -1 && now != 0x13 {
-                    if !request(world, h, bar, 0x13, &mut packets) {
+                    if !request(world, h, bar, 0x13, false, &mut packets) {
                         continue;
                     }
                     cancelled = true;
