@@ -3155,6 +3155,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
+        let oracle_frame = core.frame;
         let mut parts = RequestParts {
             link: &mut core.link,
             session: &mut core.session,
@@ -3196,6 +3197,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 server_tick_paused,
                 gates: None,
                 serve: Some(&mut serve),
+                layout: Some(&mut run.layout),
+                frame: oracle_frame,
             });
         });
         let frame = run.script.frame();
