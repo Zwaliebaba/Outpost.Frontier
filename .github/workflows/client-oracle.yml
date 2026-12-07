@@ -1331,7 +1331,7 @@ jobs:
         env:
           OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
         run: |
-          cargo test --locked -p game-app --test port_runs_data -- --nocapture
+          cargo test --locked -p game-app --test port_runs_data -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compare the mission runs with the C++ client
