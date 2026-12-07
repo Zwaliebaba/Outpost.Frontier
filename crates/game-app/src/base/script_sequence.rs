@@ -218,7 +218,6 @@ fn resolve_character(
     room: Option<u32>,
     characters: &SharedSequenceCharacters,
     leftovers: &SharedLeftovers,
-    deforms: &SharedDeforms,
     bind_mode: i32,
     keep_own: bool,
     template: &[u8],
@@ -227,8 +226,7 @@ fn resolve_character(
 ) -> Option<SharedCharacter> {
     let take = |c: SharedCharacter| {
         if let Some(doomed) = c.borrow_mut().take_over_for_script(keep_own) {
-            let at = deforms.borrow().len();
-            leftovers.borrow_mut().doomed.push((doomed, at));
+            leftovers.borrow_mut().doomed.push(doomed);
         }
         Some(c)
     };
@@ -598,14 +596,11 @@ pub struct PlayerSave {
 pub type SharedSequenceCharacters = Rc<RefCell<SequenceCharacters>>;
 
 /// What the scripts leave for the manager and its host: the own scripts a
-/// take-over destroys (`TakeOverForScript`'s `DestroySequence`), each with
-/// the length the deformable commands had then (where the reference's
-/// destruction, inside the take-over, makes its writes: a player's pose
-/// restored before the taking script poses the player), and the
+/// take-over destroys (`TakeOverForScript`'s `DestroySequence`), and the
 /// characters deleted with their sequence, whose bodies the host destroys.
 #[derive(Debug, Default)]
 pub struct Leftovers {
-    pub doomed: Vec<(SequenceId, usize)>,
+    pub doomed: Vec<SequenceId>,
     pub dead: Vec<SharedCharacter>,
 }
 
@@ -1155,7 +1150,6 @@ impl GfScript {
                         sc.room,
                         sc.characters,
                         sc.leftovers,
-                        sc.deforms,
                         self.bind_mode,
                         self.field_55,
                         snap.template_name.unwrap_or_default(),
@@ -2464,11 +2458,10 @@ impl ScriptManager {
             }
             // A take-over during the step destroyed those own scripts.
             let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
-            let mut moved = 0;
-            for (d, mark) in doomed {
+            for d in doomed {
                 if let Some(p) = self.sequences.iter().position(|(i, _)| *i == d) {
                     let (_, mut sequence) = self.sequences.remove(p);
-                    moved += self.release_at(&mut sequence, cx.host, mark + moved);
+                    sequence.release(cx.host);
                     if p < at {
                         at -= 1;
                     }
@@ -2532,34 +2525,9 @@ impl ScriptManager {
     /// out.
     pub fn reap(&mut self, host: &mut dyn SequenceHost) {
         let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
-        let mut moved = 0;
-        for (d, mark) in doomed {
-            if let Some(at) = self.sequences.iter().position(|(i, _)| *i == d) {
-                let (_, mut sequence) = self.sequences.remove(at);
-                moved += self.release_at(&mut sequence, host, mark + moved);
-            }
+        for d in doomed {
+            self.destroy_sequence(d, host);
         }
-    }
-
-    /// A doomed sequence released, its deformable commands (the player's
-    /// pose it restores) moved to `mark`, where the take-over that
-    /// destroyed it stood in the queue (`TakeOverForScript`'s
-    /// `DestroySequence` writes inside the take-over, before the taking
-    /// script's own writes). The count moved.
-    fn release_at(
-        &mut self,
-        sequence: &mut ScriptSequence,
-        host: &mut dyn SequenceHost,
-        mark: usize,
-    ) -> usize {
-        let before = self.deforms.borrow().len();
-        sequence.release(host);
-        let mut queue = self.deforms.borrow_mut();
-        let made: Vec<_> = queue.drain(before..).collect();
-        let count = made.len();
-        let at = mark.min(queue.len());
-        queue.splice(at..at, made);
-        count
     }
 
     /// The characters deleted with their sequences, whose bodies the
