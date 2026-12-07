@@ -1,15 +1,15 @@
 # Oracle script (PT4, the owner's play-test bug of 2026-12-06: the launching ship drawn rolled a
-# quarter turn over the city): Mission_01a's start save as mission_popup.txt runs it (the client-
-# oracle job's MissionSave), at the owner's options (tests/fixtures/owner_perf_options.ini, as
-# bp1o): their skip_transition_scripts of 1.00 plays the transition scripts, which every run at
-# the default options skips (GfScriptSequenceSkipLatch; run 47821109303's o1 spawned the launch
-# script and skipped it at once). The opening's cityscape scene and its pop-up closed, then the
-# launch (RoomControl2: with a ship, NavBar::Rebuild adds the launch tab after Cityscape's
-# hotspots). The launch script (Li_01_cityscape_launch_01.thn) drives the Gf object ship through
-# its PlayerShip compound: a roomview record (the Gf camera pool's active slot, the camera and the
-# Gf object ship's instance) every 5 frames for 600 frames, with shots at 30, 90, 180 and 300.
-# Then the briefing (the C++ client's state 8), its Continue and a scene record every 5 frames
-# for 300 frames of space.
+# quarter turn over the city). The client-oracle job's la1 runs it at the owner's options
+# (tests/fixtures/owner_perf_options.ini, as bp1o): their skip_transition_scripts of 1.00 plays the
+# transition scripts, which the default options skip (GfScriptSequenceSkipLatch). It loads the save
+# mission_offer.txt (o1) wrote after Juni's offer was accepted: the player in Li01_01's Equipment
+# room with M01A's ship, which the Cityscape's pad holds as the Gf object ship (mp1's start save
+# has no ship there, and its launch asks for the briefing at once, run 47842923214). The Cityscape
+# (ButtonControl1), then the launch (RoomControl2: with a ship, NavBar::Rebuild adds the launch tab
+# after Cityscape's hotspots): the launch script (Li_01_cityscape_launch_01.thn) drives the Gf
+# object ship through its PlayerShip compound, a roomview record (the Gf camera pool's active slot,
+# the camera and the Gf object ship's instance) every 5 frames for 600 frames, with shots at 30,
+# 90, 180 and 300. Then the briefing (state 8), its Continue and 300 frames of space scene records.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_launch.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -22,13 +22,14 @@ waitscreen menu 18 300
 wait 60
 row CharSelDesc 0
 click LoadCharacter
+waitscreen client 3 900
 wait 600
-dump started
-wait 2400
-dump popup-3179
+dump loaded
 clickat MissionCloseButton
-wait 120
-dump closed-120
+wait 60
+clickat ButtonControl1
+wait 600
+dump cityscape
 roomview before
 clickat RoomControl2
 roomview launch-0

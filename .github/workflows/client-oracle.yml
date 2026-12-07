@@ -377,6 +377,10 @@ jobs:
           Remove-Item "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item $user "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force
           $result += RunOracle 'o1' 'mission_offer.txt' 'none' 900
+          # la1 (PT4) starts from the save o1 wrote after the accept, the player with M01A's
+          # ship in the base: kept before the folder is put back.
+          Remove-Item "$env:RUNNER_TEMP\user-after-o1" -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item $user "$env:RUNNER_TEMP\user-after-o1" -Recurse -Force
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
@@ -520,13 +524,24 @@ jobs:
           # save again, run past the opening's cityscape scene, whose end asks for the pop-up.
           MissionSave 'Mission_01a' 1
           $result += RunOracle 'mp1' 'mission_popup.txt' 'none'
-          # The launch from the same start save at the owner's options (PT4): the transition
-          # scripts play (skip_transition_scripts 1.00), so the launch script flies the ship;
-          # mp1's path, then the launch with a roomview record every 5 frames.
-          MissionSave 'Mission_01a' 1
+          # The launch at the owner's options (PT4): the transition scripts play
+          # (skip_transition_scripts 1.00, GfScriptSequenceSkipLatch), so the launch script flies
+          # the Gf object ship. Only a player with a ship on the Cityscape's pad has one (mp1's
+          # start save has none: its launch asks for the briefing at once), so la1 loads the save
+          # o1 wrote after Juni's offer was accepted (in the base with M01A's ship); o1's later
+          # saves, in space, are removed so that one is the newest. The folder is put back after.
+          Remove-Item "$env:RUNNER_TEMP\user-before-la1" -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item $user "$env:RUNNER_TEMP\user-before-la1" -Recurse -Force
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\user-after-o1" $user -Recurse -Force
+          Get-ChildItem "$user\Accts" -Recurse -Filter '*.fl' |
+            Where-Object { $_.Name -ne 'Restart.fl' -and -not (Select-String -Path $_.FullName -Pattern '^\s*base\s*=' -Quiet) } |
+            ForEach-Object { Write-Host "la1: removing $($_.Name) (no base)"; Remove-Item $_.FullName -Force }
           $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
           $result += RunOracle 'la1' 'mission_launch.txt' 'none'
           $script:perfFile = $null
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\user-before-la1" $user -Recurse -Force
           # FreeSave (sn1, D2023): the base's save with no story mission (StoryInfo Mission =
           # No_Mission, the next chapter's worth out of reach, so no mission clamps the
           # population), moved to space in he01 at $Pos with the new player's ship from the run
