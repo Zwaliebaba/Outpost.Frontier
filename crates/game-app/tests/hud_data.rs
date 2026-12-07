@@ -1064,6 +1064,7 @@ fn the_contact_list_and_the_target_in_flight() {
                     fires: &mut Vec::new(),
                     voices: &mut Vec::new(),
                     toggles: &mut hud::status::StatusToggles::default(),
+                    hud_request: &mut hud::maneuver_input::HudRequestSlot::default(),
                 },
             );
             // The client's order: the interface's update, then the space
@@ -1232,7 +1233,7 @@ fn the_dock_maneuver_docks_with_the_target() {
     }
     let (mut world, ship, _) = he01_world_at(Vector::new(-33356.0, 0.0, -25300.0));
     assert!(world.ensure_behavior_manager(ship));
-    let bar = hud::maneuver_input::BarState {
+    let mut bar = hud::maneuver_input::BarState {
         trail_distance: 100.0,
         ..hud::maneuver_input::BarState::default()
     };
@@ -1240,8 +1241,9 @@ fn the_dock_maneuver_docks_with_the_target() {
     assert!(!hud::maneuver_input::request(
         &mut world,
         ship,
-        &bar,
+        &mut bar,
         7,
+        false,
         &mut packets
     ));
     assert!(packets.is_empty());
@@ -1252,11 +1254,13 @@ fn the_dock_maneuver_docks_with_the_target() {
         return;
     };
     let _ = game_app::player_target::set_target(&mut world, ship, Some(ring), 0xffff);
-    let accepted = hud::maneuver_input::request(&mut world, ship, &bar, 7, &mut packets);
+    let accepted = hud::maneuver_input::request(&mut world, ship, &mut bar, 7, false, &mut packets);
     let behavior = world.behavior_manager(ship).unwrap().state.behavior;
     println!("dock accepted {accepted}, behaviour {behavior}");
-    assert_eq!(packets.len(), 1);
-    assert_eq!((packets[0].object_id, packets[0].field_08), (ring_id, 7));
+    let [game_sim::protocol::ClientMessage::SetManeuver(p)] = packets.as_slice() else {
+        panic!("{packets:?}");
+    };
+    assert_eq!((p.object_id, p.field_08), (ring_id, 7));
     assert_eq!(behavior, 7);
 }
 
@@ -1320,7 +1324,16 @@ fn the_maneuvers_queue_their_voices() {
     };
     let run = |world: &mut World, bar: &mut BarState, command| {
         let mut voices = Vec::new();
-        let _ = apply(world, Some(ship), bar, &[command], 0.0, 0.0, &mut voices);
+        let _ = apply(
+            world,
+            Some(ship),
+            bar,
+            &[command],
+            0.0,
+            0.0,
+            &mut voices,
+            &mut Default::default(),
+        );
         voices
     };
     let voices = run(&mut world, &mut bar, ManeuverCommand::Activate(1));
