@@ -8,7 +8,9 @@
 # a NeuroNet button: clickat) answers CLOSE, and m01a.ini's pux_objectivepop sets the next
 # objective (Act_SetNNObj mlog_job): its banner opens after more than half a second idle, so the
 # mission-log icon flies out of the button (MissionLogMoveFromNNWindow, 0.2 s): run 47428828370
-# caught it in the trees 3 and 6 frames after the click, gone by 9.
+# caught it in the trees 3 and 6 frames after the click, gone by 9. The banner lasts about four
+# seconds (mission_banner.txt), then the icon flies back into the button (MissionLogMoveToNNWindow,
+# 0.3 s): trees every 3 frames from 123 to 150 frames after the click catch it.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_popup.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -36,5 +38,27 @@ wait 3
 tree closed-9
 wait 111
 dump closed-120
+wait 3
+tree closed-123
+wait 3
+tree closed-126
+wait 3
+tree closed-129
+wait 3
+tree closed-132
+wait 3
+tree closed-135
+wait 3
+tree closed-138
+wait 3
+tree closed-141
+wait 3
+tree closed-144
+wait 3
+tree closed-147
+wait 3
+tree closed-150
+wait 30
+dump closed-180
 
 quit
