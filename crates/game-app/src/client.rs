@@ -930,6 +930,18 @@ impl<C: Clock> ClientCore<'_, C> {
         let base_id = self.location.current_base;
         let space_system = self.link.as_ref().map_or(0, space_state::player_system);
         let world = self.session.as_deref().map(|s| s.world_ref());
+        // In space, the player's ship's position (`GetPlayerObjRW`).
+        let player_position = if docked {
+            None
+        } else {
+            self.link.as_ref().zip(world).and_then(|(link, world)| {
+                let (_, object) = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)?;
+                crate::objects::ObjectView::pose(world, object).map(|p| p.position)
+            })
+        };
         let frame = crate::neuronet::panel_sources::PanelFrame {
             data: world.map(|w| w.data()),
             source: world.and_then(|w| w.data_source()),
@@ -940,6 +952,7 @@ impl<C: Clock> ClientCore<'_, C> {
             base_loads: self.location.base_loads(),
             market: self.location.market(base_id),
             space_system,
+            player_position,
             ship_model: Some(&self.ship_model),
             single_player: !self.multiplayer,
             vibes: world.map(game_sim::object::World::vibe_store),

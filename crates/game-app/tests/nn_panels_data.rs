@@ -540,6 +540,7 @@ fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
         base_ids_info: object.ids_info,
         visit_flags: object.visit | map_flags,
         infocard: map.get(&object.ids_info.cast_unsigned()).copied(),
+        ..HelpInput::default()
     }
 }
 
@@ -1564,6 +1565,7 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
             base_loads: 1,
             market: Some(&market),
             space_system: 0,
+            player_position: None,
             ship_model: None,
             single_player: true,
             vibes: None,
