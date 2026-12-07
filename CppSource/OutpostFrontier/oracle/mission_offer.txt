@@ -38,11 +38,12 @@ waitscreen client 3 900
 wait 300
 dump base
 # PT6b (oracle instrumentation): the bar's start script and the player's own script at the
-# entry, sampled every frame for 8 frames (the bar loads about 30 frames after the click), then
-# every 10 frames to bar-entry and every 50 to bar-scene, where the C++ client has the player
+# entry, sampled every frame for 12 frames from 30 frames after the click (the bar loads 30
+# frames after it, f523 in o1), then every 10 frames to bar-entry and every 50 to bar-scene, where the C++ client has the player
 # back on his setpoint and the port does not; the waits add up as before, so every dump keeps its
 # frame.
 clickat ButtonControl2
+wait 29
 wait 1
 charpos
 wait 1
@@ -59,7 +60,13 @@ wait 1
 charpos
 wait 1
 charpos
-wait 10
+wait 1
+charpos
+wait 1
+charpos
+wait 1
+charpos
+wait 1
 charpos
 wait 10
 charpos
@@ -111,13 +118,7 @@ wait 10
 charpos
 wait 10
 charpos
-wait 10
-charpos
-wait 10
-charpos
-wait 10
-charpos
-wait 2
+wait 9
 dump bar-entry
 wait 50
 charpos
