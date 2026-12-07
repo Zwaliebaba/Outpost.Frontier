@@ -4855,6 +4855,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
+            // `SpaceDustUpdate`'s `spacedust` record, each update.
+            if let (Some(run), Some((camera, detail, background))) =
+                (core.oracle.as_mut(), app.dust_note.take())
+            {
+                let frame = run.script.frame();
+                run.layout.push(crate::oracle::environment::space_dust_line(
+                    frame, &camera, detail, background, &app.dust,
+                ));
+            }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435).
             if let Some(run) = core.oracle.as_mut()
