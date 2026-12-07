@@ -652,15 +652,18 @@ const GROUP_NAME_DROP: f64 = 0.004;
 /// `Draw`'s first part, run where the world is at hand, before the
 /// frame's draw: with the interface and HUD options on, the cursor, the
 /// player and no letterbox, the timers stepped by `frame_time` (the capped
-/// frame time) and, every three seconds or when dirty, the rows rebuilt
-/// from `source` (made only then). `player` is the player's object id and
-/// its ship's target's, which the list's commands read.
+/// frame time), the waypoints the draw reads (`targets`: the rows' names
+/// and `IsEntryTarget`, read each frame as the draw reads them) and, every
+/// three seconds or when dirty, the rows rebuilt from `source` (made only
+/// then). `player` is the player's object id and its ship's target's,
+/// which the list's commands read.
 pub fn prepare<S: rebuild::ContactSource>(
     ui: &mut Ui,
     window: NodeId,
     frame_time: f64,
     single_player: bool,
     player: (u32, Option<u32>),
+    targets: rebuild::WaypointTargets,
     source: impl FnOnce() -> S,
 ) {
     let gate = ui
@@ -683,6 +686,10 @@ pub fn prepare<S: rebuild::ContactSource>(
     if !gate {
         return;
     }
+    // The waypoints' `AutoId`s the rows' names read, and what
+    // `IsEntryTarget` reads.
+    list.waypoint_ids = targets.waypoints.iter().map(|w| w.auto_id).collect();
+    list.waypoint_targets = targets;
     list.name_refresh_timer = r(frame_time + f64::from(list.name_refresh_timer));
     let timer = frame_time + f64::from(list.rebuild_timer);
     list.rebuild_timer = r(timer);
@@ -693,9 +700,6 @@ pub fn prepare<S: rebuild::ContactSource>(
         if let Some(entries) = rebuild::rebuild(&src, list.filter_mode, panel_mode, single_player) {
             list.entries = entries;
         }
-        // The waypoints' `AutoId`s the rows' names read.
-        list.waypoint_ids = src.player_waypoints().iter().map(|w| w.auto_id).collect();
-        list.waypoint_targets = rebuild::WaypointTargets::of(&src);
         list.dirty = false;
         list.rebuilt = true;
     }
@@ -1175,6 +1179,53 @@ mod tests {
     /// `IsEntryTarget` (the HUD waypoint on it, or its object the target),
     /// so the next and previous commands step from it, over the player's
     /// own row; with no listed target the first row is selected.
+    /// D2003: the waypoints the draw reads (the rows' names and
+    /// `IsEntryTarget`) are taken each frame, between the rebuilds.
+    #[test]
+    fn the_waypoints_are_read_each_frame_between_rebuilds() {
+        use rebuild::{NavWaypoint, WaypointTargets};
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.services = Box::new(InFlight);
+        ui.cursor_drawn = true;
+        let mut reader = IniReader::new();
+        let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+        {
+            let list = ui.widget_mut::<HudContactList>(id).unwrap();
+            list.rebuild_timer = 0.0;
+            list.dirty = false;
+        }
+        let targets = |auto_id: i32, at: f32| WaypointTargets {
+            waypoints: vec![NavWaypoint {
+                pos: Vector::new(at, 0.0, 0.0),
+                auto_id,
+                ..NavWaypoint::default()
+            }],
+            best_path_first: None,
+            hud_waypoint: Some(Vector::new(at, 0.0, 0.0)),
+        };
+        for (auto_id, at) in [(1, 10.0), (2, 500.0)] {
+            prepare(
+                &mut ui,
+                id,
+                1.0 / 30.0,
+                true,
+                (7, None),
+                targets(auto_id, at),
+                || -> source::WorldContacts { unreachable!("no rebuild within three seconds") },
+            );
+            let list = ui.widget::<HudContactList>(id).unwrap();
+            assert!(!list.rebuilt);
+            assert_eq!(list.waypoint_ids, [auto_id]);
+            assert_eq!(list.waypoint_targets, targets(auto_id, at));
+        }
+    }
+
     #[test]
     fn the_target_step_starts_from_a_waypoint_row() {
         use rebuild::{ContactEntry, ContactObject, NavWaypoint, WaypointTargets};
