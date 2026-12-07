@@ -4136,9 +4136,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             app.rand.link(&session.world().rng().share());
         }
         // A script request of the entry's frame (the opening's camera)
-        // finds the cameras ready, as in `InitSpaceState`'s last wait.
+        // finds the cameras ready, as in `InitSpaceState`'s last wait. A
+        // camera mode asked for before the controller existed
+        // (`RequestSpaceCameraMode` with `bCameraReady` down, e.g. a revert
+        // while docked) is dropped, as the C++ returns at once.
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
         {
+            link.receiver
+                .player
+                .space_scripts
+                .retain(|r| matches!(r, crate::space_camera_script::SpaceCameraRequest::Script(_)));
             space_state::take_script_requests(&mut app, link, session.world());
         }
         app.ship_cameras = cx.core.ship_cameras();
