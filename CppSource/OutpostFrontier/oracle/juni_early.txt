@@ -1,0 +1,46 @@
+# Oracle script (PT2, the owner's play-test 2026-12-06): Juni clicked in the bar earlier than
+# mission_offer.txt clicks her. The owner saw, in the port, a dark close-up of the bar's back wall
+# in a letterbox strip instead of her conversation; o1 (Juni clicked after the bar's scenes, with
+# the pop-up closed) frames her scene alike in both clients, so the owner's click came at another
+# moment. From the user folder bar_juni.txt leaves, as o1 starts:
+#   (a) Juni clicked by her bar fidget (s004xf_nrml_juni) 600 frames after the bar's click, while
+#       the room's entry scene (lce_bar: M001a_s003x) plays;
+#   (b) Juni clicked again where o1 dumps bar-scene (3100 frames after the bar's click), with the
+#       scene's pop-up (rtcd_bar) still up, before MissionCloseButton.
+# Each click is dumped 30, 120 and 900 frames after it. A click that finds nothing only notes it.
+# Run after bar_juni.txt, from the user folder it leaves.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\juni_early.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+clickat ButtonControl2
+wait 600
+clickchar script:s004xf_nrml_juni
+wait 30
+dump entry-30
+wait 90
+dump entry-120
+wait 780
+dump entry-900
+
+wait 1600
+dump bar-scene
+clickchar script:s004xf_nrml_juni
+wait 30
+dump popup-30
+wait 90
+dump popup-120
+wait 780
+dump popup-900
+quit

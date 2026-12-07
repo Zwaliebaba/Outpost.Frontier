@@ -762,7 +762,7 @@ impl ClientReceiver {
                 .end_object();
         });
         let _ = marked_by;
-        if !self.objects.physics_active {
+        if !self.physics_any_active(world) {
             return;
         }
         // `new FClientShipGameobj()`, before the object is looked up.
@@ -1472,6 +1472,18 @@ impl ClientReceiver {
             }
             _ => {}
         });
+    }
+
+    /// `PhySys::AnyActive()`: in single player whether the shared world
+    /// has a system's physics started (the server's launch loads the
+    /// player's system before the client enters space, so the creates of
+    /// that frame are made, with their `FClientShipGameobj` draws); without
+    /// a world the flag the client's own system entry raised.
+    fn physics_any_active(&self, world: Option<&World>) -> bool {
+        match world {
+            Some(w) => w.physics_any_active(),
+            None => self.objects.physics_active,
+        }
     }
 
     /// `GetPlayerObjRW()`'s game object: the player's ship
@@ -2414,7 +2426,7 @@ impl ClientReceiver {
         archetype: u32,
         launch: (u32, u16, neuron_core::math::Vector),
     ) {
-        if !self.objects.physics_active {
+        if !self.physics_any_active(world) {
             return;
         }
         if !self.single_player {
@@ -2467,7 +2479,7 @@ impl ClientReceiver {
             a.uint("ClientId", client_id);
             args::create_loot_request(a, "Info", info, &items);
         });
-        if !self.objects.physics_active {
+        if !self.physics_any_active(world) {
             return;
         }
         if !self.single_player {
