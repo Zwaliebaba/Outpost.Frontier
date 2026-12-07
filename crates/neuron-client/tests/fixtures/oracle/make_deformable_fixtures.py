@@ -988,10 +988,22 @@ def case_anim_late_start():
     return ops
 
 
+def case_anim_late_pose():
+    # PT7: a play from inside the animation with the heading kept, then the body placed and turned
+    # (SetPosePos, SetPoseOri: a scene script's ATTACH to a marker after its START_MOTION). The
+    # turn reaches the running playback's overlay; walks show the root from the next frame.
+    ops = model() + [play("Walk", time=0.5, flags=0)]
+    ops += ["posepos " + hs([1.0, 0.0, 2.0]), "poseori " + hs(rot("y", 0.6))]
+    ops += walks(0.0333, 0.0333, 0.1, 0.2) + ["count"]
+    ops += ["poseori " + hs(rot("y", -0.3))] + walks(0.0333, 0.1) + ["count", "destroyall"]
+    return ops
+
+
 def anim_list():
     return [" ; ".join(case()) for case in (case_anim_loop, case_anim_once, case_anim_keys,
                                             case_anim_chain, case_anim_aim_chain,
-                                            case_anim_aim_single, case_anim_late_start)]
+                                            case_anim_aim_single, case_anim_late_start,
+                                            case_anim_late_pose)]
 
 
 def write_bytes(relative, data, check):

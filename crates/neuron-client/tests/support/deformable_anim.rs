@@ -391,6 +391,18 @@ impl Case {
                 let n = self.instance().list.len();
                 self.line(&format!("\"op\":\"destroyall\",\"n\":\"{n}\""));
             }
+            "posepos" => {
+                let v = hex_floats(t[1]);
+                let pos: [f32; 3] = core::array::from_fn(|i| v[i]);
+                self.with(|instance, services| instance.set_pose_pos(&pos, services));
+                self.line("\"op\":\"posepos\",\"r\":\"0\"");
+            }
+            "poseori" => {
+                let v = hex_floats(t[1]);
+                let ori: [f32; 9] = core::array::from_fn(|i| v[i]);
+                self.with(|instance, services| instance.set_pose_ori(&ori, services));
+                self.line("\"op\":\"poseori\",\"r\":\"0\"");
+            }
             "aim" => self.aim(t),
             "target" => {
                 if let Some(node) = self.aims[dec(t[1])] {

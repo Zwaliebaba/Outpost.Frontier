@@ -291,6 +291,17 @@ namespace deformable_anim_oracle
             GAnimComponent->DestroyAll(A.Instance);
             A.Line(Format("\"op\":\"destroyall\",\"n\":\"%d\"", A.Instance->ListCount));
         }
+        else if (K == "posepos")
+        {
+            const GENRESULT R = GAnimComponent->SetPosePos(A.Instance, HexFloats(T[1]).data());
+            A.Line(Format("\"op\":\"posepos\",\"r\":\"%d\"", R));
+        }
+        else if (K == "poseori")
+        {
+            std::vector<float> Ori = HexFloats(T[1]);
+            const GENRESULT R = GAnimComponent->SetPoseOri(A.Instance, Ori.data());
+            A.Line(Format("\"op\":\"poseori\",\"r\":\"%d\"", R));
+        }
         else if (K == "aim")
             Aim(T);
         else if (K == "target")
