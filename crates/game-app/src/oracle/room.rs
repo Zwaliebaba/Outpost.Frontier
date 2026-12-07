@@ -631,3 +631,98 @@ pub fn script_spawn_lines(
     }
     out
 }
+
+/// `DoCharPos`'s `charpos` record (`oracle_mode.cpp`) for a character of
+/// the current room `room` at `frame`: its record key, idle script and
+/// placement name, its engine instance's position and orientation, its
+/// hotspot's rectangle and its costume (PT6, PT7).
+#[must_use]
+pub fn char_pos_line(frame: u32, room: u32, entry: &crate::base::hotspot::HotspotEntry) -> String {
+    let mut j = head(frame, "charpos");
+    j.uint("room", room).uint("key", entry.character_key);
+    text(
+        &mut j,
+        "script",
+        (!entry.script.is_empty()).then_some(entry.script.as_slice()),
+    );
+    text(&mut j, "name", entry.name.as_deref());
+    j.bool("instance", entry.pose.is_some());
+    if let Some((pos, orient)) = &entry.pose {
+        floats(&mut j, "pos", pos);
+        floats(&mut j, "orient", orient);
+    }
+    j.int("left", entry.rect.left)
+        .int("top", entry.rect.top)
+        .int("width", entry.rect.width)
+        .int("height", entry.rect.height)
+        .bool("offscreen", entry.offscreen);
+    j.begin_array("parts");
+    for &part in &entry.costume.parts {
+        j.item_uint(part);
+    }
+    j.end_array();
+    j.begin_array("accessories");
+    for &a in entry.costume.accessories.iter().take(8) {
+        j.item_uint(a);
+    }
+    j.end_array();
+    j.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `charpos` record carries `DoCharPos`'s fields in its order, the
+    /// orientation after the position and the costume last.
+    #[test]
+    fn a_charpos_record_is_written_in_the_references_order() {
+        let entry = crate::base::hotspot::HotspotEntry {
+            key: 1,
+            rect: neuron_core::util::rect::Rect {
+                left: 1,
+                top: 2,
+                width: 3,
+                height: 4,
+            },
+            enabled: true,
+            character_key: 11,
+            room: 7,
+            script: b"extras\\fidget_stand_male_04.thn".to_vec(),
+            root: None,
+            name: None,
+            offscreen: false,
+            pose: Some((
+                [0.5, 0.0, 2.0],
+                [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            )),
+            costume: game_sim::protocol::costume::Costume {
+                parts: [5, 6, 7, 8],
+                accessories: vec![9],
+            },
+        };
+        let line = char_pos_line(40, 7, &entry);
+        let order = [
+            "\"frame\":40",
+            "\"rec\":\"charpos\"",
+            "\"room\":7",
+            "\"key\":11",
+            "\"script\":",
+            "\"name\":null",
+            "\"instance\":true",
+            "\"pos\":[",
+            "\"orient\":[",
+            "\"left\":1",
+            "\"offscreen\":false",
+            "\"parts\":[5,6,7,8]",
+            "\"accessories\":[9]",
+        ];
+        let mut at = 0;
+        for field in order {
+            let found = line[at..]
+                .find(field)
+                .unwrap_or_else(|| panic!("{field} after {at} in {line}"));
+            at += found + field.len();
+        }
+    }
+}

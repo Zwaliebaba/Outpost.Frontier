@@ -818,22 +818,38 @@ impl ClientLocationHost<'_> {
         let Some(events) = self.events else {
             return;
         };
-        let entries = self
-            .hotspot_characters()
-            .iter()
-            .map(|c| {
-                let b = c.borrow();
-                super::hotspot::HotspotEntry {
-                    key: Rc::as_ptr(c) as *const () as usize,
-                    rect: b.hotspot_rect,
-                    enabled: b.hotspot_enabled,
-                    character_key: b.props.key,
-                    room: b.room,
-                    script: b.props.script.clone().unwrap_or_default(),
-                    root: b.hotspot_root,
-                }
-            })
-            .collect();
+        let characters = self.hotspot_characters();
+        let mut entries = Vec::with_capacity(characters.len());
+        for c in &characters {
+            let b = c.borrow();
+            // `GetEngineInstance` (the body's first bone) and its engine
+            // position and orientation, for the oracle's `charpos`.
+            let pose = self.engine.as_deref_mut().and_then(|e| {
+                let root = b.root(Some(&*e))?;
+                let t = e.instance_transform(Some(root));
+                let m = &t.rotation.m;
+                Some((
+                    [t.translation.x, t.translation.y, t.translation.z],
+                    [
+                        m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1],
+                        m[2][2],
+                    ],
+                ))
+            });
+            entries.push(super::hotspot::HotspotEntry {
+                key: Rc::as_ptr(c) as *const () as usize,
+                rect: b.hotspot_rect,
+                enabled: b.hotspot_enabled,
+                character_key: b.props.key,
+                room: b.room,
+                script: b.props.script.clone().unwrap_or_default(),
+                root: b.hotspot_root,
+                name: b.props.name_ansi.clone(),
+                offscreen: b.hotspot_offscreen,
+                pose,
+                costume: b.props.costume.clone(),
+            });
+        }
         let hotspots = Rc::clone(&events.borrow().hotspots);
         let mut tracker = hotspots.borrow_mut();
         tracker.hotspots = entries;

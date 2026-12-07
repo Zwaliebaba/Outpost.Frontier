@@ -245,6 +245,9 @@ pub struct ClientHost<'a> {
     /// line, and a command's after each handler, as the reference's window
     /// made the call inside the line's.
     pub serve: Option<&'a mut crate::client::ServeFx<'a>>,
+    /// `layout.jsonl`, for the `charpos` records, and the frame they carry.
+    pub layout: Option<&'a mut Vec<String>>,
+    pub frame: u32,
 }
 
 impl ClientHost<'_> {
@@ -442,7 +445,13 @@ impl script::OracleHost for ClientHost<'_> {
         let hotspots = std::rc::Rc::clone(&self.events.borrow().hotspots);
         let tracker = hotspots.borrow();
         let room = tracker.current_room;
-        let count = tracker.hotspots.iter().filter(|h| h.room == room).count();
+        let mut count = 0;
+        for h in tracker.hotspots.iter().filter(|h| h.room == room) {
+            count += 1;
+            if let Some(layout) = self.layout.as_deref_mut() {
+                layout.push(room::char_pos_line(self.frame, room, h));
+            }
+        }
         Ok(format!("chars={count}"))
     }
     fn row(&mut self, rest: &str) -> Result<String, String> {
@@ -516,6 +525,8 @@ mod tests {
             server_tick_paused: false,
             gates: None,
             serve: None,
+            layout: None,
+            frame: 0,
         })
     }
 
