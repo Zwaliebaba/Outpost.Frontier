@@ -316,7 +316,7 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// The parameters: the id `G_PlayerCharacterId`, the owner the connection,
 /// the reputation group the select answer's (`GetPlayerSpawnSystemId`, -1
 /// before one), the comm costume, the voice, the hit points the hull
-/// status times the archetype's, the record's equipment (each on the
+/// status times the archetype's, the player's equipment (each on the
 /// hardpoint it names, `StringAlloc`, or in the cargo bay) and collision
 /// groups, and the group's rank; at the origin with the identity, as
 /// `CSimple::CreateParms` leaves them, until the launch beams it. Without
@@ -425,8 +425,28 @@ fn player_ship_spawn<T>(
     {
         spawn.hit_pts = (f64::from(record.hull_status) * f64::from(arch_hit_pts)) as f32;
     }
-    spawn.equipment = record
-        .equipment
+    spawn.equipment = player_spawn_equipment(&link.receiver.player.equipment, world);
+    spawn.collision_groups = Some(
+        record
+            .collision_groups
+            .iter()
+            .map(|g| (g.id, g.health))
+            .collect(),
+    );
+    spawn.rank = world.vibes().0.rank(vibe).1;
+    Some((player_system(link), spawn))
+}
+
+/// `EquipDescVector(GetPlayerEquipDescListbaseline())`
+/// (`player_spawn.cpp:423`): the ship's equipment from the player's list
+/// as the select and the server's equipment calls since left it
+/// (`PlayerState::equipment`), not the selected character's record; each
+/// item on the hardpoint it names (`StringAlloc`) or in the cargo bay.
+fn player_spawn_equipment(
+    items: &[game_sim::protocol::records::EquipRecord],
+    world: &mut World,
+) -> Vec<game_sim::data::equip_desc::EquipDesc> {
+    items
         .iter()
         .map(|e| {
             let mut desc = game_sim::data::equip_desc::EquipDesc::new(world.strings());
@@ -443,16 +463,7 @@ fn player_ship_spawn<T>(
             }
             desc
         })
-        .collect();
-    spawn.collision_groups = Some(
-        record
-            .collision_groups
-            .iter()
-            .map(|g| (g.id, g.health))
-            .collect(),
-    );
-    spawn.rank = world.vibes().0.rank(vibe).1;
-    Some((player_system(link), spawn))
+        .collect()
 }
 
 /// `StarSysLeave`'s environment at a jump's system switch: the dust shut
@@ -2499,5 +2510,61 @@ mod tests {
             .expect("the player's ship");
         assert_eq!(ship.kind, ClientObjectKind::Ship);
         assert_eq!(ship.archetype, 0x2222);
+    }
+
+    /// The player's ship carries the player's equipment list as the
+    /// server's equipment calls left it (`GetPlayerEquipDescListbaseline`,
+    /// `player_spawn.cpp:423`), where it differs from the selected
+    /// character's record: after a load the record's list is not the
+    /// ship's (PT16, the status panel's weapon rows).
+    #[test]
+    fn the_players_ship_takes_the_players_equipment_list() {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::WorldConfig;
+        use game_sim::protocol::records::EquipRecord;
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x2222, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(true));
+        link.receiver.player.character_id = 11;
+        let item = |arch_id, id, hardpoint: &[u8]| EquipRecord {
+            count: 1,
+            health: 1.0,
+            arch_id,
+            id,
+            equipped: 1,
+            field_0f: 0,
+            hardpoint: hardpoint.to_vec(),
+        };
+        link.receiver.login.selected = Some(CharacterRecord {
+            ship_archetype: 0x2222,
+            equipment: vec![item(0x10, 34, b"")],
+            ..CharacterRecord::default()
+        });
+        link.receiver.player.ship_arch = 0x2222;
+        link.receiver
+            .player
+            .sync_equipment(vec![item(0x20, 35, b"HpWeapon01\0"), item(0x21, 36, b"")]);
+        let (_, spawn) =
+            player_ship_spawn(&link, &mut world, 11, 0x2222).expect("the ship's parameters");
+        let items: Vec<(u32, u16, Vec<u8>)> = spawn
+            .equipment
+            .iter()
+            .map(|d| (d.arch_id, d.id, world.strings().get(d.hardpoint).to_vec()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (0x20, 35, b"HpWeapon01".to_vec()),
+                (0x21, 36, b"BAY".to_vec()),
+            ]
+        );
     }
 }
