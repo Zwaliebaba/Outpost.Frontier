@@ -57,8 +57,10 @@ pub struct ScriptRequest {
 }
 
 /// A request the receiver queues for the in-flight controller, taken in
-/// order: a script camera's setup (`SetupSpaceScriptCamera`, slot 62) or a
-/// camera mode by name (`RequestSpaceCameraMode`, slot 89's `"player"`).
+/// order: a script camera's setup (`SetupSpaceScriptCamera`, slot 62), a
+/// camera mode by name (`RequestSpaceCameraMode`, slot 89's `"player"`) or
+/// the docking camera at a frame (`SetDockingCameraTransform`, the
+/// player's launch from a dock).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpaceCameraRequest {
     /// `SetupSpaceScriptCamera(object, transform, name)`.
@@ -66,6 +68,11 @@ pub enum SpaceCameraRequest {
     /// `RequestSpaceCameraMode(name)`: `SwitchSpaceCameraMode(name, null)`
     /// once the controller exists.
     Mode(&'static [u8]),
+    /// `SetDockingCameraTransform(csys)`: the docking camera's frame
+    /// (position, orientation) and its view-dirty byte, written whether or
+    /// not the controller exists; then, once it does,
+    /// `SwitchSpaceCameraMode("docking", null)`.
+    Docking(neuron_core::math::Vector, neuron_core::math::Matrix),
 }
 
 /// What activating or deactivating the camera asks of the client, in

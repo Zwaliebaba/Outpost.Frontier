@@ -996,6 +996,11 @@ pub struct SpaceApp {
     /// +0xba8 raised by a script request (`SetupSpaceScriptCamera`),
     /// dropped when the finished camera returns to `player`.
     pub script_latch: bool,
+    /// +0xba9 raised by `InitSpaceState`, dropped by `UpdateSpaceDocking`
+    /// once the player's ship is free of control exclusion 4 (the launch
+    /// over), which then returns the view to `player` unless the script
+    /// latch holds it ([`update_space_docking`]).
+    pub space_ready: bool,
     /// What the script camera's activations asked of the client, for it
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
@@ -1104,6 +1109,7 @@ impl SpaceApp {
             docking: crate::space_camera_docking::DockingCamera::default(),
             fade_duration: 1.0,
             script_latch: false,
+            space_ready: false,
             script_effects: Vec::new(),
             jump_presentation: Vec::new(),
             hud_latch: None,
@@ -1186,6 +1192,26 @@ impl SpaceApp {
             );
         }
         self.docking.begin_sequence(seconds);
+    }
+
+    /// `SetDockingCameraTransform(csys)` (`space_camera.cpp:781-796`): the
+    /// docking camera's frame and view-dirty byte written, then with the
+    /// controller's cameras ready (`ready`, `bCameraReady`)
+    /// `SwitchSpaceCameraMode("docking", null)`.
+    pub fn set_docking_camera_transform(
+        &mut self,
+        world: &World,
+        (position, orientation): (neuron_core::math::Vector, neuron_core::math::Matrix),
+        ready: bool,
+    ) {
+        self.cameras
+            .camera_mut(SpaceCameraMode::Docking)
+            .camera
+            .set_world(orientation, position);
+        if ready {
+            let _ = self.cameras.switch_mode(b"docking");
+            self.apply_camera_installs(world);
+        }
     }
 
     /// `SetupSpaceScriptCamera(object, transform, name)`: the script
@@ -1466,6 +1492,8 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
+        // `UpdateSpaceDocking`'s launch arm, before the camera's update.
+        update_space_docking(app, world, ship);
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
         // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
@@ -1712,6 +1740,33 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
     link.receiver.player.space_next_state
 }
 
+/// `UpdateSpaceDocking`'s first arm (`space_state.cpp:119-133`): while
+/// `space_ready` is up, the first frame the player's ship (`ship`) is an
+/// equipped object free of control exclusion 4 drops it and, unless the
+/// script latch holds the view, switches to `player` with nothing
+/// attached. The second arm (the approach to a docking port) is not
+/// changed here.
+pub fn update_space_docking(
+    app: &mut SpaceApp,
+    world: &World,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    if !app.space_ready {
+        return;
+    }
+    let free = ship
+        .and_then(|h| world.get(h))
+        .and_then(|o| o.as_equipped())
+        .is_some_and(|e| e.control_exclusion & 4 == 0);
+    if free {
+        app.space_ready = false;
+        if !app.script_latch {
+            let _ = app.cameras.switch_mode(b"player");
+            app.apply_camera_installs(world);
+        }
+    }
+}
+
 /// The space camera's requests the receiver queued, in order: a script
 /// camera set up (`SetupSpaceScriptCamera`), or a mode switched to
 /// (`RequestSpaceCameraMode`: `SwitchSpaceCameraMode(name, null)`, which
@@ -1724,6 +1779,9 @@ pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, wor
             SpaceCameraRequest::Mode(name) => {
                 let _ = app.cameras.switch_mode(name);
                 app.apply_camera_installs(world);
+            }
+            SpaceCameraRequest::Docking(position, orientation) => {
+                app.set_docking_camera_transform(world, (position, orientation), true);
             }
         }
     }
@@ -2481,6 +2539,63 @@ mod tests {
         let _ = app.cameras.switch_mode(b"first_person");
         app.apply_camera_installs(&world);
         assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
+    }
+
+    /// `UpdateSpaceDocking`'s launch arm: while the player's ship is held
+    /// under control exclusion 4 the docking camera stays; the first free
+    /// frame drops `space_ready` and returns the view to `player`, unless
+    /// the script latch holds it.
+    #[test]
+    fn the_launch_camera_returns_to_player_once_the_hold_ends() {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let spawn = ShipSpawn::new(
+            0x1234,
+            0,
+            neuron_core::math::Vector::ZERO,
+            neuron_core::math::Matrix::IDENTITY,
+        );
+        let h = world.spawn_ship(7, &spawn).expect("the ship");
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        for latched in [false, true] {
+            let mut app = SpaceApp::new(surface, 7);
+            app.space_ready = true;
+            let _ = app.cameras.switch_mode(b"player");
+            let player = app.cameras.active();
+            app.set_docking_camera_transform(
+                &world,
+                (
+                    neuron_core::math::Vector::new(1.0, 2.0, 3.0),
+                    neuron_core::math::Matrix::IDENTITY,
+                ),
+                true,
+            );
+            assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
+            app.script_latch = latched;
+            world.set_control_exclusion(h, 7);
+            update_space_docking(&mut app, &world, Some(h));
+            assert!(app.space_ready, "held");
+            assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
+            world.set_control_exclusion(h, 0);
+            update_space_docking(&mut app, &world, Some(h));
+            assert!(!app.space_ready);
+            let expected = if latched {
+                Some(SpaceCameraMode::Docking)
+            } else {
+                player
+            };
+            assert_eq!(app.cameras.active(), expected, "latched {latched}");
+        }
     }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set

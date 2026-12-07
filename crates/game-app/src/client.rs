@@ -3991,10 +3991,12 @@ fn player_system_strid(session: Option<&mut (dyn Session + '_)>, system: u32) ->
 }
 
 /// The controller once the ship launched: in `system`, for the surface,
-/// with the "player" camera installed (`InitSpaceState` switches to it when
-/// no camera is active, which a new controller never has).
+/// `bSpaceReady` raised and the "player" camera installed (`InitSpaceState`
+/// switches to it when no camera is active, which a new controller never
+/// has).
 fn launched_app(surface: Surface, system: u32) -> space_state::SpaceApp {
     let mut app = space_state::SpaceApp::new(surface, system);
+    app.space_ready = true;
     let _ = app.cameras.switch_mode(b"player");
     app
 }
@@ -4300,11 +4302,24 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // while docked) is dropped, as the C++ returns at once.
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
         {
+            // `SetDockingCameraTransform` before the controller existed
+            // wrote the docking camera's frame all the same, without the
+            // switch.
+            let world = session.world();
+            for request in &link.receiver.player.space_scripts {
+                if let crate::space_camera_script::SpaceCameraRequest::Docking(
+                    position,
+                    orientation,
+                ) = request
+                {
+                    app.set_docking_camera_transform(world, (*position, *orientation), false);
+                }
+            }
             link.receiver
                 .player
                 .space_scripts
                 .retain(|r| matches!(r, crate::space_camera_script::SpaceCameraRequest::Script(_)));
-            space_state::take_script_requests(&mut app, link, session.world());
+            space_state::take_script_requests(&mut app, link, world);
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
