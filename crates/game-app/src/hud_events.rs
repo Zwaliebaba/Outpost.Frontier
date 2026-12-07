@@ -141,6 +141,10 @@ pub struct HudEvents {
     pub main: MainCommandState,
     /// The Win3D input handler's mouse state.
     pub win3d: Win3DInputState,
+    /// `KeyMapIsCommandHeld` of the strafe commands 0x85 to 0x88 as the
+    /// router sampled them before the event (the maneuver bar's strafe
+    /// release).
+    pub strafe_held: [bool; 4],
     /// The Gf script manager's face's state.
     pub gf_script: GfScriptEvents,
     /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
@@ -329,8 +333,15 @@ impl HudEvents {
 /// `Event::Handler::OnEvent` (slot 0) of the handler at `node`: the HUD's
 /// elements' ([`crate::hud::on_event`]), the ported screens' and the
 /// rich-text edit box's; false for any other node.
-fn on_event(ui: &mut Ui, node: NodeId, msg: u32, record: &HudRecord, wheel: i32) -> bool {
-    if let Some(taken) = crate::hud::on_event(ui, node, msg, record, wheel) {
+fn on_event(
+    ui: &mut Ui,
+    node: NodeId,
+    msg: u32,
+    record: &HudRecord,
+    wheel: i32,
+    strafe_held: [bool; 4],
+) -> bool {
+    if let Some(taken) = crate::hud::on_event(ui, node, msg, record, wheel, strafe_held) {
         return taken;
     }
     if ui.widget::<TypeSelect>(node).is_some() {
@@ -517,16 +528,21 @@ pub fn dispatch_serving(
         }
         taken
     };
-    let (handlers, record, win3d) = {
+    let (handlers, record, win3d, strafe_held) = {
         let events = events.borrow();
         if events.is_empty() {
             return false;
         }
-        (events.handlers(msg, mode), events.record, events.win3d)
+        (
+            events.handlers(msg, mode),
+            events.record,
+            events.win3d,
+            events.strafe_held,
+        )
     };
     if handlers.into_iter().rev().any(|handler| {
         let taken = match handler {
-            Handler::Node(node) => on_event(ui, node, msg, &record, win3d.wheel),
+            Handler::Node(node) => on_event(ui, node, msg, &record, win3d.wheel, strafe_held),
             Handler::HudCamera => {
                 let camera = std::rc::Rc::clone(&events.borrow().camera);
                 let mut camera = camera.borrow_mut();
@@ -555,7 +571,14 @@ pub fn dispatch_serving(
     let Some(cancelled) = events.borrow_mut().cancel.pop() else {
         return false;
     };
-    let _ = on_event(ui, cancelled, EVENT_CANCEL_CLOSE, &record, win3d.wheel);
+    let _ = on_event(
+        ui,
+        cancelled,
+        EVENT_CANCEL_CLOSE,
+        &record,
+        win3d.wheel,
+        strafe_held,
+    );
     served(ui, true)
 }
 
