@@ -173,6 +173,16 @@ fn catalog(text: &str) -> TextCatalog {
 /// The start-up's interface as `run` makes it: the client's catalogs, the
 /// data files, the boot windows' and the NeuroNet windows' factories, and
 /// the boot windows.
+/// The recording backend's draw packets of the frame dropped: no run
+/// reads them, and a run of thousands of frames would otherwise keep
+/// every packet (with the mounted items' models, PT14, past the test
+/// host's memory).
+fn drop_recorded_draws(engine: &Engine<RecordingBackend>) {
+    let mut device = engine.device();
+    device.backend.draws.clear();
+    device.backend.ex.draws.clear();
+}
+
 fn engine() -> Engine<RecordingBackend> {
     let mode = DisplayMode {
         width: 1024,
@@ -1638,6 +1648,7 @@ fn run_client_script(
             },
             &mut Viewer,
         );
+        drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
             frame: cx.core.frame,
             entered,
@@ -2060,6 +2071,7 @@ fn fly_probe_with(
             },
             &mut Viewer,
         );
+        drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
         if let Some(app) = states.space_app() {
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
