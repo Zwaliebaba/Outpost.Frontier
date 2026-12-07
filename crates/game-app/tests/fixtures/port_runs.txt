@@ -68,7 +68,7 @@ port-mb1   mission_banner.txt     mb1  banner-gone  space,banner-open,banner-114
 # port-mp1 is Gate G5.1's NeuroNet mission message (P5.11): Mission_01a's start save past the
 # opening's cityscape scene, whose end asks the server for a pop-up; its close sets the next
 # objective, whose banner opens with the mission-log icon's flight out of the button.
-port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-120  fade
+port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179,closed-3,closed-6,closed-9,closed-120,closed-123,closed-126,closed-129,closed-132,closed-135,closed-138,closed-141,closed-144,closed-147,closed-150,closed-180  fade
 # port-la1 is the owner's launch (PT4): mp1's path at the owner's options (bp1o's PerfOptions.ini,
 # whose skip_transition_scripts plays the launch script), then the launch from the Cityscape with a
 # roomview record (the Gf camera pool's active slot, the camera and the Gf object ship's instance)
