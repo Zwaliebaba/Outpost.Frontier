@@ -843,7 +843,7 @@ fn the_base_bars_posted_command_reaches_the_huds_registry() {
 
 /// `MissionBriefing::Update`'s first frame: no route to brief without a
 /// waypoint, or with the first path's text mad-lib 1 or 2; a route whose
-/// text names its mission is briefed (not ported, D1431).
+/// text names its mission is briefed.
 #[test]
 fn the_briefing_is_skipped_without_a_route_to_brief() {
     use crate::best_path::{BestPath, BestPathWaypoint, BestPaths};
@@ -862,6 +862,56 @@ fn the_briefing_is_skipped_without_a_route_to_brief() {
             "mad-lib {mad_lib}"
         );
     }
+}
+
+/// A route's briefing: the first frame shows the boot's parent window
+/// with the nav map in its briefing mode inside and makes the gameflow's
+/// last base the player's again; the state stays until the map asks to
+/// continue, then hides the window, clears the base and leaves for space.
+#[test]
+fn a_routes_briefing_waits_for_its_continue() {
+    use crate::best_path::{BestPath, BestPathWaypoint};
+    use crate::client_state::Environment;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let parent = crate::boot_interface::create_briefing_parent(cx.interface.ui().unwrap())
+            .expect("the parent window");
+        let link = cx.core.link.as_mut().unwrap();
+        let mut path = BestPath::default();
+        path.waypoints.push(BestPathWaypoint::default());
+        link.receiver.player.best_paths.paths.insert(1, path);
+        link.receiver.login.selected = Some(Default::default());
+        cx.core.gameflow_location_base = 7;
+        let base = |cx: &mut Cx<'_>| {
+            cx.core
+                .link
+                .as_ref()
+                .and_then(|l| l.receiver.login.selected.as_ref())
+                .map(|r| r.base_id)
+        };
+        let mut briefing = MissionBriefing::default();
+        assert!(Environment::init(&mut briefing, cx, 0));
+        assert_eq!(Environment::update(&mut briefing, cx, 0.03), 0);
+        let ui = cx.interface.ui().unwrap();
+        assert_eq!(ui.node(parent).unwrap().flags & 3, 3, "shown");
+        let map = ui.children(parent).first().copied().expect("the nav map");
+        let w = ui
+            .widget::<crate::neuronet::navmap::NeuroNetNavMap>(map)
+            .expect("the nav map");
+        assert!(w.input.briefing);
+        assert_eq!(base(cx), Some(7));
+        assert_eq!(Environment::update(&mut briefing, cx, 0.03), 0, "waits");
+        cx.core.services.borrow_mut().mission_briefing_continue = true;
+        assert_eq!(Environment::update(&mut briefing, cx, 0.03), 2);
+        assert_eq!(
+            cx.interface.ui().unwrap().node(parent).unwrap().flags & 3,
+            0
+        );
+        assert_eq!(base(cx), Some(0));
+        assert!(!cx.core.services.borrow().mission_briefing_continue);
+        assert_eq!(Environment::update(&mut briefing, cx, 0.03), 0, "idle");
+    });
 }
 
 /// A NeuroNet window's calls on the client served in the interface's

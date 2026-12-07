@@ -359,6 +359,12 @@ fn on_event(
     if ui.widget::<NnPause>(node).is_some() {
         return crate::neuronet::pause::on_event(ui, node, msg);
     }
+    if ui
+        .widget::<crate::neuronet::navmap::NeuroNetNavMap>(node)
+        .is_some()
+    {
+        return crate::neuronet::navmap::on_event(ui, node, msg);
+    }
     if ui.widget::<NnExit>(node).is_some() {
         // Either answer closes it; a quit asks the client to destroy
         // the game window.
