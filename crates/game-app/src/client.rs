@@ -450,6 +450,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// The ship view's model of the player's ship
     /// ([`ClientContext::load_ship_model`]).
     pub ship_model: Rc<crate::neuronet::ship_hardpoints::ShipModel>,
+    /// The ship dealer's package requests not yet served, with the models
+    /// loaded by hull archetype ([`ClientContext::serve_ship_packages`]).
+    pub ship_packages: Vec<(NodeId, u32)>,
+    pub ship_models:
+        std::collections::BTreeMap<u32, Rc<crate::neuronet::ship_hardpoints::ShipModel>>,
     /// The loading screen.
     pub loading_screen: LoadingScreen,
     /// What the preferences window reads of the client (its key map is the
@@ -675,6 +680,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 system_preloads: crate::system_preloads::SystemPreloads::default(),
                 nn_voice_requests: Vec::new(),
                 ship_model: Rc::default(),
+                ship_packages: Vec::new(),
+                ship_models: std::collections::BTreeMap::new(),
                 gameflow_location_base: 0,
                 loading_screen: LoadingScreen::default(),
                 preferences: PreferencesContext::default(),
@@ -953,6 +960,29 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// `GetPlayerStarSystemIdbaseline`: the player's base's system while
+    /// the player has a base (`SetPlayerBaseIdbaseline`, which the mission
+    /// briefing's `SetPlayerBase` also reaches), else the character's
+    /// system; 0 without a link.
+    fn player_star_system(&self) -> u32 {
+        let Some(link) = self.link.as_ref() else {
+            return 0;
+        };
+        let base = link
+            .receiver
+            .login
+            .selected
+            .as_ref()
+            .map_or(0, |r| r.base_id);
+        if base & 0x3fff_ffff == 0 {
+            return space_state::player_system(link);
+        }
+        self.session
+            .as_deref()
+            .and_then(|s| s.world_ref().data().universe.bases.get(&base))
+            .map_or(0, |b| b.system)
+    }
+
     fn sync_bar(&mut self, ui: &mut Ui) {
         let docked = self.location.current_base != 0;
         crate::neuronet::main_button::set_gates(
@@ -966,25 +996,7 @@ impl<C: Clock> ClientCore<'_, C> {
         );
         let base_id = self.location.current_base;
         let world = self.session.as_deref().map(|s| s.world_ref());
-        // `GetPlayerStarSystemIdbaseline`: the player's base's system while
-        // the player has a base (`SetPlayerBaseIdbaseline`, which the
-        // mission briefing's `SetPlayerBase` also reaches), else the
-        // character's system.
-        let space_system = self.link.as_ref().map_or(0, |link| {
-            let base = link
-                .receiver
-                .login
-                .selected
-                .as_ref()
-                .map_or(0, |r| r.base_id);
-            if base & 0x3fff_ffff == 0 {
-                space_state::player_system(link)
-            } else {
-                world
-                    .and_then(|w| w.data().universe.bases.get(&base))
-                    .map_or(0, |b| b.system)
-            }
-        });
+        let space_system = self.player_star_system();
         // In space, the player's ship's position (`GetPlayerObjRW`).
         let player_position = if docked {
             None
@@ -1374,6 +1386,7 @@ impl<C: Clock> ClientCore<'_, C> {
             location: (self.location.current_base, self.location.current_room),
             nn_voice_requests: &mut self.nn_voice_requests,
             rand: &mut self.location_parts.rand,
+            ship_packages: &mut self.ship_packages,
         }
     }
 }
@@ -1410,6 +1423,12 @@ pub enum ClientRequest {
         base_id: u32,
         wanted: crate::neuronet::help::GoodsWanted,
     },
+    /// The ship dealer's `ShowShipPackage(good)`: the package's hull, its
+    /// model (loaded through the engine), its first addon list and the
+    /// hull's price, handed to the window
+    /// ([`crate::neuronet::inventory::set_ship_package`]) in the frame's
+    /// model step.
+    ShipPackage { window: NodeId, good_id: u32 },
     /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
     /// `FadeIn(true)`, which the client's frame takes after the interface's
     /// update.
@@ -1560,6 +1579,9 @@ pub struct RequestParts<'p> {
     /// the in-process server's in single player, D1421): the help window's
     /// market draws.
     pub rand: &'p mut neuron_core::rng::CrtRand,
+    /// The ship dealer's package requests, served in the frame's model
+    /// step ([`ClientContext::serve_ship_packages`]).
+    pub ship_packages: &'p mut Vec<(NodeId, u32)>,
 }
 
 impl RequestParts<'_> {
@@ -1887,6 +1909,9 @@ impl RequestParts<'_> {
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
             ClientRequest::UnclaimedPress => self.unclaimed_press(ui),
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
+            ClientRequest::ShipPackage { window, good_id } => {
+                self.ship_packages.push((window, good_id));
+            }
             ClientRequest::HelpGoods {
                 window,
                 base_id,
@@ -2561,6 +2586,65 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         if self.core.ship_model.ship_arch_id == arch {
             return;
         }
+        self.core.ship_model = Rc::new(self.ship_model_of(arch));
+    }
+
+    /// The ship dealer's package requests ([`ClientRequest::ShipPackage`]):
+    /// the package and its hull (`GoodList::find_by_id`; an unknown one
+    /// answers nothing), the hull's ship archetype with its model (loaded
+    /// once per archetype), the package's first addon list as rows and
+    /// the hull's price in the current base's market, truncated.
+    fn serve_ship_packages(&mut self) {
+        let requests = std::mem::take(&mut self.core.ship_packages);
+        for (window, good_id) in requests {
+            let resolved = self.core.session.as_deref().and_then(|s| {
+                let data = s.world_ref().data();
+                let package = data.goods.find_by_id(good_id)?;
+                let hull = data.goods.find_by_id(package.hull_good_id)?;
+                let base = self.core.location.current_base;
+                let market = self.core.location.market(base);
+                let addons =
+                    crate::neuronet::panel_sources::addon_rows(data, &package.addon_low, market);
+                let price = market.map_or(0.0, |m| crate::base::market::price(m, hull.id));
+                Some((
+                    hull.ship_arch_id,
+                    addons,
+                    neuron_core::num::trunc_to_i32(f64::from(price)),
+                ))
+            });
+            let Some((arch, addons, hull_price)) = resolved else {
+                continue;
+            };
+            let model = match self.core.ship_models.get(&arch) {
+                Some(m) => Rc::clone(m),
+                None => {
+                    let m = Rc::new(self.ship_model_of(arch));
+                    self.core.ship_models.insert(arch, Rc::clone(&m));
+                    m
+                }
+            };
+            let Some(ui) = self.interface.ui() else {
+                return;
+            };
+            crate::neuronet::inventory::set_ship_package(
+                ui,
+                window,
+                crate::neuronet::inventory::ShipPackage {
+                    good_id,
+                    ship_arch_id: arch,
+                    model,
+                    addons,
+                    hull_price,
+                },
+            );
+        }
+    }
+
+    /// `ShipViewControl::LoadShip`'s model of the ship archetype `arch`
+    /// (its `DA_archetype` with its companion's material files), loaded
+    /// for its `HardpointSummary` names and destroyed, with the
+    /// archetype's legal hardpoints; without an engine, no names.
+    fn ship_model_of(&mut self, arch: u32) -> crate::neuronet::ship_hardpoints::ShipModel {
         let mut model = crate::neuronet::ship_hardpoints::ShipModel {
             ship_arch_id: arch,
             ..Default::default()
@@ -2596,7 +2680,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     engine.destroy_instance(instance);
                 });
         }
-        self.core.ship_model = Rc::new(model);
+        model
     }
 
     /// `HUD_Receiver::Update`'s comm step (not while the local server's
@@ -3235,6 +3319,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             location: (core.location.current_base, core.location.current_room),
             nn_voice_requests: &mut core.nn_voice_requests,
             rand: &mut core.location_parts.rand,
+            ship_packages: &mut core.ship_packages,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
@@ -3442,6 +3527,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.apply_dealer_buys();
         self.core.apply_equip_changes();
         self.load_ship_model();
+        self.serve_ship_packages();
         let Some(ui) = self.interface.ui() else {
             return;
         };
@@ -4484,6 +4570,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
         app.surface_hits = interface.game_option(crate::hit_effects::OPT_SURFACE_HIT_EFFECTS) != 0;
+        // The effects' walk: `GetGameOption(PARTICLEFX_LOD)` (the LOD
+        // blend of `FParticleEffect::UpdateVisibility`) and
+        // `ShouldSkipLocalServerTick()` (the frozen `TickDraw`).
+        app.effects.walk.particle_lod =
+            interface.game_option(crate::space_effects::OPT_PARTICLEFX_LOD) != 0;
+        app.effects.walk.server_paused = core.clock.skip_local_server_tick(!core.multiplayer);
         app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
@@ -5501,8 +5593,9 @@ impl MissionBriefing {
         }
         cx.core.cursor_drawn = true;
         // The player's system's `[Music] space` track; no system, no
-        // change.
-        let system = cx.core.link.as_ref().map_or(0, space_state::player_system);
+        // change. The system is the briefing base's, which
+        // `set_player_base` just made the player's (PT19).
+        let system = cx.core.player_star_system();
         let music = cx.core.session.as_deref().and_then(|s| {
             s.world_ref()
                 .data()

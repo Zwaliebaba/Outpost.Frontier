@@ -243,6 +243,10 @@ impl<B: Backend + 'static> DeformHost for StackDeform<'_, '_, B> {
         self.host.set_instance_orientation(instance, rows);
     }
 
+    fn transforms_are_bone_runtimes(&self) -> bool {
+        self.host.transforms_are_bone_runtimes()
+    }
+
     fn joint_params(&mut self, instance: Instance, index: u32) -> Vec<f32> {
         self.host.joint_params(instance, index)
     }
