@@ -1337,3 +1337,51 @@ fn a_clients_update_object_packet_reaches_sp_obj_update() {
         info.position
     );
 }
+
+/// PT12: a ship whose death drops nothing sends no `CREATELOOT`
+/// (`EqObj::drop_loot` calls `StarSystem::create_loot` only with records,
+/// `server_gameobject.cpp:2717`): in single player an NPC fighter with no
+/// equipment dies, and its observer gets the destroy and no loot.
+#[test]
+fn a_death_that_drops_nothing_sends_no_loot() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a death without loot", true, &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    join(&mut cx, 1, he02());
+    cx.world.load_system(he02());
+    cx.world.load_system_solars(he02());
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        0,
+        Vector::new(0.0, 3000.0, 90000.0),
+        Matrix::IDENTITY,
+    );
+    let npc = cx
+        .world
+        .spawn_ship(he02(), &spawn)
+        .expect("he_fighter spawns");
+    let own = fighter(&mut cx, he02(), 1, Vector::new(0.0, 3000.0, -25000.0));
+    set_ship(&mut cx, 1, own);
+    world::add_player(&mut cx, he02(), 1);
+    let _ = sink.take();
+    assert!(game_logic::objects::destroy(&mut cx, npc, 1, 0));
+    let sent = sink.take();
+    let destroys = server(&sent, |m| match m {
+        ServerMessage::DestroyObject(x) => Some(x.object_id),
+        _ => None,
+    });
+    assert!(
+        !destroys.is_empty(),
+        "the observer hears the death: {sent:?}"
+    );
+    let loot = server(&sent, |m| match m {
+        ServerMessage::CreateLoot(x) => Some(x.loot.len()),
+        _ => None,
+    });
+    assert!(loot.is_empty(), "no CREATELOOT for an empty drop: {loot:?}");
+}

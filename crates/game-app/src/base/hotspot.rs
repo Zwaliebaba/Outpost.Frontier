@@ -160,6 +160,14 @@ pub struct HotspotEntry {
     /// The root bone's world position the rectangle was made from (the
     /// oracle's `charpos`), none without a root.
     pub root: Option<[f32; 3]>,
+    /// For the oracle's `charpos` records: the placement's name
+    /// (`NameAnsi`), the hotspot's offscreen flag, the body's first bone's
+    /// engine position and orientation when the tracker was filled, and
+    /// the costume.
+    pub name: Option<Vec<u8>>,
+    pub offscreen: bool,
+    pub pose: Option<([f32; 3], [f32; 9])>,
+    pub costume: game_sim::protocol::costume::Costume,
 }
 
 /// The gameflow's hotspot tracking (`G_HoveredHotspot`,
@@ -361,6 +369,10 @@ mod tests {
             room: 0,
             script: Vec::new(),
             root: None,
+            name: None,
+            offscreen: false,
+            pose: None,
+            costume: game_sim::protocol::costume::Costume::default(),
         }
     }
 

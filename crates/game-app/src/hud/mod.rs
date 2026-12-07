@@ -905,6 +905,7 @@ pub fn apply_panel_commands(
         fires,
         voices,
         toggles: toggles_state,
+        hud_request: _,
     } = client;
     let mut out = Vec::new();
     // `GetAimPoint` of the targetable objects, where the fire commands aim.
@@ -1220,6 +1221,7 @@ pub fn apply_commands(
         ship,
         PlayerCommandState {
             voices: &mut *client.voices,
+            hud_request: &mut *client.hud_request,
             ..client
         },
     );
@@ -1247,15 +1249,12 @@ pub fn apply_commands(
             rate,
             frame_time,
             client.voices,
+            client.hud_request,
         );
         if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
             b.set_bar_state(&state);
         }
-        out.extend(
-            packets
-                .into_iter()
-                .map(|p| ToServer::Client(game_sim::protocol::ClientMessage::SetManeuver(p))),
-        );
+        out.extend(packets.into_iter().map(ToServer::Client));
     }
     let selection = ui
         .find_by_name(contact_list::NAME)
@@ -1337,6 +1336,9 @@ pub struct PlayerCommandState<'a> {
     pub voices: &'a mut Vec<(u32, bool)>,
     /// The status panel's auto-level and auto-avoidance toggles.
     pub toggles: &'a mut status::StatusToggles,
+    /// The player's ship's request callback while it is the maneuver
+    /// bar's (the receiver's [`crate::receiver::PlayerState::hud_request`]).
+    pub hud_request: &'a mut maneuver_input::HudRequestSlot,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with
