@@ -100,10 +100,9 @@ pub trait OracleHost {
         let _ = rest;
         Err("not ported yet".into())
     }
-    /// `DoCharPos`: the current room's characters counted (the C++ also
-    /// writes each one's `charpos` layout record, which the port's tests
-    /// read from the hotspot tracker instead; oracle instrumentation,
-    /// P5.9).
+    /// `DoCharPos`: each character of the current room's `charpos` layout
+    /// record (its key, script, name, engine pose, hotspot and costume;
+    /// oracle instrumentation, P5.9, PT6, PT7), and the count as the note.
     ///
     /// # Errors
     ///
