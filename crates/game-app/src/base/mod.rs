@@ -18,4 +18,5 @@ pub mod room_lights;
 pub mod room_runtime;
 pub mod room_scenes;
 pub mod scene_components;
+pub mod script_psys;
 pub mod script_sequence;
