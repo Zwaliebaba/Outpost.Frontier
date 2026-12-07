@@ -8,12 +8,13 @@
 //! format, two line breaks, the base's infocard, then the infocard map's
 //! sections the player's visit flags allow: the base's goods, which the
 //! client draws the market for ([`base_goods`], [`set_goods`]), and the
-//! extra infocard) over what its owner gives it ([`HelpInput`]), slot 23's
+//! extra infocard), in space without a target the place (the system's
+//! name, ids 0x561 and the sector, then the zone the player is in with its
+//! infocard), over what its owner gives it ([`HelpInput`]), slot 23's
 //! close (0xEF02) and `SetProperty`'s close button
 //! (`NnMainButtonOnModalOpen`). Left for later (D1161): the ship's target
-//! (`ShowObjectInfo`, and the HUD target panel's refill), the text in space
-//! (the system, the sector and the zone) and a mission-created base's
-//! infocard.
+//! (`ShowObjectInfo`, and the HUD target panel's refill) and a
+//! mission-created base's infocard.
 
 use std::collections::BTreeMap;
 
@@ -46,6 +47,8 @@ const SELECT_SOUND: &[u8] = b"ui_select_item";
 const CARD_STYLE: u16 = 0x9ca4;
 /// The docked card's first line: the base's and the system's names.
 const IDS_BASE_FORMAT: u32 = 0x55c;
+/// The space card's text between the system's name and the sector.
+const IDS_SPACE_LINE: u32 = 0x561;
 /// `G_NnTextScratchCapacity`, in characters.
 const SCRATCH_CHARS: usize = 0x1000;
 /// `kDoubleLineBreak` and `kEmptyParagraph`.
@@ -83,6 +86,14 @@ pub struct HelpInput {
     pub visit_flags: u8,
     /// The infocard map's entry of `base_ids_info` (`InfocardMapFind`).
     pub infocard: Option<InfocardMapEntry>,
+    /// In space, the player's ship's position (`GetPlayerObjRW()`'s
+    /// `get_position`); `None` docked or without a ship.
+    pub player_position: Option<Vector>,
+    /// The player's system's `NavMapScale`, `None` without a system.
+    pub nav_map_scale: Option<f32>,
+    /// The zone the player is in (`NavMapZoneAt(system, pos, 1, 0, 0)`):
+    /// its name's and its info's ids.
+    pub zone: Option<(i32, i32)>,
 }
 
 /// An entry of the infocard map (`FInfocardMapEntry`, `interface\
@@ -478,8 +489,11 @@ impl NnHelp {
         let mut card = RenderDisplayList::new();
         card.push(RdlNode::Style(CARD_STYLE));
         let input = &self.input;
-        if !input.docked || input.base_name_ids == 0 || input.system_name_ids == 0 {
-            // In space: the system, the sector and the zone (D1161).
+        if !input.docked {
+            self.space_card(ui, &mut card);
+            return card;
+        }
+        if input.base_name_ids == 0 || input.system_name_ids == 0 {
             return card;
         }
         let catalogs = ui.catalogs.as_deref();
@@ -511,6 +525,43 @@ impl NnHelp {
             }
         }
         card
+    }
+}
+
+impl NnHelp {
+    /// `Create`'s card in space without a target, with the player's ship:
+    /// the system's name, ids 0x561 and the sector
+    /// (`NavMapSectorName`), then the zone the player is in, its name
+    /// after two line breaks and its info after an empty paragraph.
+    fn space_card(&self, ui: &Ui, card: &mut RenderDisplayList) {
+        let input = &self.input;
+        let Some(position) = input.player_position else {
+            return;
+        };
+        let catalogs = ui.catalogs.as_deref();
+        let mut line = ids_text(
+            catalogs,
+            input.system_name_ids.cast_unsigned(),
+            SCRATCH_CHARS,
+        );
+        line.extend(ids_text(catalogs, IDS_SPACE_LINE, SCRATCH_CHARS));
+        line.extend(super::navmap::sector_name(
+            ui,
+            position,
+            input.nav_map_scale,
+        ));
+        append_text_maybe_markup(card, &line, false);
+        if let Some((name, info)) = input.zone {
+            let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+            append_text_maybe_markup(card, &utf16(DOUBLE_LINE_BREAK), false);
+            if let Some(c) = catalogs {
+                let _ = load_ids(card, c, name.cast_unsigned());
+            }
+            append_text_maybe_markup(card, &utf16(EMPTY_PARAGRAPH), false);
+            if let Some(c) = catalogs {
+                let _ = load_ids(card, c, info.cast_unsigned());
+            }
+        }
     }
 }
 
@@ -666,6 +717,78 @@ mod tests {
         let objects = [object(7, 0, 0), object(0, 7, 20)];
         assert_eq!(base_info(&objects, 7), 20);
         assert_eq!(base_info(&objects, 8), 0);
+    }
+
+    /// The card's text runs, joined.
+    fn card_text(card: &RenderDisplayList) -> String {
+        card.nodes
+            .iter()
+            .filter_map(|n| match n {
+                RdlNode::Text(t) | RdlNode::TextPtr(t) => Some(String::from_utf16_lossy(t)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// In space the card names the system, the sector and the zone the
+    /// player is in (`nn_help.cpp:514-545`); without the player's ship it
+    /// is empty.
+    #[test]
+    fn in_space_the_card_names_the_system_the_sector_and_the_zone() {
+        use neuron_client::ui::widescreen::Surface;
+        use neuron_core::catalog::{TextCatalog, TextCatalogs};
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut catalog = TextCatalog::new();
+        let mut add = |ids: u32, text: &str| {
+            catalog
+                .add_string(u16::try_from(ids).unwrap(), text.encode_utf16().collect())
+                .unwrap();
+        };
+        add(IDS_SPACE_LINE, " System, ");
+        add(0x54d, "Sector %s%s");
+        for n in 0..9 {
+            add(0x515 + n, &(n + 1).to_string());
+            add(
+                0x506 + n,
+                &char::from(b'A' + u8::try_from(n).unwrap()).to_string(),
+            );
+        }
+        add(1, "New York");
+        add(20, "Badlands");
+        add(21, "Dust.");
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(catalog));
+        ui.catalogs = Some(std::rc::Rc::new(catalogs));
+
+        let mut help = NnHelp {
+            input: HelpInput {
+                system_name_ids: 1,
+                player_position: Some(Vector {
+                    x: 40_000.0,
+                    y: 0.0,
+                    z: -40_000.0,
+                }),
+                ..HelpInput::default()
+            },
+            ..NnHelp::default()
+        };
+        assert_eq!(
+            card_text(&help.docked_card(&ui)),
+            "New York System, Sector 3F"
+        );
+        // The map's scale scales the position before the bands.
+        help.input.nav_map_scale = Some(0.5);
+        assert_eq!(
+            card_text(&help.docked_card(&ui)),
+            "New York System, Sector 4E"
+        );
+        help.input.zone = Some((20, 21));
+        assert_eq!(
+            card_text(&help.docked_card(&ui)),
+            "New York System, Sector 4E  BadlandsDust."
+        );
+        help.input.player_position = None;
+        assert_eq!(card_text(&help.docked_card(&ui)), "");
     }
 
     #[test]

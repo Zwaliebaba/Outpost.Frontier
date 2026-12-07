@@ -992,6 +992,60 @@ fn the_trader_rooms_conversation_is_heard() {
     );
 }
 
+/// The room characters' own lighting (PT6, `RoomControlLightObject`):
+/// `basic_play.txt` to the first frame a room character is drawn with its
+/// lighting, in Sinclair's arrival scene. Its story characters (Trent,
+/// Syd, the medics) are spawned with `LIT_DYNAMIC` only, so `SetFlags`
+/// leaves them lit but not "visible": `ApplyObjectLighting` gives them a
+/// black ambient and the room's nearest lights, where the room pass's
+/// white ambient lit them before.
+#[test]
+fn the_room_characters_take_their_lighting() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("character-lighting");
+    let mut judged = None;
+    let longer = |text: String| text.replace("\nquit", "\nwait 400\nquit");
+    drive_with(
+        "basic_play.txt",
+        longer,
+        false,
+        &user,
+        CIGARETTE_FRAME,
+        &mut |cx, drawn| {
+            if drawn.report.room_lit_characters == 0 {
+                return false;
+            }
+            judged = Some((
+                cx.core.frame,
+                drawn.report.room_lit_characters,
+                cx.interface.room_character_draws(),
+            ));
+            true
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    let (frame, lit, draws) = judged.expect("a room character is drawn with its own lighting");
+    for d in &draws {
+        println!(
+            "frame {frame}: body {:?} fog {} lighting {:?}",
+            d.body,
+            d.fog,
+            d.lighting.as_ref().map(|l| (l.ambient, l.lights.len()))
+        );
+    }
+    assert_eq!(lit, draws.len(), "each drawn character has its lighting");
+    assert!(
+        draws.iter().any(|d| d
+            .lighting
+            .as_ref()
+            .is_some_and(|l| l.ambient & 0x00ff_ffff == 0 && !l.lights.is_empty())),
+        "a story character is lit by the room's lights on a black ambient: {draws:?}"
+    );
+}
+
 /// The trader test's last frame: the click on the character is at about
 /// 6400 and his conversation lasts about 15 s.
 const TRADER_LAST_FRAME: u32 = 7400;
