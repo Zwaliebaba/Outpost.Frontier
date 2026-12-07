@@ -3111,6 +3111,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             &mut core.oracle_fire,
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         let mut parts = RequestParts {
@@ -3154,6 +3155,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 server_tick_paused,
                 gates: None,
                 serve: Some(&mut serve),
+                room_view: room_view.clone(),
             });
         });
         let frame = run.script.frame();
@@ -5488,4 +5490,32 @@ fn apply_flash_fades(
             FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
+}
+
+/// The oracle's `roomview` state (PT4) in a base: the Gf camera pool's
+/// active slot and the player ship's instance while a script's
+/// `PlayerShip` compound drives it; none in space.
+fn oracle_room_view(
+    parts: &crate::base::location_host::LocationParts,
+    base: u32,
+) -> Option<crate::oracle::script::RoomView> {
+    if base == 0 {
+        return None;
+    }
+    let pool = parts.sequences.pool.borrow();
+    let camera = usize::try_from(pool.active)
+        .ok()
+        .and_then(|a| pool.slots.get(a))
+        .map(|s| (s.pos, s.orient, s.half_fov_x));
+    let ship = parts
+        .sequences
+        .sequences()
+        .flat_map(|(_, s)| s.entries.iter())
+        .filter_map(|e| e.script.as_ref())
+        .find_map(|script| script.player_ship_pose());
+    Some(crate::oracle::script::RoomView {
+        slot: pool.active,
+        camera,
+        ship,
+    })
 }

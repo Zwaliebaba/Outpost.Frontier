@@ -54,7 +54,7 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-o1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1' || '' }}
 
 jobs:
   client:
@@ -518,6 +518,10 @@ jobs:
           # save again, run past the opening's cityscape scene, whose end asks for the pop-up.
           MissionSave 'Mission_01a' 1
           $result += RunOracle 'mp1' 'mission_popup.txt' 'none'
+          # The launch from the same start save (PT4): mp1's path, then the launch with a roomview
+          # record every 15 frames and a dump every 60.
+          MissionSave 'Mission_01a' 1
+          $result += RunOracle 'la1' 'mission_launch.txt' 'none'
           # FreeSave (sn1, D2023): the base's save with no story mission (StoryInfo Mission =
           # No_Mission, the next chapter's worth out of reach, so no mission clamps the
           # population), moved to space in he01 at $Pos with the new player's ship from the run
@@ -959,7 +963,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 3500 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 750; 'port-o1' = 3500 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

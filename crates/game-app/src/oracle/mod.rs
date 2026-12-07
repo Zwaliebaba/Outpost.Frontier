@@ -245,6 +245,8 @@ pub struct ClientHost<'a> {
     /// line, and a command's after each handler, as the reference's window
     /// made the call inside the line's.
     pub serve: Option<&'a mut crate::client::ServeFx<'a>>,
+    /// The `roomview` command's state, taken before the frame's lines.
+    pub room_view: Option<script::RoomView>,
 }
 
 impl ClientHost<'_> {
@@ -359,6 +361,9 @@ impl ClientHost<'_> {
 }
 
 impl script::OracleHost for ClientHost<'_> {
+    fn room_view(&mut self) -> Option<script::RoomView> {
+        self.room_view.clone()
+    }
     /// `TakeShot`: `PrintScreen` into `<out>\\<name>`; false when the
     /// renderer made no file or it could not be written.
     fn take_shot(&mut self, name: &str) -> bool {
@@ -516,6 +521,7 @@ mod tests {
             server_tick_paused: false,
             gates: None,
             serve: None,
+            room_view: None,
         })
     }
 

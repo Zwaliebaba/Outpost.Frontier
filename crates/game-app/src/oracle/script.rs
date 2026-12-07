@@ -48,8 +48,27 @@ pub fn run_relative_path<'a>(path: &'a [u8], cwd: Option<&[u8]>) -> &'a [u8] {
     }
 }
 
+/// The `roomview` record's state (oracle instrumentation, PT4): the Gf
+/// camera pool's active slot with its camera's position, orientation and
+/// half field of view, and the player ship's instance pose while a script's
+/// `PlayerShip` compound drives it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoomView {
+    /// `G_GfCameraPool.ActiveIndex`, -1 for none.
+    pub slot: i32,
+    /// The active slot's position, orientation (row-major) and half field
+    /// of view.
+    pub camera: Option<([f32; 3], [f32; 9], f32)>,
+    /// The player ship's instance position and orientation.
+    pub ship: Option<([f32; 3], [f32; 9])>,
+}
+
 /// What the script's commands need from the client.
 pub trait OracleHost {
+    /// The `roomview` command's state; none outside a base (the default).
+    fn room_view(&mut self) -> Option<RoomView> {
+        None
+    }
     /// `TakeShot(label)`: the screenshot `name` (`shot_NNNN_<label>.bmp`);
     /// false when it failed.
     fn take_shot(&mut self, name: &str) -> bool;
@@ -573,6 +592,25 @@ impl OracleScript {
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
+            "roomview" => {
+                // `DoRoomView(label)` (PT4): the camera pool's active slot
+                // and the player ship's instance, into the layout stream.
+                let view = host.room_view().unwrap_or(RoomView {
+                    slot: -1,
+                    ..RoomView::default()
+                });
+                let mut j = self.head("roomview");
+                j.str("label", rest).int("slot", view.slot);
+                if let Some((pos, orient, fov)) = view.camera {
+                    j.float_array("cpos", &pos)
+                        .float_array("corient", &orient)
+                        .float("fov", fov);
+                }
+                if let Some((pos, orient)) = view.ship {
+                    j.float_array("ipos", &pos).float_array("iorient", &orient);
+                }
+                self.scene_dumps.push(j.finish());
+            }
             "command" => {
                 let result = host.command(rest);
                 // `DoCommand` writes its gates before the command's script
@@ -907,6 +945,61 @@ mod tests {
             [
                 r#"{"frame":0,"rec":"start","version":1,"script":"a\\menu_walk.txt","out":"out","lines":4,"frame_seconds":"3fa1111111111111","seed":1330790723,"settle_frames":30}"#
             ]
+        );
+    }
+
+    /// `roomview` writes the camera pool's active slot and the ship's
+    /// instance (PT4); outside a base only the slot, -1.
+    #[test]
+    fn a_room_view_writes_the_active_camera_and_the_ship() {
+        struct Viewed;
+        impl OracleHost for Viewed {
+            fn room_view(&mut self) -> Option<RoomView> {
+                Some(RoomView {
+                    slot: 3,
+                    camera: Some((
+                        [1.0, 2.0, 3.0],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                        20.0,
+                    )),
+                    ship: Some((
+                        [4.0, 5.0, 6.0],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                    )),
+                })
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let mut s = OracleScript::start("roomview pad\nwait 1\nroomview gone\n", "s", "o");
+        s.frame_tick(&mut Viewed);
+        s.frame_tick(&mut Host::default());
+        let lines = s.scene_dumps();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with(r#"{"frame":1,"rec":"roomview","label":"pad","slot":3,"cpos":["#),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(r#""fov":"#) && lines[0].contains(r#""iorient":["#));
+        assert!(
+            lines[1].ends_with(r#""label":"gone","slot":-1}"#),
+            "{}",
+            lines[1]
         );
     }
 

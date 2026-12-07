@@ -984,6 +984,19 @@ impl GfScript {
         self.scene.as_ref()
     }
 
+    /// The world pose of the instance a `PlayerShip` compound (category 1)
+    /// drives, when the script has one (the oracle's `roomview` record).
+    #[must_use]
+    pub fn player_ship_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+        self.spawned
+            .iter()
+            .flatten()
+            .find_map(|o| match &o.borrow().kind {
+                ComponentKind::Compound(k) if k.category == 1 => k.instance_pose(),
+                _ => None,
+            })
+    }
+
     /// The instances of the script's props that are detached
     /// (`FObjectProp::bDetached`, set by the hardpoint connections): their
     /// own draw and their teardown leave them alone.

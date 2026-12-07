@@ -1363,7 +1363,7 @@ impl Compound {
 
     /// The instance's world pose (`GetInstancePosition`,
     /// `GetInstanceOrientation`).
-    fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+    pub(crate) fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
         let scene = self.scene.as_ref()?;
         let p = scene.instance_position(self.instance);
         let o = scene.instance_orientation(self.instance);

@@ -116,6 +116,8 @@
 #include "gf_character_object.h"   // FCharacterObject (the clickchar command)
 #include "gf_hotspot.h"            // FHotspot::ScreenRect (the clickchar command)
 #include "room_control.h"          // GetRoomObjectList, GetRoomRuntimeRoomId (clickchar)
+#include "gf_object_ship.h"        // GfObjectShip (the roomview command)
+#include "gf_script.h"             // G_GfCameraPool (the roomview command)
 
 #include "NeuronRuntime.h"
 #include "common_csys.h"           // Csys
@@ -538,6 +540,34 @@ namespace
                 J.Int("toggle", Toggle->ToggleState);
             Session(J);
         }
+    }
+
+    // Oracle instrumentation (PT4, the owner's launch roll): the `roomview` command's record in
+    // a base (with the Gf object ship): the Gf camera pool's active slot with its position,
+    // orientation and half field of view, and the player ship's instance position and
+    // orientation; outside a base only the slot, -1.
+    void WriteRoomView(std::string const& Label)
+    {
+        FObjectShip* const Ship = GfObjectShip();
+        int const Active = Ship != nullptr ? G_GfCameraPool.ActiveIndex : -1;
+        FOracleJson J;
+        Head(J, "roomview");
+        J.Str("label", Label.c_str());
+        J.Int("slot", Active);
+        if (Active >= 0)
+        {
+            FGfCameraSlot const& Slot = G_GfCameraPool.Slots[Active];
+            J.FloatArray("cpos", Slot.Pos, 3);
+            J.FloatArray("corient", Slot.Orient, 9);
+            J.Float("fov", Slot.HalfFovXDeg);
+        }
+        if (Ship != nullptr && Ship->GetEngineInstance() != nullptr)
+        {
+            void* const Instance = Ship->GetEngineInstance();
+            J.FloatArray("ipos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+            J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+        }
+        OracleWriteRecord(kOracleLayout, J.Finish());
     }
 
     void Dump(std::string const& Label, bool bTree, bool bShot, char const* Cause)
@@ -1061,6 +1091,11 @@ namespace
         if (Command == "shot")
         {
             Dump(Rest, false, true, "script");
+            return true;
+        }
+        if (Command == "roomview")
+        {
+            WriteRoomView(Rest);
             return true;
         }
         if (Command == "command")
