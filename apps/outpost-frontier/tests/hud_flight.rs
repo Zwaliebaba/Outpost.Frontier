@@ -35,6 +35,7 @@ use game_app::oracle::OracleRun;
 use game_app::oracle::compare;
 use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
 use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
+use game_app::space_camera_third::ChaseSolveTrace;
 use game_app::timing::ClientTiming;
 use game_logic::startup::LocalStartupInfo;
 use neuron_client::engine::{Engine, EngineConfig, FrameInput};
@@ -82,11 +83,10 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
 /// t1's shared `rand` sequence is the C++'s draw for draw (judged,
-/// `FlightRun::shared_rand`), and the dock maneuver's cruise engages at the
-/// C++'s frame (857); the reticle's range label's place stays masked
-/// (D2007).
-const HUD_MASKS: &[(&str, &str, &str, &str)] =
-    &[("maneuver-dock", "ReticleRangeText", "pos", "D2007")];
+/// `FlightRun::shared_rand`), the dock maneuver's cruise engages at the
+/// C++'s frame (857), and the chase camera lags as the C++'s (its ship
+/// companion's default slerp multiplier, D2007): no mask is left.
+const HUD_MASKS: &[(&str, &str, &str, &str)] = &[];
 
 /// One run of the whole client against the C++ client's: the oracle
 /// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
@@ -471,6 +471,128 @@ fn report_behavior(run_dir: &Path, ours: &[(u32, ManagerState)]) {
     };
     show("C++", &cpp);
     show("port", ours);
+}
+
+/// A chase solve's fields by name, each as its floats' bits.
+type ChaseFields = Vec<(&'static str, Vec<u32>)>;
+
+/// The fields of a chase solve in the `chasecam` record's order, as bits.
+fn chase_fields(t: &ChaseSolveTrace) -> ChaseFields {
+    let v = |v: neuron_core::math::Vector| vec![v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+    vec![
+        ("reset", vec![u32::from(t.reset)]),
+        ("dt", vec![t.dt.to_bits()]),
+        ("speed", vec![t.speed.to_bits()]),
+        ("ship", v(t.ship)),
+        ("slack", vec![t.slack.to_bits()]),
+        ("look", vec![t.look.to_bits()]),
+        ("throttle", v(t.throttle)),
+        ("local", v(t.local)),
+        ("angle", vec![t.angle.to_bits()]),
+        ("fraction", vec![t.fraction.to_bits()]),
+        ("rate", vec![t.rate.to_bits()]),
+        ("pos", v(t.pos)),
+    ]
+}
+
+/// A `chasecam` record of the C++ run's `server.jsonl` as its frame and
+/// [`chase_fields`]' list.
+fn parse_chase(line: &str) -> Option<(u32, ChaseFields)> {
+    let after = |key: &str| {
+        let pattern = format!("\"{key}\":");
+        line.find(&pattern).map(|at| &line[at + pattern.len()..])
+    };
+    let hex = |text: &str| -> Vec<u32> {
+        text.split('"')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|h| u32::from_str_radix(h, 16).ok())
+            .collect()
+    };
+    let field = |key: &'static str| -> Option<(&'static str, Vec<u32>)> {
+        let v = after(key)?;
+        if key == "reset" {
+            return Some((key, vec![u32::from(v.starts_with("true"))]));
+        }
+        let end = if v.starts_with('[') {
+            v.find(']')? + 1
+        } else {
+            v[1..].find('"')? + 2
+        };
+        Some((key, hex(&v[..end])))
+    };
+    let frame = after("frame")?;
+    let frame = frame[..frame.find(',')?].parse().ok()?;
+    let keys = [
+        "reset", "dt", "speed", "ship", "slack", "look", "throttle", "local", "angle", "fraction",
+        "rate", "pos",
+    ];
+    Some((frame, keys.iter().map(|k| field(k)).collect::<Option<_>>()?))
+}
+
+/// The chase camera's solves (`chasecam`, D2007) against the C++ run's:
+/// the first record that differs, with its frame and differing fields, and
+/// the records around it, reported and not judged. Nothing when the C++
+/// run has none.
+fn report_chase(run_dir: &Path, ours: &[(u32, ChaseSolveTrace)]) {
+    let cpp: Vec<_> = lines(run_dir, "server.jsonl")
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"chasecam\""))
+        .filter_map(|l| parse_chase(l))
+        .collect();
+    if cpp.is_empty() {
+        println!("chasecam: the C++ run has no chasecam records");
+        return;
+    }
+    let ours: Vec<_> = ours.iter().map(|(f, t)| (*f, chase_fields(t))).collect();
+    println!(
+        "chasecam: {} C++ records, {} port records",
+        cpp.len(),
+        ours.len()
+    );
+    // The records are paired in order; a constant shift of their frames
+    // (the camera's attach a frame apart) is reported once.
+    if let (Some(c), Some(p)) = (cpp.first(), ours.first()) {
+        println!(
+            "chasecam: the first solve at frame {} (C++) and {} (port)",
+            c.0, p.0
+        );
+    }
+    let Some(first) = cpp.iter().zip(&ours).position(|(c, p)| c.1 != p.1) else {
+        println!(
+            "chasecam: the first {} records' fields are equal",
+            cpp.len().min(ours.len())
+        );
+        return;
+    };
+    let show = |(f, fields): &(u32, ChaseFields)| {
+        let text: Vec<String> = fields
+            .iter()
+            .map(|(k, bits)| {
+                let values: Vec<String> = bits
+                    .iter()
+                    .map(|b| format!("{}", f32::from_bits(*b)))
+                    .collect();
+                format!("{k} {}", values.join(","))
+            })
+            .collect();
+        format!("frame {f}: {}", text.join(" "))
+    };
+    let (c, p) = (&cpp[first], &ours[first]);
+    let differing: Vec<&str> =
+        c.1.iter()
+            .zip(&p.1)
+            .filter(|(a, b)| a != b)
+            .map(|(a, _)| a.0)
+            .collect();
+    println!(
+        "chasecam: record {first} is the first to differ (C++ frame {}, port frame {}): {differing:?}",
+        c.0, p.0
+    );
+    for i in first.saturating_sub(3)..(first + 4).min(cpp.len()).min(ours.len()) {
+        println!("chasecam C++  {}", show(&cpp[i]));
+        println!("chasecam port {}", show(&ours[i]));
+    }
 }
 
 /// The cruise records of the C++ run's `server.jsonl` (`OracleCruise`)
@@ -1224,6 +1346,7 @@ fn run_flight(spec: &FlightRun) {
     neuron_core::rng::log_draws(false);
     let _ = report_cruise(&run_dir, &run.cruise);
     report_behavior(&run_dir, &run.behavior);
+    report_chase(&run_dir, &run.chase);
     if let Some(label) = spec.shared_rand {
         let until = lines(&run_dir, "session.jsonl")
             .iter()
@@ -1450,6 +1573,9 @@ struct ClientRun {
     /// The player's behaviour manager states, each with the frame it
     /// begins (the C++ oracle's `behavior` record, `OracleBehavior`).
     behavior: Vec<(u32, ManagerState)>,
+    /// The chase camera's solves, each with its frame (the C++ oracle's
+    /// `chasecam` record, D2007).
+    chase: Vec<(u32, ChaseSolveTrace)>,
     /// The frames after which the Gf script manager's face was registered
     /// for `USER_CANCEL`.
     script_events: Vec<u32>,
@@ -1602,6 +1728,7 @@ fn run_client_script(
     };
     let mut cruise = Vec::new();
     let mut behavior = Vec::new();
+    let mut chase = Vec::new();
     let mut script_events = Vec::new();
     let mut seen = Vec::new();
     while !cx.core.quit_posted && cx.core.frame < max_frames {
@@ -1620,6 +1747,13 @@ fn run_client_script(
         }
         let fade_before = cx.core.cinema.fade.level;
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        // The chase camera's solve of this frame (`chasecam`, D2007).
+        if let Some(trace) = states
+            .space_app()
+            .and_then(|app| app.third_person.trace.take())
+        {
+            chase.push((cx.core.frame, trace));
+        }
         if cx
             .core
             .events
@@ -1694,6 +1828,7 @@ fn run_client_script(
         no_server_notify: cx.core.location.no_server_notify,
         cruise,
         behavior,
+        chase,
         script_events,
         layout: run.layout.clone(),
         frames: seen,
@@ -2596,4 +2731,39 @@ fn player_pose(
     let p = world.get(ship)?.engine.position;
     let directive = world.behavior_manager(ship)?.state.directive;
     Some(([p.x, p.y, p.z], directive))
+}
+
+/// A `chasecam` line as the C++ oracle writes it (`FOracleJson`'s hex
+/// floats) reads back as the port's trace's fields.
+#[test]
+fn a_chasecam_record_reads_as_the_ports_trace() {
+    use neuron_core::math::Vector;
+    let t = ChaseSolveTrace {
+        reset: false,
+        dt: 1.0 / 30.0,
+        speed: 80.5,
+        ship: Vector::new(-33354.484, -3.176, -26369.295),
+        slack: 0.25,
+        look: 4.275,
+        throttle: Vector::new(0.1, -0.5, 0.0),
+        local: Vector::new(0.2, -0.4, 0.01),
+        angle: 0.03,
+        fraction: 0.7,
+        rate: 0.9,
+        pos: Vector::new(-33305.93, 14.885, -26375.555),
+    };
+    let fields = chase_fields(&t);
+    let mut line = String::from("{\"frame\":911,\"rec\":\"chasecam\"");
+    for (k, bits) in &fields {
+        if *k == "reset" {
+            line += &format!(",\"{k}\":{}", bits[0] == 1);
+        } else if bits.len() == 1 {
+            line += &format!(",\"{k}\":\"{:08x}\"", bits[0]);
+        } else {
+            let items: Vec<String> = bits.iter().map(|b| format!("\"{b:08x}\"")).collect();
+            line += &format!(",\"{k}\":[{}]", items.join(","));
+        }
+    }
+    line += "}";
+    assert_eq!(parse_chase(&line), Some((911, fields)));
 }

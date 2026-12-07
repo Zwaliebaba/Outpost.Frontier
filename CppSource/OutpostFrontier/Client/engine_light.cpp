@@ -1115,6 +1115,15 @@ bool EngineLightApplyNearby(FEngineLight* Light, ICamera* Camera, float const* P
     return bLit;
 }
 
+unsigned EngineLightOracleRegistered(FD3dLight8 const** Out, unsigned Max)
+{
+    unsigned Count = 0;
+    for (FEngineLight const* Light = G_LightListHead; Light != nullptr && Count < Max;
+         Light = ListNext(Light))
+        Out[Count++] = &Light->D3d;
+    return Count;
+}
+
 void EngineLightClearRegisteredList()
 {
     // .

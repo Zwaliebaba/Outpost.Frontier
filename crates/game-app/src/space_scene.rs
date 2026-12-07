@@ -412,6 +412,10 @@ pub struct SpaceScene {
     pub envmap_slot: f32,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
+    /// The last update's lighting of each drawn object, with
+    /// [`SpaceScene::record`] on: its id, the radius the lights were
+    /// collected with and the lighting (the oracle's `objlight`, PT15).
+    pub light_notes: Vec<(u32, f32, ModelLighting)>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
     layers: [Layer; 3],
     /// `CurrentQuality`.
@@ -471,6 +475,7 @@ impl Default for SpaceScene {
             debris_out_of_view: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
+            light_notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
@@ -733,6 +738,7 @@ impl SpaceScene {
         let options = frame.options;
         let mut seen = Vec::new();
         self.notes.clear();
+        self.light_notes.clear();
         self.debris_out_of_view.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
@@ -1058,7 +1064,13 @@ impl SpaceScene {
                     entry
                         .cloaked
                         .map(|bits| (f32::from_bits(bits), cloak_override)),
+                    &self.lods,
+                    self.lod_globals,
                 );
+                if self.record {
+                    self.light_notes
+                        .push((object.id, entry.extent, lighting.clone()));
+                }
                 models.set_model_lighting(model, Some(lighting));
             }
             for item in &mut entry.equipment {
@@ -1170,6 +1182,8 @@ fn sync_equipment(
     pass: Option<(neuron_client::engine::ModelPass, f32)>,
     lighting: &ModelLighting,
     cloak: Option<(f32, bool)>,
+    lods: &crate::arch_lod::ArchLodDb,
+    lod_globals: (bool, f32),
 ) {
     let wanted = frame.view.equipment_models(object);
     let same = |d: &EquipmentDraw, w: &crate::objects::EquipmentModel| {
@@ -1185,6 +1199,22 @@ fn sync_equipment(
     for w in &wanted {
         if !items.iter().any(|d| same(d, w)) {
             let model = models.create_model_with_materials(&w.file, &w.materials);
+            // `RecomputeLodPick` on the item's companion: its archetype's
+            // ranges onto the model's parts, not a solar or a ship (the root
+            // selection's flag 0).
+            if let (Some(m), Some(lod)) = (model, lods.archetypes.get(&w.archetype))
+                && !lod.nodes.is_empty()
+            {
+                let context = lod.context(lod_globals);
+                let mut pick = -1.0;
+                for (part, handle, count) in models.model_lod_parts(m) {
+                    if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
+                        for (level, near, far) in applied.ranges {
+                            models.set_archetype_lod_range(handle, level, near, far, 0);
+                        }
+                    }
+                }
+            }
             items.push(EquipmentDraw {
                 id: w.id,
                 archetype: w.archetype,
@@ -1339,6 +1369,7 @@ mod tests {
         cloaks: Vec<(usize, Option<f32>, bool)>,
         envmaps: Vec<(usize, Option<Vec<u8>>)>,
         joints: BTreeMap<usize, Vec<Vec<f32>>>,
+        lod_flags: Vec<(i32, u32)>,
     }
 
     impl SceneModels for Models {
@@ -1415,9 +1446,12 @@ mod tests {
             level: i32,
             near: f32,
             far: f32,
-            _: u32,
+            flags: u32,
         ) {
             self.lod_ranges.push((handle, level, near, far));
+            if !self.lod_flags.contains(&(handle, flags)) {
+                self.lod_flags.push((handle, flags));
+            }
         }
     }
 
@@ -1629,8 +1663,22 @@ mod tests {
         let mut objects = ClientObjects::default();
         let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
         let mut scene = SpaceScene::default();
+        // The pod's archetype (1004) has LOD ranges: its model's parts take
+        // them, with the root selection of a non-solar, non-ship (0).
+        let mut reader = neuron_core::ini::IniReader::new();
+        let text = b"[CargoPod]\nnickname = pod\nLODranges = 0, 1500\n".to_vec();
+        assert!(reader.open(b"select_equip.ini", text));
+        let mut db = crate::arch_lod::ArchLodDb::default();
+        db.read(&mut reader);
+        let lod = db.archetypes.values().next().cloned().expect("lod");
+        scene.lods.archetypes.insert(1004, lod);
         let mut models = Models::default();
         scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(
+            models.lod_flags,
+            [(102, 0)],
+            "the pod's model (2), handle 102, flag 0"
+        );
         assert_eq!(
             models.made,
             [

@@ -771,6 +771,15 @@ impl ClientLocationHost<'_> {
                 };
                 let shared = Rc::new(RefCell::new(object));
                 start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
+                // `OracleOnScriptSpawn`: the own script's spawn, as the
+                // character's `Load` made it.
+                if let Some((lines, frame)) = self.layout.as_mut()
+                    && let Some(id) = shared.borrow().own_script
+                    && let Some(entry) = self.sequences.sequence(id).and_then(|s| s.current_entry())
+                {
+                    let pool = self.sequences.pool.borrow();
+                    lines.extend(script_spawn_lines(*frame, entry, &pool));
+                }
                 match slot {
                     Some(s) => runtime.character_objects[s] = Some(shared),
                     None => {
@@ -2282,7 +2291,21 @@ impl LocationHost for ClientLocationHost<'_> {
                 rand: Some(self.rand),
             };
             for character in &characters {
+                let before = character.borrow().own_script;
                 update_character(character, options_on, self.sequences, &mut cx);
+                // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
+                // made spawned (a live one's `RestartCurrent` spawns
+                // nothing).
+                let after = character.borrow().own_script;
+                if after != before
+                    && let Some((lines, frame)) = self.layout.as_mut()
+                    && let Some(entry) = after
+                        .and_then(|id| self.sequences.sequence(id))
+                        .and_then(|s| s.current_entry())
+                {
+                    let pool = self.sequences.pool.borrow();
+                    lines.extend(script_spawn_lines(*frame, entry, &pool));
+                }
             }
             for r in std::mem::take(&mut host.character_scripts) {
                 if let Some(runtime) = self.runtimes.get_mut(&r) {
