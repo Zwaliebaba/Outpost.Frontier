@@ -1982,6 +1982,13 @@ fn fly_probe_with(
         .jump_effect_path
         .clone_from(&config.jump_effect);
     let mut states = client_states();
+    if std::env::var("PROBE_OWNER").is_ok() {
+        let mut perf = game_app::perf_options::PerfOptions::default();
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/game-app/tests/fixtures/owner_perf_options.ini");
+        let _ = perf.load(fs::read(file).ok(), None);
+        cx.set_perf_options(perf);
+    }
     if let Ok(v) = std::env::var("PROBE_RTC") {
         let i = game_app::perf_options::PerfOptions::find(b"rtc_performance").unwrap();
         let _ = cx.core.preferences.perf.set_value(i, v.parse().unwrap());
@@ -2053,6 +2060,49 @@ fn fly_probe_with(
             std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
         }
         tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+        if name == "m01-bar" && (3708..3730).contains(&cx.core.frame) {
+            let room = cx.core.location.current_room;
+            if let Some(rt) = cx.core.location_parts.runtimes.get(&room) {
+                for c in rt.character_objects.iter().flatten() {
+                    let c = c.borrow();
+                    if c.props.key == 7 {
+                        let b = c.lod.body.and_then(|b| cx.interface.deformable_bounds(b));
+                        println!(
+                            "  player f{} state {} bounds {:?} seqs {}",
+                            cx.core.frame,
+                            c.script_state,
+                            b.map(|b| b.1),
+                            cx.core.location_parts.sequences.sequences().count()
+                        );
+                    }
+                }
+            }
+        }
+        if name == "m01-bar" && [3700u32, 3720, 3870].contains(&cx.core.frame) {
+            let room = cx.core.location.current_room;
+            if let Some(rt) = cx.core.location_parts.runtimes.get(&room) {
+                let mut cam = rt.camera;
+                let view = cam.view_transform();
+                let chars: Vec<_> = rt.character_objects.iter().flatten().cloned().collect();
+                for c in chars {
+                    let c = c.borrow();
+                    let bounds = c.lod.body.and_then(|b| cx.interface.deformable_bounds(b));
+                    let class = bounds.map(|(r, centre)| {
+                        use neuron_client::render::appearance::Camera as _;
+                        cam.classify_sphere(
+                            neuron_client::render::deformable::math::transform_xform12(
+                                &view, &centre,
+                            ),
+                            r,
+                        )
+                    });
+                    println!(
+                        "  char f{} key {} state {} body {:?} bounds {:?} class {:?}",
+                        cx.core.frame, c.props.key, c.script_state, c.lod.body, bounds, class
+                    );
+                }
+            }
+        }
         if name == "m01-bar" && [3600u32, 3720, 3870].contains(&cx.core.frame) {
             let room = cx.core.location.current_room;
             if let Some(rt) = cx.core.location_parts.runtimes.get(&room) {

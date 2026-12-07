@@ -2292,6 +2292,12 @@ impl ScriptSequence {
             && let Some(save) = self.player.as_ref()
         {
             let mut c = save.character.borrow_mut();
+            if std::env::var("POSE_TRACE").is_ok() {
+                eprintln!(
+                    "RESTORE seq {:?} key {} pos {:?}",
+                    self.id, c.props.key, save.frame.pos
+                );
+            }
             if let Some(body) = c.lod.body {
                 let mut deforms = self.deforms.borrow_mut();
                 deforms.push(DeformCommand {

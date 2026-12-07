@@ -924,6 +924,16 @@ impl ClientLocationHost<'_> {
         for c in commands {
             match c.motion {
                 None => {
+                    if std::env::var("POSE_TRACE").is_ok()
+                        && format!("{:?}", c.body) == "DeformableId(0)"
+                    {
+                        eprintln!(
+                            "POSE body0 pos {:?} orient {:?} height {:?}",
+                            c.pos,
+                            c.orient.map(|o| [o[0], o[2], o[6], o[8]]),
+                            c.height
+                        );
+                    }
                     engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
                 }
                 Some(MotionCommand::Start {
