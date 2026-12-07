@@ -939,6 +939,29 @@ impl<C: Clock> ClientCore<'_, C> {
         }
     }
 
+    /// `GetPlayerStarSystemIdbaseline`: the player's base's system while
+    /// the player has a base (`SetPlayerBaseIdbaseline`, which the mission
+    /// briefing's `SetPlayerBase` also reaches), else the character's
+    /// system; 0 without a link.
+    fn player_star_system(&self) -> u32 {
+        let Some(link) = self.link.as_ref() else {
+            return 0;
+        };
+        let base = link
+            .receiver
+            .login
+            .selected
+            .as_ref()
+            .map_or(0, |r| r.base_id);
+        if base & 0x3fff_ffff == 0 {
+            return space_state::player_system(link);
+        }
+        self.session
+            .as_deref()
+            .and_then(|s| s.world_ref().data().universe.bases.get(&base))
+            .map_or(0, |b| b.system)
+    }
+
     fn sync_bar(&mut self, ui: &mut Ui) {
         let docked = self.location.current_base != 0;
         crate::neuronet::main_button::set_gates(
@@ -952,25 +975,7 @@ impl<C: Clock> ClientCore<'_, C> {
         );
         let base_id = self.location.current_base;
         let world = self.session.as_deref().map(|s| s.world_ref());
-        // `GetPlayerStarSystemIdbaseline`: the player's base's system while
-        // the player has a base (`SetPlayerBaseIdbaseline`, which the
-        // mission briefing's `SetPlayerBase` also reaches), else the
-        // character's system.
-        let space_system = self.link.as_ref().map_or(0, |link| {
-            let base = link
-                .receiver
-                .login
-                .selected
-                .as_ref()
-                .map_or(0, |r| r.base_id);
-            if base & 0x3fff_ffff == 0 {
-                space_state::player_system(link)
-            } else {
-                world
-                    .and_then(|w| w.data().universe.bases.get(&base))
-                    .map_or(0, |b| b.system)
-            }
-        });
+        let space_system = self.player_star_system();
         // In space, the player's ship's position (`GetPlayerObjRW`).
         let player_position = if docked {
             None
@@ -4454,6 +4459,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
         app.surface_hits = interface.game_option(crate::hit_effects::OPT_SURFACE_HIT_EFFECTS) != 0;
+        // The effects' walk: `GetGameOption(PARTICLEFX_LOD)` (the LOD
+        // blend of `FParticleEffect::UpdateVisibility`) and
+        // `ShouldSkipLocalServerTick()` (the frozen `TickDraw`).
+        app.effects.walk.particle_lod =
+            interface.game_option(crate::space_effects::OPT_PARTICLEFX_LOD) != 0;
+        app.effects.walk.server_paused = core.clock.skip_local_server_tick(!core.multiplayer);
         app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
@@ -5471,8 +5482,9 @@ impl MissionBriefing {
         }
         cx.core.cursor_drawn = true;
         // The player's system's `[Music] space` track; no system, no
-        // change.
-        let system = cx.core.link.as_ref().map_or(0, space_state::player_system);
+        // change. The system is the briefing base's, which
+        // `set_player_base` just made the player's (PT19).
+        let system = cx.core.player_star_system();
         let music = cx.core.session.as_deref().and_then(|s| {
             s.world_ref()
                 .data()

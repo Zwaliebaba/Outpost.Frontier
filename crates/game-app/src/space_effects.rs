@@ -36,6 +36,9 @@ use neuron_client::audio::client::SourceKey;
 pub const OPT_EFFECTS: u32 = 0x25;
 /// `kGameOptParticles` (`PARTICLES`).
 pub const OPT_PARTICLES: u32 = 0x26;
+/// `kGameOptParticleFxLod` (`PARTICLEFX_LOD`).
+pub const OPT_PARTICLEFX_LOD: u32 = 0x40;
+
 /// The particle buckets: `SpaceEffectsDrawFrame(-1)` walks types below
 /// this inside the particle pass.
 pub const PARTICLE_TYPES: usize = 0x2b;

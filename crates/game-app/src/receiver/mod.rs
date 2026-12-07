@@ -548,7 +548,7 @@ impl ClientReceiver {
                         marked,
                     );
                 }
-                ServerMessage::Launch(m) => self.launch(c, &m),
+                ServerMessage::Launch(m) => self.launch(world, c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
                 ServerMessage::RevertCamera(_) => self.revert_camera(c),
@@ -795,15 +795,21 @@ impl ClientReceiver {
         self.unported_effect(method);
     }
 
-    /// `IClientImpl::SendServerLaunch` (slot 60): the ship (bucket 1), a
-    /// warning and nothing when there is none; otherwise it is placed (P5.4)
-    /// and the launch acknowledged.
-    fn launch(&mut self, client_id: u32, info: &Launch) {
+    /// `IClientImpl::SendServerLaunch` (slot 60,
+    /// `client_iclient_space.cpp:1237-1281`): the ship (bucket 1), a
+    /// warning and nothing when there is none. Launched from a dock
+    /// (`Field_0x04`), outside single player the ship is first beamed to the
+    /// pose, then the ship launches from the dock (any bucket) at the launch
+    /// point (`LaunchFromDock`, [`Self::launch_from_dock`]); otherwise the
+    /// ship is beamed to the pose (recorded for the owner,
+    /// [`crate::space_state::apply_launch_placement`]). Then the launch is
+    /// acknowledged.
+    fn launch(&mut self, world: Option<&mut World>, client_id: u32, info: &Launch) {
         let bytes = args::launch(info);
         self.call(SLOT_LAUNCH, "SendServerLaunch", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.field_00, 1).is_none() {
+        let Some((_, ship)) = self.objects.find(info.field_00, 1) else {
             diag::dump(
                 DumpFlags::WARNING,
                 &format!(
@@ -812,29 +818,57 @@ impl ClientReceiver {
                 ),
             );
             return;
-        }
-        // Outside a dock the ship is beamed to the pose; from a dock (in
-        // single player the server's launch places it) the client's
-        // `LaunchFromDock` sequence is not ported.
+        };
+        let ship_handle = ship.handle;
+        let [w, x, y, z] = info.orientation;
+        let orientation =
+            neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion { w, x, y, z });
+        let [px, py, pz] = info.position;
+        let position = neuron_core::math::Vector::new(px, py, pz);
         if info.field_04 == 0 {
-            let [w, x, y, z] = info.orientation;
-            let orientation =
-                neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion {
-                    w,
-                    x,
-                    y,
-                    z,
-                });
-            let [px, py, pz] = info.position;
-            self.player.launch_placement = Some((
-                info.field_00,
-                neuron_core::math::Vector::new(px, py, pz),
-                orientation,
-            ));
+            self.player.launch_placement = Some((info.field_00, position, orientation));
         } else {
-            self.unported_effect("SendServerLaunch");
+            let mut world = world;
+            if !self.single_player
+                && let (Some(w), Some(h)) = (world.as_deref_mut(), ship_handle)
+            {
+                w.beam_object(h, position, orientation);
+            }
+            let dock = self
+                .objects
+                .find(info.field_04, 0)
+                .and_then(|(_, o)| o.handle);
+            let is_player = info.field_00 == self.player.character_id;
+            if let Some(w) = world {
+                Self::launch_from_dock(w, is_player, ship_handle, dock, info.field_08);
+            }
         }
         self.player.launch_acknowledged = true;
+    }
+
+    /// `FClientShipGameobj::LaunchFromDock(dock, index)`
+    /// (`client_gameobj.cpp:4376-4441`) of the player's ship (another
+    /// ship's id returns at once): `CShip::launch` on the shared world's
+    /// ship with the dock narrowed to an equipped object
+    /// ([`World::launch`], whose `LaunchAction` holds the ship on the dock's
+    /// launch path for its 3 s and then reports the launch to the server,
+    /// `slot_70`'s `LaunchComplete`). The player's collisions suppressed
+    /// for 7 s (`StarSysSuppressPlayerCollisions`) are read only by the
+    /// multiplayer collision filter; the docking camera at the dock's
+    /// `HPLaunchCam` frame is not ported (D2039).
+    fn launch_from_dock(
+        world: &mut World,
+        is_player: bool,
+        ship: Option<game_sim::object::ObjHandle>,
+        dock: Option<game_sim::object::ObjHandle>,
+        index: u32,
+    ) {
+        if !is_player {
+            return;
+        }
+        if let (Some(ship), Some(dock)) = (ship, dock) {
+            world.launch(ship, dock, index as i32);
+        }
     }
 
     /// `IClientImpl::SendServerRequestCreateShipResp` (slot 61):
