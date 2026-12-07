@@ -3264,6 +3264,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             }
             state.nn_screen_up = self.core.nn_screen_up;
             state.location_in_transition = self.core.location.in_transition;
+            // `IsLetterboxVisible`: the cinema's bars as they stand, in
+            // any state (the space frame refreshes it after its own
+            // update too); a base entered after a letterboxed space scene
+            // has none (PT3).
+            state.letterbox = self.core.cinema.letterbox.visible();
             // `GetPlayerBaseId() & 0x3fffffff`: the selected character's
             // base (`G_PlayerBaseId`, written at the character select only).
             state.docked = self
