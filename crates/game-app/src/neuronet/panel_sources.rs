@@ -118,7 +118,7 @@ struct BaseSources {
 #[derive(Clone, Debug, Default)]
 pub struct PanelSources {
     /// `G_InfocardMap`, while the NeuroNet system is up.
-    pub infocard_map: Option<BTreeMap<u32, InfocardMapEntry>>,
+    pub infocard_map: Option<Rc<BTreeMap<u32, InfocardMapEntry>>>,
     base: Option<BaseSources>,
     /// The server whose game data the tables below came from.
     tables_server: Option<u64>,
@@ -138,10 +138,10 @@ impl PanelSources {
             return;
         }
         let text = source.and_then(|s| s.read(INFOCARD_MAP_INI));
-        self.infocard_map = Some(
+        self.infocard_map = Some(Rc::new(
             text.map(|t| help::load_infocard_map(&t))
                 .unwrap_or_default(),
-        );
+        ));
     }
 
     /// `InfocardMapDestroy` (`NnSystemShutdown`).
@@ -222,6 +222,7 @@ impl PanelSources {
         let object = self.base.as_ref().and_then(|b| b.object);
         inputs.help.base_ids_info = object.map_or(0, |(ids_info, _, _)| ids_info);
         inputs.help.visit_flags = object.map_or(0, |(_, flags, nickname)| flags | visit(nickname));
+        inputs.help.infocard_map.clone_from(&self.infocard_map);
         inputs.help.infocard = object.and_then(|(ids_info, _, _)| {
             self.infocard_map
                 .as_ref()

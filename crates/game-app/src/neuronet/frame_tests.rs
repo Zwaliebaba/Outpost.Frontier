@@ -329,6 +329,7 @@ fn the_help_asks_for_the_bases_goods_when_its_entry_lists_them() {
             commodities: 1,
             ships: 1,
         }),
+        ..help::HelpInput::default()
     };
     let id = help::make(&mut ui, button, input.clone()).expect("the help");
     assert_eq!(
@@ -360,6 +361,90 @@ fn the_help_asks_for_the_bases_goods_when_its_entry_lists_them() {
     };
     let _ = help::make(&mut ui, button, space).expect("the help");
     assert!(asked(&mut ui).is_empty(), "no goods in space");
+}
+
+/// In space with a target the help window shows the target
+/// (`ShowObjectInfo`): a station with its own infocard in the infocard map
+/// and a docking base asks for that base's goods by the visit bits alone;
+/// a target the client's objects lost leaves the card empty; the HUD
+/// panel's refill shows another object.
+#[test]
+fn in_space_the_help_shows_the_ships_target() {
+    use crate::client::ClientRequest;
+    let card = |ui: &Ui, id: NodeId| {
+        let text = ui.widget::<help::NnHelp>(id).unwrap().text.unwrap();
+        ui.widget::<neuron_client::ui::controls::rich_text_win::RichTextWin>(text)
+            .unwrap()
+            .content
+            .nodes
+            .len()
+    };
+    let station = help::ObjectInfo {
+        type_bits: 0x40,
+        visit: 0x1 | 0x10,
+        ids_name: 20,
+        vibe_infocard: 25,
+        docking_base: 0x99,
+        ..help::ObjectInfo::default()
+    };
+    let map = std::rc::Rc::new(std::collections::BTreeMap::from([(
+        25,
+        help::InfocardMapEntry {
+            extra_ids: 0,
+            equipment: 0,
+            commodities: 0,
+            ships: 0,
+        },
+    )]));
+    let (mut ui, button) = ui();
+    let input = help::HelpInput {
+        system_name_ids: 1,
+        target: Some(Some(station.clone())),
+        infocard_map: Some(map),
+        ..help::HelpInput::default()
+    };
+    let id = help::make(&mut ui, button, input.clone()).expect("the help");
+    let mut asked = Vec::new();
+    ui.drain_requests(&mut |_, r| {
+        if let Ok(r) = r.downcast::<ClientRequest>() {
+            asked.push(*r);
+        }
+    });
+    assert_eq!(
+        asked,
+        [ClientRequest::HelpGoods {
+            window: id,
+            base_id: 0x99,
+            wanted: help::GoodsWanted {
+                commodities: false,
+                equipment: false,
+                ships: true,
+            },
+        }]
+    );
+    assert_eq!(
+        ui.widget::<help::NnHelp>(id).unwrap().object.as_ref(),
+        Some(&station)
+    );
+    assert!(card(&ui, id) > 1, "the style and the station's lines");
+
+    let (mut ui, button) = self::ui();
+    let lost = help::HelpInput {
+        target: Some(None),
+        ..input
+    };
+    let id = help::make(&mut ui, button, lost).expect("the help");
+    assert!(ui.widget::<help::NnHelp>(id).unwrap().object.is_none());
+    assert_eq!(card(&ui, id), 0, "nothing shown");
+    let ship = help::ObjectInfo {
+        type_bits: 0x1_0000,
+        visit: 1,
+        hull: Some(50),
+        ..help::ObjectInfo::default()
+    };
+    help::show_object(&mut ui, id, ship.clone());
+    assert_eq!(ui.widget::<help::NnHelp>(id).unwrap().object, Some(ship));
+    assert!(card(&ui, id) > 1);
 }
 
 /// A loader whose one material `MV_vidmaterial` has the diffuse texture

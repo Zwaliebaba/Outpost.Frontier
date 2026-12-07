@@ -540,6 +540,7 @@ fn help_input(dir: &Path, data: &GameData, base_id: u32) -> HelpInput {
         base_ids_info: object.ids_info,
         visit_flags: object.visit | map_flags,
         infocard: map.get(&object.ids_info.cast_unsigned()).copied(),
+        ..HelpInput::default()
     }
 }
 

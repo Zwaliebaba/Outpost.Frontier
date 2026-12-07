@@ -713,6 +713,36 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 view
             })
         });
+        // A waypoint's line in the information window (`ShowObjectInfo`):
+        // the HUD waypoint's entry, a route's with its record's marker.
+        let target = target.map(|t| {
+            t.map(|mut view| {
+                if view.info.type_bits & 0x200 != 0 {
+                    view.info.waypoint = player
+                        .world
+                        .as_deref()
+                        .and_then(|world| waypoint::entry(ui, world))
+                        .map(|(user, index)| {
+                            if user {
+                                crate::neuronet::help::WaypointLine::User(index)
+                            } else {
+                                crate::neuronet::help::WaypointLine::Route(
+                                    player
+                                        .nav
+                                        .as_ref()
+                                        .and_then(|n| n.best_paths.waypoint(index))
+                                        .map(|w| {
+                                            crate::neuronet::news::fmt_sprintf(
+                                                ui, &w.marker, 0x1000,
+                                            )
+                                        }),
+                                )
+                            }
+                        });
+                }
+                view
+            })
+        });
         target::set_player_target(ui, window, target);
         // The session flags, the formation (single player's test of the
         // player's ship) and the connection for the trade button.
