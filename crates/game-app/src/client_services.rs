@@ -51,8 +51,9 @@ pub struct ClientServiceState {
     /// (`PlayerState::session_flags`) and sends the server the new word
     /// (`crate::session_flags::set_game_session_flags`).
     pub session_writes: Vec<(u32, bool)>,
-    /// The cinematic letterbox is up (`IsLetterboxVisible`): the space
-    /// state sets it from the client's letterbox after each update.
+    /// The cinematic letterbox is up (`IsLetterboxVisible`): the client
+    /// sets it from its letterbox before each interface update, and the
+    /// space state again after its own update.
     pub letterbox: bool,
     /// `ShouldSkipLocalServerTick` (the server tick's pause depth above
     /// zero, in single player): the client sets it whenever the depth
