@@ -573,7 +573,28 @@ impl DeformInstance {
         if !hit {
             vec[1] = add(self.offset24, self.offset20);
         }
-        services.set_instance_position(self.first_bone(), &vec);
+        let bone = self.first_bone();
+        services.set_instance_position(bone, &vec);
+        self.root_transform_call(bone, super::hooks::TransformCall::Position(vec), services);
+    }
+
+    /// The engine's call on the root bone's transform, where the host's
+    /// instance transforms are the bone runtimes
+    /// ([`super::services::DeformHost::transforms_are_bone_runtimes`]): `SetInstancePosition`
+    /// and `SetInstanceOrientation` write the runtime's `LocalTransform` at
+    /// once, which [`Self::play`] reads for its start transform (PT7).
+    fn root_transform_call(
+        &mut self,
+        bone: Instance,
+        call: super::hooks::TransformCall,
+        services: &dyn DeformServices,
+    ) {
+        if !services.transforms_are_bone_runtimes() {
+            return;
+        }
+        if let Some(runtime) = self.bone_runtime_mut(bone) {
+            call.apply(runtime);
+        }
     }
 
     /// `SetPoseOri` (slot 20).
@@ -583,7 +604,13 @@ impl DeformInstance {
                 services.set_overlay_extra(handle, ori);
             }
         }
-        services.set_instance_orientation(self.first_bone(), ori);
+        let bone = self.first_bone();
+        services.set_instance_orientation(bone, ori);
+        self.root_transform_call(
+            bone,
+            super::hooks::TransformCall::Orientation(*ori),
+            services,
+        );
     }
 
     /// `SetHeight` (slot 24).

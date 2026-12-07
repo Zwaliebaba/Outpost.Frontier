@@ -25,6 +25,11 @@
 //!
 //! A comparison that judges nothing fails: each C++ run must have its
 //! dumps and their nodes, and the list must name a run.
+//!
+//! `tests/fixtures/port_run_reports.txt` lists runs in the same format
+//! whose comparison is printed and not judged: a play-test trace past a
+//! run's judged dump (PT10's o1 in space), each difference then logged as
+//! its own item. A dump the C++ run lacks is skipped there.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,7 +119,9 @@ fn report_buttons(label: &str, port: &[String], cpp: &[String]) {
     }
 }
 
-fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
+/// The comparison of one file's records, printed with at most `shown`
+/// differing records; true when equal.
+fn report_up_to(file: &str, port: &compare::Masked, cpp: &compare::Masked, shown: usize) -> bool {
     println!(
         "{file} masks: port {}; C++ {}",
         port.summary(),
@@ -140,7 +147,7 @@ fn report(file: &str, port: &compare::Masked, cpp: &compare::Masked) -> bool {
         .zip(cpp)
         .enumerate()
         .filter(|(_, (a, b))| a != b)
-        .take(8)
+        .take(shown)
     {
         println!("  record {i}:\n    port: {a}\n    C++:  {b}");
     }
@@ -254,6 +261,7 @@ fn record_frame(line: &str) -> u32 {
 
 /// One stream of a port run against its C++ run, each up to its own
 /// `until` frame; true when equal.
+#[allow(clippy::too_many_arguments)]
 fn compare_stream(
     port: &Path,
     cpp: &Path,
@@ -262,6 +270,7 @@ fn compare_stream(
     port_until: u32,
     cpp_until: u32,
     masks: &[PortRunMask],
+    judged: bool,
 ) -> bool {
     let file = stream.file();
     let port_lines = if port.join(file).exists() {
@@ -296,7 +305,7 @@ fn compare_stream(
     }
     let verdict = port_runs::judge(&port_records, &cpp_records);
     assert!(
-        verdict != Verdict::NothingJudged,
+        !judged || verdict != Verdict::NothingJudged,
         "{}: {file} has no records up to frame {cpp_until} to compare",
         run.cpp
     );
@@ -305,16 +314,24 @@ fn compare_stream(
         lines,
         ..compare::Masked::default()
     };
-    let _ = report(
+    let _ = report_up_to(
         &format!("{file} to frame {cpp_until}"),
         &wrapped(port_records),
         &wrapped(cpp_records),
+        shown(judged),
     );
     verdict.passes()
 }
 
+/// The differing records a comparison prints: 8 for a judged run, 64 for
+/// a reported one (a play-test trace lists them all).
+fn shown(judged: bool) -> usize {
+    if judged { 8 } else { 64 }
+}
+
 /// One port run against its C++ run; true when every comparison is equal.
-fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
+/// A reported run (`judged` false) skips a dump the C++ run lacks.
+fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask], judged: bool) -> bool {
     println!("== {} against {}", run.name, run.cpp);
     let (port, cpp) = (root.join(&run.name), root.join(&run.cpp));
     let cpp_session = lines(&cpp, "session.jsonl");
@@ -324,25 +341,34 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
         println!("{}: the port's run wrote no session.jsonl", run.name);
         Vec::new()
     };
-    let (cpp_at, _) = labelled_dump(&cpp_session, &run.until)
-        .unwrap_or_else(|| panic!("{}: no dump labelled {}", run.cpp, run.until));
+    let Some((cpp_at, _)) = labelled_dump(&cpp_session, &run.until) else {
+        assert!(!judged, "{}: no dump labelled {}", run.cpp, run.until);
+        println!("{}: no dump labelled {}; not reported", run.cpp, run.until);
+        return false;
+    };
     let port_upto =
         labelled_dump(&port_session, &run.until).map_or(port_session.len(), |(i, _)| i + 1);
-    let mut equal = report(
+    let mut equal = report_up_to(
         "session.jsonl",
         &compare::exe_session_records(&port_session[..port_upto]),
         &compare::exe_session_records(&cpp_session[..=cpp_at]),
+        shown(judged),
     );
     let cpp_until = record_frame(&cpp_session[cpp_at]);
     let port_until = labelled_dump(&port_session, &run.until)
         .map_or(cpp_until, |(i, _)| record_frame(&port_session[i]));
     for stream in &run.streams {
-        equal &= compare_stream(&port, &cpp, run, *stream, port_until, cpp_until, masks);
+        equal &= compare_stream(
+            &port, &cpp, run, *stream, port_until, cpp_until, masks, judged,
+        );
     }
     let heights = std::env::var_os("OUTPOST_CLIENT_ORACLE_MASK_HEIGHTS").is_none();
     for label in &run.trees {
-        let (_, cpp_dump) = labelled_dump(&cpp_session, label)
-            .unwrap_or_else(|| panic!("{}: no dump labelled {label}", run.cpp));
+        let Some((_, cpp_dump)) = labelled_dump(&cpp_session, label) else {
+            assert!(!judged, "{}: no dump labelled {label}", run.cpp);
+            println!("tree.jsonl {label}: the C++ run has no such dump; skipped");
+            continue;
+        };
         let cpp_all = dump_lines(&lines(&cpp, "tree.jsonl"), cpp_dump, cpp_dump);
         let (cpp_lines, taken) = without_absent_roots(&cpp_all);
         for (row, count) in &taken {
@@ -367,7 +393,12 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask]) -> bool {
         let cpp_tree = compare::exe_tree_records(&cpp_lines, heights, compare::PORT_RUN);
         let mut port_tree = compare::exe_tree_records(&port_lines, heights, compare::PORT_RUN);
         compare::tolerate(&mut port_tree, &cpp_tree, compare::PORT_RUN_TOLERANCES);
-        equal &= report(&format!("tree.jsonl {label}"), &port_tree, &cpp_tree);
+        equal &= report_up_to(
+            &format!("tree.jsonl {label}"),
+            &port_tree,
+            &cpp_tree,
+            shown(judged),
+        );
         let port_buttons = labelled_dump(&port_session, label)
             .map_or_else(Vec::new, |(_, n)| button_lines(&port_session, n));
         report_buttons(label, &port_buttons, &button_lines(&cpp_session, cpp_dump));
@@ -400,13 +431,38 @@ fn the_port_runs_equal_the_cpp_clients() {
     let differing: Vec<&str> = runs
         .iter()
         .filter(|run| selected(&run.name))
-        .filter(|run| !compare_run(&root, run, &masks))
+        .filter(|run| !compare_run(&root, run, &masks, true))
         .map(|run| run.name.as_str())
         .collect();
     assert!(
         differing.is_empty(),
         "port runs differing from the C++ client's: {differing:?}"
     );
+}
+
+/// The reported runs (`port_run_reports.txt`): each compared and printed,
+/// never judged.
+#[test]
+fn the_reported_runs_are_printed() {
+    let runs = port_runs::parse_runs(&fixture("port_run_reports.txt"));
+    let masks = port_runs::parse_masks(&fixture("port_run_masks.txt"));
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was reported");
+        return;
+    };
+    for run in runs.iter().filter(|run| selected(&run.name)) {
+        if !root.join(&run.name).exists() {
+            println!("{}: no port run output; not reported", run.name);
+            continue;
+        }
+        println!("(reported, not judged)");
+        let equal = compare_run(&root, run, &masks, false);
+        println!(
+            "{}: reported {}",
+            run.name,
+            if equal { "equal" } else { "with differences" }
+        );
+    }
 }
 
 /// Gate G5.1's P5.11 screens (`screen_inventory.rs`): each screen, the

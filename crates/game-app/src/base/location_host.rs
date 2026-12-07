@@ -2554,7 +2554,7 @@ impl NavBarCalls for NavCalls<'_> {
             return;
         };
         let input = self.dealer_input.cloned().unwrap_or_default();
-        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, &input) {
+        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, 0, &input) {
             inventory::panel_opened(ui, button, inventory::DEALER_PANEL_ORIGIN, window);
         }
     }
