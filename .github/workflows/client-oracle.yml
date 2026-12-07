@@ -55,7 +55,7 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-o1 port-r1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-o1 port-o2 port-r1' || '' }}
 
 jobs:
   client:
@@ -193,6 +193,8 @@ jobs:
         #          script in the bar (if still to select) and in the Equipment room, her offer accepted (P5.11, G5.1),
         #          Cityscape's pop-up closed, the launch and 6000 frames of M01A in space
         #          (the owner's launch stall, 2026-12-04)
+        #   o2     juni_early.txt from the same folder: Juni clicked during the bar's entry scene and
+        #          with its pop-up still up, each dumped 30, 120 and 900 frames after (PT2)
         #   mp1    mission_popup.txt from Mission_01a's start save: the server's pop-up after the
         #          opening's cityscape scene, the NeuroNet mission message, and its close's next
         #          objective with the mission-log icon's flight out (P5.11, Gate G5.1)
@@ -377,6 +379,12 @@ jobs:
           Remove-Item "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item $user "$env:RUNNER_TEMP\user-before-o1" -Recurse -Force
           $result += RunOracle 'o1' 'mission_offer.txt' 'none' 900
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
+          # o2: Juni clicked earlier than o1 clicks her (juni_early.txt, PT2): during the bar's
+          # entry scene and with its pop-up still up, from the same folder j1 leaves; the folder
+          # is put back after it as after o1.
+          $result += RunOracle 'o2' 'juni_early.txt' 'none' 400
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
@@ -962,7 +970,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 3500; 'port-r1' = 500 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-o1' = 3500; 'port-o2' = 1150; 'port-r1' = 500 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
@@ -1010,7 +1018,8 @@ jobs:
             # GPU-less runner and over 480 s on the slowest shard's.
             # port-o1 (M01A's offer through the launch and 6000 frames of space, about 16500
             # frames) gets 75 minutes.
-            $limitMs = if ($name -eq 'port-o1') { 4500000 } else { 720000 }
+            # port-o2 (Juni clicked early, PT2: about 5300 frames) gets 30.
+            $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -eq 'port-o2') { 1800000 } else { 720000 }
             if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host

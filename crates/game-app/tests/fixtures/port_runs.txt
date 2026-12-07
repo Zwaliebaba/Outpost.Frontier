@@ -76,6 +76,10 @@ port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179
 # (RoomControl2) both clients enter the mission briefing (client state 8, PT8: M01A's route on the
 # nav map in BriefingParentWindow), whose tree is compared; the script then clicks its Continue.
 port-o1    mission_offer.txt      o1   briefing   base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,briefing  iclient,fade
+# port-o2 is PT2's (the owner's play-test, 2026-12-06): from o1's start, Juni clicked by her bar
+# fidget during the bar's entry scene and again with its pop-up still up; every dump's tree is
+# compared, the last ends the session comparison.
+port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-900,bar-scene,popup-30,popup-120,popup-900  fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last
