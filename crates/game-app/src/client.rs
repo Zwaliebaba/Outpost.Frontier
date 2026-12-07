@@ -2765,9 +2765,25 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let mut completed = Vec::new();
         let mut dispatches = Vec::new();
         let lb_state = core.services.borrow().letterbox;
+        // The comm's sound calls (the talking head's ducking) logged in the
+        // oracle mode, as `with_client_sounds` logs the others (PT20).
+        let frame = core.frame;
+        let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         interface.with_ui_and_sound(&mut |ui, sound| {
             let Some(ui) = ui else {
                 return;
+            };
+            let mut logged;
+            let sound: &mut dyn SoundCalls = match audio_log.as_deref_mut() {
+                Some(log) => {
+                    logged = crate::audio::Logged {
+                        inner: sound,
+                        log,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => sound,
             };
             let Some(node) = crate::hud::receiver::find(ui) else {
                 return;
