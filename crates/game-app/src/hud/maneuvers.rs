@@ -465,12 +465,16 @@ impl HudManeuvers {
         match msg {
             0x81 | 0x82 => self.pending.push(C::Trail(msg == 0x81)),
             0x83 => self.pending.push(C::Request(5)),
-            // A strafe key down gives its direction; a release stops the
-            // burst (another strafe key still held is D2005's).
+            // A strafe key down gives its direction; a release the first
+            // strafe key still held (`KeyMapIsCommandHeld`), else none.
             0x85..=0x88 => self.pending.push(C::StrafeBurst(if gates.key_down {
                 i32::try_from(msg - 0x84).unwrap_or(0)
             } else {
-                0
+                gates
+                    .strafe_held
+                    .iter()
+                    .position(|&held| held)
+                    .map_or(0, |i| i32::try_from(i + 1).unwrap_or(0))
             })),
             0x45 => self.pending.push(C::ToggleCruise),
             // USER_CANCEL: the main button's open panel takes it first;
@@ -1110,6 +1114,41 @@ mod tests {
         assert_eq!(goto_mesh, b"b.3db");
     }
 
+    /// A strafe key's release keeps the burst of the first strafe key
+    /// still held (`KeyMapIsCommandHeld(0x85..0x88)`), else stops it
+    /// (`hud_maneuvers.cpp:370-401`).
+    #[test]
+    fn a_strafe_release_keeps_a_held_strafe_key() {
+        use crate::hud::maneuver_input::ManeuverCommand as C;
+        let (mut ui, id) = load();
+        ui.services = Box::new(Player);
+        ui.cursor_drawn = true;
+        ui.widget_mut::<HudManeuvers>(id).unwrap().flight = Some(ManeuverFlight {
+            behavior: 0x13,
+            ..ManeuverFlight::default()
+        });
+        let release = |ui: &mut Ui, msg: u32, strafe_held: [bool; 4]| {
+            let gates = crate::hud::EventGates {
+                player_ship: true,
+                strafe_held,
+                ..crate::hud::EventGates::default()
+            };
+            ui.with_widget(id, false, |w, ui| {
+                w.as_any_mut()
+                    .downcast_mut::<HudManeuvers>()
+                    .is_some_and(|m| m.on_event(ui, msg, gates))
+            })
+        };
+        assert!(release(&mut ui, 0x85, [false, true, false, false]));
+        assert!(release(&mut ui, 0x86, [false, false, true, true]));
+        assert!(release(&mut ui, 0x87, [false; 4]));
+        let m = ui.widget_mut::<HudManeuvers>(id).unwrap();
+        assert_eq!(
+            std::mem::take(&mut m.pending),
+            [C::StrafeBurst(2), C::StrafeBurst(3), C::StrafeBurst(0)]
+        );
+    }
+
     #[test]
     fn the_commands_wait_for_the_client() {
         use crate::hud::maneuver_input::ManeuverCommand as C;
@@ -1121,6 +1160,7 @@ mod tests {
             player_ship: true,
             key_down: down,
             wheel: 0,
+            strafe_held: [false; 4],
         };
         let on_event = |ui: &mut Ui, msg: u32, g| {
             ui.with_widget(id, false, |w, ui| {
@@ -1168,6 +1208,7 @@ mod tests {
         for wheel in [-1, 2] {
             let g = crate::hud::EventGates {
                 wheel,
+                strafe_held: [false; 4],
                 ..gates(true)
             };
             assert!(on_event(&mut ui, 0x04, g));
