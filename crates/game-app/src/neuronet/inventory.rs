@@ -397,6 +397,67 @@ pub struct LoadoutRow {
 /// `FEquipVisualSet::AttachAll`'s hardpoints: those of the list's external
 /// items whose good has an attachment model (`Attach` loads it; the
 /// model's load is taken to succeed, D1143).
+/// `EquipDescList::find_matching_cargo(arch, 0, 1.0f)` over a window's
+/// list: a combinable good's first item; otherwise the unmounted item
+/// whose health is closest to 1 (the first of equal ones; the difference
+/// is compared unrounded with the best so far, which starts at 2 and is
+/// stored as a float).
+fn find_matching_cargo(rows: &[LoadoutRow], arch: u32) -> Option<&LoadoutRow> {
+    let combinable = rows
+        .iter()
+        .find(|r| r.view.arch_id == arch)
+        .and_then(|r| r.view.arch_good.as_ref())
+        .is_some_and(|g| g.combinable);
+    if combinable {
+        return rows.iter().find(|r| r.view.arch_id == arch && r.count >= 0);
+    }
+    let mut best = None;
+    let mut best_diff = 2.0f32;
+    for r in rows {
+        if r.view.arch_id != arch || r.equipped {
+            continue;
+        }
+        let diff = 1.0 - f64::from(r.health);
+        if diff < f64::from(best_diff) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                best_diff = diff as f32;
+            }
+            best = Some(r);
+        }
+    }
+    best
+}
+
+/// The count of [`find_matching_cargo`]'s item, 0 without one.
+fn carried_count(rows: &[LoadoutRow], arch: u32) -> i32 {
+    find_matching_cargo(rows, arch).map_or(0, |r| r.count)
+}
+
+/// `EquipDescList::get_cargo_space_occupied` over a window's list: each
+/// cargo-bay item's count times its archetype's volume, added to a float
+/// total stored after each item.
+fn cargo_occupied(rows: &[LoadoutRow]) -> f32 {
+    let mut total = 0.0f32;
+    for r in rows {
+        if r.hardpoint.is_some() || r.view.arch_id == 0 {
+            continue;
+        }
+        let volume = r.view.equipment.as_ref().map_or(0.0, |e| e.volume);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            total = (f64::from(r.count) * f64::from(volume) + f64::from(total)) as f32;
+        }
+    }
+    total
+}
+
+/// `NnListHasLauncherFor(list, ammo)`: a gun, mine dropper or
+/// countermeasure dropper of the list fires `ammo`.
+fn has_launcher_for(rows: &[LoadoutRow], ammo: u32) -> bool {
+    rows.iter().any(|r| r.ammo == Some(ammo))
+}
+
 fn attached_hardpoints(loadout: &[LoadoutRow]) -> impl Iterator<Item = &[u8]> {
     loadout.iter().filter_map(|row| {
         let attaches = row
@@ -2070,8 +2131,15 @@ impl NnInventory {
             #[allow(clippy::cast_possible_truncation)]
             let need = (f64::from(count) * f64::from(volume)) as i64 as u32;
             #[allow(clippy::cast_possible_truncation)]
-            let free =
-                (f64::from(self.input.hold_size) - f64::from(self.input.cargo_used)) as i64 as u32;
+            // `Ship.GetCargoCapacityAndUsed`: the ship's hold and the cargo
+            // of the window's list.
+            let (capacity, used) = if self.ship_arch_id == 0 {
+                (0.0, 0.0)
+            } else {
+                (self.input.hold_size, cargo_occupied(&self.ship_loadout))
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let free = (f64::from(capacity) - f64::from(used)) as i64 as u32;
             if need > free {
                 change.voice = Some(neuron_core::id::create_id(b"insufficient_cargo_space"));
                 ui.request(crate::client::ClientRequest::EquipChange(change));
@@ -2252,6 +2320,7 @@ impl NnInventory {
             .inventory
             .and_then(|i| ui.widget::<NnInventory>(i))
             .and_then(|p| p.hint_hardpoint.clone());
+        let (partner, _) = self.partner_ship(ui);
         let input = &self.input;
         let equipment = good.equipment.as_ref();
         let mut placement = BuyPlacement::Hold;
@@ -2260,9 +2329,10 @@ impl NnInventory {
         if self.trade_mode == 3 {
             let nanobot = neuron_core::id::create_id(b"ge_s_repair_01");
             let battery = neuron_core::id::create_id(b"ge_s_battery_01");
-            // `HasEquippedOfClass`: an equipped item of the good's class.
+            // `HasEquippedOfClass`: an equipped item of the good's class in
+            // the partner's list.
             let equipped_of_class = equipment.is_some_and(|e| {
-                input.loadout.iter().any(|r| {
+                partner.iter().any(|r| {
                     r.equipped
                         && r.view
                             .equipment
@@ -2298,7 +2368,7 @@ impl NnInventory {
             gun_volume: equipment.map_or(0.0, |e| e.volume),
             hold_size: input.hold_size,
             cargo_used: input.cargo_used,
-            room: input.max_player_ammo - input.carried.get(&f.arch_id).copied().unwrap_or(0),
+            room: input.max_player_ammo - carried_count(&partner, f.arch_id),
         });
         ui.request(crate::client::ClientRequest::DealerBuy(DealerBuy {
             good_id,
@@ -2490,7 +2560,9 @@ impl NnInventory {
             .map_or(self.mode, |i| i.mode);
         let nanobot = neuron_core::id::create_id(b"ge_s_repair_01");
         let battery = neuron_core::id::create_id(b"ge_s_battery_01");
-        let carried = |arch: u32| input.carried.get(&arch).copied().unwrap_or(0);
+        // The carried counts of the partner's list (`Inventory->Ship.Loadout`).
+        let (partner, _) = self.partner_ship(ui);
+        let carried = |arch: u32| carried_count(&partner, arch);
         let packed = input.packed_limits.and_then(|(nanobots, batteries)| {
             if arch_id == nanobot {
                 Some(PackedLimit {
@@ -2530,6 +2602,16 @@ impl NnInventory {
     /// (the good's mount from the market's view; a good the list lacks
     /// has none). `None` also without a partner or a view, which the
     /// reference does not test.
+    /// A dealer's partner's list (`Inventory->Ship.Loadout`, the partner
+    /// not null-tested in the reference: none, an empty list) and ship.
+    fn partner_ship(&self, ui: &Ui) -> (Vec<LoadoutRow>, u32) {
+        self.inventory
+            .and_then(|i| ui.widget::<NnInventory>(i))
+            .map_or_else(Default::default, |p| {
+                (p.ship_loadout.clone(), p.ship_arch_id)
+            })
+    }
+
     fn partner_find_hardpoint(&self, ui: &Ui, good: u32, first_match: bool) -> Option<Vec<u8>> {
         if good == 0 {
             return None;
@@ -3244,7 +3326,7 @@ impl NnInventory {
             let Some(ammo) = row.ammo else {
                 continue;
             };
-            if self.input.carried.contains_key(&ammo) || listed.contains(&ammo) {
+            if find_matching_cargo(&self.ship_loadout, ammo).is_some() || listed.contains(&ammo) {
                 continue;
             }
             let Some(view) = self.input.ammo_views.get(&ammo).cloned() else {
@@ -3777,11 +3859,21 @@ impl NnInventory {
             .inventory
             .and_then(|i| ui.widget::<NnInventory>(i))
             .map_or(0, |i| i.mode);
-        if partner_mode == 0 || partner_mode == 2 {
+        // The weapons and equipment filters: a hardpoint of the partner's
+        // ship view for the good (`FindHardpointForGood(good, 1)`).
+        if (partner_mode == 0 || partner_mode == 2)
+            && self.partner_find_hardpoint(ui, good_id, true).is_none()
+        {
             return false;
         }
+        // The ammunition filter: a launcher for it in the partner's list.
         if partner_mode == 1 {
-            return false;
+            let arch = market
+                .stocked
+                .iter()
+                .find(|g| g.good_id == good_id)
+                .map_or(0, |g| g.arch_id);
+            return has_launcher_for(&self.partner_ship(ui).0, arch);
         }
         true
     }
@@ -3887,17 +3979,22 @@ impl NnInventory {
             count = ammo.stock;
         }
         let gun_volume = good.equipment.as_ref().map_or(0.0, |e| e.volume);
-        let owner_ship = if self.dealer_mode {
-            self.inventory
-                .and_then(|i| ui.widget::<NnInventory>(i))
-                .map_or(0, |i| i.ship_arch_id)
+        // The ship whose hold and list count: the partner's on a dealer,
+        // else this window's.
+        let (owner_list, owner_ship) = if self.dealer_mode {
+            self.partner_ship(ui)
         } else {
-            self.ship_arch_id
+            (self.ship_loadout.clone(), self.ship_arch_id)
         };
         if f64::from(gun_volume) > 0.0 && f64::from(ammo.volume) > 0.0 {
-            // No ship: capacity and use 0 (with one: D1148).
-            let (capacity, used) = (0.0_f32, 0.0_f32);
-            let _ = owner_ship;
+            // `GetCargoCapacityAndUsed`: the ship's hold (the player's ship,
+            // the only one a window shows yet) and its list's cargo; 0
+            // without a ship.
+            let (capacity, used) = if owner_ship == 0 {
+                (0.0_f32, 0.0_f32)
+            } else {
+                (self.input.hold_size, cargo_occupied(&owner_list))
+            };
             let mut fit = trunc_to_i32(
                 (f64::from(capacity) - f64::from(used) - f64::from(gun_volume))
                     / f64::from(ammo.volume),
@@ -3909,7 +4006,8 @@ impl NnInventory {
                 count = fit;
             }
         }
-        let room = self.input.max_player_ammo;
+        // `MAX_PLAYER_AMMO` less the ammunition the owner carries.
+        let room = self.input.max_player_ammo - carried_count(&owner_list, ammo.arch_id);
         if count > room {
             count = room;
         }
@@ -5023,6 +5121,79 @@ mod tests {
         }
     }
 
+    /// `find_matching_cargo`: a combinable good's first item; otherwise
+    /// the unmounted item of the best health, the first of equal ones.
+    /// The hold counts the cargo bay's items only.
+    #[test]
+    fn the_matching_cargo_and_the_hold_read_the_windows_list() {
+        let mut worn = cargo(1, 30, 3, 7);
+        worn.health = 0.5;
+        worn.count = 2;
+        let mut fresh = cargo(2, 30, 3, 7);
+        fresh.count = 4;
+        let mut twin = cargo(3, 30, 3, 7);
+        twin.count = 9;
+        let mut mounted = cargo(4, 30, 3, 7);
+        mounted.equipped = true;
+        mounted.hardpoint = Some(b"HpWeapon01".to_vec());
+        mounted.count = 1;
+        let rows = vec![mounted.clone(), worn.clone(), fresh, twin];
+        assert_eq!(
+            carried_count(&rows, 30),
+            4,
+            "the best health, the first of equal ones"
+        );
+        assert_eq!(carried_count(&rows, 31), 0);
+        let mut combinable = rows.clone();
+        for r in &mut combinable {
+            if let Some(g) = r.view.arch_good.as_mut() {
+                g.combinable = true;
+            }
+        }
+        assert_eq!(
+            carried_count(&combinable, 30),
+            1,
+            "a combinable good's first item"
+        );
+        let mut volumes = rows;
+        for r in &mut volumes {
+            if let Some(e) = r.view.equipment.as_mut() {
+                e.volume = 0.5;
+            }
+        }
+        // 2 + 4 + 9 items in the bay at 0.5; the mounted one does not count.
+        assert_eq!(cargo_occupied(&volumes), 7.5);
+    }
+
+    /// A dealer reads its partner's list: under the ammunition filter it
+    /// sells a round only with a launcher for it there (`CanBuyGood`).
+    #[test]
+    fn the_dealer_reads_its_partners_list() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut partner = NnInventory::new_inventory();
+        partner.mode = 1;
+        let partner_id = ui.alloc(Some(Box::new(partner)));
+        let mut dealer = NnInventory::new_dealer();
+        dealer.trade_mode = 3;
+        dealer.inventory = Some(partner_id);
+        dealer.input.market = Some(Rc::new(MarketView {
+            stocked: vec![StockedGood {
+                good_id: 1041,
+                arch_id: 41,
+                filter_mode: 1,
+                ..StockedGood::default()
+            }],
+            ..MarketView::default()
+        }));
+        assert!(!dealer.can_buy_good(&ui, 1041), "no launcher");
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.ammo = Some(41);
+        if let Some(p) = ui.widget_mut::<NnInventory>(partner_id) {
+            p.ship_loadout = vec![gun];
+        }
+        assert!(dealer.can_buy_good(&ui, 1041), "the partner's gun fires it");
+    }
+
     /// A window with the player's ship: two weapon hardpoints, a gun on
     /// the first and another gun in the bay, and a hold of `hold` units.
     fn armed_window(hold: f32) -> (Ui, NnInventory) {
@@ -5078,7 +5249,7 @@ mod tests {
     /// usable with a free hardpoint.
     #[test]
     fn the_hardpoint_rows_come_first() {
-        let (ui, mut window) = armed_window(10.0);
+        let (ui, mut window) = armed_window(12.0);
         window.mode = 0;
         window.selected_index = 0;
         assert_eq!(window.selected_loadout_item(&ui).map(|r| r.id), Some(1));
@@ -5099,12 +5270,14 @@ mod tests {
     }
 
     /// The toggle moves a mounted gun into the bay when the hold has room
-    /// (its hardpoint out of the weapon groups), else asks for the
+    /// (the ship's hold less the cargo of the window's list, the gun in
+    /// the bay's 6 units; its hardpoint out of the weapon groups), else
+    /// asks for the
     /// "insufficient_cargo_space" voice; a gun in the bay goes onto the
     /// free hardpoint with the "mounted" voice. Docked, the list is sent.
     #[test]
     fn the_equip_toggle_moves_weapons() {
-        let (mut ui, mut window) = armed_window(10.0);
+        let (mut ui, mut window) = armed_window(12.0);
         window.input.market = Some(Rc::new(MarketView::default()));
         let mounted = window.input.loadout[0].clone();
         window.toggle_equip(&mut ui, &mounted, 1);
@@ -5124,7 +5297,7 @@ mod tests {
             Some(GroupChange::Remove(b"HpWeapon01".to_vec()))
         );
 
-        let (mut ui, mut window) = armed_window(1.0);
+        let (mut ui, mut window) = armed_window(7.0);
         window.toggle_equip(&mut ui, &mounted, 1);
         let [change] = &equip_changes(&mut ui)[..] else {
             panic!("one change");
@@ -5135,7 +5308,7 @@ mod tests {
             Some(neuron_core::id::create_id(b"insufficient_cargo_space"))
         );
 
-        let (mut ui, mut window) = armed_window(10.0);
+        let (mut ui, mut window) = armed_window(12.0);
         window.input.market = Some(Rc::new(MarketView::default()));
         let bay = window.input.loadout[1].clone();
         window.toggle_equip(&mut ui, &bay, 0);
@@ -5293,10 +5466,15 @@ mod tests {
         let mut counter = 0;
         window.fill_loadout_rows(&mut ui, &mut counter);
         assert_eq!(counter, 1, "the missing ammunition's row");
-        window.input.carried.insert(41, 10);
+        // Carried in the window's list (`find_matching_cargo`): no row.
+        let mut rounds = cargo(5, 41, 1, 0x1f);
+        rounds.count = 10;
+        window.input.loadout.push(rounds);
+        let source = window.input.loadout.clone();
+        window.sort_from(&ui, &source);
         let mut counter = 0;
         window.fill_loadout_rows(&mut ui, &mut counter);
-        assert_eq!(counter, 0, "carried: no row");
+        assert_eq!(counter, 1, "carried: the rounds' own row, no missing row");
 
         window.ship_arch_id = 0;
         window.mode = 3;
