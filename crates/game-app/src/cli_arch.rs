@@ -594,7 +594,14 @@ pub struct CliArchDb {
     /// Every equipment nickname a record took, for the first-definition
     /// rule.
     taken: std::collections::BTreeSet<u32>,
+    /// The solars' `FCliSolar::ShapeName` (`shape_name`, at most 31 bytes,
+    /// "DEFAULT_TEXTURE" without one), by the solar's nickname id: the nav
+    /// map's object meshes (`CliSolarShapeName`).
+    pub solar_shapes: BTreeMap<u32, Vec<u8>>,
 }
+
+/// `FCliSolar`'s default `shape_name`.
+pub const DEFAULT_SOLAR_SHAPE: &[u8] = b"DEFAULT_TEXTURE";
 
 impl CliArchDb {
     /// Every `[Data] equipment` file of `config`, in file order.
@@ -604,9 +611,56 @@ impl CliArchDb {
         for entry in &config.entries {
             if entry.key.eq_ignore_ascii_case(b"equipment") {
                 db.load_ini(source, &entry.value);
+            } else if entry.key.eq_ignore_ascii_case(b"solar")
+                && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
+            {
+                db.read_solars(&mut reader);
             }
         }
         db
+    }
+
+    /// A solar file's `[Solar]` companions (`FCliSolar::ReadUnknown`): the
+    /// `shape_name` (cut to 31 bytes; a key without a value empties it),
+    /// `inherit` taking the donor's (`FCliSolar::Inherit`); a nickname an
+    /// earlier section took keeps its first name (`Redefine` leaves it).
+    pub fn read_solars(&mut self, reader: &mut IniReader) {
+        while reader.read_header() {
+            if !reader.is_header(b"Solar") {
+                continue;
+            }
+            let mut nickname = 0;
+            let mut shape = DEFAULT_SOLAR_SHAPE.to_vec();
+            while reader.read_value() {
+                if reader.is_value(b"nickname") {
+                    nickname = create_id(&reader.value_string());
+                } else if reader.is_value(b"inherit") {
+                    let donor = create_id(&reader.value_string());
+                    if let Some(d) = self.solar_shapes.get(&donor) {
+                        shape.clone_from(d);
+                    }
+                } else if reader.is_value(b"shape_name") {
+                    let mut name = reader.value_string();
+                    if let Some(end) = name.iter().position(|&b| b == 0) {
+                        name.truncate(end);
+                    }
+                    name.truncate(0x1f);
+                    shape = name;
+                }
+            }
+            if nickname != 0 {
+                self.solar_shapes.entry(nickname).or_insert(shape);
+            }
+        }
+    }
+
+    /// `CliSolarShapeName`: a solar's `shape_name`, the default without a
+    /// companion.
+    #[must_use]
+    pub fn solar_shape(&self, nickname: u32) -> &[u8] {
+        self.solar_shapes
+            .get(&nickname)
+            .map_or(DEFAULT_SOLAR_SHAPE, Vec::as_slice)
     }
 
     /// One equipment file; false when it does not open.
@@ -689,6 +743,33 @@ impl CliArchDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FCliSolar`'s `shape_name`: the default without one, cut to 31
+    /// bytes, inherited from a donor, and the first definition of a
+    /// nickname kept.
+    #[test]
+    fn the_solars_keep_their_shape_names() {
+        let mut reader = IniReader::new();
+        assert!(reader.open_memory(
+            b"[Solar]\nnickname = planet_a\nshape_name = NAV_planetA\n\
+              [Solar]\nnickname = plain\n\
+              [Solar]\nnickname = child\ninherit = planet_a\n\
+              [Solar]\nnickname = long\nshape_name = 0123456789012345678901234567890123\n\
+              [Solar]\nnickname = planet_a\nshape_name = other\n\
+              [Ship]\nnickname = ship\nshape_name = x\n"
+        ));
+        let mut db = CliArchDb::default();
+        db.read_solars(&mut reader);
+        assert_eq!(db.solar_shape(create_id(b"planet_a")), b"NAV_planetA");
+        assert_eq!(db.solar_shape(create_id(b"plain")), DEFAULT_SOLAR_SHAPE);
+        assert_eq!(db.solar_shape(create_id(b"child")), b"NAV_planetA");
+        assert_eq!(
+            db.solar_shape(create_id(b"long")),
+            b"0123456789012345678901234567890"
+        );
+        assert_eq!(db.solar_shape(create_id(b"ship")), DEFAULT_SOLAR_SHAPE);
+        assert_eq!(db.solar_shape(create_id(b"unknown")), DEFAULT_SOLAR_SHAPE);
+    }
 
     fn db(text: &str) -> CliArchDb {
         let mut reader = IniReader::new();

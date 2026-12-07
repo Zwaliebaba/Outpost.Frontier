@@ -281,6 +281,51 @@ pub struct NavMapInput {
     /// `G_bNavMapRouteChanged` as the count of its raises
     /// ([`crate::best_path::BestPaths::route_generation`]).
     pub route_generation: u32,
+    /// The objects of the player's system as `BuildSystemItems` reads them
+    /// (read once per system by the client), `None` without the system.
+    pub system: Option<std::rc::Rc<NavMapSystem>>,
+    /// Each of [`NavMapSystem::objects`]' visit-map flags
+    /// (`GetPlayerVisitFlags` of its nickname id), in their order;
+    /// `PlaceItems` ORs them into the item's visit byte.
+    pub object_visits: Vec<u8>,
+}
+
+/// A system's objects for the map's system view (`BuildSystemItems`'
+/// `GetSystemObject` reads), each with what its solar archetype and its
+/// client companion give.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapSystem {
+    /// The system's id.
+    pub system: u32,
+    /// `GetNavMapScale`.
+    pub nav_map_scale: f32,
+    /// The system objects with a solar archetype, in the file's order.
+    pub objects: Vec<NavMapObject>,
+}
+
+/// One `[Object]` of a system file with a solar archetype.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapObject {
+    /// `CreateID(nickname)`.
+    pub id: u32,
+    pub nickname: Vec<u8>,
+    pub pos: Vector,
+    pub archetype: u32,
+    /// The solar archetype's `ObjectType`.
+    pub object_type: u32,
+    /// The solar archetype's `SolarRadius`.
+    pub solar_radius: f32,
+    /// The companion's `shape_name` (`CliSolarShapeName`).
+    pub shape_name: Vec<u8>,
+    pub ids_name: i32,
+    pub ids_info: i32,
+    /// The object's own `visit` byte.
+    pub visit: u8,
+    /// `goto`'s system, 0 for none.
+    pub goto: u32,
+    /// A trade-lane ring's links (`next_ring`, `prev_ring`), empty for none.
+    pub next_ring: Vec<u8>,
+    pub prev_ring: Vec<u8>,
 }
 
 impl NavMapInput {
