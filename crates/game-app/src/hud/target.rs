@@ -570,6 +570,8 @@ impl Controls {
 pub struct TargetView {
     /// `get_id`.
     pub id: u32,
+    /// What the information window shows of it (`NnHelp::ShowObjectInfo`).
+    pub info: crate::neuronet::help::ObjectInfo,
     /// What its caption reads.
     pub caption: super::caption::CaptionObject,
     /// The player's system, for the location line.
@@ -1342,12 +1344,18 @@ impl HudTarget {
     }
 
     /// `Slot16`: the view changed: the flashing sub-target dropped, the
-    /// scanner window told, the labels coloured, the sub-targets counted
-    /// again. The help window's object is P5.10's.
+    /// scanner window told, the open information window shown the view
+    /// object (`ShowObjectInfo`), the labels coloured, the sub-targets
+    /// counted again.
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
         self.flash_sub_id = SUBOBJ_ID_NONE;
         if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
+        }
+        if let Some(view) = view.filter(|v| !v.lost)
+            && let Some(help) = ui.find_by_name(crate::neuronet::help::CLASS)
+        {
+            crate::neuronet::help::show_object(ui, help, view.info.clone());
         }
         self.label_colours(ui, view);
         let c = self.c;
@@ -1375,6 +1383,15 @@ impl HudTarget {
             });
         hide(ui, self.c.trade_button, !enable);
     }
+}
+
+/// The player's target as the target panel last had it
+/// (`SyncPlayerTarget`): `None` without the panel or before the client's
+/// first, `Some(None)` without a target.
+#[must_use]
+pub fn player_target(ui: &Ui) -> Option<Option<&TargetView>> {
+    let panel = ui.registered().find_map(|id| ui.widget::<HudTarget>(id))?;
+    panel.player_target.as_ref().map(Option::as_ref)
 }
 
 /// `kRankMax`.
