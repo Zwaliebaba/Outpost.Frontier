@@ -1025,11 +1025,25 @@ def case_anim_late_packed():
     return ops
 
 
+def case_anim_take_over():
+    # PT7: a scene script taking a character over, in the bar's order: the spawn's pose (SetPosePos,
+    # SetPoseOri, SetHeight) on a body turned away, a late start with the heading kept, the ATTACH's
+    # pose, then the character's own looping motion destroyed; and again on a body with no motion.
+    take = ["posepos " + hs([1.0, 0.0, 2.0]), "poseori " + hs(rot("y", 2.0)), "height " + h(0.97),
+            play("Turn", time=0.5, flags=0),
+            "posepos " + hs([1.0, 0.97, 2.0]), "poseori " + hs(rot("y", 2.05))]
+    ops = model() + [play("Walk", flags=2)] + walks(0.2, 0.25) + take + ["destroy 0"]
+    ops += walks(0.0333, 0.0333, 0.1) + ["count", "destroyall"]
+    ops += take + walks(0.0333, 0.1) + ["count", "destroyall"]
+    return ops
+
+
 def anim_list():
     return [" ; ".join(case()) for case in (case_anim_loop, case_anim_once, case_anim_keys,
                                             case_anim_chain, case_anim_aim_chain,
                                             case_anim_aim_single, case_anim_late_start,
-                                            case_anim_late_pose, case_anim_late_packed)]
+                                            case_anim_late_pose, case_anim_late_packed,
+                                            case_anim_take_over)]
 
 
 def write_bytes(relative, data, check):

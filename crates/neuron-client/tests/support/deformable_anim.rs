@@ -91,6 +91,7 @@ struct Case {
     bones: Vec<Instance>,
     script: u32,
     aims: Vec<Option<u32>>,
+    plays: Vec<i32>,
     out: Vec<String>,
 }
 
@@ -132,6 +133,7 @@ impl Case {
             bones: Vec::new(),
             script: 0,
             aims: Vec::new(),
+            plays: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -270,6 +272,7 @@ impl Case {
                 )
             }
         });
+        self.plays.push(handle);
         let (n, o24) = {
             let instance = self.instance();
             (instance.list.len(), instance.offset24)
@@ -396,6 +399,17 @@ impl Case {
                 let pos: [f32; 3] = core::array::from_fn(|i| v[i]);
                 self.with(|instance, services| instance.set_pose_pos(&pos, services));
                 self.line("\"op\":\"posepos\",\"r\":\"0\"");
+            }
+            "height" => {
+                let height = hex_float(t[1]);
+                self.with(|instance, services| instance.set_height(height, services));
+                self.line("\"op\":\"height\",\"r\":\"0\"");
+            }
+            "destroy" => {
+                let handle = self.plays[dec(t[1])];
+                self.with(|instance, services| instance.destroy_handle(handle, services));
+                let n = self.instance().list.len();
+                self.line(&format!("\"op\":\"destroy\",\"r\":\"0\",\"n\":\"{n}\""));
             }
             "poseori" => {
                 let v = hex_floats(t[1]);
