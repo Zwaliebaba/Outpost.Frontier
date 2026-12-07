@@ -154,9 +154,10 @@ pub fn orient_from_forward_and_up(m: &Matrix, up: Vector) -> Matrix {
 }
 
 /// `FShipCameraParams`: the camera block of a ship archetype's client
-/// companion. Zero for a ship whose section sets none of the keys, as the
-/// reference's zero-filled companion.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// companion (`FCliShip` +0x68). A key the ship's section leaves out keeps
+/// the companion constructor's value ([`Default`]; `FCliShip::FCliShip`,
+/// `client_cliobj.cpp`), not zero (D2007).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShipCameraParams {
     /// +0x68, +0x6c `camera_offset`.
     pub offset: [f32; 2],
@@ -172,6 +173,24 @@ pub struct ShipCameraParams {
     pub vertical_turn_down_angle: f32,
     /// +0x84 `camera_turn_look_ahead_slerp_amount`.
     pub turn_look_ahead_slerp_amount: f32,
+}
+
+impl Default for ShipCameraParams {
+    /// `FCliShip::FCliShip`: the offset 0, the angular acceleration 0.07
+    /// (`0x3d8f5c29`), the slerp multiplier 0.04 (`0x3d23d70a`), the three
+    /// turn angles 0.2 (`0x3e4ccccd`, radians as stored) and the look-ahead
+    /// slerp 0.5.
+    fn default() -> Self {
+        Self {
+            offset: [0.0, 0.0],
+            angular_acceleration: f32::from_bits(0x3d8f_5c29),
+            angular_slerp_multiplier: f32::from_bits(0x3d23_d70a),
+            horizontal_turn_angle: f32::from_bits(0x3e4c_cccd),
+            vertical_turn_up_angle: f32::from_bits(0x3e4c_cccd),
+            vertical_turn_down_angle: f32::from_bits(0x3e4c_cccd),
+            turn_look_ahead_slerp_amount: 0.5,
+        }
+    }
 }
 
 /// `ShipCameraClampTurnAngle`: degrees clamped to [0, 90] (a NaN kept),
@@ -956,7 +975,8 @@ mod tests {
         let a = table.get(create_id(b"a")).expect("a");
         assert_eq!(a.offset, [6.0, 22.0]);
         assert_eq!(a.angular_acceleration, 0.05);
-        assert_eq!(a.angular_slerp_multiplier, 0.0);
+        // Left out: the companion constructor's 0.04 (D2007).
+        assert_eq!(a.angular_slerp_multiplier, 0.04);
         assert_eq!(a.horizontal_turn_angle, clamp_turn_angle(23.0));
         assert_eq!(a.vertical_turn_down_angle, clamp_turn_angle(90.0));
         assert_eq!(

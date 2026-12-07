@@ -83,11 +83,10 @@ const FIRST_SPACE_DUMP: u32 = 4;
 /// by its row, decision O53 (4)). An empty label masks every dump.
 ///
 /// t1's shared `rand` sequence is the C++'s draw for draw (judged,
-/// `FlightRun::shared_rand`), and the dock maneuver's cruise engages at the
-/// C++'s frame (857); the reticle's range label's place stays masked
-/// (D2007).
-const HUD_MASKS: &[(&str, &str, &str, &str)] =
-    &[("maneuver-dock", "ReticleRangeText", "pos", "D2007")];
+/// `FlightRun::shared_rand`), the dock maneuver's cruise engages at the
+/// C++'s frame (857), and the chase camera lags as the C++'s (its ship
+/// companion's default slerp multiplier, D2007): no mask is left.
+const HUD_MASKS: &[(&str, &str, &str, &str)] = &[];
 
 /// One run of the whole client against the C++ client's: the oracle
 /// script, its run folder under `OUTPOST_CLIENT_ORACLE_ROOT`, the windows
@@ -541,9 +540,17 @@ fn report_chase(run_dir: &Path, ours: &[(u32, ChaseSolveTrace)]) {
         cpp.len(),
         ours.len()
     );
-    let Some(first) = cpp.iter().zip(&ours).position(|(c, p)| c != p) else {
+    // The records are paired in order; a constant shift of their frames
+    // (the camera's attach a frame apart) is reported once.
+    if let (Some(c), Some(p)) = (cpp.first(), ours.first()) {
         println!(
-            "chasecam: the first {} records are equal",
+            "chasecam: the first solve at frame {} (C++) and {} (port)",
+            c.0, p.0
+        );
+    }
+    let Some(first) = cpp.iter().zip(&ours).position(|(c, p)| c.1 != p.1) else {
+        println!(
+            "chasecam: the first {} records' fields are equal",
             cpp.len().min(ours.len())
         );
         return;
