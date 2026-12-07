@@ -574,6 +574,7 @@ fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMap
         player_system_nav_map_scale: Some(system.nav_map_scale),
         waypoints: Vec::new(),
         route: None,
+        route_generation: 0,
     }
 }
 

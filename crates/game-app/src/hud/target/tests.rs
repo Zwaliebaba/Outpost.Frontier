@@ -175,6 +175,7 @@ const IN_FLIGHT: crate::hud::EventGates = crate::hud::EventGates {
     player_ship: true,
     key_down: true,
     wheel: 0,
+    strafe_held: [false; 4],
 };
 
 #[test]
@@ -192,6 +193,7 @@ fn the_mode_commands_set_the_mode_and_open_the_panel() {
         player_ship: true,
         key_down: true,
         wheel: 0,
+        strafe_held: [false; 4],
     };
     assert!(!on_event(&mut ui, id, 0x58, blocked));
     assert_eq!(ui.widget::<HudTarget>(id).unwrap().mode, 0);

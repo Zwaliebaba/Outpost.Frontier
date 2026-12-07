@@ -195,6 +195,9 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     );
     let drawn = keys.iter().filter(|(_, k)| scene.object_drawn(*k)).count();
     println!("{drawn} of {} objects drawn", keys.len());
+    // Their mounted items are drawn with them (D1418, PT14).
+    let items: usize = keys.iter().map(|(_, k)| scene.equipment_drawn(*k)).sum();
+    println!("{items} mounted items drawn");
     // The sun at the origin is a large solar, drawn from anywhere.
     let sun = keys
         .iter()
@@ -255,8 +258,8 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     );
     assert_eq!(
         report.models,
-        2 + drawn,
-        "two star sphere layers and the drawn models"
+        2 + drawn + items,
+        "two star sphere layers, the drawn models and their mounted items"
     );
     // The backdrop pass draws the sun's glow (and centre) fans, blended,
     // without a depth test.
