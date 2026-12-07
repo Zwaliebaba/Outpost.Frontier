@@ -458,7 +458,7 @@ pub fn play_muzzle_flash(
 }
 
 /// The particle system's view of a visual effect.
-fn particle_vis(vis: &VisEffectArch) -> ParticleVis {
+pub(crate) fn particle_vis(vis: &VisEffectArch) -> ParticleVis {
     ParticleVis {
         nickname: vis.nickname.clone(),
         effect_crc: vis.effect_crc,
