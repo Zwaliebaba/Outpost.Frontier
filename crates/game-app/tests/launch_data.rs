@@ -25,7 +25,7 @@ fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
 
-/// A single-player world over `outdir/` with he01 loaded, two fighters
+/// A single-player world over `outdir/` with he01 and its solars loaded, two fighters
 /// near Manhattan's docking ring and the ring.
 fn world() -> Option<(World, [ObjHandle; 2], ObjHandle)> {
     let root = outdir();
@@ -40,6 +40,7 @@ fn world() -> Option<(World, [ObjHandle; 2], ObjHandle)> {
         World::new(Arc::new(data), world_config).with_assets(Assets::new(root.join("data")));
     let he01 = create_id(b"he01");
     world.load_system(he01);
+    world.load_system_solars(he01);
     let ring = world.find(create_id(b"Dock_Ring_he01_01"))?;
     let mut ships = Vec::new();
     for x in [-33000.0, -32000.0] {
