@@ -6,7 +6,7 @@
 //! (`EqObj::apply_damage_list`). The server's bookkeeping around these
 //! (fuses, loot drops, controller messages) belongs to P3.3.
 
-use neuron_core::math::Vector;
+use neuron_core::math::{Transform, Vector};
 use neuron_core::physics::{BeamQuery, calc_collision_damage_scaled};
 
 use crate::equip::launcher::{FireResult, LaunchContext, ProjLaunchInfo, ProjectileArch};
@@ -50,6 +50,20 @@ pub struct GroupSeparation {
     pub debris_type: u32,
     /// The group's `separation_explosion`.
     pub separation_explosion: u32,
+}
+
+/// A destroyed group whose parts go in place (fate 3, 4 or 5 on a
+/// separable group with a live root, `CArchGroup::Destroy`): the owner's
+/// `notify(8)`, which comes before `DetachInstanceInPlace`, so the owner's
+/// effects on the parts are stopped while the parts still stand. Each
+/// instance of the group's tree with its world transform then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InPlaceDetach {
+    /// The owner.
+    pub owner: ObjHandle,
+    /// The group's root first, then its descendants, each with its world
+    /// transform.
+    pub instances: Vec<(InstanceId, Transform)>,
 }
 
 fn e(v: f32) -> f64 {
@@ -1332,17 +1346,20 @@ impl World {
     /// `CEqObj::destroy_sub_objs(Damage, true)`), as far as the collision
     /// groups go ([`World::destroy_groups`]): the groups the entries give a
     /// fate are killed and destroyed, and each separation is answered for
-    /// the client's `notify(7)` (`SpawnPartDebris`). The items' part is
-    /// [`World::client_destroy_equipment`].
+    /// the client's `notify(7)` (`SpawnPartDebris`); each group whose parts
+    /// go in place is answered for its `notify(8)` ([`InPlaceDetach`]). The
+    /// items' part is [`World::client_destroy_equipment`].
     pub fn client_destroy_groups(
         &mut self,
         h: ObjHandle,
         list: &DamageList,
-    ) -> Vec<GroupSeparation> {
+    ) -> (Vec<GroupSeparation>, Vec<InPlaceDetach>) {
         if self.objects.get(h).is_none_or(|o| o.equipped.is_none()) {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        self.destroy_groups(h, list)
+        self.in_place_sink = Some(Vec::new());
+        let separations = self.destroy_groups(h, list);
+        (separations, self.in_place_sink.take().unwrap_or_default())
     }
 
     /// The items' part of the client's damage list in single player
@@ -1840,6 +1857,20 @@ impl World {
                 })
             }
             Fate::HealthProxy | Fate::Loot | Fate::LootSilent => {
+                // `notify(8)` before `DetachInstanceInPlace`.
+                if self.in_place_sink.is_some() {
+                    let instances = self
+                        .instance_tree(Some(root))
+                        .into_iter()
+                        .map(|i| (i, self.scene.instance_transform(Some(i))))
+                        .collect();
+                    if let Some(sink) = self.in_place_sink.as_mut() {
+                        sink.push(InPlaceDetach {
+                            owner: h,
+                            instances,
+                        });
+                    }
+                }
                 self.detach_instance_in_place(h, root);
                 None
             }
