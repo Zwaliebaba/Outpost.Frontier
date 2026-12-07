@@ -11,6 +11,7 @@
 #include "gf_script_object.h"
 #include "oracle_json.h" // Oracle instrumentation (P0.5)
 #include "oracle_mode.h" // Oracle instrumentation (P0.5)
+#include "room_control.h" // RoomControlPlayerCharacter, oracle instrumentation (PT6b)
 
 #include <cstdint>
 #include <cstring>
@@ -112,6 +113,28 @@ namespace
         OracleRootPose(J, Deformable->Character);
         OracleWriteRecord(kOracleLayout, J.Finish());
     }
+
+    // PT6b: every pose write and motion start a script makes on the player's own character,
+    // with the root pose after the call ("playerpose").
+    void OracleOnPlayerPose(FSceneScriptDeformable const* Deformable, char const* Call, float const* Values,
+                            unsigned Count, char const* Anim = nullptr)
+    {
+        if (!OracleModeActive() || Deformable->Owner == nullptr || Deformable->Owner->Room == nullptr ||
+            Deformable->Character == nullptr ||
+            Deformable->Character != RoomControlPlayerCharacter(Deformable->Owner->Room))
+            return;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "playerpose");
+        J.Str("script", Deformable->Owner->ScriptFile != nullptr ? Deformable->Owner->ScriptFile : "");
+        J.Str("actor", Deformable->ActorName != nullptr ? Deformable->ActorName : "");
+        J.Str("call", Call);
+        if (Anim != nullptr)
+            J.Str("anim", Anim);
+        J.FloatArray("value", Values, Count);
+        OracleRootPose(J, Deformable->Character);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 }
 
 GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::StartMotion(void* DescArg)
@@ -173,6 +196,11 @@ GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::StartMotion(void* DescArg
         OracleWriteRecord(kOracleLayout, OracleMotion.Finish());
         GOracleLateMotion = this;
         GOracleLateFrame = OracleFrameNumber();
+    }
+
+    {
+        float const Args[2] = {Desc->StartTime, Desc->Heading};
+        OracleOnPlayerPose(this, "motion", Args, 2, Desc->Animation); // Oracle instrumentation (PT6b)
     }
 
     if (LockedBone == nullptr)
@@ -243,6 +271,7 @@ GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::SetFloorHeight(float Heig
     Point.z = 0.0f;
     Vector const World = Frame.trans_from_frame(Point);
     Character->SetFloat1C(World.y);
+    OracleOnPlayerPose(this, "floor", &World.y, 1); // Oracle instrumentation (PT6b)
     return GR_OK;
 }
 
@@ -356,6 +385,7 @@ GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::SetTransform(float const*
     NeuronRuntime::Deform->SetPosePos(Character->Lod.Instance, &WorldPos.x);
     Matrix WorldOrient = Frame.trans_from_frame(In->Rotation);
     NeuronRuntime::Deform->SetPoseOri(Character->Lod.Instance, &WorldOrient);
+    OracleOnPlayerPose(this, "transform", &WorldPos.x, 3); // Oracle instrumentation (PT6b)
     return GR_OK;
 }
 
@@ -505,6 +535,7 @@ GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::SetPosition(float* Positi
     Vector WorldPos = Frame.trans_from_frame(*reinterpret_cast<Vector const*>(Position));
     NeuronRuntime::Deform->SetPosePos(Character->Lod.Instance, &WorldPos.x);
     OracleOnMotionPose(this, "pos", &WorldPos.x, 3); // Oracle instrumentation (P0.5, PT7)
+    OracleOnPlayerPose(this, "pos", &WorldPos.x, 3);  // Oracle instrumentation (PT6b)
     return GR_OK;
 }
 
@@ -514,6 +545,7 @@ GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::SetOrientation(float* Ori
     Matrix WorldOrient = Frame.trans_from_frame(*reinterpret_cast<Matrix const*>(Orient9));
     NeuronRuntime::Deform->SetPoseOri(Character->Lod.Instance, &WorldOrient);
     OracleOnMotionPose(this, "orient", &WorldOrient.E[0][0], 9); // Oracle instrumentation (P0.5, PT7)
+    OracleOnPlayerPose(this, "orient", &WorldOrient.E[0][0], 9);  // Oracle instrumentation (PT6b)
     return GR_OK;
 }
 
