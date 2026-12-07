@@ -619,6 +619,20 @@ pub type SharedSequenceCharacters = Rc<RefCell<SequenceCharacters>>;
 pub struct Leftovers {
     pub doomed: Vec<SequenceId>,
     pub dead: Vec<SharedCharacter>,
+    /// The spawns made since the host last took them, in order: what the
+    /// reference's `OracleOnScriptSpawn` writes at the end of every
+    /// `FGfScript::Spawn`, whatever started the script.
+    pub spawns: Vec<SpawnNote>,
+}
+
+/// One script's spawn as the oracle's `charobj` and `gfspawn` records
+/// read it: the script file, the characters it made with their poses,
+/// and its entities' records.
+#[derive(Clone, Debug)]
+pub struct SpawnNote {
+    pub script_file: Option<Vec<u8>>,
+    pub made_characters: Vec<(CharacterObject, Option<Frame>)>,
+    pub records: Vec<SpawnRecord>,
 }
 
 /// The manager's leftovers, shared with its sequences.
@@ -1694,6 +1708,11 @@ impl GfScript {
             .collect();
         drop(pool);
         self.spawned = spawned;
+        sc.leftovers.borrow_mut().spawns.push(SpawnNote {
+            script_file: self.script_file.clone(),
+            made_characters: self.made_characters.clone(),
+            records: self.spawn_records.clone(),
+        });
     }
 }
 
@@ -2622,6 +2641,22 @@ impl ScriptManager {
     /// host destroys.
     pub fn take_dead_characters(&mut self) -> Vec<SharedCharacter> {
         std::mem::take(&mut self.leftovers.borrow_mut().dead)
+    }
+
+    /// The spawns made since the last take, in order (the oracle's
+    /// `OracleOnScriptSpawn`).
+    pub fn take_spawns(&mut self) -> Vec<SpawnNote> {
+        std::mem::take(&mut self.leftovers.borrow_mut().spawns)
+    }
+
+    /// The first spawn not yet taken of the script `file`, taken.
+    pub fn take_spawn_of(&mut self, file: Option<&[u8]>) -> Option<SpawnNote> {
+        let mut leftovers = self.leftovers.borrow_mut();
+        let at = leftovers
+            .spawns
+            .iter()
+            .position(|n| n.script_file.as_deref() == file)?;
+        Some(leftovers.spawns.remove(at))
     }
 
     /// `DestroySequence`: the sequence stopped and taken out, if listed.

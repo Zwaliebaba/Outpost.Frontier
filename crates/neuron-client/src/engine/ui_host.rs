@@ -161,15 +161,25 @@ pub fn holder_tint(floats: [f32; 5], rgba: [u8; 4]) -> [f32; 5] {
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), floats[3], f(rgba[3])]
 }
 
-/// A static control's window camera (`SpaceCameraSetViewportEx`, the
-/// near and far planes, `SpaceCameraSetFovY` on the control's own
-/// `FSpaceCamera`, which sits at the origin looking down -Z).
+/// A window's own camera, which sits at the origin looking down -Z: a
+/// static control's (`SpaceCameraSetViewportEx`, the near and far planes,
+/// `SpaceCameraSetFovY`) or the navigation map's (the planes,
+/// `SpaceCameraSetHalfFovX`, then `SpaceCameraSetViewportEx`).
 #[must_use]
 pub fn window_camera(surface: crate::ui::widescreen::Surface, view: &WindowView) -> Camera {
     let mut camera = Camera::new(surface);
-    camera.set_viewport(view.rect);
-    camera.set_near_far(view.z_near, view.z_far);
-    camera.set_fov_y(view.fov_y_deg);
+    match view.fov {
+        crate::ui::tree::WindowFov::Y(fov_y_deg) => {
+            camera.set_viewport(view.rect);
+            camera.set_near_far(view.z_near, view.z_far);
+            camera.set_fov_y(fov_y_deg);
+        }
+        crate::ui::tree::WindowFov::HalfX(half_fov_x_deg) => {
+            camera.set_near_far(view.z_near, view.z_far);
+            camera.set_half_fov_x(half_fov_x_deg);
+            camera.set_viewport(view.rect);
+        }
+    }
     camera
 }
 
@@ -1022,6 +1032,33 @@ mod tests {
     /// a local 32-bit x87 build of the reference's `SpaceCameraSetViewport`
     /// and `SpaceCameraSetFovY` (space_camera.cpp cannot be compiled into the
     /// oracle): aspect, half angle, vertical angle, scales, planes, centre.
+    /// The navigation map's camera keeps the scene's horizontal half
+    /// angle and fits the vertical one to its rectangle: the same angle in
+    /// a rectangle of another aspect gives another vertical angle.
+    #[test]
+    fn a_half_fov_x_window_camera_keeps_its_horizontal_angle() {
+        let camera = |rect| {
+            window_camera(
+                Surface::new(1024, 768),
+                &WindowView {
+                    rect,
+                    z_near: 1.0,
+                    z_far: 10_000.0,
+                    fov: crate::ui::tree::WindowFov::HalfX(35.0),
+                },
+            )
+        };
+        let wide = camera([100, 100, 499, 299]);
+        let square = camera([100, 100, 299, 299]);
+        assert_eq!(wide.viewport, [100, 100, 499, 299]);
+        assert_eq!(wide.half_fov_x_deg, 35.0);
+        assert_eq!(square.half_fov_x_deg, 35.0);
+        assert!(
+            wide.fov_y_deg < square.fov_y_deg,
+            "a wider rectangle sees less vertically"
+        );
+    }
+
     #[test]
     fn the_window_camera_is_the_references() {
         let expected: [([i32; 4], [u32; 11]); 4] = [
@@ -1097,7 +1134,7 @@ mod tests {
                     rect,
                     z_near: 0.1,
                     z_far: 1000.0,
-                    fov_y_deg: 35.0,
+                    fov: crate::ui::tree::WindowFov::Y(35.0),
                 },
             );
             let got = [

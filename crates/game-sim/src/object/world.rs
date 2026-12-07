@@ -78,7 +78,7 @@ use super::{Arena, DamageList, ObjHandle, Object};
 pub use ai::ManagerHook;
 pub use animate::ActivateResult;
 pub use cargo::{ScanResult, ScannedEquip};
-pub use combat::{Contact, EquipSeparation, GroupSeparation, damage_sub_obj};
+pub use combat::{Contact, EquipSeparation, GroupSeparation, InPlaceDetach, damage_sub_obj};
 pub use land_action::LAND_SECONDS;
 pub use launch_action::{LAUNCH_ACTION_CALLBACK, LAUNCH_COAST_TIME, LAUNCH_DECEL_TIME};
 pub use sensors::{EquipStatus, EquipmentVal, equipment_val};
@@ -371,6 +371,9 @@ pub struct World {
     ids: BTreeMap<u32, ObjHandle>,
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
+    /// While the client destroys groups ([`World::client_destroy_groups`]):
+    /// the groups whose parts go in place, as `notify(8)` reports them.
+    pub(crate) in_place_sink: Option<Vec<combat::InPlaceDetach>>,
     pub(crate) scene: Engine,
     /// `Archetype::Munition::BEAM_ARCH_INDEX`: the empty compound a
     /// munition without a model takes its instance from, made at load
@@ -523,6 +526,7 @@ impl World {
             ids: BTreeMap::new(),
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
+            in_place_sink: None,
             scene,
             beam_arch,
             instances: BTreeMap::new(),

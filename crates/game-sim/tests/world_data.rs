@@ -1617,8 +1617,9 @@ fn a_separated_group_splits_off_its_owner() {
     };
     // The server's part in single player writes the hit points only.
     world.apply_damage_list(station, &list);
-    let separations = world.client_destroy_groups(station, &list);
+    let (separations, in_place) = world.client_destroy_groups(station, &list);
     assert_eq!(separations.len(), 1, "{separations:?}");
+    assert!(in_place.is_empty(), "a separation is no notify(8)");
     let s = separations[0];
     assert_eq!((s.owner, s.group), (station, 5));
     assert_ne!(s.debris_type, 0);
@@ -1636,7 +1637,63 @@ fn a_separated_group_splits_off_its_owner() {
     let speed = world.velocity(s.piece);
     assert!(speed.y > 1.0, "the child impulse: {speed:?}");
     // A second list for the same group does nothing.
-    assert!(world.client_destroy_groups(station, &list).is_empty());
+    let (again, in_place) = world.client_destroy_groups(station, &list);
+    assert!(again.is_empty() && in_place.is_empty());
+}
+
+/// In single player a freeport group destroyed with the `disappear` fate
+/// (3) goes in place on the client's list: `notify(8)` before
+/// `DetachInstanceInPlace`, reported with the group's instances and their
+/// world transforms, which are gone from the scene afterwards.
+#[test]
+fn a_group_gone_in_place_is_reported_with_its_parts_where_they_stood() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no freeport");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let station = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7"),
+                nickname: create_id(b"test_fp7"),
+                position: Vector::new(3600.0, 1000.0, -21000.0),
+                orientation: Matrix::IDENTITY,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the freeport spawns");
+    let list = DamageList {
+        entries: vec![DamageEntry {
+            sub_obj_id: 5,
+            hit_pts: 0.0,
+            fate: Fate::HealthProxy,
+        }],
+        ..DamageList::default()
+    };
+    world.apply_damage_list(station, &list);
+    let (separations, in_place) = world.client_destroy_groups(station, &list);
+    assert!(separations.is_empty());
+    assert_eq!(in_place.len(), 1, "{in_place:?}");
+    let detach = &in_place[0];
+    assert_eq!(detach.owner, station);
+    assert!(!detach.instances.is_empty());
+    // The parts stood at the station, a few hundred metres off its centre.
+    let (_, root_frame) = detach.instances[0];
+    let t = root_frame.translation;
+    let d = [t.x - 3600.0, t.y - 1000.0, t.z + 21000.0];
+    assert!(d.iter().all(|v| v.abs() < 2000.0), "{root_frame:?}");
+    // The server's own destroys report nothing.
+    let (again, none) = world.client_destroy_groups(station, &list);
+    assert!(again.is_empty() && none.is_empty());
 }
 
 /// Outside single player a group destroyed with the separated fate leaves
