@@ -4815,6 +4815,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     run.script
                         .scene_record(crate::oracle::environment::space_object_line(frame, note));
                 }
+                for (id, radius, lighting) in &app.scene.light_notes {
+                    run.script
+                        .scene_record(crate::oracle::environment::object_light_line(
+                            frame, *id, *radius, lighting,
+                        ));
+                }
             }
         }
         if let Some(change) = app.music_change.take() {

@@ -383,6 +383,10 @@ pub struct SpaceScene {
     pub envmap_slot: f32,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
+    /// The last update's lighting of each drawn object, with
+    /// [`SpaceScene::record`] on: its id, the radius the lights were
+    /// collected with and the lighting (the oracle's `objlight`, PT15).
+    pub light_notes: Vec<(u32, f32, ModelLighting)>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
     layers: [Layer; 3],
     /// `CurrentQuality`.
@@ -442,6 +446,7 @@ impl Default for SpaceScene {
             debris_out_of_view: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
+            light_notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
@@ -704,6 +709,7 @@ impl SpaceScene {
         let options = frame.options;
         let mut seen = Vec::new();
         self.notes.clear();
+        self.light_notes.clear();
         self.debris_out_of_view.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
@@ -1017,6 +1023,10 @@ impl SpaceScene {
                     frame.now,
                     nebula.as_ref(),
                 );
+                if self.record {
+                    self.light_notes
+                        .push((object.id, entry.extent, lighting.clone()));
+                }
                 models.set_model_lighting(model, Some(lighting));
             }
             if drawn != entry.visible {
