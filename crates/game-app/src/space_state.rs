@@ -1378,6 +1378,8 @@ where
         // The objects the server kept that this frame's delivery took
         // away (`Slot15c(true)`), then the deaths it queued (`Slot19c`).
         let vanished = std::mem::take(&mut link.receiver.vanished);
+        // The deaths of objects the server's last reap handed over (O64).
+        link.receiver.resolve_pending_deaths(world);
         let deaths = std::mem::take(&mut link.receiver.deaths);
         run_destruction(app, link, world, &mut weapons, |d, cx| {
             for key in vanished {
