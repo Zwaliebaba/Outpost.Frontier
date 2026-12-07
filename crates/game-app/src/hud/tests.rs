@@ -135,10 +135,10 @@ fn the_panels_handlers_ask_the_client_for_their_commands() {
     let panel = ui.alloc(Some(Box::new(target::HudTarget::default())));
     let status = ui.alloc(Some(Box::new(status::HudStatus::default())));
     let other = ui.alloc(None);
-    assert_eq!(on_event(&mut ui, other, 0xbb, &record, 0), None);
+    assert_eq!(on_event(&mut ui, other, 0xbb, &record, 0, [false; 4]), None);
     assert_eq!(ui.pending_requests(), 0);
     for node in [panel, status] {
-        assert!(on_event(&mut ui, node, 0xbb, &record, 0).is_some());
+        assert!(on_event(&mut ui, node, 0xbb, &record, 0, [false; 4]).is_some());
         let mut asked = Vec::new();
         ui.drain_requests(&mut |_, request| {
             asked.push(
@@ -187,6 +187,7 @@ fn the_assign_keys_store_the_weapon_group_and_send_the_groups() {
             objects: None,
             fires: &mut fires,
             toggles: &mut status::StatusToggles::default(),
+            hud_request: &mut maneuver_input::HudRequestSlot::default(),
             voices: &mut Vec::new(),
         },
     );
@@ -245,6 +246,7 @@ fn the_toggles_outlive_the_status_panel() {
                 objects: None,
                 fires: &mut Vec::new(),
                 toggles: &mut toggles,
+                hud_request: &mut maneuver_input::HudRequestSlot::default(),
                 voices: &mut Vec::new(),
             },
         );

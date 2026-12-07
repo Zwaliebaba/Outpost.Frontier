@@ -2,13 +2,18 @@
 # scan notice (IClient SendServerScanNotify, NnMissionMessageShowScanNotice: the
 # NeuroNetMissionMessage window, kind 4). The client-oracle job's FreeSave: the base's save with no
 # story mission (StoryInfo Mission = No_Mission, so no mission clamps the population), moved to
-# space in he01 at the start of its police patrol path police1 (Zone_he01_path_police1_1,
-# encounter patrolp_gov_patrol, faction he_p_grp), the new player's ship carrying five units of
-# commodity_cardamine, which he_p_grp scans for (faction_prop.ini: scan_for_cargo, scan_chance
-# 0.3). A patrol's cargo scanner (Content's FPatrolGuide, FCargoScanRoute) picks a ship near it,
-# trails it, scans its cargo and, after its comm line, asks the player's ship's get_scan_response,
-# which tells the player (SCANNOTIFY). The patrol's timing is the AI's: a tree every 300 frames to
-# frame 6492 shows when, and the script is narrowed to that dump once a run shows it.
+# space in he01 at the start of its police patrol path police7 (Zone_he01_path_police7_1,
+# encounter patrolp_assault, faction he_p_grp), beside Manhattan (he01_01, base_cluster_law) and
+# its dock ring, the new player's ship carrying five units of commodity_cardamine, which
+# he_p_grp scans for (faction_prop.ini: scan_for_cargo, scan_chance 0.3). A patrol's cargo
+# scanner (Content's FPatrolGuide, FCargoScanRoute, on every patrol path) picks a ship near it,
+# trails it, scans its cargo and, after its comm line, asks the player's ship's
+# get_scan_response, which tells the player (SCANNOTIFY). Each ship near a scanner is rolled for
+# once (FindScanTarget lists it before the scan_chance roll), so the run needs police groups
+# that keep arriving and are not fighting: at police1's start (run 47785094387) the two police
+# groups engaged the convoys on the lane (gcs_combat_engaging) and never scanned. The patrol's
+# timing is the AI's: a tree every 300 frames to frame 6492 shows when, and the script is
+# narrowed to that dump once a run shows it.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\scan_notice.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.

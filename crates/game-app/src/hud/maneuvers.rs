@@ -11,9 +11,9 @@
 //! its owner hands it each frame ([`set_flight`], [`ManeuverFlight::read`]).
 //! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
 //! client, which applies them with the throttle ramp, `RequestManeuver`
-//! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices; the
-//! formation's `OnResult` is D2005's, and the auto-hiding
-//! `Draw` comes with the HUD's draw.
+//! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices and
+//! the formation request's `OnResult`; the auto-hiding `Draw` comes with
+//! the HUD's draw.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -268,8 +268,12 @@ pub struct HudManeuvers {
     pub buttons: [Option<NodeId>; 4],
     /// The `maneuver` lines (+0x37c).
     pub maneuvers: Vec<Maneuver>,
-    /// +0x38c: 0 after construction.
+    /// +0x38c `FormationState`: 0 after construction; 1 with the
+    /// formation request sent, 2 or 3 after its answer (`OnResult`).
     pub formation_state: i32,
+    /// +0x390 `FormationTarget`: the watched ship whose formation the
+    /// request asks to join, by id; none after construction.
+    pub formation_target: Option<u32>,
     /// +0x398: (0.039, 0.039, 0) after construction.
     pub field398: Vector,
     /// +0x3a4, +0x3a8: -1 after construction.
@@ -461,12 +465,16 @@ impl HudManeuvers {
         match msg {
             0x81 | 0x82 => self.pending.push(C::Trail(msg == 0x81)),
             0x83 => self.pending.push(C::Request(5)),
-            // A strafe key down gives its direction; a release stops the
-            // burst (another strafe key still held is D2005's).
+            // A strafe key down gives its direction; a release the first
+            // strafe key still held (`KeyMapIsCommandHeld`), else none.
             0x85..=0x88 => self.pending.push(C::StrafeBurst(if gates.key_down {
                 i32::try_from(msg - 0x84).unwrap_or(0)
             } else {
-                0
+                gates
+                    .strafe_held
+                    .iter()
+                    .position(|&held| held)
+                    .map_or(0, |i| i32::try_from(i + 1).unwrap_or(0))
             })),
             0x45 => self.pending.push(C::ToggleCruise),
             // USER_CANCEL: the main button's open panel takes it first;
@@ -532,6 +540,9 @@ impl HudManeuvers {
             trail_field14: self.trail_field14,
             field3a4: self.field3a4,
             field3a8: self.field3a8,
+            formation_state: self.formation_state,
+            formation_target: self.formation_target,
+            request_sent: false,
         }
     }
 
@@ -541,6 +552,8 @@ impl HudManeuvers {
         self.trail_field14 = bar.trail_field14;
         self.field3a4 = bar.field3a4;
         self.field3a8 = bar.field3a8;
+        self.formation_state = bar.formation_state;
+        self.formation_target = bar.formation_target;
     }
 
     /// `UpdateButtons`: each of the four buttons (in the order 0, 2, 1,
@@ -878,6 +891,7 @@ pub fn create(reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> {
     }
     if let Some(m) = ui.widget_mut::<HudManeuvers>(id) {
         m.formation_state = 0;
+        m.formation_target = None;
         m.field398 = Vector::new(0.039, 0.039, 0.0);
         m.field3a4 = -1;
         m.field3a8 = -1;
@@ -1100,6 +1114,41 @@ mod tests {
         assert_eq!(goto_mesh, b"b.3db");
     }
 
+    /// A strafe key's release keeps the burst of the first strafe key
+    /// still held (`KeyMapIsCommandHeld(0x85..0x88)`), else stops it
+    /// (`hud_maneuvers.cpp:370-401`).
+    #[test]
+    fn a_strafe_release_keeps_a_held_strafe_key() {
+        use crate::hud::maneuver_input::ManeuverCommand as C;
+        let (mut ui, id) = load();
+        ui.services = Box::new(Player);
+        ui.cursor_drawn = true;
+        ui.widget_mut::<HudManeuvers>(id).unwrap().flight = Some(ManeuverFlight {
+            behavior: 0x13,
+            ..ManeuverFlight::default()
+        });
+        let release = |ui: &mut Ui, msg: u32, strafe_held: [bool; 4]| {
+            let gates = crate::hud::EventGates {
+                player_ship: true,
+                strafe_held,
+                ..crate::hud::EventGates::default()
+            };
+            ui.with_widget(id, false, |w, ui| {
+                w.as_any_mut()
+                    .downcast_mut::<HudManeuvers>()
+                    .is_some_and(|m| m.on_event(ui, msg, gates))
+            })
+        };
+        assert!(release(&mut ui, 0x85, [false, true, false, false]));
+        assert!(release(&mut ui, 0x86, [false, false, true, true]));
+        assert!(release(&mut ui, 0x87, [false; 4]));
+        let m = ui.widget_mut::<HudManeuvers>(id).unwrap();
+        assert_eq!(
+            std::mem::take(&mut m.pending),
+            [C::StrafeBurst(2), C::StrafeBurst(3), C::StrafeBurst(0)]
+        );
+    }
+
     #[test]
     fn the_commands_wait_for_the_client() {
         use crate::hud::maneuver_input::ManeuverCommand as C;
@@ -1111,6 +1160,7 @@ mod tests {
             player_ship: true,
             key_down: down,
             wheel: 0,
+            strafe_held: [false; 4],
         };
         let on_event = |ui: &mut Ui, msg: u32, g| {
             ui.with_widget(id, false, |w, ui| {
@@ -1158,6 +1208,7 @@ mod tests {
         for wheel in [-1, 2] {
             let g = crate::hud::EventGates {
                 wheel,
+                strafe_held: [false; 4],
                 ..gates(true)
             };
             assert!(on_event(&mut ui, 0x04, g));

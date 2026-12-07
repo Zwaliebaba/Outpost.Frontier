@@ -122,6 +122,10 @@ pub trait SceneModels {
     /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
     /// result for its object).
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
+    /// [`neuron_client::engine::Engine::set_model_joint_params`]: the
+    /// joint parameters of the instances below the model's root, in the
+    /// tree's depth-first order. Nothing by default.
+    fn set_model_joint_params(&mut self, _model: usize, _params: &[Vec<f32>]) {}
     /// `LoadSolarStarArchIni`: the star sphere's shapes from `path`.
     fn load_star_shapes(&mut self, _path: &[u8]) -> bool {
         false
@@ -230,6 +234,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             self,
             neuron_client::engine::ModelId::from_index(model),
             lighting,
+        );
+    }
+    fn set_model_joint_params(&mut self, model: usize, params: &[Vec<f32>]) {
+        neuron_client::engine::Engine::set_model_joint_params(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            params,
         );
     }
     fn load_star_shapes(&mut self, path: &[u8]) -> bool {
@@ -346,6 +357,24 @@ struct ObjectModel {
     /// The archetype companion's `envmap_material` and `distance_render`
     /// (`None` without a name).
     envmap: Option<(Vec<u8>, f32)>,
+    /// The models of its mounted items (D1418, PT5).
+    equipment: Vec<EquipmentDraw>,
+}
+
+/// One mounted item's model: the reference's child instance of its
+/// owner's tree (`CAttachedEquip::Connect`), drawn with the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EquipmentDraw {
+    /// The item's sub-object id.
+    id: u16,
+    /// Its archetype.
+    archetype: u32,
+    /// Its root instance in the shared world's scene.
+    instance: neuron_core::scene::InstanceId,
+    /// The engine's model; `None` when the file did not load.
+    model: Option<usize>,
+    /// Shown.
+    visible: bool,
 }
 
 /// What the oracle's `spaceobj` record says of an object the object pass
@@ -760,6 +789,7 @@ impl SpaceScene {
                         visible: true,
                         cloaked: None,
                         envmap: frame.view.envmap(object),
+                        equipment: Vec::new(),
                     },
                 );
             }
@@ -808,6 +838,7 @@ impl SpaceScene {
                     visible: true,
                     cloaked: None,
                     envmap: frame.view.envmap(object),
+                    equipment: Vec::new(),
                 }
             });
             let ival = entry.cloaked;
@@ -1023,11 +1054,30 @@ impl SpaceScene {
                     frame.now,
                     nebula.as_ref(),
                 );
+                sync_equipment(
+                    models,
+                    frame,
+                    object,
+                    &mut entry.equipment,
+                    pass,
+                    &lighting,
+                    entry
+                        .cloaked
+                        .map(|bits| (f32::from_bits(bits), cloak_override)),
+                );
                 if self.record {
                     self.light_notes
                         .push((object.id, entry.extent, lighting.clone()));
                 }
                 models.set_model_lighting(model, Some(lighting));
+            }
+            for item in &mut entry.equipment {
+                if let Some(m) = item.model
+                    && drawn != item.visible
+                {
+                    models.set_model_visible(m, drawn);
+                    item.visible = drawn;
+                }
             }
             if drawn != entry.visible {
                 models.set_model_visible(model, drawn);
@@ -1036,8 +1086,11 @@ impl SpaceScene {
         }
         self.objects.retain(|key, entry| {
             let keep = seen.contains(key);
-            if !keep && let Some(m) = entry.model {
-                models.destroy_model(m);
+            if !keep {
+                if let Some(m) = entry.model {
+                    models.destroy_model(m);
+                }
+                destroy_equipment(models, &mut entry.equipment);
             }
             keep
         });
@@ -1057,10 +1110,11 @@ impl SpaceScene {
             }
         }
         self.current_quality = 0;
-        for (_, entry) in std::mem::take(&mut self.objects) {
+        for (_, mut entry) in std::mem::take(&mut self.objects) {
             if let Some(m) = entry.model {
                 models.destroy_model(m);
             }
+            destroy_equipment(models, &mut entry.equipment);
         }
     }
 
@@ -1070,6 +1124,18 @@ impl SpaceScene {
         self.objects
             .get(&key)
             .is_some_and(|e| e.model.is_some() && e.visible)
+    }
+
+    /// How many of the object's mounted items' models the frame draws
+    /// (D1418, PT14).
+    #[must_use]
+    pub fn equipment_drawn(&self, key: GameobjKey) -> usize {
+        self.objects.get(&key).map_or(0, |e| {
+            e.equipment
+                .iter()
+                .filter(|i| i.model.is_some() && i.visible && e.visible)
+                .count()
+        })
     }
 
     /// The models of the objects (for tests and reports).
@@ -1097,6 +1163,72 @@ fn star_factors(fields: Option<&crate::space_effects::FieldFrame>) -> (f32, f32)
             scaler,
         )
     })
+}
+
+/// The models of `object`'s mounted items for a frame it is drawn
+/// (D1418, PT5): the world's items each get their archetype's model once
+/// (and lose it when the item goes), then take the world's joint
+/// parameters below the item's root (a turret's aim), its instance's world
+/// transform, the owner's pass, lights and cloak, as the reference's child
+/// instances are drawn with their owner's tree.
+#[allow(clippy::too_many_arguments)]
+fn sync_equipment(
+    models: &mut dyn SceneModels,
+    frame: &SceneFrame<'_>,
+    object: &crate::objects::ClientObject,
+    items: &mut Vec<EquipmentDraw>,
+    pass: Option<(neuron_client::engine::ModelPass, f32)>,
+    lighting: &ModelLighting,
+    cloak: Option<(f32, bool)>,
+) {
+    let wanted = frame.view.equipment_models(object);
+    let same = |d: &EquipmentDraw, w: &crate::objects::EquipmentModel| {
+        d.id == w.id && d.archetype == w.archetype && d.instance == w.instance
+    };
+    items.retain(|d| {
+        let keep = wanted.iter().any(|w| same(d, w));
+        if !keep && let Some(m) = d.model {
+            models.destroy_model(m);
+        }
+        keep
+    });
+    for w in &wanted {
+        if !items.iter().any(|d| same(d, w)) {
+            let model = models.create_model_with_materials(&w.file, &w.materials);
+            items.push(EquipmentDraw {
+                id: w.id,
+                archetype: w.archetype,
+                instance: w.instance,
+                model,
+                visible: true,
+            });
+        }
+    }
+    for item in items.iter() {
+        let Some(m) = item.model else {
+            continue;
+        };
+        let Some(transform) = frame.view.instance_transform(item.instance) else {
+            continue;
+        };
+        models.set_model_joint_params(m, &frame.view.instance_joint_params(item.instance));
+        models.set_model_pass(m, pass);
+        models.place_model(m, &transform);
+        match cloak {
+            Some((opacity, material)) => models.set_model_cloak(m, Some(opacity), material),
+            None => models.set_model_cloak(m, None, false),
+        }
+        models.set_model_lighting(m, Some(lighting.clone()));
+    }
+}
+
+/// The mounted items' models destroyed.
+fn destroy_equipment(models: &mut dyn SceneModels, items: &mut Vec<EquipmentDraw>) {
+    for item in items.drain(..) {
+        if let Some(m) = item.model {
+            models.destroy_model(m);
+        }
+    }
 }
 
 /// `StarSysFindNebula` at an object's position (its +0x38 and +0x3c) and
@@ -1216,6 +1348,7 @@ mod tests {
         detached: Vec<(usize, u32)>,
         cloaks: Vec<(usize, Option<f32>, bool)>,
         envmaps: Vec<(usize, Option<Vec<u8>>)>,
+        joints: BTreeMap<usize, Vec<Vec<f32>>>,
     }
 
     impl SceneModels for Models {
@@ -1264,6 +1397,9 @@ mod tests {
         }
         fn set_starspheres(&mut self, models: &[usize]) {
             self.starspheres = models.to_vec();
+        }
+        fn set_model_joint_params(&mut self, model: usize, params: &[Vec<f32>]) {
+            self.joints.insert(model, params.to_vec());
         }
         fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
             self.lighting.insert(model, lighting);
@@ -1444,6 +1580,100 @@ mod tests {
             [b"nebulae2.cmp".to_vec(), b"complex2.cmp".to_vec()]
         );
         assert_eq!(models.live.len(), 2);
+    }
+
+    /// A ship's mounted items (D1418, PT5): each attached item with a root
+    /// instance in the world's scene gets its archetype's model, posed at
+    /// the instance's world transform with the world's joints below it (a
+    /// turret's aim), hidden with its owner and destroyed when the item or
+    /// the owner goes.
+    #[test]
+    fn a_ships_mounted_items_are_drawn_with_it() {
+        use crate::objects::EquipmentModel;
+        use neuron_core::scene::InstanceId;
+        use std::cell::RefCell;
+
+        struct Mounted {
+            base: View,
+            items: RefCell<Vec<EquipmentModel>>,
+        }
+        impl ObjectView for Mounted {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.base.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.base.model_file(o)
+            }
+            fn equipment_models(&self, o: &ClientObject) -> Vec<EquipmentModel> {
+                if o.id == 1 {
+                    self.items.borrow().clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            fn instance_transform(&self, instance: InstanceId) -> Option<Transform> {
+                let mut t = Transform::IDENTITY;
+                #[allow(clippy::cast_precision_loss)]
+                let x = instance.index() as f32;
+                t.translation = Vector { x, y: 5.0, z: 0.0 };
+                Some(t)
+            }
+            fn instance_joint_params(&self, _: InstanceId) -> Vec<Vec<f32>> {
+                vec![Vec::new(), vec![0.25]]
+            }
+        }
+        let item = |id: u16, instance: u32, file: &[u8]| EquipmentModel {
+            id,
+            archetype: u32::from(id) + 1000,
+            instance: InstanceId::from_index(instance),
+            file: file.to_vec(),
+            materials: Vec::new(),
+        };
+        let view = Mounted {
+            base: View(vec![(1, pose(100.0, 20.0, 1), b"ships/transport.cmp")]),
+            items: RefCell::new(vec![
+                item(3, 7, b"equipment/turret.cmp"),
+                item(4, 9, b"equipment/pod.3db"),
+            ]),
+        };
+        let mut objects = ClientObjects::default();
+        let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(
+            models.made,
+            [
+                b"ships/transport.cmp".to_vec(),
+                b"equipment/turret.cmp".to_vec(),
+                b"equipment/pod.3db".to_vec(),
+            ]
+        );
+        // Each item at its instance's world transform, with its joints,
+        // its owner's pass and lights.
+        assert!((models.live[&1].translation.x - 7.0).abs() < f32::EPSILON);
+        assert!((models.live[&2].translation.x - 9.0).abs() < f32::EPSILON);
+        assert_eq!(models.joints[&1], [Vec::new(), vec![0.25]]);
+        assert_eq!(models.passes.get(&1), models.passes.get(&0));
+        assert!(models.lighting.contains_key(&2));
+
+        // The pod goes (destroyed or separated): its model with it.
+        view.items.borrow_mut().pop();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.destroyed, [2]);
+
+        // SHIPS off: the ship and its turret are hidden together.
+        let off = SceneOptions {
+            ships: false,
+            ..ALL
+        };
+        scene.update(&mut models, &frame(&objects, &view, off));
+        assert!(models.hidden.contains(&0) && models.hidden.contains(&1));
+
+        // The ship goes: its items' models with it.
+        objects.unregister(ship);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(models.live.is_empty(), "{:?}", models.live);
     }
 
     #[test]

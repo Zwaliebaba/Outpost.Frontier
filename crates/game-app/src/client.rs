@@ -981,6 +981,16 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+        // In space, the ship's target for the information window's text
+        // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
+        // without its client object.
+        self.panel_inputs.borrow_mut().help.target = if docked {
+            None
+        } else {
+            crate::hud::target::player_target(ui)
+                .flatten()
+                .map(|view| (!view.lost).then(|| view.info.clone()))
+        };
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
@@ -1622,6 +1632,7 @@ impl RequestParts<'_> {
                 fires: &mut fires,
                 voices: &mut *self.nn_voice_requests,
                 toggles: &mut *self.status_toggles,
+                hud_request: &mut player.hud_request,
             },
         );
         for message in messages {
@@ -3083,6 +3094,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 fires: &mut core.hud_fires,
                 voices: &mut core.nn_voice_requests,
                 toggles: &mut core.status_toggles,
+                hud_request: &mut player.hud_request,
             },
         );
         for message in messages {
@@ -3143,6 +3155,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
+        let oracle_frame = core.frame;
         let mut parts = RequestParts {
             link: &mut core.link,
             session: &mut core.session,
@@ -3184,6 +3197,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 server_tick_paused,
                 gates: None,
                 serve: Some(&mut serve),
+                layout: Some(&mut run.layout),
+                frame: oracle_frame,
             });
         });
         let frame = run.script.frame();
