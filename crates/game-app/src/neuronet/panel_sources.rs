@@ -54,6 +54,8 @@ use crate::receiver::PlayerState;
 
 /// `interface\InfocardMap.ini` (`FInfocardMap::Load`).
 pub const INFOCARD_MAP_INI: &[u8] = b"interface\\InfocardMap.ini";
+/// `LoadMissionCreatedSolars`'s file.
+pub const MISSION_CREATED_SOLARS_INI: &[u8] = b"Universe\\MissionCreatedSolars.ini";
 
 /// The client's state a frame's [`PanelSources::fill`] reads.
 #[derive(Clone, Copy)]
@@ -131,6 +133,9 @@ pub struct PanelSources {
     history_generation: Option<u32>,
     /// The base's feeling's system object.
     feeling: Option<FeelingSource>,
+    /// `G_MissionCreatedSolars`, read once (`G_bMissionCreatedSolarsLoaded`;
+    /// empty without the file).
+    mission_solars: Option<Vec<help::MissionCreatedSolar>>,
 }
 
 impl PanelSources {
@@ -176,13 +181,14 @@ impl PanelSources {
                 || b.loads != frame.base_loads
                 || b.market.as_ref().map(|v| &v.market) != frame.market
         }) {
+            let object = self.base_object(frame, system);
             self.base = Some(BaseSources {
                 base_id: frame.base_id,
                 loads: frame.base_loads,
                 market: data
                     .zip(frame.market)
                     .map(|(d, m)| Rc::new(MarketView::build(d, m.clone()))),
-                object: Self::base_object(frame, system),
+                object,
             });
         }
         let player = frame.player;
@@ -364,14 +370,32 @@ impl PanelSources {
 
     /// The system object that is the docked base among its system's
     /// objects (the system file read through the session's data).
-    fn base_object(frame: &PanelFrame<'_>, system: u32) -> Option<(i32, u8, u32)> {
+    fn base_object(&mut self, frame: &PanelFrame<'_>, system: u32) -> Option<(i32, u8, u32)> {
         let (data, source) = (frame.data?, frame.source?);
         let system = data.universe.systems.get(&system)?;
         let objects =
             data.universe
                 .system_objects(source, system, &data.strings, &mut Reports::default());
-        help::base_object(&objects, frame.base_id)
-            .map(|o| (o.ids_info, o.visit, create_id(&o.nickname)))
+        let found = help::base_object(&objects, frame.base_id)
+            .map(|o| (o.ids_info, o.visit, create_id(&o.nickname)));
+        if found.is_some_and(|(ids_info, _, _)| ids_info != 0) {
+            return found;
+        }
+        // A mission-created base's `ids_info`, with the visit bits the
+        // passes left (none without a match); nothing without one.
+        let solars = self.mission_solars.get_or_insert_with(|| {
+            source
+                .read(MISSION_CREATED_SOLARS_INI)
+                .map(|t| help::load_mission_created_solars(&t))
+                .unwrap_or_default()
+        });
+        match solars.iter().find(|s| s.base_id == frame.base_id) {
+            Some(solar) => {
+                let (_, visit, nickname) = found.unwrap_or((0, 0, 0));
+                Some((solar.ids_info, visit, nickname))
+            }
+            None => found,
+        }
     }
 }
 
