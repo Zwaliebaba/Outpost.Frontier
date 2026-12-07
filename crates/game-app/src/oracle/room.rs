@@ -547,19 +547,16 @@ pub fn room_sequence_line(
     j.finish()
 }
 
-/// The `gfspawn` records `FGfScript::Spawn` writes for its SCENE, MARKER,
-/// CAMERA, MONITOR and COMPOUND entities, from the state the spawn left
-/// (before the script starts).
+/// `OracleOnScriptSpawn`'s records of one spawn: a `charobj` per
+/// character the script made, then the `gfspawn` records `FGfScript::Spawn`
+/// writes for its SCENE, MARKER, CAMERA, MONITOR, COMPOUND and DEFORMABLE
+/// entities, from the state the spawn left (before the script starts).
 #[must_use]
-pub fn script_spawn_lines(
+pub fn spawn_note_lines(
     frame: u32,
-    entry: &crate::base::script_sequence::ScriptEntry,
-    _pool: &crate::base::scene_components::CameraPool,
+    script: &crate::base::script_sequence::SpawnNote,
 ) -> Vec<String> {
     use crate::base::scene_components::SpawnDetail;
-    let Some(script) = entry.script.as_ref() else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
     for (object, pose) in &script.made_characters {
         let pose = pose.map(|f| neuron_core::math::Transform {
@@ -578,7 +575,7 @@ pub fn script_spawn_lines(
         });
         out.push(char_object_line(frame, object, pose.as_ref()));
     }
-    for r in &script.spawn_records {
+    for r in &script.records {
         let mut j = head(frame, "gfspawn");
         j.str_bytes("file", script.script_file.as_deref().unwrap_or_default())
             .int("index", r.index)
