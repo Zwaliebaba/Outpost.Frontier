@@ -47,6 +47,9 @@ const VK_SHIFT: u32 = 0x10;
 const VK_CONTROL: u32 = 0x11;
 /// `VK_MENU`.
 const VK_MENU: u32 = 0x12;
+/// The strafe commands (`USER_MANEUVER_SLIDE_EVADE_LEFT` to `_DOWN`) whose
+/// held state the maneuver bar reads at a strafe key's release.
+const STRAFE_COMMANDS: [u32; 4] = [0x85, 0x86, 0x87, 0x88];
 
 /// Where the router delivers: the interface and the edit boxes.
 pub trait InputTarget {
@@ -57,6 +60,11 @@ pub trait InputTarget {
     fn input_done(&mut self) {}
     /// `GetKeyState`'s high bit of Shift (1), Ctrl (4) and Alt (0x10).
     fn modifiers(&self) -> u32;
+    /// `GetKeyState(vk) < 0`; none down by default.
+    fn key_down(&self, vk: u32) -> bool {
+        let _ = vk;
+        false
+    }
     /// `IMEFocus::OnChar`: a unit for the focused edit box.
     fn ime_char(&mut self, unit: u16, ime: &mut dyn ImeContext) -> bool;
     /// `IMEFocus::OnSetFocus` (`gained`) or `OnKillFocus`.
@@ -102,6 +110,10 @@ impl<B: Backend + 'static> InputTarget for Engine<B> {
 
     fn input_done(&mut self) {
         self.apply_ime_texts();
+    }
+
+    fn key_down(&self, vk: u32) -> bool {
+        crate::client::Interface::key_down(self, vk)
     }
 
     fn modifiers(&self) -> u32 {
@@ -230,6 +242,19 @@ impl<'a> GameRouter<'a> {
     /// Every binding of the active groups (newest first) on the record's
     /// key whose command's state matches dispatches the command in `mode`,
     /// until one is taken; the key is read again for every binding.
+    /// `KeyMapIsCommandHeld` of the strafe commands (0x85 to 0x88), which
+    /// the maneuver bar reads at a strafe key's release, taken before the
+    /// key's or button's events: the keys' state (`GetKeyState`) and the
+    /// mouse buttons as they are while the message is handled.
+    fn sample_strafe_held(&mut self) {
+        let buttons = self.target.ui().map_or(0, |ui| ui.services.mouse_buttons());
+        let keymap = self.route.keymap;
+        let target = &*self.target;
+        let held = STRAFE_COMMANDS
+            .map(|id| keymap.is_command_held(id, &|vk| target.key_down(vk), buttons));
+        self.route.events.borrow_mut().strafe_held = held;
+    }
+
     fn dispatch_bound_commands(&mut self, mode: i32) -> bool {
         let keymap = self.route.keymap;
         for &group in &keymap.active {
@@ -340,6 +365,7 @@ impl<'a> GameRouter<'a> {
                 double_click,
             };
         }
+        self.sample_strafe_held();
         if self.dispatch(kind, 2) {
             return true;
         }
@@ -375,6 +401,7 @@ impl<'a> GameRouter<'a> {
             repeat: is_key && event.repeat,
         };
         self.route.events.borrow_mut().record = record;
+        self.sample_strafe_held();
         if self.dispatch(kind, 1) {
             return true;
         }
@@ -472,6 +499,8 @@ mod tests {
         modifiers: u32,
         chars: Vec<u16>,
         focus: Vec<bool>,
+        /// The keys `GetKeyState` finds down.
+        down: Vec<u32>,
     }
 
     impl Target {
@@ -481,6 +510,7 @@ mod tests {
                 modifiers: 0,
                 chars: Vec::new(),
                 focus: Vec::new(),
+                down: Vec::new(),
             }
         }
     }
@@ -491,6 +521,9 @@ mod tests {
         }
         fn modifiers(&self) -> u32 {
             self.modifiers
+        }
+        fn key_down(&self, vk: u32) -> bool {
+            self.down.contains(&vk)
         }
         fn ime_char(&mut self, unit: u16, _: &mut dyn ImeContext) -> bool {
             self.chars.push(unit);
@@ -693,6 +726,48 @@ mod tests {
         assert!(!router.key_event(&up));
         assert_eq!(events.borrow().record.modifiers, Modifiers::SHIFT.0);
         assert!(held.is_empty());
+    }
+
+    /// Before a key's events the router samples the strafe commands' held
+    /// state (`KeyMapIsCommandHeld(0x85..0x88)`) for the maneuver bar: at
+    /// A's release with D still down, only D's command is held.
+    #[test]
+    fn a_key_samples_the_strafe_commands_held() {
+        assert_eq!(
+            STRAFE_COMMANDS.map(crate::keymap::nickname),
+            [
+                "USER_MANEUVER_SLIDE_EVADE_LEFT",
+                "USER_MANEUVER_SLIDE_EVADE_RIGHT",
+                "USER_MANEUVER_SLIDE_EVADE_UP",
+                "USER_MANEUVER_SLIDE_EVADE_DOWN",
+            ]
+        );
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        let mut map = KeyMap::new();
+        for (id, key) in [(0x85, u32::from(b'A')), (0x86, u32::from(b'D'))] {
+            map.commands.push(KeyCmd {
+                nickname_id: id,
+                bindings: vec![KeyBinding {
+                    virtual_key: key.cast_signed(),
+                    modifiers: 0,
+                }],
+                ..KeyCmd::default()
+            });
+        }
+        let mut held = Vec::new();
+        let mut target = Target::new();
+        target.down = vec![u32::from(b'D')];
+        let mut ime = NoIme;
+        let route = KeyRoute {
+            events: &events,
+            keymap: &map,
+            held: &mut held,
+        };
+        let mut router = GameRouter::new(&mut target, &mut ime, route, (0, 0), 0);
+        let up = KeyEvent::from_message(WM_KEYUP, u32::from(b'A'), 0xc01e_0001, Modifiers::NONE)
+            .unwrap();
+        let _ = router.key_event(&up);
+        assert_eq!(events.borrow().strafe_held, [false, true, false, false]);
     }
 
     #[test]
