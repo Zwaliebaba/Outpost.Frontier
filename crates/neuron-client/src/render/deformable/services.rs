@@ -114,6 +114,14 @@ pub trait DeformHost {
     fn set_instance_position(&mut self, instance: Instance, position: &[f32; 3]);
     /// `SetInstanceOrientation`.
     fn set_instance_orientation(&mut self, instance: Instance, rows: &[f32; 9]);
+    /// Whether an instance's transform is the bone runtime the instance
+    /// was bound to (`SetInstanceTransform`), so that `SetInstancePosition`
+    /// and `SetInstanceOrientation` write the runtime's `LocalTransform` at
+    /// once, as the engine's instances do. A host that only records the
+    /// calls answers false (the default).
+    fn transforms_are_bone_runtimes(&self) -> bool {
+        false
+    }
     /// `GetJointParams(instance, index, out)`: the floats written (four
     /// for most joints, seven for a loose one, none for no joint).
     fn joint_params(&mut self, instance: Instance, index: u32) -> Vec<f32>;

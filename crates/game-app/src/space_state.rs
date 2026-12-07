@@ -513,6 +513,7 @@ fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'
         zone_at,
         &mut fx,
     );
+    app.dust_note = Some((transform, app.dust_detail, app.dust_background));
 }
 
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
@@ -961,6 +962,9 @@ pub struct SpaceApp {
     pub dust_detail: f32,
     /// The `[BACKGROUND]` option, set by the caller before [`update`].
     pub dust_background: bool,
+    /// The last `SpaceDustUpdate`'s inputs (the camera, the detail, the
+    /// background option), for the oracle's `spacedust` record.
+    pub dust_note: Option<(neuron_core::math::Transform, f32, bool)>,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -1019,6 +1023,9 @@ impl SpaceApp {
             self.weapon_data.effects.lods,
         );
         self.effects.types = crate::space_effects::walk_types(&types);
+        // `IsFirstPersonCameraCurrent()`, which the walk's beams read.
+        self.effects.walk.first_person =
+            self.cameras.active() == Some(SpaceCameraMode::FirstPerson);
         self.effects.lod = self.cameras.active_camera().map(|c| {
             #[allow(clippy::cast_possible_truncation)]
             let x_scale_over_near = c.camera.x_scale_over_near() as f32;
@@ -1081,6 +1088,7 @@ impl SpaceApp {
             dust_loaded: false,
             dust_detail: 1.0,
             dust_background: true,
+            dust_note: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,

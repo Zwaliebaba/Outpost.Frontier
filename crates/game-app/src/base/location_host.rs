@@ -55,8 +55,7 @@ use crate::neuronet::inventory::{self, InventoryInput};
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
     char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
-    room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line,
-    script_spawn_lines,
+    room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line, spawn_note_lines,
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
@@ -773,12 +772,8 @@ impl ClientLocationHost<'_> {
                 start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
                 // `OracleOnScriptSpawn`: the own script's spawn, as the
                 // character's `Load` made it.
-                if let Some((lines, frame)) = self.layout.as_mut()
-                    && let Some(id) = shared.borrow().own_script
-                    && let Some(entry) = self.sequences.sequence(id).and_then(|s| s.current_entry())
-                {
-                    let pool = self.sequences.pool.borrow();
-                    lines.extend(script_spawn_lines(*frame, entry, &pool));
+                if let Some(id) = shared.borrow().own_script {
+                    write_spawn_of(self.sequences, &mut self.layout, id);
                 }
                 match slot {
                     Some(s) => runtime.character_objects[s] = Some(shared),
@@ -879,7 +874,22 @@ impl ClientLocationHost<'_> {
     /// `RefreshSound`, `SnapClientAudioFade`).
     /// The scripts' characters' pose writes made on their bodies, in
     /// order, and the characters deleted with their sequences destroyed.
+    /// `OracleOnScriptSpawn`'s records of every spawn not yet written, in
+    /// spawn order: the scripts a click, a story or RTC sequence, a
+    /// sequence's next entry or anything else started (`FGfScript::Spawn`
+    /// writes them whatever started the script). Taken in any mode, so the
+    /// notes never pile up.
+    fn write_spawns(&mut self) {
+        let notes = self.sequences.take_spawns();
+        if let Some((lines, frame)) = self.layout.as_mut() {
+            for note in &notes {
+                lines.extend(spawn_note_lines(*frame, note));
+            }
+        }
+    }
+
     fn apply_deform_commands(&mut self) {
+        self.write_spawns();
         // `RoomControlAddProp`: the props the scripts gave to their rooms,
         // added after the room's own; one for a room out of the map (being
         // entered) waits for it.
@@ -1410,14 +1420,21 @@ impl LocationHost for ClientLocationHost<'_> {
             *self.landing_pending = false;
             if let Some((lines, frame)) = self.layout.as_mut() {
                 lines.push(room_scenes_line(*frame, room, &played.lists));
-                let pool = self.sequences.pool.borrow();
                 for (source, id) in &played.sequences {
                     if let Some(s) = self.sequences.sequence(*id)
                         && !matches!(source, SceneSource::Landing | SceneSource::Behavior)
                     {
-                        if let Some(entry) = s.current_entry() {
-                            lines.extend(script_spawn_lines(*frame, entry, &pool));
+                        let file = s
+                            .current_entry()
+                            .and_then(|e| e.script.as_ref())
+                            .and_then(|g| g.script_file.clone());
+                        if let Some(note) = self.sequences.take_spawn_of(file.as_deref()) {
+                            lines.extend(spawn_note_lines(*frame, &note));
                         }
+                        let s = self
+                            .sequences
+                            .sequence(*id)
+                            .expect("the sequence just read");
                         lines.push(room_sequence_line(*frame, room, source.name(), s));
                     }
                 }
@@ -2298,13 +2315,9 @@ impl LocationHost for ClientLocationHost<'_> {
                 // nothing).
                 let after = character.borrow().own_script;
                 if after != before
-                    && let Some((lines, frame)) = self.layout.as_mut()
-                    && let Some(entry) = after
-                        .and_then(|id| self.sequences.sequence(id))
-                        .and_then(|s| s.current_entry())
+                    && let Some(id) = after
                 {
-                    let pool = self.sequences.pool.borrow();
-                    lines.extend(script_spawn_lines(*frame, entry, &pool));
+                    write_spawn_of(self.sequences, &mut self.layout, id);
                 }
             }
             for r in std::mem::take(&mut host.character_scripts) {
@@ -2554,7 +2567,7 @@ impl NavBarCalls for NavCalls<'_> {
             return;
         };
         let input = self.dealer_input.cloned().unwrap_or_default();
-        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, &input) {
+        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, 0, &input) {
             inventory::panel_opened(ui, button, inventory::DEALER_PANEL_ORIGIN, window);
         }
     }
@@ -2836,6 +2849,27 @@ fn room_nickname(game: &GameData, base: u32, room: u32) -> Vec<u8> {
         .and_then(|b| b.rooms.iter().flatten().find(|r| r.room_id == room))
         .map(|r| r.nickname.clone())
         .unwrap_or_default()
+}
+
+/// `OracleOnScriptSpawn`'s records of the sequence `id`'s current script,
+/// if its spawn is still to be written; the other spawns stay for
+/// `ClientLocationHost::write_spawns`.
+fn write_spawn_of(
+    sequences: &mut ScriptManager,
+    layout: &mut Option<(&mut Vec<String>, u32)>,
+    id: super::script_sequence::SequenceId,
+) {
+    let file = sequences
+        .sequence(id)
+        .and_then(|s| s.current_entry())
+        .and_then(|e| e.script.as_ref())
+        .and_then(|g| g.script_file.clone());
+    let Some(note) = sequences.take_spawn_of(file.as_deref()) else {
+        return;
+    };
+    if let Some((lines, frame)) = layout.as_mut() {
+        lines.extend(spawn_note_lines(*frame, &note));
+    }
 }
 
 #[cfg(test)]

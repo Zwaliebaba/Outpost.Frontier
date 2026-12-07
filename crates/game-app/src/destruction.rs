@@ -202,7 +202,10 @@ impl Destruction {
     /// `destroy_sub_objs(Damage, true)` disconnects the attached items the
     /// list gives a fate, each one that comes off answered as `notify(5)`
     /// does, then destroys the groups the list gives a fate, each one that
-    /// separates answered as `notify(7)` does ([`Destruction::separate`]).
+    /// separates answered as `notify(7)` does ([`Destruction::separate`]),
+    /// and each one whose parts go in place as `notify(8)` does: the
+    /// owner's effects on those parts are stopped where they stand
+    /// ([`crate::effect_spawn::EffectList::stop_on_parts`]).
     pub fn receive_damage(
         &mut self,
         key: GameobjKey,
@@ -239,8 +242,28 @@ impl Destruction {
                 cx,
             );
         }
-        for separation in cx.world.client_destroy_groups(handle, &list) {
+        let (separations, in_place) = cx.world.client_destroy_groups(handle, &list);
+        for separation in separations {
             self.separate(separation, cx);
+        }
+        // `notify(8)`: a group whose parts go in place stops the owner's
+        // effects on them (`CliEffectListDetachPart(list, root, none)`).
+        for detach in in_place {
+            let parts: Vec<(i32, neuron_core::math::Transform)> = detach
+                .instances
+                .iter()
+                .filter_map(|(i, frame)| Some((i32::try_from(i.index()).ok()?, *frame)))
+                .collect();
+            let host = crate::space_effects::ObjectEffects {
+                objects: &*cx.objects,
+                view: &*cx.world,
+                lod: None,
+                fields: None,
+            };
+            let fx = &mut *cx.fx;
+            cx.effects.with_object_list(key.watch(), |effects, list| {
+                list.stop_on_parts(&parts, effects, &host, fx);
+            });
         }
     }
 
