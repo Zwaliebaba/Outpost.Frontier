@@ -457,7 +457,7 @@ impl StaticControl {
                 rect,
                 z_near: ui.camera.z_near,
                 z_far: ui.camera.z_far,
-                fov_y_deg: WINDOW_FOV_Y,
+                fov: crate::ui::tree::WindowFov::Y(WINDOW_FOV_Y),
             }));
         }
         let no_z = self.control.no_z_enable;
