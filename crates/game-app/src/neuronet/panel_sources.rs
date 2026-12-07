@@ -132,6 +132,9 @@ struct BaseSources {
     object: Option<(i32, u8, u32)>,
 }
 
+/// A position and its system.
+type Place = (neuron_core::math::Vector, u32);
+
 /// The client's copies of what the panels read (see the module's
 /// documentation).
 #[derive(Clone, Debug, Default)]
@@ -161,7 +164,7 @@ pub struct PanelSources {
     base_places: BTreeMap<(u64, u32, u32), neuron_core::math::Vector>,
     /// The navigation map's `ResolveBestPathWaypoint` answers by server
     /// and record tokens (the system token's and the base token's ids).
-    token_places: BTreeMap<(u64, Option<u32>, u32), Option<(neuron_core::math::Vector, u32)>>,
+    token_places: BTreeMap<(u64, Option<u32>, u32), Option<Place>>,
 }
 
 impl PanelSources {
