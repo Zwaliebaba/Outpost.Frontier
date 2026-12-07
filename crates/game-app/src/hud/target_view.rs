@@ -168,6 +168,7 @@ pub fn read(
             _ => None,
         });
     let toughness = world.toughness(target);
+    let info = object_info(world, Some(ship), target, system, names, visited)?;
     let caption = caption_object(world, target, me, system, names)?;
     let vibe = world.get(target)?.as_equipped().map(|e| e.vibe);
     // `CShip::get_group_name`: the group name, else the faction's name
@@ -251,6 +252,98 @@ pub fn read(
         // The client's objects are the caller's (`hud::update_flight`).
         lost: false,
         geometry: view_geometry(world, ship, target),
+        info,
+    })
+}
+
+/// What `NnHelp::ShowObjectInfo` reads of the object `h` (the player's
+/// ship `ship`, in `system`): its visit flags (`HudObjectVisitFlags`), its
+/// name, its attitude, its hull and shield, a ship's group and its
+/// affiliation's infocard, a loot object's contents' infocard, a
+/// `CEqObj`'s own infocard and docking base. The ships have no pilot name
+/// (D1115), and the waypoint's line is the HUD's
+/// ([`crate::hud::waypoint::entry`]). `None` when the world has no such
+/// object.
+pub fn object_info(
+    world: &mut World,
+    ship: Option<ObjHandle>,
+    h: ObjHandle,
+    system: u32,
+    names: &mut SolarNames,
+    visited: &BTreeMap<u32, u8>,
+) -> Option<crate::neuronet::help::ObjectInfo> {
+    use neuron_core::num::trunc_to_i32;
+    let vibe = world.get(h)?.as_equipped().map(|e| e.vibe);
+    let vibe_infocard = vibe.map_or(0, |v| world.vibes().0.infocard(v).1);
+    let affiliation = vibe.map_or(0, |v| match world.vibes().0.affiliation(v, false) {
+        (0, g) => g,
+        _ => 0,
+    });
+    // `CShip::get_group_name`, as the target view reads it.
+    let group = match world.get(h)?.as_ship().map(|s| s.group_name_id) {
+        Some(0) => vibe.map_or(0, |v| match world.vibes().0.affiliation(v, false) {
+            (0, g) => world.reputation().get_name(g),
+            _ => 0,
+        }),
+        Some(id) => id,
+        None => 0,
+    };
+    let attitude_class = super::contact_list::source::attitude_class(world, h, ship);
+    let (ids_names, _) = names.of(world, system);
+    let o = world.get(h)?;
+    let type_bits = o.simple.type_bits;
+    let id = o.simple.id;
+    let visit = match &o.data {
+        KindData::Solar(s) if o.is(class::SOLAR) => {
+            visited.get(&id).copied().unwrap_or(0) | s.visit_value
+        }
+        _ => 1,
+    };
+    let ids_name = ids_name_of(world, o, ids_names);
+    let percent = |cur: f32, max: f32| trunc_to_i32(f64::from(cur) / f64::from(max) * 100.0);
+    let health = type_bits & 0x7f_0000 != 0;
+    let hull = health.then(|| percent(o.simple.hit_pts, o.simple.max_hit_pts));
+    let eq = o.as_equipped().filter(|_| o.is(class::EQ_OBJ));
+    let shield = eq.filter(|_| health).and_then(|e| {
+        let (max, cur) = super::shield::sample(id, e);
+        (max > 0.0).then(|| percent(cur, max))
+    });
+    let group = if health && o.is(class::SHIP) {
+        group
+    } else {
+        0
+    };
+    let affiliation_card = if group == 0 {
+        0
+    } else {
+        world.reputation().get_info_card(affiliation)
+    };
+    let data = world.data();
+    let loot_info = match &o.data {
+        KindData::Loot(l) if o.is(class::LOOT) => {
+            data.archetypes.equipment.get(&l.contents_arch).map(|c| {
+                data.goods
+                    .find_by_archetype(l.contents_arch)
+                    .map_or(c.root.ids_info, |g| g.ids_info)
+                    .cast_unsigned()
+            })
+        }
+        _ => None,
+    };
+    Some(crate::neuronet::help::ObjectInfo {
+        type_bits,
+        visit,
+        ids_name,
+        pilot: None,
+        attitude: (ship.is_some() && type_bits & 0x7f_0100 != 0).then_some(attitude_class),
+        hull,
+        shield,
+        group,
+        affiliation_card,
+        waypoint: None,
+        loot_info,
+        vibe_infocard: if eq.is_some() { vibe_infocard } else { 0 },
+        docking_base: eq.map_or(0, |e| e.docking_base),
     })
 }
 

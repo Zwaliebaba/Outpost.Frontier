@@ -242,14 +242,14 @@ fn the_infocard_map_lives_with_the_neuronet_system() {
     let (_, files) = world();
     let mut sources = PanelSources::default();
     sources.load_infocard_map(Some(&files));
-    assert_eq!(sources.infocard_map.as_ref().map(BTreeMap::len), Some(1));
+    assert_eq!(sources.infocard_map.as_ref().map(|m| m.len()), Some(1));
     // Loaded once: a second create keeps it.
     sources.load_infocard_map(None);
-    assert_eq!(sources.infocard_map.as_ref().map(BTreeMap::len), Some(1));
+    assert_eq!(sources.infocard_map.as_ref().map(|m| m.len()), Some(1));
     sources.free_infocard_map();
     assert!(sources.infocard_map.is_none());
     sources.load_infocard_map(None);
-    assert_eq!(sources.infocard_map, Some(BTreeMap::new()));
+    assert_eq!(sources.infocard_map, Some(Rc::new(BTreeMap::new())));
 }
 
 #[test]

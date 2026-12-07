@@ -11,9 +11,9 @@
 //! its owner hands it each frame ([`set_flight`], [`ManeuverFlight::read`]).
 //! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
 //! client, which applies them with the throttle ramp, `RequestManeuver`
-//! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices; the
-//! formation's `OnResult` is D2005's, and the auto-hiding
-//! `Draw` comes with the HUD's draw.
+//! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices and
+//! the formation request's `OnResult`; the auto-hiding `Draw` comes with
+//! the HUD's draw.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -268,8 +268,12 @@ pub struct HudManeuvers {
     pub buttons: [Option<NodeId>; 4],
     /// The `maneuver` lines (+0x37c).
     pub maneuvers: Vec<Maneuver>,
-    /// +0x38c: 0 after construction.
+    /// +0x38c `FormationState`: 0 after construction; 1 with the
+    /// formation request sent, 2 or 3 after its answer (`OnResult`).
     pub formation_state: i32,
+    /// +0x390 `FormationTarget`: the watched ship whose formation the
+    /// request asks to join, by id; none after construction.
+    pub formation_target: Option<u32>,
     /// +0x398: (0.039, 0.039, 0) after construction.
     pub field398: Vector,
     /// +0x3a4, +0x3a8: -1 after construction.
@@ -536,6 +540,9 @@ impl HudManeuvers {
             trail_field14: self.trail_field14,
             field3a4: self.field3a4,
             field3a8: self.field3a8,
+            formation_state: self.formation_state,
+            formation_target: self.formation_target,
+            request_sent: false,
         }
     }
 
@@ -545,6 +552,8 @@ impl HudManeuvers {
         self.trail_field14 = bar.trail_field14;
         self.field3a4 = bar.field3a4;
         self.field3a8 = bar.field3a8;
+        self.formation_state = bar.formation_state;
+        self.formation_target = bar.formation_target;
     }
 
     /// `UpdateButtons`: each of the four buttons (in the order 0, 2, 1,
@@ -882,6 +891,7 @@ pub fn create(reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> {
     }
     if let Some(m) = ui.widget_mut::<HudManeuvers>(id) {
         m.formation_state = 0;
+        m.formation_target = None;
         m.field398 = Vector::new(0.039, 0.039, 0.0);
         m.field3a4 = -1;
         m.field3a8 = -1;

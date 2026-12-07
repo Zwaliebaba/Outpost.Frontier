@@ -598,3 +598,65 @@ fn a_press_on_a_picked_part_picks_it_for_the_client() {
         Some((77, 5))
     );
 }
+
+/// `Slot16`: a new view object is shown in the open information window
+/// (`ShowObjectInfo`); a lost one is dropped first and not shown. The
+/// panel's view is what the window's `Create` reads ([`player_target`]).
+#[test]
+fn a_new_view_refills_the_open_information_window() {
+    let (mut ui, id) = panel();
+    let parent = ui
+        .create(
+            Box::new(neuron_client::ui::control::PlainControl::default()),
+            None,
+            None,
+            &mut neuron_client::ui::tree::Payload::None,
+        )
+        .expect("the parent");
+    crate::neuronet::help::register(&mut ui.factory);
+    let help =
+        crate::neuronet::help::make(&mut ui, parent, crate::neuronet::help::HelpInput::default())
+            .expect("the window");
+    let info = crate::neuronet::help::ObjectInfo {
+        type_bits: 0x1_0000,
+        visit: 1,
+        ids_name: 3,
+        hull: Some(80),
+        ..crate::neuronet::help::ObjectInfo::default()
+    };
+    let view = TargetView {
+        id: 7,
+        info: info.clone(),
+        ..TargetView::default()
+    };
+    set_player_target(&mut ui, id, Some(Some(view.clone())));
+    for _ in 0..30 {
+        ui.update_all(FRAME);
+    }
+    let shown = |ui: &Ui| {
+        ui.widget::<crate::neuronet::help::NnHelp>(help)
+            .unwrap()
+            .object
+            .clone()
+    };
+    assert_eq!(shown(&ui), Some(info));
+    assert_eq!(player_target(&ui).flatten().map(|v| v.id), Some(7));
+    let lost = TargetView {
+        id: 8,
+        lost: true,
+        info: crate::neuronet::help::ObjectInfo {
+            ids_name: 4,
+            ..view.info.clone()
+        },
+        ..view
+    };
+    // The update drops a lost view before `SetViewObject`.
+    set_player_target(&mut ui, id, Some(Some(lost)));
+    ui.update_all(FRAME);
+    assert_eq!(ui.widget::<HudTarget>(id).unwrap().view_id, None);
+    assert_eq!(
+        shown(&ui).map(|i| i.ids_name),
+        Some(3),
+        "a lost view is not shown"
+    );
+}
