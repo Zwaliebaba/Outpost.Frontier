@@ -575,6 +575,8 @@ fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMap
         waypoints: Vec::new(),
         route: None,
         route_generation: 0,
+        system: None,
+        object_visits: Vec::new(),
     }
 }
 
@@ -1559,6 +1561,7 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
         &PanelFrame {
             data: Some(&data),
             source: Some(&host),
+            cli: None,
             server: 1,
             player: Some(&player),
             story_star: None,

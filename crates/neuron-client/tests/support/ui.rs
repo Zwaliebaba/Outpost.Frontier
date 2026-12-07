@@ -610,7 +610,10 @@ mod controls {
                         v.rect[3],
                         bits(v.z_near),
                         bits(v.z_far),
-                        bits(v.fov_y_deg)
+                        bits(match v.fov {
+                            neuron_client::ui::tree::WindowFov::Y(a)
+                            | neuron_client::ui::tree::WindowFov::HalfX(a) => a,
+                        })
                     ),
                 ),
                 None => ev(&self.log, "\"ev\":\"winview\",\"vp\":\"-\""),

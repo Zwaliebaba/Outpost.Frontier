@@ -64,6 +64,9 @@ pub struct PanelFrame<'a> {
     pub data: Option<&'a GameData>,
     /// The session's data files (the system files), `None` without.
     pub source: Option<&'a dyn DataSource>,
+    /// The client archetype companions (the solars' `shape_name`), `None`
+    /// without.
+    pub cli: Option<&'a crate::cli_arch::CliArchDb>,
     /// The server's identity (a new number for every server started).
     pub server: u64,
     /// The receiver's player state, `None` without a link.
@@ -133,6 +136,9 @@ pub struct PanelSources {
     history_generation: Option<u32>,
     /// The base's feeling's system object.
     feeling: Option<FeelingSource>,
+    /// The navigation map's system view of the player's system, read once
+    /// per system.
+    navmap_system: Option<Rc<navmap::NavMapSystem>>,
     /// `G_MissionCreatedSolars`, read once (`G_bMissionCreatedSolarsLoaded`;
     /// empty without the file).
     mission_solars: Option<Vec<help::MissionCreatedSolar>>,
@@ -224,6 +230,15 @@ impl PanelSources {
         });
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
         inputs.navmap.route_generation = player.map_or(0, |p| p.best_paths.route_generation);
+        // The system view's objects (`BuildSystemItems`' reads), read once
+        // per system, with the player's visit-map flags of each.
+        if self.navmap_system.as_ref().map(|s| s.system) != Some(system) {
+            self.navmap_system = Self::navmap_system(frame, system).map(Rc::new);
+        }
+        inputs.navmap.system.clone_from(&self.navmap_system);
+        inputs.navmap.object_visits = self.navmap_system.as_ref().map_or_else(Vec::new, |s| {
+            s.objects.iter().map(|o| visit(o.id)).collect()
+        });
 
         inputs.help.docked = docked;
         inputs.help.base_id = frame.base_id;
@@ -370,6 +385,46 @@ impl PanelSources {
 
     /// The system object that is the docked base among its system's
     /// objects (the system file read through the session's data).
+    /// `BuildSystemItems`' reads of `system`: each `[Object]` of its file
+    /// whose archetype is a solar (`Archetype::GetSolar`), with the
+    /// archetype's object type and radius and the companion's
+    /// `shape_name`; `None` without the system, its file or the data.
+    fn navmap_system(frame: &PanelFrame<'_>, system: u32) -> Option<navmap::NavMapSystem> {
+        let (data, source) = (frame.data?, frame.source?);
+        let sys = data.universe.systems.get(&system)?;
+        let objects = data
+            .universe
+            .system_objects(source, sys, &data.strings, &mut Reports::default())
+            .into_iter()
+            .filter_map(|o| {
+                let solar = data.archetypes.solars.get(&o.archetype)?;
+                Some(navmap::NavMapObject {
+                    id: create_id(&o.nickname),
+                    pos: o.pos,
+                    archetype: o.archetype,
+                    object_type: solar.eq_obj.root.object_type,
+                    solar_radius: solar.solar_radius,
+                    shape_name: frame.cli.map_or_else(
+                        || crate::cli_arch::DEFAULT_SOLAR_SHAPE.to_vec(),
+                        |c| c.solar_shape(o.archetype).to_vec(),
+                    ),
+                    ids_name: o.ids_name,
+                    ids_info: o.ids_info,
+                    visit: o.visit,
+                    goto: o.goto,
+                    next_ring: o.next_ring.clone(),
+                    prev_ring: o.prev_ring.clone(),
+                    nickname: o.nickname,
+                })
+            })
+            .collect();
+        Some(navmap::NavMapSystem {
+            system,
+            nav_map_scale: sys.nav_map_scale,
+            objects,
+        })
+    }
+
     fn base_object(&mut self, frame: &PanelFrame<'_>, system: u32) -> Option<(i32, u8, u32)> {
         let (data, source) = (frame.data?, frame.source?);
         let system = data.universe.systems.get(&system)?;
