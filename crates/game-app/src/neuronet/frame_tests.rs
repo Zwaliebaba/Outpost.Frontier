@@ -329,6 +329,7 @@ fn the_help_asks_for_the_bases_goods_when_its_entry_lists_them() {
             commodities: 1,
             ships: 1,
         }),
+        ..help::HelpInput::default()
     };
     let id = help::make(&mut ui, button, input.clone()).expect("the help");
     assert_eq!(

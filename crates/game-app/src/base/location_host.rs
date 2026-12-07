@@ -1799,7 +1799,12 @@ impl LocationHost for ClientLocationHost<'_> {
                         radius,
                     ) >= 3;
                     if !in_view {
-                        list.push(neuron_client::engine::RoomCharacterDraw { body, lods: None });
+                        list.push(neuron_client::engine::RoomCharacterDraw {
+                            body,
+                            lods: None,
+                            fog: false,
+                            lighting: None,
+                        });
                         continue;
                     }
                     let distance = self.engine.as_deref_mut().map_or(1.0, |e| {
@@ -1820,9 +1825,20 @@ impl LocationHost for ClientLocationHost<'_> {
                         half_fov,
                         low_lod,
                     );
+                    // `RoomControlLightObject`: `ApplyObjectLighting` at the
+                    // body's first bone.
+                    let lit = room_lights::character_lighting(
+                        runtime,
+                        &character,
+                        root_pos.unwrap_or([0.0; 3]),
+                        lighting,
+                        fog_active,
+                    );
                     list.push(neuron_client::engine::RoomCharacterDraw {
                         body,
                         lods: Some(lods),
+                        fog: lit.fog,
+                        lighting: Some(lit.lighting),
                     });
                 }
             }
