@@ -15,8 +15,8 @@
 //! (`NnMainButtonOnModalOpen`). In space with the ship's target the window
 //! shows the target (`ShowObjectInfo` over the [`ObjectInfo`] the HUD
 //! target panel's view carries), at `Create` and when the panel's view
-//! changes ([`show_object`]). Left for later (D1161): a
-//! mission-created base's infocard.
+//! changes ([`show_object`]). A base whose system objects give no infocard
+//! shows a mission-created base's ([`load_mission_created_solars`]).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -213,11 +213,65 @@ pub fn load_infocard_map(text: &[u8]) -> BTreeMap<u32, InfocardMapEntry> {
     map
 }
 
+/// A record of `Universe\MissionCreatedSolars.ini` (`FMissionCreatedSolar`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MissionCreatedSolar {
+    /// `base`'s id (`CreateID`).
+    pub base_id: u32,
+    /// `pos`.
+    pub pos: Vector,
+    /// `ids_info` (`ftol` of the float).
+    pub ids_info: i32,
+}
+
+/// `LoadMissionCreatedSolars` over the file's text: in each
+/// `[MissionCreatedSolar]` section, a record each time `base`, `ids_info`
+/// and `pos` have all been seen since the last one (the values themselves
+/// carry over from earlier sections, the seen flags do not).
+#[must_use]
+pub fn load_mission_created_solars(text: &[u8]) -> Vec<MissionCreatedSolar> {
+    let mut solars = Vec::new();
+    let mut reader = IniReader::new();
+    if !reader.open_memory(text) {
+        return solars;
+    }
+    let (mut base_id, mut ids_info, mut pos) = (0, 0, Vector::ZERO);
+    while reader.read_header() {
+        if !reader.is_header(b"MissionCreatedSolar") {
+            continue;
+        }
+        let (mut has_base, mut has_info, mut has_pos) = (false, false, false);
+        while reader.read_value() {
+            if reader.is_value(b"base") {
+                base_id = neuron_core::id::create_id(&reader.value_string());
+                has_base = true;
+            } else if reader.is_value(b"ids_info") {
+                ids_info = trunc_to_i32(f64::from(reader.value_float(0) as f32));
+                has_info = true;
+            } else if reader.is_value(b"pos") {
+                let mut f = |i| reader.value_float(i) as f32;
+                pos = v(f(0), f(1), f(2));
+                has_pos = true;
+            }
+            if has_base && has_info && has_pos {
+                solars.push(MissionCreatedSolar {
+                    base_id,
+                    pos,
+                    ids_info,
+                });
+                (has_base, has_info, has_pos) = (false, false, false);
+            }
+        }
+    }
+    solars
+}
+
 /// `Create`'s two passes over the player's system's objects for the
 /// player's base `base_id`: the first object whose `base` is it; when it
 /// has no `ids_info` (or there is none), the first that docks with it
-/// replaces it. The match gives the card's infocard and its visit bits.
-/// (A mission-created base's infocard is D1161's.)
+/// replaces it. The match gives the card's infocard and its visit bits;
+/// without an infocard the panel sources take a mission-created base's
+/// ([`load_mission_created_solars`]).
 #[must_use]
 pub fn base_object(objects: &[SystemObject], base_id: u32) -> Option<&SystemObject> {
     let first = objects.iter().find(|o| o.base == base_id);
@@ -1179,6 +1233,33 @@ mod tests {
         );
         help.input.player_position = None;
         assert_eq!(card_text(&help.docked_card(&ui)), "");
+    }
+
+    /// A record each time a section has seen all three values; a section
+    /// without one of them makes none, and the values carry over.
+    #[test]
+    fn the_mission_created_solars_need_all_three_values() {
+        let solars = load_mission_created_solars(
+            b"[MissionCreatedSolar]\nbase = fc02_03_Base\npos = 10000, 0, 10000\nids_info = 66227\n\
+              [MissionCreatedSolar]\nbase = ep01_02_base\nids_info = 65595\n\
+              [Other]\nbase = x\n\
+              [MissionCreatedSolar]\npos = 1, 2, 3\nids_info = 7.9\nbase = he01_04_base\n",
+        );
+        assert_eq!(
+            solars,
+            [
+                MissionCreatedSolar {
+                    base_id: neuron_core::id::create_id(b"fc02_03_Base"),
+                    pos: v(10000.0, 0.0, 10000.0),
+                    ids_info: 66227,
+                },
+                MissionCreatedSolar {
+                    base_id: neuron_core::id::create_id(b"he01_04_base"),
+                    pos: v(1.0, 2.0, 3.0),
+                    ids_info: 7,
+                },
+            ]
+        );
     }
 
     #[test]
