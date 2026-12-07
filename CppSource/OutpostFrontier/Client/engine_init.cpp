@@ -751,7 +751,7 @@ bool InitializeEngine(const FClientCommandLine* CommandLine)
     Mode.interval = 1;
     Mode.buffer_count = 2;
     Mode.border = 1;
-    Mode.fullscreen = 1;
+    Mode.fullscreen = 0;
     static_assert(offsetof(DisplaySettings, height) == offsetof(DisplaySettings, width) + 4 &&
                       offsetof(DisplaySettings, color_bpp) == offsetof(DisplaySettings, width) + 8 &&
                       offsetof(DisplaySettings, depth_bpp) == offsetof(DisplaySettings, width) + 12,

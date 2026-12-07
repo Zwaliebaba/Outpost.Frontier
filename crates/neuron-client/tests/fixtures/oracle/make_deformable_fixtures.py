@@ -895,7 +895,31 @@ def moves_anm():
         anim_map("Object map", "pelvis", None, anim_channel(2, 0.6, 6, rows([
             [0.0, 0.0, 0.0] + quat("y", 0.0), [0.0, 0.1, 0.2] + quat("y", 0.25)]))),
     ])
-    return utf([Node(b'Animation', [Node(b'Script', [walk, wave, nod])])])
+    # The characters' packed channels (PT7): a root object channel of positions and axis-angle
+    # rotations (0x82) and a joint channel of axis-angle rotations (0x80), each frame stamped.
+    turn = Node(b'Turn', [
+        Leaf(b'Root height', f32s([0.97])),
+        anim_map("Object map 0", "pelvis", None, anim_channel(4, -1.0, 0x82, b''.join(
+            f32s([t, x, y, z]) + axis_y(a) for t, x, y, z, a in
+            [(0.0, 0.0, 0.0, 0.0, 0.0), (0.3, 0.05, 0.01, 0.1, 0.04),
+             (0.7, 0.1, 0.0, 0.25, -0.03), (1.2, 0.2, 0.02, 0.4, 0.06)]))),
+        anim_map("Joint map 0", "pelvis", "spine", anim_channel(3, -1.0, 0x80, b''.join(
+            f32s([t]) + axis_y(a) for t, a in [(0.0, 0.0), (0.5, 0.2), (1.2, -0.1)]))),
+    ])
+    # A long body motion whose root turns a few degrees and back, sampled every 0.1 s (PT7: the
+    # bar fixture's PUTDNL_DRINK_BAR is about 3 degrees round 3.9 s into its 6 s).
+    settle = Node(b'Settle', [
+        Leaf(b'Root height', f32s([0.96])),
+        anim_map("Object map 0", "pelvis", None, anim_channel(61, -1.0, 0x82, b''.join(
+            f32s([i / 10, 0.002 * i, 0.001 * (i % 7), -0.001 * i])
+            + axis_y(-0.055 * math.sin(math.pi * i / 60)) for i in range(61)))),
+    ])
+    return utf([Node(b'Animation', [Node(b'Script', [walk, wave, nod, turn, settle])])])
+
+
+def axis_y(angle):
+    """A packed axis-angle rotation about y: the axis times the angle over pi, as i16."""
+    return struct.pack('<3h', 0, int(round(angle / math.pi * 32767)), 0)
 
 
 def play(anim, time=0.0, blend=0.0, speed=1.0, scale=1.0, flags=0, twist=-1.0):
@@ -978,10 +1002,69 @@ def case_anim_aim_single():
     return ops
 
 
+def case_anim_late_start():
+    # PT7: a play from inside the animation with the heading kept (twist -1), as a scene script's
+    # START_MOTION with a start time does: on a body the walk has turned (its list dropped first),
+    # then on a fresh one; small walks show the root's heading from the first frame.
+    ops = model() + [play("Walk", flags=2)] + walks(0.2, 0.25) + ["destroyall"]
+    ops += [play("Walk", time=0.5, flags=0)] + walks(0.0333, 0.0333, 0.0667, 0.1, 0.2) + ["count"]
+    ops += ["destroyall", play("Walk", time=0.5, flags=2)] + walks(0.0333, 0.1) + ["count", "destroyall"]
+    return ops
+
+
+def case_anim_late_pose():
+    # PT7: a play from inside the animation with the heading kept, then the body placed and turned
+    # (SetPosePos, SetPoseOri: a scene script's ATTACH to a marker after its START_MOTION). The
+    # turn reaches the running playback's overlay; walks show the root from the next frame.
+    ops = model() + [play("Walk", time=0.5, flags=0)]
+    ops += ["posepos " + hs([1.0, 0.0, 2.0]), "poseori " + hs(rot("y", 0.6))]
+    ops += walks(0.0333, 0.0333, 0.1, 0.2) + ["count"]
+    ops += ["poseori " + hs(rot("y", -0.3))] + walks(0.0333, 0.1) + ["count", "destroyall"]
+    return ops
+
+
+def case_anim_late_packed():
+    # PT7: the late start and the pose of case 7 on an animation whose channels are packed and
+    # stamped, as the characters' are (the bar fixture's PUTDNL_DRINK_BAR from 3.9 s).
+    ops = model() + [play("Turn", time=0.5, flags=0)] + walks(0.0333, 0.1) + ["count", "destroyall"]
+    ops += [play("Turn", time=0.5, flags=0)]
+    ops += ["posepos " + hs([1.0, 0.97, 2.0]), "poseori " + hs(rot("y", 3.1))]
+    ops += walks(0.0333, 0.0333, 0.1, 0.3) + ["count", "destroyall"]
+    return ops
+
+
+def case_anim_take_over():
+    # PT7: a scene script taking a character over, in the bar's order: the spawn's pose (SetPosePos,
+    # SetPoseOri, SetHeight) on a body turned away, a late start with the heading kept, the ATTACH's
+    # pose, then the character's own looping motion destroyed; and again on a body with no motion.
+    take = ["posepos " + hs([1.0, 0.0, 2.0]), "poseori " + hs(rot("y", 2.0)), "height " + h(0.97),
+            play("Turn", time=0.5, flags=0),
+            "posepos " + hs([1.0, 0.97, 2.0]), "poseori " + hs(rot("y", 2.05))]
+    ops = model() + [play("Walk", flags=2)] + walks(0.2, 0.25) + take + ["destroy 0"]
+    ops += walks(0.0333, 0.0333, 0.1) + ["count", "destroyall"]
+    ops += take + walks(0.0333, 0.1) + ["count", "destroyall"]
+    return ops
+
+
+def case_anim_take_over_late():
+    # PT7: the bar's take-over with its numbers: the spawn turns the body to -179.19 degrees, the
+    # motion starts 3.9 s in, where its root has turned about -3 degrees, and the ATTACH turns the
+    # body to 178.91 degrees.
+    spawn, attach = math.radians(-179.18719), math.radians(178.90707)
+    ops = model() + [play("Walk", flags=2)] + walks(0.2)
+    ops += ["posepos " + hs([-0.33, 0.0, -1.85]), "poseori " + hs(rot("y", spawn)), "height " + h(0.97),
+            play("Settle", time=3.9, flags=0),
+            "posepos " + hs([-0.33, 0.97, -1.85]), "poseori " + hs(rot("y", attach)), "destroy 0"]
+    ops += walks(0.0333, 0.0333, 0.1, 0.5) + ["count", "destroyall"]
+    return ops
+
+
 def anim_list():
     return [" ; ".join(case()) for case in (case_anim_loop, case_anim_once, case_anim_keys,
                                             case_anim_chain, case_anim_aim_chain,
-                                            case_anim_aim_single)]
+                                            case_anim_aim_single, case_anim_late_start,
+                                            case_anim_late_pose, case_anim_late_packed,
+                                            case_anim_take_over, case_anim_take_over_late)]
 
 
 def write_bytes(relative, data, check):

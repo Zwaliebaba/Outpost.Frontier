@@ -1,0 +1,11 @@
+# Port runs compared with their C++ runs and printed, not judged (tests/port_runs_data.rs,
+# the_reported_runs_are_printed): a play-test trace past the dump a run is judged to
+# (port_runs.txt), each difference logged as its own item in design/playtest-bugs.md and then
+# judged once fixed. The format is port_runs.txt's (name script cpp until trees streams), the
+# port run being the one port_runs.txt makes; a dump the C++ run lacks is skipped.
+#
+# PT10 (stream D, 2026-12-07): port-o1 past the briefing's Continue into space, to the end of the
+# script (mission_offer.txt): the launch, then a tree every 300 frames.
+#
+# name     script                 cpp  until      trees  streams
+port-o1    mission_offer.txt      o1   space-end  briefing,launched,space-300,space-600,space-900,space-1200,space-1500,space-1800,space-2100,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,audio,fade

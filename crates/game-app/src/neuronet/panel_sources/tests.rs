@@ -498,3 +498,75 @@ fn in_space_the_help_gets_the_smallest_known_named_zone_holding_the_ship() {
         (None, None)
     );
 }
+
+/// Docked at a base whose system has no object for it, the help takes a
+/// mission-created base's infocard (`LoadMissionCreatedSolars`), with no
+/// visit bits; a base with neither has none.
+#[test]
+fn a_mission_created_base_gives_the_help_its_infocard() {
+    let (mut data, mut files) = world();
+    let other = create_id(b"Li01_99_Base");
+    data.universe.bases.insert(
+        other,
+        Base {
+            nickname_id: other,
+            strid_name: 0x3002,
+            system: create_id(SYSTEM),
+            ..Base::default()
+        },
+    );
+    files.0.insert(
+        MISSION_CREATED_SOLARS_INI.to_vec(),
+        b"[MissionCreatedSolar]\nbase = Li01_99_Base\npos = 0, 0, 0\nids_info = 5000\n".to_vec(),
+    );
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    let frame = |base: u32| PanelFrame {
+        base_id: base,
+        ..docked(&data, &files, &player, &market, 1)
+    };
+    sources.fill(&frame(other), &mut inputs);
+    assert_eq!(inputs.help.base_ids_info, 5000);
+    assert_eq!(inputs.help.visit_flags, 0);
+    // The system object's infocard comes first.
+    sources.fill(&frame(create_id(BASE)), &mut inputs);
+    assert_eq!(inputs.help.base_ids_info, 4660);
+    let none = create_id(b"Li01_98_Base");
+    sources.fill(&frame(none), &mut inputs);
+    assert_eq!(inputs.help.base_ids_info, 0);
+}
+
+/// A ship package's addons as rows: the count, health and equipped bit as
+/// the list gives them, an internal item in the cargo bay (no hardpoint)
+/// and a mounted one on its hardpoint.
+#[test]
+fn a_packages_addons_become_rows() {
+    use game_sim::data::equip_desc::EquipDesc;
+    let mut data = GameData::default();
+    let hardpoint = data.strings.alloc(b"HpWeapon01", false);
+    let mut gun = EquipDesc::new(&data.strings);
+    gun.arch_id = 30;
+    gun.count = 1;
+    gun.health = 1.0;
+    gun.equipped = 1;
+    gun.hardpoint = hardpoint;
+    let mut bay = EquipDesc::new(&data.strings);
+    bay.arch_id = 31;
+    bay.count = 4;
+    bay.health = 1.0;
+    bay.equipped = 1;
+    bay.make_internal(&data.strings);
+    let rows = super::addon_rows(&data, &[gun, bay], None);
+    let got: Vec<(u32, i32, bool, Option<Vec<u8>>)> = rows
+        .iter()
+        .map(|r| (r.view.arch_id, r.count, r.equipped, r.hardpoint.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (30, 1, true, Some(b"HpWeapon01".to_vec())),
+            (31, 4, true, None)
+        ]
+    );
+}

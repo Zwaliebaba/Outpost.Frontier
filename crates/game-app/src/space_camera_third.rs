@@ -154,9 +154,10 @@ pub fn orient_from_forward_and_up(m: &Matrix, up: Vector) -> Matrix {
 }
 
 /// `FShipCameraParams`: the camera block of a ship archetype's client
-/// companion. Zero for a ship whose section sets none of the keys, as the
-/// reference's zero-filled companion.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// companion (`FCliShip` +0x68). A key the ship's section leaves out keeps
+/// the companion constructor's value ([`Default`]; `FCliShip::FCliShip`,
+/// `client_cliobj.cpp`), not zero (D2007).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShipCameraParams {
     /// +0x68, +0x6c `camera_offset`.
     pub offset: [f32; 2],
@@ -172,6 +173,24 @@ pub struct ShipCameraParams {
     pub vertical_turn_down_angle: f32,
     /// +0x84 `camera_turn_look_ahead_slerp_amount`.
     pub turn_look_ahead_slerp_amount: f32,
+}
+
+impl Default for ShipCameraParams {
+    /// `FCliShip::FCliShip`: the offset 0, the angular acceleration 0.07
+    /// (`0x3d8f5c29`), the slerp multiplier 0.04 (`0x3d23d70a`), the three
+    /// turn angles 0.2 (`0x3e4ccccd`, radians as stored) and the look-ahead
+    /// slerp 0.5.
+    fn default() -> Self {
+        Self {
+            offset: [0.0, 0.0],
+            angular_acceleration: f32::from_bits(0x3d8f_5c29),
+            angular_slerp_multiplier: f32::from_bits(0x3d23_d70a),
+            horizontal_turn_angle: f32::from_bits(0x3e4c_cccd),
+            vertical_turn_up_angle: f32::from_bits(0x3e4c_cccd),
+            vertical_turn_down_angle: f32::from_bits(0x3e4c_cccd),
+            turn_look_ahead_slerp_amount: 0.5,
+        }
+    }
 }
 
 /// `ShipCameraClampTurnAngle`: degrees clamped to [0, 90] (a NaN kept),
@@ -437,6 +456,31 @@ pub struct ThirdPersonCamera {
     pub up_axis: Vector,
     /// +0x214 set by the attach; the next update skips its solve.
     pub initialised: bool,
+    /// The last solve's inputs and outputs, as the C++ oracle's `chasecam`
+    /// record writes them (D2007); not the reference's state.
+    pub trace: Option<ChaseSolveTrace>,
+}
+
+/// One chase solve's inputs and outputs (the C++ oracle's `chasecam`
+/// record in `server.jsonl`, D2007): the frame time, the ship's speed and
+/// position as read, the speed tracker's slack and look-ahead, the axis
+/// throttle as read with its local turn input, the lag's angle, fraction
+/// and rate, and the eye point. The throttle and lag fields are zero after
+/// a reset solve.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChaseSolveTrace {
+    pub reset: bool,
+    pub dt: f32,
+    pub speed: f32,
+    pub ship: Vector,
+    pub slack: f32,
+    pub look: f32,
+    pub throttle: Vector,
+    pub local: Vector,
+    pub angle: f32,
+    pub fraction: f32,
+    pub rate: f32,
+    pub pos: Vector,
 }
 
 impl Default for ThirdPersonCamera {
@@ -468,6 +512,7 @@ impl Default for ThirdPersonCamera {
             turn_rate_scale: 2.0,
             up_axis: Vector::new(0.0, 1.0, 0.0),
             initialised: false,
+            trace: None,
         }
     }
 }
@@ -702,6 +747,14 @@ impl ThirdPersonCamera {
             self.smoothed_speed = speed;
         }
         let look_ahead = r(look_ahead_base + e(self.speed_slack));
+        let mut trace = ChaseSolveTrace {
+            reset,
+            dt,
+            speed,
+            ship: ship.position,
+            look: look_ahead,
+            ..ChaseSolveTrace::default()
+        };
 
         // The camera offset: hardpoint + ((offset + offset2) + (0, 0, look-ahead)).
         let add = |a: Vector, b: Vector| {
@@ -768,6 +821,8 @@ impl ThirdPersonCamera {
         } else {
             let q154 = matrix_to_quaternion(&m);
             let local = transpose_transform(&m, ship.axis_throttle);
+            trace.throttle = ship.axis_throttle;
+            trace.local = local;
             let mut mb8 = Matrix::IDENTITY;
             if local.x > 0.0 {
                 rotate_pitch(&mut mb8, -(e(local.x) * e(self.vertical_turn_up_angle)));
@@ -825,6 +880,8 @@ impl ThirdPersonCamera {
                 rate = e(inv_dt_stored) * e(fraction) * e(angle);
             }
             self.prev_angular_rate = r(rate);
+            trace.angle = angle;
+            trace.fraction = fraction;
 
             m = quaternion_to_matrix(&quat_slerp(&q164, &q134, fraction));
             let off = transform_matrix(&m, v78);
@@ -840,6 +897,10 @@ impl ThirdPersonCamera {
 
         self.translation_cache = pos;
         self.prev_speed = speed;
+        trace.slack = self.speed_slack;
+        trace.rate = self.prev_angular_rate;
+        trace.pos = pos;
+        self.trace = Some(trace);
         (m, pos)
     }
 }
@@ -914,7 +975,8 @@ mod tests {
         let a = table.get(create_id(b"a")).expect("a");
         assert_eq!(a.offset, [6.0, 22.0]);
         assert_eq!(a.angular_acceleration, 0.05);
-        assert_eq!(a.angular_slerp_multiplier, 0.0);
+        // Left out: the companion constructor's 0.04 (D2007).
+        assert_eq!(a.angular_slerp_multiplier, 0.04);
         assert_eq!(a.horizontal_turn_angle, clamp_turn_angle(23.0));
         assert_eq!(a.vertical_turn_down_angle, clamp_turn_angle(90.0));
         assert_eq!(
