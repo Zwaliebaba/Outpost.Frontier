@@ -283,6 +283,9 @@ pub struct FrameReport {
     pub room_shadows: usize,
     /// The room's characters ([`RoomScene::characters`]), drawn or not.
     pub room_characters: usize,
+    /// The room's characters drawn with their own lighting
+    /// (`RoomControlLightObject`).
+    pub room_lit_characters: usize,
     /// Deformable models drawn.
     pub deformables: usize,
     /// Deformable models the camera's view holds (`DrawInstanceParts`'s
@@ -890,17 +893,38 @@ impl<B: Backend + 'static> Engine<B> {
                 }
             }
         }
+        let character_view = neuron_core::math::Transform::from_words(camera.view_transform());
+        let mut character_lit = false;
         for (index, slot) in deformables.iter_mut().enumerate() {
             let Some(instance) = slot.as_mut() else {
                 continue;
             };
-            if listed.as_ref().is_some_and(|l| {
-                !l.iter()
-                    .any(|c| c.body.index() == index && c.lods.is_some())
-            }) {
+            let entry = listed.as_ref().map(|l| {
+                l.iter()
+                    .find(|c| c.body.index() == index && c.lods.is_some())
+            });
+            if entry.is_some_and(|e| e.is_none()) {
                 continue;
             }
             let RenderSide { stack, manager } = &mut *side;
+            // `RoomControlLightObject`: the character's fog enable, ambient
+            // and lights, rewritten into the camera's view as the room
+            // pass's are.
+            if let Some(Some(c)) = entry
+                && let Some(lighting) = &c.lighting
+            {
+                use crate::render::material::MaterialServices;
+                MaterialServices::set_render_state(stack, RS_FOGENABLE, u32::from(c.fog));
+                let pipe = &mut stack.shading.device.lights;
+                self.lights.clear_registered(pipe);
+                for (key, data) in &lighting.lights {
+                    pipe.set_light(*key, camera_rewrite(*data, &character_view));
+                    self.lights.link(pipe, *key);
+                }
+                MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
+                character_lit = true;
+                report.room_lit_characters += 1;
+            }
             let (rank, triangles) = draw_deformable_counted(
                 instance,
                 &mut self.deform,
@@ -922,6 +946,15 @@ impl<B: Backend + 'static> Engine<B> {
             }
         }
         drop(deformables);
+        // The room pass's lighting back for what follows: white ambient,
+        // no lights.
+        if character_lit {
+            use crate::render::material::MaterialServices;
+            let stack = &mut side.stack;
+            MaterialServices::set_render_state(stack, RS_AMBIENT, AMBIENT_WHITE);
+            self.lights
+                .clear_registered(&mut stack.shading.device.lights);
+        }
         drop(side);
         // The engine's own effects. In a frame whose owner draws its scene's
         // effects (the space state) every effect is the walk's, as every

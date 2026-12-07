@@ -239,14 +239,93 @@ pub fn object_lighting(
     lighting: bool,
     fog_active: bool,
 ) -> ObjectLighting {
-    let fog = fog_active && prop.fog;
-    let rgb = if prop.visible {
-        runtime.frame_ambient
-    } else {
+    apply_object_lighting(
+        runtime,
+        &LitObject {
+            visible: prop.visible,
+            lit: prop.lit,
+            fog: prop.fog,
+            light_group: prop.light_group,
+            ambient_override: None,
+        },
+        pos,
+        lighting,
+        fog_active,
+    )
+}
+
+/// What `ApplyObjectLighting` reads of a room object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LitObject {
+    /// `IsVisible` (`bVisible`): false gives a black ambient.
+    pub visible: bool,
+    /// `bLit`: the best four frame lights of its group, else none.
+    pub lit: bool,
+    /// `bFog`.
+    pub fog: bool,
+    pub light_group: u8,
+    /// `GetAmbientOverride`: its ambient source's three words, read as
+    /// ints and scaled by 1/255; `None` for the room's frame ambient.
+    pub ambient_override: Option<[i32; 3]>,
+}
+
+/// `ApplyObjectLighting(room, character)` (`RoomControlLightObject`, which
+/// `FCharacterObject::DrawOpaque` calls before the body's draw) at `pos`,
+/// its body's first bone (`GetEngineInstance`): the flags a script's
+/// DEFORMABLE set and its scene's ambient.
+#[must_use]
+pub fn character_lighting(
+    runtime: &RoomRuntime,
+    character: &super::character_object::CharacterObject,
+    pos: [f32; 3],
+    lighting: bool,
+    fog_active: bool,
+) -> ObjectLighting {
+    apply_object_lighting(
+        runtime,
+        &LitObject {
+            visible: character.visible,
+            lit: character.lit,
+            fog: character.fog,
+            light_group: character.light_group,
+            ambient_override: character
+                .ambient_source
+                .as_ref()
+                .map(super::character_object::AmbientSource::words),
+        },
+        pos,
+        lighting,
+        fog_active,
+    )
+}
+
+/// `ApplyObjectLighting`'s `GfSetSceneAmbient` colour: black for an object
+/// whose `IsVisible` answers false, else its ambient source's words read as
+/// ints, each `(float)((double)word * (1.0 / 255.0))`, else the room's
+/// frame ambient.
+#[must_use]
+pub fn object_ambient(object: &LitObject, frame_ambient: [f32; 3]) -> [f32; 3] {
+    if !object.visible {
         [0.0; 3]
-    };
-    let ambient = scene_ambient(rgb, lighting);
-    if !prop.lit || !lighting {
+    } else if let Some(words) = object.ambient_override {
+        words.map(|w| (f64::from(w) * (1.0 / 255.0)) as f32)
+    } else {
+        frame_ambient
+    }
+}
+
+/// `ApplyObjectLighting(room, object)` (`room_control.cpp:2686-2724`).
+#[must_use]
+pub fn apply_object_lighting(
+    runtime: &RoomRuntime,
+    object: &LitObject,
+    pos: [f32; 3],
+    lighting: bool,
+    fog_active: bool,
+) -> ObjectLighting {
+    let fog = fog_active && object.fog;
+    let ambient = scene_ambient(object_ambient(object, runtime.frame_ambient), lighting);
+    if !object.lit || !lighting {
         return ObjectLighting {
             fog,
             lighting: ModelLighting {
@@ -259,7 +338,7 @@ pub fn object_lighting(
     let selected = select_nearest(
         &runtime.frame_lights,
         pos,
-        prop.light_group,
+        object.light_group,
         MAX_OBJECT_LIGHTS,
     );
     // `EngineLightApplyList(lights, n, camera, null)`: the ambient read
@@ -307,6 +386,32 @@ mod tests {
             key: 0,
             wrapper: GfLightWrapper::create(&frame, source, [0.0, 0.0, -1.0], group),
         }
+    }
+
+    #[test]
+    fn an_objects_ambient_is_black_hidden_else_its_source_or_the_rooms() {
+        let room = [0.25, 0.5, 0.75];
+        let mut object = LitObject {
+            visible: true,
+            lit: true,
+            fog: true,
+            light_group: 0,
+            ambient_override: None,
+        };
+        assert_eq!(object_ambient(&object, room), room);
+        // A fidget script's scene, `ambient = { 128, 128, 128 }`.
+        object.ambient_override = Some([128; 3]);
+        assert_eq!(
+            scene_ambient(object_ambient(&object, room), true),
+            0xff80_8080
+        );
+        // `LIT_DYNAMIC` alone: lit, not "visible".
+        object.visible = false;
+        assert_eq!(object_ambient(&object, room), [0.0; 3]);
+        assert_eq!(
+            scene_ambient(object_ambient(&object, room), true),
+            0xff00_0000
+        );
     }
 
     #[test]
