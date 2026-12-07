@@ -79,6 +79,9 @@ pub struct PanelFrame<'a> {
     /// The player's system in space (`GetPlayerStarSystemIdbaseline`), 0
     /// for none.
     pub space_system: u32,
+    /// In space, the player's ship's position (`GetPlayerObjRW`), `None`
+    /// docked or without a ship.
+    pub player_position: Option<neuron_core::math::Vector>,
     /// The ship view's model of the player's ship, `None` for none.
     pub ship_model: Option<&'a Rc<super::ship_hardpoints::ShipModel>>,
     /// `SinglePlayer()`.
@@ -228,6 +231,13 @@ impl PanelSources {
                 .and_then(|m| m.get(&ids_info.cast_unsigned()))
                 .copied()
         });
+        inputs.help.player_position = frame.player_position.filter(|_| !docked);
+        inputs.help.nav_map_scale = inputs.navmap.player_system_nav_map_scale;
+        inputs.help.zone = inputs
+            .help
+            .player_position
+            .zip(data)
+            .and_then(|(pos, d)| zone_at(d, system, pos, &visit));
 
         let inventory = &mut inputs.inventory;
         inventory.market = self.base.as_ref().and_then(|b| b.market.clone());
@@ -365,6 +375,52 @@ impl PanelSources {
 
 #[cfg(test)]
 mod tests;
+
+/// `NavMapZoneAt(system, pos, 1, 0, 0)` (`nn_navmap_update.cpp:636`): of
+/// the zones the system's zone tree finds for a 0.1 sphere at `pos`, the
+/// named ones the player knows (the visit map's flags of the zone OR its
+/// own visit byte, bit 0) holding `pos` across x and z, the one of the
+/// smallest radius (a strictly smaller one wins): its name's and its
+/// info's ids.
+fn zone_at(
+    data: &game_sim::data::config::GameData,
+    system: u32,
+    pos: neuron_core::math::Vector,
+    visit: &dyn Fn(u32) -> u8,
+) -> Option<(i32, i32)> {
+    let (tree, zones) = data.universe.zone_tree(system);
+    let mut found = game_sim::data::spatial::QueryResult::default();
+    let sphere = game_sim::data::zone::query::Sphere {
+        center: pos,
+        radius: 0.1,
+    };
+    if tree.query_sphere(&sphere, &mut found) == 0 {
+        return None;
+    }
+    let mut best: Option<(i32, i32)> = None;
+    let mut best_radius = 1.0e20_f32;
+    for zone in found
+        .items
+        .iter()
+        .filter_map(|&h| zones.get(usize::try_from(h).ok()?.checked_sub(1)?))
+    {
+        if zone.ids_name == 0 {
+            continue;
+        }
+        if (visit(zone.nickname) | zone.visit) & 1 == 0 {
+            continue;
+        }
+        if !zone.in_zone_xz(pos, 0.0) {
+            continue;
+        }
+        let radius = zone.radius();
+        if radius < best_radius {
+            best_radius = radius;
+            best = Some((zone.ids_name, zone.ids_info));
+        }
+    }
+    best
+}
 
 /// `EquipDescList::get_cargo_space_occupied` over the player's records:
 /// each cargo-bay line's count times its archetype's volume (0 for an

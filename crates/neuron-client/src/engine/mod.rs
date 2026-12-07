@@ -366,10 +366,15 @@ pub struct RoomScene {
 /// A character of the room: its body and the level of each part
 /// (`PickLods`; -1 for none), or `None` when its bounding sphere is out
 /// of the room camera's view (`MiscUtilSphereInView`) and it is not drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoomCharacterDraw {
     pub body: DeformableId,
     pub lods: Option<[i32; 4]>,
+    /// `RoomControlLightObject` (`ApplyObjectLighting`) before the body's
+    /// draw: its fog enable, then its ambient and lights; `None` leaves
+    /// the room pass's white ambient and no lights.
+    pub fog: bool,
+    pub lighting: Option<light::ModelLighting>,
 }
 
 /// A model's pass in the scene (`DrawScene`'s buckets).

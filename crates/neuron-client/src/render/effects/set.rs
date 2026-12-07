@@ -129,6 +129,11 @@ pub struct EffectBase {
     pub type_id: usize,
     /// +0x68 non-null: linked into its bucket.
     pub linked: bool,
+    /// The world transform the last walk saw while the watched object
+    /// lived (not in the reference, which reads the instance at the
+    /// freeze): an effect whose object the world removed first is frozen
+    /// there (D1416).
+    pub last_world: Option<Transform>,
 }
 
 impl EffectBase {
@@ -146,6 +151,7 @@ impl EffectBase {
             ref_count: 1,
             type_id,
             linked: false,
+            last_world: None,
         }
     }
 
@@ -162,6 +168,14 @@ impl EffectBase {
         self.instance = instance;
         self.local = local;
         self.velocity = Vector::new(0.0, 0.0, 0.0);
+    }
+
+    /// Detached from a watched object the world has already removed: free
+    /// in the world at the transform the last walk saw while it lived, else
+    /// at its local frame (D1416).
+    pub fn detach_at_last_world(&mut self) {
+        let at = self.last_world.unwrap_or(self.local);
+        self.attach(None, -1, at);
     }
 
     /// `EffectWatchedObject` is non-null.
@@ -463,6 +477,10 @@ impl<K: SpaceEffect> EffectSet<K> {
                 p.y = (f64::from(dt) * f64::from(v.y) + f64::from(p.y)) as f32;
                 p.z = (f64::from(step_z) + f64::from(p.z)) as f32;
             }
+            let base = effect.base_mut();
+            if base.instance != -1 && base.watching(frame.host) {
+                base.last_world = Some(base.world_transform(frame.host));
+            }
             let visible = effect.update_visibility(dt, cam, frame);
             let note = recording
                 .then(|| {
@@ -646,6 +664,41 @@ mod tests {
             &mut NoParticles,
         );
         assert_eq!(set.get(near).map(|b| b.state.progress), Some(0.05));
+    }
+
+    /// A walk keeps the world transform of an attached effect whose object
+    /// lives; detached once the object is gone, the effect stands there,
+    /// or at its local frame when no walk saw it (D1416).
+    #[test]
+    fn a_detached_effect_stands_where_the_last_walk_saw_it() {
+        let host = Host { alive: true };
+        let mut set = EffectSet::default();
+        let mut beam = beam_at(-10.0);
+        beam.base.attach(Some(7), 3, beam.base.local);
+        let id = set.insert(beam);
+        set.link(id);
+        let mut batch = EffectVertexBatch::default();
+        set.walk(
+            BEAM_EFFECT_TYPE,
+            0.05,
+            &CAM,
+            &frame(&host),
+            &mut batch,
+            &mut NoParticles,
+        );
+        let base = &mut set.get_mut(id).expect("the beam").base;
+        assert_eq!(
+            base.last_world.map(|t| t.translation),
+            Some(Vector::new(10.0, 0.0, -10.0))
+        );
+        base.detach_at_last_world();
+        assert_eq!((base.instance, base.watch), (-1, None));
+        assert_eq!(base.local.translation, Vector::new(10.0, 0.0, -10.0));
+
+        let mut unseen = beam_at(-4.0).base;
+        unseen.attach(Some(7), 3, unseen.local);
+        unseen.detach_at_last_world();
+        assert_eq!(unseen.local.translation, Vector::new(0.0, 0.0, -4.0));
     }
 
     #[test]
