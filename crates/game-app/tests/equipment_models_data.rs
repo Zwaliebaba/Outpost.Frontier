@@ -7,7 +7,8 @@
 //!   the world's scene, which [`ObjectView::equipment_models`] lists with
 //!   its archetype's model file. A turret's tree below its root has the
 //!   joints the world turns, and its root sits at its hardpoint on the
-//!   ship.
+//!   ship. The equipment files' `LODranges` load with the other
+//!   archetypes' (`ArchLodDb::from_config`): the red pod's `0, 1500`.
 //!
 //! Without the data it prints a notice.
 
@@ -34,6 +35,13 @@ fn the_convoy_transports_items_have_models_on_its_tree() {
         return;
     };
     let source = Host::new(root.join("data"));
+    let lods = game_app::arch_lod::ArchLodDb::from_config(&source, &config);
+    let pod = &lods.archetypes[&create_id(b"cargopod_red")].nodes[0];
+    assert_eq!(
+        &pod.ranges[..3],
+        &[0.0, 1500.0, -1.0],
+        "LODranges = 0, 1500"
+    );
     let mut data = GameData::new();
     data.load(&source, &config, None);
     let wc = WorldConfig {
