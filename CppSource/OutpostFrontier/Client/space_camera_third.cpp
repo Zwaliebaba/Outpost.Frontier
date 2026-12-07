@@ -17,6 +17,8 @@
 #include "ship_camera_params.h"      // FShipCameraParams (ship companion +0x68)
 #include "space_camera_first.h"      // G_FirstPersonMathEngine (the field)
 #include "win3d.h"                   // Win3DTransformByMatrix (the routine)
+#include "oracle_json.h"             // Oracle instrumentation (P5.7, D2007)
+#include "oracle_mode.h"             // Oracle instrumentation (P5.7, D2007)
 
 #include "common_archetype.h"        // Archetype::Root::Companion (+0x04)
 #include "common_cobject.h"          // CObject::get_archetype
@@ -634,6 +636,13 @@ bool ThirdPersonCameraSolve(FThirdPersonCamera* Cam, float* Out12, float DeltaSe
     FQuaternion Q48;
     FQuaternion Q64;
 
+    // Oracle instrumentation (P5.7, D2007): the chase solve's throttle turn and lag, written
+    // with the record below.
+    float OracleThrottle[3] = {0.0f, 0.0f, 0.0f};
+    float OracleLocal[3] = {0.0f, 0.0f, 0.0f};
+    float OracleAngle = 0.0f;
+    float OracleFraction = 0.0f;
+
     // auto-level only with +0x13c set, a manager, and the manager's
     // camera-level status.
     if (Cam->bCameraLevelEnabled != 0 && Manager != nullptr && Manager->get_camera_level_status())
@@ -796,6 +805,10 @@ bool ThirdPersonCameraSolve(FThirdPersonCamera* Cam, float* Out12, float DeltaSe
         V14[0] = Local.X;
         V14[1] = Local.Y;
         V14[2] = Local.Z;
+        OracleThrottle[0] = Throttle.x;   // Oracle instrumentation (P5.7, D2007)
+        OracleThrottle[1] = Throttle.y;
+        OracleThrottle[2] = Throttle.z;
+        memcpy(OracleLocal, V14, sizeof(OracleLocal));
 
         // Mb8 = identity, turned by the throttle.
         for (int Index = 0; Index < 9; ++Index)
@@ -892,6 +905,8 @@ bool ThirdPersonCameraSolve(FThirdPersonCamera* Cam, float* Out12, float DeltaSe
             Rate = static_cast<double>(InvDtStored) * Fraction * Angle;
         }
         Cam->PrevAngularRate = static_cast<float>(Rate);
+        OracleAngle = Angle;              // Oracle instrumentation (P5.7, D2007)
+        OracleFraction = Fraction;
 
         // M = slerp(q(target), q(M), fraction).
         CockpitMathEngine()->QuatSlerp(Q64, Q164, Q134, Fraction);
@@ -932,6 +947,32 @@ bool ThirdPersonCameraSolve(FThirdPersonCamera* Cam, float* Out12, float DeltaSe
     Cam->TranslationCache[1] = Pos[1];
     Cam->TranslationCache[2] = Pos[2];
     Cam->PrevSpeed = Speed;
+
+    // Oracle instrumentation (P5.7, D2007): one "chasecam" record per solve into server.jsonl --
+    // the frame time, the ship's speed and position as read, the speed tracker's slack and
+    // look-ahead, the axis throttle as read with its local turn input, the lag's angle,
+    // fraction and rate, and the eye point.
+    if (OracleModeActive())
+    {
+        float const Ship[3] = {ShipPosRef.x, ShipPosRef.y, ShipPosRef.z};
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "chasecam");
+        J.Bool("reset", bReset);
+        J.Float("dt", DeltaSeconds);
+        J.Float("speed", Speed);
+        J.FloatArray("ship", Ship, 3);
+        J.Float("slack", Cam->SpeedSlack);
+        J.Float("look", LookAhead);
+        J.FloatArray("throttle", OracleThrottle, 3);
+        J.FloatArray("local", OracleLocal, 3);
+        J.Float("angle", OracleAngle);
+        J.Float("fraction", OracleFraction);
+        J.Float("rate", Cam->PrevAngularRate);
+        J.FloatArray("pos", Cam->TranslationCache, 3);
+        OracleWriteRecord(kOracleServer, J.Finish());
+    }
+
     HudCameraApplyShake((FHudCamera*)Cam, M);
     memcpy(Out12, M, 9 * sizeof(float));
     Out12[9] = Cam->TranslationCache[0];
