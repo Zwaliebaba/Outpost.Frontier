@@ -951,8 +951,26 @@ impl<C: Clock> ClientCore<'_, C> {
             },
         );
         let base_id = self.location.current_base;
-        let space_system = self.link.as_ref().map_or(0, space_state::player_system);
         let world = self.session.as_deref().map(|s| s.world_ref());
+        // `GetPlayerStarSystemIdbaseline`: the player's base's system while
+        // the player has a base (`SetPlayerBaseIdbaseline`, which the
+        // mission briefing's `SetPlayerBase` also reaches), else the
+        // character's system.
+        let space_system = self.link.as_ref().map_or(0, |link| {
+            let base = link
+                .receiver
+                .login
+                .selected
+                .as_ref()
+                .map_or(0, |r| r.base_id);
+            if base & 0x3fff_ffff == 0 {
+                space_state::player_system(link)
+            } else {
+                world
+                    .and_then(|w| w.data().universe.bases.get(&base))
+                    .map_or(0, |b| b.system)
+            }
+        });
         // In space, the player's ship's position (`GetPlayerObjRW`).
         let player_position = if docked {
             None
