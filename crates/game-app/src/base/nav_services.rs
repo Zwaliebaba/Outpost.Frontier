@@ -537,6 +537,54 @@ pub fn show_dealer_tab(ui: &mut Ui) {
     });
 }
 
+/// `NavBarOpenDealer(index)`: with the NavBar, its slide finished, the
+/// dealer tabs shown and the desk asked for on the return
+/// (`bReturnToDesk`); then `NnInventoryOpenShipDealer(index)`: the base
+/// market's ship packages in stock (`ClientMarketCollectCategory(market,
+/// 3)`), the `index`-th else the first, opened in the ship dealer
+/// (`NnInventoryOpenDealer(2, ..., package)`) under the bar's inventory
+/// button; no package, nothing opens.
+pub fn open_ship_dealer(ui: &mut Ui, index: i32, input: &neuronet::inventory::InventoryInput) {
+    let Some(bar) = ui.find_by_name(b"NavBar") else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, ui| {
+        if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+            let _ = nav.mover.finish(ui);
+            nav.toggle_dealer_tabs(ui, true);
+            nav.return_to_desk = true;
+        }
+    });
+    let package = input
+        .market
+        .as_deref()
+        .and_then(|m| ship_package_at(m, index));
+    let (Some(package), Some(button)) = (package, ui.find_by_name(b"NNInventoryButton")) else {
+        return;
+    };
+    if let Some(window) = neuronet::inventory::open_dealer(ui, button, 2, package, input) {
+        neuronet::inventory::panel_opened(
+            ui,
+            button,
+            neuronet::inventory::DEALER_PANEL_ORIGIN,
+            window,
+        );
+    }
+}
+
+/// `NnInventoryOpenShipDealer`'s package: of the market's ship packages
+/// in stock (category 3, in key order), the `index`-th, else the first;
+/// `None` without one.
+#[must_use]
+pub fn ship_package_at(market: &neuronet::market::MarketView, index: i32) -> Option<u32> {
+    let first = market.collect_category(3).next().map(|g| g.good_id);
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| market.collect_category(3).nth(i))
+        .map(|g| g.good_id)
+        .or(first)
+}
+
 /// `NavBarHasServiceWindow`: with the NavBar, whether a base-service
 /// window (repair, ship dealer, news or mission vendor) is open.
 #[must_use]
@@ -809,5 +857,26 @@ mod tests {
             });
             assert!(ui.find_by_name(class).is_none());
         }
+    }
+
+    /// `NnInventoryOpenShipDealer`: the index-th ship package in stock,
+    /// else the first; none without a package.
+    #[test]
+    fn the_ship_dealer_opens_on_the_index_th_package() {
+        use crate::neuronet::market::{MarketView, StockedGood};
+        let good = |good_id: u32, category: u32| StockedGood {
+            good_id,
+            category,
+            ..StockedGood::default()
+        };
+        let market = MarketView {
+            stocked: vec![good(10, 3), good(11, 1), good(12, 3), good(13, 3)],
+            ..MarketView::default()
+        };
+        assert_eq!(ship_package_at(&market, 0), Some(10));
+        assert_eq!(ship_package_at(&market, 2), Some(13), "packages only");
+        assert_eq!(ship_package_at(&market, 7), Some(10), "else the first");
+        assert_eq!(ship_package_at(&market, -1), Some(10));
+        assert_eq!(ship_package_at(&MarketView::default(), 0), None);
     }
 }
