@@ -40,6 +40,11 @@
 # with iclient.jsonl to the dump after the second shot: the shots' FireWeapon reaches the server
 # in the frame they were fired, before its tick.
 #
+# port-sn1 is the police patrol's cargo scan (scan_notice.txt, D2023), judged to the space dump
+# before the scan (frame 492). The C++ run's scan comes at frame 543 (SendServerScanNotify) with
+# its notice up in scan-552 to scan-1092; the scan dumps are judged once the port's run shows
+# its patrol scanning on the reference's frames.
+#
 # name     script                 cpp until  trees  streams
 port-l1    load_game.txt          l1  loaded loaded  fade
 port-nb1   navbar_rooms.txt       nb1 commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later  fade
@@ -71,6 +76,7 @@ port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179
 # 47491247582) and waits there for the player to continue, which the script does not do; the
 # port's briefing is not ported and leaves for space at once (D1431).
 port-o1    mission_offer.txt      o1   cityscape  base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape  iclient,fade
+port-sn1   scan_notice.txt        sn1  space  space  fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last
