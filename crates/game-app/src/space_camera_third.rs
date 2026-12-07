@@ -437,6 +437,31 @@ pub struct ThirdPersonCamera {
     pub up_axis: Vector,
     /// +0x214 set by the attach; the next update skips its solve.
     pub initialised: bool,
+    /// The last solve's inputs and outputs, as the C++ oracle's `chasecam`
+    /// record writes them (D2007); not the reference's state.
+    pub trace: Option<ChaseSolveTrace>,
+}
+
+/// One chase solve's inputs and outputs (the C++ oracle's `chasecam`
+/// record in `server.jsonl`, D2007): the frame time, the ship's speed and
+/// position as read, the speed tracker's slack and look-ahead, the axis
+/// throttle as read with its local turn input, the lag's angle, fraction
+/// and rate, and the eye point. The throttle and lag fields are zero after
+/// a reset solve.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChaseSolveTrace {
+    pub reset: bool,
+    pub dt: f32,
+    pub speed: f32,
+    pub ship: Vector,
+    pub slack: f32,
+    pub look: f32,
+    pub throttle: Vector,
+    pub local: Vector,
+    pub angle: f32,
+    pub fraction: f32,
+    pub rate: f32,
+    pub pos: Vector,
 }
 
 impl Default for ThirdPersonCamera {
@@ -468,6 +493,7 @@ impl Default for ThirdPersonCamera {
             turn_rate_scale: 2.0,
             up_axis: Vector::new(0.0, 1.0, 0.0),
             initialised: false,
+            trace: None,
         }
     }
 }
@@ -702,6 +728,14 @@ impl ThirdPersonCamera {
             self.smoothed_speed = speed;
         }
         let look_ahead = r(look_ahead_base + e(self.speed_slack));
+        let mut trace = ChaseSolveTrace {
+            reset,
+            dt,
+            speed,
+            ship: ship.position,
+            look: look_ahead,
+            ..ChaseSolveTrace::default()
+        };
 
         // The camera offset: hardpoint + ((offset + offset2) + (0, 0, look-ahead)).
         let add = |a: Vector, b: Vector| {
@@ -768,6 +802,8 @@ impl ThirdPersonCamera {
         } else {
             let q154 = matrix_to_quaternion(&m);
             let local = transpose_transform(&m, ship.axis_throttle);
+            trace.throttle = ship.axis_throttle;
+            trace.local = local;
             let mut mb8 = Matrix::IDENTITY;
             if local.x > 0.0 {
                 rotate_pitch(&mut mb8, -(e(local.x) * e(self.vertical_turn_up_angle)));
@@ -825,6 +861,8 @@ impl ThirdPersonCamera {
                 rate = e(inv_dt_stored) * e(fraction) * e(angle);
             }
             self.prev_angular_rate = r(rate);
+            trace.angle = angle;
+            trace.fraction = fraction;
 
             m = quaternion_to_matrix(&quat_slerp(&q164, &q134, fraction));
             let off = transform_matrix(&m, v78);
@@ -840,6 +878,10 @@ impl ThirdPersonCamera {
 
         self.translation_cache = pos;
         self.prev_speed = speed;
+        trace.slack = self.speed_slack;
+        trace.rate = self.prev_angular_rate;
+        trace.pos = pos;
+        self.trace = Some(trace);
         (m, pos)
     }
 }
