@@ -386,7 +386,85 @@ pub enum ComponentKind {
         attenuation: f32,
         sounds: SharedSounds,
     },
+    /// `SceneScript_Psys`: a particle effect of a visual effect, queued
+    /// for the client.
+    Psys(Box<ScriptPsys>),
 }
+
+/// `SceneScript_Psys` (`gf_scenescript_psys.cpp`): the transform it hands
+/// its effect at each tick, kept as given (`+0x78` position, `+0x84`
+/// rotation: no script frame), and its `sparam` (`+0xa8`). Its visual
+/// effect (`BindVisEffect`) and its particle effect (`Particles`) are the
+/// client's, reached through its commands by its serial.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptPsys {
+    pub serial: u32,
+    /// Rotation (row-major), then position.
+    pub local: [f32; 12],
+    pub sparam: f32,
+    pub queue: SharedPsys,
+}
+
+impl ScriptPsys {
+    /// `BindVisEffect(template)`: a new particle system of the visual
+    /// effect `nickname`.
+    #[must_use]
+    pub fn bind(nickname: &[u8], queue: SharedPsys) -> Self {
+        static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        queue.borrow_mut().push(PsysCommand::Bind {
+            serial,
+            nickname: nickname.to_vec(),
+        });
+        let mut local = [0.0; 12];
+        local[0] = 1.0;
+        local[4] = 1.0;
+        local[8] = 1.0;
+        ScriptPsys {
+            serial,
+            local,
+            sparam: 0.0,
+            queue,
+        }
+    }
+
+    fn push(&self, command: PsysCommand) {
+        self.queue.borrow_mut().push(command);
+    }
+
+    /// `Stop`: `StopEffect`, then the visual effect released.
+    fn stop(&self) {
+        self.push(PsysCommand::Stop {
+            serial: self.serial,
+        });
+        self.push(PsysCommand::Release {
+            serial: self.serial,
+        });
+    }
+}
+
+/// What the scene scripts' particle systems ask of the client's particle
+/// system, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PsysCommand {
+    /// `BindVisEffect`: the visual effect found and referenced
+    /// (`VisEffectArchAddRef`), or the reference's error.
+    Bind { serial: u32, nickname: Vec<u8> },
+    /// `Start`: with a visual effect, its particle effect made.
+    Start { serial: u32 },
+    /// `Tick`'s transform (`IFxEffect::Slot3(1, xform)`).
+    Place { serial: u32, xform: [f32; 12] },
+    /// `SetSparam`'s outer time (`Slot6`).
+    Sparam { serial: u32, value: f32 },
+    /// `StopEffect`: the particle effect destroyed.
+    Stop { serial: u32 },
+    /// The visual effect released (`VisEffectArchRelease`).
+    Release { serial: u32 },
+}
+
+/// The particle systems' commands, shared by the scripts and drained by
+/// the client after the location's step.
+pub type SharedPsys = Rc<RefCell<Vec<PsysCommand>>>;
 
 /// `SceneScript_Light` (`gf_scenescript_light.cpp`): its light wrapper
 /// (`+0x6c`), shared with the script light registry slot it holds
@@ -1566,6 +1644,7 @@ impl SpawnRecord {
                 ComponentKind::Reference { .. }
                 | ComponentKind::Sound(_)
                 | ComponentKind::PlayerEngineSound { .. }
+                | ComponentKind::Psys(_)
                 | ComponentKind::Light(_) => SpawnDetail::None,
             },
             None => SpawnDetail::None,
@@ -1623,6 +1702,7 @@ impl Component {
             }
             ComponentKind::Deformable(d) => d.stop(),
             ComponentKind::Light(l) => l.stop(&mut pool.lights),
+            ComponentKind::Psys(p) => p.stop(),
             _ => {}
         }
     }
@@ -1799,6 +1879,7 @@ impl EntityControls for Controls {
             entity::DEFORMABLE => interface::GEO | interface::COMPOUND | interface::IK,
             entity::SCENE => interface::FOG,
             entity::LIGHT => interface::GEO | interface::D3D_LIGHT,
+            entity::PSYS => interface::GEO | interface::PSYS,
             _ => 0,
         }
     }
@@ -1875,6 +1956,55 @@ impl EntityControls for Controls {
         self.with(|_, pool| pool.fog.get_packed(out));
     }
 
+    // `SceneScript_Psys`'s `IPSysControl` (`gf_scenescript_psys.cpp`): the
+    // particle effect through the client.
+    fn psys_start(&mut self) -> i32 {
+        self.with(|c, _| {
+            if let ComponentKind::Psys(p) = &c.kind {
+                p.push(PsysCommand::Start { serial: p.serial });
+            }
+        });
+        0
+    }
+    fn psys_stop(&mut self) {
+        self.with(|c, _| {
+            if let ComponentKind::Psys(p) = &c.kind {
+                p.push(PsysCommand::Stop { serial: p.serial });
+            }
+        });
+    }
+    /// `Tick(ms)`: the effect placed through slot 1 at the kept transform
+    /// (its update, slots 7 and 8 with the tick's time, is the client
+    /// frame's, D1705).
+    fn psys_tick(&mut self, _delta_ms: i32) {
+        self.with(|c, _| {
+            if let ComponentKind::Psys(p) = &c.kind {
+                p.push(PsysCommand::Place {
+                    serial: p.serial,
+                    xform: p.local,
+                });
+            }
+        });
+    }
+    fn psys_set_sparam(&mut self, value: f32) {
+        self.with(|c, _| {
+            if let ComponentKind::Psys(p) = &mut c.kind {
+                p.sparam = value;
+                p.push(PsysCommand::Sparam {
+                    serial: p.serial,
+                    value,
+                });
+            }
+        });
+    }
+    fn psys_get_sparam(&mut self, out: &mut f32) {
+        self.with(|c, _| {
+            if let ComponentKind::Psys(p) = &c.kind {
+                *out = p.sparam;
+            }
+        });
+    }
+
     fn set_position(&mut self, position: [f32; 3]) {
         self.with(|c, pool| {
             let world = c.frame.pos_from_frame(position);
@@ -1889,6 +2019,8 @@ impl EntityControls for Controls {
                     s.refresh();
                 }
                 ComponentKind::Deformable(d) => d.pose(Some(world), None, None),
+                // `SceneScript_Psys::SetPosition`: as given.
+                ComponentKind::Psys(p) => p.local[9..].copy_from_slice(&position),
                 ComponentKind::Compound(k) => {
                     // `Local.Pos`, then the instance at
                     // from_frame(Local.Orient * Offset.Pos + Local.Pos).
@@ -1926,6 +2058,7 @@ impl EntityControls for Controls {
                 ComponentKind::Marker { world: w } => w.orient = world,
                 ComponentKind::Sound(s) => s.local.orient = orientation,
                 ComponentKind::Deformable(d) => d.pose(None, Some(world), None),
+                ComponentKind::Psys(p) => p.local[..9].copy_from_slice(&orientation),
                 ComponentKind::Compound(k) => {
                     k.local.orient = orientation;
                     let inst = words(&mul_matrix(&mat(&k.local.orient), &mat(&k.offset.orient)));
@@ -1964,6 +2097,10 @@ impl EntityControls for Controls {
                 *out = snd.local.pos;
                 return;
             }
+            if let ComponentKind::Psys(p) = &c.kind {
+                out.copy_from_slice(&p.local[9..]);
+                return;
+            }
             if let ComponentKind::Deformable(d) = &c.kind {
                 if let Some((pos, _)) = d.character_pose() {
                     *out = c.frame.pos_to_frame(pos);
@@ -1995,6 +2132,10 @@ impl EntityControls for Controls {
             }
             if let ComponentKind::Sound(snd) = &c.kind {
                 *out = snd.local.orient;
+                return;
+            }
+            if let ComponentKind::Psys(p) = &c.kind {
+                out.copy_from_slice(&p.local[..9]);
                 return;
             }
             if let ComponentKind::Deformable(d) = &c.kind {

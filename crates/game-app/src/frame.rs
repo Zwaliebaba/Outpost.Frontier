@@ -64,6 +64,9 @@ pub trait FrameHost: StateHost {
     /// `TickLocalServer((float)dt)`, ordinarily
     /// [`crate::session::tick_local_server`] over the client's session.
     fn tick_local_server(&mut self, dt: f32);
+    /// After the states' update and any state change: what the frame's
+    /// scene sequences asked of the engine's effects. Nothing by default.
+    fn end_client_frame(&mut self) {}
 }
 
 /// The frame's own memory: the server of the previous frame
@@ -145,6 +148,7 @@ pub fn tick_client_frame<C: FrameHost>(
     if next != 0 {
         states.enter(cx, next);
     }
+    cx.end_client_frame();
     if states.current().is_none() {
         cx.post_quit();
     }
