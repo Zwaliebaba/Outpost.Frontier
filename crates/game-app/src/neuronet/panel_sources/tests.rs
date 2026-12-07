@@ -592,3 +592,37 @@ fn the_navmap_reads_the_systems_solar_objects() {
         &system
     ));
 }
+
+/// A ship package's addons as rows: the count, health and equipped bit as
+/// the list gives them, an internal item in the cargo bay (no hardpoint)
+/// and a mounted one on its hardpoint.
+#[test]
+fn a_packages_addons_become_rows() {
+    use game_sim::data::equip_desc::EquipDesc;
+    let mut data = GameData::default();
+    let hardpoint = data.strings.alloc(b"HpWeapon01", false);
+    let mut gun = EquipDesc::new(&data.strings);
+    gun.arch_id = 30;
+    gun.count = 1;
+    gun.health = 1.0;
+    gun.equipped = 1;
+    gun.hardpoint = hardpoint;
+    let mut bay = EquipDesc::new(&data.strings);
+    bay.arch_id = 31;
+    bay.count = 4;
+    bay.health = 1.0;
+    bay.equipped = 1;
+    bay.make_internal(&data.strings);
+    let rows = super::addon_rows(&data, &[gun, bay], None);
+    let got: Vec<(u32, i32, bool, Option<Vec<u8>>)> = rows
+        .iter()
+        .map(|r| (r.view.arch_id, r.count, r.equipped, r.hardpoint.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (30, 1, true, Some(b"HpWeapon01".to_vec())),
+            (31, 4, true, None)
+        ]
+    );
+}

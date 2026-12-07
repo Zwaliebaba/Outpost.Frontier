@@ -835,6 +835,10 @@ impl DeformHost for SceneDeformHost {
             .set_instance_orientation(Self::inst(instance), &m);
     }
 
+    fn transforms_are_bone_runtimes(&self) -> bool {
+        true
+    }
+
     fn joint_params(&mut self, instance: DeformInstanceHandle, index: u32) -> Vec<f32> {
         EngineReads(&self.scene.borrow()).joint_params(instance, index)
     }

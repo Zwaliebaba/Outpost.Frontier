@@ -587,6 +587,36 @@ fn launcher_ammo(data: &game_sim::data::config::GameData, arch_id: u32) -> Optio
 /// archetype view, count, health and equipped byte (no mission flag), and
 /// whether a launcher of the list fires it (`NnListHasLauncherFor`: the
 /// launcher's projectile resolves to an equipment archetype of that id).
+/// A good's addon list (`GoodInfo::AddonLow`, the ship package's items)
+/// as a window's rows, as [`loadout_rows`] makes the player's list's: each
+/// item with its archetype's view, its count, health and equipped bit, its
+/// hardpoint (none in the cargo bay) and its launcher tests.
+pub(crate) fn addon_rows(
+    data: &game_sim::data::config::GameData,
+    addons: &[game_sim::data::equip_desc::EquipDesc],
+    market: Option<&crate::base::market::ClientMarket>,
+) -> Vec<super::inventory::LoadoutRow> {
+    let fired: Vec<u32> = addons
+        .iter()
+        .filter_map(|a| launcher_ammo(data, a.arch_id))
+        .filter(|ammo| data.archetypes.equipment.contains_key(ammo))
+        .collect();
+    addons
+        .iter()
+        .map(|a| super::inventory::LoadoutRow {
+            id: a.id,
+            view: super::market::item_view(data, a.arch_id, market),
+            count: a.count,
+            health: a.health,
+            equipped: a.equipped != 0,
+            mission: a.mission,
+            has_launcher: fired.contains(&a.arch_id),
+            ammo: launcher_ammo(data, a.arch_id),
+            hardpoint: crate::base::equip_visuals::LoadoutItem::from_desc(a, data).hardpoint,
+        })
+        .collect()
+}
+
 fn loadout_rows(
     data: &game_sim::data::config::GameData,
     records: &[game_sim::protocol::records::EquipRecord],

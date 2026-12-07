@@ -10,10 +10,12 @@
 # trails it, scans its cargo and, after its comm line, asks the player's ship's
 # get_scan_response, which tells the player (SCANNOTIFY). Each ship near a scanner is rolled for
 # once (FindScanTarget lists it before the scan_chance roll), so the run needs police groups
-# that keep arriving and are not fighting: at police1's start (run 47785094387) the two police
-# groups engaged the convoys on the lane (gcs_combat_engaging) and never scanned. The patrol's
-# timing is the AI's: a tree every 300 frames to frame 6492 shows when, and the script is
-# narrowed to that dump once a run shows it.
+# that are not fighting: at police1's start (run 47785094387) the two police groups engaged the
+# convoys on the lane (gcs_combat_engaging) and never scanned. At police7's start (run
+# 47819316683) police 19 announces the scan at frame 314 (gcs_scan_announce), orders the drop at
+# 434 (gcs_scan_orderdrop), and slot 109 (SendServerScanNotify, commodity_cardamine) comes at
+# 543: the notice, titled with the scanner's name, is up in scan-552 to scan-1092 and gone in
+# scan-1392; the scanner turns angry at 1124 (gcs_scan_angry) and engages at 1128.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\scan_notice.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -29,45 +31,13 @@ click LoadCharacter
 waitscreen client 2 900
 wait 300
 dump space
-wait 300
+wait 60
+tree scan-552
+wait 240
 tree scan-792
 wait 300
 tree scan-1092
 wait 300
 tree scan-1392
-wait 300
-tree scan-1692
-wait 300
-tree scan-1992
-wait 300
-tree scan-2292
-wait 300
-tree scan-2592
-wait 300
-tree scan-2892
-wait 300
-tree scan-3192
-wait 300
-tree scan-3492
-wait 300
-tree scan-3792
-wait 300
-tree scan-4092
-wait 300
-tree scan-4392
-wait 300
-tree scan-4692
-wait 300
-tree scan-4992
-wait 300
-tree scan-5292
-wait 300
-tree scan-5592
-wait 300
-tree scan-5892
-wait 300
-tree scan-6192
-wait 300
-tree scan-6492
 
 quit

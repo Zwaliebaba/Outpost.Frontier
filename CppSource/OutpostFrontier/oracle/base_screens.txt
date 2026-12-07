@@ -169,9 +169,18 @@ dump repair-closed
 # PT7 and PT6 (oracle instrumentation): the bar's entry scene (s003x_nrml_manhtn_bar_li_01_bar_01.thn,
 # which starts with the click) samples its characters' charpos records every 5 frames for its
 # first 200 frames (the barmen's crossing), then every 30; the waits add up as before, so every
-# dump keeps its frame.
+# dump keeps its frame. PT7: the first 5 frames are sampled one by one, around the fixture
+# barman's late-started PUTDNL_DRINK_BAR (its "motion" and "motionpose" records).
 clickat ButtonControl2
-wait 5
+wait 1
+charpos
+wait 1
+charpos
+wait 1
+charpos
+wait 1
+charpos
+wait 1
 charpos
 wait 5
 charpos
