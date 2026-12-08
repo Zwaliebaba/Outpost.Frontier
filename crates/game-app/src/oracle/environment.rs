@@ -423,15 +423,16 @@ pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> St
 /// (`OracleOnLighting`, PT15): its id, the radius its lights were
 /// collected with, the caller flag (the port collects without it), the
 /// packed ambient and each light linked for it: type, diffuse colour,
-/// position, direction, range and attenuation. The port's position and
-/// direction are the light's own (the engine rewrites them into view space
-/// at the draw); the C++ client's are the device's, in view space.
+/// position, direction, range and attenuation, as the device gets them:
+/// taken into the camera's `view` (`SoftCameraRewriteLight`, which the
+/// engine makes at the draw).
 #[must_use]
 pub fn object_light_line(
     frame: u32,
     id: u32,
     radius: f32,
     lighting: &neuron_client::engine::light::ModelLighting,
+    view: &neuron_core::math::Transform,
 ) -> String {
     let mut j = OracleJson::new();
     j.uint("frame", frame)
@@ -442,7 +443,7 @@ pub fn object_light_line(
         .uint("ambient", lighting.ambient);
     j.begin_array("lights");
     for (_, data) in &lighting.lights {
-        let w = data.0;
+        let w = neuron_client::engine::light::camera_rewrite(*data, view).0;
         let f = |i: usize| f32::from_bits(w[i]);
         j.begin_object_item();
         j.uint("type", w[0]);
@@ -605,7 +606,9 @@ mod tests {
     }
 
     /// `objlight` (PT15): the packed ambient and each linked light's
-    /// type, diffuse colour, position, direction, range and attenuation.
+    /// type, diffuse colour, position, direction, range and attenuation,
+    /// in the view (an identity view stores the direction's Z negated
+    /// twice, as a negative zero here).
     #[test]
     fn an_object_light_line_writes_its_lights() {
         let light = D3dLight {
@@ -622,8 +625,14 @@ mod tests {
             fog: None,
         };
         assert_eq!(
-            object_light_line(12, 25, 50.0, &lighting),
-            r#"{"frame":12,"rec":"objlight","id":25,"radius":"42480000","flag":false,"ambient":4280299584,"lights":[{"type":3,"diffuse":["3f800000","3f000000","3e800000"],"pos":["00000000","00000000","00000000"],"dir":["00000000","bf800000","00000000"],"range":"47ea6000","atten":["3f800000","00000000","00000000"]}]}"#
+            object_light_line(
+                12,
+                25,
+                50.0,
+                &lighting,
+                &neuron_core::math::Transform::IDENTITY
+            ),
+            r#"{"frame":12,"rec":"objlight","id":25,"radius":"42480000","flag":false,"ambient":4280299584,"lights":[{"type":3,"diffuse":["3f800000","3f000000","3e800000"],"pos":["00000000","00000000","00000000"],"dir":["00000000","bf800000","80000000"],"range":"47ea6000","atten":["3f800000","00000000","00000000"]}]}"#
         );
     }
 
