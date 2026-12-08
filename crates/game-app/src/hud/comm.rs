@@ -1286,9 +1286,12 @@ impl CommHost for ClientComm<'_> {
     fn sound(&self) -> CommSound {
         CommSound::from(&self.sound.sound_config())
     }
-    /// A ship's group name and its archetype's `ids_name`; the port's ships
-    /// have no pilot name, and another object's own name is not read
-    /// (D1115).
+    /// A ship's pilot name (`GetShipPilotName`: `CShip::get_pilot_name`,
+    /// its reputation vibe's display name from `Vibe::GetName`, none
+    /// without the vibe), its group name (`CShip::get_group_name`: its own
+    /// group name id, else its vibe's affiliation's name,
+    /// `Reputation::get_name`) and its archetype's `ids_name`; another
+    /// object's own name is not read (D1115).
     fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
         let world = self.world?;
         let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
@@ -1300,9 +1303,21 @@ impl CommHost for ClientComm<'_> {
             .ships
             .get(&o.archetype)
             .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned());
+        let (vibes, reputation) = world.vibe_store();
+        let vibe = o.as_equipped().map(|e| e.vibe);
+        let pilot = vibe
+            .and_then(|v| vibes.name(v))
+            .map(|(_, _, display)| display);
+        let group_ids = match ship.group_name_id {
+            0 => vibe.map_or(0, |v| match vibes.affiliation(v, false) {
+                (0, group) => reputation.get_name(group),
+                _ => 0,
+            }),
+            id => id,
+        };
         Some(SpeakerNames {
-            pilot: None,
-            group_ids: Some(ship.group_name_id),
+            pilot,
+            group_ids: Some(group_ids),
             object_ids,
         })
     }
