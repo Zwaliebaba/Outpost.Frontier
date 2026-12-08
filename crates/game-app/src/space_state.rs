@@ -765,6 +765,16 @@ pub fn update_scene<T>(
         Some(None) => app.clear_next,
         None => next_clear_color(app),
     };
+    end_draw_pass(app);
+}
+
+/// The end of `SpaceObjDrawPass`, on the jump arm as on the scene's: the
+/// drawn camera's cut flag (`+0xbc`) lowered, so a cut is seen by the
+/// updates of one frame (the nebulae's fog, PT33), not by every later one.
+fn end_draw_pass(app: &mut SpaceApp) {
+    if let Some(camera) = app.cameras.active_camera_mut() {
+        camera.cut = false;
+    }
 }
 
 /// The suns' effects for the frame: each star's kept state made from what
@@ -2646,6 +2656,29 @@ mod tests {
         let _ = app.cameras.switch_mode(b"first_person");
         app.apply_camera_installs(&world);
         assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
+    }
+
+    /// PT33: a hard cut raises the camera's flag for the frame's updates,
+    /// and the draw pass's end lowers it.
+    #[test]
+    fn the_draw_pass_lowers_the_cameras_cut() {
+        use game_sim::object::world::WorldConfig;
+        let world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        let _ = app.cameras.switch_mode(b"third_person");
+        app.apply_camera_installs(&world);
+        assert!(
+            app.cameras.active_camera().is_some_and(|c| c.cut),
+            "the install cuts"
+        );
+        end_draw_pass(&mut app);
+        assert!(
+            app.cameras.active_camera().is_some_and(|c| !c.cut),
+            "the draw lowers it"
+        );
     }
 
     /// `bCameraReady`'s rise drops the camera modes and docking frames asked
