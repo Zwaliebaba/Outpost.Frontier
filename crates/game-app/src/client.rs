@@ -5163,8 +5163,12 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     cx.core.knowledge_map = None;
     cx.core.panel_sources.free_infocard_map();
     story_star_reset(cx);
-    // `NnMissionMessageDestroy`, last.
+    // `NnMissionMessageDestroy`, last: a window that paused the game
+    // resumes it in its destructor, so its `ResumePausedClientSounds` is
+    // made here, before what the caller does next (PT24: at the exit no
+    // frame follows to apply it).
     cx.destroy_mission_message();
+    apply_sound_pauses(cx);
 }
 
 /// `StoryStarReset`: the queue (unless kept) and the banner.
