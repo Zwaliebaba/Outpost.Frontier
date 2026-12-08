@@ -2539,6 +2539,8 @@ pub fn sweep_weapons<T, S>(
             &host,
             weapons.fx,
         );
+        app.hit_effects
+            .prune_surface(objects, world, &mut app.effects, weapons.fx);
     }
     follow_sounds(
         &mut app.effects.sound_frames,

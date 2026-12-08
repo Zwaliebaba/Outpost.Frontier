@@ -733,12 +733,14 @@ fn a_destroy_before_the_hand_over_waits_for_it() {
     assert!(r.pending_deaths.is_empty());
 }
 
-/// Mission 1's escort, a dm_elite, destroyed by the server and handed to
-/// the client: its explosion shatters it with its three damage caps
-/// (`CArchGroup::AttachDamageObjs`), and every piece then runs to its end,
-/// far from the camera after ten seconds. No effect is ever left on an
-/// instance whose watched object is gone, where the reference's
-/// `EffectFreezeToWorld` would recurse (D1404).
+/// Mission 1's escorts, two dm_elites destroyed by the server and handed
+/// to the client (port-la1's panic, #684). The first's explosion shatters
+/// it with its three damage caps (`CArchGroup::AttachDamageObjs`). The
+/// second, struck by a piece (`Slot1a0`'s surface hit, in its three hit
+/// slots), then vanishes at once: `~FClientGameobj` stops its hit. Every
+/// piece then runs to its end, far from the camera after ten seconds. No
+/// effect is ever left on an instance whose watched object is gone, where
+/// the reference's `EffectFreezeToWorld` would recurse (D1404).
 #[test]
 fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
     use game_sim::object::world::ShipSpawn;
@@ -754,6 +756,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
     let mut strings = data.strings.clone();
     let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
     let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let cli = game_app::cli_arch::CliArchDb::from_config(&source, &config);
     let wc = WorldConfig {
         single_player: true,
         server_physics: false,
@@ -824,6 +827,77 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
         "the hull's parts and the caps: {}",
         destruction.debris.len()
     );
+    // A second elite struck by the first (`Slot1a0`'s surface hit, kept in
+    // its slots), then gone at once (a type 0 death): its hit is stopped
+    // with it (`~FClientGameobj`).
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::new(3200.0, 0.0, 3000.0),
+        Matrix::IDENTITY,
+    );
+    let second = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let second_id = world.get(second).expect("the ship").simple.id;
+    world.hold_for_client(second);
+    world.destroy(second, 0);
+    world.reap();
+    let second = world.held_handle(second_id).expect("the second is held");
+    let second_key = objects.register(
+        ClientObject {
+            id: second_id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"dm_elite"),
+            handle: Some(second),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut hits = game_app::hit_effects::HitEffects::default();
+    {
+        let mut cx = game_app::hit_effects::HitCx {
+            world: &world,
+            objects: &objects,
+            effects: &mut effects,
+            db: &effects_db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: None,
+            surface_hits: true,
+            splash_hits: false,
+        };
+        hits.slot_1a0(
+            &game_app::hit_effects::CollisionHit {
+                target: second,
+                target_sub: 1,
+                other: destruction.debris[0].handle,
+                point: Vector::new(3190.0, 0.0, 3000.0),
+                normal: Vector::new(-1.0, 0.0, 0.0),
+            },
+            &mut cx,
+        );
+    }
+    assert!(
+        effects
+            .particles
+            .iter()
+            .any(|(_, p)| p.base.watch == Some(second_key.watch())),
+        "the second elite shows its hit"
+    );
+    destruction.die(
+        Death {
+            id: second_id,
+            destroy_type: 0,
+            key: second_key,
+            handle: second,
+        },
+        &mut cx!(),
+    );
+    assert!(objects.get(second_key).is_none(), "the second vanished");
     for frame in 0..3000 {
         if frame > 300 {
             for d in &mut destruction.debris {
@@ -848,6 +922,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
         };
         let live: Vec<u32> = objects.iter().map(|(k, _)| k.watch()).collect();
         effects.prune_object_lists(&|w| live.contains(&w), &host, &mut fx);
+        hits.prune_surface(&objects, &world, &mut effects, &mut fx);
         for (_, p) in effects.particles.iter() {
             assert!(
                 p.base.instance == -1 || p.base.watching(&host),
