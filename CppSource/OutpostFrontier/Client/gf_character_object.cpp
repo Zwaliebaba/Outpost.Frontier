@@ -1179,6 +1179,19 @@ void FCharacterObject::TakeOverForScript(unsigned char bKeepOwnScript)
         ScriptState = 1;
     }
     bNoUpdate = 1;
+    if (OracleModeActive()) // Oracle probe (PT6b, temporary)
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "stateprobe");
+        J.Uint("key", Props.Key);
+        J.Str("call", "take");
+        J.Uint("arg", bKeepOwnScript);
+        J.Uint("noupdate", bNoUpdate);
+        J.Uint("state", ScriptState);
+        J.Uint("own", OwnScript != nullptr ? 1u : 0u);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 }
 
 void FCharacterObject::ResetScriptState(unsigned char bRelease)
@@ -1189,11 +1202,37 @@ void FCharacterObject::ResetScriptState(unsigned char bRelease)
     if (bRelease == 0)
     {
         ScriptState = 2;
+        if (OracleModeActive()) // Oracle probe (PT6b, temporary)
+        {
+            FOracleJson J;
+            J.Uint("frame", OracleFrameNumber());
+            J.Str("rec", "stateprobe");
+            J.Uint("key", Props.Key);
+            J.Str("call", "reset");
+            J.Uint("arg", bRelease);
+            J.Uint("noupdate", bNoUpdate);
+            J.Uint("state", ScriptState);
+            J.Uint("own", OwnScript != nullptr ? 1u : 0u);
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
         return;
     }
     OwnScript = nullptr;
     bOwnScriptPlaying = 0;
     malloc_strfree(&OwnScriptName);
+    if (OracleModeActive()) // Oracle probe (PT6b, temporary)
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "stateprobe");
+        J.Uint("key", Props.Key);
+        J.Str("call", "reset");
+        J.Uint("arg", bRelease);
+        J.Uint("noupdate", bNoUpdate);
+        J.Uint("state", ScriptState);
+        J.Uint("own", OwnScript != nullptr ? 1u : 0u);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 }
 
 long FCharacterObject::FindPart(char const* PartName)

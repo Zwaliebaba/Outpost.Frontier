@@ -967,6 +967,14 @@ impl ClientLocationHost<'_> {
         }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
+        // Oracle probe (PT6b, temporary).
+        let probes =
+            super::character_object::STATE_PROBE.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        if let Some((lines, frame)) = self.layout.as_mut() {
+            for p in probes {
+                lines.push(format!("{{\"frame\":{frame},{p}"));
+            }
+        }
         // `FCharacterObject::Update` walks nothing with the OBJECTS or the
         // CHARACTERS option off.
         let walks = self.ui.as_deref_mut().is_none_or(|ui| {
