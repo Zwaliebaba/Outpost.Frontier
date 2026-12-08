@@ -29,6 +29,8 @@ pub struct EntryNebula {
     pub zone: u32,
     /// Each `[Clouds]` section's puff table, in the file's order.
     pub clouds: Vec<NebulaClouds>,
+    /// `NebulaRebuild`'s bolt anchors (their drawn parts).
+    pub anchors: Vec<super::nebula::BoltAnchor>,
 }
 
 /// The client's asteroid fields (`cli_asteroid.cpp`'s registry) and the
@@ -165,15 +167,20 @@ impl EntryFields {
                         self.read
                             .push(EntryFileRead::Nebula(s.file.clone(), nebula.clone()));
                     }
+                    let mut exterior = nebula.exterior;
                     let clouds = nebula
                         .clouds
                         .into_iter()
                         .map(|c| NebulaClouds::build(c, self.nebula_detail, rand))
                         .collect();
+                    // `Load`'s end: `NebulaRebuild`, after the sections'
+                    // clouds (PT35).
+                    let anchors = exterior.rebuild_anchors(self.nebula_detail, rand);
                     self.nebulae.push(EntryNebula {
                         path: s.file.clone(),
                         zone,
                         clouds,
+                        anchors,
                     });
                 }
             }

@@ -483,6 +483,37 @@ pub fn player_ship_line(frame: u32, note: &crate::receiver::PlayerShipNote) -> S
     j.finish()
 }
 
+/// The `shatter` record of an `Action_Explode::Shatter`: the owner's id,
+/// the pieces collected and, port-only, its items connected as it began
+/// and the pieces with a radius above 0; then each piece's instance name,
+/// archetype and radius, as the C++ writes them.
+#[must_use]
+pub fn shatter_line(frame: u32, note: &crate::explosion::ShatterNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "shatter")
+        .uint("id", note.id)
+        .uint(
+            "connected",
+            u32::try_from(note.connected).unwrap_or(u32::MAX),
+        )
+        .uint("pieces", u32::try_from(note.pieces).unwrap_or(u32::MAX))
+        .uint(
+            "with_radius",
+            u32::try_from(note.with_radius).unwrap_or(u32::MAX),
+        );
+    j.begin_array("parts");
+    for (name, arch, radius) in &note.parts {
+        j.begin_object_item()
+            .str_bytes("name", name)
+            .uint("arch", *arch)
+            .float("radius", *radius)
+            .end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `fxobj` record `OracleOnEffectWalk` writes for each particle effect
 /// the effects' walk looks at (the combat scene's explosion, D2036): its
 /// bucket and type, visual effect, local translation and engine index,
@@ -535,6 +566,23 @@ mod tests {
         assert_eq!(
             player_ship_line(10434, &note),
             r#"{"frame":10434,"rec":"playership","id":11,"arch":2151746432,"world":true,"error":"Taken","items":18,"mounted":12,"lights":4}"#
+        );
+    }
+
+    /// The port-only `shatter` record: the owner, its connected items and
+    /// the pieces with and without a radius.
+    #[test]
+    fn a_shatter_line_writes_the_counts() {
+        let note = crate::explosion::ShatterNote {
+            id: 19,
+            connected: 8,
+            pieces: 2,
+            with_radius: 1,
+            parts: vec![(b"Rh_tail_lod1".to_vec(), 7, 2.5), (Vec::new(), 0, 0.0)],
+        };
+        assert_eq!(
+            shatter_line(11989, &note),
+            r#"{"frame":11989,"rec":"shatter","id":19,"connected":8,"pieces":2,"with_radius":1,"parts":[{"name":"Rh_tail_lod1","arch":7,"radius":"40200000"},{"name":"","arch":0,"radius":"00000000"}]}"#
         );
     }
 
