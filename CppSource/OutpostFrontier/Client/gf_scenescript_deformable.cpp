@@ -280,6 +280,8 @@ GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::SetFloorHeight(float Heig
 GENRESULT NEURONCOMPONENTS_API FSceneScriptDeformable::AdvanceTime(int DeltaMs)
 {
     Character->Update(static_cast<double>(DeltaMs) * 0.001);
+    float const Seconds = static_cast<float>(static_cast<double>(DeltaMs) * 0.001); // Oracle instrumentation (PT6b)
+    OracleOnPlayerPose(this, "advance", &Seconds, 1); // Oracle instrumentation (PT6b)
     return GR_OK;
 }
 

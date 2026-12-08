@@ -601,6 +601,28 @@ pub struct DeformCommand {
     pub height: Option<f32>,
     /// A motion of the body's script (`StartMotion`, `StopMotion`).
     pub motion: Option<MotionCommand>,
+    /// What the oracle's `playerpose` record of it names; none for the
+    /// writes the reference does not record.
+    pub source: Option<Rc<PoseSource>>,
+}
+
+/// What an oracle `playerpose` record of a pose write or motion start
+/// names: a DEFORMABLE's (the owning script's room, `Owner->Room`, and
+/// file, the entity's name, and its character, which the record needs to
+/// be its room's player character, `RoomControlPlayerCharacter`), or a
+/// sequence's restore of the player (`StopPlayback`, the saved position),
+/// recorded after its last write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoseSource {
+    Deformable {
+        room: Option<u32>,
+        script: Vec<u8>,
+        actor: Vec<u8>,
+        character: SharedCharacter,
+    },
+    Restore {
+        pos: [f32; 3],
+    },
 }
 
 /// A script's character motion (`FSceneScriptDeformable::StartMotion`,
@@ -661,11 +683,13 @@ pub struct Deformable {
     serial: u32,
     /// `Motions`.
     motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
+    /// Its commands' oracle source.
+    source: Rc<PoseSource>,
 }
 
 impl Deformable {
     /// The constructor: the character, the entity's name, the script's
-    /// release flag.
+    /// release flag; the owning script's room and file name its commands.
     #[must_use]
     pub fn new(
         character: SharedCharacter,
@@ -673,7 +697,14 @@ impl Deformable {
         release: bool,
         scene: Option<SceneHandle>,
         deforms: SharedDeforms,
+        owner: (Option<u32>, &[u8]),
     ) -> Deformable {
+        let source = Rc::new(PoseSource::Deformable {
+            room: owner.0,
+            script: owner.1.to_vec(),
+            actor: actor_name.clone().unwrap_or_default(),
+            character: character.clone(),
+        });
         Deformable {
             character,
             actor_name,
@@ -683,6 +714,7 @@ impl Deformable {
             deforms,
             serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
+            source,
         }
     }
 
@@ -723,6 +755,7 @@ impl Deformable {
                     twist: motion.heading,
                 },
             }),
+            source: Some(self.source.clone()),
         });
     }
 
@@ -745,6 +778,7 @@ impl Deformable {
             orient: None,
             height: None,
             motion: Some(MotionCommand::Advance { seconds }),
+            source: Some(self.source.clone()),
         });
     }
 
@@ -774,6 +808,7 @@ impl Deformable {
                     slot: (self.serial, slot),
                     script: m.script,
                 }),
+                source: Some(self.source.clone()),
             });
         }
     }
@@ -798,6 +833,7 @@ impl Deformable {
                 orient,
                 height,
                 motion: None,
+                source: Some(self.source.clone()),
             });
         }
     }
