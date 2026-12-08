@@ -736,6 +736,7 @@ pub fn update_scene<T>(
         .copied()
         .filter(|&k| app.scene.object_drawn(k))
         .collect();
+    app.effects.list_swept.clone_from(&app.scene.effect_swept);
     app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, player, first_person, camera, dt);
     // The end of `DrawScene`: the colour the next frame clears with. The
