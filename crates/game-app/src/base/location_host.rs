@@ -967,14 +967,6 @@ impl ClientLocationHost<'_> {
         }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
-        // Oracle probe (PT6b, temporary).
-        let probes =
-            super::character_object::STATE_PROBE.with(|p| std::mem::take(&mut *p.borrow_mut()));
-        if let Some((lines, frame)) = self.layout.as_mut() {
-            for p in probes {
-                lines.push(format!("{{\"frame\":{frame},{p}"));
-            }
-        }
         // `FCharacterObject::Update` walks nothing with the OBJECTS or the
         // CHARACTERS option off.
         let walks = self.ui.as_deref_mut().is_none_or(|ui| {
@@ -1021,20 +1013,9 @@ impl ClientLocationHost<'_> {
                     }
                     self.character_info.release(script);
                 }
-                Some(MotionCommand::Advance { seconds, key }) => {
+                Some(MotionCommand::Advance { seconds }) => {
                     if walks {
-                        let walked = engine.walk_character(c.body, seconds);
-                        // Oracle probe (PT6b, temporary): `FCharacterObject::Update`'s calls.
-                        if seconds != 0.0
-                            && let Some((lines, frame)) = self.layout.as_mut()
-                            && (4600..=5900).contains(frame)
-                        {
-                            lines.push(format!(
-                                "{{\"frame\":{frame},\"rec\":\"advprobe\",\"key\":{key},\"dt\":\"{:08x}\",\"walked\":{}}}",
-                                seconds.to_bits(),
-                                u32::from(walked)
-                            ));
-                        }
+                        let _ = engine.walk_character(c.body, seconds);
                     }
                 }
             }
@@ -2362,10 +2343,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         pos: None,
                         orient: None,
                         height: None,
-                        motion: Some(MotionCommand::Advance {
-                            seconds: dt as f32,
-                            key: character.borrow().props.key,
-                        }),
+                        motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
                     });
                 }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`

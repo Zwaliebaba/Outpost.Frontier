@@ -43,12 +43,6 @@ use crate::engine_instance::InstanceEngine;
 /// entities share it.
 pub type SharedCharacter = Rc<RefCell<CharacterObject>>;
 
-thread_local! {
-    /// Oracle probe (PT6b, temporary): the take-overs' and resets' records
-    /// without their frame, which the location host adds.
-    pub static STATE_PROBE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
 /// A character's body and its level tables (`FCharacterLodSet`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CharacterLod {
@@ -487,26 +481,6 @@ impl CharacterObject {
     /// (its sequence, returned, is for the manager to destroy) and the
     /// state is 1.
     pub fn take_over_for_script(&mut self, keep_own: bool) -> Option<SequenceId> {
-        let doomed = self.take_over_inner(keep_own);
-        self.state_probe("take", keep_own);
-        doomed
-    }
-
-    /// Oracle probe (PT6b, temporary): the take-overs and resets.
-    fn state_probe(&self, call: &str, arg: bool) {
-        STATE_PROBE.with(|p| {
-            p.borrow_mut().push(format!(
-                "\"rec\":\"stateprobe\",\"key\":{},\"call\":\"{call}\",\"arg\":{},\"noupdate\":{},\"state\":{},\"own\":{}}}",
-                self.props.key,
-                u32::from(arg),
-                u32::from(self.no_update),
-                self.script_state,
-                u32::from(self.own_script.is_some())
-            ));
-        });
-    }
-
-    fn take_over_inner(&mut self, keep_own: bool) -> Option<SequenceId> {
         let mut doomed = None;
         if !keep_own {
             if let Some(id) = self.own_script.take() {
@@ -527,13 +501,11 @@ impl CharacterObject {
         self.no_update = false;
         if !release {
             self.script_state = 2;
-            self.state_probe("reset", release);
             return;
         }
         self.own_script = None;
         self.own_script_playing = false;
         self.own_script_name = None;
-        self.state_probe("reset", release);
     }
 
     /// `~FCharacterObject`'s engine side: the accessories' instances
