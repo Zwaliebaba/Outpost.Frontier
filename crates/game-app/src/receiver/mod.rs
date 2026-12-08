@@ -569,7 +569,7 @@ impl ClientReceiver {
                 ServerMessage::SendNnMessage(m) => self.send_nn_message(c, m.value),
                 ServerMessage::Land(m) => self.land(world, c, &m),
                 ServerMessage::SetMissionMessage(m) => self.set_mission_message(c, &m),
-                ServerMessage::SetShipArch(m) => self.set_ship_arch(c, m.value),
+                ServerMessage::SetShipArch(m) => self.set_ship_arch(world.as_deref(), c, m.value),
                 ServerMessage::SetEquipment(m) => self.set_equipment(c, m.records),
                 ServerMessage::SetCargo(m) => self.set_cargo(c, &m.records),
                 ServerMessage::SetAddItem(m) => self.set_add_item(world.as_deref(), c, &m),
@@ -602,7 +602,9 @@ impl ClientReceiver {
                 ServerMessage::RequestReturned(m) => self.request_returned(world, c, &m),
                 ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
                 ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
-                ServerMessage::DamageObject(m) => self.damage_object(c, m.object_id, &m.damage),
+                ServerMessage::DamageObject(m) => {
+                    self.damage_object(world, c, m.object_id, &m.damage);
+                }
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
                 ServerMessage::CreateLoot(m) => self.create_loot(world.as_deref(), c, &m),
                 ServerMessage::CreateMine(m) => self.create_mine(world.as_deref(), c, &m),
@@ -1617,13 +1619,47 @@ impl ClientReceiver {
         }
     }
 
-    /// `IClientImpl::SendServerSetShipArch` (slot 21): the player's ship
-    /// archetype.
-    fn set_ship_arch(&mut self, client_id: u32, arch: u32) {
+    /// `IClientImpl::SendServerSetShipArch` (slot 21):
+    /// `SetPlayerShipArchetypeIdbaseline` (`character_select_equip.cpp:315-345`).
+    /// An unchanged archetype changes nothing; a new one is the player's,
+    /// and the player's collision groups (`G_PlayerCollisionGroups`, kept
+    /// in the selected character's record as slot 23 keeps them) are
+    /// cleared and, for a real id, refilled with the archetype's groups at
+    /// full health (`get_undamaged_collision_group_list`), or an error
+    /// reported when it has none. The archetypes are the session's data
+    /// (the shared world's); without it the groups are left. The base
+    /// room's ship model it rebuilds (`FObjectShip`) has no port yet (D1708).
+    fn set_ship_arch(&mut self, world: Option<&World>, client_id: u32, arch: u32) {
         self.call(21, "SendServerSetShipArch", |a| {
             a.uint("ClientId", client_id).uint("ShipArchId", arch);
         });
+        if self.player.ship_arch == arch {
+            return;
+        }
         self.player.ship_arch = arch;
+        let Some(world) = world else {
+            return;
+        };
+        let mut groups = Vec::new();
+        if arch & 0x3fff_ffff != 0 {
+            match world.data().archetypes.ships.get(&arch) {
+                Some(ship) => groups.extend(ship.eq_obj.collision_groups.iter().map(|g| {
+                    game_sim::protocol::records::CollisionGroup {
+                        id: g.id,
+                        health: 1.0,
+                    }
+                })),
+                None => neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::ERROR,
+                    &format!(
+                        "Client\\nn\\Player.cpp(174) : *** ERROR: Error retrieving ship type {arch}"
+                    ),
+                ),
+            }
+        }
+        if let Some(record) = self.login.selected.as_mut() {
+            record.collision_groups = groups;
+        }
     }
 
     /// `IClientImpl::SendServerSetEquipment` (slot 24): the player's
@@ -2350,18 +2386,110 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage slot's groups ([`Self::queue_damage`]); the
-    /// rest of `Slot198` and, for the player's ship, the HUD's equipment,
-    /// collision groups and hull are not ported yet.
-    fn damage_object(&mut self, client_id: u32, object_id: u32, damage: &DamageList) {
+    /// the object. Its damage slot's groups ([`Self::queue_damage`]; the
+    /// rest of `Slot198` is not ported yet), then for the player's ship its
+    /// records ([`Self::player_damage_records`]).
+    fn damage_object(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        object_id: u32,
+        damage: &DamageList,
+    ) {
         self.call(SLOT_DAMAGE_OBJECT, "SendServerDamageObject", |a| {
             a.uint("ClientId", client_id).uint("ObjectId", object_id);
             args::damage_list(a, "Damage", damage);
         });
-        if self.objects.find(object_id, 0).is_some() {
-            self.unported_effect("SendServerDamageObject");
-        }
+        let Some(handle) = self.objects.find(object_id, 0).map(|(_, o)| o.handle) else {
+            return;
+        };
+        self.unported_effect("SendServerDamageObject");
         self.queue_damage(object_id, damage);
+        if object_id == self.player.character_id
+            && let (Some(world), Some(handle)) = (world, handle)
+        {
+            self.player_damage_records(world, handle, damage);
+        }
+    }
+
+    /// `SendServerDamageObject`'s loop over the player's ship
+    /// (`client_iclient_space.cpp:1354-1390`), through its equipped object
+    /// in the shared world, entry by entry:
+    /// - an equipment id with a fate: the item taken from the player's
+    ///   list (`RemovePlayerEquipbaseline(0, id, -1)`);
+    /// - an equipment id without one: no item on the ship, the same; an
+    ///   item whose `GetEquipDesc` answers, its id, hardpoint, count,
+    ///   health and equipped byte to the list
+    ///   (`ModifyPlayerEquipbaseline`); one whose `GetEquipDesc` fails, nothing;
+    /// - a collision group: the group's relative health to the player's
+    ///   groups' entry of its id, the generation counted
+    ///   (`SetPlayerCollisionGroupHealthbaseline`);
+    /// - the root: the ship's relative health as the hull scale
+    ///   (`SetPlayerHealthScalebaseline`).
+    ///
+    /// The groups and the hull are kept in the selected character's record
+    /// (slots 22 and 23); without one there is nothing to keep them in.
+    fn player_damage_records(
+        &mut self,
+        world: &mut World,
+        ship: game_sim::object::ObjHandle,
+        damage: &DamageList,
+    ) {
+        use neuron_core::id::sub_object::{is_arch_group_id, is_equip_id};
+        for entry in &damage.entries {
+            let id = entry.sub_obj_id;
+            if is_equip_id(id) {
+                if entry.fate != 0 {
+                    self.player.remove_equipment(id, -1);
+                    continue;
+                }
+                let exists = world
+                    .get(ship)
+                    .and_then(|o| o.as_equipped())
+                    .is_some_and(|e| e.equipment.by_id(id).is_some());
+                if !exists {
+                    self.player.remove_equipment(id, -1);
+                    continue;
+                }
+                if let Some(desc) = world.equip_desc(ship, id) {
+                    let hardpoint = world.strings().get(desc.hardpoint).to_vec();
+                    let combinable = |arch: u32| world.data().goods.arch_is_combinable(arch);
+                    self.player.modify_equipment(
+                        desc.id,
+                        &hardpoint,
+                        desc.count,
+                        desc.health,
+                        desc.equipped,
+                        &combinable,
+                    );
+                }
+            } else if is_arch_group_id(id) {
+                let health = world
+                    .get(ship)
+                    .and_then(|o| o.as_equipped())
+                    .and_then(|e| e.arch_groups.iter().find(|g| g.id == id))
+                    .map(|g| g.relative_health());
+                if let Some(health) = health {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let health = health as f32;
+                    if let Some(record) = self.login.selected.as_mut()
+                        && let Some(g) = record.collision_groups.iter_mut().find(|g| g.id == id)
+                    {
+                        g.health = health;
+                    }
+                    self.player.collision_generation =
+                        self.player.collision_generation.wrapping_add(1);
+                }
+            } else if id == game_sim::equip::SUBOBJ_ID_ROOT {
+                let health = world.get(ship).map(|o| o.simple.relative_health());
+                if let (Some(health), Some(record)) = (health, self.login.selected.as_mut()) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        record.hull_status = health as f32;
+                    }
+                }
+            }
+        }
     }
 
     /// `CreateDroppedProjectile` and `SendServerCreateGuided`'s body after
