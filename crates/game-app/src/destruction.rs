@@ -90,6 +90,9 @@ pub struct Destruction {
     /// The blasts that reached the player's ship since the space frame
     /// last took them (`FlashTowardsPoint`'s points).
     pub damage_flashes: Vec<Vector>,
+    /// The shatters since the oracle last took them (port-only `shatter`
+    /// records).
+    pub shatter_notes: Vec<crate::explosion::ShatterNote>,
 }
 
 impl Destruction {
@@ -427,6 +430,7 @@ impl Destruction {
         cx: &mut DestructionCx<'_>,
     ) {
         self.debris.extend(outcome.debris);
+        self.shatter_notes.extend(outcome.shatter_note);
         if outcome.finish_owner {
             let key = running.key.take();
             self.debris.retain(|p| Some(p.key) != key);

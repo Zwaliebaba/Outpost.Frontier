@@ -119,6 +119,23 @@ pub struct ExplodeOutcome {
     pub innards_debris: bool,
     /// The debris this update made, for the caller to run.
     pub debris: Vec<crate::debris::DebrisObject>,
+    /// What `Shatter` found, for the oracle's port-only `shatter` record.
+    pub shatter_note: Option<ShatterNote>,
+}
+
+/// What a `Shatter` found: the owner's id, its items still connected (a
+/// mount on a live attachment) as it began, the pieces `CollectChildPieces`
+/// gave and those of them with a radius above 0, which became debris.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShatterNote {
+    /// The owner's id.
+    pub id: u32,
+    /// Its items connected as the shatter began.
+    pub connected: usize,
+    /// The pieces collected.
+    pub pieces: usize,
+    /// The pieces with a radius above 0.
+    pub with_radius: usize,
 }
 
 /// `Action_Explode`.
@@ -318,15 +335,33 @@ impl ExplodeAction {
         let Some(db) = cx.debris else {
             return;
         };
+        let connected = cx
+            .world
+            .get(self.owner)
+            .and_then(|o| o.equipped.as_deref())
+            .map_or(0, |eq| {
+                eq.equipment
+                    .iter()
+                    .filter(|e| e.mount.as_ref().is_some_and(|m| m.connected))
+                    .count()
+            });
+        let id = cx.world.get(self.owner).map_or(0, |o| o.simple.id);
         let pieces = cx
             .world
             .collect_shatter_pieces(self.owner, self.arch.num_child_pieces);
+        let mut note = ShatterNote {
+            id,
+            connected,
+            pieces: pieces.len(),
+            with_radius: 0,
+        };
         let group = cx.world.collision_group(self.owner);
         for piece in pieces {
             if !below(0.0, cx.world.object_radius_r(piece).0) {
                 cx.world.destroy(piece, 0);
                 continue;
             }
+            note.with_radius += 1;
             let arch = pick_debris_arch(&self.arch.debris_types, db, cx.rng);
             cx.world.build_piece_sphere(piece, &group);
             let mut debris =
@@ -367,6 +402,7 @@ impl ExplodeAction {
             cx.world.add_to_angular_velocity_os(piece, spin);
             out.debris.push(debris);
         }
+        out.shatter_note = Some(note);
     }
 
     /// `SpawnInnardsDebris`: `innards_debris_num` pieces, each a drawn
