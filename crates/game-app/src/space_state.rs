@@ -1316,11 +1316,14 @@ impl SpaceApp {
     }
 
     /// The active camera's `IsFinished` (slot 0x60): the script camera's
-    /// own, the others' when they watch nothing.
+    /// own; never the docking camera's (`FDockingCamera::IsFinished`,
+    /// `space_camera_docking.cpp:186`, whose launch view watches nothing);
+    /// the others' when they watch nothing.
     #[must_use]
     pub fn camera_finished(&self) -> bool {
         match self.cameras.active() {
             Some(SpaceCameraMode::Script) => self.script.is_finished(),
+            Some(SpaceCameraMode::Docking) => false,
             Some(_) => self
                 .cameras
                 .active_camera()
@@ -2636,6 +2639,10 @@ mod tests {
                 true,
             );
             assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
+            assert!(
+                !app.camera_finished(),
+                "the docking camera never finishes, though it watches nothing"
+            );
             app.script_latch = latched;
             world.set_control_exclusion(h, 7);
             update_space_docking(&mut app, &world, Some(h));
