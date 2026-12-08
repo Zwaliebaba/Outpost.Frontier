@@ -398,6 +398,10 @@ pub struct SceneNote {
     pub ival: Option<u32>,
 }
 
+/// `kDefaultZFar`: the far plane `EnqueueObject` picks a far solar's LOD
+/// against.
+const FAR_SOLAR_Z_FAR: f32 = 250_000.0;
+
 /// The scene's models, kept from frame to frame.
 #[derive(Debug)]
 pub struct SpaceScene {
@@ -947,7 +951,24 @@ impl SpaceScene {
             // The jump arm draws the player's ship without the walk: no
             // object is recorded.
             if self.record && visited && !frame.jump_tunnel {
-                self.notes.push(note(drawn, entry.lod_pick, true));
+                // `EnqueueObject` queues a node only when the object's LOD
+                // pick finds it in the view (`ClassifySphere` at 3 or
+                // above), a far solar's against the 250000 far plane; the
+                // port's draw leaves that cull to the engine.
+                let queued = drawn
+                    && frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                        let far = frame.camera.is_some_and(|c| {
+                            distance_sq(c, pose.position)
+                                >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                        });
+                        let mut camera = **camera;
+                        if far {
+                            camera.z_far = FAR_SOLAR_Z_FAR;
+                        }
+                        let centre = transform_xform(view, pose.position);
+                        camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                    });
+                self.notes.push(note(queued, entry.lod_pick, true));
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
