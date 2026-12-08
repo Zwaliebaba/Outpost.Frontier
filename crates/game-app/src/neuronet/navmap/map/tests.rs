@@ -422,7 +422,7 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     state.update_camera(&ui.camera);
 
     let mut host = Host::default();
-    state.draw(&mut host, 0, 1, false, false, 0);
+    state.draw(&mut ui, &mut host, 0, 1, false, false, 0);
     assert_eq!(host.views.len(), 2);
     assert!(host.views[0].is_some() && host.views[1].is_none());
     let instances: Vec<(u32, MeshPass)> = host.meshes.iter().map(|m| (m.0, m.1)).collect();
@@ -438,7 +438,7 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     // Drawn once and blinking: no player; the waypoint with its digit 7.
     state.blink = true;
     let mut host = Host::default();
-    state.draw(&mut host, 0, 1, false, true, 0);
+    state.draw(&mut ui, &mut host, 0, 1, false, true, 0);
     let instances: Vec<u32> = host.meshes.iter().map(|m| m.0).collect();
     assert_eq!(instances, [0, 3, 4, 17, 7 + 7]);
     let marker = host.meshes[3].2;
@@ -449,7 +449,7 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     state.items[slot].variant = 0;
     let before = state.items[slot].mesh.as_deref().unwrap().transform();
     let mut host = Host::default();
-    state.draw(&mut host, 0, 1, false, true, 0);
+    state.draw(&mut ui, &mut host, 0, 1, false, true, 0);
     assert_eq!(host.meshes.last().unwrap().0, 17);
     assert_eq!(
         state.items[slot].mesh.as_deref().unwrap().transform(),
@@ -474,6 +474,6 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
         }
     }
     let mut no = NoMarkers(std::mem::take(&mut host));
-    state.draw(&mut no, 0, 1, false, true, 0);
+    state.draw(&mut ui, &mut no, 0, 1, false, true, 0);
     assert_eq!(no.0.meshes.len(), 1);
 }
