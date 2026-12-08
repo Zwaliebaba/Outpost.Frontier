@@ -2810,6 +2810,9 @@ impl ClientLocationHost<'_> {
             s.callback = Some(CameraDone::NavBarScriptDone);
             s.play(&mut cx);
         }
+        // A take-over of the play destroyed the taken characters' own
+        // scripts inside the take, before the script's first writes.
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
@@ -2869,6 +2872,9 @@ impl ClientLocationHost<'_> {
             s.callback = Some(CameraDone::LaunchScriptStopped);
             s.play(&mut cx);
         }
+        // As after the navigation bar's play: the taken player's own
+        // script destroyed in the take (PT6b, f10312's launch).
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
@@ -2935,6 +2941,7 @@ impl ClientLocationHost<'_> {
             self.sequences,
             &mut cx,
         );
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
