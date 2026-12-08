@@ -180,7 +180,6 @@ impl NnError {
         if let Some(parent) = ui.parent(id) {
             let _ = ui.send_broadcast(parent, MSG_DISMISSED, 0, 0);
         }
-        crate::client::trace_modal_request("the error window (NN_Error)", false);
         ui.request(crate::client::ClientRequest::ModalTick(false));
         ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
@@ -238,7 +237,6 @@ impl Widget for NnError {
         }
         // `NnModalPauseGame`: the server's tick paused (the client's, as
         // this returns), the cursor flag kept and forced on.
-        crate::client::trace_modal_request("the error window (NN_Error)", true);
         ui.request(crate::client::ClientRequest::ModalTick(true));
         self.cursor_draw_flag = ui.cursor_drawn;
         ui.cursor_drawn = true;

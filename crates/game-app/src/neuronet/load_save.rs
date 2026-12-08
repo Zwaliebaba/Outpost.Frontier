@@ -856,7 +856,6 @@ impl NnLoadSave {
     }
 
     fn resume_and_delete(&mut self, ui: &mut Ui, id: NodeId) {
-        crate::client::trace_modal_request("the load/save window (NN_LoadSave)", false);
         ui.request(crate::client::ClientRequest::ModalTick(false));
         ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
@@ -946,7 +945,6 @@ impl Widget for NnLoadSave {
         }
         // `NnModalPauseGame`: the server's tick held (the client's, as this
         // returns), the cursor flag kept and forced on.
-        crate::client::trace_modal_request("the load/save window (NN_LoadSave)", true);
         ui.request(crate::client::ClientRequest::ModalTick(true));
         self.cursor_draw_flag = ui.cursor_drawn;
         ui.cursor_drawn = true;

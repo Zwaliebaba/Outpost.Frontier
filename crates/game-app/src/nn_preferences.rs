@@ -879,7 +879,6 @@ impl PreferencesState {
         // held through the client as the call returns, the cursor flag kept
         // and forced on.
         if self.in_game {
-            crate::client::trace_modal_request("the options window (NN_Preferences)", true);
             ui.request(crate::client::ClientRequest::ModalTick(true));
             self.paused_cursor = ui.cursor_drawn;
             ui.cursor_drawn = true;
@@ -2632,7 +2631,6 @@ impl NnPreferences {
         let s = &mut self.state;
         if s.in_game && s.closed && !s.resumed {
             s.resumed = true;
-            crate::client::trace_modal_request("the options window (NN_Preferences)", false);
             ui.request(crate::client::ClientRequest::ModalTick(false));
             ui.cursor_drawn = s.paused_cursor;
         }

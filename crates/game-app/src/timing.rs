@@ -44,8 +44,6 @@ pub trait ServerTickPause {
     fn skip_local_server_tick(&self, single_player: bool) -> bool;
     /// `PushClientTimingPause` (true) or `PopClientTimingPause` (false).
     fn timing_pause(&mut self, push: bool);
-    /// Whether the server's tick is paused (for the play-test trace).
-    fn server_tick_paused(&self) -> bool;
 }
 
 impl<C: Clock> ServerTickPause for ClientTiming<C> {
@@ -61,9 +59,6 @@ impl<C: Clock> ServerTickPause for ClientTiming<C> {
         } else {
             self.pop_pause();
         }
-    }
-    fn server_tick_paused(&self) -> bool {
-        ClientTiming::server_tick_paused(self)
     }
 }
 

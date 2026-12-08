@@ -3,10 +3,8 @@
 //! stops where the port's headless runs do not. The server writes the
 //! mission triggers' activations, fires and actions, the comms it sends and
 //! the `CommComplete`s it receives; the client writes the comms it
-//! dispatches and drops, each line's start, finish and retry, the
-//! `CommComplete`s it sends, each window's request to pause or resume the
-//! local server's tick with the tick's state after it, and the frames the
-//! local server's tick is skipped (no mission timer steps then). Off unless the variable is set to anything
+//! dispatches and drops, each line's start, finish and retry, and the
+//! `CommComplete`s it sends. Off unless the variable is set to anything
 //! but 0; the reference has no such trace.
 
 use std::sync::OnceLock;

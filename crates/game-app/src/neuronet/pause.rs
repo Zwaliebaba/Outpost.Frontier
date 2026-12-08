@@ -264,11 +264,9 @@ impl NnPause {
             0 | 1 => PauseAction::Resume,
             2 | 3 => {
                 let mode = if action == 2 { 2 } else { 1 };
-                crate::client::trace_modal_request("the pause window (NN_Pause)", true);
                 ui.request(ClientRequest::ModalTick(true));
                 self.resume_and_delete(ui, id);
                 ui.request(ClientRequest::OpenLoadSave(mode));
-                crate::client::trace_modal_request("the pause window (NN_Pause)", false);
                 ui.request(ClientRequest::ModalTick(false));
                 return Some(PauseAction::LoadSave(mode));
             }
@@ -276,11 +274,9 @@ impl NnPause {
             // around the close, the window made by the client with its
             // context in between.
             4 => {
-                crate::client::trace_modal_request("the pause window (NN_Pause)", true);
                 ui.request(ClientRequest::ModalTick(true));
                 self.resume_and_delete(ui, id);
                 ui.request(ClientRequest::OpenPreferences);
-                crate::client::trace_modal_request("the pause window (NN_Pause)", false);
                 ui.request(ClientRequest::ModalTick(false));
                 return Some(PauseAction::Preferences);
             }
@@ -304,7 +300,6 @@ impl NnPause {
     /// released, then every child deleted, `Destroy` and the window's
     /// deletion (its caller's, or the next `Update`'s).
     fn resume_and_delete(&mut self, ui: &mut Ui, id: NodeId) {
-        crate::client::trace_modal_request("the pause window (NN_Pause)", false);
         ui.request(crate::client::ClientRequest::ModalTick(false));
         ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
@@ -375,7 +370,6 @@ impl Widget for NnPause {
         }
         // `NnModalPauseGame`: the server's tick held (the client's, as this
         // returns), the cursor flag kept and forced on.
-        crate::client::trace_modal_request("the pause window (NN_Pause)", true);
         ui.request(crate::client::ClientRequest::ModalTick(true));
         self.cursor_draw_flag = ui.cursor_drawn;
         ui.cursor_drawn = true;
@@ -429,7 +423,6 @@ impl Widget for NnPause {
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
         if msg == super::confirm::MSG_ANSWER && a == 1 {
             ui.post_command(0xc5);
-            crate::client::trace_modal_request("the pause window (NN_Pause)", false);
             ui.request(crate::client::ClientRequest::ModalTick(false));
             ui.cursor_drawn = self.cursor_draw_flag;
             if self.control.captured {
