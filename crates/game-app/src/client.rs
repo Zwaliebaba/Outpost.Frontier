@@ -1595,6 +1595,13 @@ pub enum ClientRequest {
     /// `NN_Inventory::ToggleEquip`'s change of the player's list
     /// ([`ClientCore::apply_equip_changes`]).
     EquipChange(crate::neuronet::inventory::EquipChange),
+    /// The ship dealer's purchase (`NnDealer::BuyShip`): its server calls
+    /// ([`crate::neuronet::inventory::ship_purchase_messages`]) at the
+    /// location's base, the weapon groups cleared and sent, then the
+    /// "ship_purchase_complete" voice.
+    BuyShip(crate::neuronet::inventory::ShipPurchase),
+    /// A window's `NnVoiceEnqueue(id, 0)`.
+    NnVoice(u32),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1850,6 +1857,36 @@ impl RequestParts<'_> {
             ClientRequest::EquipChange(change) => {
                 self.services.borrow_mut().equip_changes.push(change);
             }
+            ClientRequest::BuyShip(purchase) => {
+                if let Some(link) = self.link.as_mut() {
+                    let player = &link.receiver.player;
+                    let groups = link
+                        .receiver
+                        .login
+                        .selected
+                        .as_ref()
+                        .map(|r| r.collision_groups.clone())
+                        .unwrap_or_default();
+                    let messages = crate::neuronet::inventory::ship_purchase_messages(
+                        &purchase,
+                        self.location.0,
+                        player.credits.cast_signed(),
+                        &groups,
+                    );
+                    for message in messages {
+                        link.send(ToServer::Client(message));
+                    }
+                    let text = link.receiver.player.weapon_groups.clear();
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetWeaponGroup(
+                            game_sim::protocol::common::SetWeaponGroup { data: text },
+                        ),
+                    ));
+                }
+                self.nn_voice_requests
+                    .push((neuron_core::id::create_id(b"ship_purchase_complete"), false));
+            }
+            ClientRequest::NnVoice(voice) => self.nn_voice_requests.push((voice, false)),
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
                     let request = link.receiver.player.request_rank_refresh();

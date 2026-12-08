@@ -208,6 +208,85 @@ pub struct DealerSell {
     pub cash: i32,
 }
 
+/// `NnDealer::BuyShip`'s purchase for the client to make: the package's
+/// good, the partner's list (the new ship's), this window's hull and the
+/// cost the dealer worked out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShipPurchase {
+    /// `+0x97c`, the package's good.
+    pub good_id: u32,
+    /// The partner's `Ship.Loadout`, as the server's records.
+    pub loadout: Vec<game_sim::protocol::records::EquipRecord>,
+    /// This window's `Ship.ShipArchId`.
+    pub ship_arch_id: u32,
+    /// The package's price less the trade-in, less what the market pays
+    /// for this window's loadout, plus what it pays for the partner's.
+    pub cost: i32,
+}
+
+// The client's requests compare whole; the healths are never NaN (the
+// server's records hold a health in 0 ..= 1).
+impl Eq for ShipPurchase {}
+
+/// A window's row as the server's record: the hardpoint's name with its
+/// terminator, empty in the cargo bay.
+#[must_use]
+pub fn loadout_record(row: &LoadoutRow) -> game_sim::protocol::records::EquipRecord {
+    game_sim::protocol::records::EquipRecord {
+        count: row.count,
+        health: row.health,
+        arch_id: row.view.arch_id,
+        id: row.id,
+        equipped: u8::from(row.equipped),
+        field_0f: 0,
+        hardpoint: row.hardpoint.as_ref().map_or_else(Vec::new, |h| {
+            let mut v = h.clone();
+            v.push(0);
+            v
+        }),
+    }
+}
+
+/// `BuyShip`'s server calls at `base` for a player with `credits` and
+/// collision `groups`: `ClientMarketRequestBuy(base, good, 1)`, the groups
+/// at full health (`ReqPlayerCollisionGroupsbaseline`), the cash less the
+/// cost (`ReqPlayerCashbaseline`), the new list
+/// (`ReqPlayerEquipmentbaseline`), the hull (`ReqPlayerShipArchbaseline`)
+/// and its health 1 (`ReqPlayerHullStatusbaseline`).
+#[must_use]
+pub fn ship_purchase_messages(
+    purchase: &ShipPurchase,
+    base: u32,
+    credits: i32,
+    groups: &[game_sim::protocol::records::CollisionGroup],
+) -> Vec<game_sim::protocol::ClientMessage> {
+    use game_sim::protocol::ClientMessage;
+    use game_sim::protocol::to_server::{
+        ReqCollisionGroups, ReqEquipment, ReqHullStatus, ReqSetCash, ReqShipArch,
+    };
+    let groups = groups
+        .iter()
+        .map(|g| game_sim::protocol::records::CollisionGroup {
+            id: g.id,
+            health: 1.0,
+        })
+        .collect();
+    vec![
+        client_market::buy_request(base, purchase.good_id, 1),
+        ClientMessage::ReqCollisionGroups(ReqCollisionGroups { groups }),
+        ClientMessage::ReqSetCash(ReqSetCash {
+            value: credits.wrapping_sub(purchase.cost),
+        }),
+        ClientMessage::ReqEquipment(ReqEquipment {
+            records: purchase.loadout.clone(),
+        }),
+        ClientMessage::ReqShipArch(ReqShipArch {
+            value: purchase.ship_arch_id,
+        }),
+        ClientMessage::ReqHullStatus(ReqHullStatus { value: 1.0 }),
+    ]
+}
+
 /// `SellSelected`'s market and server calls for `sell` at `base`: with the
 /// good on the market, its stock raised by the count; then the cash
 /// gained (`ReqPlayerGainCashbaseline`), `ClientMarketRequestSell` and the
@@ -3229,6 +3308,21 @@ impl NnInventory {
             ui.lend(id, self, super::main_button::on_modal_open);
             return 1;
         }
+        // The ship dealer's continue: without a ship of the player's the
+        // panel closes; with the restore pending nothing; else `BuyShip`.
+        if self.dealer_mode
+            && self.dealer_controls.continue_button == Some(from)
+            && self.inventory.is_some()
+        {
+            if self.input.ship_arch_id == 0 {
+                ui.lend(id, self, super::main_button::on_modal_open);
+                return 1;
+            }
+            if !self.field_98c {
+                self.buy_ship(ui);
+            }
+            return 1;
+        }
         // The dealer's buy button: a commodity dealer's selection bought
         // (`BuyFromDealer` on the partner, its hint cleared); the quantity
         // back to 1. Selling, the equipment dealer's and the ship dealer's
@@ -4848,6 +4942,55 @@ impl NnInventory {
     /// (that less the player's ship's trade-in) above the player's credits
     /// hides the continue button and names the shortfall (ids 0x630), else
     /// the button shows and the line empties.
+    /// `NnDealer::BuyShip`: the cost (the package's price less the
+    /// trade-in, less what the market pays for this window's loadout, plus
+    /// what it pays for the partner's, both against the partner's saved
+    /// list); above the credits (signed) the "not_enough_money" voice and
+    /// nothing more. Else the purchase for the client to send (the
+    /// partner's list on this window's hull, [`ship_purchase_messages`]),
+    /// both windows' lists emptied (`Ship.Clear()`), the repair tab
+    /// refreshed with `force` (disabled), the weapon groups cleared and
+    /// `HudPostCommand(0x6b, 0)`, then the "ship_purchase_complete" voice
+    /// (the client's, after its sends).
+    fn buy_ship(&mut self, ui: &mut Ui) {
+        let Some(partner) = self.inventory.and_then(|i| ui.widget::<NnInventory>(i)) else {
+            return;
+        };
+        let partner_rows = partner.ship_loadout.clone();
+        let saved = partner.saved_ids.clone();
+        let market = self.input.market.clone();
+        let resale = |rows: &[LoadoutRow]| {
+            market
+                .as_deref()
+                .map_or(0, |m| loadout_resale_value(rows, &saved, m))
+        };
+        let own = resale(&self.ship_loadout);
+        let player = resale(&partner_rows);
+        let cost = self
+            .field_9f8
+            .wrapping_sub(self.field_9fc)
+            .wrapping_sub(own)
+            .wrapping_add(player);
+        if self.input.credits < cost {
+            ui.request(crate::client::ClientRequest::NnVoice(
+                neuron_core::id::create_id(b"not_enough_money"),
+            ));
+            return;
+        }
+        ui.request(crate::client::ClientRequest::BuyShip(ShipPurchase {
+            good_id: self.field_97c,
+            loadout: partner_rows.iter().map(loadout_record).collect(),
+            ship_arch_id: self.ship_arch_id,
+            cost,
+        }));
+        self.ship_loadout.clear();
+        if let Some(p) = self.inventory.and_then(|i| ui.widget_mut::<NnInventory>(i)) {
+            p.ship_loadout.clear();
+        }
+        crate::base::nav_services::refresh_bar_repair_tab(ui, true);
+        ui.post_command(0x6b);
+    }
+
     fn ship_dealer_lines(&mut self, ui: &mut Ui) {
         let c = self.dealer_controls;
         let partner = self.inventory.and_then(|i| ui.widget::<NnInventory>(i));
@@ -5986,6 +6129,155 @@ mod tests {
         let c = lines(&mut ui, 1500);
         assert!(!shown(&ui, c.continue_button), "1600 is not");
         assert!(!shown(&ui, c.continue_text));
+    }
+
+    /// `BuyShip`'s calls, in order: the package bought, the groups whole,
+    /// the cash less the cost, the new list, the hull and its health.
+    #[test]
+    fn the_ship_purchase_sends_the_new_ship() {
+        use game_sim::protocol::ClientMessage;
+        use game_sim::protocol::records::CollisionGroup;
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.hardpoint = Some(b"HpWeapon01".to_vec());
+        gun.equipped = true;
+        let purchase = ShipPurchase {
+            good_id: 77,
+            loadout: vec![loadout_record(&gun), loadout_record(&cargo(2, 31, 4, 0))],
+            ship_arch_id: 9,
+            cost: 900,
+        };
+        assert_eq!(purchase.loadout[0].hardpoint, b"HpWeapon01\0");
+        assert!(purchase.loadout[1].hardpoint.is_empty(), "the cargo bay");
+        let messages = ship_purchase_messages(
+            &purchase,
+            5,
+            1000,
+            &[CollisionGroup {
+                id: 3,
+                health: 0.25,
+            }],
+        );
+        let [buy, groups, cash, list, arch, hull] = &messages[..] else {
+            panic!("six calls: {messages:?}");
+        };
+        assert_eq!(*buy, client_market::buy_request(5, 77, 1));
+        let ClientMessage::ReqCollisionGroups(g) = groups else {
+            panic!("{groups:?}");
+        };
+        assert_eq!(g.groups, [CollisionGroup { id: 3, health: 1.0 }]);
+        assert!(matches!(cash, ClientMessage::ReqSetCash(c) if c.value == 100));
+        assert!(matches!(list, ClientMessage::ReqEquipment(l) if l.records == purchase.loadout));
+        assert!(matches!(arch, ClientMessage::ReqShipArch(a) if a.value == 9));
+        assert!(matches!(hull, ClientMessage::ReqHullStatus(h) if h.value == 1.0));
+    }
+
+    /// The ship dealer's continue: a cost above the credits asks only for
+    /// the "not_enough_money" voice; within them the purchase (the
+    /// partner's list on the dealer's hull), both lists emptied and
+    /// `HudPostCommand(0x6b)`; without a ship of the player's, nothing is
+    /// bought.
+    #[test]
+    fn the_continue_button_buys_the_ship() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let input = InventoryInput {
+            ship_arch_id: 7,
+            credits: 1000,
+            market: Some(Rc::new(priced(&[(1030, 100.0)]))),
+            ..InventoryInput::default()
+        };
+        let inventory = open_dealer(&mut ui, button, 2, 0, &input).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.count = 1;
+        let drain = |ui: &mut Ui| {
+            let mut asked = Vec::new();
+            let mut posted = Vec::new();
+            ui.drain_requests(
+                &mut |_, r| match r.downcast::<crate::client::ClientRequest>() {
+                    Ok(r) => asked.push(*r),
+                    Err(r) => {
+                        if let Ok(p) = r.downcast::<neuron_client::ui::tree::PostedCommand>() {
+                            posted.push(p.command);
+                        }
+                    }
+                },
+            );
+            (asked, posted)
+        };
+        let click = |ui: &mut Ui, hull: i32, gun: &LoadoutRow| {
+            if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
+                i.ship_loadout = vec![gun.clone()];
+            }
+            let _ = drain(ui);
+            let _ = with_window(ui, Some(dealer), |d, ui, id| {
+                d.field_9f8 = hull;
+                d.field_97c = 77;
+                d.ship_arch_id = 9;
+                d.field_98c = false;
+                let from = d
+                    .dealer_controls
+                    .continue_button
+                    .expect("the continue button");
+                d.click(ui, id, from)
+            });
+            drain(ui)
+        };
+        let (asked, posted) = click(&mut ui, 1500, &gun);
+        assert_eq!(
+            asked,
+            [crate::client::ClientRequest::NnVoice(
+                neuron_core::id::create_id(b"not_enough_money")
+            )]
+        );
+        assert!(posted.is_empty());
+        assert_eq!(
+            ui.widget::<NnInventory>(inventory)
+                .unwrap()
+                .ship_loadout
+                .len(),
+            1
+        );
+
+        let (asked, posted) = click(&mut ui, 800, &gun);
+        assert_eq!(
+            asked,
+            [crate::client::ClientRequest::BuyShip(ShipPurchase {
+                good_id: 77,
+                loadout: vec![loadout_record(&gun)],
+                ship_arch_id: 9,
+                cost: 900,
+            })]
+        );
+        assert_eq!(posted, [0x6b]);
+        assert!(
+            ui.widget::<NnInventory>(inventory)
+                .unwrap()
+                .ship_loadout
+                .is_empty()
+        );
+        assert!(
+            ui.widget::<NnInventory>(dealer)
+                .unwrap()
+                .ship_loadout
+                .is_empty()
+        );
+
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.input.ship_arch_id = 0;
+        }
+        let (asked, _) = click(&mut ui, 800, &gun);
+        assert!(
+            !asked
+                .iter()
+                .any(|r| matches!(r, crate::client::ClientRequest::BuyShip(_))),
+            "no ship, no purchase"
+        );
     }
 
     /// `NnShipResaleValue`: the price times the groups' mean health and the
