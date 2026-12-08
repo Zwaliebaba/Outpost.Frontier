@@ -201,6 +201,11 @@ pub trait InstanceEngine {
     fn character_root(&self, _body: DeformableId) -> Option<InstanceId> {
         None
     }
+    /// `IDeformable::GetListCount`: the body's list after a sweep, `None`
+    /// for no body.
+    fn character_list_count(&mut self, _body: DeformableId) -> Option<usize> {
+        None
+    }
     /// `IDeformable::GetBoundSphere`: the body's radius and centre, `None`
     /// for none.
     fn character_bounds(&mut self, _body: DeformableId) -> Option<(f32, [f32; 3])> {
@@ -262,6 +267,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
         self.deformable_root(body)
+    }
+    fn character_list_count(&mut self, body: DeformableId) -> Option<usize> {
+        EngineInstances::deformable_list_count(self, body)
     }
     fn character_bounds(&mut self, body: DeformableId) -> Option<(f32, [f32; 3])> {
         self.deformable_bounds(body)
@@ -370,6 +378,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn character_root(&self, body: DeformableId) -> Option<InstanceId> {
         self.deformable_root(body)
+    }
+    fn character_list_count(&mut self, body: DeformableId) -> Option<usize> {
+        Some(self.deformable_list_count(body))
     }
     fn character_bounds(&mut self, body: DeformableId) -> Option<(f32, [f32; 3])> {
         self.deformable_bounds(body)

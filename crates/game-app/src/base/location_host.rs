@@ -762,6 +762,14 @@ impl ClientLocationHost<'_> {
                     },
                 );
                 if let Some((lines, frame)) = self.layout.as_mut() {
+                    if let Some((list, pos)) = object.load_note {
+                        lines.push(crate::oracle::room::char_load_line(
+                            *frame,
+                            object.props.key,
+                            list,
+                            pos,
+                        ));
+                    }
                     let engine = self.engine.as_deref_mut();
                     let pose = engine.and_then(|e| {
                         let root = object.root(Some(&*e))?;
