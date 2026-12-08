@@ -61,7 +61,10 @@ jobs:
   client:
     name: C++ client +oracle on a hosted runner
     runs-on: windows-2025-vs2026
-    timeout-minutes: 90
+    # 120 minutes (PT10, 2026-12-08): with o1b and o1c the job ran past 90 in run 48052034545
+    # (the oracle scripts 63 minutes, then the comparisons), and a job cut off by its limit
+    # counts as cancelled, so the port-run shards behind it were skipped.
+    timeout-minutes: 120
     outputs:
       shards: ${{ steps.stage.outputs.shards }}
     steps:
@@ -215,7 +218,8 @@ jobs:
         # c and d tell which per-user state makes the first run's extra login response.
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
         # 70 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on through the bar and M01A's launch (about 570 s more).
-        timeout-minutes: 70
+        # 85 (PT10, 2026-12-08): 63 in run 48052034545 with o1b, before o1c's 9400 frames.
+        timeout-minutes: 85
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
