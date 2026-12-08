@@ -4596,7 +4596,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
         }
-        // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
+        // `InstallSpaceCamera(nullptr)`: the active camera deactivated, the
+        // script or docking camera's letterbox target 0 (at once under a
+        // landing's opaque fade, so the bars are down before the base's
+        // first frame), then the space app goes.
+        if let Some(app) = self.app.as_mut() {
+            app.cameras.install(None, false);
+            if let Some(session) = cx.core.session.as_deref_mut() {
+                app.apply_camera_installs(session.world());
+            }
+            apply_camera_effects(
+                app,
+                &mut cx.core.cinema,
+                &mut cx.core.cursor_drawn,
+                cx.interface.ui(),
+            );
+        }
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();

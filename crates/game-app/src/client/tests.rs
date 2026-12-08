@@ -1566,3 +1566,30 @@ fn the_entrys_camera_effects_apply_before_the_first_frame() {
     );
     assert!(app.script_effects.is_empty() && app.cameras.cursor_changes.is_empty());
 }
+
+/// PT9 (ng1's hudgate at f2176): the space state's destroy deactivates the
+/// active camera (`InstallSpaceCamera(nullptr)`). A docking or script
+/// camera's letterbox target goes to 0, at once under the landing's opaque
+/// fade (`SetFadeImmediate(1.0)`), so the base's first frame sees no bars,
+/// as the C++'s does.
+#[test]
+fn deactivating_the_space_camera_drops_the_letterbox() {
+    use crate::space_camera::SpaceCameraMode;
+    let world = World::new(Arc::new(GameData::new()), WorldConfig::default());
+    let mut app = space_state::SpaceApp::new(Surface::new(640, 480), 1);
+    app.cameras.install(Some(SpaceCameraMode::Docking), false);
+    app.apply_camera_installs(&world);
+    let mut cinema = crate::cinema::Cinema::default();
+    cinema.fade.set_immediate(1.0);
+    let mut cursor = false;
+    apply_camera_effects(&mut app, &mut cinema, &mut cursor, None);
+    assert_eq!(cinema.letterbox.amount, 1.0, "the docking camera's bars");
+    app.cameras.install(None, false);
+    app.apply_camera_installs(&world);
+    apply_camera_effects(&mut app, &mut cinema, &mut cursor, None);
+    assert_eq!(
+        (cinema.letterbox.amount, cinema.letterbox.target),
+        (0.0, 0.0)
+    );
+    assert!(!cinema.letterbox.visible());
+}
