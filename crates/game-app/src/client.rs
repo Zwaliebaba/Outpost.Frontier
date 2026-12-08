@@ -3348,13 +3348,20 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                     .map(|t| t.get_mode(false))
             })
             .unwrap_or(-1);
+        // `GetClientMouseCursorDrawFlag`: the interface's flag, which the
+        // bases' cut scenes and navigation bar write and the HUD's gates
+        // read (the core's copy follows only the space state's changes).
+        let cursor = self
+            .interface
+            .ui()
+            .map_or(core.cursor_drawn, |ui| ui.cursor_drawn);
         run.script.set_hud_gate(crate::oracle::script::HudGate {
             camera: space
                 .as_deref()
                 .and_then(|a| a.cameras.active())
                 .map_or("", |m| m.name()),
             letterbox: core.cinema.letterbox.amount,
-            cursor: core.cursor_drawn,
+            cursor,
             hud: core.oracle_hud_renders > 0,
             target,
         });
@@ -3675,7 +3682,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The comm's UI sounds, queued after the drain above.
         apply_sound_pauses(self);
     }
-    fn tick_local_server(&mut self, dt: f32) {
+    fn tick_local_server(&mut self, dt: f32, space: Option<&mut space_state::SpaceApp>) {
         // One CRT state per thread in the reference: in single player the
         // client's generators draw from the in-process server's (D1421).
         if let Some(session) = self.core.session.as_deref_mut()
@@ -3699,8 +3706,33 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(link) = core.link.as_mut() else {
             return;
         };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: self
+                .interface
+                .game_option(crate::space_effects::OPT_EFFECTS)
+                != 0,
+            particles: self
+                .interface
+                .game_option(crate::space_effects::OPT_PARTICLES)
+                != 0,
+        };
+        let interface = &mut self.interface;
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
+            // `RpcClientPump`'s handlers draw inside the delivery, before
+            // the server's frame: the shots it queued (`slot_34`, D1421).
+            if let Some(app) = space {
+                let single_player = s.single_player();
+                interface.with_fx(&mut |fx| {
+                    space_state::delivered(
+                        app,
+                        link,
+                        s.world(),
+                        space_state::WeaponsFrame { options, fx },
+                        single_player,
+                    );
+                });
+            }
         });
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.
@@ -6032,10 +6064,23 @@ fn oracle_room_view(
         .flat_map(|(_, s)| s.entries.iter())
         .filter_map(|e| e.script.as_ref())
         .find_map(|script| script.player_ship_pose());
+    let clocks = parts
+        .sequences
+        .sequences()
+        .map(|(_, s)| {
+            usize::try_from(s.current)
+                .ok()
+                .and_then(|c| s.entries.get(c))
+                .filter(|e| e.script.is_some())
+                .and_then(|e| e.engine.as_ref())
+                .map_or(-1, |engine| engine.clock())
+        })
+        .collect();
     Some(crate::oracle::script::RoomView {
         slot: pool.active,
         camera,
         ship,
+        clocks,
     })
 }
 

@@ -62,8 +62,10 @@ pub trait FrameHost: StateHost {
     /// `Win3DUpdateAll(dt)`: the update of every registered window root.
     fn update_interface(&mut self, dt: f64);
     /// `TickLocalServer((float)dt)`, ordinarily
-    /// [`crate::session::tick_local_server`] over the client's session.
-    fn tick_local_server(&mut self, dt: f32);
+    /// [`crate::session::tick_local_server`] over the client's session, with
+    /// the current state's space controller for the delivery's client
+    /// effects (`RpcClientPump`'s handlers, before the server's frame).
+    fn tick_local_server(&mut self, dt: f32, space: Option<&mut crate::space_state::SpaceApp>);
     /// After the states' update and any state change: what the frame's
     /// scene sequences asked of the engine's effects. Nothing by default.
     fn end_client_frame(&mut self) {}
@@ -116,7 +118,7 @@ pub fn tick_client_frame<C: FrameHost>(
     // states.
     #[allow(clippy::cast_possible_truncation)]
     let dt32 = dt as f32;
-    cx.tick_local_server(dt32);
+    cx.tick_local_server(dt32, states.space_app());
 
     let mut next = 0;
     let mut force_intro = false;
@@ -255,7 +257,7 @@ mod tests {
         fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
             self.queued_load.take()
         }
-        fn tick_local_server(&mut self, dt: f32) {
+        fn tick_local_server(&mut self, dt: f32, _: Option<&mut crate::space_state::SpaceApp>) {
             self.log.push(format!("server {dt}"));
         }
     }
