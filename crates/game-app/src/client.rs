@@ -1071,6 +1071,32 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+        // `NnShipResaleValue(player ship, true)`: the player's ship's
+        // trade-in at the docked base.
+        let trade_in = (|| {
+            let link = self.link.as_ref()?;
+            let data = self.session.as_deref()?.world_ref().data();
+            let market = self.location.market(base_id)?;
+            let good = data
+                .goods
+                .find_by_ship_arch(link.receiver.player.ship_arch)?;
+            let selected = link.receiver.login.selected.as_ref()?;
+            let groups: Vec<f32> = selected.collision_groups.iter().map(|g| g.health).collect();
+            Some(crate::neuronet::inventory::ship_resale_value(
+                crate::base::market::price(market, good.id),
+                selected.hull_status,
+                &groups,
+            ))
+        })()
+        .filter(|_| {
+            base_id != 0
+                && self
+                    .link
+                    .as_ref()
+                    .is_some_and(|l| l.receiver.player.ship_arch != 0)
+        })
+        .unwrap_or(0);
+        self.panel_inputs.borrow_mut().inventory.ship_trade_in = trade_in;
         // In space, the ship's target for the information window's text
         // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
         // without its client object.
@@ -2666,13 +2692,19 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 let addons =
                     crate::neuronet::panel_sources::addon_rows(data, &package.addon_low, market);
                 let price = market.map_or(0.0, |m| crate::base::market::price(m, hull.id));
+                let ship = data.archetypes.ships.get(&hull.ship_arch_id);
                 Some((
                     hull.ship_arch_id,
                     addons,
                     neuron_core::num::trunc_to_i32(f64::from(price)),
+                    ship.map_or((0.0, -1, -1), |s| {
+                        (s.hold_size, s.nanobot_limit, s.shield_battery_limit)
+                    }),
                 ))
             });
-            let Some((arch, addons, hull_price)) = resolved else {
+            let Some((arch, addons, hull_price, (hold_size, nanobot_limit, battery_limit))) =
+                resolved
+            else {
                 continue;
             };
             let model = match self.core.ship_models.get(&arch) {
@@ -2695,6 +2727,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     model,
                     addons,
                     hull_price,
+                    hold_size,
+                    nanobot_limit,
+                    battery_limit,
                 },
             );
         }
