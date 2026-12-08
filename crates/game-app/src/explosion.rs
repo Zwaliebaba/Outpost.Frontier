@@ -126,7 +126,7 @@ pub struct ExplodeOutcome {
 /// What a `Shatter` found: the owner's id, its items still connected (a
 /// mount on a live attachment) as it began, the pieces `CollectChildPieces`
 /// gave and those of them with a radius above 0, which became debris.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShatterNote {
     /// The owner's id.
     pub id: u32,
@@ -136,6 +136,8 @@ pub struct ShatterNote {
     pub pieces: usize,
     /// The pieces with a radius above 0.
     pub with_radius: usize,
+    /// Each piece's instance name and radius, in the order collected.
+    pub parts: Vec<(Vec<u8>, f32)>,
 }
 
 /// `Action_Explode`.
@@ -354,6 +356,20 @@ impl ExplodeAction {
             connected,
             pieces: pieces.len(),
             with_radius: 0,
+            parts: pieces
+                .iter()
+                .map(|&p| {
+                    let instance = cx.world.get(p).and_then(|o| o.engine.instance);
+                    let name = cx
+                        .world
+                        .scene()
+                        .instance_name(instance)
+                        .0
+                        .unwrap_or_default()
+                        .to_vec();
+                    (name, cx.world.object_radius_r(p).0)
+                })
+                .collect(),
         };
         let group = cx.world.collision_group(self.owner);
         for piece in pieces {
