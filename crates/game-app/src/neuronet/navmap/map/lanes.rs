@@ -52,44 +52,48 @@ pub(super) struct BandVertex {
 /// its `next_ring`s name (case-insensitively), one segment per link, both
 /// ends scaled by `scale`. The reference searches without end for a ring a
 /// link names that is missing or used; the port leaves that chain there.
+/// A lane ring as `BuildLaneSegments` keeps it (`FNavMapRing`): its
+/// nickname (emptied once used), position and links.
+struct Ring {
+    nickname: Vec<u8>,
+    pos: [f32; 3],
+    next: Vec<u8>,
+    prev: Vec<u8>,
+}
+
 pub(super) fn lane_segments(system: &NavMapSystem, scale: f32) -> Vec<([f32; 3], [f32; 3])> {
-    let mut rings: Vec<(Vec<u8>, [f32; 3], Vec<u8>, Vec<u8>)> = system
+    let mut rings: Vec<Ring> = system
         .objects
         .iter()
         .filter(|o| o.object_type & 0x80 != 0)
-        .map(|o| {
-            (
-                o.nickname.clone(),
-                [o.pos.x, o.pos.y, o.pos.z],
-                o.next_ring.clone(),
-                o.prev_ring.clone(),
-            )
+        .map(|o| Ring {
+            nickname: o.nickname.clone(),
+            pos: [o.pos.x, o.pos.y, o.pos.z],
+            next: o.next_ring.clone(),
+            prev: o.prev_ring.clone(),
         })
         .collect();
     let s = f64::from(scale);
     let scaled = |p: [f32; 3]| p.map(|v| (f64::from(v) * s) as f32);
     let mut segments = Vec::new();
     for chain in 0..rings.len() {
-        if !rings[chain].3.is_empty() || rings[chain].2.is_empty() {
+        if !rings[chain].prev.is_empty() || rings[chain].next.is_empty() {
             continue;
         }
-        rings[chain].0.clear();
-        let mut name = rings[chain].2.clone();
-        let mut pos = rings[chain].1;
-        loop {
-            let Some(next) = rings
-                .iter()
-                .position(|r| !r.0.is_empty() && r.0.eq_ignore_ascii_case(&name))
-            else {
-                break;
-            };
-            segments.push((scaled(pos), scaled(rings[next].1)));
-            rings[next].0.clear();
-            pos = rings[next].1;
-            if rings[next].2.is_empty() {
+        rings[chain].nickname.clear();
+        let mut name = rings[chain].next.clone();
+        let mut pos = rings[chain].pos;
+        while let Some(next) = rings
+            .iter()
+            .position(|r| !r.nickname.is_empty() && r.nickname.eq_ignore_ascii_case(&name))
+        {
+            segments.push((scaled(pos), scaled(rings[next].pos)));
+            rings[next].nickname.clear();
+            pos = rings[next].pos;
+            if rings[next].next.is_empty() {
                 break;
             }
-            name = rings[next].2.clone();
+            name = rings[next].next.clone();
         }
     }
     segments

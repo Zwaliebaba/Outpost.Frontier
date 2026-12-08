@@ -364,7 +364,10 @@ impl MapState {
             if f64::from(rect.y) + f64::from(rect.h) < f64::from(y) {
                 continue;
             }
-            if !(f64::from(y) + f64::from(h) < f64::from(rect.y)) {
+            // Fails unless it ends above the spot (unordered fails too).
+            if (f64::from(y) + f64::from(h)).partial_cmp(&f64::from(rect.y))
+                != Some(std::cmp::Ordering::Less)
+            {
                 return false;
             }
         }
