@@ -556,6 +556,35 @@ impl SpaceEffects {
 }
 
 impl SpaceEffects {
+    /// `GameobjSweepEffectList` on the effect list of each object the frame
+    /// swept (`GameobjSubmitDraw` of an object in view whose LOD's high
+    /// word is below 1, which the port takes as every drawn object, as the
+    /// running lights do): each node whose particle effect is live has the
+    /// effect's head flag set (`+0x08 |= 1`) and the effect linked into its
+    /// type's bucket (`EffectTypeListLink`). The sweep's other half, which
+    /// unlinks and frees the nodes with nothing alive, is not ported: those
+    /// nodes stay until the owner's list is cleared (D1435).
+    pub fn sweep_object_lists(&mut self) {
+        let swept: Vec<u32> = self.swept.iter().map(|k| k.watch()).collect();
+        for watch in swept {
+            let Some(list) = self.object_lists.get(&watch) else {
+                continue;
+            };
+            let live: Vec<_> = list
+                .nodes
+                .iter()
+                .filter_map(|node| node.particle)
+                .filter(|&id| self.particles.get(id).is_some_and(|p| !p.base.dead()))
+                .collect();
+            for id in live {
+                if let Some(p) = self.particles.get_mut(id) {
+                    p.base.flags |= 1;
+                }
+                self.particles.link(id);
+            }
+        }
+    }
+
     /// The running lights' part of the frame. The lights follow the
     /// objects' light wrappers (one made for each new seed, one whose
     /// owner or wrapper is gone dropped). Each light of an owner the frame
@@ -753,6 +782,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
             // returns before the rest of `DrawScene`: no other effects and
             // no suns (`ScaleEnvironmentEffects`). The running lights keep
             // to the objects drawn, the player's ship alone.
+            self.effects.sweep_object_lists();
             for type_id in TUNNEL_TYPES {
                 self.effects.draw_frame_of(scene, &host, Some(type_id));
             }
@@ -760,6 +790,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
             self.effects.draw_lights(scene, self.objects, self.view);
             return;
         }
+        self.effects.sweep_object_lists();
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
         self.effects.draw_lights(scene, self.objects, self.view);
@@ -1064,6 +1095,68 @@ impl crate::environment::dust::DustEffects for DustFx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `GameobjSweepEffectList` on a swept object's list: its live particle
+    /// effect gets the head flag and is linked; a dead one and an unswept
+    /// object's are left alone.
+    #[test]
+    fn a_swept_objects_live_particles_get_the_head_flag() {
+        use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
+        use neuron_client::render::effects::particle::ParticleEffect;
+        let mut objects = ClientObjects::default();
+        let ship = |id| ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0,
+            handle: None,
+            remote_physics: false,
+        };
+        let swept = objects.register(ship(1), &());
+        let other = objects.register(ship(2), &());
+        let mut effects = SpaceEffects::default();
+        let live = effects.particles.insert(ParticleEffect::new(3));
+        let dead = effects.particles.insert(ParticleEffect::new(3));
+        if let Some(p) = effects.particles.get_mut(dead) {
+            p.base.flags |= 2;
+        }
+        let unswept = effects.particles.insert(ParticleEffect::new(3));
+        let node = |id| crate::effect_spawn::Companion {
+            particle: Some(id),
+            ..crate::effect_spawn::Companion::default()
+        };
+        effects.object_lists.insert(
+            swept.watch(),
+            crate::effect_spawn::EffectList {
+                nodes: vec![node(live), node(dead)],
+            },
+        );
+        effects.object_lists.insert(
+            other.watch(),
+            crate::effect_spawn::EffectList {
+                nodes: vec![node(unswept)],
+            },
+        );
+        effects.swept = vec![swept];
+        effects.sweep_object_lists();
+        let flags = |id| {
+            effects
+                .particles
+                .get(id)
+                .map(|p| (p.base.flags, p.base.linked))
+        };
+        assert_eq!(flags(live), Some((1, true)));
+        assert_eq!(flags(dead), Some((2, false)));
+        assert_eq!(flags(unswept), Some((0, false)));
+        assert_eq!(
+            effects
+                .particles
+                .bucket(3)
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![live]
+        );
+    }
 
     #[test]
     fn the_walk_reads_the_type_table() {
