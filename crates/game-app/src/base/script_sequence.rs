@@ -1269,6 +1269,7 @@ impl GfScript {
                             self.field_55,
                             self.scene.clone(),
                             sc.deforms.clone(),
+                            (sc.room, &file),
                         );
                         if actor.as_deref() == Some(b"player") {
                             let frame = deformable
@@ -2433,6 +2434,7 @@ impl ScriptSequence {
                     orient: Some(save.frame.orient),
                     height: None,
                     motion: None,
+                    source: None,
                 });
                 deforms.push(DeformCommand {
                     body,
@@ -2440,6 +2442,9 @@ impl ScriptSequence {
                     orient: None,
                     height: Some(save.height),
                     motion: None,
+                    source: Some(Rc::new(super::scene_components::PoseSource::Restore {
+                        pos: save.frame.pos,
+                    })),
                 });
             }
             c.height = save.height;

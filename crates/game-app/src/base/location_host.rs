@@ -43,7 +43,7 @@ use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
 use super::scene_components::{
-    CameraWrite, DeformCommand, MotionCommand, ScriptArch, SharedPool, SoundCommand,
+    CameraWrite, DeformCommand, MotionCommand, PoseSource, ScriptArch, SharedPool, SoundCommand,
 };
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
@@ -973,34 +973,47 @@ impl ClientLocationHost<'_> {
             ui.services.game_option(GAME_OPT_OBJECTS) != 0
                 && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
         });
-        // The pc characters' shared body, the player's in every room: its
-        // pose writes and motion starts are the oracle's `playerpose` records.
-        let player_body = self.layout.as_ref().and_then(|_| {
-            self.runtimes
-                .values()
-                .flat_map(|r| r.character_objects.iter().flatten())
-                .find_map(|c| {
-                    let c = c.borrow();
-                    c.shared.then_some(c.lod.body).flatten()
-                })
-        });
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
         };
         let layout = &mut self.layout;
+        let runtimes = &*self.runtimes;
+        // `OracleOnPlayerPose`: a DEFORMABLE's write or motion start when
+        // its character is its script room's player character
+        // (`RoomControlPlayerCharacter`, so not while `Load` runs, before
+        // the room holds it), and a sequence's restore.
         let mut player_pose = |engine: &mut dyn InstanceEngine,
-                               body: neuron_client::engine::DeformableId,
+                               c: &DeformCommand,
                                call: &str,
                                anim: Option<&[u8]>,
                                value: &[f32]| {
-            if player_body != Some(body) {
-                return;
-            }
             let Some((lines, frame)) = layout.as_mut() else {
                 return;
             };
+            let (script, actor, call, value): (&[u8], &[u8], &str, &[f32]) =
+                match c.source.as_deref() {
+                    Some(PoseSource::Deformable {
+                        room,
+                        script,
+                        actor,
+                        character,
+                    }) => {
+                        let player = room.and_then(|r| runtimes.get(&r)).and_then(|r| {
+                            r.find_character(
+                                CharacterFind::Player,
+                                &mut game_sim::data::Reports::default(),
+                            )
+                        });
+                        if !player.is_some_and(|p| Rc::ptr_eq(&p, character)) {
+                            return;
+                        }
+                        (script, actor, call, value)
+                    }
+                    Some(PoseSource::Restore { pos }) => (b"", b"", "restore", pos),
+                    None => return,
+                };
             let root = engine
-                .character_root(body)
+                .character_root(c.body)
                 .zip(engine.scene_handle())
                 .map(|(r, s)| {
                     let p = s.instance_position(Some(r));
@@ -1014,18 +1027,18 @@ impl ClientLocationHost<'_> {
                     )
                 });
             lines.push(crate::oracle::room::player_pose_line(
-                *frame, call, anim, value, root,
+                *frame, script, actor, call, anim, value, root,
             ));
         };
         for c in commands {
-            match c.motion {
+            match c.motion.clone() {
                 None => {
                     engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
                     match (c.pos, c.orient, c.height) {
-                        (Some(p), Some(_), _) => player_pose(engine, c.body, "transform", None, &p),
-                        (Some(p), None, _) => player_pose(engine, c.body, "pos", None, &p),
-                        (None, Some(o), _) => player_pose(engine, c.body, "orient", None, &o),
-                        (None, None, Some(h)) => player_pose(engine, c.body, "floor", None, &[h]),
+                        (Some(p), Some(_), _) => player_pose(engine, &c, "transform", None, &p),
+                        (Some(p), None, _) => player_pose(engine, &c, "pos", None, &p),
+                        (None, Some(o), _) => player_pose(engine, &c, "orient", None, &o),
+                        (None, None, Some(h)) => player_pose(engine, &c, "floor", None, &[h]),
                         (None, None, None) => {}
                     }
                 }
@@ -1056,7 +1069,7 @@ impl ClientLocationHost<'_> {
                     self.motions.insert(slot, (c.body, handle));
                     player_pose(
                         engine,
-                        c.body,
+                        &c,
                         "motion",
                         Some(&animation),
                         &[play.time, play.twist],
@@ -1072,6 +1085,7 @@ impl ClientLocationHost<'_> {
                     if walks {
                         let _ = engine.walk_character(c.body, seconds);
                     }
+                    player_pose(engine, &c, "advance", None, &[seconds]);
                 }
             }
         }
@@ -1429,6 +1443,12 @@ impl LocationHost for ClientLocationHost<'_> {
         let update = runtime.update_character(props, self.player_connection);
         if let Some(update) = update {
             self.character_object(room, &mut runtime, props, update, rooms);
+        }
+        // A new character's `Load` (`CreatePlacedCharacter`) runs its own
+        // script on before the room's slot holds it: its writes are made
+        // while it is not yet the room's player character.
+        if matches!(update, Some(CharacterUpdate::New { .. })) {
+            self.apply_deform_commands();
         }
         self.runtimes.insert(room, runtime);
         if let Some(update) = update
@@ -2403,6 +2423,7 @@ impl LocationHost for ClientLocationHost<'_> {
                         orient: None,
                         height: None,
                         motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
+                        source: None,
                     });
                 }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
@@ -2557,6 +2578,7 @@ impl NavBarCalls for NavCalls<'_> {
                     orient: Some(setpoint.frame.orient),
                     height: None,
                     motion: None,
+                    source: None,
                 });
         }
         c.height = setpoint.frame.pos[1];

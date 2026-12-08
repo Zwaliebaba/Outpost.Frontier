@@ -654,3 +654,49 @@ fn the_owners_opening_scenes_are_printed() {
         }
     }
 }
+
+/// PT34: m01a_rev2_04.thn's shot in o1's opening (requested at f11966 on
+/// object 28, until _05 at f12136), where the C++ client's space camera
+/// goes about 7,500 units from the port's. For the `scene` dumps inside it,
+/// both clients' camera and object 28 (the shot's subject), so the
+/// difference shows as the ship's place or the script's offset from it. A
+/// report, not judged; a run without the records prints that it has none.
+#[test]
+fn the_opening_shot_on_object_28_is_printed() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; PT34's scenes are not reported");
+        return;
+    };
+    if !selected("port-o1") {
+        return;
+    }
+    for label in ["pt34-11970", "pt34-12100"] {
+        println!("PT34 {label} (port-o1 / o1):");
+        for (side, run) in [("C++ ", "o1"), ("port", "port-o1")] {
+            let Some(recs) = scene_records(&root.join(run), label) else {
+                println!("  {side}: no scene records");
+                continue;
+            };
+            for l in recs.iter().filter(|l| l.contains(r#""rec":"spacecam""#)) {
+                println!(
+                    "  {side} camera pos {} orient {}",
+                    json_field(l, "pos"),
+                    json_field(l, "orient")
+                );
+            }
+            let subject = recs
+                .iter()
+                .find(|l| l.contains(r#""rec":"spaceobj""#) && json_field(l, "id") == "28");
+            match subject {
+                Some(l) => println!(
+                    "  {side} object 28 pos {} orient {} dist {} queued {}",
+                    json_field(l, "pos"),
+                    json_field(l, "orient"),
+                    json_field(l, "dist"),
+                    json_field(l, "queued")
+                ),
+                None => println!("  {side} object 28 not looked at"),
+            }
+        }
+    }
+}
