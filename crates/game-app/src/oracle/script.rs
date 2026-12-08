@@ -303,6 +303,45 @@ pub struct OracleScript {
     /// The last `hudgate` record's values (`OracleHudGate`'s statics), the
     /// letterbox by its bits.
     last_hud_gate: Option<(&'static str, u32, bool, bool, i32)>,
+    /// The ships' behaviour managers as the client left them before the
+    /// coming frame ([`Self::set_ai`]).
+    ai_rows: Vec<AiRow>,
+    /// Each ship's last `ai` record's key.
+    last_ai: std::collections::BTreeMap<u32, AiKey>,
+    /// `ai.jsonl`.
+    ai: Vec<String>,
+}
+
+/// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
+/// PT31).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AiRow {
+    /// The ship's id.
+    pub id: u32,
+    /// What a change is judged on.
+    pub key: AiKey,
+    /// `BehaviorTimerA`, `BehaviorTimerB`, `BehaviorTimerC`.
+    pub timers: [f32; 3],
+    /// The ship's throttle.
+    pub throttle: f32,
+}
+
+/// The fields of an `ai` record whose change writes one between the
+/// periodic records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiKey {
+    /// `CurrentBehaviorIndex`, -1 for none.
+    pub behavior: i32,
+    /// The state graph's id, -1 for none.
+    pub state_graph: i32,
+    /// `DirectiveStorage`'s three words.
+    pub directive: [u32; 3],
+    /// `InSightsTargetId`.
+    pub in_sights: u32,
+    /// The thrust manager's flags (`ai_in`'s `thrust`).
+    pub thrust: u32,
+    /// Whether any thruster is active.
+    pub thrusters: bool,
 }
 
 /// The HUD's draw gate as the earlier frames left it (P5.7, PT17): what
@@ -377,6 +416,9 @@ impl OracleScript {
             last_fade: None,
             hud_gate: None,
             last_hud_gate: None,
+            ai_rows: Vec::new(),
+            last_ai: std::collections::BTreeMap::new(),
+            ai: Vec::new(),
         };
         let mut j = s.head("start");
         j.uint("version", 1)
@@ -481,6 +523,49 @@ impl OracleScript {
             .float("target", now[1])
             .float_array("colour", &now[2..]);
         self.session.push(j.finish());
+    }
+
+    /// The ships' behaviour managers as the client left them before the
+    /// coming frame, in any order.
+    pub fn set_ai(&mut self, rows: Vec<AiRow>) {
+        self.ai_rows = rows;
+    }
+
+    /// `ai.jsonl`'s lines.
+    #[must_use]
+    pub fn ai(&self) -> &[String] {
+        &self.ai
+    }
+
+    /// `OracleAi`: as a frame begins, before the fade, an `ai` record per
+    /// ship with a behaviour manager, in id order: every 15 frames, and in
+    /// between when its [`AiKey`] changed.
+    fn note_ai(&mut self) {
+        let mut rows = std::mem::take(&mut self.ai_rows);
+        rows.sort_by_key(|r| r.id);
+        let periodic = self.frame.is_multiple_of(15);
+        for row in rows {
+            if !periodic && self.last_ai.get(&row.id) == Some(&row.key) {
+                continue;
+            }
+            self.last_ai.insert(row.id, row.key);
+            let k = row.key;
+            let mut j = self.head("ai");
+            j.uint("id", row.id)
+                .int("behavior", k.behavior)
+                .int("state_graph", k.state_graph);
+            j.begin_array("directive");
+            for word in k.directive {
+                j.item_uint(word);
+            }
+            j.end_array();
+            j.uint("in_sights", k.in_sights)
+                .int("thrust", k.thrust.cast_signed())
+                .bool("thrusters", k.thrusters)
+                .float("throttle", row.throttle)
+                .float_array("timers", &row.timers);
+            self.ai.push(j.finish());
+        }
     }
 
     /// The HUD's draw gate as the client left it before the coming frame.
@@ -839,6 +924,7 @@ impl OracleScript {
 
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
+        self.note_ai();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -869,6 +955,49 @@ pub fn parse_command_line<S: AsRef<str>>(tokens: &[S]) -> Option<Result<(String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(id: u32, behavior: i32, throttle: f32) -> AiRow {
+        AiRow {
+            id,
+            key: AiKey {
+                behavior,
+                state_graph: 2,
+                directive: [0, 0, 15],
+                in_sights: 0,
+                thrust: 4,
+                thrusters: false,
+            },
+            timers: [1.0, 0.0, 0.0],
+            throttle,
+        }
+    }
+
+    /// Every ship at the first frame, in id order; then only a ship whose
+    /// key changed (a throttle alone does not count) until the 15th frame,
+    /// which writes every ship again.
+    #[test]
+    fn ai_records_come_on_change_and_every_15_frames() {
+        let mut s = OracleScript::start("wait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        s.set_ai(vec![row(16, 6, 1.0), row(15, 6, 1.0)]);
+        s.frame_tick(&mut host);
+        assert_eq!(s.ai().len(), 2);
+        assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
+        assert_eq!(
+            s.ai()[1],
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"]}"#
+        );
+        for frame in 2..15 {
+            let behavior = if frame == 5 { 7 } else { 6 };
+            s.set_ai(vec![row(15, 6, 0.5), row(16, behavior, 1.0)]);
+            s.frame_tick(&mut host);
+        }
+        // Frame 5's new behaviour of 16, then frame 6's return to 6.
+        assert_eq!(s.ai().len(), 4);
+        s.set_ai(vec![row(15, 6, 0.5), row(16, 6, 1.0)]);
+        s.frame_tick(&mut host);
+        assert_eq!(s.ai().len(), 6, "frame 15 writes every ship");
+    }
 
     #[derive(Default)]
     struct Host {
