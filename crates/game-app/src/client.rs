@@ -2837,9 +2837,27 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .and_then(|h| world.and_then(|w| w.get(h)))
             .map(|o| (character, o.engine.position));
         let mut completed = Vec::new();
+        let mut dispatches = Vec::new();
+        let lb_state = core.services.borrow().letterbox;
+        // The comm's sound calls (the talking head's ducking) logged in the
+        // oracle mode, as `with_client_sounds` logs the others (PT20).
+        let frame = core.frame;
+        let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         interface.with_ui_and_sound(&mut |ui, sound| {
             let Some(ui) = ui else {
                 return;
+            };
+            let mut logged;
+            let sound: &mut dyn SoundCalls = match audio_log.as_deref_mut() {
+                Some(log) => {
+                    logged = crate::audio::Logged {
+                        inner: sound,
+                        log,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => sound,
             };
             let Some(node) = crate::hud::receiver::find(ui) else {
                 return;
@@ -2874,8 +2892,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     dynamic_comm_head,
                     listener,
                     ids_text: &ids_text,
+                    dispatches: Vec::new(),
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
+                dispatches = std::mem::take(&mut host.dispatches);
                 std::mem::take(&mut host.ui_sounds)
             };
             for slot in ui_sounds {
@@ -2901,6 +2921,14 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
+        if let Some(run) = core.oracle.as_mut() {
+            let lb = &core.cinema.letterbox;
+            for r in &dispatches {
+                run.layout.push(crate::oracle::audio::comm_dispatch_line(
+                    core.frame, r, lb_state, lb.amount, lb.target,
+                ));
+            }
+        }
         for c in completed {
             neuron_core::diag::play_trace::line(|| {
                 format!(
