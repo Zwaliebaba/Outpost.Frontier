@@ -2040,3 +2040,64 @@ fn the_frame_leaves_a_character_body_to_its_owner() {
         "its owner's walk moves its bones"
     );
 }
+
+/// PT43: `high_detail_textures` at 0 (the client-oracle job's
+/// `PerfOptions.ini`, every option applied at 0) caps the textures an
+/// archive loads at 128 x 128 (`ApplyHighDetailTextures`: texture slot 4 =
+/// 0x80, `SelectTextureMipLevels` at the load); at 1 they load whole. The
+/// docking ring's `solar_mat_ring.mat` holds two 256 x 256 textures.
+#[test]
+fn high_detail_textures_caps_the_loaded_textures_at_128() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("SOLAR").join("solar_mat_ring.mat").is_file() {
+        println!("outdir/data has no SOLAR/solar_mat_ring.mat: nothing to run");
+        return;
+    }
+    let sizes = |value: f32| {
+        let mode = DisplayMode {
+            width: 640,
+            height: 480,
+            fullscreen: false,
+        };
+        let mut config = EngineConfig::new(&data, mode);
+        config.engine_ini = Some(engine_ini.clone());
+        config.client_ini = Some(client_ini.clone());
+        config.font_backend = Some(Box::new(FakeBackend::default()));
+        let mut engine: Engine<RecordingBackend> =
+            Engine::new(config, RecordingBackend::default()).expect("the engine");
+        engine.apply_high_detail_textures(value);
+        let before: Vec<_> = engine.device().textures.iter().map(|(h, _)| h).collect();
+        engine
+            .load_archive(b"SOLAR\\solar_mat_ring.mat")
+            .expect("the ring's materials");
+        let mut sizes: Vec<(u32, u32)> = engine
+            .device()
+            .textures
+            .iter()
+            .filter(|(h, _)| !before.contains(h))
+            .filter_map(|(_, t)| t.layout(0).map(|l| (l.width, l.height)))
+            .collect();
+        sizes.sort_unstable();
+        sizes
+    };
+    let low = sizes(0.0);
+    let high = sizes(1.0);
+    println!("solar_mat_ring.mat at 0: {low:?}; at 1: {high:?}");
+    assert!(!low.is_empty(), "the ring's textures load");
+    assert!(
+        low.iter().all(|&(w, h)| w <= 128 && h <= 128),
+        "capped at 128: {low:?}"
+    );
+    assert!(
+        high.iter().any(|&(w, h)| w > 128 || h > 128),
+        "whole at 1: {high:?}"
+    );
+}
