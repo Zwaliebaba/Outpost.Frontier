@@ -13,6 +13,7 @@
 use game_sim::data::{DataSource, open_ini};
 use neuron_core::ini::IniReader;
 use neuron_core::num::trunc_to_i32_via_i64;
+use neuron_core::rng::CrtRand;
 
 /// `ReadColor255`: three values times the float 1/255, stored as floats.
 fn color(reader: &mut IniReader) -> [f32; 3] {
@@ -78,7 +79,108 @@ impl Default for Exterior {
     }
 }
 
+/// `G_NebulaDetailEase`: the bit radius's floor at no detail.
+pub const DETAIL_EASE: f32 = 0.707;
+/// `G_NebulaDetailMix`: the bit counts' floor at no detail.
+pub const DETAIL_MIX: f32 = 0.35;
+
+/// One of the bolt anchors `NebulaRebuild` makes on the zone's surface
+/// (`+0xe0`, 0x20 bytes each): the parts it draws from `rand`. The
+/// anchor's point on the zone (`NebulaBoltProject`, `NebulaBoltShrink`)
+/// is the dynamic lightning's, which the port does not make (D1724); the
+/// draws are made so the shared generator follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoltAnchor {
+    /// `+0x0c`: the radius, from `bit_radius_range` and the detail's scale.
+    pub radius: f32,
+    /// `+0x14`, `+0x18`: the sine and cosine of a random angle.
+    pub sin: f32,
+    pub cos: f32,
+    /// `+0x10`: the weighted random shape, as its index among
+    /// [`Exterior::shapes`]; `None` where no running weight passes the
+    /// pick (the reference leaves the new memory as it was).
+    pub shape: Option<usize>,
+}
+
 impl Exterior {
+    /// `NebulaRebuild`'s anchors, at the nebula detail `detail`
+    /// (`G_NebulaDetail`; the nebula's zone found): none below 0.05 or
+    /// without slices. The shape weights are normalised in place (over the
+    /// shapes read), the anchor count is the slices' bit counts (from
+    /// `min_bits` at the ends to `max_bits` at the middle, both scaled by
+    /// the detail's density) plus the two caps, and each anchor draws its
+    /// radius, its angle and its shape from `rand`, in that order.
+    pub fn rebuild_anchors(&mut self, detail: f32, rand: &mut CrtRand) -> Vec<BoltAnchor> {
+        if f64::from(detail) < 0.05 {
+            return Vec::new();
+        }
+        let one_minus_detail = 1.0 - f64::from(detail);
+        let ease = 1.0 - one_minus_detail * one_minus_detail;
+        let one_minus_ease = 1.0 - ease;
+        let scale =
+            ((f64::from(DETAIL_EASE) * one_minus_ease + ease) * f64::from(self.bit_radius)) as f32;
+        let density =
+            ((1.0 - f64::from(detail)) * f64::from(DETAIL_MIX) + f64::from(detail)) as f32;
+        let mid_count = trunc_to_i32_via_i64(f64::from(self.max_bits) * f64::from(density) + 0.5);
+        let end_count = trunc_to_i32_via_i64(f64::from(self.min_bits) * f64::from(density) + 0.5);
+        let slices = self.plane_slices;
+        if slices <= 0 {
+            return Vec::new();
+        }
+        let count = self.shapes.len().min(8);
+        if count > 0 {
+            let sum = self.shape_weights[..count]
+                .iter()
+                .fold(0.0_f64, |s, &w| s + f64::from(w));
+            let inv = 1.0 / sum;
+            for w in &mut self.shape_weights[..count] {
+                *w = (inv * f64::from(*w)) as f32;
+            }
+        }
+        let mid = (f64::from(slices - 1) * 0.5) as f32;
+        let total = if slices == 1 {
+            mid_count
+        } else {
+            let inv_mid = f64::from((1.0 / f64::from(mid)) as f32);
+            let mid_f = f64::from(mid_count as f32);
+            (0..slices)
+                .map(|i| {
+                    let t = f64::from(i);
+                    let w = if t > f64::from(mid) {
+                        1.0 - (t - f64::from(mid)) * inv_mid
+                    } else {
+                        t * inv_mid
+                    };
+                    trunc_to_i32_via_i64(
+                        ((1.0 - w) * f64::from(end_count) + mid_f * w + 0.5).floor(),
+                    )
+                })
+                .fold(0_i32, i32::wrapping_add)
+        };
+        // `3.0517578125e-05f`: 1 / 32768.
+        let c = 1.0_f64 / 32768.0;
+        let [lo, hi] = self.bit_radius_range.map(f64::from);
+        (0..total.wrapping_add(2).max(0))
+            .map(|_| {
+                let radius =
+                    ((f64::from(rand.rand()) * c * (hi - lo) + lo) * f64::from(scale)) as f32;
+                let angle = f64::from(rand.rand()) * c * 6.283_185_482_025_146_5;
+                let pick = f64::from((f64::from(rand.rand()) * c) as f32);
+                let mut running = 0.0_f64;
+                let shape = (0..count).find(|&j| {
+                    running += f64::from(self.shape_weights[j]);
+                    pick < running
+                });
+                BoltAnchor {
+                    radius,
+                    sin: angle.sin() as f32,
+                    cos: angle.cos() as f32,
+                    shape,
+                }
+            })
+            .collect()
+    }
+
     /// `ParseExteriorSection`.
     fn parse(&mut self, reader: &mut IniReader) {
         while reader.read_value() {
@@ -593,5 +695,39 @@ mod tests {
         assert_eq!(n.light.ambient, Some([44, 1, 2]));
         assert_eq!(n.exclusions, [b"z1".to_vec(), b"z2".to_vec()]);
         assert_eq!(n.background_lightning.gap, 10.0);
+    }
+
+    /// PT35: `NebulaRebuild`'s anchors. Three slices of bits 2 to 6 at
+    /// full detail give 2, 6 and 2 bits and the two caps: 12 anchors, three
+    /// draws each, and the weights normalised over the shapes read.
+    #[test]
+    fn the_rebuild_draws_three_times_per_anchor() {
+        let mut e = Exterior {
+            plane_slices: 3,
+            min_bits: 2,
+            max_bits: 6,
+            bit_radius: 10.0,
+            shapes: vec![b"a".to_vec(), b"b".to_vec()],
+            shape_weights: [1.0, 3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            ..Exterior::default()
+        };
+        let mut rand = CrtRand::default();
+        let anchors = e.rebuild_anchors(1.0, &mut rand);
+        assert_eq!(anchors.len(), 12);
+        let mut expected = CrtRand::default();
+        for _ in 0..36 {
+            let _ = expected.rand();
+        }
+        assert_eq!(rand.rand(), expected.rand(), "36 draws made");
+        assert_eq!(e.shape_weights[..2], [0.25, 0.75]);
+        assert!(
+            anchors
+                .iter()
+                .all(|a| a.shape.is_some() && a.radius == 10.0)
+        );
+        // Below 0.05 detail nothing is drawn.
+        let before = rand.clone();
+        assert!(e.rebuild_anchors(0.04, &mut rand).is_empty());
+        assert_eq!(rand, before);
     }
 }
