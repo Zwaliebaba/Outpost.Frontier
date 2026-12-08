@@ -136,8 +136,9 @@ pub struct ShatterNote {
     pub pieces: usize,
     /// The pieces with a radius above 0.
     pub with_radius: usize,
-    /// Each piece's instance name and radius, in the order collected.
-    pub parts: Vec<(Vec<u8>, f32)>,
+    /// Each piece's instance name, archetype and radius, in the order
+    /// collected.
+    pub parts: Vec<(Vec<u8>, u32, f32)>,
 }
 
 /// `Action_Explode`.
@@ -367,7 +368,8 @@ impl ExplodeAction {
                         .0
                         .unwrap_or_default()
                         .to_vec();
-                    (name, cx.world.object_radius_r(p).0)
+                    let arch = cx.world.get(p).map_or(0, |o| o.archetype);
+                    (name, arch, cx.world.object_radius_r(p).0)
                 })
                 .collect(),
         };

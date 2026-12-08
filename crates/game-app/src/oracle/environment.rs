@@ -473,8 +473,8 @@ pub fn player_ship_line(frame: u32, note: &crate::receiver::PlayerShipNote) -> S
 
 /// The `shatter` record of an `Action_Explode::Shatter`: the owner's id,
 /// the pieces collected and, port-only, its items connected as it began
-/// and the pieces with a radius above 0; then each piece's instance name
-/// and radius, as the C++ writes them.
+/// and the pieces with a radius above 0; then each piece's instance name,
+/// archetype and radius, as the C++ writes them.
 #[must_use]
 pub fn shatter_line(frame: u32, note: &crate::explosion::ShatterNote) -> String {
     let mut j = OracleJson::new();
@@ -491,9 +491,10 @@ pub fn shatter_line(frame: u32, note: &crate::explosion::ShatterNote) -> String 
             u32::try_from(note.with_radius).unwrap_or(u32::MAX),
         );
     j.begin_array("parts");
-    for (name, radius) in &note.parts {
+    for (name, arch, radius) in &note.parts {
         j.begin_object_item()
             .str_bytes("name", name)
+            .uint("arch", *arch)
             .float("radius", *radius)
             .end_object();
     }
@@ -565,11 +566,11 @@ mod tests {
             connected: 8,
             pieces: 2,
             with_radius: 1,
-            parts: vec![(b"Rh_tail_lod1".to_vec(), 2.5), (Vec::new(), 0.0)],
+            parts: vec![(b"Rh_tail_lod1".to_vec(), 7, 2.5), (Vec::new(), 0, 0.0)],
         };
         assert_eq!(
             shatter_line(11989, &note),
-            r#"{"frame":11989,"rec":"shatter","id":19,"connected":8,"pieces":2,"with_radius":1,"parts":[{"name":"Rh_tail_lod1","radius":"40200000"},{"name":"","radius":"00000000"}]}"#
+            r#"{"frame":11989,"rec":"shatter","id":19,"connected":8,"pieces":2,"with_radius":1,"parts":[{"name":"Rh_tail_lod1","arch":7,"radius":"40200000"},{"name":"","arch":0,"radius":"00000000"}]}"#
         );
     }
 

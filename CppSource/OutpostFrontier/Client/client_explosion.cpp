@@ -308,7 +308,8 @@ void Action_Explode::Shatter()
     CollectChildPieces(RootInstance, Arch->NumChildPieces, Pieces);
 
     // Oracle instrumentation (P0.5): a "shatter" layout record of the pieces collected, each
-    // with its instance's name and its radius (the port writes the same record).
+    // with its instance's name, its archetype's id and its radius (the port writes the same
+    // record).
     if (OracleModeActive())
     {
         FOracleJson J;
@@ -329,6 +330,8 @@ void Action_Explode::Shatter()
             Vector Center;
             J.BeginObject(nullptr);
             J.Str("name", Name != nullptr ? Name : "");
+            Archetype::Root const* const PieceArch = Piece->get_archetype();
+            J.Uint("arch", PieceArch != nullptr ? PieceArch->get_id() : 0u);
             J.Float("radius", Piece->get_physical_radius_r(Center));
             J.EndObject();
         }
