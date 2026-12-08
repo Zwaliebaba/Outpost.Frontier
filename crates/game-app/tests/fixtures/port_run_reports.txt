@@ -15,6 +15,13 @@
 # port-o1's hudgate stream is the HUD's draw gate frame by frame (the active space camera, the
 # letterbox, the cursor flag, whether the HUD rendered, the target panel's mode), PT17's trace.
 #
+# PT9 (stream D, 2026-12-08, reopened 2026-12-07): port-la1 past its judged `loaded` dump to the
+# end of mission_launch.txt at the owner's options (skip_transition_scripts 1.00): the launch
+# script, the briefing, its Continue and 2100 frames of M01A's opening cutscene, which CI's o1
+# skips. The scene records' camera and objects are printed by
+# port_runs_data's the_owners_opening_scenes_are_printed.
+#
 # name     script                 cpp  until      trees  streams
 port-o1    mission_offer.txt      o1   space-end  briefing,launched,space-300,space-600,space-900,space-1200,space-1500,space-1800,space-2100,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,audio,fade,hudgate
 port-sn1   scan_notice.txt        sn1  scan-1392  space,scan-552,scan-792,scan-1092,scan-1392  iclient,audio,fade
+port-la1   mission_launch.txt     la1  launched   cityscape,briefing,launched  iclient,audio,fade,hudgate
