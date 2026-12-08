@@ -58,6 +58,13 @@
 //                                      hardpoint list at the point <distance> (default 1000)
 //                                      ahead of the ship. effects.jsonl gets a "fire" record of
 //                                      the ship and a "gun" record per gun first
+//   destroy <label>                    (PT10) every live object a story mission keeps under the
+//                                      mission label <label> (the rest of the line) destroyed
+//                                      through the server's normal destroy path, as Act_Destroy's
+//                                      EXPLODE destroys one: Content.dll's OracleDestroyMissionLabel,
+//                                      run after the frame's lines. session.jsonl gets a "destroy"
+//                                      record with the number destroyed (-1 without a story
+//                                      mission, -2 without Content.dll or its export)
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -219,6 +226,9 @@ namespace
         std::string AutoLabel;
         // OracleMissionTrace asked Content.dll for the live mission trace.
         bool bMissionTrace;
+        // Oracle instrumentation (PT10, destroy): the `destroy` lines' labels, in order, for
+        // OracleDestroyPending after the frame's lines.
+        std::vector<std::string> PendingDestroys;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -1187,6 +1197,17 @@ namespace
             return DoKey(Rest, Note);
         if (Command == "fire")
             return DoFire(Rest, Note);
+        // Oracle instrumentation (PT10, destroy): the label waits for OracleDestroyPending.
+        if (Command == "destroy")
+        {
+            if (Rest.empty())
+            {
+                *Note = "usage: destroy <label>";
+                return false;
+            }
+            G.PendingDestroys.push_back(Rest);
+            return true;
+        }
         if (Command == "click")
             return DoClick(Rest, Note);
         if (Command == "clickat")
@@ -1750,6 +1771,33 @@ namespace
         Session(J);
     }
 
+    // Oracle instrumentation (PT10, destroy): the labels the `destroy` lines queued, each handed to
+    // Content.dll's export OracleDestroyMissionLabel (found by name, as OracleMissionTrace finds
+    // its export, so the client needs no import of it), then a session `destroy` record of the
+    // label and the number it destroyed; -2 without Content.dll or the export.
+    void OracleDestroyPending()
+    {
+        if (G.PendingDestroys.empty())
+            return;
+        std::vector<std::string> Labels;
+        Labels.swap(G.PendingDestroys);
+        typedef int(__cdecl * FDestroyLabel)(char const*);
+        HMODULE const Content = GetModuleHandleA("Content.dll");
+        FDestroyLabel const DestroyLabel =
+            Content == nullptr
+                ? nullptr
+                : reinterpret_cast<FDestroyLabel>(GetProcAddress(Content, "OracleDestroyMissionLabel"));
+        for (size_t Index = 0; Index < Labels.size(); ++Index)
+        {
+            int const Count = DestroyLabel != nullptr ? DestroyLabel(Labels[Index].c_str()) : -2;
+            FOracleJson J;
+            Head(J, "destroy");
+            J.Str("label", Labels[Index].c_str());
+            J.Int("count", Count);
+            Session(J);
+        }
+    }
+
     // The player engine's cruise state as a frame begins, when it changed (P5.7, D2008):
     // whether the cruise is on (CEEngine +0x54) and the charge time so far (+0x50), the
     // fields HUD_CruiseProgress reads. Nothing without the player's ship or its engine.
@@ -1821,7 +1869,8 @@ namespace
     // with a manager, in id order, into ai.jsonl: every 15 frames, and in between when the
     // behaviour, the state graph, the directive, the in-sights target, the thrust manager's
     // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
-    // the thrusters whether any thruster is active, and the ship's throttle (CShip +0x29c).
+    // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
+    // position, get_velocity and get_target's id (0 for none).
     void OracleAi()
     {
         struct FKey
@@ -1839,6 +1888,9 @@ namespace
             FKey Key;
             float Timers[3];
             float Throttle;
+            float Position[3];
+            float Velocity[3];
+            unsigned int Target;
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
@@ -1875,6 +1927,16 @@ namespace
             Row.Timers[1] = M.TimerB;
             Row.Timers[2] = M.TimerC;
             Row.Throttle = Ship->Throttle;
+            Vector const& Position = Ship->get_position();
+            Vector const Velocity = Ship->get_velocity();
+            Row.Position[0] = Position.x;
+            Row.Position[1] = Position.y;
+            Row.Position[2] = Position.z;
+            Row.Velocity[0] = Velocity.x;
+            Row.Velocity[1] = Velocity.y;
+            Row.Velocity[2] = Velocity.z;
+            IObjRW const* const Target = Ship->get_target();
+            Row.Target = Target != nullptr ? Target->get_id() : 0u;
             Rows.push_back(Row);
         }
         std::sort(Rows.begin(), Rows.end(),
@@ -1900,6 +1962,9 @@ namespace
             J.Bool("thrusters", Row.Key.Thrusters != 0);
             J.Float("throttle", Row.Throttle);
             J.FloatArray("timers", Row.Timers, 3);
+            J.FloatArray("pos", Row.Position, 3);
+            J.FloatArray("vel", Row.Velocity, 3);
+            J.Uint("target", Row.Target);
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }
@@ -2007,6 +2072,7 @@ void OracleFrameTick()
         Dump(Label, true, true, "screen");
     }
     RunScript();
+    OracleDestroyPending(); // Oracle instrumentation (PT10, destroy): after the frame's lines
 }
 
 void OracleNoteScreen(char const* Kind, unsigned Id)

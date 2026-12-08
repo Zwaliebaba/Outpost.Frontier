@@ -511,6 +511,22 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         Ok(handle.cast_unsigned())
     }
 
+    /// `IDeformable::GetListCount` (slot 26): the model's list after a
+    /// sweep, `None` without the model.
+    pub fn deformable_list_count(&mut self, id: DeformableId) -> Option<usize> {
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return None;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        let count = instance.list_count(&mut services);
+        drop(services);
+        self.deform_host.set_current(None);
+        Some(count)
+    }
+
     /// `IDeformable::DestroyHandle` (slot 10): the model's animation with
     /// the playback handle stops and leaves its list.
     pub fn destroy_deformable_motion(&mut self, id: DeformableId, handle: u32) {

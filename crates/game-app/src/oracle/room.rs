@@ -238,6 +238,26 @@ pub fn room_prop_load_line(frame: u32, prop: &crate::base::room_runtime::Runtime
     j.finish()
 }
 
+/// A prop's `FObjectProp::Load` records: a PetalDB prop's (category 0,
+/// 5 or 6) `engineinst` before its `roompropload`, an archetype's after.
+#[must_use]
+pub fn prop_load_lines(frame: u32, prop: &crate::base::room_runtime::RuntimeProp) -> Vec<String> {
+    let instance = prop.loaded.as_ref().map(|l| {
+        let mesh = prop.mesh.as_deref().unwrap_or_default();
+        crate::oracle::engine::engine_instance_line(frame, mesh, l, Some(&prop.scripts), true)
+    });
+    let petal = matches!(prop.category, 0 | 5 | 6);
+    let mut out = Vec::new();
+    if petal && let Some(l) = &instance {
+        out.push(l.clone());
+    }
+    out.push(room_prop_load_line(frame, prop));
+    if !petal && let Some(l) = instance {
+        out.push(l);
+    }
+    out
+}
+
 /// The `roompads` record `FRoomShipPadTable::Build` writes: the player's
 /// pad and each pad's ships.
 #[must_use]
@@ -558,6 +578,11 @@ pub fn spawn_note_lines(
 ) -> Vec<String> {
     use crate::base::scene_components::SpawnDetail;
     let mut out = Vec::new();
+    // The spawn's prop loads come before its records (`FObjectProp::Load`
+    // inside `Spawn`).
+    for prop in &script.prop_loads {
+        out.extend(prop_load_lines(frame, prop));
+    }
     for (object, pose) in &script.made_characters {
         let pose = pose.map(|f| neuron_core::math::Transform {
             rotation: neuron_core::math::Matrix {
@@ -666,22 +691,40 @@ pub fn char_pos_line(frame: u32, room: u32, entry: &crate::base::hotspot::Hotspo
     j.finish()
 }
 
+/// The `charload` record (`FCharacterObject::Load`, PT6b) of a shared
+/// body: the record's key, the body's animation list count and its root
+/// bone's world position before `Load` poses it.
+#[must_use]
+pub fn char_load_line(frame: u32, key: u32, list: usize, pos: [f32; 3]) -> String {
+    let mut j = head(frame, "charload");
+    j.uint("key", key)
+        .int("list", i32::try_from(list).unwrap_or(i32::MAX));
+    floats(&mut j, "pos", &pos);
+    j.finish()
+}
+
 /// `OracleOnPlayerPose`'s `playerpose` record (`gf_scenescript_deformable.cpp`,
-/// PT6b) for a pose write or motion start on the player's body: the call
-/// (`pos`, `orient`, `transform`, `floor` or `motion`), a motion's
-/// animation, the value written (a motion's start time and heading) and
-/// the body's root pose after it, `None` without a root. The port's
-/// commands do not carry their script or actor: both are written empty.
+/// PT6b) for a pose write, motion start or advance (`AdvanceTime`) of a
+/// script on its room's player character, or a sequence's `restore` of it
+/// (`StopPlayback`, script and actor empty): the script file and entity,
+/// the call (`pos`, `orient`, `transform`, `floor`, `motion`, `advance` or
+/// `restore`), a motion's animation, the value written (a motion's start
+/// time and heading, an advance's seconds) and
+/// the body's root pose after it, `None` without a root.
 #[must_use]
 pub fn player_pose_line(
     frame: u32,
+    script: &[u8],
+    actor: &[u8],
     call: &str,
     anim: Option<&[u8]>,
     value: &[f32],
     root: Option<([f32; 3], [f32; 9])>,
 ) -> String {
     let mut j = head(frame, "playerpose");
-    j.str("script", "").str("actor", "").str("call", call);
+    j.str_bytes("script", script)
+        .str_bytes("actor", actor)
+        .str("call", call);
     if let Some(a) = anim {
         j.str_bytes("anim", a);
     }
@@ -697,6 +740,54 @@ pub fn player_pose_line(
 mod tests {
     use super::*;
 
+    /// `charload`: the key, the list count, the root before the pose.
+    #[test]
+    fn a_char_load_record_is_written_in_the_references_order() {
+        assert_eq!(
+            char_load_line(8739, 15, 0, [1.0, 0.5, 2.0]),
+            r#"{"frame":8739,"rec":"charload","key":15,"list":0,"pos":["3f800000","3f000000","40000000"]}"#
+        );
+    }
+
+    /// `FObjectProp::Load`'s records: a PetalDB prop's instance before its
+    /// `roompropload`, an archetype's after it; none without an instance.
+    #[test]
+    fn a_prop_load_writes_its_instance_on_the_side_of_its_kind() {
+        let game = game_sim::data::config::GameData::default();
+        let frame = crate::base::room_data::Frame::IDENTITY;
+        let mut reports = game_sim::data::Reports::default();
+        let mut prop = crate::base::room_runtime::load_prop(
+            b"li_cart",
+            b"Cart_Li_Gun",
+            5,
+            &frame,
+            0,
+            &game,
+            None,
+            &mut reports,
+        );
+        assert_eq!(prop_load_lines(7, &prop).len(), 1);
+        prop.mesh = Some(b"cart.cmp".to_vec());
+        prop.loaded = Some(crate::engine_instance::LoadedInstance::default());
+        let recs = |p: &crate::base::room_runtime::RuntimeProp| -> Vec<String> {
+            prop_load_lines(7, p)
+                .iter()
+                .map(|l| {
+                    l.split("\"rec\":\"")
+                        .nth(1)
+                        .unwrap()
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(recs(&prop), ["engineinst", "roompropload"]);
+        prop.category = 2;
+        assert_eq!(recs(&prop), ["roompropload", "engineinst"]);
+    }
+
     /// `playerpose`: the reference's field order, its root pose after.
     #[test]
     fn a_player_pose_record_is_written_in_the_references_order() {
@@ -705,12 +796,14 @@ mod tests {
         assert_eq!(
             player_pose_line(
                 524,
+                b"scripts\\extras\\player_fidget.thn",
+                b"Char_Trent",
                 "motion",
                 Some(b"WLKG"),
                 &[0.0, -1.0],
                 Some(([1.0, 0.5, 2.0], orient))
             ),
-            r#"{"frame":524,"rec":"playerpose","script":"","actor":"","call":"motion","anim":"WLKG","value":["00000000","bf800000"],"pos":["3f800000","3f000000","40000000"],"orient":["3f800000","00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000"]}"#
+            r#"{"frame":524,"rec":"playerpose","script":"scripts\\extras\\player_fidget.thn","actor":"Char_Trent","call":"motion","anim":"WLKG","value":["00000000","bf800000"],"pos":["3f800000","3f000000","40000000"],"orient":["3f800000","00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000"]}"#
         );
     }
 

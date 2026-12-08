@@ -8,7 +8,8 @@
 //! sets are written as zeros where rpclocal zeroes them.
 
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, SetTarget, TractorObjects,
+    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, SetTarget,
+    TractorObjects,
 };
 use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
@@ -264,6 +265,17 @@ pub fn activate_cruise(info: &ActivateCruise) -> Vec<u8> {
     out.push(info.active);
     out.push(info.field_05);
     out.extend_from_slice(&[0; 2]);
+    out
+}
+
+/// `XActivateThrusters` (8 bytes): the object, the active byte and three
+/// bytes of padding, which the oracle zeroes (`Pad_0x05`).
+#[must_use]
+pub fn activate_thrusters(info: &ActivateThrusters) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.push(info.active);
+    out.extend_from_slice(&[0; 3]);
     out
 }
 
@@ -664,6 +676,12 @@ mod tests {
             field_05: 0,
         };
         assert_eq!(hex(&activate_cruise(&cruise)), "0c00000001000000");
+        // o1's first, as the C++ client logs it (run 48101244188, f12811).
+        let thrusters = game_sim::protocol::common::ActivateThrusters {
+            object_id: 0x1b,
+            active: 1,
+        };
+        assert_eq!(hex(&activate_thrusters(&thrusters)), "1b00000001000000");
         let destroy = DestroyObject {
             object_id: 0xd,
             field_04: 0,
