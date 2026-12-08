@@ -26,7 +26,7 @@
 //! Divergence D453 records these.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -664,6 +664,10 @@ pub struct SceneDeformHost {
     scripts: Vec<Arc<AnimScript>>,
     /// The interned names.
     pub names: Names,
+    /// The character bodies: their owners walk them (`FCharacterObject::Update`
+    /// through its scripts' `AdvanceTime` and the room's update), not the
+    /// engine's frame.
+    pub characters: BTreeSet<usize>,
     current: Option<usize>,
     /// `rand()`'s state: the Microsoft C run time's linear congruential
     /// generator, its own and seeded with 1 (D456).
@@ -686,6 +690,7 @@ impl SceneDeformHost {
             models: Rc::downgrade(models),
             scripts: Vec::new(),
             names: Names::default(),
+            characters: BTreeSet::new(),
             current: None,
             seed: 1,
         }

@@ -619,6 +619,10 @@ pub enum MotionCommand {
     /// `IDeformable::DestroyHandle` of the slot's playback, then
     /// `CharacterInfoDb::ReleaseScript`.
     Stop { slot: (u32, usize), script: u32 },
+    /// `AdvanceTime(delta)`: the character's `Update` by the script time
+    /// since the last one, which walks its body (with the OBJECTS and
+    /// CHARACTERS options on).
+    Advance { seconds: f32 },
 }
 
 /// `kMotionSlots` of `FSceneScriptDeformable`.
@@ -719,6 +723,28 @@ impl Deformable {
                     twist: motion.heading,
                 },
             }),
+        });
+    }
+
+    /// `AdvanceTime(delta)` (`gf_scenescript_deformable.cpp:251`): the
+    /// character's `Update` with `delta * 0.001` seconds, a double the
+    /// update stores to a `float` for the walk. The scripts call it at each
+    /// event's start time and at the end of each update
+    /// (`FrameUpdateEntities`), so a window that starts several motions
+    /// walks the body between them. A character the script let go
+    /// (`ScriptState` 2) is no longer the script's: the room's update
+    /// restarts its own script.
+    pub fn advance_time(&mut self, delta_ms: i32) {
+        let Some(body) = self.character.borrow().lod.body else {
+            return;
+        };
+        let seconds = (f64::from(delta_ms) * 0.001) as f32;
+        self.deforms.borrow_mut().push(DeformCommand {
+            body,
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Advance { seconds }),
         });
     }
 
@@ -2336,6 +2362,15 @@ impl EntityControls for Controls {
             self.disconnect_entities(primary, &hp, secondary, &parent_hp);
         }
         self.set_detached(primary, false);
+    }
+    /// `AdvanceTime(delta)`: a DEFORMABLE's character updated by the
+    /// script time; the other components' do nothing.
+    fn advance_time(&mut self, delta_ms: i32) {
+        self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.advance_time(delta_ms);
+            }
+        });
     }
     fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
         if let EventPayload::Motion {

@@ -219,6 +219,7 @@ fn resolve_character(
     room: Option<u32>,
     characters: &SharedSequenceCharacters,
     leftovers: &SharedLeftovers,
+    deforms: &SharedDeforms,
     bind_mode: i32,
     keep_own: bool,
     template: &[u8],
@@ -226,8 +227,21 @@ fn resolve_character(
     actor: Option<&[u8]>,
 ) -> Option<SharedCharacter> {
     let take = |c: SharedCharacter| {
-        if let Some(doomed) = c.borrow_mut().take_over_for_script(keep_own) {
-            leftovers.borrow_mut().doomed.push(doomed);
+        let letting_go = !keep_own && c.borrow().own_script.is_some();
+        if letting_go {
+            // The own script's DEFORMABLE `Stop` clears these before the take.
+            let mut ch = c.borrow_mut();
+            ch.light_group = 0;
+            ch.layer = 0;
+            ch.render_mode = 0;
+        }
+        let mark = deforms.borrow().len();
+        if let Some(id) = c.borrow_mut().take_over_for_script(keep_own) {
+            leftovers.borrow_mut().doomed.push(Doomed {
+                id,
+                character: c.clone(),
+                mark,
+            });
         }
         Some(c)
     };
@@ -617,7 +631,7 @@ pub type SharedSequenceCharacters = Rc<RefCell<SequenceCharacters>>;
 /// characters deleted with their sequence, whose bodies the host destroys.
 #[derive(Debug, Default)]
 pub struct Leftovers {
-    pub doomed: Vec<SequenceId>,
+    pub doomed: Vec<Doomed>,
     pub dead: Vec<SharedCharacter>,
     /// The spawns made since the host last took them, in order: what the
     /// reference's `OracleOnScriptSpawn` writes at the end of every
@@ -633,6 +647,20 @@ pub struct SpawnNote {
     pub script_file: Option<Vec<u8>>,
     pub made_characters: Vec<(CharacterObject, Option<Frame>)>,
     pub records: Vec<SpawnRecord>,
+}
+
+/// An own script a take-over let go (`TakeOverForScript(0)`), which the
+/// reference destroys inside the take, before the character is taken:
+/// its DEFORMABLE's `Stop` resets the character (`ResetScriptState`)
+/// and stops its motions first. The manager destroys it after the step,
+/// so it puts those effects back in that order: the stops at `mark` in
+/// the deform queue, and the take's state over the reset's.
+#[derive(Debug)]
+pub struct Doomed {
+    pub id: SequenceId,
+    pub character: SharedCharacter,
+    /// The deform queue's length at the take.
+    pub mark: usize,
 }
 
 /// The manager's leftovers, shared with its sequences.
@@ -1197,6 +1225,7 @@ impl GfScript {
                         sc.room,
                         sc.characters,
                         sc.leftovers,
+                        sc.deforms,
                         self.bind_mode,
                         self.field_55,
                         snap.template_name.unwrap_or_default(),
@@ -2564,14 +2593,9 @@ impl ScriptManager {
                 at += 1;
             }
             // A take-over during the step destroyed those own scripts.
-            let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
-            for d in doomed {
-                if let Some(p) = self.sequences.iter().position(|(i, _)| *i == d) {
-                    let (_, mut sequence) = self.sequences.remove(p);
-                    sequence.release(cx.host);
-                    if p < at {
-                        at -= 1;
-                    }
+            for p in self.destroy_doomed(cx.host) {
+                if p < at {
+                    at -= 1;
                 }
             }
         }
@@ -2631,10 +2655,50 @@ impl ScriptManager {
     /// (a sequence played by the room or a character): stopped and taken
     /// out.
     pub fn reap(&mut self, host: &mut dyn SequenceHost) {
-        let doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
-        for d in doomed {
-            self.destroy_sequence(d, host);
+        let _ = self.destroy_doomed(host);
+    }
+
+    /// The own scripts the take-overs let go, destroyed as the reference
+    /// destroys them inside the take (`Doomed`): each one's deform
+    /// commands (its DEFORMABLE's motion stops) moved back to the take's
+    /// place in the queue, the light group, layer and render mode the
+    /// character had before the teardown (what the taking script set)
+    /// kept, and the take's state put over the reset's (no self-update,
+    /// state 1). The positions the destroyed sequences had, in order.
+    fn destroy_doomed(&mut self, host: &mut dyn SequenceHost) -> Vec<usize> {
+        let mut doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
+        let mut removed = Vec::new();
+        for n in 0..doomed.len() {
+            let Some(p) = self.sequences.iter().position(|(i, _)| *i == doomed[n].id) else {
+                continue;
+            };
+            let kept = {
+                let c = doomed[n].character.borrow();
+                (c.light_group, c.layer, c.render_mode)
+            };
+            let before = self.deforms.borrow().len();
+            let (_, mut sequence) = self.sequences.remove(p);
+            sequence.release(host);
+            removed.push(p);
+            let mark = doomed[n].mark.min(before);
+            let moved = {
+                let mut queue = self.deforms.borrow_mut();
+                let stops: Vec<_> = queue.drain(before..).collect();
+                let count = stops.len();
+                queue.splice(mark..mark, stops);
+                count
+            };
+            for later in &mut doomed[n + 1..] {
+                if later.mark >= mark {
+                    later.mark += moved;
+                }
+            }
+            let mut c = doomed[n].character.borrow_mut();
+            (c.light_group, c.layer, c.render_mode) = kept;
+            c.no_update = true;
+            c.script_state = 1;
         }
+        removed
     }
 
     /// The characters deleted with their sequences, whose bodies the
