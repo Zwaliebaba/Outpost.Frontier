@@ -410,7 +410,7 @@ pub(crate) fn tick_room_scene(
     for (_, done) in host.update_camera_moves(dt as f32) {
         run_callback(done, controller, server, host);
     }
-    host.update_rooms(server.db(), &*controller);
+    host.update_rooms(server.db(), &*controller, dt);
     // `FRoomRuntime::Update`'s start script selects its character inside
     // the update (`RoomControlRunStartScript`).
     send_obj_selects(server, host);
@@ -614,7 +614,7 @@ mod tests {
             self.selects.push(key);
             vec![notify]
         }
-        fn update_rooms(&mut self, _: &LocationDb, _: &dyn RoomSource) {
+        fn update_rooms(&mut self, _: &LocationDb, _: &dyn RoomSource, _: f64) {
             self.events.push("rooms".into());
             self.selects.push(9);
         }

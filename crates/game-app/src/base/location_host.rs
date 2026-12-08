@@ -42,7 +42,9 @@ use super::room_data::{Frame, RoomData};
 use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
+use super::scene_components::{
+    CameraWrite, DeformCommand, MotionCommand, ScriptArch, SharedPool, SoundCommand,
+};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
     runtime_player_ship, runtime_player_ship_summary,
@@ -965,6 +967,12 @@ impl ClientLocationHost<'_> {
         }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
+        // `FCharacterObject::Update` walks nothing with the OBJECTS or the
+        // CHARACTERS option off.
+        let walks = self.ui.as_deref_mut().is_none_or(|ui| {
+            ui.services.game_option(GAME_OPT_OBJECTS) != 0
+                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
+        });
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
         };
@@ -1004,6 +1012,11 @@ impl ClientLocationHost<'_> {
                         engine.stop_character_motion(body, handle);
                     }
                     self.character_info.release(script);
+                }
+                Some(MotionCommand::Advance { seconds }) => {
+                    if walks {
+                        engine.walk_character(c.body, seconds);
+                    }
                 }
             }
         }
@@ -2211,7 +2224,7 @@ impl LocationHost for ClientLocationHost<'_> {
             scene.update_instance(Some(instance), 2);
         }
     }
-    fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
+    fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource, dt: f64) {
         let requested: Vec<u32> = self
             .runtimes
             .iter()
@@ -2322,6 +2335,17 @@ impl LocationHost for ClientLocationHost<'_> {
             for character in &characters {
                 let before = character.borrow().own_script;
                 update_character(character, options_on, self.sequences, &mut cx);
+                // Then its body walked by the frame's time, in order with
+                // what the restarted script asked of it.
+                if options_on && let Some(body) = character.borrow().lod.body {
+                    self.sequences.deforms.borrow_mut().push(DeformCommand {
+                        body,
+                        pos: None,
+                        orient: None,
+                        height: None,
+                        motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
+                    });
+                }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
                 // made spawned (a live one's `RestartCurrent` spawns
                 // nothing).

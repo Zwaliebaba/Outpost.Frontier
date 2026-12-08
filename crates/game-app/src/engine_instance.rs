@@ -230,6 +230,9 @@ pub trait InstanceEngine {
     }
     /// `IDeformable::DestroyHandle` (slot 10): the body's playback stopped.
     fn stop_character_motion(&mut self, _body: DeformableId, _handle: u32) {}
+    /// `FCharacterObject::Update`'s walk of the body by `dt` seconds
+    /// ([`neuron_client::engine::Engine::walk_character`]).
+    fn walk_character(&mut self, _body: DeformableId, _dt: f32) {}
     /// The room the frames that follow draw
     /// ([`neuron_client::engine::Engine::set_room_scene`]).
     fn set_room_scene(&mut self, _scene: neuron_client::engine::RoomScene) {}
@@ -281,6 +284,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
         self.destroy_deformable_motion(body, handle);
+    }
+    fn walk_character(&mut self, body: DeformableId, dt: f32) {
+        let _ = EngineInstances::walk_character(self, body, dt);
     }
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(EngineInstances::scene_handle(self))
@@ -386,6 +392,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
         self.destroy_deformable_motion(body, handle);
+    }
+    fn walk_character(&mut self, body: DeformableId, dt: f32) {
+        let _ = Engine::walk_character(self, body, dt);
     }
     fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
         Engine::set_room_scene(self, scene);

@@ -286,8 +286,9 @@ pub trait LocationHost {
     /// runtime, 0 included).
     fn publish_room_scene(&mut self, _room: u32) {}
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
-    /// tick, over the rooms' server state and data.
-    fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource) {}
+    /// tick, over the rooms' server state and data; the room objects that
+    /// update themselves take the frame's `dt` seconds.
+    fn update_rooms(&mut self, _db: &LocationDb, _rooms: &dyn RoomSource, _dt: f64) {}
     /// `FRoomRuntime::Update`'s flashlights: with `[EFFECTS]` on and
     /// `FLASHLIGHTS` above 0, every room's flashlights advanced by `dt`.
     fn update_flashlights(&mut self, _dt: f32) {}
