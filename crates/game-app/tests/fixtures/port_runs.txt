@@ -84,7 +84,7 @@ port-la1   mission_launch.txt     la1  loaded      -
 # port-o1b is PT10's Mission 1A after the player's release (mission_fight.txt), from the saveit
 # autosave o1 leaves: judged to its load's dump, the rest reported (port_run_reports.txt).
 port-o1b   mission_fight.txt      o1b  loaded      -
-# port-o1c is PT10's Mission 1A from the w_tutorialsave autosave o1b leaves to the mission's end
+# port-o1c is PT10's Mission 1A from the w_tutorialsave autosave o1b leaves to the ambush
 # (mission_convoy.txt): judged to its load's dump, the rest reported (port_run_reports.txt).
 port-o1c   mission_convoy.txt     o1c  loaded      -
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
