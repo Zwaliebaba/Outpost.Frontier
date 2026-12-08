@@ -29,6 +29,8 @@
 #include "win_factory.h"      // WinFactoryCreate (the routine)
 #include "win3d_immediate.h"
 #include "win3d_render.h"     // Win3DApplyCamera (the routine)
+#include "oracle_json.h"      // Oracle instrumentation (P0.5, PT20)
+#include "oracle_mode.h"      // Oracle instrumentation (P0.5, PT20)
 
 #include "common_cobject.h"   // CObject, CSimple, CShip
 #include "common_csys.h"      // EulerMatrix, Matrix
@@ -1924,6 +1926,34 @@ void HUD_Receiver::UpdateSlot(FCommSlot* Slot, float Dt)
     }
 }
 
+// Oracle instrumentation (P0.5, PT20): one layout record per comm Dispatch takes: its slot (a, the
+// player's; b, the others'), the message's ids, the way it went (invalid voice, cancelled,
+// chatter, head or noportrait), the costume's emptiness and the letterbox the branch read
+// (IsLetterboxVisible, with its amount and target).
+static void OracleOnCommDispatch(HUD_Receiver const* Receiver, FCommSlot const* Slot,
+                                 FCommMessage const* Msg, char const* Way)
+{
+    if (!OracleModeActive())
+        return;
+    bool const bNoCostume = Msg->SenderCostume.PartIds[0] == 0 && Msg->SenderCostume.PartIds[1] == 0 &&
+                            Msg->SenderCostume.PartIds[2] == 0 && Msg->SenderCostume.PartIds[3] == 0 &&
+                            Msg->SenderCostume.AccessoryCount == 0;
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "commdispatch");
+    J.Str("slot", Slot == &Receiver->SlotA ? "a" : "b");
+    J.Uint("sender", Msg->Sender);
+    J.Uint("receiver", Msg->Receiver);
+    J.Uint("voice", Msg->VoiceId);
+    J.Uint("caption", Msg->CaptionIds);
+    J.Str("way", Way);
+    J.Bool("nocostume", bNoCostume);
+    J.Bool("letterbox", IsLetterboxVisible());
+    J.Float("lbamount", GetLetterboxAmount());
+    J.Float("lbtarget", GetLetterboxTarget());
+    OracleWriteRecord(kOracleLayout, J.Finish());
+}
+
 void HUD_Receiver::Dispatch(FCommSlot* Slot, FCommMessage* Msg)
 {
     // .
@@ -1932,6 +1962,7 @@ void HUD_Receiver::Dispatch(FCommSlot* Slot, FCommMessage* Msg)
     {
         FDUMP(0x100002, "%s(%d) : *** WARNING: invalid VOICE id (%u) attempted to speak\n",
               kHudCommCpp, 0x934, Msg->VoiceId);
+        OracleOnCommDispatch(this, Slot, Msg, "invalid"); // Oracle instrumentation (P0.5, PT20)
         return;
     }
     Msg->Attenuation = 0.0f;
@@ -1945,6 +1976,7 @@ void HUD_Receiver::Dispatch(FCommSlot* Slot, FCommMessage* Msg)
         if (SenderObject == nullptr)
         {
             CommCancelled(Msg);
+            OracleOnCommDispatch(this, Slot, Msg, "cancelled"); // Oracle instrumentation (P0.5, PT20)
             return;
         }
         if (!IsPlayerObjRwId(Msg->Sender))
@@ -1994,6 +2026,7 @@ void HUD_Receiver::Dispatch(FCommSlot* Slot, FCommMessage* Msg)
                 else if (Distance > MaxDist)
                 {
                     CommCancelled(Msg);
+            OracleOnCommDispatch(this, Slot, Msg, "cancelled"); // Oracle instrumentation (P0.5, PT20)
                     return;
                 }
                 else
@@ -2016,6 +2049,7 @@ void HUD_Receiver::Dispatch(FCommSlot* Slot, FCommMessage* Msg)
         // someone else's chatter, positional, no window.
         FCommChannel* const Channel = Slot->Channel;
         Channel->Reset();
+        OracleOnCommDispatch(this, Slot, Msg, "chatter"); // Oracle instrumentation (P0.5, PT20)
         Channel->Play(Msg, false, false, true, &Channel->CompleteSender, &Channel->CompleteReceiver,
                       &Channel->CompleteMsgId);
         Channel->Linger = Msg->Linger;
@@ -2040,11 +2074,13 @@ void HUD_Receiver::Dispatch(FCommSlot* Slot, FCommMessage* Msg)
         CObject* const ReceiverObject = CommObjectOf(Msg->Receiver);
         Channel->Appearance(SenderObject, ReceiverObject, Msg->SenderCostume, Msg->CaptionIds,
                             Profile, this);
+        OracleOnCommDispatch(this, Slot, Msg, "head"); // Oracle instrumentation (P0.5, PT20)
         Channel->Play(Msg, false, true, false, &Channel->CompleteSender, &Channel->CompleteReceiver,
                       &Channel->CompleteMsgId);
         Channel->Linger = Msg->Linger;
         return;
     }
+    OracleOnCommDispatch(this, Slot, Msg, "noportrait"); // Oracle instrumentation (P0.5, PT20)
     Slot->Channel->PlayNoPortrait(Msg, !bLetterbox);
 }
 
