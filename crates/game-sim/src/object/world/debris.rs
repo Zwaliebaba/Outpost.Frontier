@@ -165,11 +165,15 @@ impl World {
             .is_some()
         {
             while let Some(child) = self.scene.related_instance(Some(instance), 1, None) {
+                // A child with children of its own stays linked once they
+                // are collected, and is asked for again: then it is a leaf.
+                let leaf = self.scene.related_instance(Some(child), 1, None).is_none();
                 let before = self.scene.instance_parent(Some(child));
                 self.collect_pieces(child, max, pieces);
-                // A child that stayed linked would loop for ever; the
+                // A leaf that stayed linked would loop for ever; the
                 // reference's every leaf is detached, so this only guards.
-                if self.scene.instance_parent(Some(child)) == before
+                if leaf
+                    && self.scene.instance_parent(Some(child)) == before
                     && self.scene.related_instance(Some(instance), 1, None) == Some(child)
                 {
                     break;
