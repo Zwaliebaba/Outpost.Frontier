@@ -313,6 +313,9 @@ pub struct OracleScript {
     ai_rows: Vec<AiRow>,
     /// Each ship's last `ai` record's key.
     last_ai: std::collections::BTreeMap<u32, AiKey>,
+    /// PT31: `aiframes`' window, its first frame and its length: every
+    /// frame in it writes every ship's `ai` record.
+    ai_frames: (u32, u32),
     /// `ai.jsonl`.
     ai: Vec<String>,
 }
@@ -434,6 +437,7 @@ impl OracleScript {
             destroys: Vec::new(),
             ai_rows: Vec::new(),
             last_ai: std::collections::BTreeMap::new(),
+            ai_frames: (0, 0),
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -577,7 +581,9 @@ impl OracleScript {
     fn note_ai(&mut self) {
         let mut rows = std::mem::take(&mut self.ai_rows);
         rows.sort_by_key(|r| r.id);
-        let periodic = self.frame.is_multiple_of(15);
+        let (from, count) = self.ai_frames;
+        let periodic =
+            self.frame.is_multiple_of(15) || (self.frame >= from && self.frame - from < count);
         for row in rows {
             if !periodic && self.last_ai.get(&row.id) == Some(&row.key) {
                 continue;
@@ -804,6 +810,15 @@ impl OracleScript {
                     self.scene_dumps.push(j.finish());
                 }
             }
+            // PT31: `aiframes <from> <count>`: the `ai` records of every frame
+            // from frame `from` for `count` frames.
+            "aiframes" => {
+                let usage = || "usage: aiframes <from> <count>".to_string();
+                let (from, count) = first_word(rest);
+                let from = parse_unsigned(from).ok_or_else(usage)?;
+                let count = parse_unsigned(count).ok_or_else(usage)?;
+                self.ai_frames = (from, count);
+            }
             "roomview" => {
                 // `DoRoomView(label)` (PT4): the camera pool's active slot
                 // and the player ship's instance, into the layout stream.
@@ -1027,6 +1042,21 @@ mod tests {
     /// Every ship at the first frame, in id order; then only a ship whose
     /// key changed (a throttle alone does not count) until the 15th frame,
     /// which writes every ship again.
+    #[test]
+    fn aiframes_writes_every_ship_on_every_frame_of_its_window() {
+        // The window is frames 3 and 4: an unchanged ship is written there,
+        // and not on frame 5.
+        let mut s = OracleScript::start("aiframes 3 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let mut written = Vec::new();
+        for _ in 1..=5 {
+            s.set_ai(vec![row(15, 6, 1.0)]);
+            s.frame_tick(&mut host);
+            written.push(s.ai().len());
+        }
+        assert_eq!(written, [1, 1, 2, 3, 3]);
+    }
+
     #[test]
     fn ai_records_come_on_change_and_every_15_frames() {
         let mut s = OracleScript::start("wait 100\n", "t.txt", "out");

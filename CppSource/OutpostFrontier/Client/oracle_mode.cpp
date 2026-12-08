@@ -211,6 +211,10 @@ namespace
         FILE* Files[kOracleStreamCount];
         CRITICAL_SECTION Lock;
         unsigned Frame;
+        // PT31: aiframes' window, in frames: every frame from AiFramesFrom for AiFramesCount
+        // frames writes every ship's ai record.
+        unsigned AiFramesFrom;
+        unsigned AiFramesCount;
         volatile LONG IClientSeq;
 
         std::vector<std::string> Script;
@@ -1187,6 +1191,19 @@ namespace
             WriteRoomView(Rest);
             return true;
         }
+        // PT31: `aiframes <from> <count>`: the ai records of every frame from frame <from> for
+        // <count> frames, not only every 15th and the changes.
+        if (Command == "aiframes")
+        {
+            std::string Count;
+            std::string const From = FirstWord(Rest, &Count);
+            if (!ParseUnsigned(From, &G.AiFramesFrom) || !ParseUnsigned(Count, &G.AiFramesCount))
+            {
+                *Note = "usage: aiframes <from> <count>";
+                return false;
+            }
+            return true;
+        }
         if (Command == "objview")
         {
             WriteObjView(Rest);
@@ -1898,7 +1915,8 @@ namespace
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
-        bool const bPeriodic = (G.Frame % 15u) == 0u;
+        bool const bPeriodic = (G.Frame % 15u) == 0u ||
+                               (G.Frame >= G.AiFramesFrom && G.Frame - G.AiFramesFrom < G.AiFramesCount);
         std::vector<FRow> Rows;
         int const Kind = 1;
         for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)

@@ -41,10 +41,13 @@
 # PT34: two scene records (the space camera and each object the draw looked at) at f11970 and
 # f12100, inside m01a_rev2_04.thn's shot on object 28 (requested at f11966, until _05 at f12136),
 # the waits split so space-1200 keeps its frame.
+# PT31: the ai records of every frame from f11150 to f11210 (aiframes), where o1's ships first
+# accelerate apart (id 23 from rest at about f11158, id 17 at about f11184; run 48158154750).
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
+aiframes 11150 61
 waitscreen menu 1 900
 wait 90
 
