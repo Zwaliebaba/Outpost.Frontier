@@ -531,8 +531,9 @@ impl CharacterObject {
 /// `FCharacterObject::Update`'s script part, for a character that updates
 /// itself: with the OBJECTS and CHARACTERS options on, a character a script
 /// let go (state 2) has its own script again (`RestartOwnScript`) and no
-/// more self-update. The pose's walk of the mixer, the tooltip and the
-/// cursor are D1712's.
+/// more self-update. The body's walk follows (the room's update queues it
+/// with the frame's time, the scripts' `AdvanceTime` with theirs); the
+/// tooltip and the cursor are [`update_hover`]'s (D1712).
 pub fn update_character(
     character: &SharedCharacter,
     options_on: bool,

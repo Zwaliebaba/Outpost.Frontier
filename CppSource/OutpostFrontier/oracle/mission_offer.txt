@@ -38,6 +38,9 @@
 # closed there (MissionCloseButton answers CLOSE, as in mission_popup.txt), with trees 3, 6 and 9
 # frames on (the mission-log icon's flight out), and o1's later trees follow the fight; the runs
 # after o1 start from the saveit autosave (PT10's chain).
+# PT34: two scene records (the space camera and each object the draw looked at) at f11970 and
+# f12100, inside m01a_rev2_04.thn's shot on object 28 (requested at f11966, until _05 at f12136),
+# the waits split so space-1200 keeps its frame.
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -799,7 +802,11 @@ scene continue-630
 dump space-600
 wait 300
 tree space-900
-wait 300
+wait 7
+scene pt34-11970
+wait 130
+scene pt34-12100
+wait 163
 tree space-1200
 wait 300
 tree space-1500

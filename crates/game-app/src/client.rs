@@ -4425,6 +4425,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+        core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry = space_state::enter_space(
             link,
@@ -4434,6 +4435,28 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut *core.now,
             &mut |now| loading_screen.refresh(interface, now),
         );
+        // The entry's file records: `GateTunnelIniLoad`'s `gatetunnel` (each
+        // entry loads the tunnels), then each asteroid field's and nebula's
+        // file in the system file's order.
+        let read = std::mem::take(&mut core.entry_fields.read);
+        if let Some(run) = core.oracle.as_mut() {
+            let frame = run.script.frame();
+            // The entry hands the loaded tunnels to the jumps.
+            for (i, t) in link.receiver.jumps.tunnels.iter().enumerate() {
+                run.layout
+                    .push(crate::oracle::environment::gate_tunnel_line(frame, i, t));
+            }
+            for r in &read {
+                run.layout.push(match r {
+                    crate::environment::entry::EntryFileRead::Asteroids(path, file) => {
+                        crate::oracle::environment::asteroid_field_line(frame, path, file)
+                    }
+                    crate::environment::entry::EntryFileRead::Nebula(path, file) => {
+                        crate::oracle::environment::nebula_line(frame, path, file)
+                    }
+                });
+            }
+        }
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
         }
@@ -5125,6 +5148,30 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.layout.push(crate::oracle::environment::space_dust_line(
                     frame, &camera, detail, background, &app.dust,
                 ));
+            }
+            // `StarSysUpdate`'s `nebulaupdate`, after the dust, and
+            // `SelectFieldControllers`' `spacefields`, once a frame where
+            // the reference writes one per draw pass.
+            if let Some(run) = core.oracle.as_mut() {
+                let frame = run.script.frame();
+                if let Some((camera, cut, dt)) = app.nebula_update_note.take() {
+                    run.layout
+                        .push(crate::oracle::environment::nebula_update_line(
+                            frame, camera, cut, dt,
+                        ));
+                }
+                if let Some(camera) = app.fields_note.take() {
+                    run.layout
+                        .push(crate::oracle::environment::space_fields_line(
+                            frame,
+                            camera,
+                            &app.fields,
+                            app.nebulae.as_deref().unwrap_or_default(),
+                        ));
+                }
+            } else {
+                app.nebula_update_note = None;
+                app.fields_note = None;
             }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435).

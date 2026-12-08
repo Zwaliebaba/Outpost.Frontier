@@ -603,9 +603,15 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     let options = app.field_options;
     let nebulae = app.nebulae.get_or_insert_with(Vec::new);
     if options.effects && options.nebula {
+        if !nebulae.is_empty() {
+            app.nebula_update_note = Some((pos, cut, dt));
+        }
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
         }
+    }
+    if !nebulae.is_empty() {
+        app.fields_note = Some(pos);
     }
     app.fields =
         crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range)
@@ -759,6 +765,16 @@ pub fn update_scene<T>(
         Some(None) => app.clear_next,
         None => next_clear_color(app),
     };
+    end_draw_pass(app);
+}
+
+/// The end of `SpaceObjDrawPass`, on the jump arm as on the scene's: the
+/// drawn camera's cut flag (`+0xbc`) lowered, so a cut is seen by the
+/// updates of one frame (the nebulae's fog, PT33), not by every later one.
+fn end_draw_pass(app: &mut SpaceApp) {
+    if let Some(camera) = app.cameras.active_camera_mut() {
+        camera.cut = false;
+    }
 }
 
 /// The suns' effects for the frame: each star's kept state made from what
@@ -1018,6 +1034,13 @@ pub struct SpaceApp {
     /// The last `SpaceDustUpdate`'s inputs (the camera, the detail, the
     /// background option), for the oracle's `spacedust` record.
     pub dust_note: Option<(neuron_core::math::Transform, f32, bool)>,
+    /// The nebulae's update of the frame (`StarSysUpdate`, with both
+    /// options on and nebulae listed): the camera position, its cut and
+    /// `dt`, for the oracle's `nebulaupdate` record.
+    pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The draw camera's position at the frame's `SelectFieldControllers`
+    /// with nebulae listed, for the oracle's `spacefields` record.
+    pub fields_note: Option<[f32; 3]>,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -1147,6 +1170,8 @@ impl SpaceApp {
             dust_detail: 1.0,
             dust_background: true,
             dust_note: None,
+            nebula_update_note: None,
+            fields_note: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,
@@ -2631,6 +2656,29 @@ mod tests {
         let _ = app.cameras.switch_mode(b"first_person");
         app.apply_camera_installs(&world);
         assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
+    }
+
+    /// PT33: a hard cut raises the camera's flag for the frame's updates,
+    /// and the draw pass's end lowers it.
+    #[test]
+    fn the_draw_pass_lowers_the_cameras_cut() {
+        use game_sim::object::world::WorldConfig;
+        let world = game_sim::object::World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        let _ = app.cameras.switch_mode(b"third_person");
+        app.apply_camera_installs(&world);
+        assert!(
+            app.cameras.active_camera().is_some_and(|c| c.cut),
+            "the install cuts"
+        );
+        end_draw_pass(&mut app);
+        assert!(
+            app.cameras.active_camera().is_some_and(|c| !c.cut),
+            "the draw lowers it"
+        );
     }
 
     /// `bCameraReady`'s rise drops the camera modes and docking frames asked

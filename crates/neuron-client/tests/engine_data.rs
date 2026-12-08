@@ -1966,3 +1966,77 @@ fn a_visual_effects_first_reference_loads_its_ale_and_textures() {
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(reports[0].contains("Failed to load fx\\no_such.ale"));
 }
+
+/// A character's body is its owner's to walk (`FCharacterObject::Update`,
+/// D1712): the engine's frames leave a playing character body as it is,
+/// and `walk_character` walks it by the time it is given.
+#[test]
+fn the_frame_leaves_a_character_body_to_its_owner() {
+    let data = outdir().join("data");
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(outdir().join("NeuronComponents.ini")),
+        fs::read(outdir().join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir/ has no data: nothing to load");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let meshes = [
+        Some(b"CHARACTERS\\BODIES\\br_bartender_body.dfm".to_vec()),
+        None,
+        None,
+        None,
+    ];
+    let body = engine
+        .create_character_deformable(&meshes, false)
+        .expect("the character body")
+        .id;
+    let (animations, names) = engine
+        .load_animations(b"CHARACTERS\\ANIMATIONS\\bodygenericmale.anm")
+        .expect("the body animations");
+    let played = names.iter().any(|name| {
+        engine
+            .play_deformable_animation(body, animations, name, true)
+            .is_ok_and(|id| {
+                engine
+                    .animation()
+                    .playback(id)
+                    .is_some_and(|p| !p.typed.is_empty())
+            })
+    });
+    assert!(played, "an animation binds tracks on the body");
+    let poses = |engine: &mut Engine<RecordingBackend>| -> Vec<[f32; 12]> {
+        let instance = engine.deformable_mut(body).expect("the body");
+        instance
+            .parts
+            .iter()
+            .filter_map(|p| p.lod.as_ref())
+            .flat_map(|h| h.bones.iter().map(|b| b.local))
+            .collect()
+    };
+    let before = poses(&mut engine);
+    for _ in 0..3 {
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    }
+    assert_eq!(
+        poses(&mut engine),
+        before,
+        "the frames walk no character body"
+    );
+    assert!(engine.walk_character(body, 0.25), "the playing body walks");
+    let after = poses(&mut engine);
+    assert!(
+        before.iter().zip(&after).any(|(a, b)| a != b),
+        "its owner's walk moves its bones"
+    );
+}

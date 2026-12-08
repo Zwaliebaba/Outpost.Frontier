@@ -53,6 +53,19 @@ pub struct EntryFields {
     /// take (`StarSysLoadIni`'s `snd` and `voice` preloads,
     /// [`crate::system_preloads`]).
     pub preloads: Vec<crate::star_system::Preload>,
+    /// The oracle's run is on: the files read are kept in [`Self::read`].
+    pub record: bool,
+    /// The asteroid field and nebula files read since the last take, in
+    /// order (`OracleOnAsteroidFieldRead`, `OracleOnNebulaRead`).
+    pub read: Vec<EntryFileRead>,
+}
+
+/// A file the entry read, for the oracle's `asteroidfield` and `nebula`
+/// records: its data-relative path and what it gave.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryFileRead {
+    Asteroids(Vec<u8>, super::asteroid_field::AsteroidFieldFile),
+    Nebula(Vec<u8>, NebulaFile),
 }
 
 impl Default for EntryFields {
@@ -63,6 +76,8 @@ impl Default for EntryFields {
             fields: Vec::new(),
             nebulae: Vec::new(),
             preloads: Vec::new(),
+            record: false,
+            read: Vec::new(),
         }
     }
 }
@@ -118,6 +133,13 @@ impl EntryFields {
                     let Some(s) = file.asteroids.get(i) else {
                         continue;
                     };
+                    // The field's file is read once its zone is found.
+                    if self.record && cx.universe.zones.contains_key(&create_id(&s.zone)) {
+                        self.read.push(EntryFileRead::Asteroids(
+                            s.file.clone(),
+                            super::asteroid_field::AsteroidFieldFile::load(source, &s.file),
+                        ));
+                    }
                     if let Some(field) = ClientAsteroidField::load(
                         &mut cx,
                         &s.file,
@@ -139,6 +161,10 @@ impl EntryFields {
                     // Each `[Clouds]`: constructed, `SetDetail`, then the
                     // parse's rebuild.
                     let nebula = NebulaFile::load(source, &s.file);
+                    if self.record {
+                        self.read
+                            .push(EntryFileRead::Nebula(s.file.clone(), nebula.clone()));
+                    }
                     let clouds = nebula
                         .clouds
                         .into_iter()
