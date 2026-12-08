@@ -639,12 +639,14 @@ pub struct Leftovers {
     pub spawns: Vec<SpawnNote>,
 }
 
-/// One script's spawn as the oracle's `charobj` and `gfspawn` records
-/// read it: the script file, the characters it made with their poses,
+/// One script's spawn as the oracle's `roompropload`, `engineinst`,
+/// `charobj` and `gfspawn` records read it: the script file, the props it
+/// loaded (`FObjectProp::Load`), the characters it made with their poses,
 /// and its entities' records.
 #[derive(Clone, Debug)]
 pub struct SpawnNote {
     pub script_file: Option<Vec<u8>>,
+    pub prop_loads: Vec<RuntimeProp>,
     pub made_characters: Vec<(CharacterObject, Option<Frame>)>,
     pub records: Vec<SpawnRecord>,
 }
@@ -762,6 +764,9 @@ pub struct GfScript {
     scene: Option<neuron_client::engine::SceneHandle>,
     /// The spawn's oracle records, taken before the script starts.
     pub spawn_records: Vec<SpawnRecord>,
+    /// The props the spawn loaded, as each was loaded (the oracle's
+    /// `roompropload` and `engineinst` records).
+    pub prop_loads: Vec<RuntimeProp>,
     /// The characters the spawn made, as each was made, with its root
     /// bone's world pose (the oracle's `charobj` records).
     pub made_characters: Vec<(CharacterObject, Option<Frame>)>,
@@ -1129,6 +1134,7 @@ impl GfScript {
         // `LastScene`: the last SCENE entity's object, made or not.
         let mut last_scene: Option<SharedComponent> = None;
         let file = self.script_file.clone().unwrap_or_default();
+        self.prop_loads.clear();
         self.scene = sc.cx.engine.as_deref().and_then(|e| e.scene_handle());
         for index in 0..count {
             let Some(snap) = player.entity_snap(index) else {
@@ -1393,6 +1399,7 @@ impl GfScript {
                             p.running_lights = user(b"running_lights").is_some();
                             p
                         });
+                        self.prop_loads.extend(prop.iter().cloned());
                         let instance = prop.as_ref().and_then(RuntimeProp::instance);
                         let script = prop.as_ref().and_then(|p| p.scripts.script.clone());
                         // The sequence holds it until the script's teardown
@@ -1740,6 +1747,7 @@ impl GfScript {
         self.spawned = spawned;
         sc.leftovers.borrow_mut().spawns.push(SpawnNote {
             script_file: self.script_file.clone(),
+            prop_loads: self.prop_loads.clone(),
             made_characters: self.made_characters.clone(),
             records: self.spawn_records.clone(),
         });

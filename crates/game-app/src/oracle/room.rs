@@ -238,6 +238,26 @@ pub fn room_prop_load_line(frame: u32, prop: &crate::base::room_runtime::Runtime
     j.finish()
 }
 
+/// A prop's `FObjectProp::Load` records: a PetalDB prop's (category 0,
+/// 5 or 6) `engineinst` before its `roompropload`, an archetype's after.
+#[must_use]
+pub fn prop_load_lines(frame: u32, prop: &crate::base::room_runtime::RuntimeProp) -> Vec<String> {
+    let instance = prop.loaded.as_ref().map(|l| {
+        let mesh = prop.mesh.as_deref().unwrap_or_default();
+        crate::oracle::engine::engine_instance_line(frame, mesh, l, Some(&prop.scripts), true)
+    });
+    let petal = matches!(prop.category, 0 | 5 | 6);
+    let mut out = Vec::new();
+    if petal && let Some(l) = &instance {
+        out.push(l.clone());
+    }
+    out.push(room_prop_load_line(frame, prop));
+    if !petal && let Some(l) = instance {
+        out.push(l);
+    }
+    out
+}
+
 /// The `roompads` record `FRoomShipPadTable::Build` writes: the player's
 /// pad and each pad's ships.
 #[must_use]
@@ -558,6 +578,11 @@ pub fn spawn_note_lines(
 ) -> Vec<String> {
     use crate::base::scene_components::SpawnDetail;
     let mut out = Vec::new();
+    // The spawn's prop loads come before its records (`FObjectProp::Load`
+    // inside `Spawn`).
+    for prop in &script.prop_loads {
+        out.extend(prop_load_lines(frame, prop));
+    }
     for (object, pose) in &script.made_characters {
         let pose = pose.map(|f| neuron_core::math::Transform {
             rotation: neuron_core::math::Matrix {
@@ -722,6 +747,45 @@ mod tests {
             char_load_line(8739, 15, 0, [1.0, 0.5, 2.0]),
             r#"{"frame":8739,"rec":"charload","key":15,"list":0,"pos":["3f800000","3f000000","40000000"]}"#
         );
+    }
+
+    /// `FObjectProp::Load`'s records: a PetalDB prop's instance before its
+    /// `roompropload`, an archetype's after it; none without an instance.
+    #[test]
+    fn a_prop_load_writes_its_instance_on_the_side_of_its_kind() {
+        let game = game_sim::data::config::GameData::default();
+        let frame = crate::base::room_data::Frame::IDENTITY;
+        let mut reports = game_sim::data::Reports::default();
+        let mut prop = crate::base::room_runtime::load_prop(
+            b"li_cart",
+            b"Cart_Li_Gun",
+            5,
+            &frame,
+            0,
+            &game,
+            None,
+            &mut reports,
+        );
+        assert_eq!(prop_load_lines(7, &prop).len(), 1);
+        prop.mesh = Some(b"cart.cmp".to_vec());
+        prop.loaded = Some(crate::engine_instance::LoadedInstance::default());
+        let recs = |p: &crate::base::room_runtime::RuntimeProp| -> Vec<String> {
+            prop_load_lines(7, p)
+                .iter()
+                .map(|l| {
+                    l.split("\"rec\":\"")
+                        .nth(1)
+                        .unwrap()
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(recs(&prop), ["engineinst", "roompropload"]);
+        prop.category = 2;
+        assert_eq!(recs(&prop), ["roompropload", "engineinst"]);
     }
 
     /// `playerpose`: the reference's field order, its root pose after.
