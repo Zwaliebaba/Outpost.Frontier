@@ -603,9 +603,15 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     let options = app.field_options;
     let nebulae = app.nebulae.get_or_insert_with(Vec::new);
     if options.effects && options.nebula {
+        if !nebulae.is_empty() {
+            app.nebula_update_note = Some((pos, cut, dt));
+        }
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
         }
+    }
+    if !nebulae.is_empty() {
+        app.fields_note = Some(pos);
     }
     app.fields =
         crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range)
@@ -1018,6 +1024,13 @@ pub struct SpaceApp {
     /// The last `SpaceDustUpdate`'s inputs (the camera, the detail, the
     /// background option), for the oracle's `spacedust` record.
     pub dust_note: Option<(neuron_core::math::Transform, f32, bool)>,
+    /// The nebulae's update of the frame (`StarSysUpdate`, with both
+    /// options on and nebulae listed): the camera position, its cut and
+    /// `dt`, for the oracle's `nebulaupdate` record.
+    pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The draw camera's position at the frame's `SelectFieldControllers`
+    /// with nebulae listed, for the oracle's `spacefields` record.
+    pub fields_note: Option<[f32; 3]>,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -1147,6 +1160,8 @@ impl SpaceApp {
             dust_detail: 1.0,
             dust_background: true,
             dust_note: None,
+            nebula_update_note: None,
+            fields_note: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,
