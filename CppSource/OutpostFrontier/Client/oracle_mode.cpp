@@ -116,6 +116,10 @@
 #include "gf_character_object.h"   // FCharacterObject (the clickchar command)
 #include "gf_hotspot.h"            // FHotspot::ScreenRect (the clickchar command)
 #include "room_control.h"          // GetRoomObjectList, GetRoomRuntimeRoomId (clickchar)
+#include "gf_object_ship.h"        // GfObjectShip (the roomview command)
+#include "gf_script.h"             // G_GfCameraPool (the roomview command)
+#include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
+#include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
 #include "common_csys.h"           // Csys
@@ -537,6 +541,60 @@ namespace
             else
                 J.Int("toggle", Toggle->ToggleState);
             Session(J);
+        }
+    }
+
+    // Oracle instrumentation (PT4, the owner's launch roll): the `roomview` command's record in
+    // a base (with the Gf object ship): the Gf camera pool's active slot with its position,
+    // orientation and half field of view, and the player ship's instance position and
+    // orientation; outside a base only the slot, -1.
+    void WriteRoomView(std::string const& Label)
+    {
+        FObjectShip* const Ship = GfObjectShip();
+        int const Active = Ship != nullptr ? G_GfCameraPool.ActiveIndex : -1;
+        FOracleJson J;
+        Head(J, "roomview");
+        J.Str("label", Label.c_str());
+        J.Int("slot", Active);
+        if (Active >= 0)
+        {
+            FGfCameraSlot const& Slot = G_GfCameraPool.Slots[Active];
+            J.FloatArray("cpos", Slot.Pos, 3);
+            J.FloatArray("corient", Slot.Orient, 9);
+            J.Float("fov", Slot.HalfFovXDeg);
+        }
+        if (Ship != nullptr && Ship->GetEngineInstance() != nullptr)
+        {
+            void* const Instance = Ship->GetEngineInstance();
+            J.FloatArray("ipos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+            J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+        }
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+
+    // Oracle instrumentation (PT5, the owner's still container): the `objview` command's records,
+    // one per client game object of the ManagerKind buckets 7 (loot), 9 (dynamic asteroids) and
+    // 10 (plain objects, the debris), in bucket and link order: bucket, id, the archetype's
+    // nickname id (0 without one), and the world position and orientation.
+    void WriteObjView(std::string const& Label)
+    {
+        static int const kKinds[] = {7, 9, 10};
+        for (int const Kind : kKinds)
+        {
+            for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+            {
+                CObject* const Obj = Go->GetObject();
+                Archetype::Root* const Arch = Obj != nullptr ? Obj->get_archetype() : nullptr;
+                FOracleJson J;
+                Head(J, "objview");
+                J.Str("label", Label.c_str());
+                J.Uint("bucket", static_cast<unsigned>(Kind));
+                J.Uint("id", Go->get_id());
+                J.Uint("arch", Arch != nullptr ? Arch->Nickname.Id : 0u);
+                J.FloatArray("pos", &Go->get_position().x, 3);
+                J.FloatArray("orient", &Go->get_orientation().E[0][0], 9);
+                OracleWriteRecord(kOracleLayout, J.Finish());
+            }
         }
     }
 
@@ -1076,6 +1134,23 @@ namespace
         if (Command == "shot")
         {
             Dump(Rest, false, true, "script");
+            return true;
+        }
+        // PT4: the last space scene's records (the camera and each object the draw looked
+        // at) with neither tree nor screenshot.
+        if (Command == "scene")
+        {
+            Dump(Rest, false, false, "script");
+            return true;
+        }
+        if (Command == "roomview")
+        {
+            WriteRoomView(Rest);
+            return true;
+        }
+        if (Command == "objview")
+        {
+            WriteObjView(Rest);
             return true;
         }
         if (Command == "command")

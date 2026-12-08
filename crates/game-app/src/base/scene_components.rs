@@ -134,11 +134,25 @@ fn rigid_inverse(rotation: &Matrix, position: Vector) -> neuron_core::math::Tran
 /// script's `PlayerShip` entity, the ship's frame seen from its `HpMount`
 /// hardpoint (the hardpoint's local frame inverted, times its instance's
 /// inverse transform, times the ship's); the identity without the
-/// hardpoint.
+/// hardpoint. The summary is the ship's `Visuals.Summary`
+/// (`GetHardpointSummary`), made before the loadout was attached, so the
+/// last `HpMount` of its name is the ship's own and not an attached item's
+/// (PT4); without one the ship's tree as it stands.
 #[must_use]
-pub fn ship_mount_offset(scene: &neuron_core::scene::Engine, ship: Option<InstanceId>) -> Frame {
-    let mut summary = HardpointSummary::default();
-    summary.analyze_instance(scene, ship);
+pub fn ship_mount_offset(
+    scene: &neuron_core::scene::Engine,
+    summary: Option<&HardpointSummary>,
+    ship: Option<InstanceId>,
+) -> Frame {
+    let analyzed;
+    let summary = if let Some(s) = summary {
+        s
+    } else {
+        let mut s = HardpointSummary::default();
+        s.analyze_instance(scene, ship);
+        analyzed = s;
+        &analyzed
+    };
     let Some(index) = summary.find_name(b"HpMount") else {
         return Frame::IDENTITY;
     };
@@ -1441,7 +1455,7 @@ impl Compound {
 
     /// The instance's world pose (`GetInstancePosition`,
     /// `GetInstanceOrientation`).
-    fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+    pub(crate) fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
         let scene = self.scene.as_ref()?;
         let p = scene.instance_position(self.instance);
         let o = scene.instance_orientation(self.instance);
@@ -2514,7 +2528,7 @@ mod tests {
     fn the_ship_mount_offset_and_its_inverse_frame() {
         let mut scene = neuron_core::scene::Engine::new();
         scene.add_component(Box::new(neuron_core::scene::Hardpoints::new()));
-        assert_eq!(ship_mount_offset(&scene, None), Frame::IDENTITY);
+        assert_eq!(ship_mount_offset(&scene, None, None), Frame::IDENTITY);
         let rotation = Matrix {
             m: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
         };

@@ -230,6 +230,20 @@ impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>> {
         (self.screenshot)(name).ok()
     }
+    fn instance_pose(
+        &mut self,
+        instance: neuron_core::scene::InstanceId,
+    ) -> Option<([f32; 3], [f32; 9])> {
+        let scene = self.engine.as_deref()?.scene_handle();
+        let p = scene.instance_position(Some(instance));
+        let r = scene.instance_orientation(Some(instance)).m;
+        Some((
+            [p.x, p.y, p.z],
+            [
+                r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2],
+            ],
+        ))
+    }
     #[cfg(windows)]
     fn post_key(&mut self, vk: u32) -> bool {
         neuron_client::platform::window::post_key(vk)
@@ -986,8 +1000,8 @@ impl<C: Clock> ClientCore<'_, C> {
         let cli = self.session.is_some().then(|| self.weapon_data().cli);
         let world = self.session.as_deref().map(|s| s.world_ref());
         let space_system = self.player_star_system();
-        // In space, the player's ship's position (`GetPlayerObjRW`).
-        let player_position = if docked {
+        // In space, the player's ship's pose (`GetPlayerObjRW`).
+        let player_pose = if docked {
             None
         } else {
             self.link.as_ref().zip(world).and_then(|(link, world)| {
@@ -995,9 +1009,38 @@ impl<C: Clock> ClientCore<'_, C> {
                     .receiver
                     .objects
                     .find(link.receiver.player.character_id, 1)?;
-                crate::objects::ObjectView::pose(world, object).map(|p| p.position)
+                crate::objects::ObjectView::pose(world, object).map(|p| (p.position, p.orientation))
             })
         };
+        let player_position = player_pose.map(|(position, _)| position);
+        let player_base = self.player_base_id();
+        // The navigation map's route records as
+        // `BestPathWaypointResolvePosition` answers them.
+        let route_positions: Vec<Option<(neuron_core::math::Vector, u32)>> =
+            match (self.link.as_mut(), world) {
+                (Some(link), Some(world)) => {
+                    let player = &mut link.receiver.player;
+                    let places = crate::best_path::WorldPlaces {
+                        world,
+                        objects: &link.receiver.objects,
+                        system: space_system,
+                    };
+                    player.best_paths.first().map_or_else(Vec::new, |route| {
+                        route
+                            .waypoints
+                            .iter()
+                            .map(|wp| {
+                                crate::best_path::resolve_position(
+                                    wp,
+                                    &mut player.base_resolver,
+                                    &places,
+                                )
+                            })
+                            .collect()
+                    })
+                }
+                _ => Vec::new(),
+            };
         let frame = crate::neuronet::panel_sources::PanelFrame {
             data: world.map(|w| w.data()),
             source: world.and_then(|w| w.data_source()),
@@ -1018,6 +1061,9 @@ impl<C: Clock> ClientCore<'_, C> {
                 .as_ref()
                 .and_then(|l| l.receiver.login.char_select.as_ref())
                 .map_or(-1, |c| c.rep_instance.cast_signed()),
+            player_base,
+            player_pose,
+            route_positions: &route_positions,
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
@@ -1034,6 +1080,14 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        // In space, the ship's target's id for the map's blink.
+        self.panel_inputs.borrow_mut().navmap.target_id = if docked {
+            0
+        } else {
+            crate::hud::target::player_target(ui)
+                .flatten()
+                .map_or(0, |view| view.id)
+        };
         crate::neuronet::navmap::refresh_input(ui, &self.panel_inputs.borrow().navmap);
     }
 
@@ -3284,6 +3338,19 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             &mut core.oracle_fire,
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
+        let room_ship = room_view.as_ref().and_then(|_| {
+            core.location_parts
+                .runtimes
+                .values()
+                .find_map(crate::base::script_sequence::runtime_player_ship)
+                .flatten()
+        });
+        let obj_views = if run.script.upcoming("objview") {
+            oracle_obj_views(core.link.as_ref(), core.session.as_deref())
+        } else {
+            Vec::new()
+        };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         let oracle_frame = core.frame;
@@ -3329,7 +3396,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 in_transition,
                 server_tick_paused,
                 gates: None,
+                room_ship,
                 serve: Some(&mut serve),
+                room_view: room_view.clone(),
+                obj_views: obj_views.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
             });
@@ -5093,8 +5163,12 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     cx.core.knowledge_map = None;
     cx.core.panel_sources.free_infocard_map();
     story_star_reset(cx);
-    // `NnMissionMessageDestroy`, last.
+    // `NnMissionMessageDestroy`, last: a window that paused the game
+    // resumes it in its destructor, so its `ResumePausedClientSounds` is
+    // made here, before what the caller does next (PT24: at the exit no
+    // frame follows to apply it).
     cx.destroy_mission_message();
+    apply_sound_pauses(cx);
 }
 
 /// `StoryStarReset`: the queue (unless kept) and the banner.
@@ -5871,4 +5945,70 @@ fn apply_flash_fades(
             FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
+}
+
+/// The oracle's `roomview` state (PT4) in a base: the Gf camera pool's
+/// active slot and the player ship's instance while a script's
+/// `PlayerShip` compound drives it; none in space.
+fn oracle_room_view(
+    parts: &crate::base::location_host::LocationParts,
+    base: u32,
+) -> Option<crate::oracle::script::RoomView> {
+    if base == 0 {
+        return None;
+    }
+    let pool = parts.sequences.pool.borrow();
+    let camera = usize::try_from(pool.active)
+        .ok()
+        .and_then(|a| pool.slots.get(a))
+        .map(|s| (s.pos, s.orient, s.half_fov_x));
+    let ship = parts
+        .sequences
+        .sequences()
+        .flat_map(|(_, s)| s.entries.iter())
+        .filter_map(|e| e.script.as_ref())
+        .find_map(|script| script.player_ship_pose());
+    Some(crate::oracle::script::RoomView {
+        slot: pool.active,
+        camera,
+        ship,
+    })
+}
+
+/// The oracle's `objview` objects (PT5): the client objects of buckets 7
+/// (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in
+/// bucket and link order, with their world pose from the shared world.
+fn oracle_obj_views(
+    link: Option<&ClientLink<LocalClientEnd>>,
+    session: Option<&dyn Session>,
+) -> Vec<crate::oracle::script::ObjView> {
+    use crate::objects::ClientObjectKind;
+    let (Some(link), Some(session)) = (link, session) else {
+        return Vec::new();
+    };
+    let world = session.world_ref();
+    let mut out = Vec::new();
+    for kind in [
+        ClientObjectKind::Loot,
+        ClientObjectKind::DynamicAsteroid,
+        ClientObjectKind::Object,
+    ] {
+        for (_, o) in link.receiver.objects.bucket(kind) {
+            let Some(w) = o.handle.and_then(|h| world.get(h)) else {
+                continue;
+            };
+            let p = w.engine.position;
+            let m = &w.engine.orientation.m;
+            out.push(crate::oracle::script::ObjView {
+                bucket: kind.bucket(),
+                id: o.id,
+                arch: o.archetype,
+                pos: [p.x, p.y, p.z],
+                orient: [
+                    m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+                ],
+            });
+        }
+    }
+    out
 }

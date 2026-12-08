@@ -592,6 +592,9 @@ mod controls {
                         bits(scale)
                     ),
                 ),
+                MeshPass::Render { flags } => {
+                    ev(log, &format!("\"ev\":\"render\",\"flags\":{flags}"));
+                }
                 MeshPass::Direct { .. } => panic!("no case draws a z-clear pass"),
             }
         }

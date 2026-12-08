@@ -9,6 +9,8 @@
 #include "common_misc.h"  // malloc_strcpy / malloc_strfree, SpaceflightLocationID
 #include "common_server.h" // IServer::RTCDone / MissionResponse
 #include "neuroncomponents.h"
+#include "oracle_json.h" // Oracle instrumentation (PT6b)
+#include "oracle_mode.h" // Oracle instrumentation (PT6b)
 #include "fade_to_black.h"
 #include "gameflow.h"
 #include "gf_character_object.h" // FCharacterObject (slot 3, deleting dtor)
@@ -35,6 +37,7 @@
 #include "scenescript_iface.h"
 
 #include <math.h>
+#include <stdint.h> // intptr_t, oracle instrumentation (PT6b)
 #include <string.h>
 
 FGfScriptManager G_GfScriptManager;
@@ -1060,6 +1063,23 @@ void FGfScriptSequence::StopPlayback(unsigned char bArg)
         NeuronRuntime::Deform->SetPosePos(PlayerDeformInstance, &PlayerCsys.Pos.x);
         NeuronRuntime::Deform->SetPoseOri(PlayerDeformInstance, &PlayerCsys.Orient);
         PlayerCharacter->SetFloat1C(PlayerField64);
+        if (OracleModeActive()) // Oracle instrumentation (PT6b)
+        {
+            FOracleJson J;
+            J.Uint("frame", OracleFrameNumber());
+            J.Str("rec", "playerpose");
+            J.Str("script", "");
+            J.Str("actor", "");
+            J.Str("call", "restore");
+            J.FloatArray("value", &PlayerCsys.Pos.x, 3);
+            void* const Instance = PlayerCharacter->GetEngineInstance();
+            if (Instance != reinterpret_cast<void*>(static_cast<intptr_t>(-1)))
+            {
+                J.FloatArray("pos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+                J.FloatArray("orient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+            }
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
     }
 
     if (bLetterbox != 0 && !bMoved)

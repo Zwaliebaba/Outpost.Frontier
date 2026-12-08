@@ -577,6 +577,7 @@ fn navmap_input(dir: &Path, data: &GameData, base_id: u32, frame: u32) -> NavMap
         route_generation: 0,
         system: None,
         object_visits: Vec::new(),
+        ..NavMapInput::default()
     }
 }
 
@@ -1574,6 +1575,9 @@ fn the_clients_panel_sources_give_the_compared_inputs() {
             single_player: true,
             vibes: None,
             player_vibe: -1,
+            player_base: 0,
+            player_pose: None,
+            route_positions: &[],
         },
         &mut inputs,
     );
