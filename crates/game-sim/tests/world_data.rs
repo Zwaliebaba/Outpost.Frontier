@@ -325,6 +325,58 @@ fn a_turret_is_collected_after_its_barrel() {
     assert_eq!(names[barrel + 1], b"li_smlturret_turret_lod1");
 }
 
+/// `CArchGroup::Destroy`'s `AttachDamageObjs(Owner, ParentDamageObjs())`
+/// on the client's explosion of an equipped object
+/// (`FClientEquippedObj::Slot1b0`): every separable group destroyed
+/// attaches its `dmg_obj` caps at their `dmg_hp`, each an object of its
+/// own, so the shatter after it collects them whole after the hull's parts.
+/// o1's `dm_elite` escorts (`MSN01a_Donau_Escort`) shatter into 11 pieces
+/// in the C++ client: the hull's 8 and its three caps.
+#[test]
+fn an_exploded_ships_damage_caps_shatter_with_its_hull() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"rh01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::new(1000.0, 0.0, 1000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let _ = world.client_explode_equipped(ship);
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    let archetypes: Vec<u32> = pieces
+        .iter()
+        .map(|&p| world.get(p).map_or(0, |o| o.archetype))
+        .collect();
+    assert_eq!(pieces.len(), 11, "{archetypes:?}");
+    let hull = create_id(b"dm_elite");
+    assert!(
+        archetypes[..8].iter().all(|&a| a == hull),
+        "the hull's parts first"
+    );
+    // In the C++ client's order (run 48040545443's `shatter` records).
+    assert_eq!(
+        archetypes[8..],
+        [
+            create_id(b"dm_elite_dmg_port_wing_cap"),
+            create_id(b"dm_elite_dmg_starboard_wing_cap"),
+            create_id(b"dm_elite_dmg_tail_cap"),
+        ],
+        "then the three caps"
+    );
+    for &p in &pieces[8..] {
+        assert!(world.object_radius_r(p).0 > 0.0, "a cap has a radius");
+    }
+}
+
 #[test]
 fn a_simple_object_spawns_with_a_body() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {

@@ -1812,8 +1812,11 @@ impl World {
             g.debris_type,
             g.separation_explosion,
         );
+        let (dmg_objs, group_dmg_objs) = (g.dmg_objs.clone(), g.group_dmg_objs.clone());
         g.state = GroupState::Destroyed;
         let root = root?;
+        // `AttachDamageObjs(Owner, ParentDamageObjs())`, whatever the fate.
+        self.attach_damage_objs(h, h, &dmg_objs);
         match fate {
             // Outside single player the separated group's parts go in place
             // until the server's split comes with P6 (D1083).
@@ -1838,6 +1841,8 @@ impl World {
                     inertia: inertia.map(Vector::from_words),
                 };
                 let piece = self.split_instance(h, root, parms)?;
+                // `AttachDamageObjs(DestroyedObj, GroupDamageObjs())`.
+                self.attach_damage_objs(h, piece, &group_dmg_objs);
                 if let Some(g) = self
                     .objects
                     .get_mut(h)
@@ -1875,6 +1880,114 @@ impl World {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// `CArchGroup::AttachDamageObjs(target, list)` (`common_carchgroup.cpp:
+    /// 96-153`): each entry whose hardpoint is on `target`'s instance tree
+    /// and not yet marked on the group's owner `owner` (its
+    /// `attached_damage_objs`) is marked, and its `[Simple]` archetype's
+    /// model becomes an object of its own (`CObject::Alloc(ClassObject)`,
+    /// `create_instance`, `open`) whose `DpConnect` is joined to the
+    /// hardpoint (`ConnectHardpoints`). When the join holds, the object gets
+    /// a body (the archetype's mass, the default damping, collisions on,
+    /// `target`'s collision group) merged into `target`'s (`PhySys::Attach`).
+    /// An entry whose archetype the data does not have is passed over (the
+    /// reference reads through the null), and one whose join fails makes
+    /// no object (the reference's is left unconnected and unlisted).
+    pub(crate) fn attach_damage_objs(
+        &mut self,
+        owner: ObjHandle,
+        target: ObjHandle,
+        list: &[crate::data::archetype::eq_obj::DamageObj],
+    ) {
+        for info in list {
+            let Some(root) = self.objects.get(target).and_then(|o| o.engine.instance) else {
+                return;
+            };
+            let name = self.strings.get(info.hardpoint).to_vec();
+            let Some((parent, _)) = self.find_hardpoint(Some(root), &name) else {
+                continue;
+            };
+            let Some(eq) = self
+                .objects
+                .get_mut(owner)
+                .and_then(|o| o.equipped.as_deref_mut())
+            else {
+                return;
+            };
+            if !eq.attached_damage_objs.insert(info.hardpoint) {
+                continue;
+            }
+            let Some(simple) = self.data.archetypes.simples.get(&info.arch).cloned() else {
+                continue;
+            };
+            let path = self.strings.get(simple.da_archetype).to_vec();
+            let Some(model) = self.create_scene_instance(&path) else {
+                continue;
+            };
+            if !super::spawn::connect_attached_hardpoints(
+                &mut self.scene,
+                parent,
+                neuron_core::hash::name_crc32(&name),
+                model,
+                neuron_core::hash::name_crc32(b"DpConnect"),
+            ) {
+                self.scene.destroy_instance(model);
+                continue;
+            }
+            self.scene.update_instance(Some(model), 0);
+            let system = self.objects.get(target).map_or(0, |o| o.physical.system);
+            let mut physical = crate::object::Physical {
+                system,
+                ..crate::object::Physical::default()
+            };
+            for i in self.instance_tree(Some(model)) {
+                let (_, crc) = self.scene.instance_name(Some(i));
+                physical.part_map.push(crate::object::PartMapEntry {
+                    part_id: crc,
+                    instance: Some(i),
+                    shield_part: false,
+                });
+            }
+            let (orientation, position) = self.instance_frame(Some(model));
+            let obj = crate::object::Object {
+                kind: crate::object::ObjectKind::Object,
+                archetype: info.arch,
+                arch_mass: simple.mass,
+                engine: crate::object::EngineObject {
+                    instance: Some(model),
+                    orientation,
+                    position,
+                    ..crate::object::EngineObject::default()
+                },
+                physical,
+                simple: crate::object::Simple::default(),
+                equipped: None,
+                data: crate::object::KindData::Object,
+                dead: false,
+                transit: None,
+            };
+            let h = self.insert(system, obj);
+            let constants = self.physics.constants().clone();
+            let group = self
+                .body(target)
+                .and_then(|(s, b)| self.physics.world(s).map(|w| w.collision_group(b)))
+                .unwrap_or_default();
+            let parms = neuron_core::physics::CreateParms {
+                mass: simple.mass,
+                linear_damping: constants.default_linear_damping,
+                angular_damping: constants.default_angular_damping,
+                name: group,
+                enable_collisions: true,
+                inertia: None,
+            };
+            self.build_body(h, parms, None, false);
+            if let (Some((_, parent_body)), Some((_, child))) = (self.body(target), self.body(h))
+                && let Some(world) = self.physics.world_mut(system)
+            {
+                world.attach(parent_body, child);
+            }
         }
     }
 
