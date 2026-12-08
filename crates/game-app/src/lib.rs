@@ -633,228 +633,356 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let _ = writeln!(out, "timing: {line}");
         }
     };
-    loop {
-        // UpdateClientTiming.
-        cx.core.clock.update(true, 0, || {
-            std::thread::sleep(std::time::Duration::from_millis(1))
-        });
-        // The oracle's step: at least 1/30 s, reported exactly (the clock's
-        // oracle frame).
-        let dt = cx.core.clock.frame_time_capped();
-        let frame_ms = cx.core.clock.frame_timestamp_ms();
-        mark(&mut timer, 0);
-        // PumpMessages through GameApp's router.
-        if let Some(w) = window.as_mut() {
-            let (cursor, wheel, buttons) = w
-                .with_mouse(|m, _| {
-                    let (x, y, _) = m.cursor();
-                    ((x, y), m.wheel(), m.buttons())
-                })
-                .unwrap_or_default();
-            cx.core.mouse_buttons = buttons;
-            let mut ime = w.ime();
-            cx.core.publish_script_events();
-            let pumped = {
-                let route = input_router::KeyRoute {
-                    events: &cx.core.events,
-                    keymap: &cx.core.keymap,
-                    held: &mut cx.core.held_keys,
-                };
-                // The windows' requests, served as each dispatch returns
-                // (decision O70), from the client's other fields.
-                let mut parts = client::RequestParts {
-                    link: &mut cx.core.link,
-                    session: &mut cx.core.session,
-                    now: &mut *cx.core.now,
-                    nn_screen_up: &mut cx.core.nn_screen_up,
-                    cursor_drawn: &mut cx.core.cursor_drawn,
-                    clock: &mut cx.core.clock,
-                    multiplayer: cx.core.multiplayer,
-                    scan_notice: &mut cx.core.scan_notice,
-                    scan_notice_good: cx.core.scan_notice_good,
-                    story_star: &mut cx.core.story_star,
-                    nn_main_button: cx.core.nn_main_button,
-                    nn_arrival_text: cx.core.nn_arrival_text,
-                    space: states.space_app(),
-                    hud_fires: &mut cx.core.hud_fires,
-                    status_toggles: &mut cx.core.status_toggles,
-                    services: &cx.core.services,
-                    events: &cx.core.events,
-                    location: (cx.core.location.current_base, cx.core.location.current_room),
-                    nn_voice_requests: &mut cx.core.nn_voice_requests,
-                    rand: &mut cx.core.location_parts.rand,
-                    ship_packages: &mut cx.core.ship_packages,
-                    panel_inputs: &cx.core.panel_inputs,
-                };
-                let mut serve = |ui: &mut neuron_client::ui::tree::Ui,
-                                 fx: Option<&mut dyn fx_host::FxHost>,
-                                 request: Box<dyn std::any::Any>| {
-                    parts.serve(ui, fx, request);
-                };
-                let mut router = input_router::GameRouter::new(
-                    &mut cx.interface,
-                    &mut ime,
-                    route,
-                    cursor,
-                    wheel,
-                )
-                .serving(&mut serve);
-                let pumped = w.pump_routed(&mut router);
-                let events = match &pumped {
-                    Pump::Events(events) | Pump::Quit(_, events) => events,
-                };
-                for event in events {
-                    router.window_event(event);
-                }
-                pumped
-            };
-            // The sounds' pause or resume the dispatches' requests asked for.
-            client::apply_sound_pauses(&mut cx);
-            cx.core.apply_script_events();
-            // `TakeClientScreenShot` for each `USER_SCREEN_SHOT` the
-            // dispatches took: the frame last presented.
-            let shots = std::mem::take(&mut cx.core.events.borrow_mut().main.screen_shots);
-            if shots > 0 {
-                let pictures = known_folder::pictures();
-                let mut shoot = cx.interface.screenshotter();
-                for _ in 0..shots {
-                    let _ = screen_shots.take(pictures.as_deref(), &mut shoot);
-                }
-            }
-            match pumped {
-                Pump::Quit(code, _) => {
-                    writeln!(out, "quit ({code})")?;
-                    report_timing(
-                        &timer,
-                        &mut out,
-                        cx.core.oracle.as_ref().map(|r| r.out.as_path()),
-                    );
-                    if let Some(line) = cx
-                        .interface
-                        .audio_device()
-                        .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
-                    {
-                        writeln!(out, "{line}")?;
+    let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
+        loop {
+            // UpdateClientTiming.
+            cx.core.clock.update(true, 0, || {
+                std::thread::sleep(std::time::Duration::from_millis(1))
+            });
+            // The oracle's step: at least 1/30 s, reported exactly (the clock's
+            // oracle frame).
+            let dt = cx.core.clock.frame_time_capped();
+            let frame_ms = cx.core.clock.frame_timestamp_ms();
+            mark(&mut timer, 0);
+            // PumpMessages through GameApp's router.
+            if let Some(w) = window.as_mut() {
+                let (cursor, wheel, buttons) = w
+                    .with_mouse(|m, _| {
+                        let (x, y, _) = m.cursor();
+                        ((x, y), m.wheel(), m.buttons())
+                    })
+                    .unwrap_or_default();
+                cx.core.mouse_buttons = buttons;
+                let mut ime = w.ime();
+                cx.core.publish_script_events();
+                let pumped = {
+                    let route = input_router::KeyRoute {
+                        events: &cx.core.events,
+                        keymap: &cx.core.keymap,
+                        held: &mut cx.core.held_keys,
+                    };
+                    // The windows' requests, served as each dispatch returns
+                    // (decision O70), from the client's other fields.
+                    let mut parts = client::RequestParts {
+                        link: &mut cx.core.link,
+                        session: &mut cx.core.session,
+                        now: &mut *cx.core.now,
+                        nn_screen_up: &mut cx.core.nn_screen_up,
+                        cursor_drawn: &mut cx.core.cursor_drawn,
+                        clock: &mut cx.core.clock,
+                        multiplayer: cx.core.multiplayer,
+                        scan_notice: &mut cx.core.scan_notice,
+                        scan_notice_good: cx.core.scan_notice_good,
+                        story_star: &mut cx.core.story_star,
+                        nn_main_button: cx.core.nn_main_button,
+                        nn_arrival_text: cx.core.nn_arrival_text,
+                        space: states.space_app(),
+                        hud_fires: &mut cx.core.hud_fires,
+                        status_toggles: &mut cx.core.status_toggles,
+                        services: &cx.core.services,
+                        events: &cx.core.events,
+                        location: (cx.core.location.current_base, cx.core.location.current_room),
+                        nn_voice_requests: &mut cx.core.nn_voice_requests,
+                        rand: &mut cx.core.location_parts.rand,
+                        ship_packages: &mut cx.core.ship_packages,
+                        panel_inputs: &cx.core.panel_inputs,
+                    };
+                    let mut serve =
+                        |ui: &mut neuron_client::ui::tree::Ui,
+                         fx: Option<&mut dyn fx_host::FxHost>,
+                         request: Box<dyn std::any::Any>| {
+                            parts.serve(ui, fx, request);
+                        };
+                    let mut router = input_router::GameRouter::new(
+                        &mut cx.interface,
+                        &mut ime,
+                        route,
+                        cursor,
+                        wheel,
+                    )
+                    .serving(&mut serve);
+                    let pumped = w.pump_routed(&mut router);
+                    let events = match &pumped {
+                        Pump::Events(events) | Pump::Quit(_, events) => events,
+                    };
+                    for event in events {
+                        router.window_event(event);
                     }
-                    return finish(&mut states, &mut cx, &mut out);
-                }
-                Pump::Events(events) => {
-                    if events.contains(&WindowEvent::CloseRequested)
-                        && let Some(w) = window.take()
-                    {
-                        w.destroy();
+                    pumped
+                };
+                // The sounds' pause or resume the dispatches' requests asked for.
+                client::apply_sound_pauses(&mut cx);
+                cx.core.apply_script_events();
+                // `TakeClientScreenShot` for each `USER_SCREEN_SHOT` the
+                // dispatches took: the frame last presented.
+                let shots = std::mem::take(&mut cx.core.events.borrow_mut().main.screen_shots);
+                if shots > 0 {
+                    let pictures = known_folder::pictures();
+                    let mut shoot = cx.interface.screenshotter();
+                    for _ in 0..shots {
+                        let _ = screen_shots.take(pictures.as_deref(), &mut shoot);
                     }
                 }
-            }
-        } else if let Pump::Quit(code, _) = pump() {
-            // The window is gone: the queue still has to see WM_QUIT.
-            writeln!(out, "quit ({code})")?;
-            report_timing(
-                &timer,
-                &mut out,
-                cx.core.oracle.as_ref().map(|r| r.out.as_path()),
-            );
-            if let Some(line) = cx
-                .interface
-                .audio_device()
-                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
-            {
-                writeln!(out, "{line}")?;
-            }
-            return finish(&mut states, &mut cx, &mut out);
-        }
-
-        // TickClientFrame: the oracle's tick, the interface update, the
-        // local server and the state's update; the state's draw is the
-        // engine's frame after it (its interface update already ran).
-        mark(&mut timer, 1);
-        frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
-        mark(&mut timer, 2);
-        if cx.core.quit_posted {
-            report_timing(
-                &timer,
-                &mut out,
-                cx.core.oracle.as_ref().map(|r| r.out.as_path()),
-            );
-            if let Some(line) = cx
-                .interface
-                .audio_device()
-                .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
-            {
-                writeln!(out, "{line}")?;
-            }
-            return finish(&mut states, &mut cx, &mut out);
-        }
-        // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
-        // quit): the window goes as on a close request, and the next pump
-        // sees WM_QUIT.
-        // The engine's and the window's applies of the options the
-        // preferences' `SetPerfOptionValue` moved.
-        let applies = std::mem::take(&mut cx.core.services.borrow_mut().perf_applies);
-        for (index, value) in applies {
-            apply_engine_option(&mut cx.interface, window.as_mut(), index, value);
-        }
-        // `SetRenderModeWithFallback(g_client.window, &Mode)` for each mode
-        // the preferences window set (`TryApplyVideoMode`): `g_display`
-        // with the mode's size and depth through `RenderMgrCreateBuffers`
-        // (the current mode again when the device cannot make it), the
-        // window's layout (before the buffers in full screen, after them
-        // windowed), the engine's new buffers, gamma, viewport, fonts and
-        // interface surface, `g_display`, and the current state's `Resize`.
-        for asked in std::mem::take(&mut cx.core.video_modes) {
-            let wanted = startup_config::DisplayMode {
-                width: asked.width.cast_unsigned(),
-                height: asked.height.cast_unsigned(),
-                color_bpp: asked.color_bpp,
-                ..taken
-            };
-            let Some(made) = render_mode::create_buffers(&wanted, desktop)
-                .or_else(|| render_mode::create_buffers(&taken, desktop))
-            else {
-                continue;
-            };
-            let mode = DisplayMode {
-                width: made.width,
-                height: made.height,
-                fullscreen: made.fullscreen,
-            };
-            let layout = |window: &mut Option<Window>| {
-                if let Some(w) = window.as_mut()
-                    && let Err(e) = w.apply(mode)
+                match pumped {
+                    Pump::Quit(code, _) => {
+                        writeln!(out, "quit ({code})")?;
+                        report_timing(
+                            &timer,
+                            &mut out,
+                            cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+                        );
+                        if let Some(line) = cx
+                            .interface
+                            .audio_device()
+                            .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                        {
+                            writeln!(out, "{line}")?;
+                        }
+                        return finish(&mut states, &mut cx, &mut out);
+                    }
+                    Pump::Events(events) => {
+                        if events.contains(&WindowEvent::CloseRequested)
+                            && let Some(w) = window.take()
+                        {
+                            w.destroy();
+                        }
+                    }
+                }
+            } else if let Pump::Quit(code, _) = pump() {
+                // The window is gone: the queue still has to see WM_QUIT.
+                writeln!(out, "quit ({code})")?;
+                report_timing(
+                    &timer,
+                    &mut out,
+                    cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+                );
+                if let Some(line) = cx
+                    .interface
+                    .audio_device()
+                    .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
                 {
-                    eprintln!("the window's layout for the new mode failed: {e}");
+                    writeln!(out, "{line}")?;
                 }
-            };
-            if made.fullscreen {
-                layout(&mut window);
+                return finish(&mut states, &mut cx, &mut out);
             }
-            cx.interface.set_display_mode(mode);
-            if !made.fullscreen {
-                layout(&mut window);
+
+            // TickClientFrame: the oracle's tick, the interface update, the
+            // local server and the state's update; the state's draw is the
+            // engine's frame after it (its interface update already ran).
+            mark(&mut timer, 1);
+            frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
+            mark(&mut timer, 2);
+            if cx.core.quit_posted {
+                report_timing(
+                    &timer,
+                    &mut out,
+                    cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+                );
+                if let Some(line) = cx
+                    .interface
+                    .audio_device()
+                    .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                {
+                    writeln!(out, "{line}")?;
+                }
+                return finish(&mut states, &mut cx, &mut out);
             }
-            taken = made;
-            cx.core.perf_display = Some(render_mode::perf_display(&taken));
-            cx.core.preferences.display = nn_preferences::DisplayMode {
-                width: taken.width.cast_signed(),
-                height: taken.height.cast_signed(),
-                color_bpp: taken.color_bpp,
+            // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
+            // quit): the window goes as on a close request, and the next pump
+            // sees WM_QUIT.
+            // The engine's and the window's applies of the options the
+            // preferences' `SetPerfOptionValue` moved.
+            let applies = std::mem::take(&mut cx.core.services.borrow_mut().perf_applies);
+            for (index, value) in applies {
+                apply_engine_option(&mut cx.interface, window.as_mut(), index, value);
+            }
+            // `SetRenderModeWithFallback(g_client.window, &Mode)` for each mode
+            // the preferences window set (`TryApplyVideoMode`): `g_display`
+            // with the mode's size and depth through `RenderMgrCreateBuffers`
+            // (the current mode again when the device cannot make it), the
+            // window's layout (before the buffers in full screen, after them
+            // windowed), the engine's new buffers, gamma, viewport, fonts and
+            // interface surface, `g_display`, and the current state's `Resize`.
+            for asked in std::mem::take(&mut cx.core.video_modes) {
+                let wanted = startup_config::DisplayMode {
+                    width: asked.width.cast_unsigned(),
+                    height: asked.height.cast_unsigned(),
+                    color_bpp: asked.color_bpp,
+                    ..taken
+                };
+                let Some(made) = render_mode::create_buffers(&wanted, desktop)
+                    .or_else(|| render_mode::create_buffers(&taken, desktop))
+                else {
+                    continue;
+                };
+                let mode = DisplayMode {
+                    width: made.width,
+                    height: made.height,
+                    fullscreen: made.fullscreen,
+                };
+                let layout = |window: &mut Option<Window>| {
+                    if let Some(w) = window.as_mut()
+                        && let Err(e) = w.apply(mode)
+                    {
+                        eprintln!("the window's layout for the new mode failed: {e}");
+                    }
+                };
+                if made.fullscreen {
+                    layout(&mut window);
+                }
+                cx.interface.set_display_mode(mode);
+                if !made.fullscreen {
+                    layout(&mut window);
+                }
+                taken = made;
+                cx.core.perf_display = Some(render_mode::perf_display(&taken));
+                cx.core.preferences.display = nn_preferences::DisplayMode {
+                    width: taken.width.cast_signed(),
+                    height: taken.height.cast_signed(),
+                    color_bpp: taken.color_bpp,
+                };
+                states.resize_current(
+                    &mut cx,
+                    taken.width.cast_signed(),
+                    taken.height.cast_signed(),
+                );
+            }
+            if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
+                && let Some(w) = window.take()
+            {
+                w.destroy();
+            }
+            // The intro menu entered a state this frame: the C++ returns before
+            // `BeginClientRenderFrame`, so the frame is neither drawn nor
+            // presented and the screen keeps the frame before it.
+            let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
+            if std::mem::take(&mut cx.core.skip_frame_draw) {
+                let counters = cx.interface.device().backend.counters();
+                let presented = cx.core.loading_screen.presented;
+                let loading_frames = presented.wrapping_sub(loading_frames_seen);
+                loading_frames_seen = presented;
+                end_frame(
+                    &mut timer,
+                    &mut out,
+                    cx.core.frame,
+                    counters,
+                    false,
+                    loading_frames,
+                );
+                continue;
+            }
+            let mut input = FrameInput {
+                delta_seconds: dt,
+                frame_ms,
+                mouse: None,
+                ui_input: Vec::new(),
+                ui_updated: true,
+                sounds_ticked,
+                // The states tick the material animations where the C++'s do.
+                materials_ticked_by_states: true,
+                fade: None,
+                clear: None,
             };
-            states.resize_current(
-                &mut cx,
-                taken.width.cast_signed(),
-                taken.height.cast_signed(),
-            );
-        }
-        if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
-            && let Some(w) = window.take()
-        {
-            w.destroy();
-        }
-        // The intro menu entered a state this frame: the C++ returns before
-        // `BeginClientRenderFrame`, so the frame is neither drawn nor
-        // presented and the screen keeps the frame before it.
-        let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
-        if std::mem::take(&mut cx.core.skip_frame_draw) {
+            // The current state's effects (the space state's
+            // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
+            // states' frames are the plain ones.
+            // The space state's active camera, else the still one.
+            let mut scene_camera = states.scene_camera();
+            // `GameCameraClear`: the space camera's colour, with the letterbox
+            // showing the bars black.
+            input.clear =
+                states
+                    .scene_clear_color()
+                    .map(|colour| neuron_client::engine::CameraClear {
+                        colour,
+                        letterbox: cx.core.cinema.letterbox.visible(),
+                    });
+            // `DrawFade(camera)` after the interface: the space state's (with the
+            // space camera) and the base's (with the room camera), the two
+            // states that step the fade, while the server's tick runs.
+            input.fade = scene_camera
+                .as_mut()
+                .filter(|_| !cx.core.clock.server_tick_paused())
+                .map(|camera| neuron_client::engine::FadeOverlay {
+                    colour: cx.core.cinema.fade.colour,
+                    level: cx.core.cinema.fade.level,
+                    rect: Some(camera.viewport()),
+                });
+            // With the client's objects the effects follow (the session's
+            // world, read only, beside the borrowed engine).
+            let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+            let tunnel = cx.core.link.as_ref().and_then(|l| {
+                l.receiver
+                    .jumps
+                    .player_tunnel(l.receiver.player.character_id)
+            });
+            let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+                l.receiver
+                    .jumps
+                    .player_in_tunnel(l.receiver.player.character_id)
+                    .is_some()
+            });
+            let view = cx
+                .core
+                .session
+                .as_deref()
+                .map(|s| s.world_ref() as &dyn crate::objects::ObjectView);
+            let mut space = states
+                .scene_effects()
+                .map(|effects| match (client_objects, view) {
+                    (Some(objects), Some(view)) => {
+                        space_effects::Frame::Objects(space_effects::SpaceScene {
+                            effects,
+                            objects,
+                            view,
+                            tunnel,
+                            in_tunnel,
+                        })
+                    }
+                    _ => space_effects::Frame::Free(effects),
+                });
+            let scene = space.as_mut();
+            let mouse = window
+                .as_mut()
+                .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
+            let frame_camera: &mut dyn neuron_client::render::appearance::Camera =
+                match scene_camera.as_mut() {
+                    Some(c) => c,
+                    None => &mut camera,
+                };
+            // The oracle mode rasterizes only a frame a screenshot may read
+            // (D1295): one whose next two ticks may take one (two, for a next
+            // frame that is not drawn). The rest of the frame runs as ever, so
+            // its records and `rand` draws stay.
+            let rasterize = cx
+                .core
+                .oracle
+                .as_ref()
+                .is_none_or(|r| r.script.shot_within(2));
+            cx.interface.device().rasterize = rasterize;
+            let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
+            cx.interface.device().rasterize = true;
+            // `OracleOnEffectWalk`: the walk's particle effects join the
+            // scene's records the next dump writes (D2036).
+            if let Some(effects) = states.scene_effects() {
+                let notes = effects.particles.notes.take();
+                if let Some(run) = cx.core.oracle.as_mut() {
+                    let at = run.script.frame();
+                    for note in notes.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::effect_walk_line(at, note));
+                    }
+                    effects.particles.notes = Some(Vec::new());
+                }
+            }
+            // The audio device's failed calls, the first of each (the console
+            // is the only place they show).
+            if let Some(device) = cx.interface.audio_device_mut() {
+                for line in device.take_failure_reports() {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            mark(&mut timer, 3);
             let counters = cx.interface.device().backend.counters();
             let presented = cx.core.loading_screen.presented;
             let loading_frames = presented.wrapping_sub(loading_frames_seen);
@@ -864,156 +992,58 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 &mut out,
                 cx.core.frame,
                 counters,
-                false,
+                rasterize,
                 loading_frames,
             );
-            continue;
-        }
-        let mut input = FrameInput {
-            delta_seconds: dt,
-            frame_ms,
-            mouse: None,
-            ui_input: Vec::new(),
-            ui_updated: true,
-            sounds_ticked,
-            // The states tick the material animations where the C++'s do.
-            materials_ticked_by_states: true,
-            fade: None,
-            clear: None,
-        };
-        // The current state's effects (the space state's
-        // `SpaceEffectsDrawFrame`) in the frame's draw phase; the other
-        // states' frames are the plain ones.
-        // The space state's active camera, else the still one.
-        let mut scene_camera = states.scene_camera();
-        // `GameCameraClear`: the space camera's colour, with the letterbox
-        // showing the bars black.
-        input.clear = states
-            .scene_clear_color()
-            .map(|colour| neuron_client::engine::CameraClear {
-                colour,
-                letterbox: cx.core.cinema.letterbox.visible(),
-            });
-        // `DrawFade(camera)` after the interface: the space state's (with the
-        // space camera) and the base's (with the room camera), the two
-        // states that step the fade, while the server's tick runs.
-        input.fade = scene_camera
-            .as_mut()
-            .filter(|_| !cx.core.clock.server_tick_paused())
-            .map(|camera| neuron_client::engine::FadeOverlay {
-                colour: cx.core.cinema.fade.colour,
-                level: cx.core.cinema.fade.level,
-                rect: Some(camera.viewport()),
-            });
-        // With the client's objects the effects follow (the session's
-        // world, read only, beside the borrowed engine).
-        let client_objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
-        let tunnel = cx.core.link.as_ref().and_then(|l| {
-            l.receiver
-                .jumps
-                .player_tunnel(l.receiver.player.character_id)
-        });
-        let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
-            l.receiver
-                .jumps
-                .player_in_tunnel(l.receiver.player.character_id)
-                .is_some()
-        });
-        let view = cx
-            .core
-            .session
-            .as_deref()
-            .map(|s| s.world_ref() as &dyn crate::objects::ObjectView);
-        let mut space = states
-            .scene_effects()
-            .map(|effects| match (client_objects, view) {
-                (Some(objects), Some(view)) => {
-                    space_effects::Frame::Objects(space_effects::SpaceScene {
-                        effects,
-                        objects,
-                        view,
-                        tunnel,
-                        in_tunnel,
-                    })
+            // Every space effect goes through the walk: an engine-made effect
+            // in a space frame is neither stepped nor drawn (D1405). Warned
+            // whenever the count rises from the frame before; an oracle run
+            // fails on it, and a debug build stops.
+            let rose = report.unowned_effects > warned_unowned;
+            warned_unowned = report.unowned_effects;
+            if rose {
+                let text = format!(
+                    "WARNING: {} engine-made effect(s) in a space frame are neither stepped nor drawn (D1405)",
+                    report.unowned_effects
+                );
+                writeln!(out, "{text}")?;
+                if cx.core.oracle.is_some() {
+                    return Err(failure(text));
                 }
-                _ => space_effects::Frame::Free(effects),
-            });
-        let scene = space.as_mut();
-        let mouse = window
-            .as_mut()
-            .map(|w| w as &mut dyn neuron_client::engine::FrameMouse);
-        let frame_camera: &mut dyn neuron_client::render::appearance::Camera =
-            match scene_camera.as_mut() {
-                Some(c) => c,
-                None => &mut camera,
-            };
-        // The oracle mode rasterizes only a frame a screenshot may read
-        // (D1295): one whose next two ticks may take one (two, for a next
-        // frame that is not drawn). The rest of the frame runs as ever, so
-        // its records and `rand` draws stay.
-        let rasterize = cx
-            .core
-            .oracle
-            .as_ref()
-            .is_none_or(|r| r.script.shot_within(2));
-        cx.interface.device().rasterize = rasterize;
-        let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
-        cx.interface.device().rasterize = true;
-        // `OracleOnEffectWalk`: the walk's particle effects join the
-        // scene's records the next dump writes (D2036).
-        if let Some(effects) = states.scene_effects() {
-            let notes = effects.particles.notes.take();
-            if let Some(run) = cx.core.oracle.as_mut() {
-                let at = run.script.frame();
-                for note in notes.iter().flatten() {
-                    run.script
-                        .scene_record(oracle::environment::effect_walk_line(at, note));
-                }
-                effects.particles.notes = Some(Vec::new());
             }
-        }
-        // The audio device's failed calls, the first of each (the console
-        // is the only place they show).
-        if let Some(device) = cx.interface.audio_device_mut() {
-            for line in device.take_failure_reports() {
-                writeln!(out, "{line}")?;
-            }
-        }
-        mark(&mut timer, 3);
-        let counters = cx.interface.device().backend.counters();
-        let presented = cx.core.loading_screen.presented;
-        let loading_frames = presented.wrapping_sub(loading_frames_seen);
-        loading_frames_seen = presented;
-        end_frame(
-            &mut timer,
-            &mut out,
-            cx.core.frame,
-            counters,
-            rasterize,
-            loading_frames,
-        );
-        // Every space effect goes through the walk: an engine-made effect
-        // in a space frame is neither stepped nor drawn (D1405). Warned
-        // whenever the count rises from the frame before; an oracle run
-        // fails on it, and a debug build stops.
-        let rose = report.unowned_effects > warned_unowned;
-        warned_unowned = report.unowned_effects;
-        if rose {
-            let text = format!(
-                "WARNING: {} engine-made effect(s) in a space frame are neither stepped nor drawn (D1405)",
-                report.unowned_effects
+            debug_assert_eq!(
+                report.unowned_effects, 0,
+                "engine-made effects in a space frame (D1405)"
             );
-            writeln!(out, "{text}")?;
-            if cx.core.oracle.is_some() {
-                return Err(failure(text));
+            if let Some(e) = cx.interface.device().backend.errors.first() {
+                return Err(failure(format!("renderer: {e}")));
             }
         }
-        debug_assert_eq!(
-            report.unowned_effects, 0,
-            "engine-made effects in a space frame (D1405)"
-        );
-        if let Some(e) = cx.interface.device().backend.errors.first() {
-            return Err(failure(format!("renderer: {e}")));
+    }));
+    match looped {
+        Ok(result) => result,
+        // Port only: an oracle run that panics writes its files with what
+        // it recorded so far, so the crash's frames can be compared, then
+        // unwinds as before.
+        Err(panic) => {
+            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(run) = cx.core.oracle.as_mut() {
+                    run.take_draws();
+                }
+                let iclient = cx.core.iclient_lines();
+                cx.core
+                    .oracle
+                    .as_ref()
+                    .map(|run| (run.write(&iclient), run.out.clone()))
+            }));
+            if let Ok(Some((result, dir))) = written {
+                let _ = writeln!(
+                    out,
+                    "oracle: {} written after a panic ({result:?})",
+                    dir.display()
+                );
+            }
+            std::panic::resume_unwind(panic)
         }
     }
 }

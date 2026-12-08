@@ -33,7 +33,7 @@ use neuron_core::math::{Matrix, Transform, Vector};
 
 use crate::cli_arch::CliArchDb;
 use crate::effect_arch::{EffectArch, EffectArchDb};
-use crate::effect_spawn::{Placement, SpawnOptions, create_one_shot};
+use crate::effect_spawn::{Companion, Placement, SpawnOptions, create_one_shot};
 use crate::objects::{ClientObjects, GameobjKey};
 use crate::space_effects::{ObjectEffects, SpaceEffects};
 
@@ -134,7 +134,18 @@ pub struct HitEffects {
     /// bit 0 a hull hit, bit 1 a shield hit, until the HUD camera watching
     /// it takes them (`HudCameraUpdateShake`).
     pub ship_hits: BTreeMap<game_sim::object::ObjHandle, u8>,
+    /// Each object's three surface hits (`FClientGameobj::HitEffects`):
+    /// a new one takes a slot from the oldest, and the object's end stops
+    /// the rest ([`HitEffects::prune_surface`]).
+    pub surface: BTreeMap<GameobjKey, [Option<Companion>; SURFACE_SLOTS]>,
 }
+
+/// `kHitEffectSlotCount`.
+const SURFACE_SLOTS: usize = 3;
+
+/// `kHitEffectReplaceCeiling`: a slot is replaced only for a run time
+/// left strictly below it.
+const SURFACE_REPLACE_CEILING: f32 = 100.0;
 
 impl HitEffects {
     /// The bits `ship` holds for the shake, cleared
@@ -378,7 +389,9 @@ impl HitEffects {
                 ..arch.clone()
             };
             let normal = neuron_core::math::inverse_rotate(&object_frame(o), hit.normal);
-            attach_at(key, hit, &visual, normal, cx);
+            if let Some(effect) = attach_at(key, hit, &visual, normal, true, cx) {
+                self.keep_surface(key, effect, cx);
+            }
         }
         if let Some(sound) = arch.snd_effect {
             self.slot_1b4(key, hit.source, sound, hit.point, cx);
@@ -446,6 +459,85 @@ impl HitEffects {
         }
     }
 
+    /// `SpawnSurfaceHitEffect`'s slot for the started `effect`: the first
+    /// empty or dying one, else the one whose run time left is lowest
+    /// below [`SURFACE_REPLACE_CEILING`], else the first; its old effect is
+    /// stopped and released.
+    fn keep_surface(&mut self, key: GameobjKey, effect: Companion, cx: &mut HitCx<'_>) {
+        let slots = self.surface.entry(key).or_default();
+        let particle = |slot: &Option<Companion>| {
+            slot.as_ref()
+                .and_then(|c| c.particle)
+                .and_then(|id| cx.effects.particles.get(id))
+        };
+        let mut chosen = 0;
+        let mut best = SURFACE_REPLACE_CEILING;
+        for (i, slot) in slots.iter().enumerate() {
+            let Some(p) = particle(slot) else {
+                chosen = i;
+                break;
+            };
+            if p.base.dead() {
+                chosen = i;
+                break;
+            }
+            if p.run_time < best {
+                best = p.run_time;
+                chosen = i;
+            }
+        }
+        if let Some(mut old) = slots[chosen].take() {
+            let host = ObjectEffects {
+                objects: cx.objects,
+                view: cx.world,
+                lod: None,
+                fields: None,
+            };
+            old.arm_stop(cx.effects, &host, cx.fx);
+            old.clear(cx.effects, cx.fx);
+        }
+        slots[chosen] = Some(effect);
+    }
+
+    /// `~FClientGameobj`'s three hit effects: those of an object no longer
+    /// in the client's records are stopped and released. One whose object
+    /// the world removed first is put in the world where the last walk saw
+    /// it before its stop's freeze (D1416).
+    pub fn prune_surface(
+        &mut self,
+        objects: &ClientObjects,
+        view: &dyn crate::objects::ObjectView,
+        effects: &mut SpaceEffects,
+        fx: &mut dyn crate::fx_host::FxHost,
+    ) {
+        let gone: Vec<GameobjKey> = self
+            .surface
+            .keys()
+            .copied()
+            .filter(|k| objects.get(*k).is_none())
+            .collect();
+        let host = ObjectEffects {
+            objects,
+            view,
+            lod: None,
+            fields: None,
+        };
+        for key in gone {
+            let Some(slots) = self.surface.remove(&key) else {
+                continue;
+            };
+            for mut effect in slots.into_iter().flatten() {
+                if let Some(p) = effect.particle.and_then(|id| effects.particles.get_mut(id))
+                    && !p.base.watching(&host)
+                {
+                    p.base.detach_at_last_world();
+                }
+                effect.arm_stop(effects, &host, fx);
+                effect.clear(effects, fx);
+            }
+        }
+    }
+
     /// The voices of objects the client no longer has are released.
     pub fn prune(&mut self, objects: &ClientObjects, fx: &mut dyn crate::fx_host::FxHost) {
         self.voices.retain(|key, voices| {
@@ -498,7 +590,7 @@ fn spawn_splash_hit(
         r(e(n.y) * e(scale) - e(incoming.y)),
         r(e(n.z) * e(scale) - e(incoming.z)),
     );
-    attach_at(key, &hit.surface(), arch, direction, cx);
+    let _ = attach_at(key, &hit.surface(), arch, direction, false, cx);
 }
 
 /// The struck object's transform (`CObject::get_transform`).
@@ -508,17 +600,17 @@ fn object_frame(o: &game_sim::object::Object) -> Transform {
 
 /// A one-shot of `arch` attached to the struck object at the hit point
 /// in its frame, turned by `BuildHitEffectTransform` along the
-/// object-space `direction`.
+/// object-space `direction`; with `keep`, the started effect is returned
+/// with its references for the object's slots.
 fn attach_at(
     key: GameobjKey,
     hit: &SurfaceHit,
     arch: &EffectArch,
     direction: Vector,
+    keep: bool,
     cx: &mut HitCx<'_>,
-) {
-    let Some(o) = cx.world.get(hit.target) else {
-        return;
-    };
+) -> Option<Companion> {
+    let o = cx.world.get(hit.target)?;
     let frame = object_frame(o);
     let local_point = neuron_core::math::inverse_transform(&frame, hit.point);
     let local = build_hit_effect_transform(o.engine.orientation, direction, local_point);
@@ -532,7 +624,7 @@ fn attach_at(
         lod: None,
         fields: None,
     };
-    let _ = create_one_shot(
+    create_one_shot(
         cx.effects,
         cx.db,
         arch,
@@ -543,10 +635,11 @@ fn attach_at(
         },
         None,
         cx.options,
-        false,
+        keep,
         &host,
         cx.fx,
-    );
+    )
+    .flatten()
 }
 
 /// `BuildHitEffectTransform`: `GetDirectionMatrix` on the object's world

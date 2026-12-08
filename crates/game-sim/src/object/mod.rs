@@ -375,6 +375,9 @@ pub struct Equipped {
     pub cloak_percent: f32,
     /// The explosion bounding sphere cache.
     pub explosion_sphere: Option<(f32, Vector)>,
+    /// +0xbc the hardpoints a damage object has been attached to
+    /// (`is_damaged_obj_attached`, `attaching_damaged_obj`).
+    pub attached_damage_objs: std::collections::BTreeSet<crate::data::string_cache::CacheString>,
 }
 
 /// The per-kind data.

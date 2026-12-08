@@ -157,7 +157,10 @@ impl SpaceEffects {
     /// The lists of objects that are gone (`live` answers false) are
     /// cleared (`~FClientGameobj`'s `CliEffectListClear(list, none)`: every
     /// node stopped and released) and dropped. An effect on an instance of
-    /// an object the world no longer has is detached first (D1416).
+    /// an object the world no longer has is detached first (D1416). So is
+    /// any other effect left on an instance of a gone object, such as a
+    /// splash one-shot (`CliCreateEffectOneShot` on the struck object, in
+    /// no list), whose freeze would otherwise find no object (D1404).
     pub fn prune_object_lists(
         &mut self,
         live: &dyn Fn(u32) -> bool,
@@ -172,6 +175,31 @@ impl SpaceEffects {
             .collect();
         for watch in gone {
             self.clear_object_list(watch, host, fx);
+        }
+        let orphaned = |base: &neuron_client::render::effects::set::EffectBase| {
+            base.instance != -1 && base.watch.is_some_and(|w| !live(w)) && !base.watching(host)
+        };
+        let particles: Vec<_> = self
+            .particles
+            .iter()
+            .filter(|(_, p)| orphaned(&p.base))
+            .map(|(id, _)| id)
+            .collect();
+        for id in particles {
+            if let Some(p) = self.particles.get_mut(id) {
+                p.base.detach_at_last_world();
+            }
+        }
+        let beams: Vec<_> = self
+            .beams
+            .iter()
+            .filter(|(_, b)| orphaned(&b.base))
+            .map(|(id, _)| id)
+            .collect();
+        for id in beams {
+            if let Some(b) = self.beams.get_mut(id) {
+                b.base.detach_at_last_world();
+            }
         }
     }
 
@@ -1064,6 +1092,54 @@ impl crate::environment::dust::DustEffects for DustFx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host whose objects are all gone.
+    struct NoObjects;
+
+    impl EffectHost for NoObjects {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, _watch: u32) -> bool {
+            false
+        }
+    }
+
+    /// D1416: a one-shot left on an instance of an object that is gone (no
+    /// list holds it, as a splash on a struck missile) is put in the world
+    /// where the last walk saw it, so its freeze finds no instance; an
+    /// effect watching a live record is left alone.
+    #[test]
+    fn a_gone_objects_one_shot_is_put_in_the_world() {
+        let mut effects = SpaceEffects::default();
+        let mut orphan = ParticleEffect::new(13);
+        let seen = Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            Vector::new(1.0, 2.0, 3.0),
+        );
+        orphan.base.attach(Some(338), 2110, Transform::IDENTITY);
+        orphan.base.last_world = Some(seen);
+        let orphan = effects.particles.insert(orphan);
+        let mut kept = ParticleEffect::new(13);
+        kept.base.attach(Some(7), 12, Transform::IDENTITY);
+        let kept = effects.particles.insert(kept);
+        effects.prune_object_lists(&|w| w == 7, &NoObjects, &mut crate::fx_host::no_fx());
+        let base = &effects.particles.get(orphan).expect("the one-shot").base;
+        assert_eq!((base.instance, base.watch), (-1, None));
+        assert_eq!(base.local.translation, seen.translation);
+        let base = &effects.particles.get(kept).expect("the live one").base;
+        assert_eq!((base.instance, base.watch), (12, Some(7)));
+        // Its freeze now finds nothing to recurse on.
+        effects
+            .particles
+            .get_mut(orphan)
+            .expect("the one-shot")
+            .base
+            .freeze_to_world(&NoObjects);
+    }
 
     #[test]
     fn the_walk_reads_the_type_table() {
