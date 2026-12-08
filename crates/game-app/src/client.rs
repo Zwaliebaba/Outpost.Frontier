@@ -493,6 +493,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// no pausing window in the tree since this was set, and the dump log
     /// has said so ([`ClientContext::note_unexplained_pause`]).
     pub unexplained_pause_logged: bool,
+    /// Port only (PT9/PT45): the frames have run with the client timing's
+    /// pause held since this was set, and the dump log has said so.
+    pub timing_pause_logged: bool,
     /// The sound listener (`GetClientSoundListenerObject`, the active
     /// space camera) as the last space frame left it: its orientation's
     /// nine floats, then its position. The comm's voices pan by it.
@@ -705,6 +708,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 multiplayer: false,
                 nn_screen_up: false,
                 unexplained_pause_logged: false,
+                timing_pause_logged: false,
                 sound_listener: None,
                 cursor_drawn: false,
                 oracle_hud_renders: 0,
@@ -2651,6 +2655,21 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// once until the tick runs again. Such a pause is never resumed, so
     /// the server stands still under a live HUD; nothing is resumed here.
     fn note_unexplained_pause(&mut self, skip: bool) {
+        // The client timing's pause zeroes the frame times, so the server's
+        // tick runs with no time to elapse: one error line per episode.
+        let depth = self.core.clock.pause_depth();
+        if depth == 0 {
+            self.core.timing_pause_logged = false;
+        } else if !self.core.timing_pause_logged {
+            self.core.timing_pause_logged = true;
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "*** ERROR: a client frame runs with the timing paused (depth {depth}): \
+                     no game time passes\n"
+                ),
+            );
+        }
         if !skip {
             self.core.unexplained_pause_logged = false;
             return;

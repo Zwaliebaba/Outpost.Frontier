@@ -1100,6 +1100,14 @@ fn a_server_tick_pause_without_a_pausing_window_is_noted_once() {
             frames(states, cx, 1);
             assert!(cx.interface.contains(id));
             assert!(!cx.core.unexplained_pause_logged);
+            // The client timing's pause (the error box's) held over a
+            // frame: noted once, cleared when it is popped.
+            crate::timing::ServerTickPause::timing_pause(&mut cx.core.clock, true);
+            frames(states, cx, 1);
+            assert!(cx.core.timing_pause_logged);
+            crate::timing::ServerTickPause::timing_pause(&mut cx.core.clock, false);
+            frames(states, cx, 1);
+            assert!(!cx.core.timing_pause_logged);
         },
     );
 }

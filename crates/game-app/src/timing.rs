@@ -75,6 +75,15 @@ impl<C: Clock> ServerTickPause for ClientTiming<C> {
         } else {
             self.pop_pause();
         }
+        // Port only (PT9/PT45): the error box's pause in the dump log.
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::NOTICE,
+            &format!(
+                "client timing {} by the error box: depth {}\n",
+                if push { "paused" } else { "resumed" },
+                self.pause_depth
+            ),
+        );
     }
 }
 
@@ -199,6 +208,13 @@ impl<C: Clock> ClientTiming<C> {
         } else {
             self.frame_time_raw()
         }) as f32
+    }
+
+    /// The client timing's pause depth (port only, for the dump log's
+    /// lines).
+    #[must_use]
+    pub fn pause_depth(&self) -> i32 {
+        self.pause_depth
     }
 
     /// `G_PauseDepth != 0`: the frame times read zero.
