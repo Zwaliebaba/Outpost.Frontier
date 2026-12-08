@@ -84,6 +84,7 @@
 //   iclient.jsonl  every IClient / IChatClient call (oracle_iclient_args.h)
 //   server.jsonl   the in-process server's clock (pub::GetRwTime) at the start of each frame
 //   effects.jsonl  the fire command's records and the bolts CliLauncherFireProjectiles makes
+//   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change
 //   shot_NNNN_<label>.bmp  screenshots, NNNN counting from 0001
 //
 // design/reference-build.md section 8 has every record layout.
@@ -131,6 +132,7 @@
 #include "gf_script_object.h"      // G_GfScriptManager (the roomview command's clocks)
 #include "scenescript_iface.h"     // IScriptEngine::Slot19GetClock (the roomview command's clocks)
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
+#include "oracle_ai.h"             // OracleAiReadManager (the ai records)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
@@ -146,6 +148,7 @@
 #include <string.h>
 #include <string>
 #include <typeinfo>
+#include <algorithm>
 #include <map>
 #include <vector>
 #include <windows.h>
@@ -198,7 +201,7 @@ namespace
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
-        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl"};
+        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl", "ai.jsonl"};
 
     struct FOracleState
     {
@@ -1861,6 +1864,94 @@ namespace
         OracleWriteRecord(kOracleServer, J.Finish());
     }
 
+    // Every ship's behaviour manager as a frame begins (PT31: which behaviour, directive and
+    // thrusters the NPCs fly with), one "ai" record per ship of the client's ship bucket (1)
+    // with a manager, in id order, into ai.jsonl: every 15 frames, and in between when the
+    // behaviour, the state graph, the directive, the in-sights target, the thrust manager's
+    // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
+    // the thrusters whether any thruster is active, and the ship's throttle (CShip +0x29c).
+    void OracleAi()
+    {
+        struct FKey
+        {
+            int Behavior;
+            int StateGraph;
+            unsigned int Directive[3];
+            unsigned int InSights;
+            int Thrust;
+            int Thrusters;
+        };
+        struct FRow
+        {
+            unsigned int Id;
+            FKey Key;
+            float Timers[3];
+            float Throttle;
+        };
+        static std::map<unsigned int, FKey> Last;
+        static FOracleAiManager M;
+        bool const bPeriodic = (G.Frame % 15u) == 0u;
+        std::vector<FRow> Rows;
+        int const Kind = 1;
+        for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+        {
+            CObject* const Object = Go->GetObject();
+            if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+                continue;
+            CShip* const Ship = static_cast<CShip*>(Object);
+            IBehaviorManager const* const Manager = Ship->get_behavior_interface();
+            if (Manager == nullptr || !OracleAiReadManager(Manager, M))
+                continue;
+            FRow Row = {};
+            Row.Id = Go->get_id();
+            Row.Key.Behavior = M.BehaviorIndex;
+            Row.Key.StateGraph = M.StateGraphId;
+            memcpy(Row.Key.Directive, M.Directive, sizeof(Row.Key.Directive));
+            Row.Key.InSights = M.InSightsTargetId;
+            Row.Key.Thrust = M.ThrustFlags;
+            CEquipTraverser Walk(EquipTypeThruster);
+            for (CEquip* Thruster = Ship->EquipManager.Traverse(Walk); Thruster != nullptr;
+                 Thruster = Ship->EquipManager.Traverse(Walk))
+            {
+                if (Thruster->IsActive())
+                {
+                    Row.Key.Thrusters = 1;
+                    break;
+                }
+            }
+            Row.Timers[0] = M.TimerA;
+            Row.Timers[1] = M.TimerB;
+            Row.Timers[2] = M.TimerC;
+            Row.Throttle = Ship->Throttle;
+            Rows.push_back(Row);
+        }
+        std::sort(Rows.begin(), Rows.end(),
+                  [](FRow const& A, FRow const& B) { return A.Id < B.Id; });
+        for (FRow const& Row : Rows)
+        {
+            std::map<unsigned int, FKey>::iterator const It = Last.find(Row.Id);
+            bool const bChanged = It == Last.end() || memcmp(&It->second, &Row.Key, sizeof(FKey)) != 0;
+            if (!bChanged && !bPeriodic)
+                continue;
+            Last[Row.Id] = Row.Key;
+            FOracleJson J;
+            Head(J, "ai");
+            J.Uint("id", Row.Id);
+            J.Int("behavior", Row.Key.Behavior);
+            J.Int("state_graph", Row.Key.StateGraph);
+            J.BeginArray("directive");
+            for (unsigned int Word : Row.Key.Directive)
+                J.Uint(nullptr, Word);
+            J.EndArray();
+            J.Uint("in_sights", Row.Key.InSights);
+            J.Int("thrust", Row.Key.Thrust);
+            J.Bool("thrusters", Row.Key.Thrusters != 0);
+            J.Float("throttle", Row.Throttle);
+            J.FloatArray("timers", Row.Timers, 3);
+            OracleWriteRecord(kOracleAi, J.Finish());
+        }
+    }
+
     // The fade to black as a frame begins, when it changed (the owner's black screen after
     // the launch, #443): the level, the target and the colour, as the previous frames left
     // them, into session.jsonl.
@@ -1953,6 +2044,7 @@ void OracleFrameTick()
     OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
+    OracleAi();          // every ship's behaviour manager (PT31)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;

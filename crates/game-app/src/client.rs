@@ -3366,6 +3366,14 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             target,
         });
         core.oracle_hud_renders = 0;
+        // The ships' behaviour managers as the earlier frames left them
+        // (`OracleAi`, PT31).
+        if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {
+            run.script.set_ai(crate::oracle::ai::ai_rows(
+                session.world_ref(),
+                &link.receiver.objects,
+            ));
+        }
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);

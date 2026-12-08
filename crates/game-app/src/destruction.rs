@@ -522,8 +522,10 @@ fn explode_cx<'b>(
     }
 }
 
-/// The `explosion_arch` of a ship's, a solar's or a container's
-/// archetype (`FClientGameobj::Slot170`); 0 for any other object.
+/// The `explosion_arch` of the object's archetype
+/// (`FClientGameobj::Slot170`, which reads any archetype's): a ship's, a
+/// solar's, or an equipment record's (a container's, a missile's, a
+/// mine's or a countermeasure's munition); 0 for any other object.
 #[must_use]
 pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
     let Some(o) = world.get(h) else {
@@ -539,8 +541,7 @@ pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
             .solars
             .get(&o.archetype)
             .map(|s| s.eq_obj.root.explosion_arch),
-        ObjectKind::Loot => a.equipment.get(&o.archetype).map(|e| e.root.explosion_arch),
-        _ => None,
+        _ => a.equipment.get(&o.archetype).map(|e| e.root.explosion_arch),
     }
     .unwrap_or(0)
 }
