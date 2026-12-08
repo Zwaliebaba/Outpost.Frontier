@@ -1,25 +1,22 @@
 # Oracle script (PT10, stream D with stream A's labels, 2026-12-08): Mission 1A after the player's
 # release, from M01A's `saveit` autosave (Act_Save 32005, written by tm_o_attack one second after
-# tm_releaseP1; C++ o1 leaves it as the newest save, AutoSave.fl, in he01 at (-34680, -110, -26410)).
-# The client-oracle job's o1b runs it from the user folder o1 leaves. The load replays the trigger
-# saveit (Cnd_SpaceEnter): the player relocated, the fight respawned and tr_o_attack's chain.
-# Frames are the C++ client's in run 48012322305 (#678's first, discovery version, which closed
-# every pop-up on a 60-frame tick): loaded f222; tm_combatbasics' help pop-up 21894 with King's
-# DX_M01_0270 at f618; d_mostorderites f1889 and d_order f2096 (the fight ends with no player
-# fire; the next objective and the transports at f2097); tm_timetogo's DX_M01_0340 at f2187;
-# com_0340's pop-up 21895 with DX_M01_0350 at f2296; com_0375's pop-up 21840 with mlog_TL1 and
-# the NeuroNet message at f2880; then King's reminders (tm_kingmusings f3040, tm_morebackstory
-# f3178, dst_kingteach1 f4037, dst_kingteach2 f5238) while the player does not fly to the trade
-# lane. Stream A's checkpoints (design/playtest-bugs.md PT10): a pop-up dumped 30 frames after it
-# opens and closed there (MissionCloseButton), with trees 3, 6 and 9 frames on; an objective's
-# banner dumped 30 frames after it and the mission-log icon's flight back in trees 123 to 150
-# frames after it. The player's moves, as a player makes them: after com_0375's pop-up, the
-# contact list's "Mission Waypoint" row (mlog_TL1 on he01_Trade_Lane_Ring_146) selected and
-# goto (USER_MANEUVER_GOTO); from f4900, every 120 frames, the waypoint selected again and dock
-# (USER_MANEUVER_DOCK, enabled by com_0410 with its pop-up 21855 and mlog_dockTL at the ring),
-# until the lane ride. Between them, every 60 frames, a tree and the pop-up close (a click that
-# finds no pop-up only notes "not found"), to 9000 frames after the load: the lane to ring 141,
-# the transports and w_tutorialsave (Act_Save 32010), whose frames the next version places.
+# tm_releaseP1; C++ o1 leaves it as the newest save, AutoSave.fl, in he01 at (-34680, -110, -26410)),
+# to the first trade lane and w_tutorialsave (Act_Save 32010), which o1c starts from. The
+# client-oracle job's o1b runs it from the user folder o1 leaves.
+# Frames are the C++ client's in #678's runs 48012322305 and 48032208039 (loaded f222): tm_combatbasics'
+# pop-up 21894 with King's DX_M01_0270 at f618; d_order f2096 (the fight ends with no player fire);
+# tm_timetogo's DX_M01_0340 f2187; com_0340's pop-up 21895 f2296; com_0375's pop-up 21840 with
+# mlog_TL1 f2880; the player's goto on the contact list's Mission Waypoint at f3040 (cruise on at
+# f3045); dst_P1_TL_arriv f3745; com_0410's pop-up 21855 with mlog_dockTL and DX_M01_0410 f3856;
+# the dock (USER_MANEUVER_DOCK on the waypoint, the ring) at f4900, f5020 and f5140, each answered
+# (RequestReturned, Response 4); tle_p1_docked and the lane ride (GoTradeLane, ring 146 on) f5252;
+# the lane's end, tlx_kingbush's w_tutorialsave and tlx_P1_FTB_arriv's objective f5939 to f5941.
+# Every pop-up is closed on the frame the earlier versions closed it, so the frames above hold:
+# 30 frames after it opens, but com_0410's 24 (where version 2's 60-frame close loop found it).
+# Stream A's checkpoints: each pop-up dumped there and closed, with trees 3, 6 and 9 frames on; an
+# objective's banner dumped 30 frames after it, the mission-log icon's flight back in trees 123 to
+# 150 frames on (from the pop-up's close where a pop-up holds the banner back); the lane dumped 30
+# frames into the ride; a tree 30 frames after each save; a tree every 300 frames between them.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_fight.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -36,7 +33,7 @@ waitscreen client 2 900
 wait 30
 dump loaded
 wait 300
-tree fight-522
+tree o1b-522
 wait 126
 dump popup-21894
 clickat MissionCloseButton
@@ -48,15 +45,15 @@ tree popup-21894-close+6
 wait 3
 tree popup-21894-close+9
 wait 165
-tree fight-822
+tree o1b-822
 wait 300
-tree fight-1122
+tree o1b-1122
 wait 300
-tree fight-1422
+tree o1b-1422
 wait 300
-tree fight-1722
+tree o1b-1722
 wait 300
-tree fight-2022
+tree o1b-2022
 wait 105
 dump banner-objsoon-order
 wait 90
@@ -91,7 +88,7 @@ tree popup-21895-close+6
 wait 3
 tree popup-21895-close+9
 wait 287
-tree fight-2622
+tree o1b-2622
 wait 288
 dump popup-21840
 clickat MissionCloseButton
@@ -104,13 +101,17 @@ wait 3
 tree popup-21840-close+9
 wait 21
 tree nnids-30030
-wait 63
+wait 93
 tree banner-TL1+123
 wait 3
 tree banner-TL1+126
 wait 3
 tree banner-TL1+129
-wait 3
+wait 1
+dump goto
+clickat text:Mission Waypoint
+command USER_MANEUVER_GOTO
+wait 2
 tree banner-TL1+132
 wait 3
 tree banner-TL1+135
@@ -124,393 +125,116 @@ wait 3
 tree banner-TL1+147
 wait 3
 tree banner-TL1+150
-wait 10
-tree goto
-clickat text:Mission Waypoint
-command USER_MANEUVER_GOTO
-wait 60
-tree lane-3100
+wait 162
+tree o1b-3222
+wait 300
+tree o1b-3522
+wait 253
+tree tl-arrive
+wait 47
+tree o1b-3822
+wait 58
+dump popup-21855
 clickat MissionCloseButton
-wait 60
-tree lane-3160
-clickat MissionCloseButton
-wait 60
-tree lane-3220
-clickat MissionCloseButton
-wait 60
-tree lane-3280
-clickat MissionCloseButton
-wait 60
-tree lane-3340
-clickat MissionCloseButton
-wait 60
-tree lane-3400
-clickat MissionCloseButton
-wait 60
-tree lane-3460
-clickat MissionCloseButton
-wait 60
-tree lane-3520
-clickat MissionCloseButton
-wait 60
-tree lane-3580
-clickat MissionCloseButton
-wait 60
-tree lane-3640
-clickat MissionCloseButton
-wait 60
-tree lane-3700
-clickat MissionCloseButton
-wait 60
-tree lane-3760
-clickat MissionCloseButton
-wait 60
-tree lane-3820
-clickat MissionCloseButton
-wait 60
-tree lane-3880
-clickat MissionCloseButton
-wait 60
-tree lane-3940
-clickat MissionCloseButton
-wait 60
-tree lane-4000
-clickat MissionCloseButton
-wait 60
-tree lane-4060
-clickat MissionCloseButton
-wait 60
-tree lane-4120
-clickat MissionCloseButton
-wait 60
-tree lane-4180
-clickat MissionCloseButton
-wait 60
-tree lane-4240
-clickat MissionCloseButton
-wait 60
-tree lane-4300
-clickat MissionCloseButton
-wait 60
-tree lane-4360
-clickat MissionCloseButton
-wait 60
-tree lane-4420
-clickat MissionCloseButton
-wait 60
-tree lane-4480
-clickat MissionCloseButton
-wait 60
-tree lane-4540
-clickat MissionCloseButton
-wait 60
-tree lane-4600
-clickat MissionCloseButton
-wait 60
-tree lane-4660
-clickat MissionCloseButton
-wait 60
-tree lane-4720
-clickat MissionCloseButton
-wait 60
-tree lane-4780
-clickat MissionCloseButton
-wait 60
-tree lane-4840
-clickat MissionCloseButton
-wait 60
-tree lane-4900
-clickat MissionCloseButton
+tree banner-dockTL
+wait 3
+tree popup-21855-close+3
+wait 3
+tree popup-21855-close+6
+wait 3
+tree popup-21855-close+9
+wait 114
+tree banner-dockTL+123
+wait 3
+tree banner-dockTL+126
+wait 3
+tree banner-dockTL+129
+wait 3
+tree banner-dockTL+132
+wait 3
+tree banner-dockTL+135
+wait 3
+tree banner-dockTL+138
+wait 3
+tree banner-dockTL+141
+wait 3
+tree banner-dockTL+144
+wait 3
+tree banner-dockTL+147
+wait 3
+tree banner-dockTL+150
+wait 92
+tree o1b-4122
+wait 300
+tree o1b-4422
+wait 300
+tree o1b-4722
+wait 178
+tree dock-4900
 clickat text:Mission Waypoint
 command USER_MANEUVER_DOCK
-wait 60
-tree lane-4960
-clickat MissionCloseButton
-wait 60
-tree lane-5020
-clickat MissionCloseButton
+wait 120
+tree dock-5020
 clickat text:Mission Waypoint
 command USER_MANEUVER_DOCK
-wait 60
-tree lane-5080
-clickat MissionCloseButton
-wait 60
-tree lane-5140
-clickat MissionCloseButton
+wait 120
+tree dock-5140
 clickat text:Mission Waypoint
 command USER_MANEUVER_DOCK
-wait 60
-tree lane-5200
-clickat MissionCloseButton
-wait 60
-tree lane-5260
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-5320
-clickat MissionCloseButton
-wait 60
-tree lane-5380
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-5440
-clickat MissionCloseButton
-wait 60
-tree lane-5500
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-5560
-clickat MissionCloseButton
-wait 60
-tree lane-5620
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-5680
-clickat MissionCloseButton
-wait 60
-tree lane-5740
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-5800
-clickat MissionCloseButton
-wait 60
-tree lane-5860
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-5920
-clickat MissionCloseButton
-wait 60
-tree lane-5980
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6040
-clickat MissionCloseButton
-wait 60
-tree lane-6100
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6160
-clickat MissionCloseButton
-wait 60
-tree lane-6220
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6280
-clickat MissionCloseButton
-wait 60
-tree lane-6340
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6400
-clickat MissionCloseButton
-wait 60
-tree lane-6460
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6520
-clickat MissionCloseButton
-wait 60
-tree lane-6580
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6640
-clickat MissionCloseButton
-wait 60
-tree lane-6700
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6760
-clickat MissionCloseButton
-wait 60
-tree lane-6820
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-6880
-clickat MissionCloseButton
-wait 60
-tree lane-6940
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7000
-clickat MissionCloseButton
-wait 60
-tree lane-7060
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7120
-clickat MissionCloseButton
-wait 60
-tree lane-7180
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7240
-clickat MissionCloseButton
-wait 60
-tree lane-7300
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7360
-clickat MissionCloseButton
-wait 60
-tree lane-7420
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7480
-clickat MissionCloseButton
-wait 60
-tree lane-7540
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7600
-clickat MissionCloseButton
-wait 60
-tree lane-7660
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7720
-clickat MissionCloseButton
-wait 60
-tree lane-7780
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7840
-clickat MissionCloseButton
-wait 60
-tree lane-7900
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-7960
-clickat MissionCloseButton
-wait 60
-tree lane-8020
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8080
-clickat MissionCloseButton
-wait 60
-tree lane-8140
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8200
-clickat MissionCloseButton
-wait 60
-tree lane-8260
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8320
-clickat MissionCloseButton
-wait 60
-tree lane-8380
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8440
-clickat MissionCloseButton
-wait 60
-tree lane-8500
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8560
-clickat MissionCloseButton
-wait 60
-tree lane-8620
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8680
-clickat MissionCloseButton
-wait 60
-tree lane-8740
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8800
-clickat MissionCloseButton
-wait 60
-tree lane-8860
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-8920
-clickat MissionCloseButton
-wait 60
-tree lane-8980
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-9040
-clickat MissionCloseButton
-wait 60
-tree lane-9100
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-wait 60
-tree lane-9160
-clickat MissionCloseButton
-wait 60
-tree lane-9220
-clickat MissionCloseButton
-clickat text:Mission Waypoint
-command USER_MANEUVER_DOCK
-dump fight-end
+wait 142
+dump tl-dock
+tree banner-objsoon-docked
+wait 40
+tree o1b-5322
+wait 53
+tree banner-objsoon-docked+123
+wait 3
+tree banner-objsoon-docked+126
+wait 3
+tree banner-objsoon-docked+129
+wait 3
+tree banner-objsoon-docked+132
+wait 3
+tree banner-objsoon-docked+135
+wait 3
+tree banner-objsoon-docked+138
+wait 3
+tree banner-objsoon-docked+141
+wait 3
+tree banner-objsoon-docked+144
+wait 3
+tree banner-objsoon-docked+147
+wait 3
+tree banner-objsoon-docked+150
+wait 220
+tree o1b-5622
+wait 300
+tree o1b-5922
+wait 47
+tree save-32010
+wait 2
+dump banner-meettransports
+wait 93
+tree banner-meettransports+123
+wait 3
+tree banner-meettransports+126
+wait 3
+tree banner-meettransports+129
+wait 3
+tree banner-meettransports+132
+wait 3
+tree banner-meettransports+135
+wait 3
+tree banner-meettransports+138
+wait 3
+tree banner-meettransports+141
+wait 3
+tree banner-meettransports+144
+wait 3
+tree banner-meettransports+147
+wait 3
+tree banner-meettransports+150
+wait 31
+dump o1b-end
 
 quit
