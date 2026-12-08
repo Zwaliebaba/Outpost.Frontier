@@ -1162,13 +1162,27 @@ impl SpaceApp {
         let Some(mode) = self.cameras.active() else {
             return;
         };
+        // `HudCameraUpdateShake`'s reads of the watched ship's hit bits,
+        // which it clears (the chase and cockpit cameras' shake).
+        let hits = if matches!(
+            mode,
+            SpaceCameraMode::ThirdPerson | SpaceCameraMode::FirstPerson
+        ) {
+            self.cameras
+                .camera_mut(mode)
+                .watched
+                .filter(|h| world.get(*h).is_some())
+                .map_or_else(ShakeHits::default, |h| self.hit_effects.take_ship_hits(h))
+        } else {
+            ShakeHits::default()
+        };
         if mode == SpaceCameraMode::ThirdPerson {
             let mut cx = ChaseCx {
                 world,
                 ships: &self.ship_cameras,
                 shake: &mut self.shake,
                 rand: &mut self.rand,
-                hits: ShakeHits::default(),
+                hits,
             };
             let cam = self.cameras.camera_mut(mode);
             self.camera_warning = self.third_person.update(cam, &mut cx, dt).err();
@@ -1178,7 +1192,7 @@ impl SpaceApp {
                 ships: &self.ship_cameras,
                 shake: &mut self.shake,
                 rand: &mut self.rand,
-                hits: ShakeHits::default(),
+                hits,
             };
             let cam = self.cameras.camera_mut(mode);
             self.first_person

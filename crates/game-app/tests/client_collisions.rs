@@ -427,6 +427,37 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     // The picks draw the same whatever is shown.
     assert_eq!((next, next_defaults), (next_none, next_none));
 
+    // `FClientShipGameobj::Slot1a4`'s hit bits, which the HUD camera's
+    // shake takes (`HudCameraUpdateShake`): bit 0 for the hull, bit 1 for
+    // the shield, cleared once taken.
+    let mut voices = HitEffects::default();
+    for (h, hull, shield) in [(hit, true, false), (&shield_hit, false, true)] {
+        let mut effects = SpaceEffects::default();
+        let mut fx = game_app::fx_host::no_fx();
+        let mut rng = neuron_core::rng::CrtRand::default();
+        let mut cx = HitCx {
+            world: &world,
+            objects: &objects,
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: None,
+            surface_hits: true,
+            splash_hits: false,
+        };
+        voices.slot_1a4(h, &mut cx);
+        let taken = voices.take_ship_hits(target);
+        assert_eq!((taken.hull, taken.shield), (hull, shield));
+        let again = voices.take_ship_hits(target);
+        assert!(!again.hull && !again.shield, "cleared once taken");
+    }
+
     // The hit on the shield (`CliShieldEquipFxMunitionHit`): the dominant
     // generator's `shield_hit_effects` pick as the surface effect, then
     // the munition's splash, with the same draws as the hull's path.
