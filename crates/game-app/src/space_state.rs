@@ -1340,6 +1340,9 @@ impl SpaceApp {
                 let surface = cam.camera.surface;
                 let rect = [0, 0, surface.width - 1, surface.height - 1];
                 let mut reports = game_sim::data::Reports::default();
+                // The sink reads its object live in the C++; the script's
+                // start may already place the camera from it (PT34).
+                self.script.refresh_object(world);
                 let _ = self.script.activate(
                     cam,
                     rect,
@@ -2770,6 +2773,61 @@ mod tests {
             };
             assert_eq!(app.cameras.active(), expected, "latched {latched}");
         }
+    }
+
+    /// PT34: a script camera set up on a new object reads that object's
+    /// pose from its first evaluation, not the pose the previous script's
+    /// object left in the sink (`FScriptCamObjectTransform` reads its
+    /// object live). The install refreshes the sink before the script
+    /// starts; with no script to load the start fails, but the sink is
+    /// already the new object's.
+    #[test]
+    fn a_script_camera_reads_its_own_object_from_the_start() {
+        use crate::space_camera_script::ScriptRequest;
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let at = |x: f32| {
+            ShipSpawn::new(
+                0x1234,
+                0,
+                neuron_core::math::Vector::new(x, 0.0, 0.0),
+                neuron_core::math::Matrix::IDENTITY,
+            )
+        };
+        let first = world.spawn_ship(7, &at(100.0)).expect("the first ship");
+        let second = world.spawn_ship(7, &at(-5000.0)).expect("the second ship");
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        app.script.setup(&ScriptRequest {
+            object: Some(first),
+            name: b"missions\\m01a\\m01a_rev2_03.thn".to_vec(),
+            transform: None,
+        });
+        app.script.refresh_object(&world);
+        assert_eq!(app.script.object_position().x, 100.0, "the first object");
+        app.setup_script_camera(
+            &world,
+            &ScriptRequest {
+                object: Some(second),
+                name: b"missions\\m01a\\m01a_rev2_04.thn".to_vec(),
+                transform: None,
+            },
+        );
+        assert_eq!(
+            app.script.object_position().x,
+            -5000.0,
+            "the second object's pose before its script starts"
+        );
     }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set
