@@ -2447,11 +2447,20 @@ impl NnInventory {
     /// filter first (an empty hardpoint's row has none), then the items of
     /// the filter, an equipped weapon or equipment not among them.
     fn selected_loadout_item(&self, ui: &Ui) -> Option<LoadoutRow> {
-        if self.dealer_mode || self.selected_index == -1 || self.ship_arch_id == 0 {
+        // A ship dealer's rows are its package's loadout, every filter.
+        let all_modes = self.dealer_mode && self.trade_mode == 2;
+        if (self.dealer_mode && !all_modes) || self.selected_index == -1 || self.ship_arch_id == 0 {
             return None;
         }
         let rows = self.ship_loadout.clone();
         let mut index = usize::try_from(self.selected_index).ok()?;
+        if all_modes {
+            return rows
+                .into_iter()
+                .filter(|r| r.view.filter_mode != 5)
+                .filter(|r| !(r.equipped && (self.mode == 0 || self.mode == 2)))
+                .nth(index);
+        }
         // The hardpoint rows of the mode first: an empty one selects none.
         let list = self
             .ship_view
@@ -3255,20 +3264,36 @@ impl NnInventory {
     /// its equip toggle and its usable test; then a row for each launcher's
     /// projectile the list does not carry, once each.
     fn fill_loadout_rows(&mut self, ui: &mut Ui, counter: &mut i32) {
-        if self.dealer_mode || self.ship_arch_id == 0 {
+        // A ship dealer lists its package's loadout, every filter at once.
+        let all_modes = self.dealer_mode && self.trade_mode == 2;
+        if (self.dealer_mode && !all_modes) || self.ship_arch_id == 0 {
             return;
         }
         let rows = self.ship_loadout.clone();
         let market = self.input.market.clone();
+        // The ship dealer prices its partner's saved items at the
+        // used-goods rate, whatever the market's transaction type.
+        let partner_saved: Vec<u16> = if all_modes {
+            self.inventory
+                .and_then(|i| ui.widget::<NnInventory>(i))
+                .map(|i| i.saved_ids.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         // The ship view's hardpoint rows first, empty ones too: group 1's
         // under the equipment filter, the others under the weapons
         // filter; each the list's item on that hardpoint, at its market
         // price times its health (the used-goods rate as below).
-        let list = self
-            .ship_view
-            .and_then(|v| ui.widget::<ShipViewControl>(v))
-            .map(|v| v.hardpoints.list().to_vec())
-            .unwrap_or_default();
+        // (A dealer has no hardpoint rows.)
+        let list = if self.dealer_mode {
+            Vec::new()
+        } else {
+            self.ship_view
+                .and_then(|v| ui.widget::<ShipViewControl>(v))
+                .map(|v| v.hardpoints.list().to_vec())
+                .unwrap_or_default()
+        };
         for entry in &list {
             let row_mode = if entry.group == 1 { 2 } else { 0 };
             let item = rows.iter().find(|r| {
@@ -3332,11 +3357,15 @@ impl NnInventory {
                     } else {
                         trunc_to_i32(f64::from(unit) * f64::from(row.health))
                     };
-                    if kind == 0
+                    let used = (kind == 0
                         && filter != 4
                         && !good.combinable
-                        && self.saved_ids.contains(&row.id)
-                    {
+                        && self.saved_ids.contains(&row.id))
+                        || (all_modes
+                            && filter != 4
+                            && !good.combinable
+                            && partner_saved.contains(&row.id));
+                    if used {
                         price = trunc_to_i32(
                             f64::from(price) * 0.300_000_011_920_928_96 + 0.499_989_986_419_677_73,
                         );
@@ -3346,10 +3375,15 @@ impl NnInventory {
             let health = trunc_to_i32(f64::from(row.health) * 100.0);
             let toggle = good.is_some() && filter != 1 && filter != 4;
             let equipped = toggle && row.equipped;
+            let filter = if all_modes { -1 } else { filter };
             if (filter == 0 || filter == 2) && equipped {
                 continue;
             }
-            let usable = if !equipped && good.is_some() && (self.mode == 0 || self.mode == 2) {
+            let usable = if !equipped
+                && !self.dealer_mode
+                && good.is_some()
+                && (self.mode == 0 || self.mode == 2)
+            {
                 self.view_has_hardpoint(ui, &row.view, true)
             } else if self.mode == 1 {
                 row.has_launcher
@@ -3460,7 +3494,8 @@ impl NnInventory {
             // The own window's ship card: D1148.
         } else if self.selected_index == -1 && dealer_selected == Some(-1) {
             if self.dealer_trade_mode(ui) == Some(2) {
-                // The ship dealer's card: D1148.
+                // The ship dealer's card with nothing chosen (ids 0x487).
+                self.show_info_card(ui, 0, 0x487, InfoCardTexts::default());
             } else {
                 self.clear_info_card(ui);
             }
@@ -4187,8 +4222,13 @@ impl NnInventory {
         }
         if self.trade_mode == 1 || self.trade_mode == 3 {
             self.refresh_market_list(ui);
+        } else if self.trade_mode == 2 {
+            // The package's loadout (`RefreshItemList(&Ship.Loadout, 0,
+            // 0)`). The selected item's card (`ShowInfoCard(arch, 0)`)
+            // waits for the items' card texts (D1148).
+            self.refresh_item_list(ui);
+            self.field_4e2 = false;
         }
-        // Trade mode 2's list: D1148.
         let c = self.dealer_controls;
         hide(ui, c.error_help, true);
         self.field_4e2 = false;
@@ -5283,6 +5323,21 @@ mod tests {
             [(b"HpWeapon01".to_vec(), true)],
             "the gun on the hull's hardpoint"
         );
+
+        // The ship dealer lists every item of the package whatever the
+        // filter, the mounted gun too (`RefreshItemList` with every mode).
+        // Its selection (`GetSelectedItem`) counts every filter but, as the
+        // reference's does, still leaves out a mounted item in the
+        // equipment filter (mode 2): row 0 selects the bay's item.
+        let _ = with_window(&mut ui, Some(id), |d, ui, _| {
+            let mut counter = 0;
+            d.fill_loadout_rows(ui, &mut counter);
+            assert_eq!(counter, 2, "the gun and the bay's item");
+            d.selected_index = 0;
+            assert_eq!(d.selected_loadout_item(ui).map(|r| r.id), Some(2));
+            d.selected_index = 1;
+            assert_eq!(d.selected_loadout_item(ui), None);
+        });
     }
 
     /// `find_matching_cargo`: a combinable good's first item; otherwise
