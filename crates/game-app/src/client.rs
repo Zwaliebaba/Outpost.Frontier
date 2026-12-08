@@ -596,6 +596,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// The server whose CRT state the client's generators share
     /// ([`Self::server_count`] when linked).
     rand_linked: Option<u64>,
+    /// The local server's frames skipped in a row while its tick is
+    /// paused, for the play-test trace (`OUTPOST_MISSION_TRACE`): no
+    /// mission timer steps while it counts.
+    skipped_ticks: u32,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
     /// The interface's string tables, for each new receiver
@@ -737,6 +741,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 loading_requested: false,
                 server_count: 0,
                 rand_linked: None,
+                skipped_ticks: 0,
                 iclient_log: None,
                 text_catalogs,
                 unported_kept: (
@@ -1958,6 +1963,11 @@ impl RequestParts<'_> {
                 if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
                     self.services.borrow_mut().push_pause(sounds);
                 }
+                trace_tick_pause(
+                    "a modal window's request",
+                    pause,
+                    self.clock.server_tick_paused(),
+                );
                 self.services.borrow_mut().skip_local_server_tick =
                     self.clock.skip_local_server_tick(!self.multiplayer);
                 *self.cursor_drawn = ui.cursor_drawn;
@@ -2112,6 +2122,11 @@ impl RequestParts<'_> {
             if let Some(sounds) = self.clock.set_server_tick_pause(false, !self.multiplayer) {
                 self.services.borrow_mut().push_pause(sounds);
             }
+            trace_tick_pause(
+                "the mission message's close",
+                false,
+                self.clock.server_tick_paused(),
+            );
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
         }
@@ -3131,6 +3146,11 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 {
                     self.core.services.borrow_mut().push_pause(sounds);
                 }
+                trace_tick_pause(
+                    "a mission pop-up",
+                    true,
+                    self.core.clock.server_tick_paused(),
+                );
                 self.core.sync_server_tick_pause();
                 apply_sound_pauses(self);
             }
@@ -3716,6 +3736,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             self.core.rand_linked = Some(self.core.server_count);
         }
         let skip = self.skip_local_server_tick();
+        trace_skipped_ticks(&mut self.core.skipped_ticks, skip, self.core.frame);
         let single = self.core.single_precision();
         let core = &mut self.core;
         if let Some(session) = core.session.as_deref_mut() {
@@ -6000,6 +6021,47 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(IntroFocus::default()),
         Box::new(MissionBriefing::default()),
     )
+}
+
+/// The play-test trace's line (`OUTPOST_MISSION_TRACE`) for a request to
+/// pause or resume the local server's tick: who asked, what, and whether
+/// the tick is paused after it (the pauses nest).
+fn trace_tick_pause(by: &str, pause: bool, paused: bool) {
+    neuron_core::diag::play_trace::line(|| {
+        let asked = if pause { "pause" } else { "resume" };
+        let now = if paused { "paused" } else { "running" };
+        format!("client {by} asks the server tick to {asked}: now {now}")
+    });
+}
+
+/// The play-test trace's line for a window's request to pause (or resume)
+/// the local server's tick, naming the window; the request's handler
+/// writes the tick's state after it ([`trace_tick_pause`]).
+pub(crate) fn trace_modal_request(window: &str, pause: bool) {
+    neuron_core::diag::play_trace::line(|| {
+        let asked = if pause { "pause" } else { "resume" };
+        format!("client {window} requests the server tick's {asked}")
+    });
+}
+
+/// The play-test trace's lines for the local server's skipped frames: the
+/// first skipped frame, and the count when the tick runs again. No mission
+/// timer steps in between.
+fn trace_skipped_ticks(skipped: &mut u32, skip: bool, frame: u32) {
+    if skip {
+        if *skipped == 0 {
+            neuron_core::diag::play_trace::line(|| {
+                format!("client server tick skipped from frame {frame}")
+            });
+        }
+        *skipped = skipped.saturating_add(1);
+    } else if *skipped > 0 {
+        let n = *skipped;
+        neuron_core::diag::play_trace::line(|| {
+            format!("client server tick runs again at frame {frame} after {n} skipped frames")
+        });
+        *skipped = 0;
+    }
 }
 
 #[cfg(test)]

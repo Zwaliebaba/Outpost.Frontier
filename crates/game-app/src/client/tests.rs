@@ -1531,3 +1531,17 @@ fn the_options_screens_moved_options_are_queued_for_their_applies() {
         assert!(!cx.core.space_perf_due);
     });
 }
+
+/// The play-test trace's skip count: each skipped frame counts, and the
+/// first frame the tick runs again resets it (PT45).
+#[test]
+fn skipped_server_ticks_count_until_the_tick_runs_again() {
+    let mut skipped = 0;
+    trace_skipped_ticks(&mut skipped, false, 1);
+    assert_eq!(skipped, 0);
+    trace_skipped_ticks(&mut skipped, true, 2);
+    trace_skipped_ticks(&mut skipped, true, 3);
+    assert_eq!(skipped, 2);
+    trace_skipped_ticks(&mut skipped, false, 4);
+    assert_eq!(skipped, 0);
+}

@@ -177,6 +177,7 @@ impl NnExit {
     /// pops the input focus and drops its events, then the game window's
     /// destruction asked of the client.
     fn close(&mut self, ui: &mut Ui, id: NodeId, answer: ExitAnswer) {
+        crate::client::trace_modal_request("the exit window (NN_Exit)", false);
         ui.request(crate::client::ClientRequest::ModalTick(false));
         ui.cursor_drawn = self.cursor_draw_flag;
         if self.control.captured {
@@ -241,6 +242,7 @@ impl Widget for NnExit {
         }
         // `NnModalPauseGame`: the server's tick paused (the client's, as
         // this returns), the cursor flag kept and forced on.
+        crate::client::trace_modal_request("the exit window (NN_Exit)", true);
         ui.request(crate::client::ClientRequest::ModalTick(true));
         self.cursor_draw_flag = ui.cursor_drawn;
         ui.cursor_drawn = true;

@@ -179,6 +179,7 @@ impl NeuroNetStoryStar {
     fn create_controls(&mut self, ui: &mut Ui, id: NodeId) {
         if self.input.force_mission_log {
             ui.request(crate::client::ClientRequest::NnScreenUp);
+            crate::client::trace_modal_request("the story star (NeuroNetStoryStar)", true);
             ui.request(crate::client::ClientRequest::ModalTick(true));
             self.saved_cursor_draw_flag = ui.cursor_drawn;
             ui.cursor_drawn = true;
@@ -511,6 +512,7 @@ impl Widget for NeuroNetStoryStar {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         super::main_button::set_keep_panel_open(ui, false);
         if self.paused_game {
+            crate::client::trace_modal_request("the story star (NeuroNetStoryStar)", false);
             ui.request(crate::client::ClientRequest::ModalTick(false));
             ui.cursor_drawn = self.saved_cursor_draw_flag;
             self.paused_game = false;
