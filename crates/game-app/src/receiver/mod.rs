@@ -424,6 +424,11 @@ pub struct ClientReceiver {
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
+    /// The deaths whose object the server announced but has yet to hand
+    /// over (O64; a mission's `Act_Destroy` after the step's reap): each
+    /// destroy's id, type and record, queued as a death once the object is
+    /// held ([`Self::resolve_pending_deaths`]).
+    pub pending_deaths: Vec<(u32, u8, crate::objects::GameobjKey)>,
     /// The owners whose jettisons `SendServerCreateLoot` (kind 1) queued
     /// for the space frame's cargo sound
     /// ([`crate::space_state::cargo_jettisons`]).
@@ -483,6 +488,7 @@ impl ClientReceiver {
             lands: Vec::new(),
             docking_camera: None,
             deaths: Vec::new(),
+            pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
             vanished: Vec::new(),
             remote_fires: Vec::new(),
@@ -2377,9 +2383,46 @@ impl ClientReceiver {
                 return;
             }
         }
+        // Announced but not yet handed over (the server's `Act_Destroy`
+        // after the step's reap, O64): the reference's
+        // `connect(GetClientObjDb())` keeps the object for the client at
+        // once; here the death waits for the hand-over.
+        if self.single_player
+            && world.is_some_and(|w| w.handing_over(info.object_id))
+            && self.objects.get(key).is_some_and(|o| {
+                info.field_04 <= 1 || (info.field_04 == 2 && o.kind == ClientObjectKind::Loot)
+            })
+        {
+            self.pending_deaths
+                .push((info.object_id, info.field_04, key));
+            return;
+        }
         self.unported_effect("SendServerDestroyObject");
         if !self.single_player && info.field_04 == 0 {
             let _ = self.objects.unregister(key);
+        }
+    }
+
+    /// The pending deaths whose object the world now holds (the server's
+    /// reap handed it over) go to [`Self::deaths`] with the held handle;
+    /// one whose object is neither held nor waiting any more is dropped
+    /// (D2040).
+    pub fn resolve_pending_deaths(&mut self, world: &World) {
+        let pending = std::mem::take(&mut self.pending_deaths);
+        for (id, destroy_type, key) in pending {
+            if let Some(held) = world.held_handle(id) {
+                if let Some(o) = self.objects.get_mut(key) {
+                    o.handle = Some(held);
+                    self.deaths.push(crate::destruction::Death {
+                        id,
+                        destroy_type,
+                        key,
+                        handle: held,
+                    });
+                }
+            } else if world.handing_over(id) {
+                self.pending_deaths.push((id, destroy_type, key));
+            }
         }
     }
 

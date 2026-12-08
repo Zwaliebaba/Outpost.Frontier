@@ -653,3 +653,82 @@ fn spawn_container(world: &mut World, system: u32, crate_arch: u32, at: Vector) 
     };
     world.spawn_loot(system, &spawn).expect("the container")
 }
+
+/// A death the server announces after its step's reap (a mission's
+/// `Act_Destroy`, M01A's four at f11391): the object is only marked for
+/// the hand-over (O64) when the client handles the destroy, so the death
+/// waits, and it is queued with the held handle once the next reap hands
+/// the object over (D2040).
+#[test]
+fn a_destroy_before_the_hand_over_waits_for_it() {
+    use game_app::receiver::ClientReceiver;
+    use game_sim::protocol::ToClient;
+    use game_sim::protocol::to_client::DestroyObject;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let dome = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7_space_dome"),
+                nickname: create_id(b"freeport7_space_dome1"),
+                position: Vector::new(518.0, 0.0, 0.0),
+                destructible: true,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the dome");
+    let id = world.get(dome).unwrap().simple.id;
+    let mut r = ClientReceiver::new(false);
+    r.objects.physics_active = true;
+    r.objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Solar,
+            archetype: create_id(b"freeport7_space_dome"),
+            handle: Some(dome),
+            remote_physics: false,
+        },
+        &world,
+    );
+    // The server's destroy after its reap: announced and marked, not
+    // handed over yet.
+    world.hold_for_client(dome);
+    world.destroy(dome, 0);
+    assert!(world.handing_over(id) && world.held_handle(id).is_none());
+    let m = DestroyObject {
+        object_id: id,
+        field_04: 1,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+    assert!(r.deaths.is_empty(), "nothing held yet");
+    assert_eq!(r.pending_deaths.len(), 1);
+    r.resolve_pending_deaths(&world);
+    assert!(
+        r.deaths.is_empty() && r.pending_deaths.len() == 1,
+        "still waiting"
+    );
+    // The next tick's reap hands it over.
+    world.reap();
+    r.resolve_pending_deaths(&world);
+    let held = world.held_handle(id).expect("held");
+    assert_eq!(r.deaths.len(), 1);
+    assert_eq!((r.deaths[0].id, r.deaths[0].destroy_type), (id, 1));
+    assert_eq!(r.deaths[0].handle, held);
+    assert!(r.pending_deaths.is_empty());
+}
