@@ -34,6 +34,8 @@
 #include "render/IRenderPipeline.h"
 #include "render/shading.h"
 #include "screen_quad_state.h"
+#include "oracle_json.h" // Oracle instrumentation (PT48)
+#include "oracle_mode.h" // Oracle instrumentation (PT48)
 #include "space_camera.h"
 #include "soundmanager.h"
 #include "texture_shapes.h"
@@ -493,6 +495,20 @@ namespace
         // the routine(Cam, position, bulb colour, glow colour,
         // bulb_size, glow_size).
         float const Position[3] = {World.Translation.X, World.Translation.Y, World.Translation.Z};
+        if (OracleModeActive()) // Oracle instrumentation (PT48)
+        {
+            FOracleJson J;
+            J.Uint("frame", OracleFrameNumber());
+            J.Str("rec", "eqflare");
+            J.FloatArray("pos", Position, 3);
+            J.Float("brightness", Brightness);
+            J.Float("fade", Fade);
+            J.FloatArray("bulb", Bulb, 3);
+            J.FloatArray("glow", Glow, 3);
+            J.Float("bulb_size", View->BulbSize);
+            J.Float("glow_size", View->GlowSize);
+            OracleSceneRecord(J.Finish());
+        }
         ScreenQuadEnqueueFlare(AsCamera(Cam), Position, Bulb, Glow, View->BulbSize,
                                View->GlowSize);
         return 1;

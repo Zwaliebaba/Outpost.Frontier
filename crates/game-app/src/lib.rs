@@ -966,13 +966,20 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // scene's records the next dump writes (D2036).
             if let Some(effects) = states.scene_effects() {
                 let notes = effects.particles.notes.take();
+                let flares = effects.flare_notes.take();
                 if let Some(run) = cx.core.oracle.as_mut() {
                     let at = run.script.frame();
                     for note in notes.iter().flatten() {
                         run.script
                             .scene_record(oracle::environment::effect_walk_line(at, note));
                     }
+                    // `eqflare` (PT48): the equipment lights' flares.
+                    for note in flares.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::equip_flare_line(at, note));
+                    }
                     effects.particles.notes = Some(Vec::new());
+                    effects.flare_notes = Some(Vec::new());
                 }
             }
             // The audio device's failed calls, the first of each (the console
