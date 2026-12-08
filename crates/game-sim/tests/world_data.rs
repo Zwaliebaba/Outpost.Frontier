@@ -284,6 +284,47 @@ fn a_fighter_shatters_into_pieces_with_bodies() {
     assert_eq!(world.collect_shatter_pieces(other, 1).len(), 1);
 }
 
+/// `CollectChildPieces` asks for the first child again after each one
+/// it collects, so a gun's turret, whose barrel it took first, is then
+/// a leaf and collected too: a `dm_elite` with its turrets reaches
+/// `explosion_dm_elite`'s `num_child_pieces` of 20, each turret after its
+/// barrel.
+#[test]
+fn a_turret_is_collected_after_its_barrel() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"rh01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"rh_n_dm_elite_loadout01"),
+        Vector::new(1000.0, 0.0, 1000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    let names: Vec<Vec<u8>> = pieces
+        .iter()
+        .map(|&p| {
+            let instance = world.get(p).and_then(|o| o.engine.instance);
+            world
+                .scene()
+                .instance_name(instance)
+                .0
+                .unwrap_or_default()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(names.len(), 20, "the cap");
+    let barrel = names
+        .iter()
+        .position(|n| n.as_slice() == b"li_smlturret_barrel_lod1")
+        .expect("the barrel");
+    assert_eq!(names[barrel + 1], b"li_smlturret_turret_lod1");
+}
+
 #[test]
 fn a_simple_object_spawns_with_a_body() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
