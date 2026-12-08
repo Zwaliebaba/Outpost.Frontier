@@ -1305,6 +1305,7 @@ impl LocationHost for ClientLocationHost<'_> {
             &inputs,
             self.engine.as_deref_mut(),
             self.reports,
+            self.rand,
         );
         if let Some((lines, frame)) = self.layout.as_mut() {
             // A PetalDB prop's instance loads before its record, an
