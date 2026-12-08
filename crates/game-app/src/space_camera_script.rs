@@ -320,19 +320,42 @@ impl ScriptCamera {
         });
     }
 
-    /// `ScriptCameraUpdate(dt)`: nothing without a script; otherwise the
-    /// watched object's pose cached for the object sink, the script ticked
-    /// by `dt` in whole milliseconds, and the camera sink's transform
-    /// composed onto the start into the camera's frame.
-    pub fn update(&mut self, camera: &mut GameCamera, world: &World, dt: f32) {
-        let Some(program) = self.program.as_mut() else {
-            return;
-        };
+    /// The watched object's pose cached for the object sink, as
+    /// `FScriptCamObjectTransform::GetPosition` and `GetOrientation` read it
+    /// live at each call (`space_camera_script.cpp:285-335`); without an
+    /// object the last pose stays, as the C++ sink keeps the last place it
+    /// saw. Taken before the script starts ([`Self::activate`]'s caller)
+    /// and before each tick, so a script that places its camera from its
+    /// object at the start reads its own object, not the previous
+    /// script's (PT34: `m01a_rev2_04.thn` on object 28 placed from
+    /// `_03`'s object 25).
+    pub fn refresh_object(&mut self, world: &World) {
         if let Some(o) = self.watched.and_then(|h| world.get(h)) {
             let mut s = self.sinks.borrow_mut();
             s.object_position = o.engine.position;
             s.object_orientation = o.engine.orientation;
         }
+    }
+
+    /// The object sink's cached position (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn object_position(&self) -> neuron_core::math::Vector {
+        self.sinks.borrow().object_position
+    }
+
+    /// `ScriptCameraUpdate(dt)`: nothing without a script; otherwise the
+    /// watched object's pose cached for the object sink, the script ticked
+    /// by `dt` in whole milliseconds, and the camera sink's transform
+    /// composed onto the start into the camera's frame.
+    pub fn update(&mut self, camera: &mut GameCamera, world: &World, dt: f32) {
+        if self.program.is_none() {
+            return;
+        }
+        self.refresh_object(world);
+        let Some(program) = self.program.as_mut() else {
+            return;
+        };
         let ms = neuron_core::num::trunc_to_i32(f64::from(dt) * 1000.0);
         let _ = program.player_mut().tick(ms);
         let s = *self.sinks.borrow();
