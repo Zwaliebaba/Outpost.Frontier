@@ -1785,8 +1785,12 @@ impl Widget for NeuroNetNavMap {
     }
     /// `NeuroNetNavMap::SetPosition`: `WinControl`'s (the map's own
     /// position field is the map's, D1170).
+    /// `NeuroNetNavMap::SetPosition`: `WinControl::SetPosition`, then
+    /// `Field_0x3c8`, the position moved by (0.2, -0.25), whose depth the
+    /// labels take.
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);
+        self.map.label_depth = position.z;
     }
     /// `NeuroNetNavMap::Create`.
     fn create(
@@ -1960,6 +1964,17 @@ impl Widget for NeuroNetNavMap {
             self.drawn_once,
             self.input.target_id,
         );
+        if self.view_mode != 0 && self.statics.show_labels {
+            self.map.draw_labels(
+                ui,
+                host,
+                self.statics.filter_mode,
+                self.view_mode,
+                self.transition,
+                0,
+                0.0,
+            );
+        }
         self.drawn_once = true;
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

@@ -86,8 +86,13 @@ pub(super) struct Item {
     pub heading: f32,
     /// `bShown`.
     pub shown: bool,
-    /// (`StridName` and `IdsInfo`, the labels' and the hover's, come
-    /// with them.)
+    /// `StridName`: the label's name.
+    pub strid_name: i32,
+    /// `Label`, `LabelWidth`, `bLabelStarred`, `bLabelCrowded`.
+    pub label: Option<neuron_client::ui::controls::text_control::FontText>,
+    pub label_width: f32,
+    pub label_starred: bool,
+    pub label_crowded: bool,
     /// `Variant`: a marker's number (0 none, -1 a stop that is not a
     /// numbered one).
     pub variant: i32,
@@ -201,6 +206,10 @@ pub(super) struct MapState {
     /// `BlinkTimer`, `bBlink`.
     blink_timer: f32,
     pub blink: bool,
+    /// `LabelRects`: the spots the labels took this frame.
+    label_rects: Vec<labels::LabelRect>,
+    /// `Field_0x3c8`'s z: the window's depth, the labels'.
+    pub label_depth: f32,
 }
 
 impl Default for MapState {
@@ -235,6 +244,8 @@ impl Default for MapState {
             item_clamped: false,
             blink_timer: 0.0,
             blink: false,
+            label_rects: Vec::new(),
+            label_depth: 0.0,
         }
     }
 }
@@ -307,6 +318,7 @@ impl MapState {
         position: [f32; 3],
         size: f32,
         mesh_name: &[u8],
+        strid_name: i32,
         heading: f32,
         id: u32,
         visit: u8,
@@ -320,6 +332,11 @@ impl MapState {
             size,
             heading,
             shown: true,
+            strid_name,
+            label: None,
+            label_width: 0.0,
+            label_starred: false,
+            label_crowded: false,
             variant: 0,
             ordinal: 0,
             system: 0,
@@ -383,6 +400,7 @@ impl MapState {
                 position,
                 object.solar_radius,
                 &object.shape_name,
+                object.ids_name,
                 heading,
                 object.id,
                 object.visit,
@@ -464,6 +482,7 @@ impl MapState {
             pos,
             self.ship_marker_size,
             b"NNM_SM_INFO_POSITION",
+            0x219a,
             heading,
             0,
             0,
@@ -496,6 +515,7 @@ impl MapState {
             [0.0; 3],
             size,
             b"NAV_waypointdiamond",
+            0x219b,
             0.0,
             0,
             0,
@@ -953,6 +973,8 @@ impl MapState {
         host.submit_mesh(&**mesh, MeshPass::Render { flags: ITEM_FLAGS });
     }
 }
+
+mod labels;
 
 #[cfg(test)]
 mod tests;
