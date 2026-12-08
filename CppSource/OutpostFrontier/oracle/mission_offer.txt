@@ -38,6 +38,9 @@
 # closed there (MissionCloseButton answers CLOSE, as in mission_popup.txt), with trees 3, 6 and 9
 # frames on (the mission-log icon's flight out), and o1's later trees follow the fight; the runs
 # after o1 start from the saveit autosave (PT10's chain).
+# PT45: com_0340's help pop-up (TRACTORING, LOOT, AND MINING, close box only) pauses the game too,
+# about 2900 frames after the first one, so every later tree is followed by a MissionCloseButton
+# click: the pop-up stays at most 300 frames, and a click with no pop-up only notes "not found".
 # PT34: two scene records (the space camera and each object the draw looked at) at f11970 and
 # f12100, inside m01a_rev2_04.thn's shot on object 28 (requested at f11966, until _05 at f12136),
 # the waits split so space-1200 keeps its frame.
@@ -849,30 +852,43 @@ wait 3
 tree popup-21894-close+9
 wait 193
 tree space-2400
+clickat MissionCloseButton
 wait 300
 tree space-2700
+clickat MissionCloseButton
 wait 300
 tree space-3000
+clickat MissionCloseButton
 wait 300
 tree space-3300
+clickat MissionCloseButton
 wait 300
 tree space-3600
+clickat MissionCloseButton
 wait 300
 tree space-3900
+clickat MissionCloseButton
 wait 300
 tree space-4200
+clickat MissionCloseButton
 wait 300
 tree space-4500
+clickat MissionCloseButton
 wait 300
 tree space-4800
+clickat MissionCloseButton
 wait 300
 tree space-5100
+clickat MissionCloseButton
 wait 300
 tree space-5400
+clickat MissionCloseButton
 wait 300
 tree space-5700
+clickat MissionCloseButton
 wait 300
 tree space-6000
+clickat MissionCloseButton
 dump space-end
 
 quit

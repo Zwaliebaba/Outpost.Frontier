@@ -5184,8 +5184,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 app.fields_note = None;
             }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
-            // records, which the next dump writes (D1435).
+            // records, which the next dump writes (D1435); the jump arm
+            // returns before them, so the last scene's stay.
             if let Some(run) = core.oracle.as_mut()
+                && !app.scene.jump_arm
                 && let Some(camera) = app.cameras.active_camera()
             {
                 let frame = run.script.frame();
