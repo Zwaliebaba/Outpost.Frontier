@@ -3473,6 +3473,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 frame: oracle_frame,
             });
         });
+        // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the
+        // server, after the script and before the local server's tick, as
+        // `OracleFrameTick` ends; -2 without a server (no Content.dll).
+        for label in run.script.take_destroys() {
+            let count = core
+                .session
+                .as_deref_mut()
+                .map_or(-2, |s| s.oracle_destroy_label(&label));
+            run.script.note_destroy(&label, count);
+        }
         let frame = run.script.frame();
         // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
         if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
