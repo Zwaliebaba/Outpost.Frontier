@@ -19,6 +19,7 @@
 //! and info entries open the offer box (`NN_OfferDialog`) through the host
 //! and read its answer at the sequence's next update (D2016).
 
+use game_sim::object::bounds::HardpointSummary;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -481,6 +482,12 @@ pub trait RoomSource {
     fn player_ship(&self, _room: u32) -> Option<Option<InstanceId>> {
         None
     }
+    /// `GfObjectShip()->GetHardpointSummary()`: the summary its
+    /// `Visuals.Populate` made of the ship's model before the loadout was
+    /// attached; `None` without the ship.
+    fn player_ship_summary(&self, _room: u32) -> Option<HardpointSummary> {
+        None
+    }
     /// The room's character `find` names
     /// ([`RoomRuntime::find_character`]).
     fn room_character(
@@ -510,6 +517,16 @@ pub fn runtime_player_ship(runtime: &RoomRuntime) -> Option<Option<InstanceId>> 
         .iter()
         .find(|s| s.player)
         .map(|s| s.object.instance())
+}
+
+/// The player's ship's `Visuals.Summary` on one of the runtime's pads.
+#[must_use]
+pub fn runtime_player_ship_summary(runtime: &RoomRuntime) -> Option<HardpointSummary> {
+    runtime
+        .ships
+        .iter()
+        .find(|s| s.player)
+        .map(|s| s.equipment.summary.clone())
 }
 
 /// A room runtime's props as `RoomControlFindProp` reads them.
@@ -999,6 +1016,19 @@ impl GfScript {
         self.scene.as_ref()
     }
 
+    /// The world pose of the instance a `PlayerShip` compound (category 1)
+    /// drives, when the script has one (the oracle's `roomview` record).
+    #[must_use]
+    pub fn player_ship_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+        self.spawned
+            .iter()
+            .flatten()
+            .find_map(|o| match &o.borrow().kind {
+                ComponentKind::Compound(k) if k.category == 1 => k.instance_pose(),
+                _ => None,
+            })
+    }
+
     /// The instances of the script's props that are detached
     /// (`FObjectProp::bDetached`, set by the hardpoint connections): their
     /// own draw and their teardown leave them alone.
@@ -1237,9 +1267,15 @@ impl GfScript {
                         sc.room
                             .and_then(|r| sc.cx.rooms.player_ship(r))
                             .and_then(|ship| {
+                                let summary =
+                                    sc.room.and_then(|r| sc.cx.rooms.player_ship_summary(r));
                                 let offset = scene.as_ref().map_or(Frame::IDENTITY, |s| {
                                     s.with_scene(|e| {
-                                        super::scene_components::ship_mount_offset(e, ship)
+                                        super::scene_components::ship_mount_offset(
+                                            e,
+                                            summary.as_ref(),
+                                            ship,
+                                        )
                                     })
                                 });
                                 let mut c = Compound::new(ship, None, 1, false, offset, scene);
