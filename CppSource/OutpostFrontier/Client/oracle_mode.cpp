@@ -1855,7 +1855,7 @@ namespace
             if (Manager == nullptr || !OracleAiReadManager(Manager, M))
                 continue;
             FRow Row = {};
-            Row.Id = M.ObjectId;
+            Row.Id = Go->get_id();
             Row.Key.Behavior = M.BehaviorIndex;
             Row.Key.StateGraph = M.StateGraphId;
             memcpy(Row.Key.Directive, M.Directive, sizeof(Row.Key.Directive));
