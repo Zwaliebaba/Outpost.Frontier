@@ -729,6 +729,18 @@ void FCharacterObject::Update(double DeltaSeconds)
 
     // with motions, aims or a dirty pose, the mixer walked
     // (IAnimation2 slot 27) and the instance updated (IEngine slot 27) by the frame time.
+    if (OracleModeActive() && DeltaSeconds != 0.0 && OracleFrameNumber() >= 4600 &&
+        OracleFrameNumber() <= 5900) // Oracle probe (PT6b, temporary)
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "advprobe");
+        J.Uint("key", Props.Key);
+        J.Float("dt", static_cast<float>(DeltaSeconds));
+        J.Uint("walked", (ActiveMotions != 0 || ActiveAims != 0 || bPoseDirty != 0) ? 1u : 0u);
+        J.Uint("motions", static_cast<unsigned>(ActiveMotions));
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
     if (ActiveMotions != 0 || ActiveAims != 0 || bPoseDirty != 0)
     {
         float const Time = static_cast<float>(DeltaSeconds);

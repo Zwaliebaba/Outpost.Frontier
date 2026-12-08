@@ -622,7 +622,11 @@ pub enum MotionCommand {
     /// `AdvanceTime(delta)`: the character's `Update` by the script time
     /// since the last one, which walks its body (with the OBJECTS and
     /// CHARACTERS options on).
-    Advance { seconds: f32 },
+    Advance {
+        seconds: f32,
+        /// The character's key, for the oracle's probe (PT6b, temporary).
+        key: u32,
+    },
 }
 
 /// `kMotionSlots` of `FSceneScriptDeformable`.
@@ -735,16 +739,18 @@ impl Deformable {
     /// (`ScriptState` 2) is no longer the script's: the room's update
     /// restarts its own script.
     pub fn advance_time(&mut self, delta_ms: i32) {
-        let Some(body) = self.character.borrow().lod.body else {
+        let c = self.character.borrow();
+        let (Some(body), key) = (c.lod.body, c.props.key) else {
             return;
         };
+        drop(c);
         let seconds = (f64::from(delta_ms) * 0.001) as f32;
         self.deforms.borrow_mut().push(DeformCommand {
             body,
             pos: None,
             orient: None,
             height: None,
-            motion: Some(MotionCommand::Advance { seconds }),
+            motion: Some(MotionCommand::Advance { seconds, key }),
         });
     }
 

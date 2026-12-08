@@ -1013,9 +1013,20 @@ impl ClientLocationHost<'_> {
                     }
                     self.character_info.release(script);
                 }
-                Some(MotionCommand::Advance { seconds }) => {
+                Some(MotionCommand::Advance { seconds, key }) => {
                     if walks {
-                        engine.walk_character(c.body, seconds);
+                        let walked = engine.walk_character(c.body, seconds);
+                        // Oracle probe (PT6b, temporary): `FCharacterObject::Update`'s calls.
+                        if seconds != 0.0
+                            && let Some((lines, frame)) = self.layout.as_mut()
+                            && (4600..=5900).contains(frame)
+                        {
+                            lines.push(format!(
+                                "{{\"frame\":{frame},\"rec\":\"advprobe\",\"key\":{key},\"dt\":\"{:08x}\",\"walked\":{}}}",
+                                seconds.to_bits(),
+                                u32::from(walked)
+                            ));
+                        }
                     }
                 }
             }
@@ -2343,7 +2354,10 @@ impl LocationHost for ClientLocationHost<'_> {
                         pos: None,
                         orient: None,
                         height: None,
-                        motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
+                        motion: Some(MotionCommand::Advance {
+                            seconds: dt as f32,
+                            key: character.borrow().props.key,
+                        }),
                     });
                 }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
