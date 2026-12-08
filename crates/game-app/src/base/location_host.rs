@@ -973,13 +973,61 @@ impl ClientLocationHost<'_> {
             ui.services.game_option(GAME_OPT_OBJECTS) != 0
                 && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
         });
+        // The pc characters' shared body, the player's in every room: its
+        // pose writes and motion starts are the oracle's `playerpose` records.
+        let player_body = self.layout.as_ref().and_then(|_| {
+            self.runtimes
+                .values()
+                .flat_map(|r| r.character_objects.iter().flatten())
+                .find_map(|c| {
+                    let c = c.borrow();
+                    c.shared.then_some(c.lod.body).flatten()
+                })
+        });
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
+        };
+        let layout = &mut self.layout;
+        let mut player_pose = |engine: &mut dyn InstanceEngine,
+                               body: neuron_client::engine::DeformableId,
+                               call: &str,
+                               anim: Option<&[u8]>,
+                               value: &[f32]| {
+            if player_body != Some(body) {
+                return;
+            }
+            let Some((lines, frame)) = layout.as_mut() else {
+                return;
+            };
+            let root = engine
+                .character_root(body)
+                .zip(engine.scene_handle())
+                .map(|(r, s)| {
+                    let p = s.instance_position(Some(r));
+                    let o = s.instance_orientation(Some(r)).m;
+                    (
+                        [p.x, p.y, p.z],
+                        [
+                            o[0][0], o[0][1], o[0][2], o[1][0], o[1][1], o[1][2], o[2][0], o[2][1],
+                            o[2][2],
+                        ],
+                    )
+                });
+            lines.push(crate::oracle::room::player_pose_line(
+                *frame, call, anim, value, root,
+            ));
         };
         for c in commands {
             match c.motion {
                 None => {
                     engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+                    match (c.pos, c.orient, c.height) {
+                        (Some(p), Some(_), _) => player_pose(engine, c.body, "transform", None, &p),
+                        (Some(p), None, _) => player_pose(engine, c.body, "pos", None, &p),
+                        (None, Some(o), _) => player_pose(engine, c.body, "orient", None, &o),
+                        (None, None, Some(h)) => player_pose(engine, c.body, "floor", None, &[h]),
+                        (None, None, None) => {}
+                    }
                 }
                 Some(MotionCommand::Start {
                     slot,
@@ -1006,6 +1054,13 @@ impl ClientLocationHost<'_> {
                     };
                     let handle = engine.play_character_motion(c.body, animations, &name, &play);
                     self.motions.insert(slot, (c.body, handle));
+                    player_pose(
+                        engine,
+                        c.body,
+                        "motion",
+                        Some(&animation),
+                        &[play.time, play.twist],
+                    );
                 }
                 Some(MotionCommand::Stop { slot, script }) => {
                     if let Some((body, Some(handle))) = self.motions.remove(&slot) {
