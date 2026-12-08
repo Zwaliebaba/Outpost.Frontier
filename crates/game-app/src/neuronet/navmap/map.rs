@@ -86,8 +86,13 @@ pub(super) struct Item {
     pub heading: f32,
     /// `bShown`.
     pub shown: bool,
-    /// (`StridName` and `IdsInfo`, the labels' and the hover's, come
-    /// with them.)
+    /// `StridName`: the label's name.
+    pub strid_name: i32,
+    /// `Label`, `LabelWidth`, `bLabelStarred`, `bLabelCrowded`.
+    pub label: Option<neuron_client::ui::controls::text_control::FontText>,
+    pub label_width: f32,
+    pub label_starred: bool,
+    pub label_crowded: bool,
     /// `Variant`: a marker's number (0 none, -1 a stop that is not a
     /// numbered one).
     pub variant: i32,
@@ -201,6 +206,17 @@ pub(super) struct MapState {
     /// `BlinkTimer`, `bBlink`.
     blink_timer: f32,
     pub blink: bool,
+    /// `LaneSegments`: the trade lanes' links, scaled.
+    lane_segments: Vec<([f32; 3], [f32; 3])>,
+    /// `TradeLaneFrame`, `TradeLaneFrameTimer`.
+    lane_frame: i32,
+    lane_frame_timer: f32,
+    /// The shapes of `NavMapTextures.ini`, once loaded.
+    shapes: Option<neuron_client::ui::shape::ShapeDb>,
+    /// `LabelRects`: the spots the labels took this frame.
+    label_rects: Vec<labels::LabelRect>,
+    /// `Field_0x3c8`'s z: the window's depth, the labels'.
+    pub label_depth: f32,
 }
 
 impl Default for MapState {
@@ -235,6 +251,12 @@ impl Default for MapState {
             item_clamped: false,
             blink_timer: 0.0,
             blink: false,
+            lane_segments: Vec::new(),
+            lane_frame: 0,
+            lane_frame_timer: 0.0,
+            shapes: None,
+            label_rects: Vec::new(),
+            label_depth: 0.0,
         }
     }
 }
@@ -307,6 +329,7 @@ impl MapState {
         position: [f32; 3],
         size: f32,
         mesh_name: &[u8],
+        strid_name: i32,
         heading: f32,
         id: u32,
         visit: u8,
@@ -320,6 +343,11 @@ impl MapState {
             size,
             heading,
             shown: true,
+            strid_name,
+            label: None,
+            label_width: 0.0,
+            label_starred: false,
+            label_crowded: false,
             variant: 0,
             ordinal: 0,
             system: 0,
@@ -383,6 +411,7 @@ impl MapState {
                 position,
                 object.solar_radius,
                 &object.shape_name,
+                object.ids_name,
                 heading,
                 object.id,
                 object.visit,
@@ -400,6 +429,19 @@ impl MapState {
             if object.goto != 0 {
                 item.system = object.goto;
             }
+        }
+        // `BuildLaneSegments`, then `HasVisitedContent`: no lanes until an
+        // object that is neither a ring nor a sun is visited (the visit
+        // map's flags or its own byte, bit 0). The zones' part of that test
+        // waits for the zones.
+        self.lane_segments = lanes::lane_segments(&system, self.system_scale);
+        let visited = system
+            .objects
+            .iter()
+            .zip(input.object_visits.iter().chain(std::iter::repeat(&0)))
+            .any(|(o, &v)| o.object_type & 0x84 == 0 && (v | o.visit) & 1 != 0);
+        if !visited {
+            self.lane_segments.clear();
         }
     }
 
@@ -464,6 +506,7 @@ impl MapState {
             pos,
             self.ship_marker_size,
             b"NNM_SM_INFO_POSITION",
+            0x219a,
             heading,
             0,
             0,
@@ -496,6 +539,7 @@ impl MapState {
             [0.0; 3],
             size,
             b"NAV_waypointdiamond",
+            0x219b,
             0.0,
             0,
             0,
@@ -815,12 +859,14 @@ impl MapState {
     /// small ones and the zoomed view the far ones, the blink hiding the
     /// player's marker and the targeted object, the waypoint markers with
     /// their numbers from the digit meshes (a marker without one at 0.4 of
-    /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. The
-    /// lines (zones, terrain, lanes, routes), the legend and the group
+    /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. In a
+    /// system the trade lanes come between the map and the markers. The
+    /// other lines (zones, terrain, routes), the legend and the group
     /// markers are the follow-ups'.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
+        ui: &mut Ui,
         host: &mut dyn DrawHost,
         filter_mode: i32,
         view_mode: i32,
@@ -840,6 +886,9 @@ impl MapState {
             };
             if let Some(mesh) = map {
                 host.submit_mesh(mesh, MeshPass::Render { flags: MAP_FLAGS });
+            }
+            if view_mode != 0 {
+                self.draw_lanes(ui, host);
             }
             if host.game_option(OPT_MAP_MARKERS) != 0 {
                 self.draw_items(host, view_mode, transition, drawn_once, target_id);
@@ -953,6 +1002,9 @@ impl MapState {
         host.submit_mesh(&**mesh, MeshPass::Render { flags: ITEM_FLAGS });
     }
 }
+
+mod labels;
+mod lanes;
 
 #[cfg(test)]
 mod tests;
