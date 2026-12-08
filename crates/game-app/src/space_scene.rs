@@ -894,32 +894,6 @@ impl SpaceScene {
                         let d = distance_sq(camera, pose.position);
                         d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
                     }));
-            // `GameobjPickLod`'s `ClassifySphere` (`EnqueueObjectBody`): an
-            // object whose sphere is outside the view (the low word below
-            // 3) is not enqueued; the near pass classifies it against the
-            // pass's far plane, a solar at or past the draw range against
-            // the 250000 one. Not in the jump arm, which draws the player's
-            // ship alone; not for debris, whose own pick follows.
-            let drawn = drawn
-                && (debris
-                    || frame.jump_tunnel
-                    || frame.frustum.as_ref().is_none_or(|(view, camera)| {
-                        let far = frame.camera.is_some_and(|c| {
-                            let d = distance_sq(c, pose.position);
-                            d >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
-                        });
-                        let mut camera = **camera;
-                        camera.set_near_far(
-                            camera.z_near,
-                            if far {
-                                FAR_PASS_Z
-                            } else {
-                                frame.draw_range + 1000.0
-                            },
-                        );
-                        let centre = transform_xform(view, pose.position);
-                        camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
-                    }));
             // `FClientDebrisGameobj::Slot17c`: an enqueued piece whose LOD
             // pick classifies its sphere outside the view (low word below
             // 3) or past its `LodPick` (high word 2) clears its +0xbc flag,
@@ -2323,41 +2297,6 @@ mod tests {
                 "distance_render {distance_render}"
             );
         }
-    }
-
-    /// `EnqueueObjectBody`'s LOD pick: a ship whose sphere the camera's
-    /// frustum leaves out (`ClassifySphere` below 3) is not enqueued, so its
-    /// effect list is not swept; one ahead is both.
-    #[test]
-    fn a_ship_outside_the_view_is_not_enqueued() {
-        use neuron_client::ui::camera::Camera;
-        use neuron_client::ui::widescreen::Surface;
-        let ahead = ObjectPose {
-            position: Vector {
-                x: 0.0,
-                y: 0.0,
-                z: -100.0,
-            },
-            ..pose(0.0, 5.0, 0)
-        };
-        let aside = pose(500.0, 5.0, 0);
-        let view = View(vec![(1, ahead, b"ship.cmp"), (2, aside, b"ship.cmp")]);
-        let mut objects = ClientObjects::default();
-        let near = objects.register(object(1, ClientObjectKind::Ship), &view);
-        let _far = objects.register(object(2, ClientObjectKind::Ship), &view);
-        let mut camera = Camera::new(Surface::new(1024, 768));
-        let transform = camera.view_transform();
-        let mut models = Models::default();
-        let mut scene = SpaceScene {
-            record: true,
-            ..SpaceScene::default()
-        };
-        let mut f = frame(&objects, &view, ALL);
-        f.frustum = Some((transform, &camera));
-        scene.update(&mut models, &f);
-        assert_eq!(scene.effect_swept, [near]);
-        let queued: Vec<_> = scene.notes.iter().map(|n| (n.id, n.queued)).collect();
-        assert_eq!(queued, [(1, true), (2, false)]);
     }
 
     /// D1427: in a field the suns' billboards take the controller's
