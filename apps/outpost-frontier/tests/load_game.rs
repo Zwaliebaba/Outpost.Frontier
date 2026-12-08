@@ -325,23 +325,30 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
                 && file_of(l).is_some_and(|f| scene_files.contains(&f)))
     };
     // The runtime's props are the loads just before its roomanims and
-    // roompads records;
-    // the props a scene script spawns later load too, but the scripts spawn
-    // nothing in the port yet (D1705).
-    let mut lines: Vec<&str> = Vec::new();
-    let mut pending: Vec<&str> = Vec::new();
-    for l in text.lines().filter(|l| wanted(l)) {
-        if l.contains(recs[0]) {
-            pending.push(l);
-        } else {
-            if l.contains(recs[1]) || l.contains("\"rec\":\"roomanims\"") {
-                lines.append(&mut pending);
+    // roompads records, a scene script's spawned props the loads just
+    // before its `gfspawn` records; any other load (a character's own
+    // script's spawn) is left out, on both sides.
+    let select = |all: &mut dyn Iterator<Item = &'_ str>| -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut pending: Vec<String> = Vec::new();
+        for l in all.filter(|l| wanted(l)) {
+            if l.contains(recs[0]) {
+                pending.push(l.to_owned());
+            } else {
+                if l.contains(recs[1])
+                    || l.contains("\"rec\":\"roomanims\"")
+                    || l.contains("\"rec\":\"gfspawn\"")
+                {
+                    lines.append(&mut pending);
+                }
+                pending.clear();
+                lines.push(l.to_owned());
             }
-            pending.clear();
-            lines.push(l);
         }
-    }
-    let cpp: Vec<&str> = lines
+        lines
+    };
+    let lines = select(&mut text.lines());
+    let cpp: Vec<String> = lines
         .into_iter()
         .filter(|l| {
             let at = l.find("\"frame\":").map_or(0, |i| i + 8);
@@ -352,9 +359,9 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
                 .is_some_and(|f| (1..=BASE_FRAMES_END).contains(&f))
         })
         .collect();
-    let port: Vec<&String> = layout.iter().filter(|l| wanted(l)).collect();
+    let port = select(&mut layout.iter().map(String::as_str));
     for (i, (p, c)) in port.iter().zip(&cpp).enumerate() {
-        assert_eq!(p.as_str(), *c, "room runtime record {}", i + 1);
+        assert_eq!(p, c, "room runtime record {}", i + 1);
     }
     assert_eq!(
         port.len(),
