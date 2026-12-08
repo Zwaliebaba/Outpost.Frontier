@@ -1080,7 +1080,14 @@ impl SpaceScene {
                     &self.lods,
                     self.lod_globals,
                 );
-                if self.record {
+                // `GameobjSubmitDraw` lights (and the oracle's `objlight`
+                // records) only an object its LOD pick finds in the view
+                // (`ClassifySphere` at 3 or above).
+                let in_view = frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                    let centre = transform_xform(view, pose.position);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                });
+                if self.record && in_view {
                     self.light_notes
                         .push((object.id, entry.extent, lighting.clone()));
                 }
