@@ -1050,6 +1050,60 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
     );
 }
 
+/// PT24: a pop-up that paused the game is still up at the exit. The
+/// at-exit teardown's `NnSystemShutdown` destroys it last, and its
+/// destructor's resume resumes the paused sounds there
+/// (`ResumePausedClientSounds`), before the teardown's last
+/// `StopAllClientSounds`: no frame follows to apply it later.
+#[test]
+fn a_paused_pop_up_left_at_the_exit_resumes_the_sounds_in_the_teardown() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            let window = mission_message::NeuroNetMissionMessage::pop_up(
+                FmtStr::default(),
+                FmtStr::default(),
+                0x8,
+                false,
+            );
+            let id = mission_message::open(&mut cx.interface, window).expect("the pop-up");
+            cx.core.nn_screen_up = true;
+            if let Some(sounds) = cx.core.clock.set_server_tick_pause(true, true) {
+                cx.core.services.borrow_mut().push_pause(sounds);
+            }
+            apply_sound_pauses(cx);
+            let before = cx.core.oracle.as_ref().unwrap().audio.lines.len();
+            client_at_exit_teardown(states, cx);
+            assert!(!cx.interface.contains(id));
+            assert!(!cx.core.clock.server_tick_paused());
+            assert!(cx.core.services.borrow().sound_requests.is_empty());
+            let methods: Vec<String> = cx.core.oracle.as_ref().unwrap().audio.lines[before..]
+                .iter()
+                .map(|l| {
+                    let at = l.find(r#""m":""#).unwrap() + 5;
+                    l[at..at + l[at..].find('"').unwrap()].to_string()
+                })
+                .collect();
+            let resume = methods
+                .iter()
+                .position(|m| m == "ResumePausedClientSounds")
+                .unwrap_or_else(|| panic!("no resume: {methods:#?}"));
+            assert_eq!(
+                methods.last().map(String::as_str),
+                Some("StopAllClientSoundsExceptArch"),
+                "{methods:#?}"
+            );
+            assert!(resume < methods.len() - 1);
+        },
+    );
+}
+
 /// `SetClientServerTickPause`'s sounds (D2023): in single player the first
 /// pause pauses every sound and the last resume resumes them, each logged
 /// in `audio.jsonl` in its order; a nested pause or resume, and every one
