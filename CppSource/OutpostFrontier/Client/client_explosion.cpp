@@ -18,6 +18,8 @@
 #include "star_sys.h"              // StarSysGetActiveSystemId (the routine)
 #include "vis_effect_arch.h"       // FindEffectArch (the routine)
 #include "x86math.h"               // FTransform
+#include "oracle_json.h"           // Oracle instrumentation (P0.5)
+#include "oracle_mode.h"           // Oracle instrumentation (P0.5)
 
 #include <cmath>
 #include <cstdlib>
@@ -304,6 +306,38 @@ void Action_Explode::Shatter()
     long const RootInstance = Gameobj->get_index();
     std::vector<CObject*> Pieces;
     CollectChildPieces(RootInstance, Arch->NumChildPieces, Pieces);
+
+    // Oracle instrumentation (P0.5): a "shatter" layout record of the pieces collected, each
+    // with its instance's name, its archetype's id and its radius (the port writes the same
+    // record).
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "shatter");
+        J.Uint("id", Gameobj->get_id());
+        J.Uint("pieces", static_cast<unsigned>(Pieces.size()));
+        J.BeginArray("parts");
+        for (size_t Oracle = 0; Oracle < Pieces.size(); ++Oracle)
+        {
+            CObject* const Piece = Pieces[Oracle];
+            FEngineName NameOut;
+            char const* Name = NeuronRuntime::Engine
+                                   ->GetInstanceName(&NameOut,
+                                                     reinterpret_cast<void*>(static_cast<intptr_t>(
+                                                         Piece->EngineInstanceId)))
+                                   ->Text;
+            Vector Center;
+            J.BeginObject(nullptr);
+            J.Str("name", Name != nullptr ? Name : "");
+            Archetype::Root const* const PieceArch = Piece->get_archetype();
+            J.Uint("arch", PieceArch != nullptr ? PieceArch->get_id() : 0u);
+            J.Float("radius", Piece->get_physical_radius_r(Center));
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 
     size_t Index = 0;
     for (Index = 0; Index < Pieces.size(); ++Index)
