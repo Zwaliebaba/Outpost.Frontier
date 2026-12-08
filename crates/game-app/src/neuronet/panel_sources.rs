@@ -97,6 +97,17 @@ pub struct PanelFrame<'a> {
     /// The player's vibe (`GetPlayerSpawnSystemIdbaseline`: the character
     /// selection's answer, -1 before it).
     pub player_vibe: i32,
+    /// `GetPlayerBaseIdbaseline()`: the base the player is docked at (the
+    /// character's, which the mission briefing's `SetPlayerBase` also
+    /// sets), 0 in space.
+    pub player_base: u32,
+    /// In space, the player's ship's position and orientation (the space
+    /// state's `SetPlayerLastPositionbaseline` and
+    /// `SetPlayerLastOrientationbaseline` each frame), `None` without.
+    pub player_pose: Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>,
+    /// `BestPathWaypointResolvePosition` of each record of the first route
+    /// (`None` for no answer).
+    pub route_positions: &'a [Option<(neuron_core::math::Vector, u32)>],
 }
 
 /// The reputation group name of the system object that docks with the
@@ -121,6 +132,9 @@ struct BaseSources {
     object: Option<(i32, u8, u32)>,
 }
 
+/// A position and its system.
+type Place = (neuron_core::math::Vector, u32);
+
 /// The client's copies of what the panels read (see the module's
 /// documentation).
 #[derive(Clone, Debug, Default)]
@@ -142,6 +156,15 @@ pub struct PanelSources {
     /// `G_MissionCreatedSolars`, read once (`G_bMissionCreatedSolarsLoaded`;
     /// empty without the file).
     mission_solars: Option<Vec<help::MissionCreatedSolar>>,
+    /// `G_PlayerLastPosition`, `G_PlayerLastOrientation`: the player's
+    /// ship as space last left it.
+    last_pose: (neuron_core::math::Vector, neuron_core::math::Matrix),
+    /// The navigation map's `CachedBasePosition` answers by server, system
+    /// and base.
+    base_places: BTreeMap<(u64, u32, u32), neuron_core::math::Vector>,
+    /// The navigation map's `ResolveBestPathWaypoint` answers by server
+    /// and record tokens (the system token's and the base token's ids).
+    token_places: BTreeMap<(u64, Option<u32>, u32), Option<Place>>,
 }
 
 impl PanelSources {
@@ -222,6 +245,7 @@ impl PanelSources {
                 .map(|w| navmap::NavMapWaypoint {
                     auto_id: w.auto_id,
                     position: w.pos,
+                    system: w.system_id,
                     system_name_ids: data
                         .and_then(|d| d.universe.systems.get(&w.system_id))
                         .map(|s| s.strid_name),
@@ -239,6 +263,39 @@ impl PanelSources {
         inputs.navmap.object_visits = self.navmap_system.as_ref().map_or_else(Vec::new, |s| {
             s.objects.iter().map(|o| visit(o.id)).collect()
         });
+        // `PlayerMapPosition`'s reads: the ship's last pose, and docked
+        // (`IsPlayerDockedbaseline`) with a base in the universe the base's
+        // `CachedBasePosition` in the player's system.
+        if let Some(pose) = frame.player_pose {
+            self.last_pose = pose;
+        }
+        let docked_base = frame.player_base & 0x3fff_ffff != 0;
+        inputs.navmap.place = navmap::PlayerPlace {
+            last_position: self.last_pose.0,
+            last_orientation: self.last_pose.1,
+            base_position: (docked_base
+                && data.is_some_and(|d| d.universe.bases.contains_key(&frame.player_base)))
+            .then(|| self.cached_base_position(frame, frame.player_base, frame.space_system)),
+        };
+        // Each route record's place: the client's answer, else the map's
+        // own walk of its tokens.
+        let records = inputs
+            .navmap
+            .route
+            .as_ref()
+            .map_or(&[][..], |r| &r.waypoints[..]);
+        inputs.navmap.route_positions = records
+            .iter()
+            .enumerate()
+            .map(|(i, record)| {
+                frame
+                    .route_positions
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .or_else(|| self.resolve_tokens(frame, record))
+            })
+            .collect();
 
         inputs.help.docked = docked;
         inputs.help.base_id = frame.base_id;
@@ -422,6 +479,117 @@ impl PanelSources {
             system,
             nav_map_scale: sys.nav_map_scale,
             objects,
+        })
+    }
+
+    /// `CachedBasePosition(base, system)` (`nn_navmap_update.cpp:249`):
+    /// the position of the system's object that docks with the base, else
+    /// a mission-created solar's of the base, else zero.
+    fn cached_base_position(
+        &mut self,
+        frame: &PanelFrame<'_>,
+        base: u32,
+        system: u32,
+    ) -> neuron_core::math::Vector {
+        let key = (frame.server, system, base);
+        if let Some(&pos) = self.base_places.get(&key) {
+            return pos;
+        }
+        let found = frame.data.zip(frame.source).and_then(|(data, source)| {
+            let sys = data.universe.systems.get(&system)?;
+            data.universe
+                .system_objects(source, sys, &data.strings, &mut Reports::default())
+                .into_iter()
+                .find(|o| o.dock_with == base)
+                .map(|o| o.pos)
+        });
+        let pos = found
+            .or_else(|| {
+                let source = frame.source?;
+                let solars = self.mission_solars.get_or_insert_with(|| {
+                    source
+                        .read(MISSION_CREATED_SOLARS_INI)
+                        .map(|t| help::load_mission_created_solars(&t))
+                        .unwrap_or_default()
+                });
+                solars.iter().find(|s| s.base_id == base).map(|s| s.pos)
+            })
+            .unwrap_or(neuron_core::math::Vector::ZERO);
+        self.base_places.insert(key, pos);
+        pos
+    }
+
+    /// `ResolveBestPathWaypoint`'s token walk (`nn_navmap_update.cpp:871`):
+    /// a navigation marker's system and position, or the object docking
+    /// with a base token's base, searched in the system token's system when
+    /// one came first, else in the base's own system and then the others.
+    fn resolve_tokens(
+        &mut self,
+        frame: &PanelFrame<'_>,
+        record: &crate::best_path::BestPathWaypoint,
+    ) -> Option<(neuron_core::math::Vector, u32)> {
+        use game_sim::protocol::fmtstr::{FmtValue, TAG_BASE, TAG_SYSTEM};
+        let mut known = None;
+        for value in &record.marker.values {
+            match value {
+                FmtValue::Value { tag, value, .. } if *tag == TAG_SYSTEM => known = Some(*value),
+                FmtValue::NavMarker { data, .. } => {
+                    return Some((
+                        neuron_core::math::Vector::new(
+                            f32::from_bits(data[2]),
+                            f32::from_bits(data[3]),
+                            f32::from_bits(data[4]),
+                        ),
+                        data[0],
+                    ));
+                }
+                FmtValue::Value { tag, value, .. } if *tag == TAG_BASE => {
+                    let key = (frame.server, known, *value);
+                    if let Some(&answer) = self.token_places.get(&key) {
+                        return answer;
+                    }
+                    let answer = Self::find_docking(frame, known, *value);
+                    self.token_places.insert(key, answer);
+                    return answer;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The first system object docking with `base`: in `system` alone when
+    /// given, else in the base's system and then every other.
+    fn find_docking(
+        frame: &PanelFrame<'_>,
+        system: Option<u32>,
+        base: u32,
+    ) -> Option<(neuron_core::math::Vector, u32)> {
+        let (data, source) = (frame.data?, frame.source?);
+        let universe = &data.universe;
+        let order: Vec<u32> = match system {
+            Some(s) => vec![s],
+            None => {
+                let first = universe.bases.get(&base).map(|b| b.system);
+                first
+                    .into_iter()
+                    .chain(
+                        universe
+                            .systems
+                            .keys()
+                            .copied()
+                            .filter(|&s| Some(s) != first),
+                    )
+                    .collect()
+            }
+        };
+        order.into_iter().find_map(|id| {
+            let sys = universe.systems.get(&id)?;
+            universe
+                .system_objects(source, sys, &data.strings, &mut Reports::default())
+                .into_iter()
+                .find(|o| o.dock_with == base)
+                .map(|o| (o.pos, id))
         })
     }
 

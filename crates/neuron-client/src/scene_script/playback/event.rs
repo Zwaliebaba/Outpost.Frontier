@@ -453,6 +453,16 @@ impl Event {
     /// monitor. Never stays active.
     fn start_set_camera(&mut self, w: &mut World) {
         let (dest, source) = (self.primary(), self.secondary());
+        eprintln!(
+            "DBG setcamera dest {dest} source {source} t {} names {:?} {:?}",
+            self.start_ms(),
+            w.get(dest)
+                .and_then(|e| e.name.clone())
+                .map(|n| String::from_utf8_lossy(&n).into_owned()),
+            w.get(source)
+                .and_then(|e| e.name.clone())
+                .map(|n| String::from_utf8_lossy(&n).into_owned())
+        );
         if !w.entities.contains_key(&dest) || source < 0 || !w.entities.contains_key(&source) {
             return;
         }

@@ -103,6 +103,9 @@
 #include "text_win.h"              // TextWin
 #include "ui_page_desc.h"          // FUiPageData, FUiWidgetEntry, payloads
 #include "space_camera.h"          // FSpaceCamera (the clickat command)
+#include "space_app.h"             // G_SpaceApp (the hudgate record)
+#include "space_letterbox.h"       // GetLetterboxAmount (the hudgate record)
+#include "hud_status_core.h"       // G_HudTargetPanel (the hudgate record)
 #include "cli_projectile_fx.h"     // CliShipFireWeapons (the fire command)
 #include "client_gameobj.h"        // FClientEquippedObj (the fire command)
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
@@ -116,6 +119,10 @@
 #include "gf_character_object.h"   // FCharacterObject (the clickchar command)
 #include "gf_hotspot.h"            // FHotspot::ScreenRect (the clickchar command)
 #include "room_control.h"          // GetRoomObjectList, GetRoomRuntimeRoomId (clickchar)
+#include "gf_object_ship.h"        // GfObjectShip (the roomview command)
+#include "gf_script.h"             // G_GfCameraPool (the roomview command)
+#include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
+#include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
 #include "common_csys.h"           // Csys
@@ -135,6 +142,9 @@
 #include <windows.h>
 #include <intrin.h>
 #include <tlhelp32.h>
+
+// hud_element_list.cpp: HudElementListRender's calls since the last "hudgate" record.
+extern int G_OracleHudRenders;
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -537,6 +547,60 @@ namespace
             else
                 J.Int("toggle", Toggle->ToggleState);
             Session(J);
+        }
+    }
+
+    // Oracle instrumentation (PT4, the owner's launch roll): the `roomview` command's record in
+    // a base (with the Gf object ship): the Gf camera pool's active slot with its position,
+    // orientation and half field of view, and the player ship's instance position and
+    // orientation; outside a base only the slot, -1.
+    void WriteRoomView(std::string const& Label)
+    {
+        FObjectShip* const Ship = GfObjectShip();
+        int const Active = Ship != nullptr ? G_GfCameraPool.ActiveIndex : -1;
+        FOracleJson J;
+        Head(J, "roomview");
+        J.Str("label", Label.c_str());
+        J.Int("slot", Active);
+        if (Active >= 0)
+        {
+            FGfCameraSlot const& Slot = G_GfCameraPool.Slots[Active];
+            J.FloatArray("cpos", Slot.Pos, 3);
+            J.FloatArray("corient", Slot.Orient, 9);
+            J.Float("fov", Slot.HalfFovXDeg);
+        }
+        if (Ship != nullptr && Ship->GetEngineInstance() != nullptr)
+        {
+            void* const Instance = Ship->GetEngineInstance();
+            J.FloatArray("ipos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
+            J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
+        }
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+
+    // Oracle instrumentation (PT5, the owner's still container): the `objview` command's records,
+    // one per client game object of the ManagerKind buckets 7 (loot), 9 (dynamic asteroids) and
+    // 10 (plain objects, the debris), in bucket and link order: bucket, id, the archetype's
+    // nickname id (0 without one), and the world position and orientation.
+    void WriteObjView(std::string const& Label)
+    {
+        static int const kKinds[] = {7, 9, 10};
+        for (int const Kind : kKinds)
+        {
+            for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+            {
+                CObject* const Obj = Go->GetObject();
+                Archetype::Root* const Arch = Obj != nullptr ? Obj->get_archetype() : nullptr;
+                FOracleJson J;
+                Head(J, "objview");
+                J.Str("label", Label.c_str());
+                J.Uint("bucket", static_cast<unsigned>(Kind));
+                J.Uint("id", Go->get_id());
+                J.Uint("arch", Arch != nullptr ? Arch->Nickname.Id : 0u);
+                J.FloatArray("pos", &Go->get_position().x, 3);
+                J.FloatArray("orient", &Go->get_orientation().E[0][0], 9);
+                OracleWriteRecord(kOracleLayout, J.Finish());
+            }
         }
     }
 
@@ -1076,6 +1140,23 @@ namespace
         if (Command == "shot")
         {
             Dump(Rest, false, true, "script");
+            return true;
+        }
+        // PT4: the last space scene's records (the camera and each object the draw looked
+        // at) with neither tree nor screenshot.
+        if (Command == "scene")
+        {
+            Dump(Rest, false, false, "script");
+            return true;
+        }
+        if (Command == "roomview")
+        {
+            WriteRoomView(Rest);
+            return true;
+        }
+        if (Command == "objview")
+        {
+            WriteObjView(Rest);
             return true;
         }
         if (Command == "command")
@@ -1716,6 +1797,67 @@ namespace
     // The fade to black as a frame begins, when it changed (the owner's black screen after
     // the launch, #443): the level, the target and the colour, as the previous frames left
     // them, into session.jsonl.
+    // The HUD's draw gate as the previous frames left it (P5.7, PT17), one "hudgate" record
+    // in session.jsonl when it changed: the active space camera (its mode's name, "" outside
+    // space), the letterbox amount, the cursor draw flag, whether HudElementListRender ran
+    // since the last record, and the target panel's mode (GetMode(false), -1 without it).
+    void OracleHudGate()
+    {
+        static bool bLogged = false;
+        static std::string LastCamera;
+        static float LastLetterbox = 0.0f;
+        static int LastCursor = 0;
+        static int LastRendered = 0;
+        static int LastTarget = 0;
+        char const* Camera = "";
+        FSpaceCamera const* const Active = G_SpaceApp.ActiveCamera;
+        if (Active == nullptr)
+            Camera = "";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.FirstPerson))
+            Camera = "first_person";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.ThirdPerson))
+            Camera = "third_person";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.Turret))
+            Camera = "turret";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.RearView))
+            Camera = "rearview";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.Death))
+            Camera = "death";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.Script))
+            Camera = "script";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.Static))
+            Camera = "static";
+        else if (Active == reinterpret_cast<FSpaceCamera const*>(&G_SpaceApp.Docking))
+            Camera = "docking";
+        else
+            Camera = "?";
+        float const Letterbox = GetLetterboxAmount();
+        int const Cursor = GetClientMouseCursorDrawFlag() != 0 ? 1 : 0;
+        int const Rendered = G_OracleHudRenders > 0 ? 1 : 0;
+        G_OracleHudRenders = 0;
+        int const Target = G_HudTargetPanel != nullptr
+                               ? static_cast<HudTarget*>(G_HudTargetPanel)->GetMode(false)
+                               : -1;
+        if (bLogged && LastCamera == Camera &&
+            memcmp(&Letterbox, &LastLetterbox, sizeof(float)) == 0 && Cursor == LastCursor &&
+            Rendered == LastRendered && Target == LastTarget)
+            return;
+        bLogged = true;
+        LastCamera = Camera;
+        LastLetterbox = Letterbox;
+        LastCursor = Cursor;
+        LastRendered = Rendered;
+        LastTarget = Target;
+        FOracleJson J;
+        Head(J, "hudgate");
+        J.Str("camera", Camera);
+        J.Float("letterbox", Letterbox);
+        J.Bool("cursor", Cursor != 0);
+        J.Bool("hud", Rendered != 0);
+        J.Int("target", Target);
+        Session(J);
+    }
+
     void OracleFade()
     {
         static bool bLogged = false;
@@ -1745,6 +1887,7 @@ void OracleFrameTick()
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
     OracleFade();        // the fade as the previous frames left it
+    OracleHudGate();     // the HUD's draw gate as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)
     {

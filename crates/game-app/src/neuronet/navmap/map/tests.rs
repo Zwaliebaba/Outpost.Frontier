@@ -1,0 +1,479 @@
+use super::*;
+use crate::best_path::{BestPath, BestPathWaypoint};
+use crate::neuronet::navmap::{NavMapObject, NavMapSystem, NavMapWaypoint};
+use neuron_client::ui::control::{MeshLoader, UserFloats};
+use neuron_client::ui::quad_batch::QuadBatcher;
+use neuron_client::ui::widescreen::Surface;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// A mesh that keeps its path, transform and floats; its instance is the
+/// loader's count when it was loaded.
+struct TestMesh {
+    instance: u32,
+    transform: Transform,
+    floats: UserFloats,
+}
+
+impl ControlMesh for TestMesh {
+    fn transform(&self) -> Transform {
+        self.transform
+    }
+    fn set_position(&mut self, position: Vector) {
+        self.transform.translation = position;
+    }
+    fn set_orientation(&mut self, orientation: Matrix) {
+        self.transform.rotation = orientation;
+    }
+    fn set_transform(&mut self, transform: Transform) {
+        self.transform = transform;
+    }
+    fn hardpoint(&self, _: &[u8]) -> Option<Transform> {
+        None
+    }
+    fn engine_instance(&self) -> Option<u32> {
+        Some(self.instance)
+    }
+    fn user_floats(&self) -> Option<UserFloats> {
+        Some(self.floats.clone())
+    }
+}
+
+/// The loader's record of each load: the path and the material.
+type Loads = Rc<RefCell<Vec<(Vec<u8>, Vec<u8>)>>>;
+
+/// Gives every path but the `missing` ones a mesh.
+struct Loader {
+    loads: Loads,
+    missing: Vec<Vec<u8>>,
+}
+
+impl MeshLoader for Loader {
+    fn load(&mut self, path: &[u8], material: &[u8]) -> Option<Box<dyn ControlMesh>> {
+        if self.missing.iter().any(|m| m == path) {
+            return None;
+        }
+        let mut loads = self.loads.borrow_mut();
+        loads.push((path.to_vec(), material.to_vec()));
+        Some(Box::new(TestMesh {
+            instance: u32::try_from(loads.len() - 1).expect("few meshes"),
+            transform: Transform::IDENTITY,
+            floats: Rc::new(Cell::new([1.0; 5])),
+        }))
+    }
+}
+
+fn ui_with(missing: &[&[u8]]) -> (Ui, Loads) {
+    let loads = Loads::default();
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.mesh_loader = Some(Box::new(Loader {
+        loads: loads.clone(),
+        missing: missing.iter().map(|m| m.to_vec()).collect(),
+    }));
+    (ui, loads)
+}
+
+fn object(nickname: &[u8], object_type: u32, pos: Vector, radius: f32) -> NavMapObject {
+    NavMapObject {
+        id: neuron_core::id::create_id(nickname),
+        nickname: nickname.to_vec(),
+        pos,
+        object_type,
+        solar_radius: radius,
+        shape_name: [b"NAV_".as_slice(), nickname].concat(),
+        visit: 1,
+        ..NavMapObject::default()
+    }
+}
+
+const SYSTEM: u32 = 0x1234;
+
+/// A system of a planet east of the centre, a sun, a trade lane of three
+/// rings and a type the mask leaves out.
+fn input() -> NavMapInput {
+    let mut middle = object(b"ring_b", 0x80, Vector::new(0.0, 0.0, 1000.0), 100.0);
+    middle.prev_ring = b"ring_a".to_vec();
+    middle.next_ring = b"ring_c".to_vec();
+    let mut first = object(b"ring_a", 0x80, Vector::new(0.0, 0.0, 0.0), 100.0);
+    first.next_ring = b"ring_b".to_vec();
+    NavMapInput {
+        player_system: SYSTEM,
+        system: Some(Rc::new(NavMapSystem {
+            system: SYSTEM,
+            nav_map_scale: 1.0,
+            objects: vec![
+                object(b"planet", 2, Vector::new(56_000.0, 0.0, 0.0), 1000.0),
+                object(b"sun", 4, Vector::new(0.0, 0.0, 0.0), 5000.0),
+                first,
+                middle,
+                object(b"hidden", 0x4000, Vector::new(0.0, 0.0, 0.0), 100.0),
+            ],
+        })),
+        ..NavMapInput::default()
+    }
+}
+
+/// `BuildSystemItems` makes an item of each solar the mask lets through
+/// (not the lane's middle ring), from `"...\SpaceObjects\" shape_name
+/// ".3db"` with the items' material; a planet faces the centre; a sun's
+/// alpha is 0.99.
+#[test]
+fn the_system_view_makes_an_item_of_each_shown_solar() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.build_system_items(&mut ui, &input());
+    let loaded: Vec<Vec<u8>> = loads.borrow().iter().map(|(p, _)| p.clone()).collect();
+    let dir = SPACE_OBJECTS_DIR;
+    assert_eq!(
+        loaded,
+        [
+            [dir, b"NAV_planet.3db"].concat(),
+            [dir, b"NAV_sun.3db"].concat(),
+            [dir, b"NAV_ring_a.3db"].concat(),
+        ]
+    );
+    assert!(loads.borrow().iter().all(|(_, m)| m == SPACE_OBJECTS_MAT));
+    assert_eq!(state.items.len(), 3);
+    // Half a turn through the reference's degree constant.
+    let half = (std::f64::consts::PI * f64::from(RAD_TO_DEG)) as f32;
+    assert_eq!(state.items[0].heading, half);
+    assert_eq!(state.items[0].position, [56_000.0, 0.0, 0.0]);
+    let sun = state.items[1]
+        .mesh
+        .as_deref()
+        .unwrap()
+        .user_floats()
+        .unwrap();
+    assert_eq!(sun.get()[4], 0.99);
+}
+
+/// A hidden system has no items.
+#[test]
+fn a_hidden_system_has_no_items() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let input = NavMapInput {
+        player_system_hidden: true,
+        ..input()
+    };
+    state.build_system_items(&mut ui, &input);
+    assert!(state.items.is_empty());
+}
+
+/// `PlaceItems` puts an item in the frame by its share of the extents,
+/// on the items' plane, turned by its heading and sized by its radius.
+#[test]
+fn an_item_is_placed_in_the_frame_by_its_share_of_the_extents() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.build_system_items(&mut ui, &input());
+    state.place_items(&mut ui, &|_| 0);
+    let t = state.items[0].mesh.as_deref().unwrap().transform();
+    // x: -0.234 + 0.75 * 0.468, y: -0.234 + 0.5 * 0.468.
+    assert!((t.translation.x - 0.117).abs() < 1e-6, "{t:?}");
+    assert!(t.translation.y.abs() < 1e-6, "{t:?}");
+    assert_eq!(t.translation.z, ITEM_DEPTH);
+    // 1000 / 224000 * 0.468 * 60, turned half a turn.
+    let size = 1000.0 / 224_000.0 * 0.468 * 60.0;
+    assert!((t.rotation.m[0][0] + size).abs() < 1e-6, "{t:?}");
+    assert!((t.rotation.m[1][1] + size).abs() < 1e-6, "{t:?}");
+    assert!((t.rotation.m[2][2] - size).abs() < 1e-6, "{t:?}");
+    // The sun's mesh is 1.2 times larger.
+    let sun = state.items[1].mesh.as_deref().unwrap().transform();
+    let sun_size = 5000.0 / 224_000.0 * 0.468 * 1.2 * 60.0;
+    assert!((sun.rotation.m[0][0] - sun_size).abs() < 1e-6, "{sun:?}");
+}
+
+/// An object takes the visit map's flags, whose bit 0 shows it.
+#[test]
+fn the_visit_map_shows_or_hides_an_object() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let mut input = input();
+    Rc::get_mut(input.system.as_mut().unwrap()).unwrap().objects[0].visit = 0;
+    state.build_system_items(&mut ui, &input);
+    let planet = neuron_core::id::create_id(b"planet");
+    state.place_items(&mut ui, &|_| 0);
+    assert!(!state.items[0].shown);
+    state.place_items(&mut ui, &|id| u8::from(id == planet));
+    assert!(state.items[0].shown);
+    assert_eq!(state.items[0].visit, 1);
+}
+
+/// Docked, the player's marker is at the base's position with no heading,
+/// in the "NNM_SM_INFO_POSITION" mesh; pinned at the edge it becomes the
+/// off-screen arrow; the digit meshes are tinted amber and scaled to 0.6.
+#[test]
+fn the_players_marker_stands_at_the_base_and_is_pinned_at_the_edge() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState::default();
+    let input = input();
+    let place = PlayerPlace {
+        base_position: Some(Vector::new(1000.0, 0.0, -2000.0)),
+        ..PlayerPlace::default()
+    };
+    state.add_player_marker(&mut ui, &input, &place, SYSTEM);
+    let index = state.player_item.expect("the marker");
+    assert_eq!(state.items[index].position, [1000.0, 0.0, -2000.0]);
+    assert_eq!(state.items[index].heading, 0.0);
+    assert!(state.items[index].shown);
+    let loaded: Vec<Vec<u8>> = loads.borrow().iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(
+        loaded[0],
+        [SPACE_OBJECTS_DIR, b"NNM_SM_INFO_POSITION.3db"].concat()
+    );
+    assert_eq!(
+        loaded[1],
+        b"Interface\\NeuroNet\\NavMap\\NewNavMap\\waypoint0.3db".to_vec()
+    );
+    assert_eq!(loaded.len(), 11);
+    let digit = state.digits[3].as_deref().unwrap();
+    let floats = digit.user_floats().unwrap().get();
+    assert_eq!(floats[0], byte_to_unit(0xF5));
+    assert_eq!(floats[4], 1.0);
+    assert_eq!(digit.transform().rotation.m[0][0], 0.6);
+
+    state.items[index].position[0] = 200_000.0;
+    state.place_items(&mut ui, &|_| 0);
+    assert_eq!(state.items[index].position[0], EDGE);
+    assert_eq!(state.items[index].heading, 0.0);
+    assert_eq!(
+        loads.borrow().last().unwrap().0,
+        [SPACE_OBJECTS_DIR, b"NAV_offscreenarrow.3db"].concat()
+    );
+}
+
+/// In space the marker turns with the ship's heading.
+#[test]
+fn in_space_the_marker_takes_the_ships_heading() {
+    let state = MapState::default();
+    // The ship's z axis along -x: a quarter turn.
+    let mut orientation = Matrix::IDENTITY;
+    orientation.m[0][2] = -1.0;
+    orientation.m[2][2] = 0.0;
+    let place = PlayerPlace {
+        last_position: Vector::new(5.0, 6.0, 7.0),
+        last_orientation: orientation,
+        base_position: None,
+    };
+    let (pos, heading) = state.player_map_position(&place);
+    assert_eq!(pos, [5.0, 6.0, 7.0]);
+    let expected = -crate::hud::steer::vector_angle(-1.0, 0.0) * RAD_TO_DEG;
+    let expected = if expected < 0.0 {
+        expected + 360.0
+    } else {
+        expected
+    };
+    assert!((heading - expected).abs() < 1e-3, "{heading} {expected}");
+}
+
+fn record(state: u32) -> BestPathWaypoint {
+    BestPathWaypoint {
+        marker: game_sim::protocol::fmtstr::FmtStr::new(1),
+        state,
+    }
+}
+
+/// The waypoint markers: a player waypoint in the open system shows with
+/// its id (first and last only), one elsewhere hides; the best path's
+/// stops are numbered (kind 0xa), plain (9) or not drawn (-1).
+#[test]
+fn the_waypoint_markers_follow_the_waypoints_and_the_best_path() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let mut input = input();
+    input.waypoints = vec![
+        NavMapWaypoint {
+            auto_id: 4,
+            position: Vector::new(10.0, 0.0, 20.0),
+            system: SYSTEM,
+            system_name_ids: None,
+        },
+        NavMapWaypoint {
+            auto_id: 5,
+            position: Vector::new(10.0, 0.0, 20.0),
+            system: SYSTEM,
+            system_name_ids: None,
+        },
+        NavMapWaypoint {
+            auto_id: 6,
+            position: Vector::new(30.0, 0.0, 40.0),
+            system: 99,
+            system_name_ids: None,
+        },
+    ];
+    input.route = Some(BestPath {
+        waypoints: vec![record(0xa), record(9), record(0xa), record(3)],
+        ..BestPath::default()
+    });
+    input.route_positions = vec![
+        Some((Vector::new(1.0, 2.0, 3.0), SYSTEM)),
+        Some((Vector::new(4.0, 5.0, 6.0), SYSTEM)),
+        Some((Vector::new(7.0, 8.0, 9.0), 99)),
+        None,
+    ];
+    assert!(state.refresh_waypoint_items(&mut ui, &input, SYSTEM));
+    let marker = |slot: Option<usize>| {
+        let i = &state.items[slot.expect("a marker")];
+        (i.kind, i.shown, i.variant, i.position)
+    };
+    assert_eq!(
+        marker(state.waypoint_items[0]),
+        (3, true, 4, [10.0, 0.0, 20.0])
+    );
+    assert_eq!(
+        marker(state.waypoint_items[1]),
+        (3, true, 0, [10.0, 0.0, 20.0])
+    );
+    assert!(!marker(state.waypoint_items[2]).1);
+    assert_eq!(
+        marker(state.best_path_items[0]),
+        (4, true, 1, [1.0, 2.0, 3.0])
+    );
+    assert_eq!(
+        marker(state.best_path_items[1]),
+        (4, true, 0, [4.0, 5.0, 6.0])
+    );
+    assert!(!marker(state.best_path_items[2]).1);
+    assert_eq!(marker(state.best_path_items[2]).2, 2);
+    assert_eq!(marker(state.best_path_items[3]).2, -1);
+    // Nothing moved the second time.
+    assert!(!state.refresh_waypoint_items(&mut ui, &input, SYSTEM));
+    let diamond = state.items[state.waypoint_items[0].unwrap()]
+        .mesh
+        .as_deref()
+        .unwrap()
+        .user_floats()
+        .unwrap()
+        .get();
+    assert_eq!(diamond[0], byte_to_unit(0xCE));
+}
+
+/// A draw host that keeps the instances it was given, their passes and
+/// translations, and the window views.
+#[derive(Default)]
+struct Host {
+    quads: QuadBatcher,
+    meshes: Vec<(u32, MeshPass, Vector)>,
+    views: Vec<Option<WindowView>>,
+}
+
+impl DrawHost for Host {
+    fn quads(&mut self) -> &mut QuadBatcher {
+        &mut self.quads
+    }
+    fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+        self.meshes
+            .push((mesh.engine_instance().unwrap(), pass, mesh.position()));
+    }
+    fn window_view(&mut self, view: Option<WindowView>) {
+        self.views.push(view);
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// `Update`'s `ScreenRect`: the frame's corners through the Win3D camera,
+/// floored; the map's camera has its planes and half angle.
+#[test]
+fn the_maps_camera_is_fitted_to_the_frame_on_the_screen() {
+    let (ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.update_camera(&ui.camera);
+    let near = ui
+        .camera
+        .project(Vector::new(-0.229, 0.282, -1.25))
+        .unwrap();
+    let view = state.view.expect("a view");
+    assert_eq!(view.rect[0], near.0.floor() as i32);
+    assert_eq!(view.rect[1], near.1.floor() as i32);
+    assert!(
+        view.rect[2] > view.rect[0] && view.rect[3] > view.rect[1],
+        "{view:?}"
+    );
+    assert_eq!(view.fov, WindowFov::HalfX(ui.camera.half_fov_x_deg));
+    assert_eq!(
+        (view.z_near, view.z_far),
+        (ui.camera.z_near, ui.camera.z_far)
+    );
+}
+
+/// `Draw`'s map block: under the map's camera, the system view's zoomed
+/// map, then the shown items large enough to draw; once drawn, the blink
+/// hides the player's marker, a numbered marker draws its digit at its
+/// place and a plain one at 0.4 of its size.
+#[test]
+fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.load_resources(&mut ui);
+    let mut input = input();
+    input.waypoints = vec![NavMapWaypoint {
+        auto_id: 7,
+        position: Vector::new(10.0, 0.0, 20.0),
+        system: SYSTEM,
+        system_name_ids: None,
+    }];
+    state.build_system_items(&mut ui, &input);
+    state.add_player_marker(&mut ui, &input, &PlayerPlace::default(), SYSTEM);
+    state.refresh_waypoint_items(&mut ui, &input, SYSTEM);
+    state.place_items(&mut ui, &|_| 0);
+    state.update_camera(&ui.camera);
+
+    let mut host = Host::default();
+    state.draw(&mut host, 0, 1, false, false, 0);
+    assert_eq!(host.views.len(), 2);
+    assert!(host.views[0].is_some() && host.views[1].is_none());
+    let instances: Vec<(u32, MeshPass)> = host.meshes.iter().map(|m| (m.0, m.1)).collect();
+    let item = MeshPass::Render { flags: ITEM_FLAGS };
+    // The zoomed map (instance 0), the planet, the sun, the player and
+    // the waypoint (ring a is too small to draw: 100).
+    assert_eq!(instances[0], (0, MeshPass::Render { flags: MAP_FLAGS }));
+    assert_eq!(
+        &instances[1..],
+        [(3, item), (4, item), (6, item), (17, item)]
+    );
+
+    // Drawn once and blinking: no player; the waypoint with its digit 7.
+    state.blink = true;
+    let mut host = Host::default();
+    state.draw(&mut host, 0, 1, false, true, 0);
+    let instances: Vec<u32> = host.meshes.iter().map(|m| m.0).collect();
+    assert_eq!(instances, [0, 3, 4, 17, 7 + 7]);
+    let marker = host.meshes[3].2;
+    assert_eq!(host.meshes[4].2, marker);
+
+    // A plain marker (no number) at 0.4 of its size, then put back.
+    let slot = state.waypoint_items[0].unwrap();
+    state.items[slot].variant = 0;
+    let before = state.items[slot].mesh.as_deref().unwrap().transform();
+    let mut host = Host::default();
+    state.draw(&mut host, 0, 1, false, true, 0);
+    assert_eq!(host.meshes.last().unwrap().0, 17);
+    assert_eq!(
+        state.items[slot].mesh.as_deref().unwrap().transform(),
+        before
+    );
+
+    // Without the map markers' option, only the map.
+    let mut host = Host::default();
+    struct NoMarkers(Host);
+    impl DrawHost for NoMarkers {
+        fn quads(&mut self) -> &mut QuadBatcher {
+            self.0.quads()
+        }
+        fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+            self.0.submit_mesh(mesh, pass);
+        }
+        fn game_option(&self, index: u32) -> i32 {
+            i32::from(index != OPT_MAP_MARKERS)
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+    let mut no = NoMarkers(std::mem::take(&mut host));
+    state.draw(&mut no, 0, 1, false, true, 0);
+    assert_eq!(no.0.meshes.len(), 1);
+}

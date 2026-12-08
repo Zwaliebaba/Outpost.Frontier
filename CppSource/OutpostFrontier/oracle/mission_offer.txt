@@ -18,7 +18,14 @@
 # MissionBriefing: M01A's route, the nav map's briefing mode); its Continue (NavMapContinueButton,
 # RequestMissionBriefingContinue) leaves for space. The port does not show the briefing yet
 # (D1431): its state 8 leaves for space at once and the Continue click only notes "not found".
-# Then the space state's first minutes, a tree every 300 frames to 6000 frames after it, with
+# PT4 (the launching ship drawn rolled a quarter turn): neither client plays a room launch script
+# on this path (run 47803365534: state 8 the frame after the click), so the launch is read in
+# space, a scene record (the space camera and each object the draw looked at, the player's ship
+# with its orientation) every 5 frames: from the launch click for 600 frames (the port's space
+# from the click's next frame, D1431), with shots at 30, 90 and 180, and from the briefing's
+# Continue for 630 frames (the C++ client's space; labelled continue-N, as a label names one dump and
+# the trees after it are space-N), with a shot at 90, in place of the waits
+# that were there, so every later dump keeps its frame. Then the space state's first minutes, a tree every 300 frames to 6000 frames after it, with
 # screenshots at 600 and 1800 (the opening's letterbox and King's formation, PT9), for M01A's comm
 # chain (com_prepcockpit's MovePlayer). Every step is dumped, and a click that finds nothing only
 # notes it.
@@ -38,9 +45,12 @@ waitscreen client 3 900
 wait 300
 dump base
 # PT6b (oracle instrumentation): the bar's start script and the player's own script at the
-# entry, sampled every frame for 8 frames; the waits add up as before, so every dump keeps its
+# entry, sampled every frame for 12 frames from 30 frames after the click (the bar loads 30
+# frames after it, f523 in o1), then every 10 frames to bar-entry and every 50 to bar-scene, where the C++ client has the player
+# back on his setpoint and the port does not; the waits add up as before, so every dump keeps its
 # frame.
 clickat ButtonControl2
+wait 29
 wait 1
 charpos
 wait 1
@@ -57,9 +67,178 @@ wait 1
 charpos
 wait 1
 charpos
-wait 292
+wait 1
+charpos
+wait 1
+charpos
+wait 1
+charpos
+wait 1
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 10
+charpos
+wait 9
 dump bar-entry
-wait 2800
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
+wait 50
+charpos
 dump bar-scene
 clickat MissionCloseButton
 wait 120
@@ -103,16 +282,511 @@ dump popup-closed
 wait 900
 dump cityscape
 clickat RoomControl2
+scene click-0
+wait 5
+scene click-5
+wait 5
+scene click-10
+wait 5
+scene click-15
+wait 5
+scene click-20
+wait 5
+scene click-25
+wait 5
+scene click-30
+shot click-30
+wait 5
+scene click-35
+wait 5
+scene click-40
+wait 5
+scene click-45
+wait 5
+scene click-50
+wait 5
+scene click-55
+wait 5
+scene click-60
+wait 5
+scene click-65
+wait 5
+scene click-70
+wait 5
+scene click-75
+wait 5
+scene click-80
+wait 5
+scene click-85
+wait 5
+scene click-90
+shot click-90
+wait 5
+scene click-95
+wait 5
+scene click-100
+wait 5
+scene click-105
+wait 5
+scene click-110
+wait 5
+scene click-115
+wait 5
+scene click-120
+wait 5
+scene click-125
+wait 5
+scene click-130
+wait 5
+scene click-135
+wait 5
+scene click-140
+wait 5
+scene click-145
+wait 5
+scene click-150
+wait 5
+scene click-155
+wait 5
+scene click-160
+wait 5
+scene click-165
+wait 5
+scene click-170
+wait 5
+scene click-175
+wait 5
+scene click-180
+shot click-180
+wait 5
+scene click-185
+wait 5
+scene click-190
+wait 5
+scene click-195
+wait 5
+scene click-200
+wait 5
+scene click-205
+wait 5
+scene click-210
+wait 5
+scene click-215
+wait 5
+scene click-220
+wait 5
+scene click-225
+wait 5
+scene click-230
+wait 5
+scene click-235
+wait 5
+scene click-240
+wait 5
+scene click-245
+wait 5
+scene click-250
+wait 5
+scene click-255
+wait 5
+scene click-260
+wait 5
+scene click-265
+wait 5
+scene click-270
+wait 5
+scene click-275
+wait 5
+scene click-280
+wait 5
+scene click-285
+wait 5
+scene click-290
+wait 5
+scene click-295
+wait 5
+scene click-300
+wait 5
+scene click-305
+wait 5
+scene click-310
+wait 5
+scene click-315
+wait 5
+scene click-320
+wait 5
+scene click-325
+wait 5
+scene click-330
+wait 5
+scene click-335
+wait 5
+scene click-340
+wait 5
+scene click-345
+wait 5
+scene click-350
+wait 5
+scene click-355
+wait 5
+scene click-360
+wait 5
+scene click-365
+wait 5
+scene click-370
+wait 5
+scene click-375
+wait 5
+scene click-380
+wait 5
+scene click-385
+wait 5
+scene click-390
+wait 5
+scene click-395
+wait 5
+scene click-400
+wait 5
+scene click-405
+wait 5
+scene click-410
+wait 5
+scene click-415
+wait 5
+scene click-420
+wait 5
+scene click-425
+wait 5
+scene click-430
+wait 5
+scene click-435
+wait 5
+scene click-440
+wait 5
+scene click-445
+wait 5
+scene click-450
+wait 5
+scene click-455
+wait 5
+scene click-460
+wait 5
+scene click-465
+wait 5
+scene click-470
+wait 5
+scene click-475
+wait 5
+scene click-480
+wait 5
+scene click-485
+wait 5
+scene click-490
+wait 5
+scene click-495
+wait 5
+scene click-500
+wait 5
+scene click-505
+wait 5
+scene click-510
+wait 5
+scene click-515
+wait 5
+scene click-520
+wait 5
+scene click-525
+wait 5
+scene click-530
+wait 5
+scene click-535
+wait 5
+scene click-540
+wait 5
+scene click-545
+wait 5
+scene click-550
+wait 5
+scene click-555
+wait 5
+scene click-560
+wait 5
+scene click-565
+wait 5
+scene click-570
+wait 5
+scene click-575
+wait 5
+scene click-580
+wait 5
+scene click-585
+wait 5
+scene click-590
+wait 5
+scene click-595
+wait 5
+scene click-600
 waitscreen client 8 1800
 wait 120
 dump briefing
 clickat NavMapContinueButton
 waitscreen client 2 1800
-wait 30
+scene continue-0
+wait 5
+scene continue-5
+wait 5
+scene continue-10
+wait 5
+scene continue-15
+wait 5
+scene continue-20
+wait 5
+scene continue-25
+wait 5
+scene continue-30
 dump launched
-wait 300
+wait 5
+scene continue-35
+wait 5
+scene continue-40
+wait 5
+scene continue-45
+wait 5
+scene continue-50
+wait 5
+scene continue-55
+wait 5
+scene continue-60
+wait 5
+scene continue-65
+wait 5
+scene continue-70
+wait 5
+scene continue-75
+wait 5
+scene continue-80
+wait 5
+scene continue-85
+wait 5
+scene continue-90
+shot continue-90
+wait 5
+scene continue-95
+wait 5
+scene continue-100
+wait 5
+scene continue-105
+wait 5
+scene continue-110
+wait 5
+scene continue-115
+wait 5
+scene continue-120
+wait 5
+scene continue-125
+wait 5
+scene continue-130
+wait 5
+scene continue-135
+wait 5
+scene continue-140
+wait 5
+scene continue-145
+wait 5
+scene continue-150
+wait 5
+scene continue-155
+wait 5
+scene continue-160
+wait 5
+scene continue-165
+wait 5
+scene continue-170
+wait 5
+scene continue-175
+wait 5
+scene continue-180
+wait 5
+scene continue-185
+wait 5
+scene continue-190
+wait 5
+scene continue-195
+wait 5
+scene continue-200
+wait 5
+scene continue-205
+wait 5
+scene continue-210
+wait 5
+scene continue-215
+wait 5
+scene continue-220
+wait 5
+scene continue-225
+wait 5
+scene continue-230
+wait 5
+scene continue-235
+wait 5
+scene continue-240
+wait 5
+scene continue-245
+wait 5
+scene continue-250
+wait 5
+scene continue-255
+wait 5
+scene continue-260
+wait 5
+scene continue-265
+wait 5
+scene continue-270
+wait 5
+scene continue-275
+wait 5
+scene continue-280
+wait 5
+scene continue-285
+wait 5
+scene continue-290
+wait 5
+scene continue-295
+wait 5
+scene continue-300
+wait 5
+scene continue-305
+wait 5
+scene continue-310
+wait 5
+scene continue-315
+wait 5
+scene continue-320
+wait 5
+scene continue-325
+wait 5
+scene continue-330
 tree space-300
-wait 300
+wait 5
+scene continue-335
+wait 5
+scene continue-340
+wait 5
+scene continue-345
+wait 5
+scene continue-350
+wait 5
+scene continue-355
+wait 5
+scene continue-360
+wait 5
+scene continue-365
+wait 5
+scene continue-370
+wait 5
+scene continue-375
+wait 5
+scene continue-380
+wait 5
+scene continue-385
+wait 5
+scene continue-390
+wait 5
+scene continue-395
+wait 5
+scene continue-400
+wait 5
+scene continue-405
+wait 5
+scene continue-410
+wait 5
+scene continue-415
+wait 5
+scene continue-420
+wait 5
+scene continue-425
+wait 5
+scene continue-430
+wait 5
+scene continue-435
+wait 5
+scene continue-440
+wait 5
+scene continue-445
+wait 5
+scene continue-450
+wait 5
+scene continue-455
+wait 5
+scene continue-460
+wait 5
+scene continue-465
+wait 5
+scene continue-470
+wait 5
+scene continue-475
+wait 5
+scene continue-480
+wait 5
+scene continue-485
+wait 5
+scene continue-490
+wait 5
+scene continue-495
+wait 5
+scene continue-500
+wait 5
+scene continue-505
+wait 5
+scene continue-510
+wait 5
+scene continue-515
+wait 5
+scene continue-520
+wait 5
+scene continue-525
+wait 5
+scene continue-530
+wait 5
+scene continue-535
+wait 5
+scene continue-540
+wait 5
+scene continue-545
+wait 5
+scene continue-550
+wait 5
+scene continue-555
+wait 5
+scene continue-560
+wait 5
+scene continue-565
+wait 5
+scene continue-570
+wait 5
+scene continue-575
+wait 5
+scene continue-580
+wait 5
+scene continue-585
+wait 5
+scene continue-590
+wait 5
+scene continue-595
+wait 5
+scene continue-600
+wait 5
+scene continue-605
+wait 5
+scene continue-610
+wait 5
+scene continue-615
+wait 5
+scene continue-620
+wait 5
+scene continue-625
+wait 5
+scene continue-630
 dump space-600
 wait 300
 tree space-900
