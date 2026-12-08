@@ -48,8 +48,44 @@ pub fn run_relative_path<'a>(path: &'a [u8], cwd: Option<&[u8]>) -> &'a [u8] {
     }
 }
 
+/// The `roomview` record's state (oracle instrumentation, PT4): the Gf
+/// camera pool's active slot with its camera's position, orientation and
+/// half field of view, and the player ship's instance pose while a script's
+/// `PlayerShip` compound drives it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoomView {
+    /// `G_GfCameraPool.ActiveIndex`, -1 for none.
+    pub slot: i32,
+    /// The active slot's position, orientation (row-major) and half field
+    /// of view.
+    pub camera: Option<([f32; 3], [f32; 9], f32)>,
+    /// The player ship's instance position and orientation.
+    pub ship: Option<([f32; 3], [f32; 9])>,
+}
+
+/// One object of the `objview` record (oracle instrumentation, PT5): its
+/// client bucket, id, archetype id and world position and orientation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjView {
+    /// The `ManagerKind` bucket (7 loot, 9 dynamic asteroids, 10 objects).
+    pub bucket: u32,
+    pub id: u32,
+    pub arch: u32,
+    pub pos: [f32; 3],
+    pub orient: [f32; 9],
+}
+
 /// What the script's commands need from the client.
 pub trait OracleHost {
+    /// The `roomview` command's state; none outside a base (the default).
+    fn room_view(&mut self) -> Option<RoomView> {
+        None
+    }
+    /// The `objview` command's objects, buckets 7, 9 and 10 in bucket and
+    /// link order; none without a space scene (the default).
+    fn obj_views(&mut self) -> Vec<ObjView> {
+        Vec::new()
+    }
     /// `TakeShot(label)`: the screenshot `name` (`shot_NNNN_<label>.bmp`);
     /// false when it failed.
     fn take_shot(&mut self, name: &str) -> bool;
@@ -572,6 +608,41 @@ impl OracleScript {
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
+            // PT4: the last space scene's records alone.
+            "scene" => self.dump(host, rest, false, false, "script"),
+            "objview" => {
+                // `DoObjView(label)` (PT5): one record per client object of
+                // buckets 7, 9 and 10, into the layout stream.
+                for o in host.obj_views() {
+                    let mut j = self.head("objview");
+                    j.str("label", rest)
+                        .uint("bucket", o.bucket)
+                        .uint("id", o.id)
+                        .uint("arch", o.arch)
+                        .float_array("pos", &o.pos)
+                        .float_array("orient", &o.orient);
+                    self.scene_dumps.push(j.finish());
+                }
+            }
+            "roomview" => {
+                // `DoRoomView(label)` (PT4): the camera pool's active slot
+                // and the player ship's instance, into the layout stream.
+                let view = host.room_view().unwrap_or(RoomView {
+                    slot: -1,
+                    ..RoomView::default()
+                });
+                let mut j = self.head("roomview");
+                j.str("label", rest).int("slot", view.slot);
+                if let Some((pos, orient, fov)) = view.camera {
+                    j.float_array("cpos", &pos)
+                        .float_array("corient", &orient)
+                        .float("fov", fov);
+                }
+                if let Some((pos, orient)) = view.ship {
+                    j.float_array("ipos", &pos).float_array("iorient", &orient);
+                }
+                self.scene_dumps.push(j.finish());
+            }
             "command" => {
                 let result = host.command(rest);
                 // `DoCommand` writes its gates before the command's script
@@ -674,7 +745,7 @@ impl OracleScript {
             }
             let (command, rest) = first_word(text);
             match command {
-                "dump" | "shot" => return true,
+                "dump" | "shot" | "scene" => return true,
                 "wait" => {
                     if let Some(n) = parse_unsigned(rest) {
                         at = at.saturating_add(n);
@@ -689,6 +760,22 @@ impl OracleScript {
 
     /// `OracleFrameTick`: the frame counted, a due screen dump, then the
     /// script.
+    /// Whether a line with `command` comes before the script's next wait
+    /// (the client prepares what such a line reads only then).
+    #[must_use]
+    pub fn upcoming(&self, command: &str) -> bool {
+        for line in self.script.iter().skip(self.next_line) {
+            let (word, _) = first_word(line.trim());
+            if word == command {
+                return true;
+            }
+            if matches!(word, "wait" | "waitscreen" | "quit") {
+                return false;
+            }
+        }
+        false
+    }
+
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
         self.note_fade();
@@ -909,6 +996,106 @@ mod tests {
         );
     }
 
+    /// `objview` writes one record per object the host lists (PT5), and
+    /// the client prepares them only when such a line comes before the
+    /// next wait.
+    #[test]
+    fn an_obj_view_writes_each_object() {
+        struct Objects;
+        impl OracleHost for Objects {
+            fn obj_views(&mut self) -> Vec<ObjView> {
+                vec![ObjView {
+                    bucket: 7,
+                    id: 0x41,
+                    arch: 9,
+                    pos: [1.0, 2.0, 3.0],
+                    orient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                }]
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let mut s = OracleScript::start("wait 1\nobjview fight\nwait 1\n", "s", "o");
+        assert!(!s.upcoming("objview"), "behind a wait");
+        s.frame_tick(&mut Objects);
+        assert!(s.upcoming("objview"));
+        s.frame_tick(&mut Objects);
+        assert!(!s.upcoming("objview"));
+        assert_eq!(s.scene_dumps().len(), 1);
+        assert!(s.scene_dumps()[0].starts_with(
+            r#"{"frame":2,"rec":"objview","label":"fight","bucket":7,"id":65,"arch":9,"pos":["#
+        ));
+    }
+
+    /// `roomview` writes the camera pool's active slot and the ship's
+    /// instance (PT4); outside a base only the slot, -1.
+    #[test]
+    fn a_room_view_writes_the_active_camera_and_the_ship() {
+        struct Viewed;
+        impl OracleHost for Viewed {
+            fn room_view(&mut self) -> Option<RoomView> {
+                Some(RoomView {
+                    slot: 3,
+                    camera: Some((
+                        [1.0, 2.0, 3.0],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                        20.0,
+                    )),
+                    ship: Some((
+                        [4.0, 5.0, 6.0],
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                    )),
+                })
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let mut s = OracleScript::start("roomview pad\nwait 1\nroomview gone\n", "s", "o");
+        s.frame_tick(&mut Viewed);
+        s.frame_tick(&mut Host::default());
+        let lines = s.scene_dumps();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with(r#"{"frame":1,"rec":"roomview","label":"pad","slot":3,"cpos":["#),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(r#""fov":"#) && lines[0].contains(r#""iorient":["#));
+        assert!(
+            lines[1].ends_with(r#""label":"gone","slot":-1}"#),
+            "{}",
+            lines[1]
+        );
+    }
+
     /// A dump writes the last space scene's records under a `scenedump`
     /// head naming the dump and the frame they were drawn in; a dump with
     /// no scene writes none (the escorts' draw, D1435).
@@ -931,6 +1118,36 @@ mod tests {
                 r#"{"rec":"spacecam"}"#,
                 r#"{"rec":"spaceobj"}"#,
             ]
+        );
+    }
+
+    /// `scene` writes the last space scene's records under its dump head
+    /// with neither tree nor screenshot, and makes the port draw before it
+    /// as a screenshot does (PT4).
+    #[test]
+    fn a_scene_line_writes_the_scene_alone() {
+        let script = "wait 2\nscene launch-5\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        assert!(s.shot_within(3), "the frames before it are drawn");
+        s.frame_tick(&mut h); // frame 1: wait 2
+        s.frame_tick(&mut h); // frame 2
+        s.scene_begin();
+        s.scene_record("{\"rec\":\"spaceobj\"}".into());
+        s.frame_tick(&mut h); // frame 3: the scene line
+        assert_eq!(
+            s.scene_dumps(),
+            [
+                r#"{"frame":3,"rec":"scenedump","dump":1,"label":"launch-5","drawn":2,"records":1}"#,
+                r#"{"rec":"spaceobj"}"#,
+            ]
+        );
+        assert!(
+            s.session()
+                .iter()
+                .any(|l| l.contains(r#""rec":"dump""#) && l.contains(r#""tree":false,"shot":null"#)),
+            "{:?}",
+            s.session()
         );
     }
 
