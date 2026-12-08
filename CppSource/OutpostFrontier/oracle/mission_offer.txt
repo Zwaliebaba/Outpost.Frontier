@@ -34,8 +34,10 @@
 # tm_o_attack's objective (mlog_21830, SendServerSetMissionObjectives at f12804) and its Act_Save
 # 32005 (saveit) 30 frames on, the mission-log icon's flight back +123 to +150 frames after the
 # banner, Newark's EtherComm DX_M01_0262 (f12912) 30 frames on, and tm_combatbasics' help pop-up
-# (21894/21940, f13231) 30 frames on. The pop-up is not closed here: it pauses the game to the end
-# of the run; the runs after o1 start from the saveit autosave (PT10's chain).
+# (21894/21940, f13231) 30 frames on. The pop-up pauses the game until it is closed, so it is
+# closed there (MissionCloseButton answers CLOSE, as in mission_popup.txt), with trees 3, 6 and 9
+# frames on (the mission-log icon's flight out), and o1's later trees follow the fight; the runs
+# after o1 start from the saveit autosave (PT10's chain).
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -831,7 +833,14 @@ wait 209
 tree space-2100
 wait 98
 dump popup-21894
-wait 202
+clickat MissionCloseButton
+wait 3
+tree popup-21894-close+3
+wait 3
+tree popup-21894-close+6
+wait 3
+tree popup-21894-close+9
+wait 193
 tree space-2400
 wait 300
 tree space-2700
