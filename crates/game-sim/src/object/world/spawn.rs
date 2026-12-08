@@ -2089,7 +2089,7 @@ fn wrap_limit_range(mut range: f64) -> f64 {
 /// their two limit ranges, a range of a full turn or more read as
 /// `[-pi, pi]`; any other pair goes through `ConnectHardpoints`. False
 /// when a hardpoint is missing or the joint is refused.
-fn connect_attached_hardpoints(
+pub(super) fn connect_attached_hardpoints(
     engine: &mut Engine,
     parent: InstanceId,
     parent_crc: u32,
