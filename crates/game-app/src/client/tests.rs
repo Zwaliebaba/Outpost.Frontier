@@ -1531,3 +1531,38 @@ fn the_options_screens_moved_options_are_queued_for_their_applies() {
         assert!(!cx.core.space_perf_due);
     });
 }
+
+/// PT9 (ng1's hudgate at f119): the script camera the space entry sets up
+/// has its letterbox and cursor applied at once. Under the entry's opaque
+/// fade the bars are full (`SetLetterboxTarget`'s snap) and the script
+/// mode's cursor is hidden, so the first frame's HUD gate sees letterbox 1
+/// and no cursor, as the C++'s does.
+#[test]
+fn the_entrys_camera_effects_apply_before_the_first_frame() {
+    use crate::space_camera::CursorChange;
+    use crate::space_camera_script::ScriptEffect;
+    let mut app = space_state::SpaceApp::new(Surface::new(640, 480), 1);
+    app.script_effects.push(ScriptEffect::Letterbox {
+        target: 1.0,
+        speed: 3.0,
+    });
+    app.script_effects.push(ScriptEffect::Cinematic(true));
+    app.cameras.cursor_changes.push(CursorChange::Hidden);
+    let mut cinema = crate::cinema::Cinema::default();
+    cinema.fade.fade_in(true);
+    assert!(cinema.fade.opaque(), "the entry's fade covers the screen");
+    let mut cursor = true;
+    let mut ui = Ui::new(Surface::new(640, 480));
+    ui.cursor_drawn = true;
+    apply_camera_effects(&mut app, &mut cinema, &mut cursor, Some(&mut ui));
+    assert_eq!(
+        (cinema.letterbox.amount, cinema.letterbox.target),
+        (1.0, 1.0)
+    );
+    assert!(cinema.letterbox.visible());
+    assert!(
+        !cursor && !ui.cursor_drawn,
+        "the cinematic mode's cursor is hidden"
+    );
+    assert!(app.script_effects.is_empty() && app.cameras.cursor_changes.is_empty());
+}

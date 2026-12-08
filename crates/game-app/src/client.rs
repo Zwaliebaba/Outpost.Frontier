@@ -4505,6 +4505,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             space_state::take_script_requests(&mut app, link, session.world());
         }
+        // Their letterbox and cursor at once, as `SetupSpaceScriptCamera`'s
+        // activation sets them during the entry (`SetLetterboxTarget` under
+        // the entry's opaque fade: the bars full; the script mode's cursor
+        // hidden): the first frame's HUD gate sees them, as the C++'s does.
+        apply_camera_effects(
+            &mut app,
+            &mut cx.core.cinema,
+            &mut cx.core.cursor_drawn,
+            cx.interface.ui(),
+        );
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
         app.effects.light_anims = Some(app.weapon_data.light_anims.clone());
@@ -4828,54 +4838,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 _ => {}
             }
         }
-        for effect in std::mem::take(&mut app.script_effects) {
-            match effect {
-                crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
-                    let opaque = core.cinema.fade.opaque();
-                    core.cinema.letterbox.set_target(target, speed, opaque);
-                }
-                // The docking camera's `FadeOut`.
-                crate::space_camera_script::ScriptEffect::FadeOut => core.cinema.fade.fade_out(),
-                crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
-            }
-        }
-        // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
-        // makes them (the piloting modes' cross cursor drawn, the cinematic
-        // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
-        // letterbox latch, in the order the update made them. Nothing the
-        // update ran after them reads the cursor flag or the bars'
-        // visibility, which moves only with the bars' update below.
-        let changes = std::mem::take(&mut app.cameras.cursor_changes);
-        for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
-            match step {
-                crate::hud_camera::CursorStep::Switch(change) => {
-                    let drawn = change == crate::space_camera::CursorChange::Cross;
-                    core.cursor_drawn = drawn;
-                    if let Some(ui) = interface.ui() {
-                        if drawn {
-                            ui.set_mouse_cursor(b"Cross", true);
-                        }
-                        ui.cursor_drawn = drawn;
-                    }
-                }
-                crate::hud_camera::CursorStep::Latch(latch) => {
-                    let (drawn, target) =
-                        crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
-                    core.cursor_drawn = drawn;
-                    if let Some(ui) = interface.ui() {
-                        ui.cursor_drawn = drawn;
-                    }
-                    if let Some(target) = target {
-                        let opaque = core.cinema.fade.opaque();
-                        core.cinema.letterbox.set_target(
-                            target,
-                            crate::hud_camera::LATCH_LETTERBOX_SPEED,
-                            opaque,
-                        );
-                    }
-                }
-            }
-        }
+        apply_camera_effects(
+            app,
+            &mut core.cinema,
+            &mut core.cursor_drawn,
+            interface.ui(),
+        );
         if let Some(mode) = app.cameras.active() {
             let camera = &mut app.cameras.camera_mut(mode).camera;
             let surface = (camera.surface.width, camera.surface.height);
@@ -6000,6 +5968,69 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(IntroFocus::default()),
         Box::new(MissionBriefing::default()),
     )
+}
+
+/// The space camera's queued effects applied to the client's cinema and
+/// cursor, in the order the camera made them: the script and docking
+/// cameras' letterbox targets and fade out (`SetLetterboxTarget`, which a
+/// covered screen takes at once; `FadeOut`), then the camera switches'
+/// cursor changes and `HudCameraUpdate`'s latch. The C++ makes each where
+/// the camera does; the port's cameras queue them and the frame applies
+/// them, and so does the space entry for the cameras it sets up.
+fn apply_camera_effects(
+    app: &mut space_state::SpaceApp,
+    cinema: &mut crate::cinema::Cinema,
+    cursor_drawn: &mut bool,
+    mut ui: Option<&mut Ui>,
+) {
+    for effect in std::mem::take(&mut app.script_effects) {
+        match effect {
+            crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
+                let opaque = cinema.fade.opaque();
+                cinema.letterbox.set_target(target, speed, opaque);
+            }
+            // The docking camera's `FadeOut`.
+            crate::space_camera_script::ScriptEffect::FadeOut => cinema.fade.fade_out(),
+            crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
+        }
+    }
+    // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
+    // makes them (the piloting modes' cross cursor drawn, the cinematic
+    // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
+    // letterbox latch, in the order the update made them. Nothing the
+    // update ran after them reads the cursor flag or the bars'
+    // visibility, which moves only with the bars' update below.
+    let changes = std::mem::take(&mut app.cameras.cursor_changes);
+    for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
+        match step {
+            crate::hud_camera::CursorStep::Switch(change) => {
+                let drawn = change == crate::space_camera::CursorChange::Cross;
+                *cursor_drawn = drawn;
+                if let Some(ui) = ui.as_deref_mut() {
+                    if drawn {
+                        ui.set_mouse_cursor(b"Cross", true);
+                    }
+                    ui.cursor_drawn = drawn;
+                }
+            }
+            crate::hud_camera::CursorStep::Latch(latch) => {
+                let (drawn, target) =
+                    crate::hud_camera::apply_latch(latch, cinema.letterbox.visible());
+                *cursor_drawn = drawn;
+                if let Some(ui) = ui.as_deref_mut() {
+                    ui.cursor_drawn = drawn;
+                }
+                if let Some(target) = target {
+                    let opaque = cinema.fade.opaque();
+                    cinema.letterbox.set_target(
+                        target,
+                        crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                        opaque,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
