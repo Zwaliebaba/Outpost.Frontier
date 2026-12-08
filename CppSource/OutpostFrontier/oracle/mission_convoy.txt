@@ -8,12 +8,16 @@
 # convoy (pmn_player_secondTL: Cnd_PlayerManeuver formation on transport1, the Transport USV Brandt),
 # the lanes from ring 30 and ring 34, the pirate waves, Pittsburgh's ring (com_0685's pop-up 21870,
 # the dock, pmn_levelledup's pop-up 21885) and the space exit.
-# This first version is a discovery run, as mission_fight.txt's was: every 60 frames a tree and
-# MissionCloseButton clicked (a click that finds no pop-up only notes "not found"), and the
-# formation on the transport (its contact list row clicked, USER_MANEUVER_FORMATION) three times
-# 120 frames apart from 600 frames after the load, for 9000 frames. No dock is given yet: a dock
-# that breaks the formation fails the convoy (pmn_P1_unforms); the next version places it, and
-# stream A's checkpoints 13 to 23, on the frames this run gives.
+# Version 1 (#678's run 48052034545, C++; loaded f222) found the formation pop-up 21850 at f532,
+# closed at f582, and the contact list's two rows (ContactListNameText0 and 1) from the load on;
+# the transport (object 13, the f314 comm's "Transport USV Brandt") is not named in the tree, so its
+# `clickat text:` found nothing, the formation had no target and the convoy left without the player
+# (the mission's end at f3691). This second version keeps version 1's frames and clicks each row by
+# its control, row 0 then row 1, each with the formation, at f822 and f942; the SetTarget of each
+# tells which row is the transport. Stream A's checkpoints 13 and 14 are placed; every 60 frames a
+# tree and MissionCloseButton clicked (a click that finds no pop-up only notes "not found"), for
+# 9000 frames. No dock is given yet: a dock that breaks the formation fails the convoy
+# (pmn_P1_unforms); the next version places it, and A's checkpoints 15 to 23.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_convoy.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -29,6 +33,7 @@ click LoadCharacter
 waitscreen client 2 900
 wait 30
 dump loaded
+dump banner-meettransports
 wait 60
 tree convoy-60
 clickat MissionCloseButton
@@ -45,38 +50,65 @@ wait 60
 tree convoy-300
 clickat MissionCloseButton
 wait 60
-tree convoy-360
+dump popup-21850
 clickat MissionCloseButton
-wait 60
+tree banner-21850
+wait 3
+tree popup-21850-close+3
+wait 3
+tree popup-21850-close+6
+wait 3
+tree popup-21850-close+9
+wait 51
 tree convoy-420
 clickat MissionCloseButton
 wait 60
 tree convoy-480
 clickat MissionCloseButton
-wait 60
+wait 3
+tree banner-21850+123
+wait 3
+tree banner-21850+126
+wait 3
+tree banner-21850+129
+wait 3
+tree banner-21850+132
+wait 3
+tree banner-21850+135
+wait 3
+tree banner-21850+138
+wait 3
+tree banner-21850+141
+wait 3
+tree banner-21850+144
+wait 3
+tree banner-21850+147
+wait 3
+tree banner-21850+150
+wait 30
 tree convoy-540
 clickat MissionCloseButton
 wait 60
 tree convoy-600
 clickat MissionCloseButton
-clickat text:Transport USV Brandt
+clickat ContactListNameText0
 command USER_MANEUVER_FORMATION
+tree formation-row0
 wait 60
 tree convoy-660
 clickat MissionCloseButton
 wait 60
 tree convoy-720
 clickat MissionCloseButton
-clickat text:Transport USV Brandt
+clickat ContactListNameText1
 command USER_MANEUVER_FORMATION
+tree formation-row1
 wait 60
 tree convoy-780
 clickat MissionCloseButton
 wait 60
 tree convoy-840
 clickat MissionCloseButton
-clickat text:Transport USV Brandt
-command USER_MANEUVER_FORMATION
 wait 60
 tree convoy-900
 clickat MissionCloseButton
