@@ -1934,6 +1934,9 @@ impl LocationHost for ClientLocationHost<'_> {
     fn take_launch(&mut self) -> Option<super::location_controller::Launch> {
         self.launched.take()
     }
+    fn hold_requested(&self) -> bool {
+        self.effects.hold
+    }
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         let ui = self.ui.as_deref_mut()?;
         let id = ui.find_by_name(super::nav_bar::NAME)?;
