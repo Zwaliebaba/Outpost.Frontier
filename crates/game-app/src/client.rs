@@ -6039,10 +6039,23 @@ fn oracle_room_view(
         .flat_map(|(_, s)| s.entries.iter())
         .filter_map(|e| e.script.as_ref())
         .find_map(|script| script.player_ship_pose());
+    let clocks = parts
+        .sequences
+        .sequences()
+        .map(|(_, s)| {
+            usize::try_from(s.current)
+                .ok()
+                .and_then(|c| s.entries.get(c))
+                .filter(|e| e.script.is_some())
+                .and_then(|e| e.engine.as_ref())
+                .map_or(-1, |engine| engine.clock())
+        })
+        .collect();
     Some(crate::oracle::script::RoomView {
         slot: pool.active,
         camera,
         ship,
+        clocks,
     })
 }
 

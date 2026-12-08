@@ -121,6 +121,8 @@
 #include "room_control.h"          // GetRoomObjectList, GetRoomRuntimeRoomId (clickchar)
 #include "gf_object_ship.h"        // GfObjectShip (the roomview command)
 #include "gf_script.h"             // G_GfCameraPool (the roomview command)
+#include "gf_script_object.h"      // G_GfScriptManager (the roomview command's clocks)
+#include "scenescript_iface.h"     // IScriptEngine::Slot19GetClock (the roomview command's clocks)
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
@@ -553,7 +555,9 @@ namespace
     // Oracle instrumentation (PT4, the owner's launch roll): the `roomview` command's record in
     // a base (with the Gf object ship): the Gf camera pool's active slot with its position,
     // orientation and half field of view, and the player ship's instance position and
-    // orientation; outside a base only the slot, -1.
+    // orientation; outside a base only the slot, -1. Then (PT4's one-frame lead) the clock
+    // of each Gf script sequence's current script, in the script manager's order (-1 for a
+    // sequence with no current script or engine).
     void WriteRoomView(std::string const& Label)
     {
         FObjectShip* const Ship = GfObjectShip();
@@ -575,6 +579,21 @@ namespace
             J.FloatArray("ipos", NeuronRuntime::Engine->GetInstancePosition(Instance), 3);
             J.FloatArray("iorient", NeuronRuntime::Engine->GetInstanceOrientation(Instance), 9);
         }
+        J.BeginArray("clocks");
+        for (std::list<FGfScriptSequence*>::const_iterator It = G_GfScriptManager.Sequences.begin();
+             It != G_GfScriptManager.Sequences.end(); ++It)
+        {
+            FGfScriptSequence const* const Sequence = *It;
+            int Clock = -1;
+            if (Sequence->Current >= 0)
+            {
+                FGfScript* const Script = Sequence->Entries[Sequence->Current].Script;
+                if (Script != nullptr && Script->Engine != nullptr)
+                    Clock = Script->Engine->Slot19GetClock();
+            }
+            J.Int(nullptr, Clock);
+        }
+        J.EndArray();
         OracleWriteRecord(kOracleLayout, J.Finish());
     }
 

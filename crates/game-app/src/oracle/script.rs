@@ -61,6 +61,10 @@ pub struct RoomView {
     pub camera: Option<([f32; 3], [f32; 9], f32)>,
     /// The player ship's instance position and orientation.
     pub ship: Option<([f32; 3], [f32; 9])>,
+    /// Each Gf script sequence's current script clock (`Slot19GetClock`),
+    /// in the script manager's order; -1 for a sequence with no current
+    /// script or engine (PT4's one-frame lead).
+    pub clocks: Vec<i32>,
 }
 
 /// One object of the `objview` record (oracle instrumentation, PT5): its
@@ -693,6 +697,11 @@ impl OracleScript {
                 if let Some((pos, orient)) = view.ship {
                     j.float_array("ipos", &pos).float_array("iorient", &orient);
                 }
+                j.begin_array("clocks");
+                for &clock in &view.clocks {
+                    j.item_int(clock);
+                }
+                j.end_array();
                 self.scene_dumps.push(j.finish());
             }
             "command" => {
@@ -1152,6 +1161,7 @@ mod tests {
                         [4.0, 5.0, 6.0],
                         [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                     )),
+                    clocks: vec![1234, -1],
                 })
             }
             fn take_shot(&mut self, _: &str) -> bool {
@@ -1183,7 +1193,12 @@ mod tests {
         );
         assert!(lines[0].contains(r#""fov":"#) && lines[0].contains(r#""iorient":["#));
         assert!(
-            lines[1].ends_with(r#""label":"gone","slot":-1}"#),
+            lines[0].ends_with(r#","clocks":[1234,-1]}"#),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].ends_with(r#""label":"gone","slot":-1,"clocks":[]}"#),
             "{}",
             lines[1]
         );
