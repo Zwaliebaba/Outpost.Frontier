@@ -398,6 +398,10 @@ pub struct SceneNote {
     pub ival: Option<u32>,
 }
 
+/// `kDefaultZFar`: the far plane `EnqueueObject` picks a far solar's LOD
+/// against.
+const FAR_SOLAR_Z_FAR: f32 = 250_000.0;
+
 /// The scene's models, kept from frame to frame.
 #[derive(Debug)]
 pub struct SpaceScene {
@@ -412,6 +416,9 @@ pub struct SpaceScene {
     pub envmap_slot: f32,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
+    /// The last update drew the jump arm (`SpaceObjDrawPass` returns
+    /// before its scene's oracle records).
+    pub jump_arm: bool,
     /// The last update's lighting of each drawn object, with
     /// [`SpaceScene::record`] on: its id, the radius the lights were
     /// collected with and the lighting (the oracle's `objlight`, PT15).
@@ -475,6 +482,7 @@ impl Default for SpaceScene {
             debris_out_of_view: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
+            jump_arm: false,
             light_notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
@@ -606,6 +614,7 @@ impl SpaceScene {
     /// The frame's scene: the star sphere's layers, then each object's
     /// model posed and shown or hidden.
     pub fn update(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        self.jump_arm = frame.jump_tunnel;
         // `LightGridRebuild`, each frame with `LIGHTING` on.
         if frame.lighting.lighting {
             self.lights.rebuild_grid();
@@ -855,19 +864,18 @@ impl SpaceScene {
                 model,
                 ival,
             };
-            let Some(model) = entry.model else {
-                if self.record {
-                    self.notes.push(note(false, -1.0, false));
-                }
-                continue;
-            };
             let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
             let large = frame.objects.is_large_solar(key);
-            let drawn = frame.camera.is_some_and(|camera| {
+            // The objects `SpaceObjDrawPass` hands `EnqueueObject` (and so
+            // the oracle's `spaceobj` records): a small solar from the
+            // object DB's spatial fill around the camera, the large solars,
+            // and the ship, projectile and debris walks, each behind its
+            // options.
+            let visited = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
-                        options.ships && !(frame.first_person && frame.player == Some(key))
+                        options.ships
                     } else if projectile {
                         options.projectiles
                     } else if debris || loot {
@@ -879,6 +887,13 @@ impl SpaceScene {
                             && distance(camera, pose.position) <= SPATIAL_UPDATE_RADIUS + radius
                     }
             });
+            let Some(model) = entry.model else {
+                if self.record && visited && !frame.jump_tunnel {
+                    self.notes.push(note(false, -1.0, false));
+                }
+                continue;
+            };
+            let drawn = visited && !(ship && frame.first_person && frame.player == Some(key));
             // `EnqueueObject`: at or past the draw range only a solar is
             // enqueued (in the far bucket).
             let drawn = drawn
@@ -933,8 +948,27 @@ impl SpaceScene {
             } else {
                 drawn
             };
-            if self.record {
-                self.notes.push(note(drawn, entry.lod_pick, true));
+            // The jump arm draws the player's ship without the walk: no
+            // object is recorded.
+            if self.record && visited && !frame.jump_tunnel {
+                // `EnqueueObject` queues a node only when the object's LOD
+                // pick finds it in the view (`ClassifySphere` at 3 or
+                // above), a far solar's against the 250000 far plane; the
+                // port's draw leaves that cull to the engine.
+                let queued = drawn
+                    && frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                        let far = frame.camera.is_some_and(|c| {
+                            distance_sq(c, pose.position)
+                                >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                        });
+                        let mut camera = **camera;
+                        if far {
+                            camera.z_far = FAR_SOLAR_Z_FAR;
+                        }
+                        let centre = transform_xform(view, pose.position);
+                        camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                    });
+                self.notes.push(note(queued, entry.lod_pick, true));
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
@@ -1067,7 +1101,14 @@ impl SpaceScene {
                     &self.lods,
                     self.lod_globals,
                 );
-                if self.record {
+                // `GameobjSubmitDraw` lights (and the oracle's `objlight`
+                // records) only an object its LOD pick finds in the view
+                // (`ClassifySphere` at 3 or above).
+                let in_view = frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                    let centre = transform_xform(view, pose.position);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                });
+                if self.record && in_view {
                     self.light_notes
                         .push((object.id, entry.extent, lighting.clone()));
                 }
@@ -1879,6 +1920,39 @@ mod tests {
         scene.update(&mut models, &frame(&objects, &view, ALL));
         assert_eq!(scene.missing, [b"missing.cmp".to_vec()]);
         assert!(models.starspheres.is_empty());
+    }
+
+    /// The `spaceobj` records are the objects `SpaceObjDrawPass` hands
+    /// `EnqueueObject`: a small solar only from the spatial fill around the
+    /// camera, a large solar and a ship always; none in the jump arm.
+    #[test]
+    fn the_records_are_the_objects_the_walk_looks_at() {
+        let view = View(vec![
+            (1, pose(100.0, 20.0, 0), b"ships/a.cmp"),
+            (2, pose(9_000.0, 50.0, 0), b"solar/near_station.cmp"),
+            (3, pose(50_000.0, 50.0, 0), b"solar/far_station.cmp"),
+            (4, pose(80_000.0, 5000.0, 1), b"solar/planet.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(2, ClientObjectKind::Solar), &view);
+        objects.register(object(3, ClientObjectKind::Solar), &view);
+        let planet = objects.register(object(4, ClientObjectKind::Solar), &view);
+        assert!(objects.is_large_solar(planet));
+        let mut scene = SpaceScene {
+            record: true,
+            ..SpaceScene::default()
+        };
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let mut ids: Vec<u32> = scene.notes.iter().map(|n| n.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2, 4], "the far small solar is not looked at");
+        let mut f = frame(&objects, &view, ALL);
+        f.jump_tunnel = true;
+        scene.update(&mut models, &f);
+        assert!(scene.notes.is_empty(), "the jump arm walks nothing");
+        assert!(scene.jump_arm);
     }
 
     #[test]

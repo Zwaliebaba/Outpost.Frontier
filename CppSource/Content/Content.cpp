@@ -6,7 +6,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string.h>
+#include <vector>
 
 HMODULE G_ContentModule = nullptr;
 
@@ -121,13 +123,44 @@ namespace
     static_assert(G_FactoryCount == 23, "baseline CreateInstance has 23 names");
 }
 
+// Oracle instrumentation (PT10, destroy): the live story missions, by controller id, for the
+// export OracleDestroyMissionLabel (oracle_destroy_label.cpp, design/decisions.md O73).
+// CreateInstance records each instance a "Mission_" name made and DestroyInstance drops it, in
+// every game; nothing reads the registry unless the +oracle client's `destroy` command calls the
+// export.
+namespace
+{
+    std::map<unsigned int, IDLL*> GOracleMissionInstances;
+}
+
+// Oracle instrumentation (PT10, destroy): the registry's controller ids, in id order.
+void __cdecl OracleMissionControllerIds(std::vector<unsigned int>* Out)
+{
+    Out->clear();
+    for (std::map<unsigned int, IDLL*>::const_iterator It = GOracleMissionInstances.begin();
+         It != GOracleMissionInstances.end(); ++It)
+        Out->push_back(It->first);
+}
+
+// Oracle instrumentation (PT10, destroy): the story mission of the controller id, or null.
+IDLL* __cdecl OracleFindMissionInstance(unsigned int ControllerId)
+{
+    std::map<unsigned int, IDLL*>::const_iterator const It = GOracleMissionInstances.find(ControllerId);
+    return It == GOracleMissionInstances.end() ? nullptr : It->second;
+}
+
 IDLL* __cdecl CreateInstance(unsigned int ControllerId, char const* Name, void const* Parms)
 {
     for (int Index = 0; Index < G_FactoryCount; ++Index)
     {
         if (_stricmp(Name, G_Factories[Index].Name) == 0)
         {
-            return G_Factories[Index].Create(G_Factories[Index].Name, ControllerId, Parms);
+            IDLL* const Instance = G_Factories[Index].Create(G_Factories[Index].Name, ControllerId, Parms);
+            // Oracle instrumentation (PT10, destroy): the story missions (FMissionScript over
+            // FMissionObject) recorded for OracleDestroyMissionLabel.
+            if (Instance != nullptr && strncmp(G_Factories[Index].Name, "Mission_", 8) == 0)
+                GOracleMissionInstances[ControllerId] = Instance;
+            return Instance;
         }
     }
 
@@ -136,6 +169,16 @@ IDLL* __cdecl CreateInstance(unsigned int ControllerId, char const* Name, void c
 
 void __cdecl DestroyInstance(IDLL* Instance)
 {
+    // Oracle instrumentation (PT10, destroy): the instance leaves the mission registry.
+    for (std::map<unsigned int, IDLL*>::iterator It = GOracleMissionInstances.begin();
+         It != GOracleMissionInstances.end(); ++It)
+    {
+        if (It->second == Instance)
+        {
+            GOracleMissionInstances.erase(It);
+            break;
+        }
+    }
     if (Instance != nullptr)
         delete Instance;
 }

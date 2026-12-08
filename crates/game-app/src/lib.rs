@@ -102,7 +102,34 @@ pub fn open_spew_log(user_root: &std::path::Path) {
     if !channels.new_log(path.to_string_lossy().as_bytes(), -1, 7, false, false) {
         return;
     }
-    let _ = ChannelSubscriber::new(channels).install_global();
+    if ChannelSubscriber::new(channels).install_global() {
+        install_panic_hook();
+    }
+}
+
+/// Port only (PT9/PT45): a panic's message, place and backtrace go to the
+/// dump log (`FLSpew.txt`) as an error line before the default hook runs,
+/// so a Windows build without a console still leaves the reason where the
+/// owner can find it.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("(no message)");
+        let place = info
+            .location()
+            .map_or_else(String::new, |l| format!("{}({}) : ", l.file(), l.line()));
+        let trace = std::backtrace::Backtrace::force_capture();
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::ERROR,
+            &format!("{place}*** PANIC: {message}\n{trace}\n"),
+        );
+        previous(info);
+    }));
 }
 
 /// Start the client application: off Windows, only the banner.

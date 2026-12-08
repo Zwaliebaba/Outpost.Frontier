@@ -1,0 +1,240 @@
+# Oracle script (PT10, stream D with stream A's labels, 2026-12-08): Mission 1A after the player's
+# release, from M01A's `saveit` autosave (Act_Save 32005, written by tm_o_attack one second after
+# tm_releaseP1; C++ o1 leaves it as the newest save, AutoSave.fl, in he01 at (-34680, -110, -26410)),
+# to the first trade lane and w_tutorialsave (Act_Save 32010), which o1c starts from. The
+# client-oracle job's o1b runs it from the user folder o1 leaves.
+# Frames are the C++ client's in #678's runs 48012322305 and 48032208039 (loaded f222): tm_combatbasics'
+# pop-up 21894 with King's DX_M01_0270 at f618; d_order f2096 (the fight ends with no player fire);
+# tm_timetogo's DX_M01_0340 f2187; com_0340's pop-up 21895 f2296; com_0375's pop-up 21840 with
+# mlog_TL1 f2880; the player's goto on the contact list's Mission Waypoint at f3040 (cruise on at
+# f3045); dst_P1_TL_arriv f3745; com_0410's pop-up 21855 with mlog_dockTL and DX_M01_0410 f3856;
+# the dock (USER_MANEUVER_DOCK on the waypoint, the ring) at f4900, f5020 and f5140, each answered
+# (RequestReturned, Response 4); tle_p1_docked and the lane ride (GoTradeLane, ring 146 on) f5252;
+# the lane's end, tlx_kingbush's w_tutorialsave and tlx_P1_FTB_arriv's objective f5939 to f5941.
+# Every pop-up is closed on the frame the earlier versions closed it, so the frames above hold:
+# 30 frames after it opens, but com_0410's 24 (where version 2's 60-frame close loop found it).
+# Stream A's checkpoints: each pop-up dumped there and closed, with trees 3, 6 and 9 frames on; an
+# objective's banner dumped 30 frames after it, the mission-log icon's flight back in trees 123 to
+# 150 frames on (from the pop-up's close where a pop-up holds the banner back); the lane dumped 30
+# frames into the ride; a tree 30 frames after each save; a tree every 300 frames between them.
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_fight.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 30
+dump loaded
+wait 300
+tree o1b-522
+wait 126
+dump popup-21894
+clickat MissionCloseButton
+tree comm-0270
+wait 3
+tree popup-21894-close+3
+wait 3
+tree popup-21894-close+6
+wait 3
+tree popup-21894-close+9
+wait 165
+tree o1b-822
+wait 300
+tree o1b-1122
+wait 300
+tree o1b-1422
+wait 300
+tree o1b-1722
+wait 300
+tree o1b-2022
+wait 105
+dump banner-objsoon-order
+wait 90
+tree comm-0340
+wait 3
+tree banner-objsoon-order+123
+wait 3
+tree banner-objsoon-order+126
+wait 3
+tree banner-objsoon-order+129
+wait 3
+tree banner-objsoon-order+132
+wait 3
+tree banner-objsoon-order+135
+wait 3
+tree banner-objsoon-order+138
+wait 3
+tree banner-objsoon-order+141
+wait 3
+tree banner-objsoon-order+144
+wait 3
+tree banner-objsoon-order+147
+wait 3
+tree banner-objsoon-order+150
+wait 79
+dump popup-21895
+clickat MissionCloseButton
+wait 3
+tree popup-21895-close+3
+wait 3
+tree popup-21895-close+6
+wait 3
+tree popup-21895-close+9
+wait 287
+tree o1b-2622
+wait 288
+dump popup-21840
+clickat MissionCloseButton
+tree banner-TL1
+wait 3
+tree popup-21840-close+3
+wait 3
+tree popup-21840-close+6
+wait 3
+tree popup-21840-close+9
+wait 21
+tree nnids-30030
+wait 93
+tree banner-TL1+123
+wait 3
+tree banner-TL1+126
+wait 3
+tree banner-TL1+129
+wait 1
+dump goto
+clickat text:Mission Waypoint
+command USER_MANEUVER_GOTO
+wait 2
+tree banner-TL1+132
+wait 3
+tree banner-TL1+135
+wait 3
+tree banner-TL1+138
+wait 3
+tree banner-TL1+141
+wait 3
+tree banner-TL1+144
+wait 3
+tree banner-TL1+147
+wait 3
+tree banner-TL1+150
+wait 162
+tree o1b-3222
+wait 300
+tree o1b-3522
+wait 253
+tree tl-arrive
+wait 47
+tree o1b-3822
+wait 58
+dump popup-21855
+clickat MissionCloseButton
+tree banner-dockTL
+wait 3
+tree popup-21855-close+3
+wait 3
+tree popup-21855-close+6
+wait 3
+tree popup-21855-close+9
+wait 114
+tree banner-dockTL+123
+wait 3
+tree banner-dockTL+126
+wait 3
+tree banner-dockTL+129
+wait 3
+tree banner-dockTL+132
+wait 3
+tree banner-dockTL+135
+wait 3
+tree banner-dockTL+138
+wait 3
+tree banner-dockTL+141
+wait 3
+tree banner-dockTL+144
+wait 3
+tree banner-dockTL+147
+wait 3
+tree banner-dockTL+150
+wait 92
+tree o1b-4122
+wait 300
+tree o1b-4422
+wait 300
+tree o1b-4722
+wait 178
+tree dock-4900
+clickat text:Mission Waypoint
+command USER_MANEUVER_DOCK
+wait 120
+tree dock-5020
+clickat text:Mission Waypoint
+command USER_MANEUVER_DOCK
+wait 120
+tree dock-5140
+clickat text:Mission Waypoint
+command USER_MANEUVER_DOCK
+wait 142
+dump tl-dock
+tree banner-objsoon-docked
+wait 40
+tree o1b-5322
+wait 53
+tree banner-objsoon-docked+123
+wait 3
+tree banner-objsoon-docked+126
+wait 3
+tree banner-objsoon-docked+129
+wait 3
+tree banner-objsoon-docked+132
+wait 3
+tree banner-objsoon-docked+135
+wait 3
+tree banner-objsoon-docked+138
+wait 3
+tree banner-objsoon-docked+141
+wait 3
+tree banner-objsoon-docked+144
+wait 3
+tree banner-objsoon-docked+147
+wait 3
+tree banner-objsoon-docked+150
+wait 220
+tree o1b-5622
+wait 300
+tree o1b-5922
+wait 47
+tree save-32010
+wait 2
+dump banner-meettransports
+wait 93
+tree banner-meettransports+123
+wait 3
+tree banner-meettransports+126
+wait 3
+tree banner-meettransports+129
+wait 3
+tree banner-meettransports+132
+wait 3
+tree banner-meettransports+135
+wait 3
+tree banner-meettransports+138
+wait 3
+tree banner-meettransports+141
+wait 3
+tree banner-meettransports+144
+wait 3
+tree banner-meettransports+147
+wait 3
+tree banner-meettransports+150
+wait 31
+dump o1b-end
+
+quit

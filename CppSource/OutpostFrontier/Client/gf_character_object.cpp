@@ -548,6 +548,21 @@ void FCharacterObject::Load(FCharacterDesc const& Desc)
     NeuronRuntime::Deform->GetFirstBone(Lod.Instance, &Bone);
     if (Bone != -1)
     {
+        // Oracle instrumentation (PT6b): the shared body's root bone and animation list count
+        // before Load poses it ("charload").
+        if (OracleModeActive() && bSharedDeform != 0)
+        {
+            int ListCount = -1;
+            NeuronRuntime::Deform->GetListCount(Lod.Instance, &ListCount);
+            FOracleJson J;
+            J.Uint("frame", OracleFrameNumber());
+            J.Str("rec", "charload");
+            J.Uint("key", Props.Key);
+            J.Int("list", ListCount);
+            void* const BoneInstance = reinterpret_cast<void*>(static_cast<intptr_t>(Bone));
+            J.FloatArray("pos", NeuronRuntime::Engine->GetInstancePosition(BoneInstance), 3);
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
         NeuronRuntime::Deform->SetPosePos(Lod.Instance, const_cast<float*>(&Desc.Pos.x));
         SetFloat1C(Desc.Pos.y);
         NeuronRuntime::Deform->SetPoseOri(Lod.Instance, const_cast<Matrix*>(&Desc.Orient));
