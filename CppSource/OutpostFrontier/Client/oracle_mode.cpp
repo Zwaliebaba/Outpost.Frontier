@@ -1821,7 +1821,8 @@ namespace
     // with a manager, in id order, into ai.jsonl: every 15 frames, and in between when the
     // behaviour, the state graph, the directive, the in-sights target, the thrust manager's
     // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
-    // the thrusters whether any thruster is active, and the ship's throttle (CShip +0x29c).
+    // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
+    // position, get_velocity and get_target's id (0 for none).
     void OracleAi()
     {
         struct FKey
@@ -1839,6 +1840,9 @@ namespace
             FKey Key;
             float Timers[3];
             float Throttle;
+            float Position[3];
+            float Velocity[3];
+            unsigned int Target;
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
@@ -1875,6 +1879,16 @@ namespace
             Row.Timers[1] = M.TimerB;
             Row.Timers[2] = M.TimerC;
             Row.Throttle = Ship->Throttle;
+            Vector const& Position = Ship->get_position();
+            Vector const Velocity = Ship->get_velocity();
+            Row.Position[0] = Position.x;
+            Row.Position[1] = Position.y;
+            Row.Position[2] = Position.z;
+            Row.Velocity[0] = Velocity.x;
+            Row.Velocity[1] = Velocity.y;
+            Row.Velocity[2] = Velocity.z;
+            IObjRW const* const Target = Ship->get_target();
+            Row.Target = Target != nullptr ? Target->get_id() : 0u;
             Rows.push_back(Row);
         }
         std::sort(Rows.begin(), Rows.end(),
@@ -1900,6 +1914,9 @@ namespace
             J.Bool("thrusters", Row.Key.Thrusters != 0);
             J.Float("throttle", Row.Throttle);
             J.FloatArray("timers", Row.Timers, 3);
+            J.FloatArray("pos", Row.Position, 3);
+            J.FloatArray("vel", Row.Velocity, 3);
+            J.Uint("target", Row.Target);
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }
