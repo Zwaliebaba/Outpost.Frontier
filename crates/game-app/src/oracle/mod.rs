@@ -3,6 +3,7 @@
 //! ([reference-build.md](../../../design/reference-build.md) section 8),
 //! written at the same hooks so that CI compares the two clients' files.
 
+pub mod ai;
 pub mod audio;
 pub mod compare;
 pub mod effects;
@@ -34,7 +35,7 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 9] = [
+pub const FILES: [&str; 10] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
@@ -44,6 +45,7 @@ pub const FILES: [&str; 9] = [
     "effects.jsonl",
     "rand.jsonl",
     "mission.jsonl",
+    "ai.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -137,7 +139,7 @@ impl OracleRun {
         }
     }
 
-    /// The nine files written, each line ended by `\n`.
+    /// The ten files written, each line ended by `\n`.
     ///
     /// # Errors
     ///
@@ -149,7 +151,7 @@ impl OracleRun {
             .chain(self.script.scene_dumps())
             .cloned()
             .collect();
-        let streams: [&[String]; 9] = [
+        let streams: [&[String]; 10] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
@@ -159,6 +161,7 @@ impl OracleRun {
             &self.effects,
             &self.rand,
             &self.mission,
+            self.script.ai(),
         ];
         for (name, lines) in FILES.iter().zip(streams) {
             let mut file = std::fs::File::create(self.out.join(name))?;
