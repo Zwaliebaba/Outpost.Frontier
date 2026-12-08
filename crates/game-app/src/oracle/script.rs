@@ -8,6 +8,8 @@
 //! interface (the tree, the screenshot, the key-map command, the key, the
 //! click) goes through [`OracleHost`].
 
+use neuron_core::math::Vector;
+
 use super::json::OracleJson;
 use super::tree::{ButtonState, TreeDump};
 
@@ -327,6 +329,12 @@ pub struct AiRow {
     pub timers: [f32; 3],
     /// The ship's throttle.
     pub throttle: f32,
+    /// `get_position`.
+    pub position: Vector,
+    /// `get_velocity`.
+    pub velocity: Vector,
+    /// `get_target`'s id, 0 for none.
+    pub target: u32,
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -585,7 +593,10 @@ impl OracleScript {
                 .int("thrust", k.thrust.cast_signed())
                 .bool("thrusters", k.thrusters)
                 .float("throttle", row.throttle)
-                .float_array("timers", &row.timers);
+                .float_array("timers", &row.timers)
+                .float_array("pos", &[row.position.x, row.position.y, row.position.z])
+                .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
+                .uint("target", row.target);
             self.ai.push(j.finish());
         }
     }
@@ -999,6 +1010,9 @@ mod tests {
             },
             timers: [1.0, 0.0, 0.0],
             throttle,
+            position: Vector::new(1.0, 0.0, 0.0),
+            velocity: Vector::ZERO,
+            target: 0,
         }
     }
 
@@ -1015,7 +1029,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"]}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };
