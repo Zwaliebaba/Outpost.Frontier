@@ -24,4 +24,9 @@
 # name     script                 cpp  until      trees  streams
 port-o1    mission_offer.txt      o1   space-end  briefing,launched,space-300,space-600,space-900,space-1200,space-1500,space-1800,space-2100,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,audio,fade,hudgate
 port-sn1   scan_notice.txt        sn1  scan-1392  space,scan-552,scan-792,scan-1092,scan-1392  iclient,audio,fade
+#
+# PT9 (stream A, 2026-12-08): port-ng1 to the end of new_game_opening.txt: NEW GAME's opening scene,
+# a dump every 120 frames from the space entry (client 2) to 3000 frames after it, the first
+# base's arrival (client-3, about opening-2064 in the C++) and three trees in the base.
+port-ng1   new_game_opening.txt   ng1  end-900  main-menu,opening-0,opening-120,opening-240,opening-360,opening-480,opening-600,opening-720,opening-840,opening-960,opening-1080,opening-1200,opening-1320,opening-1440,opening-1560,opening-1680,opening-1800,opening-1920,opening-2040,client-3,opening-2160,opening-2280,opening-2400,opening-2520,opening-2640,opening-2760,opening-2880,opening-3000,end-300,end-600,end-900  iclient,audio,fade
 port-la1   mission_launch.txt     la1  launched   cityscape,briefing,launched  iclient,audio,fade,hudgate

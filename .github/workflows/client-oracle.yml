@@ -51,11 +51,11 @@ env:
   # The port runs a branch runs and compares (owner, 2026-12-02: "the full set on main, a
   # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
   # three story missions, about a third of the run time. port-r1 gives the bar entry scene's
-  # charpos samples (PT6, PT7). port-sn1 is the scan notice's run (D2023). port-neb1, a short run, gives
+  # charpos samples (PT6, PT7). port-sn1 is the scan notice's run (D2023). port-ng1 is NEW GAME's opening (PT9). port-neb1, a short run, gives
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o2 port-o3 port-r1 port-sn1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o2 port-o3 port-r1 port-sn1 port-ng1' || '' }}
 
 jobs:
   client:
@@ -172,6 +172,8 @@ jobs:
         #   bp1    basic_play.txt: the basic play (new game, the opening, the first base), for
         #          the port run port-bp1 (Phase 5's gate check of basic play); the user folder
         #          s2 left is put back afterwards, so l1 and the runs after it start from it
+        #   ng1    new_game_opening.txt from bp1's starting user folder: NEW GAME's opening scene,
+        #          a shot every 120 frames to the first base (PT9), for the port run port-ng1
         #   bp1o   basic_play.txt again from bp1's starting user folder at the owner's options
         #          (tests/fixtures/owner_perf_options.ini), for the port run port-bp1o (D1435)
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
@@ -361,6 +363,12 @@ jobs:
           $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
           $result += RunOracle 'bp1o' 'basic_play.txt' 'none'
           $script:perfFile = $null
+          # ng1: NEW GAME's opening scene to the first base, a shot every 120 frames (PT9, the
+          # owner's screenshots of the port's opening), from bp1's starting user folder, for
+          # port-ng1; the runs after it start from s2's folder, put back below.
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
+          $result += RunOracle 'ng1' 'new_game_opening.txt' 'none' 600
           # load_game.txt loads the newest save, the first base s2 left: bp1's saves go.
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\oracle-out\s2\user" $user -Recurse -Force
@@ -1010,7 +1018,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
