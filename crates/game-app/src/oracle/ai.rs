@@ -14,7 +14,9 @@ use crate::objects::{ClientObjectKind, ClientObjects};
 /// behaviour, state graph, directive, in-sights target, thrust manager's
 /// flags and three behaviour timers, whether any thruster is active, and
 /// the ship's throttle (`CShip` +0x29c), and its position, `get_velocity`
-/// and target's id (0 for none), for finding where NPC paths drift (PT31).
+/// and target's id (0 for none), for finding where NPC paths drift (PT31),
+/// and its `get_mass` and linear damping (`PhySys::GetDamping`), for the
+/// flight's acceleration.
 #[must_use]
 pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
     let mut rows = Vec::new();
@@ -64,6 +66,8 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
                 .target
                 .and_then(|t| world.get(t))
                 .map_or(0, |t| t.simple.id),
+            mass: world.mass(h),
+            damping: world.damping(h).map_or(0.0, |(linear, _)| linear),
         });
     }
     rows

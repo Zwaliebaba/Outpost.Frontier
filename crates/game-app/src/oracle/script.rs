@@ -335,6 +335,10 @@ pub struct AiRow {
     pub velocity: Vector,
     /// `get_target`'s id, 0 for none.
     pub target: u32,
+    /// `get_mass`.
+    pub mass: f32,
+    /// `PhySys::GetDamping`'s linear damping.
+    pub damping: f32,
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -596,7 +600,9 @@ impl OracleScript {
                 .float_array("timers", &row.timers)
                 .float_array("pos", &[row.position.x, row.position.y, row.position.z])
                 .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
-                .uint("target", row.target);
+                .uint("target", row.target)
+                .float("mass", row.mass)
+                .float("damp", row.damping);
             self.ai.push(j.finish());
         }
     }
@@ -1013,6 +1019,8 @@ mod tests {
             position: Vector::new(1.0, 0.0, 0.0),
             velocity: Vector::ZERO,
             target: 0,
+            mass: 2.0,
+            damping: 0.5,
         }
     }
 
@@ -1029,7 +1037,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000"}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };

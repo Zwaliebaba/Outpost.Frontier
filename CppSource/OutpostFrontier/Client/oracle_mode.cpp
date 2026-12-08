@@ -133,6 +133,7 @@
 #include "scenescript_iface.h"     // IScriptEngine::Slot19GetClock (the roomview command's clocks)
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
 #include "oracle_ai.h"             // OracleAiReadManager (the ai records)
+#include "common_physys.h"         // PhySys::GetDamping (the ai records)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
@@ -1870,7 +1871,8 @@ namespace
     // behaviour, the state graph, the directive, the in-sights target, the thrust manager's
     // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
     // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
-    // position, get_velocity and get_target's id (0 for none).
+    // position, get_velocity and get_target's id (0 for none), get_mass and PhySys::GetDamping's
+    // linear damping.
     void OracleAi()
     {
         struct FKey
@@ -1891,6 +1893,8 @@ namespace
             float Position[3];
             float Velocity[3];
             unsigned int Target;
+            float Mass;
+            float Damping;
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
@@ -1937,6 +1941,9 @@ namespace
             Row.Velocity[2] = Velocity.z;
             IObjRW const* const Target = Ship->get_target();
             Row.Target = Target != nullptr ? Target->get_id() : 0u;
+            Row.Mass = Ship->get_mass();
+            Vector AngularDamping;
+            PhySys::GetDamping(Ship, Row.Damping, AngularDamping);
             Rows.push_back(Row);
         }
         std::sort(Rows.begin(), Rows.end(),
@@ -1965,6 +1972,8 @@ namespace
             J.FloatArray("pos", Row.Position, 3);
             J.FloatArray("vel", Row.Velocity, 3);
             J.Uint("target", Row.Target);
+            J.Float("mass", Row.Mass);
+            J.Float("damp", Row.Damping);
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }
