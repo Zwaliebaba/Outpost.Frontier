@@ -875,6 +875,9 @@ impl ClientReceiver {
             let is_player = info.field_00 == self.player.character_id;
             if let Some(w) = world {
                 Self::launch_from_dock(w, is_player, ship_handle, dock, info.field_08);
+                if is_player && let Some(request) = Self::launch_camera(w, dock, info.field_08) {
+                    self.player.space_scripts.push(request);
+                }
             }
         }
         self.player.launch_acknowledged = true;
@@ -888,8 +891,8 @@ impl ClientReceiver {
     /// launch path for its 3 s and then reports the launch to the server,
     /// `slot_70`'s `LaunchComplete`). The player's collisions suppressed
     /// for 7 s (`StarSysSuppressPlayerCollisions`) are read only by the
-    /// multiplayer collision filter; the docking camera at the dock's
-    /// `HPLaunchCam` frame is not ported (D2039).
+    /// multiplayer collision filter (D2039); the docking camera is
+    /// [`Self::launch_camera`]'s.
     fn launch_from_dock(
         world: &mut World,
         is_player: bool,
@@ -903,6 +906,37 @@ impl ClientReceiver {
         if let (Some(ship), Some(dock)) = (ship, dock) {
             world.launch(ship, dock, index as i32);
         }
+    }
+
+    /// `LaunchFromDock`'s camera for the player's watched ship
+    /// (`client_gameobj.cpp:4402-4440`): the dock's `HPLaunchCam` hardpoint
+    /// of the launch point's letter (`'A' + index`, `"%s%c"`), else its
+    /// `HPDockCam` of that letter, as the docking camera's frame
+    /// (`SetDockingCameraTransform`, which switches to `docking`); with
+    /// neither, `RequestSpaceCameraMode("player")`. The rear and turret
+    /// views' close (`CloseRearAndTurretViewsForDocking`) is the HUD's
+    /// (D1290). `None` without the dock (the C++ reads through it).
+    fn launch_camera(
+        world: &World,
+        dock: Option<game_sim::object::ObjHandle>,
+        index: u32,
+    ) -> Option<crate::space_camera_script::SpaceCameraRequest> {
+        use crate::space_camera_script::SpaceCameraRequest;
+        let dock = dock?;
+        // `%c` prints the low byte of `'A' + index`.
+        #[allow(clippy::cast_possible_truncation)]
+        let letter = 0x41u32.wrapping_add(index) as u8;
+        let hardpoint = |prefix: &[u8]| {
+            let mut name = prefix.to_vec();
+            name.push(letter);
+            world.hardpoint_world(dock, &name)
+        };
+        Some(
+            match hardpoint(b"HPLaunchCam").or_else(|| hardpoint(b"HPDockCam")) {
+                Some((position, orientation)) => SpaceCameraRequest::Docking(position, orientation),
+                None => SpaceCameraRequest::Mode(b"player"),
+            },
+        )
     }
 
     /// `IClientImpl::SendServerRequestCreateShipResp` (slot 61):

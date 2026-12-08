@@ -4151,10 +4151,12 @@ fn player_system_strid(session: Option<&mut (dyn Session + '_)>, system: u32) ->
 }
 
 /// The controller once the ship launched: in `system`, for the surface,
-/// with the "player" camera installed (`InitSpaceState` switches to it when
-/// no camera is active, which a new controller never has).
+/// `bSpaceReady` raised and the "player" camera installed (`InitSpaceState`
+/// switches to it when no camera is active, which a new controller never
+/// has).
 fn launched_app(surface: Surface, system: u32) -> space_state::SpaceApp {
     let mut app = space_state::SpaceApp::new(surface, system);
+    app.space_ready = true;
     let _ = app.cameras.switch_mode(b"player");
     app
 }
@@ -4453,17 +4455,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.rand.link(&session.world().rng().share());
         }
-        // A script request of the entry's frame (the opening's camera)
-        // finds the cameras ready, as in `InitSpaceState`'s last wait. A
-        // camera mode asked for before the controller existed
-        // (`RequestSpaceCameraMode` with `bCameraReady` down, e.g. a revert
-        // while docked) is dropped, as the C++ returns at once.
+        // The camera requests made during the entry (`enter_space` dropped
+        // the earlier ones where `bCameraReady` rises): the opening's script
+        // camera and the launch's docking camera (`LaunchFromDock`, after
+        // the "player" camera `InitSpaceState` installed, as its launch
+        // answer arrives in the last wait) find the cameras ready.
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
         {
-            link.receiver
-                .player
-                .space_scripts
-                .retain(|r| matches!(r, crate::space_camera_script::SpaceCameraRequest::Script(_)));
             space_state::take_script_requests(&mut app, link, session.world());
         }
         app.ship_cameras = cx.core.ship_cameras();
