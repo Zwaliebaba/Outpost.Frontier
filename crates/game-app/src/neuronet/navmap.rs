@@ -1946,17 +1946,64 @@ impl Widget for NeuroNetNavMap {
             self.place_items(ui);
         }
     }
-    /// `NeuroNetNavMap::Draw` (`nn_navmap_draw.cpp:619`): the side panels',
-    /// the briefing's and the objective rows' controls, then
-    /// `WinControl::DrawStaticMesh` (:690), the `navmap_background.cmp`
-    /// frame `Create` set (`nn_navmap.cpp:482`), after them; then the map
-    /// under its camera (its mesh and markers, `map`). The tools and the
-    /// grid labels, which the reference draws after the map, are drawn
-    /// with the other children before it (D1170).
+    /// `NeuroNetNavMap::Draw` (`nn_navmap_draw.cpp:619`): the side panels'
+    /// shown controls, the briefing's three, the objective rows and their
+    /// wire joins; a flush while the panels slide (or shut with the
+    /// "clear all" button up); `WinControl::DrawStaticMesh`, the
+    /// `navmap_background.cmp` frame; the map under its camera (`map`)
+    /// and its labels; then over them the shown tools, the grid letters
+    /// and numbers, in filter mode 7 the base list's rows, scroll bar and
+    /// titles, and in mode 4 the legend's labels, else (outside 6 and 7)
+    /// the system's name. The window's other children are not drawn. The
+    /// base list's pulses and colours under the cursor are D1170's.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        let _ = id;
+        let c = self.c.clone();
+        let draw_shown = |ui: &mut Ui, host: &mut dyn DrawHost, control: Option<NodeId>| {
+            if let Some(control) = control
+                && shown(ui, Some(control))
+            {
+                ui.draw_node(control, host);
+            }
+        };
+        for control in [
+            c.right_window,
+            c.left_window,
+            c.info_title,
+            c.info_text,
+            c.clear_all_button,
+            c.clear_all_text,
+            c.abort_button,
+            c.abort_text,
+            c.abort_yes_button,
+            c.abort_yes_text,
+            c.abort_no_button,
+            c.abort_no_text,
+            c.objective_scroll,
+        ] {
+            draw_shown(ui, host, control);
+        }
+        if self.input.briefing {
+            for control in [c.mission_briefing_text, c.continue_button, c.continue_text]
+                .into_iter()
+                .flatten()
+            {
+                ui.draw_node(control, host);
+            }
+        }
+        // (No row is hovered yet: `HoveredObjective` is the input's.)
+        for index in 0..3 {
+            draw_shown(ui, host, c.objectives[index]);
+            draw_shown(ui, host, c.objective_texts[index]);
+        }
+        let rows: Vec<NodeId> = c.objectives.iter().flatten().copied().collect();
+        neuron_client::ui::controls::wire::join_column(ui, &rows);
+        if self.mover.is_active() || (!self.side_panels_open && shown(ui, c.clear_all_button)) {
+            host.flush_before_overlay();
+        }
         base::draw_static_mesh(&self.control, host);
         self.map.draw(
+            ui,
             host,
             self.statics.filter_mode,
             self.view_mode,
@@ -1975,7 +2022,71 @@ impl Widget for NeuroNetNavMap {
                 0.0,
             );
         }
+        if shown(ui, c.option_bridge) {
+            host.flush_before_overlay();
+        }
         self.drawn_once = true;
+        let tools = [
+            c.universe_button,
+            c.label_button,
+            c.ship_button,
+            c.close_button,
+            c.debug_text,
+            c.no_best_path_text,
+            c.physical_filter,
+            c.legend_filter,
+            c.base_list_filter,
+            c.political_filter,
+            c.faction_labels[0],
+            c.faction_labels[1],
+            c.faction_labels[2],
+            c.faction_labels[3],
+            c.patrol_filter,
+            c.mission_filter,
+            c.mineable_filter,
+            c.filter_title,
+            c.all_filter,
+            c.hostile_filter,
+            c.friendly_filter,
+            c.in_zoom,
+            c.out_zoom,
+            c.info,
+            c.clear_waypoint,
+            c.option_bridge,
+            c.set_waypoint,
+            c.best_path,
+            c.jump_gate,
+            c.select_object,
+            c.info_card,
+            c.close_infocard_button,
+            c.close_infocard_text,
+        ];
+        for control in tools
+            .into_iter()
+            .chain(c.grid_letters)
+            .chain(c.grid_numbers)
+        {
+            draw_shown(ui, host, control);
+        }
+        let mode = self.statics.filter_mode;
+        if mode == 7 {
+            for (base, system) in c.base_texts.into_iter().zip(c.base_system_texts) {
+                if shown(ui, base) && shown(ui, system) {
+                    draw_shown(ui, host, base);
+                    draw_shown(ui, host, system);
+                }
+            }
+            draw_shown(ui, host, c.base_list_scroll);
+            draw_shown(ui, host, c.base_title);
+            draw_shown(ui, host, c.system_title);
+        }
+        if mode == 4 {
+            for label in c.legend_labels.into_iter().flatten() {
+                ui.draw_node(label, host);
+            }
+        } else if mode != 6 && mode != 7 {
+            draw_shown(ui, host, c.system_name);
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
