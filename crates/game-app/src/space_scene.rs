@@ -2348,8 +2348,10 @@ mod tests {
         let mut camera = Camera::new(Surface::new(1024, 768));
         let transform = camera.view_transform();
         let mut models = Models::default();
-        let mut scene = SpaceScene::default();
-        scene.record = true;
+        let mut scene = SpaceScene {
+            record: true,
+            ..SpaceScene::default()
+        };
         let mut f = frame(&objects, &view, ALL);
         f.frustum = Some((transform, &camera));
         scene.update(&mut models, &f);
