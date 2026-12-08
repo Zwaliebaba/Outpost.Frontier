@@ -105,6 +105,11 @@ port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-
 # closed; every dump's tree is compared, the last ends the session comparison.
 port-o3    juni_after_entry.txt   o3   click-900  base,bar-scene,popup-closed,click-30,click-120,click-900  fade
 port-sn1   scan_notice.txt        sn1  space  -  fade
+#
+# port-ng1 is NEW GAME's opening scene to the first base (new_game_opening.txt, PT9), a shot every
+# 120 frames: judged to the main menu, as port-bp1 is; its opening dumps are printed by
+# port_run_reports.txt.
+port-ng1   new_game_opening.txt   ng1  main-menu  main-menu  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last
