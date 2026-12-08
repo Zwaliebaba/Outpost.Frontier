@@ -101,6 +101,7 @@ fn a_ships_caption_is_its_pilot_then_its_factions_name() {
         dynamic_comm_head: false,
         listener: None,
         ids_text: &ids_text,
+        dispatches: Vec::new(),
     };
 
     // The named police ship: its pilot, then its faction's name; the
