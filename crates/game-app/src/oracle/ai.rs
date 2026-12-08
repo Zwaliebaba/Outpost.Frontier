@@ -13,7 +13,8 @@ use crate::objects::{ClientObjectKind, ClientObjects};
 /// behaviour manager, as `OracleAi` reads them: `OracleAiReadManager`'s
 /// behaviour, state graph, directive, in-sights target, thrust manager's
 /// flags and three behaviour timers, whether any thruster is active, and
-/// the ship's throttle (`CShip` +0x29c).
+/// the ship's throttle (`CShip` +0x29c), and its position, `get_velocity`
+/// and target's id (0 for none), for finding where NPC paths drift (PT31).
 #[must_use]
 pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
     let mut rows = Vec::new();
@@ -57,6 +58,12 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
             },
             timers: [m.timer_a, m.timer_b, m.timer_c],
             throttle: ship.flight.throttle,
+            position: object.engine.position,
+            velocity: world.velocity(h),
+            target: ship
+                .target
+                .and_then(|t| world.get(t))
+                .map_or(0, |t| t.simple.id),
         });
     }
     rows

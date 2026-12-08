@@ -49,6 +49,15 @@ pub trait Session {
     fn take_mission_trace(&mut self, _frame: u32) -> Vec<String> {
         Vec::new()
     }
+
+    /// The `+oracle` script's `destroy <label>` (oracle instrumentation,
+    /// PT10, decision O73): every live object a story mission keeps under
+    /// `label` destroyed as `Act_Destroy`'s `EXPLODE` destroys one. The
+    /// number destroyed, -1 when no story mission is live, -2 on a server
+    /// without the command (Content.dll's export missing).
+    fn oracle_destroy_label(&mut self, _label: &str) -> i32 {
+        -2
+    }
 }
 
 /// `TickLocalServer` (`server_connect.cpp:155-162`): nothing without a

@@ -8,6 +8,8 @@
 //! interface (the tree, the screenshot, the key-map command, the key, the
 //! click) goes through [`OracleHost`].
 
+use neuron_core::math::Vector;
+
 use super::json::OracleJson;
 use super::tree::{ButtonState, TreeDump};
 
@@ -303,6 +305,9 @@ pub struct OracleScript {
     /// The last `hudgate` record's values (`OracleHudGate`'s statics), the
     /// letterbox by its bits.
     last_hud_gate: Option<(&'static str, u32, bool, bool, i32)>,
+    /// The `destroy` lines' labels, in order, for the server after the
+    /// frame's lines (PT10, [`Self::take_destroys`]).
+    destroys: Vec<String>,
     /// The ships' behaviour managers as the client left them before the
     /// coming frame ([`Self::set_ai`]).
     ai_rows: Vec<AiRow>,
@@ -324,6 +329,12 @@ pub struct AiRow {
     pub timers: [f32; 3],
     /// The ship's throttle.
     pub throttle: f32,
+    /// `get_position`.
+    pub position: Vector,
+    /// `get_velocity`.
+    pub velocity: Vector,
+    /// `get_target`'s id, 0 for none.
+    pub target: u32,
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -416,6 +427,7 @@ impl OracleScript {
             last_fade: None,
             hud_gate: None,
             last_hud_gate: None,
+            destroys: Vec::new(),
             ai_rows: Vec::new(),
             last_ai: std::collections::BTreeMap::new(),
             ai: Vec::new(),
@@ -454,6 +466,24 @@ impl OracleScript {
     #[must_use]
     pub fn tree(&self) -> &[String] {
         &self.tree
+    }
+
+    /// The labels of the `destroy` lines run since the last call, in order
+    /// (`OracleDestroyPending`'s queue): the client hands each to the
+    /// server's [`crate::session::Session::oracle_destroy_label`] after the
+    /// frame's lines, before the local server's tick, and writes its
+    /// answer with [`Self::note_destroy`].
+    pub fn take_destroys(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.destroys)
+    }
+
+    /// `OracleDestroyPending`'s `destroy` record: the label and the number
+    /// of objects the server destroyed (-1 without a story mission, -2
+    /// without the server's command).
+    pub fn note_destroy(&mut self, label: &str, count: i32) {
+        let mut j = self.head("destroy");
+        j.str("label", label).int("count", count);
+        self.session.push(j.finish());
     }
 
     /// The `session.jsonl` lines so far.
@@ -563,7 +593,10 @@ impl OracleScript {
                 .int("thrust", k.thrust.cast_signed())
                 .bool("thrusters", k.thrusters)
                 .float("throttle", row.throttle)
-                .float_array("timers", &row.timers);
+                .float_array("timers", &row.timers)
+                .float_array("pos", &[row.position.x, row.position.y, row.position.z])
+                .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
+                .uint("target", row.target);
             self.ai.push(j.finish());
         }
     }
@@ -815,6 +848,14 @@ impl OracleScript {
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
+            // PT10: the label waits for the end of `OracleFrameTick`, where
+            // the client hands it to the server.
+            "destroy" => {
+                if rest.is_empty() {
+                    return Err("usage: destroy <label>".into());
+                }
+                self.destroys.push(rest.to_string());
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
             "quit" => self.quit(host, "script"),
@@ -969,6 +1010,9 @@ mod tests {
             },
             timers: [1.0, 0.0, 0.0],
             throttle,
+            position: Vector::new(1.0, 0.0, 0.0),
+            velocity: Vector::ZERO,
+            target: 0,
         }
     }
 
@@ -985,7 +1029,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"]}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };
@@ -1385,6 +1429,40 @@ mod tests {
                 .any(|l| l.contains(r#""rec":"dump""#) && l.contains(r#""tree":false,"shot":null"#)),
             "{:?}",
             s.session()
+        );
+    }
+
+    #[test]
+    fn a_destroy_line_queues_its_label_for_the_server() {
+        let script = "destroy\ndestroy pirates\ndestroy lbl two\nwait 1\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        // The labels in order; the queue empties when taken.
+        assert_eq!(s.take_destroys(), ["pirates", "lbl two"]);
+        assert!(s.take_destroys().is_empty());
+        s.note_destroy("pirates", 6);
+        s.note_destroy("lbl two", -1);
+        assert_eq!(
+            s.session()[1..],
+            [
+                r#"{"frame":1,"rec":"script","line":1,"text":"destroy","ok":false,"note":"usage: destroy <label>"}"#,
+                r#"{"frame":1,"rec":"script","line":2,"text":"destroy pirates","ok":true}"#,
+                r#"{"frame":1,"rec":"script","line":3,"text":"destroy lbl two","ok":true}"#,
+                r#"{"frame":1,"rec":"script","line":4,"text":"wait 1","ok":true}"#,
+                r#"{"frame":1,"rec":"destroy","label":"pirates","count":6}"#,
+                r#"{"frame":1,"rec":"destroy","label":"lbl two","count":-1}"#,
+            ]
+        );
+        // The destroy records are compared with the C++ ones.
+        let compared = super::super::compare::session_records(s.session());
+        assert_eq!(
+            compared
+                .lines
+                .iter()
+                .filter(|l| l.contains(r#""rec":"destroy""#))
+                .count(),
+            2
         );
     }
 

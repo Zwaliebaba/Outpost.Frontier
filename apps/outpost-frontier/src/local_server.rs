@@ -146,4 +146,8 @@ impl Session for LocalSession {
     fn take_mission_trace(&mut self, frame: u32) -> Vec<String> {
         game_logic::content::mission::trace::take_live(&mut self.host.logic, frame)
     }
+
+    fn oracle_destroy_label(&mut self, label: &str) -> i32 {
+        game_logic::content::mission::oracle::destroy_label(&mut self.host.cx(), label.as_bytes())
+    }
 }

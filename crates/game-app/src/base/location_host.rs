@@ -56,8 +56,8 @@ use crate::gf_fog;
 use crate::neuronet::inventory::{self, InventoryInput};
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
-    char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
-    room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line, spawn_note_lines,
+    char_object_line, prop_load_lines, room_animations_line, room_char_line, room_flashlights_line,
+    room_pads_line, room_runtime_line, room_scenes_line, room_sequence_line, spawn_note_lines,
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
@@ -762,6 +762,14 @@ impl ClientLocationHost<'_> {
                     },
                 );
                 if let Some((lines, frame)) = self.layout.as_mut() {
+                    if let Some((list, pos)) = object.load_note {
+                        lines.push(crate::oracle::room::char_load_line(
+                            *frame,
+                            object.props.key,
+                            list,
+                            pos,
+                        ));
+                    }
                     let engine = self.engine.as_deref_mut();
                     let pose = engine.and_then(|e| {
                         let root = object.root(Some(&*e))?;
@@ -1380,20 +1388,18 @@ impl LocationHost for ClientLocationHost<'_> {
             // A PetalDB prop's instance loads before its record, an
             // archetype's after it (`FObjectProp::Load`).
             for prop in &runtime.props {
-                let instance = prop.loaded.as_ref().map(|l| {
-                    let mesh = prop.mesh.as_deref().unwrap_or_default();
-                    engine_instance_line(*frame, mesh, l, Some(&prop.scripts), true)
-                });
-                let petal = matches!(prop.category, 0 | 5 | 6);
-                if petal && let Some(l) = &instance {
-                    lines.push(l.clone());
-                }
-                lines.push(room_prop_load_line(*frame, prop));
-                if !petal && let Some(l) = instance {
-                    lines.push(l);
-                }
+                lines.extend(prop_load_lines(*frame, prop));
             }
             lines.push(room_animations_line(*frame, &runtime, data));
+            // `FRoomShipPadTable::Build`'s ships: each one's model
+            // (`MiscUtilLoadEngineInstance`, no script set, its material
+            // entries kept).
+            for ship in &runtime.ships {
+                if let Some(l) = &ship.object.loaded {
+                    let mesh = ship.object.mesh.as_deref().unwrap_or_default();
+                    lines.push(engine_instance_line(*frame, mesh, l, None, true));
+                }
+            }
             lines.push(room_pads_line(*frame, &runtime));
             lines.push(room_runtime_line(*frame, &runtime));
             lines.push(room_flashlights_line(*frame, &runtime));
@@ -2810,6 +2816,9 @@ impl ClientLocationHost<'_> {
             s.callback = Some(CameraDone::NavBarScriptDone);
             s.play(&mut cx);
         }
+        // A take-over of the play destroyed the taken characters' own
+        // scripts inside the take, before the script's first writes.
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
@@ -2869,6 +2878,9 @@ impl ClientLocationHost<'_> {
             s.callback = Some(CameraDone::LaunchScriptStopped);
             s.play(&mut cx);
         }
+        // As after the navigation bar's play: the taken player's own
+        // script destroyed in the take (PT6b, f10312's launch).
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
@@ -2935,6 +2947,7 @@ impl ClientLocationHost<'_> {
             self.sequences,
             &mut cx,
         );
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;

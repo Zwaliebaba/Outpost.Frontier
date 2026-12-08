@@ -41,7 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
+//! | B | 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
@@ -60,8 +60,9 @@ use game_sim::ai::behavior::{DirectiveOp, DockOp, FollowOp, GotoOp, LaneEvent};
 use game_sim::ai::manager::PlayerInput;
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, PopUpDialog, RequestRankLevel,
-    SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup, StopTradeLane,
+    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, PopUpDialog,
+    RequestRankLevel, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    StopTradeLane,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
@@ -90,6 +91,8 @@ pub const SLOT_FIRE_WEAPON: i32 = 0;
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 /// `IClient` slot 2.
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 3.
+pub const SLOT_ACTIVATE_THRUSTERS: i32 = 3;
 /// `IClient` slot 48, `SendServerCreateLoot`.
 pub const SLOT_CREATE_LOOT: i32 = 48;
 /// `IClient` slot 49.
@@ -672,6 +675,7 @@ impl ClientReceiver {
                 CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
                 CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
+                CommonMessage::ActivateThrusters(m) => self.activate_thrusters(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::GoTradeLane(m) => self.go_trade_lane(world, c, &m),
                 CommonMessage::StopTradeLane(m) => self.stop_trade_lane(world, c, &m),
@@ -2390,6 +2394,22 @@ impl ClientReceiver {
         if self.objects.find(info.object_id, 1).is_some() {
             self.unported_effect("SendCommonActivateCruise");
         }
+    }
+
+    /// `IClientImpl::SendCommonActivateThrusters` (slot 3): the ship's
+    /// `IObjAffect` slot 21 (`slot_54`) with the active byte, nothing
+    /// without the ship. In single player the ship is the shared world's,
+    /// whose thrusters the server set before it sent this; the client's
+    /// thruster effects read them from the world.
+    fn activate_thrusters(&mut self, client_id: u32, info: &ActivateThrusters) {
+        let bytes = args::activate_thrusters(info);
+        self.call(
+            SLOT_ACTIVATE_THRUSTERS,
+            "SendCommonActivateThrusters",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &bytes);
+            },
+        );
     }
 
     /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
