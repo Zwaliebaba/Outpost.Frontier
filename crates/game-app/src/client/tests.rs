@@ -1050,6 +1050,60 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
     );
 }
 
+/// PT9/PT45: a frame that skips the server's tick with no pausing window in
+/// the tree notes it once (the dump log's error line), until the tick runs
+/// again; a paused pop-up in the tree explains the pause.
+#[test]
+fn a_server_tick_pause_without_a_pausing_window_is_noted_once() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(true, true, "a test");
+            assert_eq!(cx.core.clock.server_tick_pause_depth(), 1);
+            frames(states, cx, 1);
+            assert!(cx.core.unexplained_pause_logged);
+            frames(states, cx, 1);
+            assert!(cx.core.unexplained_pause_logged);
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(false, true, "a test");
+            frames(states, cx, 1);
+            assert!(!cx.core.unexplained_pause_logged);
+            // A paused pop-up in the tree: the pause is explained.
+            let window = mission_message::NeuroNetMissionMessage::pop_up(
+                FmtStr::default(),
+                FmtStr::default(),
+                0x8,
+                false,
+            );
+            let id = mission_message::open(&mut cx.interface, window).expect("the pop-up");
+            if let Some(w) = cx
+                .interface
+                .widget_mut::<mission_message::NeuroNetMissionMessage>(id)
+            {
+                w.paused_game = true;
+            }
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(true, true, "a test");
+            frames(states, cx, 1);
+            assert!(cx.interface.contains(id));
+            assert!(!cx.core.unexplained_pause_logged);
+        },
+    );
+}
+
 /// PT24: a pop-up that paused the game is still up at the exit. The
 /// at-exit teardown's `NnSystemShutdown` destroys it last, and its
 /// destructor's resume resumes the paused sounds there

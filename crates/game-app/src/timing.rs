@@ -40,6 +40,14 @@ pub enum SoundPause {
 pub trait ServerTickPause {
     /// `SetClientServerTickPause`.
     fn set_server_tick_pause(&mut self, pause: bool, single_player: bool) -> Option<SoundPause>;
+    /// `SetClientServerTickPause` with its line in the dump log
+    /// ([`ClientTiming::set_server_tick_pause_logged`]).
+    fn set_server_tick_pause_logged(
+        &mut self,
+        pause: bool,
+        single_player: bool,
+        caller: &str,
+    ) -> Option<SoundPause>;
     /// `ShouldSkipLocalServerTick`.
     fn skip_local_server_tick(&self, single_player: bool) -> bool;
     /// `PushClientTimingPause` (true) or `PopClientTimingPause` (false).
@@ -49,6 +57,14 @@ pub trait ServerTickPause {
 impl<C: Clock> ServerTickPause for ClientTiming<C> {
     fn set_server_tick_pause(&mut self, pause: bool, single_player: bool) -> Option<SoundPause> {
         ClientTiming::set_server_tick_pause(self, pause, single_player)
+    }
+    fn set_server_tick_pause_logged(
+        &mut self,
+        pause: bool,
+        single_player: bool,
+        caller: &str,
+    ) -> Option<SoundPause> {
+        ClientTiming::set_server_tick_pause_logged(self, pause, single_player, caller)
     }
     fn skip_local_server_tick(&self, single_player: bool) -> bool {
         ClientTiming::skip_local_server_tick(self, single_player)
@@ -266,6 +282,35 @@ impl<C: Clock> ClientTiming<C> {
         }
         self.server_tick_pause_depth -= 1;
         (self.server_tick_pause_depth == 0 && single_player).then_some(SoundPause::ResumePaused)
+    }
+
+    /// [`Self::set_server_tick_pause`] with a line in the dump log
+    /// (`FLSpew.txt`) naming the change, the depth it leaves and `caller`
+    /// (port only, PT9/PT45): a pause the game never resumes leaves the
+    /// server frozen under a live HUD, and the owner's log then names it.
+    pub fn set_server_tick_pause_logged(
+        &mut self,
+        pause: bool,
+        single_player: bool,
+        caller: &str,
+    ) -> Option<SoundPause> {
+        let sounds = self.set_server_tick_pause(pause, single_player);
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::NOTICE,
+            &format!(
+                "server tick {} by {caller}: depth {}\n",
+                if pause { "paused" } else { "resumed" },
+                self.server_tick_pause_depth
+            ),
+        );
+        sounds
+    }
+
+    /// The pause depth of the local server's tick (port only, for the dump
+    /// log's lines).
+    #[must_use]
+    pub fn server_tick_pause_depth(&self) -> i32 {
+        self.server_tick_pause_depth
     }
 
     /// `IsClientServerTickPaused`.
