@@ -934,3 +934,105 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
     }
     assert!(destruction.debris.is_empty(), "every piece ended");
 }
+
+/// `FClientGuidedGameobj`'s type 1 death (la1, f3732 on in the C++): the
+/// missile's munition's `explosion_arch` (`FClientGameobj::Slot170`, any
+/// archetype's) starts, whose `li_missile02_impact` stands in the world
+/// (instance -1, `Action_Explode`'s world one-shot). Before, the port read
+/// no `explosion_arch` for a missile and its death made nothing.
+#[test]
+fn a_destroyed_missile_shows_its_impact() {
+    use game_sim::object::world::ProjectileSpawn;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let munition = create_id(b"missile01_mark01_rtc_ammo");
+    let missile = world
+        .create_guided(
+            system,
+            &ProjectileSpawn {
+                archetype: munition,
+                owner: 0,
+                position: Vector::new(3000.0, 0.0, 3000.0),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, 0.0, -100.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the missile");
+    let id = world.get(missile).expect("the missile").simple.id;
+    world.hold_for_client(missile);
+    world.destroy(missile, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("the missile is held");
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Guided,
+            archetype: munition,
+            handle: Some(held),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction::default();
+    destruction.die(
+        Death {
+            id,
+            destroy_type: 1,
+            key,
+            handle: held,
+        },
+        &mut DestructionCx {
+            world: &mut world,
+            objects: &mut objects,
+            effects: &mut effects,
+            db: &effects_db,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            player: None,
+            rng: &mut rng,
+        },
+    );
+    let impact = effects_db
+        .find(create_id(b"li_missile02_impact"))
+        .expect("the impact's archetype");
+    let world_effects: Vec<_> = effects
+        .particles
+        .iter()
+        .filter(|(_, p)| p.base.instance == -1 && p.base.watch.is_none())
+        .collect();
+    assert!(
+        !world_effects.is_empty(),
+        "the impact ({:?}) stands in the world",
+        impact.nickname_id
+    );
+    // Its explosion (lifetime 0, `process = disappear`) finished the
+    // missile at once.
+    assert!(objects.get(key).is_none(), "the missile is done");
+}
