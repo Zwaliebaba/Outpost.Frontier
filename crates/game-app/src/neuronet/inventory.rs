@@ -574,6 +574,14 @@ pub struct DealerControls {
     pub error_help: Option<NodeId>,
     pub plus_minus: Option<NodeId>,
     pub transfer_price_text: Option<NodeId>,
+    /// The ship dealer's (trade mode 2): `ContinueButton`, `ContinueText`,
+    /// `ShipBuyProblem`, `BackToShipDealer` (with a ship of the player's)
+    /// and `ShipDealerShipPrice`.
+    pub continue_button: Option<NodeId>,
+    pub continue_text: Option<NodeId>,
+    pub ship_buy_problem: Option<NodeId>,
+    pub back_to_ship_dealer: Option<NodeId>,
+    pub ship_price: Option<NodeId>,
 }
 
 /// The window (`NN_Inventory`, and `NN_Dealer` in dealer mode).
@@ -687,6 +695,36 @@ pub struct NnInventory {
     pub field_97c: u32,
     /// `NN_Dealer +0x9f8`: the package's hull's price at the base, truncated.
     pub field_9f8: i32,
+    /// `NN_Dealer +0x9fc`: the player's ship's trade-in value at the base
+    /// (`RestorePlayerShipView`'s `NnShipResaleValue`), 0 until then.
+    pub field_9fc: i32,
+}
+
+/// `NnLoadoutResaleValue(list, owner, saved)` docked at a base with a
+/// market: for each item with a good, a non-commodity, non-combinable good
+/// held in `saved` at the used-goods rate (`ftol(price * 0.3 + 0.499999)`)
+/// times its count and health, anything else at its truncated price times
+/// its count. Every item counts as the list's own (the owner test: items
+/// do not change windows before the purchase).
+pub fn loadout_resale_value(rows: &[LoadoutRow], saved: &[u16], market: &MarketView) -> i32 {
+    let mut total: i32 = 0;
+    for row in rows {
+        let Some(good) = row.view.arch_good.as_ref() else {
+            continue;
+        };
+        let price = client_market::price(&market.market, good.id);
+        let held = saved.contains(&row.id);
+        if row.view.filter_mode != 4 && !good.combinable && held {
+            let unit =
+                trunc_to_i32(f64::from(price) * 0.300_000_011_920_928_96 + 0.499_998_986_721_038_8);
+            total = total.wrapping_add(trunc_to_i32(
+                f64::from(row.count) * f64::from(row.health) * f64::from(unit),
+            ));
+        } else {
+            total = total.wrapping_add(trunc_to_i32(f64::from(price)).wrapping_mul(row.count));
+        }
+    }
+    total
 }
 
 /// What the client resolves of a ship package for the ship dealer
@@ -2010,8 +2048,73 @@ impl NnInventory {
             );
             prop(ui, controls.quantity_edit, Property::Other(0x43, 1, 8));
             prop(ui, controls.quantity_edit, Property::Other(0x44, 1, 0));
-            // The ship dealer's continue, back and price controls: trade
-            // mode 2 is D1148's.
+            // The ship dealer's continue button and text; with a ship of
+            // the player's, the way back, the ship's price and the
+            // purchase's problem line.
+            if trade == 2 {
+                controls.continue_button = wire(
+                    ui,
+                    id,
+                    b"ContinueButton",
+                    v(0.645, -0.473, 0.0),
+                    v(0.134, 0.026, 0.0),
+                    0x32c,
+                );
+                controls.continue_text = text(
+                    ui,
+                    id,
+                    b"ContinueText",
+                    b"ButtonText",
+                    v(0.643, -0.4816, 0.0),
+                    (0.265, 0.06),
+                    0x48e,
+                    1,
+                    0,
+                    false,
+                );
+                if input.ship_arch_id != 0 {
+                    controls.back_to_ship_dealer = button(
+                        ui,
+                        id,
+                        b"BackToShipDealer",
+                        b"Interface\\neuronet\\inventory\\INV_goback.3db",
+                        SELECT_SOUND,
+                        v(1.21, -0.04, 0.0),
+                        v(0.02, 0.02, 0.0),
+                        0x39f,
+                    );
+                    controls.ship_price = text(
+                        ui,
+                        id,
+                        b"ShipDealerShipPrice",
+                        b"SubHeader",
+                        v(1.051, -0.072, 0.0),
+                        (0.403, 0.03),
+                        0x3c9,
+                        1,
+                        0,
+                        false,
+                    );
+                    controls.ship_buy_problem = text(
+                        ui,
+                        id,
+                        b"ShipBuyProblem",
+                        b"SubHeader",
+                        v(0.474, -0.431, 0.0),
+                        (0.36, 0.06),
+                        0,
+                        0,
+                        0,
+                        true,
+                    );
+                    make_multi_line(ui, controls.ship_buy_problem);
+                    prop(
+                        ui,
+                        controls.ship_buy_problem,
+                        Property::Colour([0xff; 4], true),
+                    );
+                }
+            }
         });
         self.transfer = transfer;
         self.dealer_controls = controls;
@@ -4420,6 +4523,9 @@ impl NnInventory {
             prop(ui, c.quantity_total_text, Property::SetText(Some(&total)));
         }
         let _ = max_count;
+        if self.trade_mode == 2 {
+            self.ship_dealer_lines(ui);
+        }
         let (traded, pending, refit) = self
             .inventory
             .and_then(|i| ui.widget::<NnInventory>(i))
@@ -4442,6 +4548,58 @@ impl NnInventory {
         }
         if refit {
             // The pending good's refit: needs a trade (D1148).
+        }
+    }
+
+    /// `NnDealer::Update`'s ship dealer lines: the help shown with nothing
+    /// chosen on either window; the ship's price (the hull's, less what the
+    /// market pays for the package's loadout, plus what it pays for the
+    /// player's, not below 0, ids 0x3c9); and with the problem line, a cost
+    /// (that less the player's ship's trade-in) above the player's credits
+    /// hides the continue button and names the shortfall (ids 0x630), else
+    /// the button shows and the line empties.
+    fn ship_dealer_lines(&mut self, ui: &mut Ui) {
+        let c = self.dealer_controls;
+        let partner = self.inventory.and_then(|i| ui.widget::<NnInventory>(i));
+        let partner_selected = partner.map_or(-1, |p| p.selected_index);
+        let (partner_rows, saved) = partner.map_or((Vec::new(), Vec::new()), |p| {
+            (p.ship_loadout.clone(), p.saved_ids.clone())
+        });
+        if let Some(n) = c.welcome_help.and_then(|h| ui.node_mut(h)) {
+            if self.selected_index == -1 && partner_selected == -1 {
+                n.flags |= 3;
+            } else {
+                n.flags &= 0xfc;
+            }
+        }
+        let market = self.input.market.clone();
+        let resale = |rows: &[LoadoutRow]| {
+            market
+                .as_deref()
+                .map_or(0, |m| loadout_resale_value(rows, &saved, m))
+        };
+        let own = resale(&self.ship_loadout);
+        let player = resale(&partner_rows);
+        let ship_price = self.field_9f8.wrapping_sub(own).wrapping_add(player).max(0);
+        let text = format_grouped_number(ui, ship_price, 0x3c9);
+        prop(ui, c.ship_price, Property::SetText(Some(&text)));
+        let cost = self
+            .field_9f8
+            .wrapping_sub(self.field_9fc)
+            .wrapping_sub(own)
+            .wrapping_add(player);
+        let credits = self.input.credits;
+        if c.ship_buy_problem.is_some() && cost > credits {
+            hide(ui, c.continue_button, true);
+            hide(ui, c.continue_text, true);
+            let shortfall = format_grouped_number(ui, cost.wrapping_sub(credits), -1);
+            let format = Self::catalog_text(ui, 0x630, SCRATCH_CHARS);
+            let line = super::arrival_text::format_strings(&format, &[&shortfall]);
+            prop(ui, c.ship_buy_problem, Property::SetText(Some(&line)));
+        } else {
+            hide(ui, c.continue_button, false);
+            hide(ui, c.continue_text, false);
+            prop(ui, c.ship_buy_problem, Property::Other(0x1e, 0, 0));
         }
     }
 
@@ -5382,6 +5540,98 @@ mod tests {
         }
         // 2 + 4 + 9 items in the bay at 0.5; the mounted one does not count.
         assert_eq!(cargo_occupied(&volumes), 7.5);
+    }
+
+    /// A market of `(good, price)` at scale 1.
+    fn priced(goods: &[(u32, f32)]) -> MarketView {
+        let mut market = client_market::ClientMarket::new();
+        for &(good, price) in goods {
+            market.insert(
+                good,
+                client_market::ClientMarketGood {
+                    info: game_sim::data::base::MarketGood {
+                        good_id: good,
+                        price,
+                        min_inventory: 0,
+                        max_inventory: 0,
+                        transaction: game_sim::data::base::TransactionType::BUY_AND_SELL,
+                        min_level: 0.0,
+                        min_rep: -1.0,
+                    },
+                    stock: 1,
+                    price_scale: 1.0,
+                },
+            );
+        }
+        MarketView {
+            market,
+            ..MarketView::default()
+        }
+    }
+
+    /// `NnLoadoutResaleValue`: a held, non-commodity, non-combinable item
+    /// at the used-goods rate times its count and health; anything else
+    /// at its price times its count; an item without a good is free.
+    #[test]
+    fn the_loadout_sells_back_at_the_used_goods_rate() {
+        let market = priced(&[(1030, 1000.0), (1031, 50.0)]);
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.count = 1;
+        gun.health = 0.5;
+        let mut ore = cargo(2, 31, 4, 0);
+        ore.count = 4;
+        let mut loose = cargo(3, 30, 0, 0x11);
+        loose.count = 2;
+        loose.view.arch_good = None;
+        let rows = [gun.clone(), ore, loose];
+        // Held: ftol(1000 * 0.3 + 0.499999) = 300, times 1 * 0.5; the
+        // commodity at 50 * 4.
+        assert_eq!(loadout_resale_value(&rows, &[1], &market), 150 + 200);
+        // Not held: the gun at its full price.
+        assert_eq!(loadout_resale_value(&rows, &[], &market), 1000 + 200);
+    }
+
+    /// The ship dealer's price lines: the ship's price is the hull's less
+    /// the package's loadout plus the player's; a cost above the credits
+    /// hides the continue button and names the shortfall (ids 0x630).
+    #[test]
+    fn the_ship_dealer_prices_the_ship_and_names_the_shortfall() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let input = InventoryInput {
+            ship_arch_id: 7,
+            credits: 1000,
+            market: Some(Rc::new(priced(&[(1030, 100.0)]))),
+            ..InventoryInput::default()
+        };
+        let inventory = open_dealer(&mut ui, button, 2, 0, &input).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.count = 1;
+        if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
+            i.ship_loadout = vec![gun];
+        }
+        let shown = |ui: &Ui, id: Option<NodeId>| {
+            ui.node(id.expect("the control"))
+                .is_some_and(|n| n.flags & VISIBLE != 0)
+        };
+        let lines = |ui: &mut Ui, hull: i32| {
+            let _ = with_window(ui, Some(dealer), |d, ui, _| {
+                d.field_9f8 = hull;
+                d.ship_dealer_lines(ui);
+            });
+            ui.widget::<NnInventory>(dealer).unwrap().dealer_controls
+        };
+        let c = lines(&mut ui, 800);
+        assert!(shown(&ui, c.continue_button), "900 is affordable");
+        let c = lines(&mut ui, 1500);
+        assert!(!shown(&ui, c.continue_button), "1600 is not");
+        assert!(!shown(&ui, c.continue_text));
     }
 
     /// A dealer reads its partner's list: under the ammunition filter it
