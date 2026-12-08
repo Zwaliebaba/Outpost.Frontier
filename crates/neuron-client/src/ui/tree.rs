@@ -226,16 +226,28 @@ pub enum MeshPass {
     Direct { tint: [u8; 4], scale: f32 },
 }
 
-/// A static control's render-to-window view (`StaticControl::Draw`): the
-/// screen rectangle its own camera is fitted to, with the Win3D camera's
-/// planes and a 35 degree vertical field of view; `None` puts the Win3D
-/// camera and the saved viewport back.
+/// A window's render-to-window view (`StaticControl::Draw`, the
+/// navigation map's map camera): the screen rectangle its own camera is
+/// fitted to, with the Win3D camera's planes and a field of view; `None`
+/// puts the Win3D camera and the saved viewport back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowView {
     pub rect: [i32; 4],
     pub z_near: f32,
     pub z_far: f32,
-    pub fov_y_deg: f32,
+    pub fov: WindowFov,
+}
+
+/// How a [`WindowView`]'s camera takes its field of view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WindowFov {
+    /// `SpaceCameraSetFovY` after the viewport (a static control's 35
+    /// degrees).
+    Y(f32),
+    /// `SpaceCameraSetHalfFovX` before `SpaceCameraSetViewportEx`, which
+    /// fits the planes to the rectangle for that half angle (the
+    /// navigation map's map camera with the scene camera's angle).
+    HalfX(f32),
 }
 
 /// `GetTextureFrame(shape, 0)` of a shape through the host's library: 0
