@@ -380,18 +380,19 @@ mod tests {
     use super::*;
 
     fn state_with(rects: &[(f32, f32, f32, f32)]) -> MapState {
-        let mut state = MapState::default();
-        state.label_rects = rects
-            .iter()
-            .map(|&(x, y, w, h)| LabelRect {
-                x,
-                y,
-                w,
-                h,
-                item: 0,
-            })
-            .collect();
-        state
+        MapState {
+            label_rects: rects
+                .iter()
+                .map(|&(x, y, w, h)| LabelRect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    item: 0,
+                })
+                .collect(),
+            ..MapState::default()
+        }
     }
 
     /// The font by the 4:3 width.

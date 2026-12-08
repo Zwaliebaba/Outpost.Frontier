@@ -335,8 +335,10 @@ mod tests {
     /// at the edges at u 1, the line's ends in the frame.
     #[test]
     fn a_segment_becomes_a_band_across_its_line() {
-        let mut state = MapState::default();
-        state.lane_segments = vec![([0.0, 0.0, 56_000.0], [0.0, 0.0, -56_000.0])];
+        let state = MapState {
+            lane_segments: vec![([0.0, 0.0, 56_000.0], [0.0, 0.0, -56_000.0])],
+            ..MapState::default()
+        };
         let bands = state.lane_bands();
         assert_eq!(bands.len(), 12);
         // x: -0.234 + 0.5 * 0.468; y: -0.234 + 0.25 * 0.468 then 0.75.
