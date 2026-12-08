@@ -188,6 +188,18 @@ pub fn nebula_line(frame: u32, path: &[u8], file: &NebulaFile) -> String {
     j.finish()
 }
 
+/// The `nebulaupdate` record `OracleOnNebulaUpdate` writes as
+/// `StarSysUpdate` updates the nebulae (both options on, nebulae listed):
+/// the camera's position, its cut and `dt`.
+#[must_use]
+pub fn nebula_update_line(frame: u32, camera: [f32; 3], cut: bool, dt: f32) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "nebulaupdate");
+    floats(&mut j, "camera", &camera);
+    j.bool("cut", cut).float("dt", dt);
+    j.finish()
+}
+
 /// The `spacefields` record `OracleOnSpaceFields` writes as the scene's
 /// draw begins: the draw camera, the field controller (its index in the
 /// nebula list, -1 for none), the enclosure and radius squared, and each
@@ -546,6 +558,16 @@ mod tests {
         assert_eq!(
             object_light_line(12, 25, 50.0, &lighting),
             r#"{"frame":12,"rec":"objlight","id":25,"radius":"42480000","flag":false,"ambient":4280299584,"lights":[{"type":3,"diffuse":["3f800000","3f000000","3e800000"],"pos":["00000000","00000000","00000000"],"dir":["00000000","bf800000","00000000"],"range":"47ea6000","atten":["3f800000","00000000","00000000"]}]}"#
+        );
+    }
+
+    /// `nebulaupdate` (PT10): the camera's position as hex words, its
+    /// cut and `dt`, as `OracleOnNebulaUpdate` writes them.
+    #[test]
+    fn a_nebula_update_line_writes_the_camera_cut_and_dt() {
+        assert_eq!(
+            nebula_update_line(11040, [1.0, -2.0, 0.5], true, 1.0 / 30.0),
+            r#"{"frame":11040,"rec":"nebulaupdate","camera":["3f800000","c0000000","3f000000"],"cut":true,"dt":"3d088889"}"#
         );
     }
 }
