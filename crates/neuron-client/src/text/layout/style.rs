@@ -158,6 +158,66 @@ pub fn apply_rich_styles(contents: &[u8], styles: &mut StyleCollection) {
     }
 }
 
+/// `ChatRegisterTextStyles` (`chat_init.cpp:95`): the client's compiled-in
+/// text styles, registered after `rich_fonts.ini`'s (`InitializeEngine`
+/// runs it once `DataConfig::startup` has loaded the fonts), so the ones
+/// they share are the table's. Each is one attribute node that sets every
+/// bit (`set_style(id, attrs)`), but for 0x4433, a list of the HUD
+/// chrome's colour in font 1 and a centred justify. Four take the HUD
+/// chrome colour (`chrome`, bytes R, G, B) and 0x3d0a the pulse amber
+/// (`amber`), over their record's flag byte (`ChatStyleTakeColor`);
+/// 0x9ca4 is the NeuroNet's rich-text body style (font 0, the chrome).
+pub fn register_chat_styles(styles: &mut StyleCollection, chrome: [u8; 3], amber: [u8; 3]) {
+    const FIXED: [(u16, PackedAttributes); 23] = [
+        (0xd5ec, 0xffff_ff10),
+        (0x73f7, 0x1dbf_3b16),
+        (0xd681, 0xffff_ff00),
+        (0xd801, 0xe0c3_8700),
+        (0x1d9d, 0x1dbf_3b00),
+        (0x8283, 0x1dbf_3b02),
+        (0xe784, 0xffff_ff01),
+        (0x3ea8, 0x1d1d_bf01),
+        (0xba28, 0xfd7e_ff00),
+        (0x66b7, 0x52ea_f501),
+        (0x2b34, 0x52ea_f506),
+        (0x66ac, 0xffff_ff00),
+        (0x828b, 0xe0c3_8708),
+        (0x1df5, 0xe0c3_8718),
+        (0x43e0, 0xe0c3_8718),
+        (0xd824, 0xe0c3_8708),
+        (0xd190, 0x52ea_f508),
+        (0x69f5, 0xe0c3_8700),
+        (0x3343, 0x52ea_f500),
+        (0xbb80, 0xb6b6_b600),
+        (0x5203, 0xe0c3_8708),
+        (0x3dbc, 0x52ea_f508),
+        (0x867f, 0xb6b6_b608),
+    ];
+    for (id, attrs) in FIXED {
+        styles.set_style_attributes(id, attrs);
+    }
+    // `ChatStyleTakeColor`: the record's flag byte under the colour.
+    let take = |attrs: PackedAttributes, rgb: [u8; 3]| {
+        (attrs & 0xFF)
+            | (u32::from(rgb[0]) << 8)
+            | (u32::from(rgb[1]) << 16)
+            | (u32::from(rgb[2]) << 24)
+    };
+    let body = take(0xe0c3_8700, chrome);
+    styles.set_style_attributes(0x9ca4, body);
+    styles.set_style_attributes(0x76ec, body);
+    styles.set_style_attributes(0x686c, take(0xe0c3_8728, chrome));
+    styles.set_style_attributes(0x0f64, take(0xe0c3_8701, chrome));
+    styles.set_style_attributes(0x3d0a, take(body, amber));
+    let list = RenderDisplayList {
+        nodes: vec![
+            RdlNode::Attributes(TextAttributes::new(0xe0c3_8708, 0xFFFF_FFFF, 0)),
+            RdlNode::Justify(Justify::Center),
+        ],
+    };
+    styles.set_style(0x4433, &list);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +253,47 @@ mod tests {
         // CRC-16/CCITT-FALSE of "123456789".
         assert_eq!(style_id(b"123456789"), 0x29B1);
         assert_eq!(style_id(b""), 0xFFFF);
+    }
+
+    /// `ChatRegisterTextStyles`: the NeuroNet body style 0x9ca4 is font 0
+    /// in the HUD chrome; the table overrides an ini style it shares
+    /// (0x828b, `STYLE_BUTTON`); 0x3d0a is the amber over the same record;
+    /// 0x4433 is the chrome in font 1, centred.
+    #[test]
+    fn the_chat_styles_follow_the_ini_and_give_the_body_style() {
+        let mut styles = StyleCollection::new();
+        apply_rich_styles(
+            b"[Style]\nname = STYLE_BUTTON\nfont = 6\ncolor = 1, 2, 3\n",
+            &mut styles,
+        );
+        register_chat_styles(&mut styles, [0x87, 0xC3, 0xE0], [0xF5, 0xEA, 0x52]);
+        let one = |id: u16| match styles.get(id).nodes.as_slice() {
+            [RdlNode::Attributes(a)] => *a,
+            other => panic!("{id:#x}: {other:?}"),
+        };
+        assert_eq!(
+            one(0x9ca4),
+            TextAttributes::new(0xe0c3_8700, 0xFFFF_FFFF, 0)
+        );
+        assert_eq!(one(0x76ec), one(0x9ca4));
+        assert_eq!(
+            one(0x828b),
+            TextAttributes::new(0xe0c3_8708, 0xFFFF_FFFF, 0)
+        );
+        assert_eq!(
+            one(0x3d0a),
+            TextAttributes::new(0x52ea_f500, 0xFFFF_FFFF, 0)
+        );
+        assert_eq!(
+            one(0x686c),
+            TextAttributes::new(0xe0c3_8728, 0xFFFF_FFFF, 0)
+        );
+        assert_eq!(
+            styles.get(0x4433).nodes,
+            [
+                RdlNode::Attributes(TextAttributes::new(0xe0c3_8708, 0xFFFF_FFFF, 0)),
+                RdlNode::Justify(Justify::Center),
+            ]
+        );
     }
 }

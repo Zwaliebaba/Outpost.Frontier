@@ -3682,7 +3682,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The comm's UI sounds, queued after the drain above.
         apply_sound_pauses(self);
     }
-    fn tick_local_server(&mut self, dt: f32) {
+    fn tick_local_server(&mut self, dt: f32, space: Option<&mut space_state::SpaceApp>) {
         // One CRT state per thread in the reference: in single player the
         // client's generators draw from the in-process server's (D1421).
         if let Some(session) = self.core.session.as_deref_mut()
@@ -3706,8 +3706,33 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(link) = core.link.as_mut() else {
             return;
         };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: self
+                .interface
+                .game_option(crate::space_effects::OPT_EFFECTS)
+                != 0,
+            particles: self
+                .interface
+                .game_option(crate::space_effects::OPT_PARTICLES)
+                != 0,
+        };
+        let interface = &mut self.interface;
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
+            // `RpcClientPump`'s handlers draw inside the delivery, before
+            // the server's frame: the shots it queued (`slot_34`, D1421).
+            if let Some(app) = space {
+                let single_player = s.single_player();
+                interface.with_fx(&mut |fx| {
+                    space_state::delivered(
+                        app,
+                        link,
+                        s.world(),
+                        space_state::WeaponsFrame { options, fx },
+                        single_player,
+                    );
+                });
+            }
         });
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.

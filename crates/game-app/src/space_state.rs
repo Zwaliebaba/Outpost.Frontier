@@ -1476,7 +1476,8 @@ where
                 d.die(death, cx);
             }
         });
-        // The shots this frame's delivery queued (`slot_34`).
+        // The shots the delivery queued (`slot_34`) that [`delivered`] did
+        // not make: none in single player.
         remote_fire(app, link, world, &mut weapons, single_player);
         // The munitions this frame's delivery made (`Slot170`, the
         // launcher's `FireDirect`) and the trails whose delay ran out.
@@ -1939,6 +1940,25 @@ where
         ));
     }
     lines
+}
+
+/// The client effects of the local server's delivery, made inside it
+/// (`IServerImpl::Update`'s `RpcClientPump`, whose handlers run before the
+/// server's `ElapseTime`): the shots it queued ([`remote_fire`],
+/// `IClientImpl::SendCommonFireWeapon`'s `slot_34`). Nothing without an
+/// active camera, which [`update`] needs to run at all; the shots then wait
+/// for it, as before.
+pub fn delivered<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    mut weapons: WeaponsFrame<'_>,
+    single_player: bool,
+) {
+    if app.cameras.active().is_none() {
+        return;
+    }
+    remote_fire(app, link, world, &mut weapons, single_player);
 }
 
 /// The shots of other sources the delivery queued
