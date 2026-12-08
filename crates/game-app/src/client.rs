@@ -3266,13 +3266,20 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                     .map(|t| t.get_mode(false))
             })
             .unwrap_or(-1);
+        // `GetClientMouseCursorDrawFlag`: the interface's flag, which the
+        // bases' cut scenes and navigation bar write and the HUD's gates
+        // read (the core's copy follows only the space state's changes).
+        let cursor = self
+            .interface
+            .ui()
+            .map_or(core.cursor_drawn, |ui| ui.cursor_drawn);
         run.script.set_hud_gate(crate::oracle::script::HudGate {
             camera: space
                 .as_deref()
                 .and_then(|a| a.cameras.active())
                 .map_or("", |m| m.name()),
             letterbox: core.cinema.letterbox.amount,
-            cursor: core.cursor_drawn,
+            cursor,
             hud: core.oracle_hud_renders > 0,
             target,
         });
