@@ -94,6 +94,10 @@ port-o1    mission_offer.txt      o1   briefing   base,bar-entry,bar-scene,juni,
 # fidget during the bar's entry scene and again with its pop-up still up; every dump's tree is
 # compared, the last ends the session comparison.
 port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-900,bar-scene,popup-30,popup-120,popup-900  fade
+# port-o3 is PT2's owner sequence (2026-12-08): from o1's start at the owner's options (the
+# transition scripts play), Juni clicked by her bar fidget after the entry scene with its pop-up
+# closed; every dump's tree is compared, the last ends the session comparison.
+port-o3    juni_after_entry.txt   o3   click-900  base,bar-scene,popup-closed,click-30,click-120,click-900  fade
 port-sn1   scan_notice.txt        sn1  space  -  fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
