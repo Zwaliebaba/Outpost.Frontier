@@ -5217,10 +5217,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     run.script
                         .scene_record(crate::oracle::environment::space_object_line(frame, note));
                 }
+                let view = {
+                    let mut view_camera = camera.camera;
+                    view_camera.view_transform()
+                };
                 for (id, radius, lighting) in &app.scene.light_notes {
                     run.script
                         .scene_record(crate::oracle::environment::object_light_line(
-                            frame, *id, *radius, lighting,
+                            frame, *id, *radius, lighting, &view,
                         ));
                 }
             }
