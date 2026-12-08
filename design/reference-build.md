@@ -561,6 +561,12 @@ What the runner needs, found over runs 1 to 3:
 | No `PerfOptions.ini` | Starts from one holding only `[PerfVersion]` with `SkipMachineWarnings=TRUE`, so a weak adapter's low-machine warning cannot stop the run; every option has its default, unlike an owner's folder with local settings |
 | Another window in front | The client's window is brought to the foreground once visible, because windowed single player runs no frame while the application is inactive (`window.cpp`, `OnActivateApp`) |
 
+On a branch the trial runs the subset of port runs `OUTPOST_PORT_RUNS` names
+(decision O68 (3)); main and a manual run (`workflow_dispatch`) take every line of
+`port_runs.txt`. Of PT10's Mission 1A runs, the branch subset has port-o1 and
+port-o1c (the convoy's lane cut and the ambush); port-o1b and port-o1d, the long
+ones, run on main and on a manual run only.
+
 ### Owner check (decision O53 (5))
 
 On 2026-11-26 the owner's machine repeated run 6's seven runs (w, a, b, c, d

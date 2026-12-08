@@ -55,7 +55,10 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o2 port-o3 port-r1 port-sn1 port-ng1' || '' }}
+  # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
+  # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
+  # a PT10 branch that needs them asks the conductor for a dispatch.
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1' || '' }}
 
 jobs:
   client:
