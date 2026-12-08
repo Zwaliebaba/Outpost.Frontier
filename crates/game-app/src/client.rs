@@ -986,8 +986,8 @@ impl<C: Clock> ClientCore<'_, C> {
         let cli = self.session.is_some().then(|| self.weapon_data().cli);
         let world = self.session.as_deref().map(|s| s.world_ref());
         let space_system = self.player_star_system();
-        // In space, the player's ship's position (`GetPlayerObjRW`).
-        let player_position = if docked {
+        // In space, the player's ship's pose (`GetPlayerObjRW`).
+        let player_pose = if docked {
             None
         } else {
             self.link.as_ref().zip(world).and_then(|(link, world)| {
@@ -995,9 +995,38 @@ impl<C: Clock> ClientCore<'_, C> {
                     .receiver
                     .objects
                     .find(link.receiver.player.character_id, 1)?;
-                crate::objects::ObjectView::pose(world, object).map(|p| p.position)
+                crate::objects::ObjectView::pose(world, object).map(|p| (p.position, p.orientation))
             })
         };
+        let player_position = player_pose.map(|(position, _)| position);
+        let player_base = self.player_base_id();
+        // The navigation map's route records as
+        // `BestPathWaypointResolvePosition` answers them.
+        let route_positions: Vec<Option<(neuron_core::math::Vector, u32)>> =
+            match (self.link.as_mut(), world) {
+                (Some(link), Some(world)) => {
+                    let player = &mut link.receiver.player;
+                    let places = crate::best_path::WorldPlaces {
+                        world,
+                        objects: &link.receiver.objects,
+                        system: space_system,
+                    };
+                    player.best_paths.first().map_or_else(Vec::new, |route| {
+                        route
+                            .waypoints
+                            .iter()
+                            .map(|wp| {
+                                crate::best_path::resolve_position(
+                                    wp,
+                                    &mut player.base_resolver,
+                                    &places,
+                                )
+                            })
+                            .collect()
+                    })
+                }
+                _ => Vec::new(),
+            };
         let frame = crate::neuronet::panel_sources::PanelFrame {
             data: world.map(|w| w.data()),
             source: world.and_then(|w| w.data_source()),
@@ -1018,6 +1047,9 @@ impl<C: Clock> ClientCore<'_, C> {
                 .as_ref()
                 .and_then(|l| l.receiver.login.char_select.as_ref())
                 .map_or(-1, |c| c.rep_instance.cast_signed()),
+            player_base,
+            player_pose,
+            route_positions: &route_positions,
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
@@ -1034,6 +1066,14 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        // In space, the ship's target's id for the map's blink.
+        self.panel_inputs.borrow_mut().navmap.target_id = if docked {
+            0
+        } else {
+            crate::hud::target::player_target(ui)
+                .flatten()
+                .map_or(0, |view| view.id)
+        };
         crate::neuronet::navmap::refresh_input(ui, &self.panel_inputs.borrow().navmap);
     }
 

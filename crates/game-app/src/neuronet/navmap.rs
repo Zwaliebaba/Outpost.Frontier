@@ -43,6 +43,10 @@ use super::news::fmt_sprintf;
 use crate::best_path::BestPath;
 use crate::hud::button_mover::ButtonMover;
 
+mod map;
+
+pub use map::PlayerPlace;
+
 /// The factory class and the window's name.
 pub const CLASS: &[u8] = b"NeuroNetNavMap";
 const CLASS_NAME: &str = "NeuroNetNavMap";
@@ -288,6 +292,15 @@ pub struct NavMapInput {
     /// (`GetPlayerVisitFlags` of its nickname id), in their order;
     /// `PlaceItems` ORs them into the item's visit byte.
     pub object_visits: Vec<u8>,
+    /// Where `PlayerMapPosition` puts the player.
+    pub place: PlayerPlace,
+    /// Each of [`NavMapInput::route`]'s records' place and system:
+    /// `BestPathWaypointResolvePosition`, else `ResolveBestPathWaypoint`'s
+    /// token walk (`nn_navmap_update.cpp:871`); `None` for neither.
+    pub route_positions: Vec<Option<(Vector, u32)>>,
+    /// In space, the id of the player's ship's target (`get_target`), 0
+    /// docked or without one: the blink hides its item.
+    pub target_id: u32,
 }
 
 /// A system's objects for the map's system view (`BuildSystemItems`'
@@ -362,6 +375,8 @@ pub struct NavMapWaypoint {
     pub auto_id: i32,
     /// `Pos`.
     pub position: Vector,
+    /// `SystemId`.
+    pub system: u32,
     /// The `strid_name` of the waypoint's system
     /// (`Universe::get_system(SystemId)`), `None` when there is no such
     /// system.
@@ -1315,6 +1330,8 @@ pub struct NeuroNetNavMap {
     pub route_seen: u32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
+    /// The map: its meshes, items, markers and camera (PT22).
+    map: map::MapState,
 }
 
 impl NeuroNetNavMap {
@@ -1327,6 +1344,24 @@ impl NeuroNetNavMap {
             last_waypoint_count: -1,
             ..Self::default()
         }
+    }
+
+    /// `PlaceItems` with the visit map's flags of the system's objects.
+    fn place_items(&mut self, ui: &mut Ui) {
+        let visits: std::collections::BTreeMap<u32, u8> = self
+            .input
+            .system
+            .as_ref()
+            .map(|s| {
+                s.objects
+                    .iter()
+                    .zip(&self.input.object_visits)
+                    .map(|(o, &v)| (o.id, v))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.map
+            .place_items(ui, &|id| visits.get(&id).copied().unwrap_or(0));
     }
 
     /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
@@ -1534,15 +1569,15 @@ impl NeuroNetNavMap {
         prop(ui, c.filter_title, Property::Other(0x1e, title as usize, 0));
     }
 
-    /// `InitialShow`: the system view of the player's system and its name
-    /// (the requested system and the universe view are D1170's), the
-    /// filter row hidden, then the update. The map's resources and the
-    /// corners are the map's (D1170).
+    /// `InitialShow`: the map's resources, the system view of the player's
+    /// system and its name (the requested system and the universe view are
+    /// D1170's), the filter row hidden, then the update.
     fn initial_show(&mut self, ui: &mut Ui, id: NodeId) {
         if self.initial_show_done {
             return;
         }
         self.initial_show_done = true;
+        self.map.load_resources(ui);
         let c = self.c.clone();
         if self.view_mode != 0 {
             self.current_system = self.input.player_system;
@@ -1853,10 +1888,14 @@ impl Widget for NeuroNetNavMap {
             _ => 0,
         }
     }
-    /// `NeuroNetNavMap::Update`'s window part: `Win3D`'s update, the slide,
-    /// the side panels and the ship button (shown unless the player's own
-    /// system is open or a transition runs). The cursor's tools, the map's
-    /// items and transitions and the hover tips are D1170's.
+    /// `NeuroNetNavMap::Update`: `Win3D`'s update, the slide, the side
+    /// panels and the ship button (shown unless the player's own system is
+    /// open or a transition runs); the system view built the first frame
+    /// after a draw; the map's camera (`ScreenRect`); the player's marker
+    /// and the waypoint markers following the client, with the objective
+    /// rows; the blink; and the items placed again when one moved. The
+    /// cursor's tools, the drag, the transitions and the hover tips are
+    /// D1170's.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let _ = self.mover.update(ui, ui.frame_time);
@@ -1868,18 +1907,59 @@ impl Widget for NeuroNetNavMap {
         if ship != shown(ui, self.c.ship_button) {
             hide(ui, self.c.ship_button, !ship);
         }
+        // The first frame after a draw builds the system view.
+        if self.system_view_pending && self.drawn_once {
+            self.system_view_pending = false;
+            self.map.build_system_items(ui, &self.input);
+            self.map
+                .add_player_marker(ui, &self.input, &self.input.place, self.current_system);
+            self.place_items(ui);
+        }
+        let camera = ui.camera;
+        self.map.update_camera(&camera);
+        let mut rebuild = false;
         if self.view_mode != 0 {
+            // The player's marker follows the player.
+            if let Some(index) = self.map.player_item {
+                let (pos, heading) = self.map.player_map_position(&self.input.place);
+                let item = &mut self.map.items[index];
+                if item.position != pos || item.heading != heading {
+                    item.position = pos;
+                    item.heading = heading;
+                    rebuild = true;
+                }
+            }
+            if self
+                .map
+                .refresh_waypoint_items(ui, &self.input, self.current_system)
+            {
+                rebuild = true;
+            }
             self.follow_objectives(ui);
+        }
+        self.map.advance_blink(ui.frame_time);
+        if rebuild {
+            self.place_items(ui);
         }
     }
     /// `NeuroNetNavMap::Draw` (`nn_navmap_draw.cpp:619`): the side panels',
     /// the briefing's and the objective rows' controls, then
     /// `WinControl::DrawStaticMesh` (:690), the `navmap_background.cmp`
-    /// frame `Create` set (`nn_navmap.cpp:482`), after them; the map under
-    /// its camera after that is D1170's.
+    /// frame `Create` set (`nn_navmap.cpp:482`), after them; then the map
+    /// under its camera (its mesh and markers, `map`). The tools and the
+    /// grid labels, which the reference draws after the map, are drawn
+    /// with the other children before it (D1170).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         ui.draw_children(id, host);
         base::draw_static_mesh(&self.control, host);
+        self.map.draw(
+            host,
+            self.statics.filter_mode,
+            self.view_mode,
+            self.transition,
+            self.drawn_once,
+            self.input.target_id,
+        );
         self.drawn_once = true;
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
@@ -2116,21 +2196,25 @@ mod tests {
             NavMapWaypoint {
                 auto_id: 1,
                 position: v(0.0, 0.0, 0.0),
+                system: 0,
                 system_name_ids: Some(NEW_YORK),
             },
             NavMapWaypoint {
                 auto_id: 2,
                 position: v(-70_000.0, 5.0, -50_000.0),
+                system: 0,
                 system_name_ids: None,
             },
             NavMapWaypoint {
                 auto_id: 5,
                 position: v(150_000.0, 0.0, -200_000.0),
+                system: 0,
                 system_name_ids: Some(NEW_YORK),
             },
             NavMapWaypoint {
                 auto_id: 6,
                 position: v(-33_333.0, 0.0, -2700.0),
+                system: 0,
                 system_name_ids: None,
             },
         ]
