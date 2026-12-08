@@ -981,6 +981,9 @@ impl<C: Clock> ClientCore<'_, C> {
             },
         );
         let base_id = self.location.current_base;
+        // The client archetype companions (the nav map's solar shapes),
+        // read with the weapons' data the first time a session has them.
+        let cli = self.session.is_some().then(|| self.weapon_data().cli);
         let world = self.session.as_deref().map(|s| s.world_ref());
         let space_system = self.player_star_system();
         // In space, the player's ship's position (`GetPlayerObjRW`).
@@ -998,6 +1001,7 @@ impl<C: Clock> ClientCore<'_, C> {
         let frame = crate::neuronet::panel_sources::PanelFrame {
             data: world.map(|w| w.data()),
             source: world.and_then(|w| w.data_source()),
+            cli: cli.as_deref(),
             server: self.server_count,
             player: self.link.as_ref().map(|l| &l.receiver.player),
             story_star: Some(&self.story_star),
