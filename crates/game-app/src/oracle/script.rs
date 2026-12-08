@@ -257,6 +257,30 @@ pub struct OracleScript {
     fade: Option<[f32; 5]>,
     /// The fade's last `fade` record (`OracleFade`'s statics).
     last_fade: Option<[u32; 5]>,
+    /// The HUD's draw gate as the client left it before the frame
+    /// ([`Self::set_hud_gate`]).
+    hud_gate: Option<HudGate>,
+    /// The last `hudgate` record's values (`OracleHudGate`'s statics), the
+    /// letterbox by its bits.
+    last_hud_gate: Option<(&'static str, u32, bool, bool, i32)>,
+}
+
+/// The HUD's draw gate as the earlier frames left it (P5.7, PT17): what
+/// `OracleHudGate`'s `hudgate` record holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HudGate {
+    /// The active space camera's mode name (`SpaceCameraMode::name`), ""
+    /// outside space.
+    pub camera: &'static str,
+    /// The letterbox amount (`GetLetterboxAmount`).
+    pub letterbox: f32,
+    /// The cursor draw flag (`GetClientMouseCursorDrawFlag`).
+    pub cursor: bool,
+    /// Whether the HUD's elements were rendered (`HudElementListRender`)
+    /// since the last record.
+    pub hud: bool,
+    /// The target panel's mode (`GetMode(false)`), -1 without the panel.
+    pub target: i32,
 }
 
 impl OracleScript {
@@ -311,6 +335,8 @@ impl OracleScript {
             scene_dumps: Vec::new(),
             fade: None,
             last_fade: None,
+            hud_gate: None,
+            last_hud_gate: None,
         };
         let mut j = s.head("start");
         j.uint("version", 1)
@@ -414,6 +440,32 @@ impl OracleScript {
         j.float("level", now[0])
             .float("target", now[1])
             .float_array("colour", &now[2..]);
+        self.session.push(j.finish());
+    }
+
+    /// The HUD's draw gate as the client left it before the coming frame.
+    pub fn set_hud_gate(&mut self, gate: HudGate) {
+        self.hud_gate = Some(gate);
+    }
+
+    /// `OracleHudGate`: as a frame begins, after the fade, the HUD's draw
+    /// gate's `hudgate` record when it changed (the first always), in
+    /// `session.jsonl`.
+    fn note_hud_gate(&mut self) {
+        let Some(g) = self.hud_gate else {
+            return;
+        };
+        let now = (g.camera, g.letterbox.to_bits(), g.cursor, g.hud, g.target);
+        if self.last_hud_gate == Some(now) {
+            return;
+        }
+        self.last_hud_gate = Some(now);
+        let mut j = self.head("hudgate");
+        j.str("camera", g.camera)
+            .float("letterbox", g.letterbox)
+            .bool("cursor", g.cursor)
+            .bool("hud", g.hud)
+            .int("target", g.target);
         self.session.push(j.finish());
     }
 
@@ -692,6 +744,7 @@ impl OracleScript {
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
         self.note_fade();
+        self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
             && self.frame >= due
         {
@@ -797,6 +850,46 @@ mod tests {
             [
                 r#"{"frame":1,"rec":"fade","level":"3f800000","target":"00000000","colour":["00000000","00000000","00000000"]}"#,
                 r#"{"frame":3,"rec":"fade","level":"3f000000","target":"00000000","colour":["00000000","00000000","00000000"]}"#,
+            ]
+        );
+    }
+
+    /// `OracleHudGate`: after the fade, the first frame's gate, then only a
+    /// changed one; the record's fields in the C++ order.
+    #[test]
+    fn the_hud_gate_is_recorded_when_it_changes() {
+        let mut s = OracleScript::start("wait 3\n", "s", "o");
+        let mut h = Host::default();
+        let gate = HudGate {
+            camera: "third_person",
+            letterbox: 0.0,
+            cursor: true,
+            hud: true,
+            target: 0,
+        };
+        s.set_fade(1.0, 0.0, [0.0; 3]);
+        s.set_hud_gate(gate);
+        s.frame_tick(&mut h);
+        s.frame_tick(&mut h);
+        s.set_hud_gate(HudGate {
+            camera: "docking",
+            letterbox: 1.0,
+            cursor: false,
+            hud: false,
+            ..gate
+        });
+        s.frame_tick(&mut h);
+        let records: Vec<&String> = s
+            .session()
+            .iter()
+            .filter(|l| l.contains(r#""rec":"fade""#) || l.contains(r#""rec":"hudgate""#))
+            .collect();
+        assert_eq!(
+            records,
+            [
+                r#"{"frame":1,"rec":"fade","level":"3f800000","target":"00000000","colour":["00000000","00000000","00000000"]}"#,
+                r#"{"frame":1,"rec":"hudgate","camera":"third_person","letterbox":"00000000","cursor":true,"hud":true,"target":0}"#,
+                r#"{"frame":3,"rec":"hudgate","camera":"docking","letterbox":"3f800000","cursor":false,"hud":false,"target":0}"#,
             ]
         );
     }

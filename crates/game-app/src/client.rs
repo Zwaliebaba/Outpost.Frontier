@@ -481,6 +481,9 @@ pub struct ClientCore<'a, C: Clock> {
     pub sound_listener: Option<[f32; 12]>,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
+    /// The oracle's count of the HUD elements' renders
+    /// (`HudElementListRender`) since its last `hudgate` record.
+    pub oracle_hud_renders: u32,
     /// The story star's data model (`nn_story_star.cpp`'s lists).
     pub story_star: crate::story_star_model::StoryStar,
     /// The server whose game data the services' name table came from.
@@ -685,6 +688,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_screen_up: false,
                 sound_listener: None,
                 cursor_drawn: false,
+                oracle_hud_renders: 0,
                 story_star: crate::story_star_model::StoryStar::default(),
                 fmt_names_server: None,
                 scan_notice: None,
@@ -3251,6 +3255,28 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The fade as the earlier frames left it (`OracleFade`).
         let fade = &core.cinema.fade;
         run.script.set_fade(fade.level, fade.target, fade.colour);
+        // The HUD's draw gate as the earlier frames left it
+        // (`OracleHudGate`).
+        let target = self
+            .interface
+            .ui()
+            .and_then(|ui| {
+                let id = ui.find_by_name(crate::hud::target::NAME)?;
+                ui.widget::<crate::hud::target::HudTarget>(id)
+                    .map(|t| t.get_mode(false))
+            })
+            .unwrap_or(-1);
+        run.script.set_hud_gate(crate::oracle::script::HudGate {
+            camera: space
+                .as_deref()
+                .and_then(|a| a.cameras.active())
+                .map_or("", |m| m.name()),
+            letterbox: core.cinema.letterbox.amount,
+            cursor: core.cursor_drawn,
+            hud: core.oracle_hud_renders > 0,
+            target,
+        });
+        core.oracle_hud_renders = 0;
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);
@@ -4908,6 +4934,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     system: app.system,
                     paused: core.clock.skip_local_server_tick(!core.multiplayer),
                 };
+                core.oracle_hud_renders += 1;
                 #[allow(clippy::cast_possible_truncation)]
                 let out = crate::hud::render(
                     ui,
