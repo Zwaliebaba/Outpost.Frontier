@@ -999,6 +999,14 @@ impl World {
         }
     }
 
+    /// The object with id `id` was announced to the single-player client
+    /// and is to be handed over at the next reap ([`World::hold_for_client`],
+    /// O64): until then [`World::held_handle`] has none.
+    #[must_use]
+    pub fn handing_over(&self, id: u32) -> bool {
+        self.find(id).is_some_and(|h| self.hand_over.contains(&h))
+    }
+
     /// The new handle of the object held for the client with id `id`
     /// (O64); none for an object not held.
     #[must_use]
