@@ -195,6 +195,12 @@ pub trait LocationHost {
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         None
     }
+    /// `HoldGameflowTime` was called since the location's calls began
+    /// this frame (the frame's own hold, which the gameflow applies after
+    /// them).
+    fn hold_requested(&self) -> bool {
+        false
+    }
     /// The hotspot events the gameflow's handler sent since the last base
     /// frame, with their characters, in order (`FHotspot::SendEvent`).
     fn take_hotspot_events(
