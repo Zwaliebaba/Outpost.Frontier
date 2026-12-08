@@ -666,9 +666,53 @@ pub fn char_pos_line(frame: u32, room: u32, entry: &crate::base::hotspot::Hotspo
     j.finish()
 }
 
+/// `OracleOnPlayerPose`'s `playerpose` record (`gf_scenescript_deformable.cpp`,
+/// PT6b) for a pose write or motion start on the player's body: the call
+/// (`pos`, `orient`, `transform`, `floor` or `motion`), a motion's
+/// animation, the value written (a motion's start time and heading) and
+/// the body's root pose after it, `None` without a root. The port's
+/// commands do not carry their script or actor: both are written empty.
+#[must_use]
+pub fn player_pose_line(
+    frame: u32,
+    call: &str,
+    anim: Option<&[u8]>,
+    value: &[f32],
+    root: Option<([f32; 3], [f32; 9])>,
+) -> String {
+    let mut j = head(frame, "playerpose");
+    j.str("script", "").str("actor", "").str("call", call);
+    if let Some(a) = anim {
+        j.str_bytes("anim", a);
+    }
+    floats(&mut j, "value", value);
+    if let Some((pos, orient)) = root {
+        floats(&mut j, "pos", &pos);
+        floats(&mut j, "orient", &orient);
+    }
+    j.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `playerpose`: the reference's field order, its root pose after.
+    #[test]
+    fn a_player_pose_record_is_written_in_the_references_order() {
+        let mut orient = [0.0; 9];
+        orient[0] = 1.0;
+        assert_eq!(
+            player_pose_line(
+                524,
+                "motion",
+                Some(b"WLKG"),
+                &[0.0, -1.0],
+                Some(([1.0, 0.5, 2.0], orient))
+            ),
+            r#"{"frame":524,"rec":"playerpose","script":"","actor":"","call":"motion","anim":"WLKG","value":["00000000","bf800000"],"pos":["3f800000","3f000000","40000000"],"orient":["3f800000","00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000"]}"#
+        );
+    }
 
     /// A `charpos` record carries `DoCharPos`'s fields in its order, the
     /// orientation after the position and the costume last.
