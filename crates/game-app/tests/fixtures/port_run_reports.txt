@@ -16,5 +16,9 @@
 # letterbox, the cursor flag, whether the HUD rendered, the target panel's mode), PT17's trace.
 #
 # name     script                 cpp  until      trees  streams
-port-o1    mission_offer.txt      o1   space-end  briefing,launched,space-300,space-600,space-900,space-1200,space-1500,space-1800,space-2100,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,audio,fade,hudgate
+port-o1    mission_offer.txt      o1   space-end  briefing,launched,space-300,space-600,space-900,space-1200,space-1500,banner-21830,save-32005,space-1800,banner-21830+123,banner-21830+126,banner-21830+129,banner-21830+132,banner-21830+135,banner-21830+138,comm-0262,banner-21830+141,banner-21830+144,banner-21830+147,banner-21830+150,space-2100,popup-21894,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,audio,fade,hudgate
 port-sn1   scan_notice.txt        sn1  scan-1392  space,scan-552,scan-792,scan-1092,scan-1392  iclient,audio,fade
+#
+# PT10 (stream D, 2026-12-08): port-o1b to the end of mission_fight.txt, a discovery run from M01A's
+# saveit autosave (the fight, tm_timetogo, the trade-lane objectives); every fifth sample's tree.
+port-o1b   mission_fight.txt      o1b  fight-end  loaded,fight-300,fight-600,fight-900,fight-1200,fight-1500,fight-1800,fight-2100,fight-2400,fight-2700,fight-3000,fight-3300,fight-3600,fight-3900,fight-4200,fight-4500,fight-4800,fight-5100,fight-5400,fight-5700,fight-6000,fight-end  iclient,audio,fade,hudgate

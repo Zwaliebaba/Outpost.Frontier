@@ -29,6 +29,13 @@
 # screenshots at 600 and 1800 (the opening's letterbox and King's formation, PT9), for M01A's comm
 # chain (com_prepcockpit's MovePlayer). Every step is dumped, and a click that finds nothing only
 # notes it.
+# PT10 (stream D with stream A's labels, 2026-12-08): Mission 1A's checkpoints within o1's space part,
+# placed on the C++ run 47996530744's frames, the waits split so every other dump keeps its frame:
+# tm_o_attack's objective (mlog_21830, SendServerSetMissionObjectives at f12804) and its Act_Save
+# 32005 (saveit) 30 frames on, the mission-log icon's flight back +123 to +150 frames after the
+# banner, Newark's EtherComm DX_M01_0262 (f12912) 30 frames on, and tm_combatbasics' help pop-up
+# (21894/21940, f13231) 30 frames on. The pop-up is not closed here: it pauses the game to the end
+# of the run; the runs after o1 start from the saveit autosave (PT10's chain).
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -794,11 +801,37 @@ wait 300
 tree space-1200
 wait 300
 tree space-1500
-wait 300
+wait 271
+dump banner-21830
+tree save-32005
+wait 29
 dump space-1800
-wait 300
+wait 64
+tree banner-21830+123
+wait 3
+tree banner-21830+126
+wait 3
+tree banner-21830+129
+wait 3
+tree banner-21830+132
+wait 3
+tree banner-21830+135
+wait 3
+tree banner-21830+138
+dump comm-0262
+wait 3
+tree banner-21830+141
+wait 3
+tree banner-21830+144
+wait 3
+tree banner-21830+147
+wait 3
+tree banner-21830+150
+wait 209
 tree space-2100
-wait 300
+wait 98
+dump popup-21894
+wait 202
 tree space-2400
 wait 300
 tree space-2700
