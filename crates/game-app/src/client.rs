@@ -4441,7 +4441,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let read = std::mem::take(&mut core.entry_fields.read);
         if let Some(run) = core.oracle.as_mut() {
             let frame = run.script.frame();
-            for (i, t) in core.gate_tunnels.tunnels.iter().enumerate() {
+            // The entry hands the loaded tunnels to the jumps.
+            for (i, t) in link.receiver.jumps.tunnels.iter().enumerate() {
                 run.layout
                     .push(crate::oracle::environment::gate_tunnel_line(frame, i, t));
             }
