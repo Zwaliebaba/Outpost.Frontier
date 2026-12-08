@@ -732,3 +732,130 @@ fn a_destroy_before_the_hand_over_waits_for_it() {
     assert_eq!(r.deaths[0].handle, held);
     assert!(r.pending_deaths.is_empty());
 }
+
+/// Mission 1's escort, a dm_elite, destroyed by the server and handed to
+/// the client: its explosion shatters it with its three damage caps
+/// (`CArchGroup::AttachDamageObjs`), and every piece then runs to its end,
+/// far from the camera after ten seconds. No effect is ever left on an
+/// instance whose watched object is gone, where the reference's
+/// `EffectFreezeToWorld` would recurse (D1404).
+#[test]
+fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
+    use game_sim::object::world::ShipSpawn;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::new(3000.0, 0.0, 3000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let id = world.get(ship).expect("the ship").simple.id;
+    world.hold_for_client(ship);
+    world.destroy(ship, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("the ship is held");
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"dm_elite"),
+            handle: Some(held),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction {
+        debris_db: Some(std::rc::Rc::new(debris_db)),
+        ..Destruction::default()
+    };
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &effects_db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: None,
+                rng: &mut rng,
+            }
+        };
+    }
+    destruction.die(
+        Death {
+            id,
+            destroy_type: 1,
+            key,
+            handle: held,
+        },
+        &mut cx!(),
+    );
+    assert!(
+        destruction.debris.len() >= 11,
+        "the hull's parts and the caps: {}",
+        destruction.debris.len()
+    );
+    for frame in 0..3000 {
+        if frame > 300 {
+            for d in &mut destruction.debris {
+                d.lod_near = false;
+            }
+        }
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            1,
+            1.0 / 30.0,
+            &mut Default::default(),
+        );
+        destruction.update(1.0 / 30.0, &mut cx!());
+        world.reap();
+        let host = game_app::space_effects::ObjectEffects {
+            objects: &objects,
+            view: &world,
+            lod: None,
+            fields: None,
+        };
+        let live: Vec<u32> = objects.iter().map(|(k, _)| k.watch()).collect();
+        effects.prune_object_lists(&|w| live.contains(&w), &host, &mut fx);
+        for (_, p) in effects.particles.iter() {
+            assert!(
+                p.base.instance == -1 || p.base.watching(&host),
+                "frame {frame}: an effect on instance {} watches {:?}, which is gone",
+                p.base.instance,
+                p.base.watch
+            );
+        }
+    }
+    assert!(destruction.debris.is_empty(), "every piece ended");
+}
