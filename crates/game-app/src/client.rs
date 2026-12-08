@@ -5023,6 +5023,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
+            // The port-only `playership` record of the space entry's
+            // player ship creation.
+            if let Some(note) = link.receiver.player.ship_note.take()
+                && let Some(run) = core.oracle.as_mut()
+            {
+                let frame = run.script.frame();
+                run.layout
+                    .push(crate::oracle::environment::player_ship_line(frame, &note));
+            }
             // `SpaceDustUpdate`'s `spacedust` record, each update.
             if let (Some(run), Some((camera, detail, background))) =
                 (core.oracle.as_mut(), app.dust_note.take())

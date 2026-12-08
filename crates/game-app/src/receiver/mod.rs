@@ -242,6 +242,28 @@ pub enum MusicCommand {
     Cancel,
 }
 
+/// The port-only `playership` oracle record's content
+/// ([`crate::space_state::spawn_player_ship`]): the ship's id and
+/// archetype, the world spawn's outcome, the items it was given, those
+/// mounted on a hardpoint, and the lights seeded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerShipNote {
+    /// The ship's id.
+    pub id: u32,
+    /// Its archetype.
+    pub archetype: u32,
+    /// Whether the world had a session.
+    pub world: bool,
+    /// The spawn's error, or none when it spawned.
+    pub error: Option<String>,
+    /// The equipment items passed to the spawn.
+    pub items: usize,
+    /// The spawned ship's items connected to a hardpoint.
+    pub mounted: usize,
+    /// The lights seeded (`activate_lights`).
+    pub lights: usize,
+}
+
 /// The player's state the space slots write (`player_spawn.cpp`'s globals,
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
@@ -263,6 +285,10 @@ pub struct PlayerState {
     /// `G_bPlayerLaunchAcknowledged`: the player's ship launched
     /// (`SendServerLaunch` found it).
     pub launch_acknowledged: bool,
+    /// What the last space entry's player ship creation did, for the
+    /// oracle's port-only `playership` record; taken by the next space
+    /// frame.
+    pub ship_note: Option<PlayerShipNote>,
     /// The pose `SendServerLaunch` beams the ship to (a launch into open
     /// space; the dock's launch sequence is not ported): the ship's id, the
     /// position and the orientation. The receiver has no mutable world, so
