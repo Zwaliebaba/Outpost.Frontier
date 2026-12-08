@@ -20,7 +20,7 @@ on:
         # The port runs are split over this many jobs; 1 runs them all in one job, one
         # after another (the serial run the sharded outputs were checked against).
         description: Port-run shards
-        default: "3"
+        default: "4"
   push:
     paths:
       - ".github/workflows/client-oracle.yml"
@@ -666,7 +666,8 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\port-stdout.txt", "$env:RUNNER_TEMP\port-stderr.txt" -ErrorAction SilentlyContinue | Write-Host
 
       - name: Stage the port runs
-        # The port runs go to the shard jobs below (owner, 2026-12-01: three jobs): the run
+        # The port runs go to the shard jobs below (owner, 2026-12-01: three jobs; 2026-12-08: four, for
+        # PT10's o1b and o1c, decision O68): the run
         # folder without its data junction (the port's executable and catalogs beside the C++
         # client's files), the C++ runs' starting user folders, and the registry key as the
         # runs above left it, which the port runs on one runner found before.
@@ -676,7 +677,7 @@ jobs:
         env:
           SHARDS_INPUT: ${{ github.event.inputs.shards }}
         run: |
-          $n = 3; if ($env:SHARDS_INPUT) { $n = [int]$env:SHARDS_INPUT }
+          $n = 4; if ($env:SHARDS_INPUT) { $n = [int]$env:SHARDS_INPUT }
           if ($n -lt 1) { $n = 1 }
           "shards=[$((0..($n - 1)) -join ',')]" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           $stage = "$env:RUNNER_TEMP\stage"
@@ -996,7 +997,7 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $list = @(Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
           # This shard's lines, balanced by each run's time (owner, 2026-12-02: rebalance the
-          # three jobs rather than add a fourth): longest first, each line to the shard with the
+          # three jobs rather than add a fourth; 2026-12-08: a fourth, O68): longest first, each line to the shard with the
           # least time so far. The seconds are the runs' times in run 46787464433 (taking every
           # SHARDS-th line gave 45, 46 and 28 minutes; port-v1's is an estimate until its first run);
           # a run not listed counts as 300 s. Each
