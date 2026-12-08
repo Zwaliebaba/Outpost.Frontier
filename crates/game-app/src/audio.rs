@@ -861,6 +861,15 @@ impl SoundCalls for Logged<'_> {
         let m = "FadeClientBackgroundAmbient";
         self.log.call(self.frame, m, &[], &[target_db, rate], None);
     }
+    fn link_rand(&mut self, shared: &neuron_core::rng::SharedCrtState) {
+        self.inner.link_rand(shared);
+    }
+    fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
+        self.inner.set_source_pan(key, pan);
+    }
+    fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
+        self.inner.sound_config()
+    }
     fn push_ducking(&mut self) {
         self.inner.push_ducking();
         let m = "PushClientSoundDucking";

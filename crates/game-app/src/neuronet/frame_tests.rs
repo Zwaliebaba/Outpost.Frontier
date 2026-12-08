@@ -183,10 +183,12 @@ fn the_base_windows_draw_their_frame_under_their_children() {
     assert_frame(&mut ui, id, &path, true);
 }
 
-/// The navigation map draws its panels' controls first and its
-/// `navmap_background.cmp` frame after them.
+/// The navigation map draws its side panels first, its
+/// `navmap_background.cmp` frame after them, and its tools over the frame
+/// (`NeuroNetNavMap::Draw`'s lists); the base list's titles stay undrawn
+/// outside filter mode 7.
 #[test]
-fn the_navigation_map_draws_its_frame_after_its_panels() {
+fn the_navigation_map_draws_its_frame_between_its_panels_and_its_tools() {
     let (mut ui, button) = ui();
     let id = navmap::make(
         &mut ui,
@@ -195,12 +197,40 @@ fn the_navigation_map_draws_its_frame_after_its_panels() {
         navmap::NavMapStatics::default(),
     )
     .expect("the navigation map");
-    assert_frame(
-        &mut ui,
-        id,
-        b"Interface\\NeuroNet\\NavMap\\NewNavMap\\navmap_background.cmp",
-        false,
+    let control = ui.win_control(id).expect("a control");
+    assert_eq!(
+        control.mesh_path,
+        b"Interface\\NeuroNet\\NavMap\\NewNavMap\\navmap_background.cmp"
     );
+    let frame = control
+        .mesh
+        .as_ref()
+        .and_then(|m| m.engine_instance())
+        .expect("the frame mesh");
+    let c = ui
+        .widget::<navmap::NeuroNetNavMap>(id)
+        .expect("the map")
+        .c
+        .clone();
+    let instance = |ui: &Ui, node: Option<NodeId>| {
+        ui.win_control(node.expect("the control"))
+            .and_then(|w| w.mesh.as_ref())
+            .and_then(|m| m.engine_instance())
+            .expect("its mesh")
+    };
+    let (left, close) = (instance(&ui, c.left_window), instance(&ui, c.close_button));
+    let mut host = MeshHost::default();
+    ui.draw_node(id, &mut host);
+    let order: Vec<u32> = host.meshes.iter().map(|&(i, _)| i).collect();
+    let at = |i: u32| order.iter().position(|&o| o == i);
+    assert_eq!(
+        order.iter().filter(|&&i| i == frame).count(),
+        1,
+        "{order:?}"
+    );
+    assert!(at(left) < at(frame), "{order:?}");
+    assert!(at(frame) < at(close), "{order:?}");
+    assert!(host.meshes.contains(&(frame, FRAME_PASS)));
 }
 
 /// The sheet's make asks the client for the constructor's visit flags of

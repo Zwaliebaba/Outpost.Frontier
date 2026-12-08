@@ -2837,9 +2837,27 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .and_then(|h| world.and_then(|w| w.get(h)))
             .map(|o| (character, o.engine.position));
         let mut completed = Vec::new();
+        let mut dispatches = Vec::new();
+        let lb_state = core.services.borrow().letterbox;
+        // The comm's sound calls (the talking head's ducking) logged in the
+        // oracle mode, as `with_client_sounds` logs the others (PT20).
+        let frame = core.frame;
+        let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         interface.with_ui_and_sound(&mut |ui, sound| {
             let Some(ui) = ui else {
                 return;
+            };
+            let mut logged;
+            let sound: &mut dyn SoundCalls = match audio_log.as_deref_mut() {
+                Some(log) => {
+                    logged = crate::audio::Logged {
+                        inner: sound,
+                        log,
+                        frame,
+                    };
+                    &mut logged
+                }
+                None => sound,
             };
             let Some(node) = crate::hud::receiver::find(ui) else {
                 return;
@@ -2874,8 +2892,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     dynamic_comm_head,
                     listener,
                     ids_text: &ids_text,
+                    dispatches: Vec::new(),
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
+                dispatches = std::mem::take(&mut host.dispatches);
                 std::mem::take(&mut host.ui_sounds)
             };
             for slot in ui_sounds {
@@ -2901,6 +2921,14 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
+        if let Some(run) = core.oracle.as_mut() {
+            let lb = &core.cinema.letterbox;
+            for r in &dispatches {
+                run.layout.push(crate::oracle::audio::comm_dispatch_line(
+                    core.frame, r, lb_state, lb.amount, lb.target,
+                ));
+            }
+        }
         for c in completed {
             neuron_core::diag::play_trace::line(|| {
                 format!(
@@ -3320,13 +3348,20 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                     .map(|t| t.get_mode(false))
             })
             .unwrap_or(-1);
+        // `GetClientMouseCursorDrawFlag`: the interface's flag, which the
+        // bases' cut scenes and navigation bar write and the HUD's gates
+        // read (the core's copy follows only the space state's changes).
+        let cursor = self
+            .interface
+            .ui()
+            .map_or(core.cursor_drawn, |ui| ui.cursor_drawn);
         run.script.set_hud_gate(crate::oracle::script::HudGate {
             camera: space
                 .as_deref()
                 .and_then(|a| a.cameras.active())
                 .map_or("", |m| m.name()),
             letterbox: core.cinema.letterbox.amount,
-            cursor: core.cursor_drawn,
+            cursor,
             hud: core.oracle_hud_renders > 0,
             target,
         });
@@ -5048,6 +5083,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
             });
+            // The port-only `playership` record of the space entry's
+            // player ship creation.
+            if let Some(note) = link.receiver.player.ship_note.take()
+                && let Some(run) = core.oracle.as_mut()
+            {
+                let frame = run.script.frame();
+                run.layout
+                    .push(crate::oracle::environment::player_ship_line(frame, &note));
+            }
             // `SpaceDustUpdate`'s `spacedust` record, each update.
             if let (Some(run), Some((camera, detail, background))) =
                 (core.oracle.as_mut(), app.dust_note.take())
@@ -5993,10 +6037,23 @@ fn oracle_room_view(
         .flat_map(|(_, s)| s.entries.iter())
         .filter_map(|e| e.script.as_ref())
         .find_map(|script| script.player_ship_pose());
+    let clocks = parts
+        .sequences
+        .sequences()
+        .map(|(_, s)| {
+            usize::try_from(s.current)
+                .ok()
+                .and_then(|c| s.entries.get(c))
+                .filter(|e| e.script.is_some())
+                .and_then(|e| e.engine.as_ref())
+                .map_or(-1, |engine| engine.clock())
+        })
+        .collect();
     Some(crate::oracle::script::RoomView {
         slot: pool.active,
         camera,
         ship,
+        clocks,
     })
 }
 

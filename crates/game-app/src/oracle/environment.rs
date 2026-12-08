@@ -453,6 +453,24 @@ pub fn object_light_line(
     j.finish()
 }
 
+/// The port-only `playership` record (no C++ counterpart; the comparison
+/// skips it): what the space entry's player ship creation did, for
+/// tracing a ship that has none of its mounted equipment (o1 at f10434).
+#[must_use]
+pub fn player_ship_line(frame: u32, note: &crate::receiver::PlayerShipNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "playership")
+        .uint("id", note.id)
+        .uint("arch", note.archetype)
+        .bool("world", note.world)
+        .str("error", note.error.as_deref().unwrap_or(""))
+        .uint("items", u32::try_from(note.items).unwrap_or(u32::MAX))
+        .uint("mounted", u32::try_from(note.mounted).unwrap_or(u32::MAX))
+        .uint("lights", u32::try_from(note.lights).unwrap_or(u32::MAX));
+    j.finish()
+}
+
 /// The `fxobj` record `OracleOnEffectWalk` writes for each particle effect
 /// the effects' walk looks at (the combat scene's explosion, D2036): its
 /// bucket and type, visual effect, local translation and engine index,
@@ -488,6 +506,25 @@ pub fn effect_walk_line(
 mod tests {
     use super::*;
     use neuron_client::engine::light::{D3dLight, ModelLighting};
+
+    /// The port-only `playership` record: the creation's outcome, counts
+    /// and spawn error.
+    #[test]
+    fn a_player_ship_line_writes_the_creation() {
+        let note = crate::receiver::PlayerShipNote {
+            id: 11,
+            archetype: 2_151_746_432,
+            world: true,
+            error: Some("Taken".into()),
+            items: 18,
+            mounted: 12,
+            lights: 4,
+        };
+        assert_eq!(
+            player_ship_line(10434, &note),
+            r#"{"frame":10434,"rec":"playership","id":11,"arch":2151746432,"world":true,"error":"Taken","items":18,"mounted":12,"lights":4}"#
+        );
+    }
 
     /// `objlight` (PT15): the packed ambient and each linked light's
     /// type, diffuse colour, position, direction, range and attenuation.

@@ -350,9 +350,29 @@ where
     // last wrote, not the selected character's saved record.
     let archetype = link.receiver.player.ship_arch;
     let world: Option<&mut World> = session.map(|s| s.world());
+    let mut note = crate::receiver::PlayerShipNote {
+        id,
+        archetype,
+        world: world.is_some(),
+        ..Default::default()
+    };
     let handle = world.map(|w| {
-        let spawned = player_ship_spawn(link, w, id, archetype)
-            .and_then(|(system, spawn)| w.spawn_ship(system, &spawn).ok());
+        let spawned = match player_ship_spawn(link, w, id, archetype) {
+            Some((system, spawn)) => {
+                note.items = spawn.equipment.len();
+                match w.spawn_ship(system, &spawn) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        note.error = Some(format!("{e:?}"));
+                        None
+                    }
+                }
+            }
+            None => {
+                note.error = Some("no spawn (no selected record or unknown archetype)".into());
+                None
+            }
+        };
         (spawned, w)
     });
     let object = ClientObject {
@@ -367,7 +387,16 @@ where
         Some((_, world)) => {
             let key = link.receiver.objects.register(object, world);
             if let Some(h) = ship {
-                let _ = link.receiver.objects.activate_lights(world, h, key);
+                note.lights = link.receiver.objects.activate_lights(world, h, key);
+                note.mounted = world
+                    .get(h)
+                    .and_then(|o| o.equipped.as_deref())
+                    .map_or(0, |eq| {
+                        eq.equipment
+                            .iter()
+                            .filter(|e| e.mount.as_ref().is_some_and(|m| m.connected))
+                            .count()
+                    });
                 // The game object's slot 92 (`FClientShipGameobj::Slot170`,
                 // `client_gameobj.cpp:2816-2823`): after the equipped
                 // object's own (the registration, whose draws come first in
@@ -386,6 +415,7 @@ where
             link.receiver.objects.register(object, &());
         }
     };
+    link.receiver.player.ship_note = Some(note);
     link.receiver.player.launch_acknowledged = false;
     link.send(ToServer::Client(ClientMessage::RequestLaunch(
         RequestLaunch { value: id },

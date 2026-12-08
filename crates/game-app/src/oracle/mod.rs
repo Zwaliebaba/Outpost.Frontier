@@ -606,6 +606,7 @@ mod tests {
                 slot: 0,
                 camera: None,
                 ship: Some(compound),
+                clocks: Vec::new(),
             });
             assert_eq!(
                 script::OracleHost::room_view(host).unwrap().ship,
