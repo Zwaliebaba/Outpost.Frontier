@@ -2045,7 +2045,12 @@ fn the_frame_leaves_a_character_body_to_its_owner() {
 /// `PerfOptions.ini`, every option applied at 0) caps the textures an
 /// archive loads at 128 x 128 (`ApplyHighDetailTextures`: texture slot 4 =
 /// 0x80, `SelectTextureMipLevels` at the load); at 1 they load whole. The
-/// docking ring's `solar_mat_ring.mat` holds two 256 x 256 textures.
+/// docking ring's `solar_mat_ring.mat` holds five DDS textures (`MIPS`):
+/// three 128 x 128 with 6 levels and two 256 x 256 with 7, each chain
+/// ending at 4 x 4. The DDS path (`TextureLibrary.cpp:1208`) creates
+/// `MipLevels - skip` levels from the first one that fits: at 0 every
+/// texture is 128 x 128 with 6 levels (128 to 4), at 1 the 256 ones keep
+/// their 7 (256 to 4).
 #[test]
 fn high_detail_textures_caps_the_loaded_textures_at_128() {
     let base = outdir();
@@ -2078,26 +2083,43 @@ fn high_detail_textures_caps_the_loaded_textures_at_128() {
         engine
             .load_archive(b"SOLAR\\solar_mat_ring.mat")
             .expect("the ring's materials");
-        let mut sizes: Vec<(u32, u32)> = engine
+        // Each new texture's levels, largest first, and its format.
+        let mut textures: Vec<(Vec<(u32, u32)>, PixelFormat)> = engine
             .device()
             .textures
             .iter()
             .filter(|(h, _)| !before.contains(h))
-            .filter_map(|(_, t)| t.layout(0).map(|l| (l.width, l.height)))
+            .map(|(_, t)| {
+                let levels = (0..t.level_count())
+                    .filter_map(|l| t.layout(l).map(|l| (l.width, l.height)))
+                    .collect();
+                (levels, t.format)
+            })
             .collect();
-        sizes.sort_unstable();
-        sizes
+        textures.sort_unstable_by_key(|(levels, _)| levels.clone());
+        textures
+    };
+    let chain = |from: u32| -> Vec<(u32, u32)> {
+        std::iter::successors(Some(from), |&s| (s > 4).then_some(s / 2))
+            .map(|s| (s, s))
+            .collect()
     };
     let low = sizes(0.0);
     let high = sizes(1.0);
-    println!("solar_mat_ring.mat at 0: {low:?}; at 1: {high:?}");
-    assert!(!low.is_empty(), "the ring's textures load");
-    assert!(
-        low.iter().all(|&(w, h)| w <= 128 && h <= 128),
-        "capped at 128: {low:?}"
-    );
-    assert!(
-        high.iter().any(|&(w, h)| w > 128 || h > 128),
-        "whole at 1: {high:?}"
+    for (label, textures) in [("0", &low), ("1", &high)] {
+        for (levels, format) in textures {
+            println!(
+                "solar_mat_ring.mat at {label}: {} levels {levels:?} {format:?}",
+                levels.len()
+            );
+        }
+    }
+    let low_levels: Vec<_> = low.iter().map(|(l, _)| l.clone()).collect();
+    let high_levels: Vec<_> = high.iter().map(|(l, _)| l.clone()).collect();
+    assert_eq!(low_levels, vec![chain(128); 5], "capped at 128, 6 levels");
+    assert_eq!(
+        high_levels,
+        [chain(128), chain(128), chain(128), chain(256), chain(256)],
+        "whole at 1: 6 and 7 levels"
     );
 }
