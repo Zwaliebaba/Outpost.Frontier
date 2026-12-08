@@ -219,6 +219,12 @@ pub trait ObjectView {
         None
     }
 
+    /// The archetype's `distance_render` (`Archetype::Root`), 0 for none:
+    /// the LOD pick's high word is 1 beyond it (`GameobjPickLod`).
+    fn distance_render(&self, _object: &ClientObject) -> f32 {
+        0.0
+    }
+
     /// The models of the object's mounted items (D1418, PT5): each
     /// attached item that has a root instance in the shared world's scene,
     /// with its archetype's `DA_archetype` file and material files. The
@@ -395,6 +401,10 @@ impl ObjectView for World {
         let root = archetype_root(self, object)?;
         let name = self.strings().get(root.envmap_material);
         (!name.is_empty()).then(|| (name.to_vec(), root.distance_render))
+    }
+
+    fn distance_render(&self, object: &ClientObject) -> f32 {
+        archetype_root(self, object).map_or(0.0, |root| root.distance_render)
     }
 
     fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {

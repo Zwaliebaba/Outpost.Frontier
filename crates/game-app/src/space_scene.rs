@@ -407,6 +407,11 @@ pub struct SpaceScene {
     /// frame ([`SceneFrame::frustum`]), which the caller hands to the
     /// pieces.
     pub debris_out_of_view: Vec<GameobjKey>,
+    /// The objects enqueued this frame whose LOD pick's high word is
+    /// below 1 (no `distance_render`, or the camera closer than it):
+    /// `GameobjSubmitDraw` sweeps their effect lists
+    /// (`GameobjSweepEffectList`).
+    pub effect_swept: Vec<GameobjKey>,
     /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
     /// the caller sets each frame (0: no environment maps).
     pub envmap_slot: f32,
@@ -473,6 +478,7 @@ impl Default for SpaceScene {
         Self {
             record: false,
             debris_out_of_view: Vec::new(),
+            effect_swept: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
             light_notes: Vec::new(),
@@ -740,6 +746,7 @@ impl SpaceScene {
         self.notes.clear();
         self.light_notes.clear();
         self.debris_out_of_view.clear();
+        self.effect_swept.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             // The projectiles (manager kinds 4 to 6: missiles, mines and
@@ -935,6 +942,20 @@ impl SpaceScene {
             };
             if self.record {
                 self.notes.push(note(drawn, entry.lod_pick, true));
+            }
+            // `GameobjSubmitDraw`: an enqueued object whose LOD's high
+            // word is below 1 (no `distance_render`, or the camera closer
+            // than it) has its effect list swept.
+            if drawn {
+                let distance_render = frame.view.distance_render(object);
+                let near = distance_render <= 0.0
+                    || frame.camera.is_some_and(|camera| {
+                        let d = f64::from(narrow_f32(distance_sq(camera, pose.position)));
+                        d < f64::from(distance_render) * f64::from(distance_render)
+                    });
+                if near {
+                    self.effect_swept.push(key);
+                }
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
@@ -2235,6 +2256,46 @@ mod tests {
             view.cloak.set(0.5);
             scene.update(&mut models, &frame(&objects, &view, ALL));
             assert_eq!(models.envmaps.last(), Some(&(model, None)));
+        }
+    }
+
+    /// `GameobjSubmitDraw` sweeps the effect list of an enqueued object
+    /// whose LOD's high word is below 1: one without a `distance_render`,
+    /// or with the camera inside it; beyond it (high word 1) the list is
+    /// not swept.
+    #[test]
+    fn a_drawn_object_inside_its_distance_render_is_swept() {
+        struct Ranged {
+            inner: View,
+            distance_render: f32,
+        }
+        impl ObjectView for Ranged {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn distance_render(&self, _: &ClientObject) -> f32 {
+                self.distance_render
+            }
+        }
+        // The ship is 100 from the camera.
+        for (distance_render, swept) in [(0.0, true), (200.0, true), (50.0, false)] {
+            let view = Ranged {
+                inner: View(vec![(1, pose(100.0, 10.0, 0), b"ship.cmp")]),
+                distance_render,
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut models = Models::default();
+            let mut scene = SpaceScene::default();
+            scene.update(&mut models, &frame(&objects, &view, ALL));
+            assert_eq!(
+                scene.effect_swept == [ship],
+                swept,
+                "distance_render {distance_render}"
+            );
         }
     }
 

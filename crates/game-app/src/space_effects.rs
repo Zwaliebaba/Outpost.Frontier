@@ -97,6 +97,9 @@ pub struct SpaceEffects {
     pub light_db: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// The objects whose effect lists the frame swept (drawn this frame).
     pub swept: Vec<crate::objects::GameobjKey>,
+    /// The objects whose effect lists the frame's draw sweeps
+    /// (`GameobjSweepEffectList`: enqueued, the LOD's high word below 1).
+    pub list_swept: Vec<crate::objects::GameobjKey>,
     /// The player's ship (`GetPlayerObjRW`), whose lights are real light
     /// sources.
     pub player: Option<crate::objects::GameobjKey>,
@@ -383,6 +386,7 @@ impl Default for SpaceEffects {
             equip_lights: Vec::new(),
             light_db: None,
             swept: Vec::new(),
+            list_swept: Vec::new(),
             player: None,
             game_lights: crate::game_light::GameLights::default(),
             light_anims: None,
@@ -558,14 +562,13 @@ impl SpaceEffects {
 impl SpaceEffects {
     /// `GameobjSweepEffectList` on the effect list of each object the frame
     /// swept (`GameobjSubmitDraw` of an object in view whose LOD's high
-    /// word is below 1, which the port takes as every drawn object, as the
-    /// running lights do): each node whose particle effect is live has the
+    /// word is below 1, [`Self::list_swept`]): each node whose particle effect is live has the
     /// effect's head flag set (`+0x08 |= 1`) and the effect linked into its
     /// type's bucket (`EffectTypeListLink`). The sweep's other half, which
     /// unlinks and frees the nodes with nothing alive, is not ported: those
     /// nodes stay until the owner's list is cleared (D1435).
     pub fn sweep_object_lists(&mut self) {
-        let swept: Vec<u32> = self.swept.iter().map(|k| k.watch()).collect();
+        let swept: Vec<u32> = self.list_swept.iter().map(|k| k.watch()).collect();
         for watch in swept {
             let Some(list) = self.object_lists.get(&watch) else {
                 continue;
@@ -1136,7 +1139,7 @@ mod tests {
                 nodes: vec![node(unswept)],
             },
         );
-        effects.swept = vec![swept];
+        effects.list_swept = vec![swept];
         effects.sweep_object_lists();
         let flags = |id| {
             effects
