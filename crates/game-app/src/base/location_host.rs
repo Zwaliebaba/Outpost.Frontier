@@ -1085,6 +1085,7 @@ impl ClientLocationHost<'_> {
                     if walks {
                         let _ = engine.walk_character(c.body, seconds);
                     }
+                    player_pose(engine, &c, "advance", None, &[seconds]);
                 }
             }
         }

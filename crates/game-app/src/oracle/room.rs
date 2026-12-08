@@ -667,11 +667,12 @@ pub fn char_pos_line(frame: u32, room: u32, entry: &crate::base::hotspot::Hotspo
 }
 
 /// `OracleOnPlayerPose`'s `playerpose` record (`gf_scenescript_deformable.cpp`,
-/// PT6b) for a pose write or motion start of a script on its room's
-/// player character, or a sequence's `restore` of it (`StopPlayback`,
-/// script and actor empty): the script file and entity, the call (`pos`,
-/// `orient`, `transform`, `floor`, `motion` or `restore`), a motion's
-/// animation, the value written (a motion's start time and heading) and
+/// PT6b) for a pose write, motion start or advance (`AdvanceTime`) of a
+/// script on its room's player character, or a sequence's `restore` of it
+/// (`StopPlayback`, script and actor empty): the script file and entity,
+/// the call (`pos`, `orient`, `transform`, `floor`, `motion`, `advance` or
+/// `restore`), a motion's animation, the value written (a motion's start
+/// time and heading, an advance's seconds) and
 /// the body's root pose after it, `None` without a root.
 #[must_use]
 pub fn player_pose_line(
