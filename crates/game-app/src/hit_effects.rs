@@ -130,6 +130,26 @@ pub struct GameobjVoice {
 pub struct HitEffects {
     /// Each object's voices, in the order they were made.
     pub voices: BTreeMap<GameobjKey, Vec<GameobjVoice>>,
+    /// Each ship's `+0x18c` hit bits (`FClientShipGameobj::Slot1a4`):
+    /// bit 0 a hull hit, bit 1 a shield hit, until the HUD camera watching
+    /// it takes them (`HudCameraUpdateShake`).
+    pub ship_hits: BTreeMap<game_sim::object::ObjHandle, u8>,
+}
+
+impl HitEffects {
+    /// The bits `ship` holds for the shake, cleared
+    /// (`HudCameraUpdateShake`'s reads of bits 0 and 1).
+    pub fn take_ship_hits(
+        &mut self,
+        ship: game_sim::object::ObjHandle,
+    ) -> crate::space_camera_third::ShakeHits {
+        let bits = self.ship_hits.remove(&ship).unwrap_or(0);
+        crate::space_camera_third::ShakeHits {
+            hull: bits & 1 != 0,
+            shield: bits & 2 != 0,
+            jump: None,
+        }
+    }
 }
 
 /// What a hit reads and changes.
@@ -199,6 +219,16 @@ impl HitEffects {
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
             return;
         };
+        // `FClientShipGameobj::Slot1a4`, after the equipped object's: a
+        // hit on a shield item sets the ship's bit 1, any other bit 0.
+        if o.kind == ObjectKind::Ship {
+            let bit = if is_shield_equip_id(hit.target_sub) {
+                2
+            } else {
+                1
+            };
+            *self.ship_hits.entry(hit.target).or_default() |= bit;
+        }
         // `FClientEquippedObj::Slot1a4`: a hit on a shield sub-object
         // whose item is a shield goes to its wrapper
         // (`CliShieldEquipFxMunitionHit`); any other takes the hull's path.
