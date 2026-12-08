@@ -4395,31 +4395,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             app.rand.link(&session.world().rng().share());
         }
-        // A script request of the entry's frame (the opening's camera)
-        // finds the cameras ready, as in `InitSpaceState`'s last wait. A
-        // camera mode asked for before the controller existed
-        // (`RequestSpaceCameraMode` with `bCameraReady` down, e.g. a revert
-        // while docked) is dropped, as the C++ returns at once.
+        // The camera requests made during the entry (`enter_space` dropped
+        // the earlier ones where `bCameraReady` rises): the opening's script
+        // camera and the launch's docking camera (`LaunchFromDock`, after
+        // the "player" camera `InitSpaceState` installed, as its launch
+        // answer arrives in the last wait) find the cameras ready.
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
         {
-            // `SetDockingCameraTransform` before the controller existed
-            // wrote the docking camera's frame all the same, without the
-            // switch.
-            let world = session.world();
-            for request in &link.receiver.player.space_scripts {
-                if let crate::space_camera_script::SpaceCameraRequest::Docking(
-                    position,
-                    orientation,
-                ) = request
-                {
-                    app.set_docking_camera_transform(world, (*position, *orientation), false);
-                }
-            }
-            link.receiver
-                .player
-                .space_scripts
-                .retain(|r| matches!(r, crate::space_camera_script::SpaceCameraRequest::Script(_)));
-            space_state::take_script_requests(&mut app, link, world);
+            space_state::take_script_requests(&mut app, link, session.world());
         }
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();

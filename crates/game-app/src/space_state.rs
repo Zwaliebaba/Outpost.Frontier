@@ -58,6 +58,7 @@ where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
+    camera_ready(&mut link.receiver.player.space_scripts);
     // IServer slot 64 RequestCreateShip, then ClearPlayerCreateShipResponse
     // and the wait on the answered byte.
     link.send(ToServer::Client(ClientMessage::RequestCreateShip(
@@ -140,6 +141,17 @@ where
     } else {
         no_answer(link)
     }
+}
+
+/// `bCameraReady` raised (`space_state.cpp:887`, before the entry's
+/// server waits): a camera mode or docking frame asked for before it, while
+/// docked (`RequestSpaceCameraMode` with the flag down, a mission's revert),
+/// was dropped as the C++ returns at once; a script request keeps its place
+/// (`SetupSpaceScriptCamera` reads no flag). The requests made from here on
+/// (the launch's docking camera, `LaunchFromDock`) find the cameras ready
+/// and are applied once the controller is made.
+pub fn camera_ready(requests: &mut Vec<crate::space_camera_script::SpaceCameraRequest>) {
+    requests.retain(|r| matches!(r, crate::space_camera_script::SpaceCameraRequest::Script(_)));
 }
 
 /// The jump part of each ship's update (`FClientShipGameobj::update`,
@@ -2552,6 +2564,36 @@ mod tests {
         let _ = app.cameras.switch_mode(b"first_person");
         app.apply_camera_installs(&world);
         assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
+    }
+
+    /// `bCameraReady`'s rise drops the camera modes and docking frames asked
+    /// for while docked and keeps the script requests; what comes after it
+    /// stays for the controller.
+    #[test]
+    fn the_cameras_ready_drop_only_the_earlier_mode_requests() {
+        use crate::space_camera_script::{ScriptRequest, SpaceCameraRequest};
+        let script = SpaceCameraRequest::Script(ScriptRequest {
+            object: None,
+            name: b"missions\\m01a\\m01a_rev2_01.thn".to_vec(),
+            transform: None,
+        });
+        let mut requests = vec![
+            SpaceCameraRequest::Mode(b"player"),
+            script.clone(),
+            SpaceCameraRequest::Docking(
+                neuron_core::math::Vector::ZERO,
+                neuron_core::math::Matrix::IDENTITY,
+            ),
+        ];
+        camera_ready(&mut requests);
+        assert_eq!(requests, std::slice::from_ref(&script));
+        // The launch's docking camera, asked for after the rise, is kept.
+        let docking = SpaceCameraRequest::Docking(
+            neuron_core::math::Vector::new(1.0, 2.0, 3.0),
+            neuron_core::math::Matrix::IDENTITY,
+        );
+        requests.push(docking.clone());
+        assert_eq!(requests, [script, docking]);
     }
 
     /// `UpdateSpaceDocking`'s launch arm: while the player's ship is held
