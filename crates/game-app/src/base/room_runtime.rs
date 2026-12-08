@@ -904,6 +904,7 @@ fn ship_objects(
     inputs: &RuntimeInputs<'_>,
     mut engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
+    rand: &mut neuron_core::rng::CrtRand,
 ) -> Vec<RoomShip> {
     let game = inputs.game;
     let player = pads
@@ -937,18 +938,26 @@ fn ship_objects(
             // package's first addon list without it
             // (`FDealerShipObject::Load`).
             equipment.populate(engine, instance);
-            let items: Vec<LoadoutItem> = match package {
-                Some(package) => package
-                    .addon_low
-                    .iter()
-                    .map(|d| LoadoutItem::from_desc(d, game))
-                    .collect(),
+            let (items, flash): (Vec<LoadoutItem>, bool) = match package {
+                Some(package) => (
+                    package
+                        .addon_low
+                        .iter()
+                        .map(|d| LoadoutItem::from_desc(d, game))
+                        .collect(),
+                    false,
+                ),
                 None if game.rtc_slider.is_enabled(b"ship_loadouts", reports) => {
-                    inputs.player_equipment.to_vec()
+                    (inputs.player_equipment.to_vec(), true)
                 }
-                None => Vec::new(),
+                None => (Vec::new(), false),
             };
             equipment.attach_all(&items, game, engine, reports);
+            // `FObjectShip::RebuildModel`'s `AddFlashLights` after
+            // `AttachAll`, with the slider (the player's ship only).
+            if flash {
+                equipment.add_flash_lights(&items, game, rand);
+            }
         }
         object.light_group = 3;
         let y = place.frame.pos[1];
@@ -1070,6 +1079,7 @@ pub fn create(
     inputs: &RuntimeInputs<'_>,
     mut engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
+    rand: &mut neuron_core::rng::CrtRand,
 ) -> RoomRuntime {
     let props = props(room, base_id, inputs.game, engine.as_deref_mut(), reports);
     // The last main prop's instance (`RoomControlLoadProps`).
@@ -1113,7 +1123,7 @@ pub fn create(
         })
         .collect();
     let pads = ship_pads(room, inputs, reports);
-    let ships = ship_objects(room, &pads, inputs, engine, reports);
+    let ships = ship_objects(room, &pads, inputs, engine, reports, rand);
     let buttons = buttons(room, base_id);
     RoomRuntime {
         camera_move: super::room_camera::CameraMove::default(),
@@ -1518,7 +1528,15 @@ mod tests {
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let r = create(70, 7, &room, &inputs, None, &mut reports);
+        let r = create(
+            70,
+            7,
+            &room,
+            &inputs,
+            None,
+            &mut reports,
+            &mut neuron_core::rng::CrtRand::default(),
+        );
         assert_eq!(r.props.len(), 1, "the slider disables the second prop");
         assert_eq!(r.props[0].name, b"a");
         assert!(r.props[0].running_lights && r.props[0].fog && !r.props[0].lit);
@@ -1556,7 +1574,15 @@ mod tests {
             player_equipment: &[],
             ..inputs
         };
-        let r = create(70, 7, &room, &inputs, None, &mut reports);
+        let r = create(
+            70,
+            7,
+            &room,
+            &inputs,
+            None,
+            &mut reports,
+            &mut neuron_core::rng::CrtRand::default(),
+        );
         assert_eq!(r.pads.player_pad, 1);
         assert!(!r.pads.pads[1].player);
     }
@@ -1572,7 +1598,15 @@ mod tests {
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let mut r = create(70, 7, &RoomData::default(), &inputs, None, &mut reports);
+        let mut r = create(
+            70,
+            7,
+            &RoomData::default(),
+            &inputs,
+            None,
+            &mut reports,
+            &mut neuron_core::rng::CrtRand::default(),
+        );
         let place = |name: &str, char_type, posture| RoomPlacement {
             name: Some(name.as_bytes().to_vec()),
             frame: Frame::IDENTITY,
