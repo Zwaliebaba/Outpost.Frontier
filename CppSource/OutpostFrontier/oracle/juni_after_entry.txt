@@ -1,0 +1,39 @@
+# Oracle script (PT2, the owner's play-test 2026-12-06; the owner's sequence, 2026-12-08): Juni
+# clicked by her bar fidget after the bar's entry scene, with the mission pop-up closed, at the
+# owner's options. o1 clicks her at the same moment at the default options, which skip the
+# transition scripts (GfScriptSequenceSkipLatch); the owner's (skip_transition_scripts 1.00,
+# tests/fixtures/owner_perf_options.ini, as la1's) play them, so the bar's walk-in plays whole.
+# From the user folder bar_juni.txt leaves, as o1 and o2 start: the bar, its entry scene and
+# pop-up (dumped where o1 dumps bar-scene, 3100 frames after the bar's click), the pop-up closed
+# (MissionCloseButton), then Juni clicked by her fidget (s004xf_nrml_juni), dumped 30, 120 and
+# 900 frames after. A click that finds nothing only notes it.
+# Run after bar_juni.txt, from the user folder it leaves, with the owner's PerfOptions.ini.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\juni_after_entry.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+clickat ButtonControl2
+wait 3100
+dump bar-scene
+clickat MissionCloseButton
+wait 120
+dump popup-closed
+clickchar script:s004xf_nrml_juni
+wait 30
+dump click-30
+wait 90
+dump click-120
+wait 780
+dump click-900
+quit
