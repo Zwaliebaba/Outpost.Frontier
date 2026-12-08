@@ -489,6 +489,13 @@ pub struct ClientCore<'a, C: Clock> {
     pub multiplayer: bool,
     /// `G_bNnScreenUp`.
     pub nn_screen_up: bool,
+    /// Port only (PT9/PT45): the frames have skipped the server's tick with
+    /// no pausing window in the tree since this was set, and the dump log
+    /// has said so ([`ClientContext::note_unexplained_pause`]).
+    pub unexplained_pause_logged: bool,
+    /// Port only (PT9/PT45): the frames have run with the client timing's
+    /// pause held since this was set, and the dump log has said so.
+    pub timing_pause_logged: bool,
     /// The sound listener (`GetClientSoundListenerObject`, the active
     /// space camera) as the last space frame left it: its orientation's
     /// nine floats, then its position. The comm's voices pan by it.
@@ -700,6 +707,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 mouse_buttons: 0,
                 multiplayer: false,
                 nn_screen_up: false,
+                unexplained_pause_logged: false,
+                timing_pause_logged: false,
                 sound_listener: None,
                 cursor_drawn: false,
                 oracle_hud_renders: 0,
@@ -1955,7 +1964,11 @@ impl RequestParts<'_> {
                 self.services.borrow_mut().mission_briefing_continue = true;
             }
             ClientRequest::ModalTick(pause) => {
-                if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
+                if let Some(sounds) = self.clock.set_server_tick_pause_logged(
+                    pause,
+                    !self.multiplayer,
+                    "a NeuroNet modal (NN_Exit, NN_LoadSave or NN_Preferences)",
+                ) {
                     self.services.borrow_mut().push_pause(sounds);
                 }
                 self.services.borrow_mut().skip_local_server_tick =
@@ -2109,7 +2122,11 @@ impl RequestParts<'_> {
             *self.cursor_drawn = saved;
             // `ResumePausedClientSounds` when the last pause goes, applied
             // as the call that served this returns.
-            if let Some(sounds) = self.clock.set_server_tick_pause(false, !self.multiplayer) {
+            if let Some(sounds) = self.clock.set_server_tick_pause_logged(
+                false,
+                !self.multiplayer,
+                "the mission pop-up's close",
+            ) {
                 self.services.borrow_mut().push_pause(sounds);
             }
             self.services.borrow_mut().skip_local_server_tick =
@@ -2631,6 +2648,65 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// Port only (PT9/PT45): a frame that skips the local server's tick
+    /// while no window that pauses it is in the tree (a mission pop-up that
+    /// paused the game, `NN_Exit`, `NN_LoadSave`, `NN_Preferences`) writes
+    /// one error line to the dump log (`FLSpew.txt`) with the pause depth,
+    /// once until the tick runs again. Such a pause is never resumed, so
+    /// the server stands still under a live HUD; nothing is resumed here.
+    fn note_unexplained_pause(&mut self, skip: bool) {
+        // The client timing's pause zeroes the frame times, so the server's
+        // tick runs with no time to elapse: one error line per episode.
+        let depth = self.core.clock.pause_depth();
+        if depth == 0 {
+            self.core.timing_pause_logged = false;
+        } else if !self.core.timing_pause_logged {
+            self.core.timing_pause_logged = true;
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "*** ERROR: a client frame runs with the timing paused (depth {depth}): \
+                     no game time passes\n"
+                ),
+            );
+        }
+        if !skip {
+            self.core.unexplained_pause_logged = false;
+            return;
+        }
+        if self.core.unexplained_pause_logged {
+            return;
+        }
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let pop_up = ui
+            .find_by_name(crate::neuronet::mission_message::CLASS)
+            .and_then(|id| {
+                ui.widget::<crate::neuronet::mission_message::NeuroNetMissionMessage>(id)
+            })
+            .is_some_and(|w| w.paused_game);
+        let modal = [
+            crate::neuronet::exit::CLASS,
+            crate::neuronet::load_save::CLASS,
+            crate::nn_preferences::CLASS,
+        ]
+        .iter()
+        .any(|class| ui.find_by_name(class).is_some());
+        if pop_up || modal {
+            return;
+        }
+        self.core.unexplained_pause_logged = true;
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::ERROR,
+            &format!(
+                "*** ERROR: the server's tick is paused (depth {}) with no pop-up or NeuroNet \
+                 window open: the game stays frozen\n",
+                self.core.clock.server_tick_pause_depth()
+            ),
+        );
+    }
+
     /// The ship view's model of the player's ship, once per ship
     /// archetype: `ShipViewControl::LoadShip`'s mesh (the archetype's
     /// `DA_archetype` with its companion's material files), whose
@@ -3124,11 +3200,11 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             self.core.cursor_drawn = true;
             if paused {
                 // `PauseAllClientSounds` when it is the first pause.
-                if let Some(sounds) = self
-                    .core
-                    .clock
-                    .set_server_tick_pause(true, !self.core.multiplayer)
-                {
+                if let Some(sounds) = self.core.clock.set_server_tick_pause_logged(
+                    true,
+                    !self.core.multiplayer,
+                    "a mission pop-up",
+                ) {
                     self.core.services.borrow_mut().push_pause(sounds);
                 }
                 self.core.sync_server_tick_pause();
@@ -3716,6 +3792,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             self.core.rand_linked = Some(self.core.server_count);
         }
         let skip = self.skip_local_server_tick();
+        self.note_unexplained_pause(skip);
         let single = self.core.single_precision();
         let core = &mut self.core;
         if let Some(session) = core.session.as_deref_mut() {
