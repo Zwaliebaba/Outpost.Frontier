@@ -945,6 +945,9 @@ impl<B: Backend + 'static> Engine<B> {
                 Err(_) => notices.push(format!("{}: not loaded", lossy(path))),
             }
         }
+        // `InitializeEngine`: once `DataConfig::startup` has loaded the
+        // fonts, `ChatRegisterTextStyles`.
+        fonts.register_chat_styles();
         log(Stage::Fonts);
         let mut ui = Ui::new(Surface::new(surface_width, surface_height));
         ui.fonts = Some(fonts);
