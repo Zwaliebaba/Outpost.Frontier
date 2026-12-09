@@ -254,3 +254,92 @@ fn the_toggles_outlive_the_status_panel() {
         assert_eq!((toggles.auto_level, toggles.auto_avoidance), (!odd, odd));
     }
 }
+
+/// PT51: the comm's watched speakers reach the contact list and the
+/// targetable objects through `update_flight`. The receiver's window is a
+/// nameless root whose HUD item is `RadioReceiver`, not its section's
+/// name, so a lookup by section found nothing and no row ever showed the
+/// chat icon.
+#[test]
+fn the_comms_speakers_reach_the_contact_list() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../outdir/data/INTERFACE/hud.ini"
+    );
+    let text = std::fs::read_to_string(path).expect("the master copy's hud.ini");
+    let (mut ui, hud, warnings) = load(&text);
+    assert!(warnings.is_empty(), "{warnings:#?}");
+    let receiver = receiver::find(&ui).expect("the receiver");
+    if let Some(r) = ui.widget_mut::<receiver::HudReceiver>(receiver) {
+        r.slots.a.channel.set_speaker_for_test(11);
+    }
+    update_flight(&mut ui, &hud, PlayerView::default());
+    let list = hud
+        .items
+        .iter()
+        .find(|i| i.name() == contact_list::SECTION)
+        .and_then(|i| i.window())
+        .expect("the contact list");
+    let watched = ui
+        .widget::<contact_list::HudContactList>(list)
+        .map(|l| l.comm_watched);
+    assert_eq!(watched, Some([0, 11]));
+}
+
+/// PT38: a contact-list row clicked and the formation command in the same
+/// frame (o1c at f822) form on that row's ship. The reference's click
+/// sends `SendSelectTarget` at once, so the formation that follows reads
+/// the new target; the port applies the selection before the maneuver
+/// bar's commands.
+#[test]
+fn a_formation_the_same_frame_forms_on_the_row_just_clicked() {
+    use game_sim::protocol::{ClientMessage, ToServer};
+
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = crate::player_behavior::formation_tests::ship(&mut world, 1);
+    let lead = crate::player_behavior::formation_tests::ship(&mut world, 13);
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let list = ui.alloc(Some(Box::new(contact_list::HudContactList::default())));
+    let bar = ui.alloc(Some(Box::new(maneuvers::HudManeuvers::default())));
+    for (node, name) in [(list, contact_list::NAME), (bar, maneuvers::NAME)] {
+        ui.node_mut(node).unwrap().set_name(Some(name));
+        ui.register(node);
+    }
+    ui.widget_mut::<contact_list::HudContactList>(list)
+        .unwrap()
+        .pending_select = Some(13);
+    ui.widget_mut::<maneuvers::HudManeuvers>(bar)
+        .unwrap()
+        .pending
+        .push(maneuver_input::ManeuverCommand::Request(0xa));
+    let mut groups = weapon_groups::WeaponGroups::default();
+    let out = apply_commands(
+        &mut ui,
+        &mut world,
+        Some(me),
+        PlayerCommandState {
+            groups: &mut groups,
+            equipment: &[],
+            ship_arch: 0,
+            single_player: true,
+            credits: 0,
+            objects: None,
+            fires: &mut Vec::new(),
+            toggles: &mut status::StatusToggles::default(),
+            hud_request: &mut maneuver_input::HudRequestSlot::default(),
+            voices: &mut Vec::new(),
+        },
+    );
+    let target = world
+        .inspect(me)
+        .and_then(|i| i.ship)
+        .and_then(|s| s.target);
+    assert_eq!(target, Some(lead));
+    assert!(
+        out.iter().any(|m| matches!(
+            m,
+            ToServer::Client(ClientMessage::RequestEvent(r)) if r.event_type == 1 && r.arg2 == 13
+        )),
+        "{out:?}"
+    );
+}
