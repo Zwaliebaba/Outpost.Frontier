@@ -494,6 +494,48 @@ fn the_openings_comm_lines_load_from_the_voice_archive() {
         now: 0,
         attachments: &NoAttachments,
     };
+    for (profile, msg) in [(0x8841_bc8fu32, 0x86ec_3381u32), (0x8841_bc8f, 0xa6f8_a68e)] {
+        let arch = sound.voice_line(profile, msg);
+        let ok = arch.is_some_and(|a| sound.acquire(&mut env, a));
+        println!(
+            "player line {profile:#x}/{msg:#x}: known {} loaded {ok}",
+            arch.is_some()
+        );
+        if let Some(p) = sound.voices.get(profile) {
+            let file = p.sound_file(msg);
+            let archive = p.utf_path.clone();
+            println!("  profile {:?}", String::from_utf8_lossy(&p.name));
+            println!(
+                "  file {:?} archive {:?}",
+                String::from_utf8_lossy(&file),
+                archive.as_deref().map(String::from_utf8_lossy)
+            );
+            for name in [format!("0x{msg:X}"), format!("0x{msg:x}")] {
+                let b = neuron_client::audio::client::WavFiles::read(
+                    &wavs,
+                    name.as_bytes(),
+                    Some(b"audio\\trent_voice.utf"),
+                );
+                println!(
+                    "  in trent_voice.utf as {name}: {:?} decode {:?}",
+                    b.as_ref().map(Vec::len),
+                    b.as_ref()
+                        .map(|b| neuron_client::audio::decode::decode_archetype(b)
+                            .map(|d| d.byte_count()))
+                );
+            }
+            let bytes =
+                neuron_client::audio::client::WavFiles::read(&wavs, &file, archive.as_deref());
+            println!("  read {:?}", bytes.as_ref().map(Vec::len));
+            if let Some(b) = bytes {
+                println!("  header {:02x?}", &b[..b.len().min(48)]);
+                println!(
+                    "  decode {:?}",
+                    neuron_client::audio::decode::decode_archetype(&b).map(|d| d.byte_count())
+                );
+            }
+        }
+    }
     let profile = 0xbb53_d3c6;
     let mut failed = Vec::new();
     for msg in [
@@ -512,4 +554,18 @@ fn the_openings_comm_lines_load_from_the_voice_archive() {
         }
     }
     assert!(failed.is_empty(), "lines that do not load: {failed:x?}");
+}
+
+#[test]
+fn pt10_rellan_hashes() {
+    for n in [
+        "DX_M01_0105_RELLAN",
+        "DX_M01_0110_RELLAN",
+        "DX_M01_0105_TRENT",
+        "DX_M01_0110_TRENT",
+        "rellan_voice",
+        "trent_voice",
+    ] {
+        println!("hash {n} {:#X}", neuron_core::id::create_id(n.as_bytes()));
+    }
 }
