@@ -26,7 +26,7 @@ use game_app::space_frame::simulate;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
 use game_sim::object::{KindData, ObjHandle, World};
-use game_sim::protocol::ClientMessage;
+use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -74,7 +74,14 @@ fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>,
     let mut all = Vec::new();
     let mut hits = game_app::space_frame::FrameHits::default();
     for _ in 0..frames {
-        all.extend(simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits));
+        all.extend(
+            simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits)
+                .into_iter()
+                .filter_map(|m| match m {
+                    ToServer::Client(m) => Some(m),
+                    _ => None,
+                }),
+        );
         if !all.is_empty() {
             break;
         }

@@ -28,11 +28,12 @@
 //! camera's update and draw) is the frame's caller's.
 
 use game_sim::equip::SubObjId;
-use game_sim::object::world::Contact;
+use game_sim::object::world::{Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
-use game_sim::protocol::ClientMessage;
-use game_sim::protocol::to_server::{MunCollision, ObjCollision};
+use game_sim::protocol::common::{CommonMessage, GoTradeLane, StopTradeLane};
+use game_sim::protocol::to_server::{MunCollision, ObjCollision, RequestCancel, RequestEvent};
+use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::math::Vector;
 
 use crate::hit_effects::{CollisionHit, MunitionHit};
@@ -78,10 +79,107 @@ fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) 
     }
 }
 
+/// The requests the local player's own objects' behaviour ticks make of the
+/// server (`Ship::slot_5c`, `slot_60`, `go_tradelane`, `stop_tradelane`),
+/// kept for [`server_messages`] (PT39): in single player the server skips
+/// the player's ship's update (game-logic's `ship::object_update`), so
+/// the client's update is the only one that runs its behaviour.
+#[derive(Default)]
+struct PlayerRequests {
+    requests: Vec<ServerRequest>,
+}
+
+impl ServerHooks for PlayerRequests {
+    fn server_requests(&mut self, _world: &mut World, requests: Vec<ServerRequest>) {
+        self.requests.extend(requests);
+    }
+}
+
+/// What `FClientShipGameobj`'s `IObjAffect` slots send the local server
+/// for the requests the player's ship's behaviour made, in order
+/// (`client_gameobj.cpp:3865-3958`): `slot_5c`'s `IServer::RequestEvent`
+/// (the type, the ship, the target, the second id, the flag), `slot_60`'s
+/// `RequestCancel` (the type, the ship, the target, the argument),
+/// `go_tradelane`'s `GoTradelane` (the ship, both rings, the fast exit) and
+/// `stop_tradelane`'s `StopTradelane` (the ship, the entrance ring, the
+/// exit ring). The world already made the ship's part (the callback kept,
+/// the lane action, the behaviour's own lane event). The other requests
+/// (the shots, the changes and the content reports) are not sent: the
+/// shared world already holds what they change (D1728).
+pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServer> {
+    let id = |h: ObjHandle| world.get(h).map_or(0, |o| o.simple.id);
+    let mut out = Vec::new();
+    for r in requests {
+        match *r {
+            ServerRequest::Request {
+                ship,
+                kind,
+                target,
+                second,
+                flag,
+            } => out.push(ToServer::Client(ClientMessage::RequestEvent(
+                RequestEvent {
+                    event_type: kind as u8,
+                    arg1: id(ship),
+                    arg2: target,
+                    arg3: second,
+                    field_10: flag as u8,
+                },
+            ))),
+            ServerRequest::Cancel {
+                ship,
+                kind,
+                target,
+                arg,
+            } => out.push(ToServer::Client(ClientMessage::RequestCancel(
+                RequestCancel {
+                    event_type: kind as u8,
+                    arg1: id(ship),
+                    arg2: target,
+                    field_0c: arg as u8,
+                },
+            ))),
+            ServerRequest::GoTradeLane {
+                ship,
+                entrance,
+                exit,
+                fast_exit,
+                ..
+            } => out.push(ToServer::Common(CommonMessage::GoTradeLane(GoTradeLane {
+                object_id: id(ship),
+                tradelane_ring1: entrance,
+                tradelane_ring2: exit,
+                field_0c: u8::from(fast_exit),
+            }))),
+            ServerRequest::StopTradeLane {
+                ship,
+                entrance,
+                exit,
+            } => out.push(ToServer::Common(CommonMessage::StopTradeLane(
+                StopTradeLane {
+                    ship_id: id(ship),
+                    tradelane_ring1: entrance,
+                    tradelane_ring2: exit,
+                },
+            ))),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// `ClientObjDb_UpdateAll(dt)` in single player: buckets 1, 3, 4, 5 and 6,
 /// the solars, then 10, 7, 8 and 9, each in link order. `player` is the
-/// connection id (`GetPlayerConnectionId`).
-pub fn update_all(world: &mut World, objects: &ClientObjects, player: u32, dt: f32) {
+/// connection id (`GetPlayerConnectionId`). The requests the updates'
+/// behaviour ticks made of the server come back, in order, as the
+/// messages [`server_messages`] makes of them.
+pub fn update_all(
+    world: &mut World,
+    objects: &ClientObjects,
+    player: u32,
+    dt: f32,
+) -> Vec<ToServer> {
+    let mut hooks = PlayerRequests::default();
     let order = FIRST
         .into_iter()
         .chain([ClientObjectKind::Solar])
@@ -94,16 +192,19 @@ pub fn update_all(world: &mut World, objects: &ClientObjects, player: u32, dt: f
                 .filter(|o| o.kind != game_sim::object::ObjectKind::DynamicAsteroid)
                 .map(|o| o.simple.owner_player);
             if let Some(flags) = single_player_flags(kind, owner, player) {
-                world.update_object(h, dt, flags);
+                world.update_object_hooked(h, dt, flags, &mut hooks);
             }
         }
     }
+    server_messages(world, &hooks.requests)
 }
 
 /// The simulation half of `UpdateSpaceState` in single player: the object
 /// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
 /// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
-/// order. The collision reports for the local server are returned.
+/// order. What the player's objects send the local server is returned:
+/// the behaviour ticks' requests ([`update_all`]), then the collision
+/// reports.
 pub fn simulate(
     world: &mut World,
     objects: &ClientObjects,
@@ -111,12 +212,17 @@ pub fn simulate(
     player: u32,
     dt: f32,
     hits: &mut FrameHits,
-) -> Vec<ClientMessage> {
-    update_all(world, objects, player, dt);
+) -> Vec<ToServer> {
+    let mut out = update_all(world, objects, player, dt);
     world.update_anim(dt);
     world.step_physics(system, dt);
     world.move_beams(system, dt);
-    process_collisions(world, system, hits)
+    out.extend(
+        process_collisions(world, system, hits)
+            .into_iter()
+            .map(ToServer::Client),
+    );
+    out
 }
 
 /// `ClientObjDb_ProcessCollisions` in single player: the system's contacts
@@ -331,6 +437,84 @@ pub const UPDATE_DUMB: u32 = update_flags::UPDATE_DUMB;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PT39: the requests the player's ship's behaviour makes of the server
+    /// reach it as the C++ client's `IServer` calls, in order, with the
+    /// ship's id; the requests whose work the shared world already holds
+    /// are not sent.
+    #[test]
+    fn the_players_ship_requests_go_to_the_server_as_its_client_sends_them() {
+        use crate::tradelane::tests as lanes;
+        let mut objects = ClientObjects::default();
+        let mut world = lanes::world();
+        let [r1, r2, _] = lanes::RINGS;
+        let (_, h) = lanes::ship(&mut world, &mut objects, 11, 100.0);
+        let mut hooks = PlayerRequests::default();
+        let requests = vec![
+            ServerRequest::Request {
+                ship: h,
+                kind: 2,
+                target: r1,
+                second: r2,
+                flag: 1,
+            },
+            ServerRequest::GoTradeLane {
+                ship: h,
+                entrance: r1,
+                exit: r2,
+                fast_exit: true,
+                speed: 2.5,
+            },
+            ServerRequest::Fired {
+                ship: h,
+                aim: None,
+                results: Vec::new(),
+                guided: Vec::new(),
+            },
+            ServerRequest::StopTradeLane {
+                ship: h,
+                entrance: r1,
+                exit: r2,
+            },
+            ServerRequest::Cancel {
+                ship: h,
+                kind: 0,
+                target: r1,
+                arg: -1,
+            },
+        ];
+        hooks.server_requests(&mut world, requests);
+        let out = server_messages(&world, &hooks.requests);
+        assert_eq!(
+            out,
+            vec![
+                ToServer::Client(ClientMessage::RequestEvent(RequestEvent {
+                    event_type: 2,
+                    arg1: 11,
+                    arg2: r1,
+                    arg3: r2,
+                    field_10: 1,
+                })),
+                ToServer::Common(CommonMessage::GoTradeLane(GoTradeLane {
+                    object_id: 11,
+                    tradelane_ring1: r1,
+                    tradelane_ring2: r2,
+                    field_0c: 1,
+                })),
+                ToServer::Common(CommonMessage::StopTradeLane(StopTradeLane {
+                    ship_id: 11,
+                    tradelane_ring1: r1,
+                    tradelane_ring2: r2,
+                })),
+                ToServer::Client(ClientMessage::RequestCancel(RequestCancel {
+                    event_type: 0,
+                    arg1: 11,
+                    arg2: r1,
+                    field_0c: 0xff,
+                })),
+            ]
+        );
+    }
 
     #[test]
     fn single_player_updates_only_the_players_own_and_beams() {
