@@ -1,6 +1,9 @@
 // Author: Giperion.
 
 #include "cli_nebula.h"
+
+#include <vector> // Oracle instrumentation (D1724)
+#include "oracle_json.h" // Oracle instrumentation (P0.5)
 #include "oracle_mode.h" // Oracle instrumentation (P0.5)
 
 #include "cli_projectile_fx.h" // CliEffectCompanionArmStop / CliEffectCompanionClear (+0xe4)
@@ -2090,9 +2093,57 @@ void FNebulaEffect::DrawFogOverlay(void* Camera)
         LightningDraw(reinterpret_cast<float*>(B + 0x100), Camera);
 }
 
+namespace
+{
+    // Oracle instrumentation (D1724): what one nebula's exterior pass drew, for the "nebext"
+    // record DrawBoltsPass writes -- DrawFogShell resets it, NebulaUpdateBoltCamera keeps the
+    // fill sheets' alphas, NebulaDrawBolts whether the zone was in view and each bolt it drew.
+    struct FOracleNebulaExterior
+    {
+        bool bSheets = false;
+        float FaceA = 0.0f;
+        float FaceB = 0.0f;
+        bool bInView = false;
+        std::vector<float> Bolts; // x, y, z, radius, alpha per bolt
+    };
+    FOracleNebulaExterior G_OracleNebExt;
+
+    void OracleOnNebulaExterior(FNebulaEffect* Nebula)
+    {
+        if (!OracleModeActive())
+            return;
+        unsigned char* const B = reinterpret_cast<unsigned char*>(Nebula);
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "nebext");
+        J.Uint("zone", Nebula->Zone != nullptr ? Nebula->Zone->GetId() : 0u);
+        J.Float("fade", *reinterpret_cast<float*>(B + 0x294));
+        if (G_OracleNebExt.bSheets)
+        {
+            float const Faces[2] = {G_OracleNebExt.FaceA, G_OracleNebExt.FaceB};
+            J.FloatArray("sheets", Faces, 2);
+        }
+        else
+            J.Null("sheets");
+        J.Bool("in_view", G_OracleNebExt.bInView);
+        J.BeginArray("bolts");
+        for (size_t I = 0; I + 5 <= G_OracleNebExt.Bolts.size(); I += 5)
+        {
+            J.BeginObject(nullptr);
+            J.FloatArray("pos", &G_OracleNebExt.Bolts[I], 3);
+            J.Float("r", G_OracleNebExt.Bolts[I + 3]);
+            J.Float("a", G_OracleNebExt.Bolts[I + 4]);
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleSceneRecord(J.Finish());
+    }
+}
+
 void FNebulaEffect::DrawFogShell(void* Camera)
 {
     FNebulaEffect* const This = this;
+    G_OracleNebExt = FOracleNebulaExterior(); // Oracle instrumentation (D1724)
     // (thiscall, RET 4), 0x00508cf0..0x00508dfa. No test of `this`, Camera,
     // the MaterialBatcher or the Pipeline.
     if (This->FlagLoaded == 0)
@@ -2172,6 +2223,7 @@ void FNebulaEffect::DrawBoltsPass(void* Camera)
     Win3DSetDepthWrite(1);
     Win3DEnable(kWin3DDepthTest);
     Win3DDisable(0xb60); // GL_FOG — Win3D may warn; listing keeps the call
+    OracleOnNebulaExterior(This); // Oracle instrumentation (D1724)
 }
 
 void FNebulaEffect::DrawExclusionShell(void* Camera)
@@ -3386,6 +3438,10 @@ void NebulaUpdateBoltCamera(FNebulaEffect* Nebula, float CamX, float CamY, float
     NebulaSheetEdge(Zone, EdgeB);
     // column 1 *= float(Size.y * 1.15f) (the routine).
     NebulaScaleVec3(Col1, Size.y * 1.15f);
+    // Oracle instrumentation (D1724): the sheets' alphas.
+    G_OracleNebExt.bSheets = true;
+    G_OracleNebExt.FaceA = FaceA;
+    G_OracleNebExt.FaceB = FaceB;
 
     // lighting off, culling off, depth write off, depth test off,
     // blending on, the fill shape's texture (the routine, frame 0), blend (5, 6), quads.
@@ -3495,6 +3551,7 @@ void NebulaDrawBolts(FNebulaEffect* Nebula, void* Camera)
         float const ZoneRadius = Nebula->Zone->GetRadius();
         if (static_cast<unsigned short>(Cam->ClassifySphere(Center, ZoneRadius)) < 3)
             return;
+        G_OracleNebExt.bInView = true; // Oracle instrumentation (D1724)
     }
 
     // back-to-front bubble sort while +0x54 is above 1.15f, by squared
@@ -3706,6 +3763,13 @@ void NebulaDrawBolts(FNebulaEffect* Nebula, void* Camera)
             Win3DColor4f(Cr, Cg, Cb, A);
         else
             Win3DColor3f(Cr * A, Cg * A, Cb * A);
+
+        // Oracle instrumentation (D1724): the bolt drawn.
+        G_OracleNebExt.Bolts.push_back(P[0]);
+        G_OracleNebExt.Bolts.push_back(P[1]);
+        G_OracleNebExt.Bolts.push_back(P[2]);
+        G_OracleNebExt.Bolts.push_back(R);
+        G_OracleNebExt.Bolts.push_back(A);
 
         // four corners, P+Q+H, P+Q-H, P-Q-H, P-Q+H.
         FTexShape const* const Shape = *reinterpret_cast<FTexShape* const*>(Seg + 4);

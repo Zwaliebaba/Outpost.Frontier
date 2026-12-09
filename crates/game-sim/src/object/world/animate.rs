@@ -194,6 +194,58 @@ impl World {
         (states, any)
     }
 
+    /// `IObjRW`'s `activate(on, index)` as the object's class answers it:
+    /// `CSolar::activate` for a solar, else [`Self::activate_docking_point`]
+    /// (`CEqObj::activate`). A system gate sets its `GateAnimDirection`
+    /// whatever the index (the reference only logs an index other than 0)
+    /// and answers whether the direction changed; a lane ring answers
+    /// [`ActivateResult::Changed`] and keeps nothing, so every activation
+    /// of a ring (a lane granted or released for a ship, the ship's id as
+    /// the index) is told to the players; any other solar is an equipped
+    /// object's.
+    pub fn activate_object(&mut self, h: ObjHandle, on: bool, index: u32) -> ActivateResult {
+        if let Some(o) = self.objects.get(h)
+            && let KindData::Solar(_) = &o.data
+        {
+            let type_bits = o.simple.type_bits;
+            if crate::object::solar::is_system_gate(type_bits) {
+                return match self.activate_gate(h, on) {
+                    Some(true) => ActivateResult::Changed,
+                    Some(false) => ActivateResult::NoChange,
+                    None => ActivateResult::Failed,
+                };
+            }
+            if crate::object::solar::is_lane_ring(type_bits) {
+                return ActivateResult::Changed;
+            }
+        }
+        match usize::try_from(index) {
+            Ok(at) => self.activate_docking_point(h, on, at),
+            Err(_) => ActivateResult::Failed,
+        }
+    }
+
+    /// `get_activate_state` as the object's class answers it:
+    /// `CSolar::get_activate_state` for a solar (a system gate: its
+    /// `GateAnimDirection` alone; a lane ring: nothing, and false), else
+    /// [`Self::docking_activate_state`] (`CEqObj::get_activate_state`).
+    #[must_use]
+    pub fn activate_state(&self, h: ObjHandle) -> (Vec<bool>, bool) {
+        if let Some(o) = self.objects.get(h)
+            && let KindData::Solar(solar) = &o.data
+        {
+            let type_bits = o.simple.type_bits;
+            if crate::object::solar::is_system_gate(type_bits) {
+                let open = solar.gate_anim_direction;
+                return (vec![open], open);
+            }
+            if crate::object::solar::is_lane_ring(type_bits) {
+                return (Vec::new(), false);
+            }
+        }
+        self.docking_activate_state(h)
+    }
+
     /// `CEqObj::update_docking_animations`: every docking point with a
     /// playback opens or closes as it is active or not
     /// ([`anim::update_dock_point`]); each start notifies `DockAnimEnded`

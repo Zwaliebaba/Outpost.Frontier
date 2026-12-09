@@ -6,6 +6,7 @@ pub mod billboards;
 pub mod clouds;
 pub mod dust;
 pub mod entry;
+pub mod exterior;
 pub mod fields;
 pub mod gate_tunnel;
 pub mod nebula;

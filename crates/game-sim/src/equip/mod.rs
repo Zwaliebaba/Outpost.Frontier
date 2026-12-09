@@ -636,9 +636,11 @@ impl Equip {
         false
     }
 
-    /// `IsFunctioning`: active, not disabled, not destroyed; the engine
-    /// also needs its controller and a nozzle or an indestructible
-    /// archetype (`CEEngine::IsFunctioning`).
+    /// `IsFunctioning` (virtual): active, not disabled, not destroyed; the
+    /// engine also needs its controller and a nozzle or an indestructible
+    /// archetype (`CEEngine::IsFunctioning`), and the shield must be online
+    /// (`CEShield::IsFunctioning`'s `bOnline`, cleared when it is drained
+    /// or knocked offline).
     #[must_use]
     pub fn is_functioning(&self, weapons_offline: bool) -> bool {
         let base = self.is_active() && !self.is_disabled(weapons_offline) && !self.is_destroyed();
@@ -646,6 +648,7 @@ impl Equip {
             EquipKind::Engine(engine) => {
                 base && engine.controller_enabled && engine.has_nozzle_or_indestructible()
             }
+            EquipKind::Shield(shield) => base && shield.online,
             _ => base,
         }
     }

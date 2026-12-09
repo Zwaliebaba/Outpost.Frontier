@@ -172,6 +172,17 @@ pub trait OracleHost {
         let _ = arg;
         Err("not ported yet".into())
     }
+    /// `DoSelect(nickname)` (PT10, o1d): the select-target command 0x1c
+    /// for the object with the nickname's id, as the contact list's
+    /// `SelectEntry` sends a row's; the note gives the id.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn select(&mut self, nickname: &str) -> Result<String, String> {
+        let _ = nickname;
+        Err("not ported yet".into())
+    }
     /// The gates the last successful `command` left (`DoCommand`'s
     /// `cmdgates` record, written after its dispatches), taken once.
     fn take_cmd_gates(&mut self) -> Option<CmdGates> {
@@ -988,6 +999,12 @@ impl OracleScript {
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
+            "select" => {
+                if rest.is_empty() {
+                    return Err("usage: select <nickname>".into());
+                }
+                return host.select(rest);
+            }
             // PT10: the label waits for the end of `OracleFrameTick`, where
             // the client hands it to the server.
             "destroy" => {
@@ -1260,6 +1277,13 @@ mod tests {
         fn click(&mut self, spec: &str) -> Result<String, String> {
             self.calls.push(format!("click {spec}"));
             Ok("press=1 release=0".into())
+        }
+        fn select(&mut self, nickname: &str) -> Result<String, String> {
+            self.calls.push(format!("select {nickname}"));
+            Ok(format!(
+                "id={}",
+                neuron_core::id::create_id(nickname.as_bytes())
+            ))
         }
         fn set_pending_state(&mut self, id: u32) {
             self.pending = Some(id);
@@ -1664,6 +1688,27 @@ mod tests {
                 .filter(|l| l.contains(r#""rec":"destroy""#))
                 .count(),
             2
+        );
+    }
+
+    /// `DoSelect`: a nickname goes to the host, whose note gives the id;
+    /// none is a usage error the host never sees.
+    #[test]
+    fn a_select_line_hands_its_nickname_to_the_host() {
+        let script = "select\nselect he01_Trade_Lane_Ring_34\nwait 1\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        assert_eq!(h.calls, ["select he01_Trade_Lane_Ring_34"]);
+        let id = neuron_core::id::create_id(b"he01_Trade_Lane_Ring_34");
+        assert_eq!(
+            s.session()[1..3],
+            [
+                r#"{"frame":1,"rec":"script","line":1,"text":"select","ok":false,"note":"usage: select <nickname>"}"#.to_string(),
+                format!(
+                    r#"{{"frame":1,"rec":"script","line":2,"text":"select he01_Trade_Lane_Ring_34","ok":true,"note":"id={id}"}}"#
+                ),
+            ]
         );
     }
 
