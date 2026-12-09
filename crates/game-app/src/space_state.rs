@@ -267,6 +267,11 @@ where
     if system == 0 {
         return None;
     }
+    // `SetPlayerStarSystemIdbaseline(G_PendingJumpSystem)`, between the
+    // leave and the entry (nothing in them reads it).
+    if let Some(r) = link.receiver.login.selected.as_mut() {
+        r.system_id = system;
+    }
     let ship_id = link.receiver.player.character_id;
     let ship = link
         .receiver
@@ -1008,16 +1013,17 @@ fn star_sys_music(
     app.music_change = music.update(&frame, hostile);
 }
 
-/// `GetPlayerStarSystemIdbaseline`: the selected character's system, 0
-/// when it is in a base (`ApplyCharacterSelectEquipFields`).
+/// `GetPlayerStarSystemIdbaseline`: the player's system
+/// (`G_PlayerStarSystemId`), which the selected character's record holds:
+/// the character select and every `SetPlayerBaseIdbaseline` of a base set
+/// it to the base's system ([`crate::receiver::set_player_base`]), a jump
+/// to the new one.
 pub(crate) fn player_system<T>(link: &ClientLink<T>) -> u32 {
-    link.receiver.login.selected.as_ref().map_or(0, |r| {
-        if r.base_id & 0x3fff_ffff != 0 {
-            0
-        } else {
-            r.system_id
-        }
-    })
+    link.receiver
+        .login
+        .selected
+        .as_ref()
+        .map_or(0, |r| r.system_id)
 }
 
 fn no_answer<T>(link: &mut ClientLink<T>) -> SpaceEntry {
@@ -2933,6 +2939,32 @@ mod tests {
             -5000.0,
             "the second object's pose before its script starts"
         );
+    }
+
+    /// `GetPlayerStarSystemIdbaseline` returns the player's system at a
+    /// base too (the base's, which `SetPlayerBaseIdbaseline` set), and a
+    /// jump records its new system (`space_state.cpp:812`).
+    #[test]
+    fn the_players_system_is_kept_at_a_base_and_follows_a_jump() {
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(true));
+        link.receiver.login.selected = Some(CharacterRecord {
+            base_id: 7,
+            system_id: 9,
+            ..CharacterRecord::default()
+        });
+        assert_eq!(player_system(&link), 9, "the base's system");
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        link.receiver.player.pending_jump_system = 5;
+        let mut fields = crate::environment::entry::EntryFields::default();
+        assert_eq!(
+            process_pending_system_switch(&mut link, &mut world, &mut fields),
+            Some(5)
+        );
+        assert_eq!(player_system(&link), 5, "the jump's system");
     }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set
