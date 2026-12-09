@@ -2048,6 +2048,10 @@ namespace
             // the reaction, 4 an obstacle) and +0x22C the goal.
             int PathfindFlags[2];
             float PathfindGoal[3];
+            // The steering engine (CShip +0x230, o1b's lane-ring goto): bControllerEnabled,
+            // bActive and AxisThrottle, the inputs of its do_simulation_controller torque.
+            int SteeringFlags[2];
+            float SteerAxis[3];
             FOracleAiFollower Follower;
         };
         static std::map<unsigned int, FKey> Last;
@@ -2121,6 +2125,11 @@ namespace
                 Row.PathfindGoal[1] = Manager->Pathfind->Field_22C.y;
                 Row.PathfindGoal[2] = Manager->Pathfind->Field_22C.z;
             }
+            Row.SteeringFlags[0] = Ship->Steering.bControllerEnabled ? 1 : 0;
+            Row.SteeringFlags[1] = Ship->Steering.bActive ? 1 : 0;
+            Row.SteerAxis[0] = Ship->Steering.AxisThrottle.x;
+            Row.SteerAxis[1] = Ship->Steering.AxisThrottle.y;
+            Row.SteerAxis[2] = Ship->Steering.AxisThrottle.z;
             OracleAiReadFollower(Manager, Row.Follower);
             Rows.push_back(Row);
         }
@@ -2169,6 +2178,11 @@ namespace
             J.Int(nullptr, Row.PathfindFlags[1]);
             J.EndArray();
             J.FloatArray("pf_goal", Row.PathfindGoal, 3);
+            J.BeginArray("steering");
+            J.Int(nullptr, Row.SteeringFlags[0]);
+            J.Int(nullptr, Row.SteeringFlags[1]);
+            J.EndArray();
+            J.FloatArray("steer_axis", Row.SteerAxis, 3);
             FOracleAiFollower const& F = Row.Follower;
             J.BeginArray("order");
             J.Uint(nullptr, F.OrderObjectId);

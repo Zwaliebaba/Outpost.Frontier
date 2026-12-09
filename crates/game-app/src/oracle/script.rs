@@ -387,6 +387,11 @@ pub struct AiRow {
     pub pathfind: [i32; 2],
     /// Its goal (`+0x22C`).
     pub pf_goal: [f32; 3],
+    /// The steering engine (`CShip` +0x230, o1b's lane-ring goto): its
+    /// controller enabled and `bActive`.
+    pub steering: [i32; 2],
+    /// Its axis throttle.
+    pub steer_axis: [f32; 3],
     /// The formation follower's lane state (`OracleAiReadFollower`, PT53).
     pub follower: AiFollower,
 }
@@ -737,6 +742,12 @@ impl OracleScript {
             }
             j.end_array();
             j.float_array("pf_goal", &row.pf_goal);
+            j.begin_array("steering");
+            for v in row.steering {
+                j.item_int(v);
+            }
+            j.end_array();
+            j.float_array("steer_axis", &row.steer_axis);
             let f = &row.follower;
             j.begin_array("order");
             for word in f.order {
@@ -1253,6 +1264,8 @@ mod tests {
             motion: [0.0; 5],
             pathfind: [2, 1],
             pf_goal: [0.0; 3],
+            steering: [1, 1],
+            steer_axis: [0.0, 0.5, 0.0],
             follower: AiFollower {
                 order: [0, 0, 0, 0, 0],
                 flags: [0; 5],
@@ -1326,7 +1339,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"motion_state":1,"motion":["00000000","00000000","00000000","00000000","00000000"],"pathfind":[2,1],"pf_goal":["00000000","00000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000","dirty":[0,0,0,0,0,0,3,2,1],"lane_src":3,"notify":[1,0]}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"motion_state":1,"motion":["00000000","00000000","00000000","00000000","00000000"],"pathfind":[2,1],"pf_goal":["00000000","00000000","00000000"],"steering":[1,1],"steer_axis":["00000000","3f000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000","dirty":[0,0,0,0,0,0,3,2,1],"lane_src":3,"notify":[1,0]}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };

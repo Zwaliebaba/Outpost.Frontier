@@ -91,6 +91,15 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
                 m.pathfind.field_22c.y,
                 m.pathfind.field_22c.z,
             ],
+            steering: [
+                i32::from(ship.flight.steering.controller_enabled),
+                i32::from(ship.flight.steering.active),
+            ],
+            steer_axis: [
+                ship.flight.steering.axis_throttle.x,
+                ship.flight.steering.axis_throttle.y,
+                ship.flight.steering.axis_throttle.z,
+            ],
             follower: follower(world, h, manager),
         });
     }
