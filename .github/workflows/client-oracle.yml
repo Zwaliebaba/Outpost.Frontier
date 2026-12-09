@@ -58,7 +58,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t' || '' }}
 
 jobs:
   client:
@@ -180,6 +180,8 @@ jobs:
         #          s2 left is put back afterwards, so l1 and the runs after it start from it
         #   ng1    new_game_opening.txt from bp1's starting user folder: NEW GAME's opening scene,
         #          a shot every 120 frames to the first base (PT9), for the port run port-ng1
+        #   ng1t   ng1 again from the same folder at the owner's options (owner_perf_options.ini),
+        #          for the port run port-ng1t (PT9: the owner's hang after the opening's attack)
         #   bp1o   basic_play.txt again from bp1's starting user folder at the owner's options
         #          (tests/fixtures/owner_perf_options.ini), for the port run port-bp1o (D1435)
         #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
@@ -377,6 +379,14 @@ jobs:
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
           $result += RunOracle 'ng1' 'new_game_opening.txt' 'none' 600
+          # ng1t: the same opening from the same folder at the owner's options
+          # (tests/fixtures/owner_perf_options.ini, as bp1o and o3 take it), for port-ng1t: PT9's
+          # hang in the owner's play, which ng1 at the oracle's options does not show.
+          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
+          $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+          $result += RunOracle 'ng1t' 'new_game_opening.txt' 'none' 600
+          $script:perfFile = $null
           # load_game.txt loads the newest save, the first base s2 left: bp1's saves go.
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\oracle-out\s2\user" $user -Recurse -Force
@@ -1045,7 +1055,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300; 'port-ng1t' = 300 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

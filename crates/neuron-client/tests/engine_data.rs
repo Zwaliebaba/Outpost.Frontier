@@ -1074,6 +1074,155 @@ fn the_engine_plays_the_sound_tables_through_the_sound_tick() {
     );
 }
 
+/// PT58, decision O74: the player's voice profile `rellan_voice` finds its
+/// archive (`AUDIO/rellan_voice.utf`, renamed from `trent_voice.utf`) and
+/// every one of its lines is an entry of it under the renamed message's
+/// hash: Mission 1's `DX_M01_0105_RELLAN` and `DX_M01_0110_RELLAN` play.
+#[test]
+fn the_players_voice_lines_play_from_their_archive() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("AUDIO").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let _ = engine.load_sound_tables();
+
+    let id = neuron_core::id::create_id(b"rellan_voice");
+    assert_eq!(id, 0x8841_bc8f, "the voice the server sends for the player");
+    let profile = engine
+        .client_sound()
+        .voices
+        .get(id)
+        .expect("the rellan_voice profile");
+    assert_eq!(
+        profile.utf_path.as_deref(),
+        Some(&b"audio\\rellan_voice.utf"[..]),
+        "the profile finds its archive"
+    );
+    let messages: Vec<u32> = profile.messages.keys().copied().collect();
+    assert_eq!(messages.len(), 226);
+
+    for name in [&b"DX_M01_0105_RELLAN"[..], b"DX_M01_0110_RELLAN"] {
+        let line = engine
+            .voice_line(b"rellan_voice", Some(name))
+            .expect("a line of the profile");
+        assert!(engine.play_sound(line), "{}", String::from_utf8_lossy(name));
+        let info = engine.sound_info(line).expect("its mixer archetype");
+        assert!(info.duration_ms > 500, "{info:?}");
+    }
+    let mut silent = Vec::new();
+    for msg in messages {
+        let line = engine
+            .client_sound()
+            .voice_line(id, msg)
+            .map(neuron_client::engine::SoundId)
+            .expect("a line of the profile");
+        if !engine.play_sound(line) {
+            silent.push(msg);
+        }
+    }
+    assert!(silent.is_empty(), "lines with no entry: {silent:x?}");
+}
+
+/// PT58, decision O74: no `.ini` or `.thn` of the data names a voice line by
+/// its spelling before the rebrand: each renamed `rellan_voice` message's
+/// old name (`Rellan` read as `Trent`) is no whole token of any of them.
+#[test]
+fn no_data_names_the_players_old_voice_lines() {
+    let data = outdir().join("data");
+    let audio = data.join("AUDIO");
+    if !audio.is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mut old = std::collections::HashSet::new();
+    for entry in fs::read_dir(&audio).expect("AUDIO") {
+        let path = entry.expect("an entry").path();
+        let name = path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !(name.starts_with("voices_") && name.ends_with(".ini")) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&fs::read(&path).expect("a voice file")).into_owned();
+        for line in text.lines() {
+            let line = line.split(';').next().unwrap_or_default().trim();
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            let lower = value.to_ascii_lowercase();
+            if key.trim().eq_ignore_ascii_case("msg")
+                && let Some(at) = lower.find("rellan")
+            {
+                old.insert(format!("{}trent{}", &lower[..at], &lower[at + 6..]).into_bytes());
+            }
+        }
+    }
+    assert_eq!(old.len(), 226, "the renamed lines");
+    let token = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut hits = Vec::new();
+    let mut stack = vec![data];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase());
+            if !matches!(ext.as_deref(), Some("ini" | "thn")) {
+                continue;
+            }
+            let bytes = fs::read(&path).expect("a file").to_ascii_lowercase();
+            let mut from = 0;
+            while let Some(at) = bytes[from..].windows(5).position(|w| w == b"trent") {
+                let at = from + at;
+                let mut start = at;
+                while start > 0 && token(bytes[start - 1]) {
+                    start -= 1;
+                }
+                let mut end = at + 5;
+                while end < bytes.len() && token(bytes[end]) {
+                    end += 1;
+                }
+                if old.contains(&bytes[start..end]) {
+                    hits.push(format!(
+                        "{}: {}",
+                        path.display(),
+                        String::from_utf8_lossy(&bytes[start..end])
+                    ));
+                }
+                from = end;
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:#?}");
+}
+
 /// A camera 6000 units out on +z, looking down -z, that sees the planet.
 struct Far;
 

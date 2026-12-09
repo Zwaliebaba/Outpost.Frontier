@@ -1365,7 +1365,7 @@ impl ClientReceiver {
                     .and_then(|h| world.as_deref()?.get(h))
                     .and_then(|o| o.equipped.as_deref())
                     .map_or(0, |e| e.docking_point_base);
-                self.enter_base_from_dock(base);
+                self.enter_base_from_dock(base, world.as_deref());
             } else if let Some(o) = ship_handle.and_then(|h| world.as_deref_mut()?.get_mut(h)) {
                 o.simple.owner_player = self.login.connection_id;
             }
@@ -1393,17 +1393,18 @@ impl ClientReceiver {
     /// (`SetPlayerBaseIdbaseline`), its location 0
     /// (`SetPlayerFactionScratchbaseline`) and the space state's next
     /// state 4.
-    fn enter_base_from_dock(&mut self, base: u32) {
-        self.set_player_base(base);
+    fn enter_base_from_dock(&mut self, base: u32, world: Option<&World>) {
+        self.set_player_base(base, world);
         self.player.space_next_state = 4;
     }
 
     /// `SetPlayerBaseIdbaseline(base)` and
     /// `SetPlayerFactionScratchbaseline(0)`: the selected character's base
-    /// and location, which the base state reads.
-    pub fn set_player_base(&mut self, base: u32) {
+    /// and location, which the base state reads, and for a base the
+    /// player's star system, the base's (PT9; see [`set_player_base`]).
+    pub fn set_player_base(&mut self, base: u32, world: Option<&World>) {
         if let Some(r) = self.login.selected.as_mut() {
-            r.base_id = base;
+            set_player_base(r, base, world);
             r.location_id = 0;
         }
     }
@@ -3278,6 +3279,34 @@ fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
         r(f64::from(far_y) + f64::from(position[1])),
         r(-f64::from(m[2][2]) * FAR_SCALE + f64::from(position[2])),
     )
+}
+
+/// `SetPlayerBaseIdbaseline(base)` on a character record
+/// (`character_select_equip.cpp:468`): the base, and for an id with any of
+/// the low 30 bits set its system (`Universe::get_base(base)->SystemId`)
+/// as the player's star system. The client steps the physics of that
+/// system once in space, so a base the player lands at in another system
+/// than the one it started in (NEW GAME's opening, then Manhattan) moves
+/// it there (PT9). Without the world's universe (multiplayer, P5.10) the
+/// system stays.
+pub fn set_player_base(
+    record: &mut game_sim::protocol::to_client::CharacterRecord,
+    base: u32,
+    world: Option<&World>,
+) {
+    record.base_id = base;
+    if base & 0x3fff_ffff == 0 {
+        return;
+    }
+    if let Some(system) = world.and_then(|w| base_system(w, base)) {
+        record.system_id = system;
+    }
+}
+
+/// A base's star system (`Universe::IBase::SystemId`).
+#[must_use]
+pub fn base_system(world: &World, base: u32) -> Option<u32> {
+    world.data().universe.bases.get(&base).map(|b| b.system)
 }
 
 #[cfg(test)]
