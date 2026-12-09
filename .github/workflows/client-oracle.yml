@@ -55,7 +55,10 @@ env:
   # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o2 port-o3 port-r1 port-sn1 port-ng1' || '' }}
+  # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
+  # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
+  # a PT10 branch that needs them asks the conductor for a dispatch.
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1' || '' }}
 
 jobs:
   client:
@@ -222,7 +225,8 @@ jobs:
         # c and d tell which per-user state makes the first run's extra login response.
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
         # 70 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on through the bar and M01A's launch (about 570 s more).
-        # 85 (PT10, 2026-12-08): 63 in run 48052034545 with o1b, before o1c's 9400 frames.
+        # 85 (PT10, 2026-12-08): 63 in run 48052034545 with o1b; 62 in run 48091902289 with o1b and
+        # o1c's 9400 frames (o1c 319 s), which o1c's version 3 cuts to about 3400.
         timeout-minutes: 85
         shell: pwsh
         run: |
@@ -581,9 +585,13 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\user-after-o1" $user -Recurse -Force
           $result += RunOracle 'o1b' 'mission_fight.txt' 'none' 600
           # o1c (PT10): Mission 1A from the w_tutorialsave autosave (Act_Save 32010) o1b writes at the
-          # first trade lane's end, to the mission's end; from the folder o1b leaves. Fifteen
-          # minutes: about 9400 frames.
-          $result += RunOracle 'o1c' 'mission_convoy.txt' 'none' 900
+          # first trade lane's end, to 600 frames past the pirate ambush; from the folder o1b leaves.
+          # Ten minutes: about 3400 frames.
+          $result += RunOracle 'o1c' 'mission_convoy.txt' 'none' 600
+          # o1d (PT10): the same start as o1c (o1c writes no save), past the ambush with the oracle's
+          # `destroy pirates` every 60 frames (decision O73) to Mission 1A's end. Fifteen minutes:
+          # about 9200 frames.
+          $result += RunOracle 'o1d' 'mission_pirates.txt' 'none' 900
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\user-before-o1b" $user -Recurse -Force
           # FreeSave (sn1, D2023): the base's save with no story mission (StoryInfo Mission =
@@ -1037,7 +1045,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
@@ -1088,8 +1096,9 @@ jobs:
             # port-o2 (Juni clicked early, PT2: about 5300 frames) and port-o3 (the owner's
             # sequence, about 4600) get 30.
             # port-o1b (PT10: M01A from the saveit autosave to w_tutorialsave, about 6300 frames) gets 45;
-            # port-o1c (from w_tutorialsave to the mission's end, about 9400 frames) gets 50.
-            $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -in 'port-o2', 'port-o3') { 1800000 } elseif ($name -eq 'port-o1b') { 2700000 } elseif ($name -eq 'port-o1c') { 3000000 } else { 720000 }
+            # port-o1c (from w_tutorialsave to 600 frames past the ambush, about 3400 frames) gets 25.
+            # port-o1d (from w_tutorialsave past the ambush to the mission's end, about 9200 frames) gets 50.
+            $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -in 'port-o2', 'port-o3') { 1800000 } elseif ($name -eq 'port-o1b') { 2700000 } elseif ($name -eq 'port-o1c') { 1500000 } elseif ($name -eq 'port-o1d') { 3000000 } else { 720000 }
             if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
