@@ -11,20 +11,18 @@
 # (tm_wave2pt1, dst_wave2pt2, tm_TLbreak_spawn, d_wave3) end as they come and Cnd_Destroyed fires;
 # MissionCloseButton is clicked (a click that finds no pop-up only notes "not found") and a tree
 # dumped every 300 frames, to f9222. Version 1 was a discovery run: in the C++ the player never
-# took the Pittsburgh lane, so tlx_p1_pitts_good (Cnd_TLExited Player, he01_Trade_Lane_Ring_36,
-# m01a.ini:3099; active from f4239) never fired and the mission failed at f6510. Version 2
-# (2026-12-09) selects he01_Trade_Lane_Ring_34 at f4242 with the oracle's `select` (the contact
-# list showed no row for it) and docks with it at f4302 (USER_MANEUVER_DOCK enters the lane), a
-# tree `o1d-lane` after the command. In the C++ (#717's run 48223370809) the dock was granted at
-# f4627 but the player never entered the lane: the convoy rode Ring_34 from f4240 and was cut there
-# at f4657 (tlx_t1_pitts at f4660), and Mission 1A ended at f7111. Version 3 docks again after the
-# cut, the select 60 frames before each dock (the port applies a selection after the frame's
-# maneuver commands): Ring_34 at f4782, f5082, f5382 and f5682, Ring_35 once at f5202, each with a
-# tree `o1d-dock34a` to `o1d-dock34d` or `o1d-dock35`; then he01_02_dock_ring (Pittsburgh, whose
-# Dock com_0685 enables after tlx_p1_pitts_good) at f5982, f6282, f6582 and f6882, trees
-# `o1d-dockpitts-a` to `-d`. A dock the maneuver bar refuses only notes it. Its C++ timeline places
-# stream A's checkpoints 18 to 23 (Pittsburgh, pop-up 21870, the dock, SUCCEED, the landing and
-# the base).
+# took the Pittsburgh lane, so the mission failed at f6510. Versions 2 and 3 (2026-12-09) docked at
+# he01_Trade_Lane_Ring_34 with the oracle's `select` (#717's runs 48223370809 and 48240664065):
+# each dock was granted and the ring at once answered state 0 (Act_DisableTradelane, m01a.ini:2511),
+# Ring_35 and he01_02_dock_ring did not answer (Act_PlayerCanDock = false), and the mission ended
+# at f7110. Every way to Pittsburgh in m01a.ini needs the player in the Ring_34 lane, which the
+# convoy enters at f4240 (tle_T1takesTL). Version 4 forms on the convoy again before it: `select
+# #13` (transport1, the Transport USV Brandt, a spawned ship with no nickname id) at f4062 and the
+# formation at f4122, so the player rides the lane with it (pmn_P1_forms, wt_u_bad2_on,
+# tle_p1_leaveTLbreak, m01a.ini:3001); tree `o1d-lane` at f4302. From f5982 it docks at
+# he01_02_dock_ring every 300 frames (com_0997 allows it), trees `o1d-dockpitts-a` to `-d`. A dock
+# the maneuver bar refuses only notes it. Its C++ timeline places stream A's checkpoints 18 to 23
+# (Pittsburgh, pop-up 21870, the dock, SUCCEED, the landing and the base).
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_pirates.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -190,9 +188,11 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+select #13
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_FORMATION
 tree o1d-3900
 clickat MissionCloseButton
 wait 60
@@ -200,11 +200,9 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
-select he01_Trade_Lane_Ring_34
 clickat MissionCloseButton
 wait 60
 destroy pirates
-command USER_MANEUVER_DOCK
 tree o1d-lane
 clickat MissionCloseButton
 wait 60
@@ -228,13 +226,10 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
-select he01_Trade_Lane_Ring_34
 tree o1d-4500
 clickat MissionCloseButton
 wait 60
 destroy pirates
-command USER_MANEUVER_DOCK
-tree o1d-dock34a
 clickat MissionCloseButton
 wait 60
 destroy pirates
@@ -247,35 +242,26 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
-select he01_Trade_Lane_Ring_34
 tree o1d-4800
 clickat MissionCloseButton
 wait 60
 destroy pirates
-command USER_MANEUVER_DOCK
-tree o1d-dock34b
-clickat MissionCloseButton
-wait 60
-destroy pirates
-select he01_Trade_Lane_Ring_35
-clickat MissionCloseButton
-wait 60
-destroy pirates
-command USER_MANEUVER_DOCK
-tree o1d-dock35
 clickat MissionCloseButton
 wait 60
 destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
-select he01_Trade_Lane_Ring_34
+clickat MissionCloseButton
+wait 60
+destroy pirates
+clickat MissionCloseButton
+wait 60
+destroy pirates
 tree o1d-5100
 clickat MissionCloseButton
 wait 60
 destroy pirates
-command USER_MANEUVER_DOCK
-tree o1d-dock34c
 clickat MissionCloseButton
 wait 60
 destroy pirates
@@ -288,13 +274,10 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
-select he01_Trade_Lane_Ring_34
 tree o1d-5400
 clickat MissionCloseButton
 wait 60
 destroy pirates
-command USER_MANEUVER_DOCK
-tree o1d-dock34d
 clickat MissionCloseButton
 wait 60
 destroy pirates

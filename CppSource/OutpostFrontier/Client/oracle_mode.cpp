@@ -1050,7 +1050,7 @@ namespace
     }
 
     // The select command (PT10, o1d): the select-target command 0x1c for the object whose
-    // nickname is <nickname> (its id CreateID's), sent through SpaceSendCommand as the contact
+    // nickname is <nickname> (its id CreateID's) or, as `#<id>`, whose id is <id>, sent through SpaceSendCommand as the contact
     // list's SelectEntry sends a row's object (HUD_ContactList's SendSelectTarget), for an
     // object no visible row lists. The note gives the id; "no controller" when the command
     // was not sent.
@@ -1061,9 +1061,23 @@ namespace
             *Note = "usage: select <nickname>";
             return false;
         }
+        // "#<id>" names an object by its id (a mission's spawned ship has no nickname id).
+        unsigned ObjectId = 0;
+        if (Nickname[0] == '#')
+        {
+            if (!ParseUnsigned(Nickname.substr(1), &ObjectId))
+            {
+                *Note = "bad id";
+                return false;
+            }
+        }
+        else
+        {
+            ObjectId = CreateID(Nickname.c_str());
+        }
         FSpaceCommand Command = {};
         Command.Id = 0x1c;
-        Command.ObjectId = CreateID(Nickname.c_str());
+        Command.ObjectId = ObjectId;
         Command.SubObjectId = SUBOBJ_ID_NONE;
         Command.Byte26 = 1;
         char Text[32];

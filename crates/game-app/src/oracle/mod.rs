@@ -501,13 +501,18 @@ impl script::OracleHost for ClientHost<'_> {
     fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
         self.gates.take()
     }
+    /// `#<id>` names the object by its id (a mission's spawned ship has
+    /// no nickname id), as `ParseUnsigned` reads it.
     /// The id goes to the contact list's pending selection, which the
     /// HUD's `apply_commands` turns into `SetTargetWithGuns` after the
     /// frame's dispatch, as it does a clicked row's. Without the contact
     /// list (no flight HUD) the command is not sent, as `SpaceSendCommand`
     /// without the camera controller.
     fn select(&mut self, nickname: &str) -> Result<String, String> {
-        let id = neuron_core::id::create_id(nickname.as_bytes());
+        let id = match nickname.strip_prefix('#') {
+            Some(digits) => script::parse_unsigned(digits).ok_or("bad id")?,
+            None => neuron_core::id::create_id(nickname.as_bytes()),
+        };
         let list = self.ui.as_deref_mut().and_then(|ui| {
             let node = ui.find_by_name(crate::hud::contact_list::NAME)?;
             ui.widget_mut::<crate::hud::contact_list::HudContactList>(node)
@@ -663,6 +668,12 @@ mod tests {
         });
         assert_eq!(answer, Ok(format!("id={id}")));
         assert_eq!(contact_list::take_selection(&mut ui, window), Some(id));
+        // `#<id>` names an id directly; a bad one is refused.
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#13"));
+        assert_eq!(answer, Ok("id=13".to_string()));
+        assert_eq!(contact_list::take_selection(&mut ui, window), Some(13));
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#x"));
+        assert_eq!(answer, Err("bad id".to_string()));
     }
 
     #[test]
