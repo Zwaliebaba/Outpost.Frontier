@@ -855,7 +855,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
     }
     // `HudCommIsWatchedObjectId`'s speakers, which the targetable objects'
     // marks read.
-    let comm_watched = window(receiver::SECTION)
+    // The receiver's window is a nameless root, found by its widget as the
+    // comm's update finds it: its HUD item's name is `RadioReceiver`, not
+    // the section's (PT51).
+    let comm_watched = receiver::find(ui)
         .and_then(|w| ui.widget::<receiver::HudReceiver>(w))
         .map_or([0; 2], |r| r.slots.watched_ids());
     if let Some(t) = window(targetable_objects::SECTION)

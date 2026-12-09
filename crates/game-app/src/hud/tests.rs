@@ -254,3 +254,34 @@ fn the_toggles_outlive_the_status_panel() {
         assert_eq!((toggles.auto_level, toggles.auto_avoidance), (!odd, odd));
     }
 }
+
+/// PT51: the comm's watched speakers reach the contact list and the
+/// targetable objects through `update_flight`. The receiver's window is a
+/// nameless root whose HUD item is `RadioReceiver`, not its section's
+/// name, so a lookup by section found nothing and no row ever showed the
+/// chat icon.
+#[test]
+fn the_comms_speakers_reach_the_contact_list() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../outdir/data/INTERFACE/hud.ini"
+    );
+    let text = std::fs::read_to_string(path).expect("the master copy's hud.ini");
+    let (mut ui, hud, warnings) = load(&text);
+    assert!(warnings.is_empty(), "{warnings:#?}");
+    let receiver = receiver::find(&ui).expect("the receiver");
+    if let Some(r) = ui.widget_mut::<receiver::HudReceiver>(receiver) {
+        r.slots.a.channel.set_speaker_for_test(11);
+    }
+    update_flight(&mut ui, &hud, PlayerView::default());
+    let list = hud
+        .items
+        .iter()
+        .find(|i| i.name() == contact_list::SECTION)
+        .and_then(|i| i.window())
+        .expect("the contact list");
+    let watched = ui
+        .widget::<contact_list::HudContactList>(list)
+        .map(|l| l.comm_watched);
+    assert_eq!(watched, Some([0, 11]));
+}
