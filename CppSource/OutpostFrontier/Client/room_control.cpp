@@ -2754,6 +2754,62 @@ namespace
     }
 }
 
+namespace
+{
+    // Oracle instrumentation (PT49): a "roomobjlight" record of each room object whose
+    // lighting is applied -- the call ("draw" for RoomControlDrawObject, "light" for
+    // RoomControlLightObject), the room, the object's layer, its engine instance's position,
+    // the fog enable and D3DRS_AMBIENT the apply left, its lit flag and light group, and each
+    // light of the registered list as set on the device (as the space pass's "objlight").
+    void OracleOnRoomLighting(FRoomRuntime* Room, FRoomObject* Object, char const* Call)
+    {
+        if (!OracleModeActive())
+            return;
+        void* const Instance = Object->GetEngineInstance();
+        float Pos[3] = {0.0f, 0.0f, 0.0f};
+        if (Instance != kRoomObjectNoInstance)
+        {
+            float const* const P = NeuronRuntime::Engine->GetInstancePosition(Instance);
+            Pos[0] = P[0];
+            Pos[1] = P[1];
+            Pos[2] = P[2];
+        }
+        int Fog = 0;
+        NeuronRuntime::Pipeline->GetRenderState(D3DRS_FOGENABLE, &Fog);
+        int Packed = 0;
+        NeuronRuntime::Pipeline->GetRenderState(D3DRS_AMBIENT, &Packed);
+        FD3dLight8 const* Lights[8] = {};
+        unsigned const Count = EngineLightOracleRegistered(Lights, 8);
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "roomobjlight");
+        J.Str("call", Call);
+        J.Uint("room", Room->Room != nullptr ? Room->Room->RoomId : 0u);
+        J.Uint("layer", Object->Layer);
+        J.FloatArray("pos", Pos, 3);
+        J.Bool("fog", Fog != 0);
+        J.Uint("ambient", static_cast<unsigned>(Packed));
+        J.Bool("lit", Object->bLit != 0);
+        J.Uint("group", Object->LightGroup);
+        J.BeginArray("lights");
+        for (unsigned I = 0; I < Count; ++I)
+        {
+            FD3dLight8 const& L = *Lights[I];
+            J.BeginObject(nullptr);
+            J.Uint("type", static_cast<unsigned>(L.Type));
+            J.FloatArray("diffuse", L.Diffuse, 3);
+            J.FloatArray("pos", L.Position, 3);
+            J.FloatArray("dir", L.Direction, 3);
+            J.Float("range", L.Range);
+            float const Atten[3] = {L.Attenuation0, L.Attenuation1, L.Attenuation2};
+            J.FloatArray("atten", Atten, 3);
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleRoomRecord(J.Finish());
+    }
+}
+
 void RoomControlDrawObject(FRoomRuntime* Room, FRoomObject* Object)
 {
     // . 0x0044af7e..0x0044af91: nothing without an engine instance.
@@ -2763,6 +2819,7 @@ void RoomControlDrawObject(FRoomRuntime* Room, FRoomObject* Object)
 
     // the routine.
     ApplyObjectLighting(Room, Object);
+    OracleOnRoomLighting(Room, Object, "draw"); // Oracle instrumentation (PT49)
 
     // with "shadow_glare" and the room's glare light (RoomData +0x10c)
     // the appearance gets the glare direction and colour through slot 6; otherwise slot 7(0).
@@ -2913,12 +2970,14 @@ void RoomControlLightObject(FRoomRuntime* Room, FRoomObject* Object)
 {
     // (the body is ApplyObjectLighting above).
     ApplyObjectLighting(Room, Object);
+    OracleOnRoomLighting(Room, Object, "light"); // Oracle instrumentation (PT49)
 }
 
 void RoomControlDraw(FRoomRuntime* Runtime)
 {
     // . 0x0044b58e: the routine.
     RoomBatcherBegin();
+    OracleRoomBegin(); // Oracle instrumentation (PT49): a new room record set
 
     // viewport (RoomControl.cpp line 0x748), the routine camera,
     // ZFUNC 2, depth test, depth write, cull, blend, SRCALPHA / INVSRCALPHA.

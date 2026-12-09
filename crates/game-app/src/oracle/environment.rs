@@ -441,6 +441,19 @@ pub fn object_light_line(
         .float("radius", radius)
         .bool("flag", false)
         .uint("ambient", lighting.ambient);
+    device_lights(&mut j, lighting, view);
+    j.finish()
+}
+
+/// The `lights` array of `objlight` and `roomobjlight`: each light linked
+/// for the object as the device gets it, taken into the camera's `view`
+/// (`SoftCameraRewriteLight`): type, diffuse colour, position, direction,
+/// range and attenuation.
+pub(crate) fn device_lights(
+    j: &mut OracleJson,
+    lighting: &neuron_client::engine::light::ModelLighting,
+    view: &neuron_core::math::Transform,
+) {
     j.begin_array("lights");
     for (_, data) in &lighting.lights {
         let w = neuron_client::engine::light::camera_rewrite(*data, view).0;
@@ -463,7 +476,6 @@ pub fn object_light_line(
         j.end_object();
     }
     j.end_array();
-    j.finish()
 }
 
 /// The port-only `playership` record (no C++ counterpart; the comparison

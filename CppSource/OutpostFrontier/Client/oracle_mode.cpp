@@ -242,6 +242,11 @@ namespace
         // layout.jsonl with the next dump, whose screenshot shows that draw.
         std::vector<std::string> SceneRecords;
         unsigned SceneFrame;
+
+        // The last RoomControlDraw's records and its frame (OracleRoomBegin), written to
+        // layout.jsonl with the next dump under a "roomdump" head (PT49).
+        std::vector<std::string> RoomRecords;
+        unsigned RoomFrame;
     };
 
     FOracleState G;
@@ -659,6 +664,20 @@ namespace
             SceneJ.Uint("records", static_cast<unsigned>(G.SceneRecords.size()));
             OracleWriteRecord(kOracleLayout, SceneJ.Finish());
             for (std::string const& Line : G.SceneRecords)
+                OracleWriteRecord(kOracleLayout, Line);
+        }
+
+        // The room the screenshot shows: the last RoomControlDraw's records (PT49).
+        if (!G.RoomRecords.empty())
+        {
+            FOracleJson RoomJ;
+            Head(RoomJ, "roomdump");
+            RoomJ.Uint("dump", DumpId);
+            RoomJ.Str("label", Label.c_str());
+            RoomJ.Uint("drawn", G.RoomFrame);
+            RoomJ.Uint("records", static_cast<unsigned>(G.RoomRecords.size()));
+            OracleWriteRecord(kOracleLayout, RoomJ.Finish());
+            for (std::string const& Line : G.RoomRecords)
                 OracleWriteRecord(kOracleLayout, Line);
         }
 
@@ -2417,6 +2436,21 @@ void OracleSceneRecord(std::string const& Line)
     if (!G.bActive)
         return;
     G.SceneRecords.push_back(Line);
+}
+
+void OracleRoomBegin()
+{
+    if (!G.bActive)
+        return;
+    G.RoomRecords.clear();
+    G.RoomFrame = G.Frame;
+}
+
+void OracleRoomRecord(std::string const& Line)
+{
+    if (!G.bActive)
+        return;
+    G.RoomRecords.push_back(Line);
 }
 
 unsigned OracleFrameNumber()
