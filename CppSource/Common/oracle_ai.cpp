@@ -25,6 +25,7 @@
 #include "common_cequip.h"         // CELauncher (OracleAiLauncherBarrel)
 #include "common_cequip_internal.h" // CmnCequip::InstanceRelative (OracleAiTurretGeometry)
 
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -778,6 +779,56 @@ bool __cdecl OracleAiReadManager(IBehaviorManager const* Manager, FOracleAiManag
         else
             OracleAiReadItl(*static_cast<InstantTradeLaneBehavior const*>(static_cast<Behavior const*>(B)),
                             Out.Behavior);
+    }
+    return true;
+}
+
+bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out)
+{
+    std::memset(&Out, 0, sizeof(Out));
+    Out.DockMode = -1;
+    if (Manager == nullptr || Manager->Sys == nullptr)
+        return false;
+    SystemManager const* const Sys = Manager->Sys;
+    FGunConvergenceStateBlock const& Block = Sys->GunConvergenceStateBytes;
+    Out.OrderObjectId = Block.OrderObjectId;
+    Out.OrderSecondObjectId = Block.OrderSecondObjectId;
+    Out.bOrderPending = Block.bOrderPending;
+    Out.bOrderCommitDirectly = Block.bOrderCommitDirectly;
+    Out.OrderLaneParam = Block.OrderLaneParam;
+    int const Current = Manager->CurrentBehaviorIndex;
+    if ((Current == 10 || Current == 17) && Manager->BehaviorDispatchTable[Current] != nullptr)
+    {
+        BaseFollowerBehavior const* const Follower = static_cast<BaseFollowerBehavior const*>(
+            static_cast<Behavior const*>(Manager->BehaviorDispatchTable[Current]));
+        Out.Flags[0] = Follower->Flag280;
+        Out.Flags[1] = Follower->Flag281;
+        Out.Flags[2] = Follower->Flag282;
+        Out.Flags[3] = Follower->Flag283;
+        Out.Flags[4] = Follower->Flag284;
+    }
+    if (Manager->BehaviorDispatchTable[7] != nullptr)
+        Out.DockMode = static_cast<DockBehavior const*>(
+                           static_cast<Behavior const*>(Manager->BehaviorDispatchTable[7]))
+                           ->ModeState320;
+    IObjInspect const* const Candidate = Sys->Timers.FindVerifiedObject(&Out.OrderObjectId);
+    IObjRW const* const Own = (Manager->WatchablePtr != nullptr)
+                                  ? ObjRwFromWatchable(Manager->WatchablePtr)
+                                  : nullptr;
+    if (Candidate != nullptr && Own != nullptr)
+    {
+        float Radius = 0.0f;
+        Vector Center = {0.0f, 0.0f, 0.0f};
+        Candidate->get_physical_radius(Radius, Center);
+        float OwnRadius = 0.0f;
+        Vector OwnCenter = {0.0f, 0.0f, 0.0f};
+        Own->get_physical_radius(OwnRadius, OwnCenter);
+        // As Slot7: ((dz*dz + dx*dx) + dy*dy) on the x87 stack, then FSQRT.
+        double const Dx = static_cast<double>(OwnCenter.x) - Center.x;
+        double const Dy = static_cast<double>(OwnCenter.y) - Center.y;
+        double const Dz = static_cast<double>(OwnCenter.z) - Center.z;
+        Out.OrderDistance = static_cast<float>(std::sqrt((Dz * Dz + Dx * Dx) + Dy * Dy));
+        Out.OrderRadius = Radius;
     }
     return true;
 }

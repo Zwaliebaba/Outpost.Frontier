@@ -1944,7 +1944,9 @@ namespace
     // position, get_velocity and get_target's id (0 for none), get_mass and PhySys::GetDamping's
     // linear damping, the step the last space frame handed PhySys::Update, and the pushes the
     // ship's core took in it (OracleReadPushSums: their number and the linear, world-space and
-    // core-space angular sums).
+    // core-space angular sums), and the formation follower's lane state (OracleAiReadFollower,
+    // PT53: the order, the follower's flags 280-284 and the dock behaviour's mode, the distance
+    // to the order object and its radius).
     void OracleAi()
     {
         struct FKey
@@ -1968,6 +1970,7 @@ namespace
             float Mass;
             float Damping;
             FOraclePushSums Pushes;
+            FOracleAiFollower Follower;
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
@@ -2019,6 +2022,7 @@ namespace
             Vector AngularDamping;
             PhySys::GetDamping(Ship, Row.Damping, AngularDamping);
             Row.Pushes = OracleReadPushSums(Ship);
+            OracleAiReadFollower(Manager, Row.Follower);
             Rows.push_back(Row);
         }
         std::sort(Rows.begin(), Rows.end(),
@@ -2058,6 +2062,21 @@ namespace
                                       (float)(Row.Pushes.Sums[Kind][2])};
                 J.FloatArray(PushNames[Kind], Sum, 3);
             }
+            FOracleAiFollower const& F = Row.Follower;
+            J.BeginArray("order");
+            J.Uint(nullptr, F.OrderObjectId);
+            J.Uint(nullptr, F.OrderSecondObjectId);
+            J.Uint(nullptr, static_cast<unsigned>(F.bOrderPending));
+            J.Uint(nullptr, static_cast<unsigned>(F.bOrderCommitDirectly));
+            J.Uint(nullptr, F.OrderLaneParam);
+            J.EndArray();
+            J.BeginArray("follower");
+            for (int Flag : F.Flags)
+                J.Int(nullptr, Flag);
+            J.Int(nullptr, F.DockMode);
+            J.EndArray();
+            J.Float("order_dist", F.OrderDistance);
+            J.Float("order_radius", F.OrderRadius);
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }

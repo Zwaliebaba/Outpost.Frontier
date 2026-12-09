@@ -456,6 +456,27 @@ struct FOracleAiManager
 
 // Copies the manager's state; false (Out zeroed, StateGraphId -1) for a null manager.
 COMMON_API bool __cdecl OracleAiReadManager(IBehaviorManager const* Manager, FOracleAiManager& Out);
+
+// PT53 (Phase 5): a formation follower's trade-lane state, as BaseFollowerBehavior::Slot7 reads
+// it. The formation block's order (Sys->GunConvergenceStateBytes, GetDirectiveOrder's fields),
+// the follower's lane flags while a follower behaviour (10 formation, 17 follow) is current, the
+// manager's dock behaviour's mode, and the distance from the own ship's physical centre to the
+// order object's with that object's physical radius (get_physical_radius on both).
+struct FOracleAiFollower
+{
+    unsigned int OrderObjectId;       // +0xA8
+    unsigned int OrderSecondObjectId; // +0xAC
+    int bOrderPending;                // +0xBD
+    int bOrderCommitDirectly;         // +0xC2
+    unsigned int OrderLaneParam;      // +0xB8, float bits
+    int Flags[5];                     // Flag280..Flag284; 0 when no follower is current
+    int DockMode;                     // BehaviorDispatchTable[7]'s ModeState320, -1 without it
+    float OrderDistance;              // 0 without the order object or the owner
+    float OrderRadius;                // the order object's physical radius, 0 without it
+};
+
+// Fills Out; false (Out zeroed, DockMode -1) for a null manager or one without a system manager.
+COMMON_API bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out);
 // The CSimple id of a CObject (0 for null or an object that is not a CSimple).
 COMMON_API unsigned int __cdecl OracleAiObjectId(CObject const* Object);
 

@@ -22,6 +22,11 @@
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_convoy.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
+# PT53: the ai records of every frame from f2425 to f2444 (aiframes), where the player's
+# ship enters the convoy's first lane at f2436 in the C++ and f2442 in the port (#712's run
+# 48212079928): its formation follower's lane order, flags, dock mode and ring distance.
+aiframes 2425 20
+
 waitscreen menu 1 900
 wait 90
 

@@ -6,7 +6,13 @@
 use game_sim::equip::types;
 use game_sim::object::World;
 
-use super::script::{AiKey, AiRow};
+use game_sim::ai::behavior::ids;
+use game_sim::ai::dock::DockBehavior;
+use game_sim::ai::follower::{FollowBehavior, FollowerBase, FormationBehavior};
+use game_sim::ai::manager::BehaviorManager;
+use game_sim::object::ObjHandle;
+
+use super::script::{AiFollower, AiKey, AiRow};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// The client's ships (`ClientObjDb`'s ship bucket, 1) that have a
@@ -75,7 +81,68 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
             push_linear: sums.linear.map(|v| v as f32),
             push_angular_ws: sums.angular_ws.map(|v| v as f32),
             push_angular_cs: sums.angular_cs.map(|v| v as f32),
+            follower: follower(world, h, manager),
         });
     }
     rows
+}
+
+/// `OracleAiReadFollower` (PT53): the formation block's order, the
+/// current follower behaviour's lane flags (`Flag280`..`Flag284`), the dock
+/// behaviour's mode, and the distance from the own ship's physical centre
+/// to the order object's with that object's physical radius
+/// (`get_physical_radius` on both, the distance as `Slot7` sums it).
+fn follower(world: &World, h: ObjHandle, manager: &BehaviorManager<World>) -> AiFollower {
+    let order = manager.state.sys.formation.order;
+    let mut out = AiFollower {
+        order: [
+            order.object,
+            order.second_object,
+            u32::from(order.pending),
+            u32::from(order.commit_directly),
+            order.lane_param,
+        ],
+        dock_mode: -1,
+        ..AiFollower::default()
+    };
+    let current = manager.state.behavior;
+    let base: Option<&FollowerBase> = if current == ids::FORMATION || current == ids::FOLLOW {
+        manager
+            .behavior(current)
+            .and_then(|b| b.as_any())
+            .and_then(|a| {
+                a.downcast_ref::<FormationBehavior>()
+                    .map(|b| &b.f)
+                    .or_else(|| a.downcast_ref::<FollowBehavior>().map(|b| &b.f))
+            })
+    } else {
+        None
+    };
+    if let Some(f) = base {
+        out.flags = [
+            f.left_lane,
+            f.lane_order,
+            f.dock_running,
+            f.player,
+            f.goto_running,
+        ]
+        .map(i32::from);
+    }
+    if let Some(dock) = manager
+        .behavior(ids::DOCK)
+        .and_then(|b| b.as_any())
+        .and_then(|a| a.downcast_ref::<DockBehavior>())
+    {
+        out.dock_mode = dock.mode;
+    }
+    if let Some(candidate) = world.find(order.object).filter(|_| order.object != 0) {
+        let (radius, center) = world.physical_radius_r(candidate);
+        let (_, own) = world.physical_radius_r(h);
+        let dx = f64::from(own.x) - f64::from(center.x);
+        let dy = f64::from(own.y) - f64::from(center.y);
+        let dz = f64::from(own.z) - f64::from(center.z);
+        out.order_distance = ((dz * dz + dx * dx) + dy * dy).sqrt() as f32;
+        out.order_radius = radius;
+    }
+    out
 }
