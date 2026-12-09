@@ -992,8 +992,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             if cx.core.oracle.is_some() && cx.interface.particles.draw.oracle.is_none() {
                 cx.interface.particles.draw.oracle = Some(Vec::new());
             }
+            // PT47: the device's draws are summarised in an `ffdraw` window.
+            let ff_draws = cx
+                .core
+                .oracle
+                .as_ref()
+                .is_some_and(|r| r.script.ff_draws_active());
+            if ff_draws {
+                cx.interface.device().oracle_draws = Some(Vec::new());
+            }
             let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
             cx.interface.device().rasterize = true;
+            let ff_summaries = cx.interface.device().oracle_draws.take();
             // `OracleOnEffectWalk`: the walk's particle effects join the
             // scene's records the next dump writes (D2036).
             let draws = cx
@@ -1024,6 +1034,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     for note in &draws {
                         run.script
                             .scene_record(oracle::environment::particle_draw_line(at, note));
+                    }
+                    // PT47: the frame's device draws (`ffdraw`).
+                    for d in ff_summaries.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::ff_draw_line(at, d));
                     }
                 }
             }

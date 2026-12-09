@@ -21,6 +21,14 @@ on:
         # after another (the serial run the sharded outputs were checked against).
         description: Port-run shards
         default: "4"
+      render_trace:
+        # Opt-in (reference-build.md section 9): "<run>:<frames>", for example ng1:1078, traces
+        # that C++ run's renderer with RenderTrace in place of DirectX8 for the frames named.
+        # The C++ runs are then made afresh and not cached, and the trace is uploaded as the
+        # artifact client-oracle-render-trace only (it is made from the game data: never
+        # committed). Empty, the default, leaves every run as it is.
+        description: C++ run and frames to trace (run:frames), empty for none
+        default: ""
   push:
     paths:
       - ".github/workflows/client-oracle.yml"
@@ -157,6 +165,8 @@ jobs:
         # its outputs. Raise the v-number when the step "Run the oracle scripts" changes; the
         # owner's options file (bp1o's PerfOptions.ini, D1435) is an input of the runs too.
         id: cpp-runs
+        # A render_trace dispatch makes its runs afresh: the traced run's timing differs.
+        if: ${{ !github.event.inputs.render_trace }}
         uses: actions/cache/restore@v4
         with:
           key: client-oracle-runs-v5-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
@@ -229,6 +239,8 @@ jobs:
         # o1c's 9400 frames (o1c 319 s), which o1c's version 3 cuts to about 3400.
         timeout-minutes: 85
         shell: pwsh
+        env:
+          RENDER_TRACE: ${{ github.event.inputs.render_trace }}
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $run = "$env:RUNNER_TEMP\run"
@@ -312,6 +324,21 @@ jobs:
             $diag = "$env:RUNNER_TEMP\oracle-out\diag-$name"
             New-Item -ItemType Directory -Force (Split-Path $out), $diag | Out-Null
             Reset $reset
+            # The render_trace input's run (section 9): the run folder's NeuronComponents.ini
+            # names RenderTrace in place of DirectX8 and the two variables select the output
+            # and frames, for this run only; the INI is put back after it.
+            $traced = $env:RENDER_TRACE -and ($env:RENDER_TRACE -split ':', 2)[0] -eq $name
+            if ($traced) {
+              Copy-Item "$run\NeuronComponents.ini" "$env:RUNNER_TEMP\NeuronComponents.ini.orig" -Force
+              $lines = Get-Content "$run\NeuronComponents.ini"
+              $lines = $lines -replace '^(\s*)DirectX8\b', '$1RenderTrace'
+              $lines = $lines -replace '^(\s*DX8RENDERER\.dll.*)$', "`$1`nRenderTrace.dll"
+              $lines | Set-Content "$run\NeuronComponents.ini"
+              Select-String -Path "$run\NeuronComponents.ini" -Pattern 'RenderTrace|DirectX8' | ForEach-Object { Write-Host "$name trace ini: $($_.Line)" }
+              $env:OUTPOST_RENDER_TRACE_DIR = "$env:RUNNER_TEMP\render-trace\$name"
+              $env:OUTPOST_RENDER_TRACE_FRAMES = ($env:RENDER_TRACE -split ':', 2)[1]
+              New-Item -ItemType Directory -Force $env:OUTPOST_RENDER_TRACE_DIR | Out-Null
+            }
             # The user folder as the run starts (after any save recipe), where a port run of
             # tests/fixtures/port_runs.txt judged against this run starts from.
             New-Item -ItemType Directory -Force $out | Out-Null
@@ -346,6 +373,11 @@ jobs:
               Get-Process WerFault, dw15, OutpostServer -ErrorAction SilentlyContinue | Stop-Process -Force
             }
             $seconds = [int]((Get-Date) - $start).TotalSeconds
+            if ($traced) {
+              Copy-Item "$env:RUNNER_TEMP\NeuronComponents.ini.orig" "$run\NeuronComponents.ini" -Force
+              Remove-Item Env:OUTPOST_RENDER_TRACE_DIR, Env:OUTPOST_RENDER_TRACE_FRAMES
+              Write-Host "$name trace: $((Get-ChildItem "$env:RUNNER_TEMP\render-trace\$name" -Recurse -File | Measure-Object).Count) files"
+            }
             Write-Host "Run $name ($script, reset $reset): exit $code after $seconds s"
             New-Item -ItemType Directory -Force $out | Out-Null
             if (Test-Path $spew) { Copy-Item $spew "$out\FLSpew.txt" }
@@ -646,11 +678,21 @@ jobs:
           $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
 
       - name: Save the C++ runs
-        if: ${{ success() && steps.cpp-runs.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.cpp-runs.outputs.cache-hit != 'true' && !github.event.inputs.render_trace }}
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.cpp-runs.outputs.cache-primary-key }}
           path: ${{ runner.temp }}/oracle-out
+      - name: Upload the render trace
+        # The render_trace input's trace (section 9), an artifact only: it is made from the
+        # game data and is never committed.
+        if: ${{ always() && github.event.inputs.render_trace }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-oracle-render-trace
+          path: ${{ runner.temp }}/render-trace
+          retention-days: 7
+          if-no-files-found: warn
       - name: Prepare Rust
         if: ${{ always() }}
         run: rustup toolchain install

@@ -298,6 +298,8 @@ pub struct OracleScript {
     /// The `scenedump` heads and their records the dumps wrote, for
     /// `layout.jsonl`.
     scene_dumps: Vec<String>,
+    /// `ffdraw`'s window: its first frame and frame count (PT47).
+    ff_draws: (u32, u32),
     /// The fade as the client left it before the frame
     /// ([`Self::set_fade`]): level, target and colour.
     fade: Option<[f32; 5]>,
@@ -441,6 +443,7 @@ impl OracleScript {
             room: Vec::new(),
             room_frame: 0,
             scene_dumps: Vec::new(),
+            ff_draws: (0, 0),
             fade: None,
             last_fade: None,
             hud_gate: None,
@@ -472,6 +475,13 @@ impl OracleScript {
     #[must_use]
     pub fn frame(&self) -> u32 {
         self.frame
+    }
+
+    /// Whether this frame's draws are summarised (`ffdraw`, PT47).
+    #[must_use]
+    pub fn ff_draws_active(&self) -> bool {
+        let (from, count) = self.ff_draws;
+        self.frame >= from && self.frame - from < count
     }
 
     /// The script has ended.
@@ -816,6 +826,16 @@ impl OracleScript {
             "shot" => self.dump(host, rest, false, true, "script"),
             // PT4: the last space scene's records alone.
             "scene" => self.dump(host, rest, false, false, "script"),
+            // PT47: the device's per-draw summaries (`ffdraw` records) for
+            // the frames `from` to `from + count - 1`; the C++ takes its
+            // draws from `RenderTrace.dll` and does nothing here.
+            "ffdraw" => {
+                let (from, count) = first_word(rest);
+                let usage = || "usage: ffdraw <from> <count>".to_string();
+                let from = parse_unsigned(from).ok_or_else(usage)?;
+                let count = parse_unsigned(count.trim()).ok_or_else(usage)?;
+                self.ff_draws = (from, count);
+            }
             "objview" => {
                 // `DoObjView(label)` (PT5): one record per client object of
                 // buckets 7, 9 and 10, into the layout stream.
@@ -1051,6 +1071,23 @@ mod tests {
     /// Every ship at the first frame, in id order; then only a ship whose
     /// key changed (a throttle alone does not count) until the 15th frame,
     /// which writes every ship again.
+    /// PT47: `ffdraw <from> <count>` summarises the draws of exactly
+    /// those frames.
+    #[test]
+    fn ffdraw_covers_its_window() {
+        let mut s = OracleScript::start("ffdraw 3 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let mut active = Vec::new();
+        for _ in 0..6 {
+            s.frame_tick(&mut host);
+            active.push((s.frame(), s.ff_draws_active()));
+        }
+        for (frame, on) in active {
+            assert_eq!(on, (3..5).contains(&frame), "frame {frame}");
+        }
+        assert!(s.session().iter().all(|l| !l.contains("unknown")));
+    }
+
     #[test]
     fn ai_records_come_on_change_and_every_15_frames() {
         let mut s = OracleScript::start("wait 100\n", "t.txt", "out");
