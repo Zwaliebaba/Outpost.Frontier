@@ -2383,6 +2383,10 @@ namespace
         J.EndArray();
         // PT47: the nodes whose fills went into the draw (at most eight named), each
         // [name, age, root name, root age], a missing name as null.
+        J.BeginArray("rand");
+        J.Uint(nullptr, D->RandState);
+        J.Uint(nullptr, D->RandCounter);
+        J.EndArray();
         J.Uint("node_count", D->NodeCount);
         J.BeginArray("nodes");
         for (unsigned Index = 0; Index < D->NodeCount && Index < PARTICLEFX_ORACLE_MAX_NODES; ++Index)

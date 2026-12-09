@@ -1436,6 +1436,8 @@ namespace ParticleFxImpl
                 D.Sums[2] += static_cast<unsigned>((Diffuse >> 8) & 0xffu);
                 D.Sums[3] += static_cast<unsigned>(Diffuse & 0xffu);
             }
+            D.RandState = static_cast<unsigned>(G_ParticleFxRandState);
+            D.RandCounter = static_cast<unsigned>(G_ParticleFxRandCounter);
             D.NodeCount = G_OracleFillCount;
             for (unsigned Node = 0; Node < G_OracleFillCount && Node < PARTICLEFX_ORACLE_MAX_NODES; ++Node)
             {

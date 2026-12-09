@@ -37,6 +37,11 @@ struct FParticleFxOracleDraw
     int States[3];
     unsigned NodeCount;
     FParticleFxOracleNode Nodes[PARTICLEFX_ORACLE_MAX_NODES];
+    // The module's random generator at End (G_ParticleFxRandState, G_ParticleFxRandCounter):
+    // every emitter draws from it, so a draw whose particles differ shows whether the stream
+    // had already split.
+    unsigned RandState;
+    unsigned RandCounter;
 };
 
 typedef void(__cdecl* FParticleFxOracleDrawHook)(FParticleFxOracleDraw const* Draw);

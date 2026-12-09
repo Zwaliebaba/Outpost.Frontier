@@ -177,6 +177,9 @@ pub struct DrawNote {
     pub states: [u32; 3],
     pub node_count: u32,
     pub nodes: Vec<DrawNode>,
+    /// The module's generator at `End` (`G_ParticleFxRandState`,
+    /// `G_ParticleFxRandCounter`).
+    pub rand: [u32; 2],
 }
 
 /// The most nodes a [`DrawNote`] names (`PARTICLEFX_ORACLE_MAX_NODES`).
@@ -445,6 +448,7 @@ impl ParticleFx {
         let verts = std::mem::take(&mut context.verts);
         if self.draw.oracle.is_some() {
             let mut note = DrawNote::of_vertices(index, &verts[..verts.len().min(room)]);
+            note.rand = [self.rand.state, self.rand.counter];
             note.node_count = u32::try_from(self.draw.oracle_fills.len()).unwrap_or(u32::MAX);
             note.nodes = self
                 .draw
