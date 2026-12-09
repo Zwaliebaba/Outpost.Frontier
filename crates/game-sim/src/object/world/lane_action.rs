@@ -433,6 +433,19 @@ impl World {
     /// server's part as a [`ServerRequest::StopTradeLane`] (D730).
     pub(crate) fn traveller_stop_tradelane(&mut self, h: ObjHandle) {
         self.stop_tradelane(h);
+        // A player's ship in single player (`FClientShipGameobj::
+        // stop_tradelane`): its own manager hears the type-4 event of
+        // leaving the lane, {own id, entrance ring}, before the server's
+        // part; the server's `notify_stop_tradelane` leaves owned ships out
+        // (PT57).
+        if self.config.single_player && self.get(h).is_some_and(|o| o.simple.owner_player != 0) {
+            let event = LaneEvent {
+                ship: self.ring_id(h),
+                entrance: self.tradelane_entrance_ring(h),
+                ..LaneEvent::default()
+            };
+            self.lane_event(h, &event);
+        }
         let exit = self.tradelane_exit_ring(h);
         let entrance = self.tradelane_entrance_ring(h);
         self.push_server_request(ServerRequest::StopTradeLane {
@@ -982,5 +995,35 @@ mod client_slot_tests {
             world.take_client_lane_slots().is_empty(),
             "a server's world"
         );
+    }
+
+    /// A player's ship leaving its lane in single player hears its own
+    /// type-4 event, as `FClientShipGameobj::stop_tradelane` gives its
+    /// manager (PT57); an NPC's comes from the server's notice instead.
+    #[test]
+    fn a_players_ship_hears_its_own_lane_exit() {
+        use crate::ai::behavior::ids;
+        use crate::ai::follower::FormationBehavior;
+        for (owner, heard) in [(1, 1), (0, 0)] {
+            let (mut world, ship, [a, b]) = lane_world(true, owner);
+            assert!(world.ensure_behavior_manager(ship));
+            world
+                .behavior_managers
+                .get_mut(&ship)
+                .unwrap()
+                .state
+                .behavior = ids::FORMATION;
+            assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
+            world.traveller_stop_tradelane(ship);
+            // The formation follower's `Flag280`: the own ship left a lane.
+            let left = world
+                .behavior_manager(ship)
+                .unwrap()
+                .behavior(ids::FORMATION)
+                .and_then(|b| b.as_any())
+                .and_then(|a| a.downcast_ref::<FormationBehavior>())
+                .map(|f| f.f.left_lane);
+            assert_eq!(left, Some(heard), "owner {owner}");
+        }
     }
 }
