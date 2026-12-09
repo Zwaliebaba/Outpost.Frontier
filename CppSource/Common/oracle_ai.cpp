@@ -796,6 +796,10 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
     Out.bOrderPending = Block.bOrderPending;
     Out.bOrderCommitDirectly = Block.bOrderCommitDirectly;
     Out.OrderLaneParam = Block.OrderLaneParam;
+    Out.Flags1c8 = Manager->Flags1c8;
+    Out.AttackState = Sys->Targeting.AttackState;
+    Out.bCommitted = Sys->Targeting.bCommitted ? 1 : 0;
+    Out.bLeaderIdleFormation = Block.bLeaderIdleFormation;
     int const Current = Manager->CurrentBehaviorIndex;
     if ((Current == 10 || Current == 17) && Manager->BehaviorDispatchTable[Current] != nullptr)
     {

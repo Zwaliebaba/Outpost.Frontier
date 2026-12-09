@@ -103,6 +103,12 @@ fn follower(world: &World, h: ObjHandle, manager: &BehaviorManager<World>) -> Ai
             order.lane_param,
         ],
         dock_mode: -1,
+        over: [
+            i32::from(manager.state.flags_1c8),
+            manager.state.sys.targeting.attack_state,
+            i32::from(manager.state.sys.targeting.committed),
+            i32::from(manager.state.sys.formation.leader_idle_formation),
+        ],
         ..AiFollower::default()
     };
     let current = manager.state.behavior;

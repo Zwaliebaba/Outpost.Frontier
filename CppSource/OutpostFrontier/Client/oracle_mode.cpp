@@ -2097,6 +2097,12 @@ namespace
             J.EndArray();
             J.Float("order_dist", F.OrderDistance);
             J.Float("order_radius", F.OrderRadius);
+            J.BeginArray("override");
+            J.Int(nullptr, F.Flags1c8);
+            J.Int(nullptr, F.AttackState);
+            J.Int(nullptr, F.bCommitted);
+            J.Int(nullptr, F.bLeaderIdleFormation);
+            J.EndArray();
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }

@@ -473,6 +473,13 @@ struct FOracleAiFollower
     int DockMode;                     // BehaviorDispatchTable[7]'s ModeState320, -1 without it
     float OrderDistance;              // 0 without the order object or the owner
     float OrderRadius;                // the order object's physical radius, 0 without it
+    // PT55: whether the attack-target override runs (IBehaviorManager::Flags1c8), the target
+    // manager's AttackState (+0x08) and bCommitted (+0x48), and the formation block's
+    // bLeaderIdleFormation (+0xC1), which makes the override clear the ship's target.
+    int Flags1c8;
+    int AttackState;
+    int bCommitted;
+    int bLeaderIdleFormation;
 };
 
 // Fills Out; false (Out zeroed, DockMode -1) for a null manager or one without a system manager.
