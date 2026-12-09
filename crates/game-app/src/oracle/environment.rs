@@ -558,9 +558,60 @@ pub fn effect_walk_line(
     j.finish()
 }
 
+/// `OracleParticleDraw` (PT47): one `pfxdraw` record per particle draw of
+/// a space scene: the context, the primitive, the vertex and index counts,
+/// the diffuse sums (alpha, red, green, blue), the positions' bounds and
+/// the `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE` states.
+#[must_use]
+pub fn particle_draw_line(
+    frame: u32,
+    note: &neuron_client::render::particles::draw::DrawNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "pfxdraw")
+        .uint("context", note.context)
+        .uint("prim", note.prim)
+        .uint("verts", note.verts)
+        .uint("indices", note.indices);
+    j.begin_array("sums");
+    for v in note.sums {
+        j.item_uint(v);
+    }
+    j.end_array();
+    j.float_array("min", &note.min.map(f32::from_bits))
+        .float_array("max", &note.max.map(f32::from_bits));
+    j.begin_array("states");
+    for v in note.states {
+        j.item_int(v.cast_signed());
+    }
+    j.end_array();
+    j.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PT47: a `pfxdraw` record carries the note's fields, the bounds as
+    /// float bits and the states signed.
+    #[test]
+    fn a_particle_draw_line_writes_the_note() {
+        let note = neuron_client::render::particles::draw::DrawNote {
+            context: 0,
+            prim: 4,
+            verts: 8,
+            indices: 12,
+            sums: [510, 255, 0, 1],
+            min: [1.0f32.to_bits(), 0, 0],
+            max: [2.0f32.to_bits(), 0, 0],
+            states: [5, 2, 1],
+        };
+        assert_eq!(
+            particle_draw_line(7, &note),
+            r#"{"frame":7,"rec":"pfxdraw","context":0,"prim":4,"verts":8,"indices":12,"sums":[510,255,0,1],"min":["3f800000","00000000","00000000"],"max":["40000000","00000000","00000000"],"states":[5,2,1]}"#
+        );
+    }
     use neuron_client::engine::light::{D3dLight, ModelLighting};
 
     /// The port-only `playership` record: the creation's outcome, counts

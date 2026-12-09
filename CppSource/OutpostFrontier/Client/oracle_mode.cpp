@@ -133,6 +133,7 @@
 #include "scenescript_iface.h"     // IScriptEngine::Slot19GetClock (the roomview command's clocks)
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
 #include "oracle_ai.h"             // OracleAiReadManager (the ai records)
+#include "oracle_particlefx.h"     // the particle module's draw hook (the pfxdraw records)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
@@ -2372,10 +2373,60 @@ void OracleWriteRecord(EOracleStream Stream, std::string const& Line)
     LeaveCriticalSection(&G.Lock);
 }
 
+namespace
+{
+    // PT47: one "pfxdraw" record per particle draw (oracle_particlefx.h), into the scene's
+    // records the next dump writes: the context, the primitive, the counts, the diffuse sums
+    // (alpha, red, green, blue), the positions' bounds and the three blend states.
+    void __cdecl OracleParticleDraw(FParticleFxOracleDraw const* D)
+    {
+        // A space scene's draws only (OracleSceneBegin this frame), as the port drains them.
+        if (!G.bActive || G.SceneFrame != G.Frame)
+            return;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "pfxdraw");
+        J.Uint("context", D->Context);
+        J.Uint("prim", D->Prim);
+        J.Uint("verts", D->VertCount);
+        J.Uint("indices", D->IndexCount);
+        J.BeginArray("sums");
+        for (unsigned Index = 0; Index < 4; ++Index)
+            J.Uint(nullptr, D->Sums[Index]);
+        J.EndArray();
+        J.FloatArray("min", D->Min, 3);
+        J.FloatArray("max", D->Max, 3);
+        J.BeginArray("states");
+        for (unsigned Index = 0; Index < 3; ++Index)
+            J.Int(nullptr, D->States[Index]);
+        J.EndArray();
+        OracleSceneRecord(J.Finish());
+    }
+
+    // The hook is set once particlefx.dll is loaded, at the first space scene after it. Its
+    // draws read the context's vertices and three render states, nothing else.
+    void OracleInstallParticleDrawHook()
+    {
+        static bool bInstalled = false;
+        if (bInstalled)
+            return;
+        HMODULE const Module = GetModuleHandleA("particlefx.dll");
+        if (Module == nullptr)
+            return;
+        FParticleFxOracleSetDrawHook const Set = reinterpret_cast<FParticleFxOracleSetDrawHook>(
+            GetProcAddress(Module, PARTICLEFX_ORACLE_SET_DRAW_HOOK));
+        if (Set == nullptr)
+            return;
+        Set(&OracleParticleDraw);
+        bInstalled = true;
+    }
+}
+
 void OracleSceneBegin()
 {
     if (!G.bActive)
         return;
+    OracleInstallParticleDrawHook();
     G.SceneRecords.clear();
     G.SceneFrame = G.Frame;
 }
