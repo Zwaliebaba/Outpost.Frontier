@@ -119,3 +119,36 @@ fn a_land_at_a_dock_enters_its_base_or_owns_the_ship() {
     assert_eq!(r.player.pending_land_base, 0);
     assert_eq!(world.get(ships[0]).unwrap().simple.owner_player, 0);
 }
+
+/// `SetPlayerBaseIdbaseline(base)` also makes the base's system the
+/// player's (`character_select_equip.cpp:468`): landing the player's ship
+/// at a he01 base after NEW GAME's opening (another system) moves the
+/// record's system to he01, which the client's physics then steps once in
+/// space again (PT9: without it nothing in he01 moved after the launch).
+#[test]
+fn a_land_at_a_base_makes_its_system_the_players() {
+    let Some((mut world, ships)) = world() else {
+        println!("notice: outdir/ has no data; nothing landed");
+        return;
+    };
+    let base = create_id(b"he01_01_Base");
+    world
+        .get_mut(ships[2])
+        .unwrap()
+        .equipped
+        .as_deref_mut()
+        .expect("a ship is a CEqObj")
+        .docking_point_base = base;
+    let (mut r, ids) = receiver(&world, &ships);
+    let opening = 0x8266_8c8b;
+    r.login.selected.as_mut().unwrap().system_id = opening;
+    let m = Land {
+        field_00: ids[0],
+        field_04: ids[2],
+        field_08: 0,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+    let selected = r.login.selected.as_ref().unwrap();
+    assert_eq!(selected.base_id, base);
+    assert_eq!(selected.system_id, create_id(b"he01"));
+}

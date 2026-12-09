@@ -1013,7 +1013,9 @@ fn the_briefings_base_gives_the_player_its_system() {
         );
         cx.core.services.borrow_mut().mission_briefing_continue = true;
         assert_eq!(Environment::update(&mut briefing, cx, 0.03), 2);
-        assert_eq!(cx.core.player_star_system(), 0);
+        // `SetPlayerBaseIdbaseline(0)` returns before the system: the
+        // base's stays the player's (PT9).
+        assert_eq!(cx.core.player_star_system(), 9);
     });
 }
 
