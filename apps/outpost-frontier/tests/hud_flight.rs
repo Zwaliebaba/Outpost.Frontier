@@ -2455,6 +2455,10 @@ fn fly_probe_with(
             for r in &run.mission {
                 println!("MREC {r}");
             }
+            // PT10: the audio calls along the run (`audio.jsonl`'s lines).
+            for r in &run.audio.lines {
+                println!("AREC {r}");
+            }
         }
     }
     let last = player_pose(&mut cx).or(last);
