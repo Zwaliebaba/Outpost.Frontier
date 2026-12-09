@@ -1990,6 +1990,7 @@ namespace
             float Mass;
             float Damping;
             FOraclePushSums Pushes;
+            float Psi[3];
             FOracleAiFollower Follower;
         };
         static std::map<unsigned int, FKey> Last;
@@ -2042,6 +2043,13 @@ namespace
             Vector AngularDamping;
             PhySys::GetDamping(Ship, Row.Damping, AngularDamping);
             Row.Pushes = OracleReadPushSums(Ship);
+            if (Ship->BodyPtr != nullptr && Ship->BodyPtr->core != nullptr)
+            {
+                IVP_Core const* const Core = Ship->BodyPtr->core;
+                Row.Psi[0] = Core->TimeOfLastPsi.time_base;
+                Row.Psi[1] = Core->TimeOfLastPsi.time_offset;
+                Row.Psi[2] = Core->IDeltaTime;
+            }
             OracleAiReadFollower(Manager, Row.Follower);
             Rows.push_back(Row);
         }
@@ -2082,6 +2090,7 @@ namespace
                                       (float)(Row.Pushes.Sums[Kind][2])};
                 J.FloatArray(PushNames[Kind], Sum, 3);
             }
+            J.FloatArray("psi", Row.Psi, 3);
             FOracleAiFollower const& F = Row.Follower;
             J.BeginArray("order");
             J.Uint(nullptr, F.OrderObjectId);

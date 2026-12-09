@@ -823,6 +823,19 @@ impl PhysicsWorld {
         self.core_of(h).map(|c| c.push_sums)
     }
 
+    /// A body's core's `time_of_last_psi` (base and offset) and
+    /// `i_delta_time`, as the oracle's `ai` records read them (PT31).
+    #[must_use]
+    pub fn psi_time(&self, h: BodyHandle) -> Option<[f32; 3]> {
+        self.core_of(h).map(|c| {
+            [
+                c.time_of_last_psi.base,
+                c.time_of_last_psi.offset,
+                c.i_delta_time,
+            ]
+        })
+    }
+
     /// Zeroes every core's [`PushSums`].
     pub fn clear_push_sums(&mut self) {
         for index in self.cores.indices() {

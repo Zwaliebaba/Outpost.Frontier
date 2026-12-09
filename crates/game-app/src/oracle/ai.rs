@@ -81,6 +81,7 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
             push_linear: sums.linear.map(|v| v as f32),
             push_angular_ws: sums.angular_ws.map(|v| v as f32),
             push_angular_cs: sums.angular_cs.map(|v| v as f32),
+            psi: world.psi_time(h).unwrap_or_default(),
             follower: follower(world, h, manager),
         });
     }

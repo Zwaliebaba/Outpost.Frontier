@@ -1282,6 +1282,15 @@ impl World {
         self.physics.world(s)?.push_sums(b)
     }
 
+    /// The object's core's `time_of_last_psi` (base, offset) and
+    /// `i_delta_time` (the oracle's `ai` records, PT31); `None` without a
+    /// body.
+    #[must_use]
+    pub fn psi_time(&self, h: ObjHandle) -> Option<[f32; 3]> {
+        let (s, b) = self.body(h)?;
+        self.physics.world(s)?.psi_time(b)
+    }
+
     /// `PhySys::Update(system, dt)` with the controller hook and the sync,
     /// then the instance trees of the moved objects.
     pub fn step_physics(&mut self, system: u32, dt: f32) {
