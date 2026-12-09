@@ -1581,7 +1581,13 @@ impl super::BehaviorHook for ManagerHook {
         manager.update_behavior_tick(world, object, dt);
         let outbox = std::mem::take(&mut manager.state.outbox);
         world.finish_manager_call(object, manager);
-        world.deliver_notifications(outbox);
+        // From an object's update the notifications wait for the tick's
+        // server requests (PT53, D730).
+        if let Some(deferred) = world.deferred_outbox.as_mut() {
+            deferred.extend(outbox);
+        } else {
+            world.deliver_notifications(outbox);
+        }
     }
 }
 
