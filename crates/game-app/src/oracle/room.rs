@@ -691,6 +691,18 @@ pub fn char_pos_line(frame: u32, room: u32, entry: &crate::base::hotspot::Hotspo
     j.finish()
 }
 
+/// The `charload` record (`FCharacterObject::Load`, PT6b) of a shared
+/// body: the record's key, the body's animation list count and its root
+/// bone's world position before `Load` poses it.
+#[must_use]
+pub fn char_load_line(frame: u32, key: u32, list: usize, pos: [f32; 3]) -> String {
+    let mut j = head(frame, "charload");
+    j.uint("key", key)
+        .int("list", i32::try_from(list).unwrap_or(i32::MAX));
+    floats(&mut j, "pos", &pos);
+    j.finish()
+}
+
 /// `OracleOnPlayerPose`'s `playerpose` record (`gf_scenescript_deformable.cpp`,
 /// PT6b) for a pose write, motion start or advance (`AdvanceTime`) of a
 /// script on its room's player character, or a sequence's `restore` of it
@@ -727,6 +739,15 @@ pub fn player_pose_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `charload`: the key, the list count, the root before the pose.
+    #[test]
+    fn a_char_load_record_is_written_in_the_references_order() {
+        assert_eq!(
+            char_load_line(8739, 15, 0, [1.0, 0.5, 2.0]),
+            r#"{"frame":8739,"rec":"charload","key":15,"list":0,"pos":["3f800000","3f000000","40000000"]}"#
+        );
+    }
 
     /// `FObjectProp::Load`'s records: a PetalDB prop's instance before its
     /// `roompropload`, an archetype's after it; none without an instance.

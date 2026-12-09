@@ -489,6 +489,13 @@ pub struct ClientCore<'a, C: Clock> {
     pub multiplayer: bool,
     /// `G_bNnScreenUp`.
     pub nn_screen_up: bool,
+    /// Port only (PT9/PT45): the frames have skipped the server's tick with
+    /// no pausing window in the tree since this was set, and the dump log
+    /// has said so ([`ClientContext::note_unexplained_pause`]).
+    pub unexplained_pause_logged: bool,
+    /// Port only (PT9/PT45): the frames have run with the client timing's
+    /// pause held since this was set, and the dump log has said so.
+    pub timing_pause_logged: bool,
     /// The sound listener (`GetClientSoundListenerObject`, the active
     /// space camera) as the last space frame left it: its orientation's
     /// nine floats, then its position. The comm's voices pan by it.
@@ -700,6 +707,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 mouse_buttons: 0,
                 multiplayer: false,
                 nn_screen_up: false,
+                unexplained_pause_logged: false,
+                timing_pause_logged: false,
                 sound_listener: None,
                 cursor_drawn: false,
                 oracle_hud_renders: 0,
@@ -1955,7 +1964,11 @@ impl RequestParts<'_> {
                 self.services.borrow_mut().mission_briefing_continue = true;
             }
             ClientRequest::ModalTick(pause) => {
-                if let Some(sounds) = self.clock.set_server_tick_pause(pause, !self.multiplayer) {
+                if let Some(sounds) = self.clock.set_server_tick_pause_logged(
+                    pause,
+                    !self.multiplayer,
+                    "a NeuroNet modal (NN_Exit, NN_LoadSave or NN_Preferences)",
+                ) {
                     self.services.borrow_mut().push_pause(sounds);
                 }
                 self.services.borrow_mut().skip_local_server_tick =
@@ -2109,7 +2122,11 @@ impl RequestParts<'_> {
             *self.cursor_drawn = saved;
             // `ResumePausedClientSounds` when the last pause goes, applied
             // as the call that served this returns.
-            if let Some(sounds) = self.clock.set_server_tick_pause(false, !self.multiplayer) {
+            if let Some(sounds) = self.clock.set_server_tick_pause_logged(
+                false,
+                !self.multiplayer,
+                "the mission pop-up's close",
+            ) {
                 self.services.borrow_mut().push_pause(sounds);
             }
             self.services.borrow_mut().skip_local_server_tick =
@@ -2631,6 +2648,65 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// Port only (PT9/PT45): a frame that skips the local server's tick
+    /// while no window that pauses it is in the tree (a mission pop-up that
+    /// paused the game, `NN_Exit`, `NN_LoadSave`, `NN_Preferences`) writes
+    /// one error line to the dump log (`FLSpew.txt`) with the pause depth,
+    /// once until the tick runs again. Such a pause is never resumed, so
+    /// the server stands still under a live HUD; nothing is resumed here.
+    fn note_unexplained_pause(&mut self, skip: bool) {
+        // The client timing's pause zeroes the frame times, so the server's
+        // tick runs with no time to elapse: one error line per episode.
+        let depth = self.core.clock.pause_depth();
+        if depth == 0 {
+            self.core.timing_pause_logged = false;
+        } else if !self.core.timing_pause_logged {
+            self.core.timing_pause_logged = true;
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!(
+                    "*** ERROR: a client frame runs with the timing paused (depth {depth}): \
+                     no game time passes\n"
+                ),
+            );
+        }
+        if !skip {
+            self.core.unexplained_pause_logged = false;
+            return;
+        }
+        if self.core.unexplained_pause_logged {
+            return;
+        }
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let pop_up = ui
+            .find_by_name(crate::neuronet::mission_message::CLASS)
+            .and_then(|id| {
+                ui.widget::<crate::neuronet::mission_message::NeuroNetMissionMessage>(id)
+            })
+            .is_some_and(|w| w.paused_game);
+        let modal = [
+            crate::neuronet::exit::CLASS,
+            crate::neuronet::load_save::CLASS,
+            crate::nn_preferences::CLASS,
+        ]
+        .iter()
+        .any(|class| ui.find_by_name(class).is_some());
+        if pop_up || modal {
+            return;
+        }
+        self.core.unexplained_pause_logged = true;
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::ERROR,
+            &format!(
+                "*** ERROR: the server's tick is paused (depth {}) with no pop-up or NeuroNet \
+                 window open: the game stays frozen\n",
+                self.core.clock.server_tick_pause_depth()
+            ),
+        );
+    }
+
     /// The ship view's model of the player's ship, once per ship
     /// archetype: `ShipViewControl::LoadShip`'s mesh (the archetype's
     /// `DA_archetype` with its companion's material files), whose
@@ -3124,11 +3200,11 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             self.core.cursor_drawn = true;
             if paused {
                 // `PauseAllClientSounds` when it is the first pause.
-                if let Some(sounds) = self
-                    .core
-                    .clock
-                    .set_server_tick_pause(true, !self.core.multiplayer)
-                {
+                if let Some(sounds) = self.core.clock.set_server_tick_pause_logged(
+                    true,
+                    !self.core.multiplayer,
+                    "a mission pop-up",
+                ) {
                     self.core.services.borrow_mut().push_pause(sounds);
                 }
                 self.core.sync_server_tick_pause();
@@ -3334,6 +3410,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // PT46: the mission records the server made after the last frame's
+        // local-server tick, at that frame: the space entry and the landing
+        // pump the server from their loading waits (`tick_modal_server`),
+        // after it. The C++ hook stamps each record as it is made, with the
+        // frame then (`OracleMissionTraceLive`).
+        if let Some(session) = core.session.as_deref_mut() {
+            run.mission
+                .extend(session.take_mission_trace(run.script.frame()));
+        }
         // The fade as the earlier frames left it (`OracleFade`).
         let fade = &core.cinema.fade;
         run.script.set_fade(fade.level, fade.target, fade.colour);
@@ -3716,6 +3801,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             self.core.rand_linked = Some(self.core.server_count);
         }
         let skip = self.skip_local_server_tick();
+        self.note_unexplained_pause(skip);
         let single = self.core.single_precision();
         let core = &mut self.core;
         if let Some(session) = core.session.as_deref_mut() {
@@ -4505,6 +4591,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             space_state::take_script_requests(&mut app, link, session.world());
         }
+        // Their letterbox and cursor at once, as `SetupSpaceScriptCamera`'s
+        // activation sets them during the entry (`SetLetterboxTarget` under
+        // the entry's opaque fade: the bars full; the script mode's cursor
+        // hidden): the first frame's HUD gate sees them, as the C++'s does.
+        apply_camera_effects(
+            &mut app,
+            &mut cx.core.cinema,
+            &mut cx.core.cursor_drawn,
+            cx.interface.ui(),
+        );
         app.ship_cameras = cx.core.ship_cameras();
         app.weapon_data = cx.core.weapon_data();
         app.effects.light_anims = Some(app.weapon_data.light_anims.clone());
@@ -4586,7 +4682,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
         }
-        // `InstallSpaceCamera(nullptr)`: the active camera deactivated.
+        // `InstallSpaceCamera(nullptr)`: the active camera deactivated, the
+        // script or docking camera's letterbox target 0 (at once under a
+        // landing's opaque fade, so the bars are down before the base's
+        // first frame), then the space app goes.
+        if let Some(app) = self.app.as_mut() {
+            app.cameras.install(None, false);
+            if let Some(session) = cx.core.session.as_deref_mut() {
+                app.apply_camera_installs(session.world());
+            }
+            apply_camera_effects(
+                app,
+                &mut cx.core.cinema,
+                &mut cx.core.cursor_drawn,
+                cx.interface.ui(),
+            );
+        }
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
@@ -4828,54 +4939,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 _ => {}
             }
         }
-        for effect in std::mem::take(&mut app.script_effects) {
-            match effect {
-                crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
-                    let opaque = core.cinema.fade.opaque();
-                    core.cinema.letterbox.set_target(target, speed, opaque);
-                }
-                // The docking camera's `FadeOut`.
-                crate::space_camera_script::ScriptEffect::FadeOut => core.cinema.fade.fade_out(),
-                crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
-            }
-        }
-        // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
-        // makes them (the piloting modes' cross cursor drawn, the cinematic
-        // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
-        // letterbox latch, in the order the update made them. Nothing the
-        // update ran after them reads the cursor flag or the bars'
-        // visibility, which moves only with the bars' update below.
-        let changes = std::mem::take(&mut app.cameras.cursor_changes);
-        for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
-            match step {
-                crate::hud_camera::CursorStep::Switch(change) => {
-                    let drawn = change == crate::space_camera::CursorChange::Cross;
-                    core.cursor_drawn = drawn;
-                    if let Some(ui) = interface.ui() {
-                        if drawn {
-                            ui.set_mouse_cursor(b"Cross", true);
-                        }
-                        ui.cursor_drawn = drawn;
-                    }
-                }
-                crate::hud_camera::CursorStep::Latch(latch) => {
-                    let (drawn, target) =
-                        crate::hud_camera::apply_latch(latch, core.cinema.letterbox.visible());
-                    core.cursor_drawn = drawn;
-                    if let Some(ui) = interface.ui() {
-                        ui.cursor_drawn = drawn;
-                    }
-                    if let Some(target) = target {
-                        let opaque = core.cinema.fade.opaque();
-                        core.cinema.letterbox.set_target(
-                            target,
-                            crate::hud_camera::LATCH_LETTERBOX_SPEED,
-                            opaque,
-                        );
-                    }
-                }
-            }
-        }
+        apply_camera_effects(
+            app,
+            &mut core.cinema,
+            &mut core.cursor_drawn,
+            interface.ui(),
+        );
         if let Some(mode) = app.cameras.active() {
             let camera = &mut app.cameras.camera_mut(mode).camera;
             let surface = (camera.surface.width, camera.surface.height);
@@ -5201,8 +5270,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 app.fields_note = None;
             }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
-            // records, which the next dump writes (D1435).
+            // records, which the next dump writes (D1435); the jump arm
+            // returns before them, so the last scene's stay.
             if let Some(run) = core.oracle.as_mut()
+                && !app.scene.jump_arm
                 && let Some(camera) = app.cameras.active_camera()
             {
                 let frame = run.script.frame();
@@ -6000,6 +6071,69 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(IntroFocus::default()),
         Box::new(MissionBriefing::default()),
     )
+}
+
+/// The space camera's queued effects applied to the client's cinema and
+/// cursor, in the order the camera made them: the script and docking
+/// cameras' letterbox targets and fade out (`SetLetterboxTarget`, which a
+/// covered screen takes at once; `FadeOut`), then the camera switches'
+/// cursor changes and `HudCameraUpdate`'s latch. The C++ makes each where
+/// the camera does; the port's cameras queue them and the frame applies
+/// them, and so does the space entry for the cameras it sets up.
+fn apply_camera_effects(
+    app: &mut space_state::SpaceApp,
+    cinema: &mut crate::cinema::Cinema,
+    cursor_drawn: &mut bool,
+    mut ui: Option<&mut Ui>,
+) {
+    for effect in std::mem::take(&mut app.script_effects) {
+        match effect {
+            crate::space_camera_script::ScriptEffect::Letterbox { target, speed } => {
+                let opaque = cinema.fade.opaque();
+                cinema.letterbox.set_target(target, speed, opaque);
+            }
+            // The docking camera's `FadeOut`.
+            crate::space_camera_script::ScriptEffect::FadeOut => cinema.fade.fade_out(),
+            crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
+        }
+    }
+    // The camera switches' cursor changes, as `SwitchSpaceCameraMode`
+    // makes them (the piloting modes' cross cursor drawn, the cinematic
+    // modes' cursor not drawn), and `HudCameraUpdate`'s cursor and
+    // letterbox latch, in the order the update made them. Nothing the
+    // update ran after them reads the cursor flag or the bars'
+    // visibility, which moves only with the bars' update below.
+    let changes = std::mem::take(&mut app.cameras.cursor_changes);
+    for step in crate::hud_camera::cursor_steps(&changes, app.hud_latch.take()) {
+        match step {
+            crate::hud_camera::CursorStep::Switch(change) => {
+                let drawn = change == crate::space_camera::CursorChange::Cross;
+                *cursor_drawn = drawn;
+                if let Some(ui) = ui.as_deref_mut() {
+                    if drawn {
+                        ui.set_mouse_cursor(b"Cross", true);
+                    }
+                    ui.cursor_drawn = drawn;
+                }
+            }
+            crate::hud_camera::CursorStep::Latch(latch) => {
+                let (drawn, target) =
+                    crate::hud_camera::apply_latch(latch, cinema.letterbox.visible());
+                *cursor_drawn = drawn;
+                if let Some(ui) = ui.as_deref_mut() {
+                    ui.cursor_drawn = drawn;
+                }
+                if let Some(target) = target {
+                    let opaque = cinema.fade.opaque();
+                    cinema.letterbox.set_target(
+                        target,
+                        crate::hud_camera::LATCH_LETTERBOX_SPEED,
+                        opaque,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
