@@ -154,6 +154,54 @@ impl<B: Backend + 'static> Engine<B> {
         })
     }
 
+    /// A nebula file's `[TexturePanels]` shapes (`FNebulaEffect::Load`'s
+    /// shape database), loaded into the nebulae's shapes; false without
+    /// the file.
+    pub fn load_nebula_shapes(&mut self, path: &[u8]) -> bool {
+        let Some(data) = self.data.as_ref() else {
+            return false;
+        };
+        let Ok(file) = data.read_file(path) else {
+            return false;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        self.nebula_shape_db.load(&file.data, &mut lib);
+        true
+    }
+
+    /// The nebulae's shapes released (`StarSysLeave`'s nebulae).
+    pub fn clear_nebula_shapes(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        self.nebula_shape_db.clear(&mut lib);
+    }
+
+    /// `NebulaShapes(nebula)->Find(name)` with the alpha probe the
+    /// exterior keeps (the shape's `+0x04` cache): the texture's frame-0
+    /// handle, its UV box and whether its format has alpha.
+    pub fn nebula_shape(&mut self, name: &[u8]) -> Option<StarShape> {
+        let shape = *self.nebula_shape_db.find(name)?;
+        let data = self.data.as_ref()?;
+        let mut side = self.render.borrow_mut();
+        let mut lib = StackShapes::new(&mut side.stack, data);
+        let texture = shape.gpu_handle(&mut lib, 0);
+        let has_alpha = side
+            .stack
+            .shading
+            .pipeline()
+            .texture_format(texture)
+            .is_ok_and(|f| (10..=14).contains(&f.0) || f.has_alpha());
+        Some(StarShape {
+            texture,
+            uv: [shape.u0, shape.v0, shape.u1, shape.v1],
+            has_alpha,
+        })
+    }
+
     /// The pixel format the pipeline gave a star shape's frame-0 texture
     /// (what the oracle's `texformat` record reads in `ProbeShapeAlpha`);
     /// `None` without the shape or its texture.

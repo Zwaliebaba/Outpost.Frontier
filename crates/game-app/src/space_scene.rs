@@ -134,6 +134,14 @@ pub trait SceneModels {
     fn star_shape(&mut self, _name: &[u8]) -> Option<neuron_client::engine::StarShape> {
         None
     }
+    /// A nebula file's `[TexturePanels]` shapes (`NebulaShapes`).
+    fn load_nebula_shapes(&mut self, _path: &[u8]) -> bool {
+        false
+    }
+    /// A shape of the nebulae's shapes.
+    fn nebula_shape(&mut self, _name: &[u8]) -> Option<neuron_client::engine::StarShape> {
+        None
+    }
 }
 
 impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
@@ -248,6 +256,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     }
     fn star_shape(&mut self, name: &[u8]) -> Option<neuron_client::engine::StarShape> {
         neuron_client::engine::Engine::star_shape(self, name)
+    }
+    fn load_nebula_shapes(&mut self, path: &[u8]) -> bool {
+        neuron_client::engine::Engine::load_nebula_shapes(self, path)
+    }
+    fn nebula_shape(&mut self, name: &[u8]) -> Option<neuron_client::engine::StarShape> {
+        neuron_client::engine::Engine::nebula_shape(self, name)
     }
 }
 
@@ -1857,6 +1871,7 @@ mod tests {
         let (fields, _) = select_field_controllers(&nebulae, options, [0.0; 3], 20_000.0);
         assert_eq!(fields.enclosure, 2, "the camera is in the core");
         let field_frame = crate::space_effects::FieldFrame {
+            queue: Vec::new(),
             nebulae,
             fields,
             options,
@@ -2332,6 +2347,7 @@ mod tests {
         n.fog_amount = 0.5;
         n.sun_burnthrough = [0.5, 1.75];
         let mut frame = crate::space_effects::FieldFrame {
+            queue: Vec::new(),
             nebulae: vec![n],
             fields: SpaceFields::default(),
             options: FieldOptions {

@@ -466,6 +466,43 @@ pub fn object_light_line(
     j.finish()
 }
 
+/// The `nebext` record (D1724) `OracleOnNebulaExterior` writes at the end
+/// of each `FNebulaEffect::DrawBoltsPass`: the nebula's zone, its fade
+/// (`+0x294`), the fill sheets' alphas (`null` when `DrawFogShell` drew
+/// none: fully inside, or no fill shape), whether `NebulaDrawBolts` found
+/// the zone in view, and each bolt it drew: its world position, radius and
+/// alpha.
+#[must_use]
+pub fn nebula_exterior_line(
+    frame: u32,
+    note: &crate::environment::exterior::ExteriorNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "nebext")
+        .uint("zone", note.zone)
+        .float("fade", note.fade);
+    match note.sheets {
+        Some(faces) => {
+            j.float_array("sheets", &faces);
+        }
+        None => {
+            j.null("sheets");
+        }
+    }
+    j.bool("in_view", note.in_view);
+    j.begin_array("bolts");
+    for (pos, radius, alpha) in &note.bolts {
+        j.begin_object_item();
+        j.float_array("pos", pos)
+            .float("r", *radius)
+            .float("a", *alpha);
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The port-only `playership` record (no C++ counterpart; the comparison
 /// skips it): what the space entry's player ship creation did, for
 /// tracing a ship that has none of its mounted equipment (o1 at f10434).
@@ -579,6 +616,28 @@ pub fn particle_draw_line(
 
 #[cfg(test)]
 mod tests {
+    /// D1724: `nebext` names the zone, fade, sheets (or null), whether the
+    /// zone was in view and each drawn bolt.
+    #[test]
+    fn a_nebula_exterior_line_writes_the_draw() {
+        let note = crate::environment::exterior::ExteriorNote {
+            zone: 5,
+            fade: 0.0,
+            sheets: None,
+            in_view: true,
+            bolts: vec![([1.0, 2.0, 3.0], 4.0, 0.5)],
+        };
+        let line = nebula_exterior_line(9, &note);
+        assert!(
+            line.starts_with(r#"{"frame":9,"rec":"nebext","zone":5,"fade":"#),
+            "{line}"
+        );
+        assert!(
+            line.contains(r#""sheets":null,"in_view":true,"bolts":[{"pos":["#),
+            "{line}"
+        );
+    }
+
     use super::*;
 
     /// PT47: a `pfxdraw` record carries the note's fields, the bounds as

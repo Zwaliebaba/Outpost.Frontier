@@ -12,6 +12,7 @@
 
 use game_sim::data::{DataSource, open_ini};
 use neuron_core::ini::IniReader;
+use neuron_core::math::Vector;
 use neuron_core::num::trunc_to_i32_via_i64;
 use neuron_core::rng::CrtRand;
 
@@ -83,12 +84,14 @@ impl Default for Exterior {
 pub const DETAIL_EASE: f32 = 0.707;
 /// `G_NebulaDetailMix`: the bit counts' floor at no detail.
 pub const DETAIL_MIX: f32 = 0.35;
+/// `G_NebulaDetailFog`: the exterior's opacity floor at no detail.
+pub const DETAIL_FOG: f32 = 0.5;
 
 /// One of the bolt anchors `NebulaRebuild` makes on the zone's surface
-/// (`+0xe0`, 0x20 bytes each): the parts it draws from `rand`. The
-/// anchor's point on the zone (`NebulaBoltProject`, `NebulaBoltShrink`)
-/// is the dynamic lightning's, which the port does not make (D1724); the
-/// draws are made so the shared generator follows.
+/// (`+0xe0`, 0x20 bytes each): the parts it draws from `rand`, then its
+/// point on the zone ([`Exterior::place_anchors`]: `NebulaBoltProject`,
+/// `NebulaBoltShrink`) and its axis, which `NebulaOrientBolts` re-aims at
+/// the camera. `NebulaDrawBolts` draws each as an exterior billboard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoltAnchor {
     /// `+0x0c`: the radius, from `bit_radius_range` and the detail's scale.
@@ -100,6 +103,12 @@ pub struct BoltAnchor {
     /// [`Exterior::shapes`]; `None` where no running weight passes the
     /// pick (the reference leaves the new memory as it was).
     pub shape: Option<usize>,
+    /// `+0x00`: the point on the zone's surface relative to the zone's
+    /// position, pulled in by `move_bit_percent` of `bit_radius`.
+    pub pos: [f32; 3],
+    /// `+0x14` to `+0x1c`: the bolt's axis, (sin, cos, 0) of its angle
+    /// until `NebulaOrientBolts` re-aims it.
+    pub axis: [f32; 3],
 }
 
 impl Exterior {
@@ -171,14 +180,139 @@ impl Exterior {
                     running += f64::from(self.shape_weights[j]);
                     pick < running
                 });
+                let (sin, cos) = (angle.sin() as f32, angle.cos() as f32);
                 BoltAnchor {
                     radius,
-                    sin: angle.sin() as f32,
-                    cos: angle.cos() as f32,
+                    sin,
+                    cos,
                     shape,
+                    pos: [0.0; 3],
+                    axis: [sin, cos, 0.0],
                 }
             })
             .collect()
+    }
+
+    /// `NebulaRebuild`'s `+0xb8`: the exterior's base alpha at the nebula
+    /// detail `detail`, `float(((1 - ease) * G_NebulaDetailFog + ease) *
+    /// opacity)` with `ease = 1 - (1 - detail)^2`.
+    #[must_use]
+    pub fn base_alpha(&self, detail: f32) -> f32 {
+        let one_minus_detail = 1.0 - f64::from(detail);
+        let ease = f64::from(1.0_f32) - one_minus_detail * one_minus_detail;
+        let one_minus_ease = f64::from(1.0_f32) - ease;
+        ((one_minus_ease * f64::from(DETAIL_FOG) + ease) * f64::from(self.opacity)) as f32
+    }
+
+    /// `NebulaRebuild`'s latitude rings: each slice's bits round the zone
+    /// at the slice's latitude (`acos` of its place times
+    /// `equator_bias`), from the phase the slices past the middle turn by,
+    /// then the two polar caps; each point projected on the zone's surface
+    /// (`NebulaBoltProject`) and pulled in by `move_bit_percent` of
+    /// `bit_radius` (`NebulaBoltShrink`). The rings fill the anchors in
+    /// order; where their bit count and [`Exterior::rebuild_anchors`]'s
+    /// total differ the reference writes on regardless, and the port stops
+    /// at the anchors it has.
+    pub fn place_anchors(
+        &self,
+        anchors: &mut [BoltAnchor],
+        detail: f32,
+        zone_pos: Vector,
+        surface_point: impl Fn(Vector) -> Vector,
+    ) {
+        if f64::from(detail) < 0.05 || self.plane_slices <= 0 {
+            return;
+        }
+        let density =
+            ((1.0 - f64::from(detail)) * f64::from(DETAIL_MIX) + f64::from(detail)) as f32;
+        let mid_count = trunc_to_i32_via_i64(
+            f64::from(self.max_bits) * f64::from(density) + f64::from(0.5_f32),
+        );
+        let end_count = trunc_to_i32_via_i64(
+            f64::from(self.min_bits) * f64::from(density) + f64::from(0.5_f32),
+        );
+        let slices = self.plane_slices;
+        let mid = (f64::from(slices - 1) * 0.5) as f32;
+        let margin = f64::from(self.move_bit_percent) * f64::from(self.bit_radius);
+        let project = |point: Vector| {
+            let s = surface_point(point);
+            [s.x - zone_pos.x, s.y - zone_pos.y, s.z - zone_pos.z]
+        };
+        let shrink = |seg: &mut [f32; 3], len: f64| {
+            let k = (len - margin) / len;
+            for v in seg.iter_mut() {
+                *v = (k * f64::from(*v)) as f32;
+            }
+        };
+        let sq = |v: f32| f64::from(v) * f64::from(v);
+        let mut slots = anchors.iter_mut();
+        let mut phase = 0.0_f32;
+        for slice in 0..slices {
+            let bits = if slices == 1 {
+                mid_count
+            } else {
+                let t = slice as f32;
+                let w = if t > mid {
+                    f64::from(1.0_f32) - (f64::from(t) - f64::from(mid)) / f64::from(mid)
+                } else {
+                    f64::from(t) / f64::from(mid)
+                };
+                let bits = trunc_to_i32_via_i64(
+                    ((1.0 - w) * f64::from(end_count) + f64::from(mid_count) * w + 0.5).floor(),
+                );
+                if t > mid {
+                    phase = (f64::from(std::f32::consts::PI) / f64::from(bits)) as f32;
+                }
+                bits
+            };
+            let lat = ((((f64::from(slice) + f64::from(1.0_f32))
+                / (f64::from(slices) + f64::from(1.0_f32)))
+                * 2.0
+                - f64::from(1.0_f32))
+                * f64::from(self.equator_bias))
+            .acos();
+            if bits <= 0 {
+                continue;
+            }
+            let bits_d = f64::from(bits);
+            let cos_lat = lat.cos() as f32;
+            let sin_lat = lat.sin();
+            let point_y = zone_pos.y + cos_lat;
+            for bit in 0..bits {
+                let angle = f64::from(bit) * 6.283_185_482_025_146_5 / bits_d + f64::from(phase);
+                let dir_x = angle.cos() * sin_lat;
+                let dir_z = (angle.sin() * sin_lat) as f32;
+                let point = Vector {
+                    x: (f64::from(zone_pos.x) + dir_x) as f32,
+                    y: point_y,
+                    z: zone_pos.z + dir_z,
+                };
+                let mut seg = project(point);
+                let len = ((sq(seg[2]) + sq(seg[1])) + sq(seg[0])).sqrt();
+                shrink(&mut seg, len);
+                let Some(a) = slots.next() else {
+                    return;
+                };
+                a.pos = seg;
+            }
+        }
+        // The +Y cap, then the -Y cap (whose length sums x, y, z).
+        let mut point = zone_pos;
+        point.y = zone_pos.y + 1.0;
+        let mut seg = project(point);
+        let len = ((sq(seg[2]) + sq(seg[1])) + sq(seg[0])).sqrt();
+        shrink(&mut seg, len);
+        let Some(a) = slots.next() else {
+            return;
+        };
+        a.pos = seg;
+        point.y = zone_pos.y - 1.0;
+        let mut seg = project(point);
+        let len = ((sq(seg[0]) + sq(seg[1])) + sq(seg[2])).sqrt();
+        shrink(&mut seg, len);
+        if let Some(a) = slots.next() {
+            a.pos = seg;
+        }
     }
 
     /// `ParseExteriorSection`.

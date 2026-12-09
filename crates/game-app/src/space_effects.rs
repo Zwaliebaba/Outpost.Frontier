@@ -83,6 +83,9 @@ pub struct SpaceEffects {
     /// Their `DrawBillboard` alpha and scale
     /// ([`crate::space_scene::SpaceScene::star_factors`]).
     pub star_factors: (f32, f32),
+    /// The nebulae's exteriors drawn this frame, for the oracle's
+    /// `nebext` records; `None` outside an oracle run.
+    pub exterior_notes: Option<Vec<crate::environment::exterior::ExteriorNote>>,
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -296,6 +299,9 @@ pub struct FieldFrame {
     pub options: crate::environment::fields::FieldOptions,
     /// The camera's position.
     pub camera: Vector,
+    /// The nebulae `SelectFieldControllers` queued for the far pass
+    /// (`PushNebulaZItem`), with their scores.
+    pub queue: Vec<(f32, usize)>,
 }
 
 /// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
@@ -404,6 +410,7 @@ impl Default for SpaceEffects {
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
+            exterior_notes: None,
             star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),
@@ -708,6 +715,102 @@ impl SpaceEffects {
     }
 }
 
+impl SpaceEffects {
+    /// The nebulae's exteriors (D1724): the far pass's nebulae, farthest
+    /// first (`SortBucketNodes`' descending scores), then the field
+    /// controller unless it fully encloses the camera, each drawn as
+    /// `FZItemNebula::Draw` draws it: `DrawFogShell`'s fill sheets
+    /// (`NebulaUpdateBoltCamera`), then `DrawBoltsPass`' exterior
+    /// billboards (`NebulaDrawBolts`), both only before the camera is fully
+    /// inside the fog. The quads go to the backdrop pass as fans.
+    pub fn exterior_fans(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<SceneFan> {
+        use crate::environment::exterior::{ExteriorNote, NebulaExterior};
+        let Some(frame) = self.field_frame.as_ref() else {
+            return Vec::new();
+        };
+        if !frame.options.effects || !frame.options.nebula {
+            return Vec::new();
+        }
+        let mut queue = frame.queue.clone();
+        queue.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut order: Vec<usize> = queue.into_iter().map(|(_, i)| i).collect();
+        if frame.fields.enclosure != 2
+            && let Some(c) = frame.fields.controller
+        {
+            order.push(c);
+        }
+        let block = camera.orientation_block();
+        let cam_t = neuron_core::math::Transform::from_words(block);
+        let cam = [block[9], block[10], block[11]];
+        let mut notes = Vec::new();
+        let mut quads = Vec::new();
+        for i in order {
+            let Some(n) = frame.nebulae.get(i) else {
+                continue;
+            };
+            let Some(x) = n.exterior.as_ref() else {
+                continue;
+            };
+            let (shapes, fill) = n
+                .exterior_shapes
+                .as_ref()
+                .map_or((&[][..], None), |(s, f)| (s.as_slice(), *f));
+            // `DrawFogShell`: only before the camera is fully inside.
+            let faces = if n.fog_amount < 1.0 {
+                let (sheets, faces) = NebulaExterior::sheets(&n.zone, cam, n.fog_color, fill);
+                quads.extend(sheets);
+                faces
+            } else {
+                None
+            };
+            // `NebulaDrawBolts` classifies the zone only with anchors and
+            // before the camera is fully inside.
+            let in_view = !x.anchors.is_empty() && n.fog_amount < 1.0 && {
+                let centre = neuron_core::math::inverse_transform(&cam_t, n.zone.pos);
+                camera.classify_sphere([centre.x, centre.y, centre.z], n.zone.radius()) >= 3
+            };
+            let mut note = ExteriorNote {
+                zone: n.zone.nickname,
+                fade: n.fog_amount,
+                sheets: faces,
+                in_view,
+                bolts: Vec::new(),
+            };
+            let fog_span = n.fog_near_now - n.fog_near;
+            quads.extend(x.bolts(
+                &n.zone,
+                &cam_t,
+                n.fog_amount,
+                fog_span,
+                in_view,
+                &|j| shapes.get(j).copied().flatten(),
+                Some(&mut note),
+            ));
+            notes.push(note);
+        }
+        if let Some(out) = self.exterior_notes.as_mut() {
+            *out = notes;
+        }
+        quads
+            .into_iter()
+            .map(|q| SceneFan {
+                texture: q.texture,
+                blend: q.blend,
+                vertices: (0..4)
+                    .map(|k| neuron_client::engine::FanVertex {
+                        position: q.corners[k],
+                        color: q.color,
+                        uv: q.uvs[k],
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     /// Without the client's objects every effect stands free.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
@@ -717,7 +820,9 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        self.star_fans(camera)
+        let mut fans = self.star_fans(camera);
+        fans.extend(self.exterior_fans(camera));
+        fans
     }
 }
 
@@ -744,7 +849,9 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        self.effects.star_fans(camera)
+        let mut fans = self.effects.star_fans(camera);
+        fans.extend(self.effects.exterior_fans(camera));
+        fans
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
