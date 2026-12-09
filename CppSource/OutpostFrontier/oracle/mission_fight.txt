@@ -22,6 +22,11 @@
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_fight.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
+# o1b's pirate wave (ships 22 to 25, behaviour 8): every ai field equal through the f330 row, then
+# at f345 the port's four ships have lost their forward speed and climb (run 48289097479); the ai
+# records of every frame from f330 to f346 (aiframes) give the frame and the pushes.
+aiframes 330 17
+
 waitscreen menu 1 900
 wait 90
 
