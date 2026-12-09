@@ -2733,11 +2733,12 @@ pub fn stop_tradelane(cx: &mut Cx<'_>, system: u32, ship_id: u32, entrance: u32,
         ..LaneEvent::default()
     };
     let skip = lane_ships_left(cx, system, &event, exit);
-    // In single player the players hear the stop with no rings: every
-    // `STOPTRADELANE` of the C++ client's runs carries 0/0, at a lane's end
-    // and at a cut alike, while the bus and the ships' behaviours hear the
-    // rings (`Cnd_TLExited` on a ring fires). The mechanism is not
-    // identified; the player's behaviour takes its lane order from this
+    // In single player the players hear the stop with no rings, as
+    // rpclocal marshals it: `MarshalStopTradelane`
+    // (`rpclocal/rpc_payload_ch1.cpp`) writes the ship id and leaves both
+    // ring fields 0, so the client's `SendCommonStopTradeLane` reads 0/0.
+    // The bus and the ships' behaviours keep the rings (`Cnd_TLExited` on
+    // a ring fires). The player's behaviour takes its lane order from this
     // message (`TradeLaneIClientStopTradelane`), so a following player's
     // order is cleared as in the reference (PT57).
     let (ring1, ring2) = if single_player(cx.world) {
