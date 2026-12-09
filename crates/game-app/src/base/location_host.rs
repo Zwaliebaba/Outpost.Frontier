@@ -1857,12 +1857,18 @@ impl LocationHost for ClientLocationHost<'_> {
             && self
                 .game
                 .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
-        // `OracleRoomBegin` (PT49): the room pass's records, which the
-        // next dump writes.
-        let oracle_frame = self.oracle.as_deref_mut().map(|o| {
-            o.room_begin();
-            o.frame()
-        });
+        // `OracleRoomBegin` (PT49): `RoomControlDraw` starts the room
+        // pass's records, which the next dump writes, only for a current
+        // room with its runtime (`DrawClientLocation`); a frame without
+        // one keeps the last set.
+        let oracle_frame = if self.runtimes.contains_key(&room) {
+            self.oracle.as_deref_mut().map(|o| {
+                o.room_begin();
+                o.frame()
+            })
+        } else {
+            None
+        };
         let mut room_notes: Vec<String> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
