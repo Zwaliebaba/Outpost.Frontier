@@ -39,7 +39,7 @@ enum InstanceOwner {
 impl World {
     /// The animation script of an archetype file (`get_script_index`),
     /// loaded once.
-    fn anim_script(&mut self, path: &[u8]) -> Option<Arc<AnimScript>> {
+    pub(crate) fn anim_script(&mut self, path: &[u8]) -> Option<Arc<AnimScript>> {
         if let Some(cached) = self.anim_scripts.get(path) {
             return cached.clone();
         }
@@ -96,7 +96,7 @@ impl World {
     /// `AnimDB::Add(PlaybackId)`: the entry once per id, its members the
     /// objects whose root instance a joint channel drives, its root the
     /// owner.
-    fn ambient_add(&mut self, owner: ObjHandle, id: u32) {
+    pub(crate) fn ambient_add(&mut self, owner: ObjHandle, id: u32) {
         let key = i32::from_ne_bytes(id.to_ne_bytes());
         if self.ambient.contains_key(&key) {
             return;
