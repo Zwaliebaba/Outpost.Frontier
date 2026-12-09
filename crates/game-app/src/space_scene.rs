@@ -899,6 +899,17 @@ impl SpaceScene {
                 }
                 continue;
             };
+            // `Slot178`'s sphere, which `GameobjPickLod` classifies against
+            // the view: the physical sphere (radius and world centre), a
+            // planet, star or moon solar's instance extent
+            // (`FClientSolarGameobj::Slot178`, type `& 7`); without the
+            // world's answer the model's extent about the position.
+            let physical = frame.view.physical_sphere(object);
+            let (pick_radius, pick_centre) = if solar && type_bits & 7 != 0 {
+                (entry.extent, pose.position)
+            } else {
+                physical.unwrap_or((radius, pose.position))
+            };
             let drawn = visited && !(ship && frame.first_person && frame.player == Some(key));
             // `EnqueueObject`: at or past the draw range only a solar is
             // enqueued (in the far bucket).
@@ -968,8 +979,8 @@ impl SpaceScene {
                     if far {
                         camera.z_far = FAR_SOLAR_Z_FAR;
                     }
-                    let centre = transform_xform(view, pose.position);
-                    camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                    let centre = transform_xform(view, pick_centre);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
                 });
             // `GameobjSubmitDraw` sweeps the object's effect list
             // (`GameobjSweepEffectList`, which links its running lights for
@@ -982,7 +993,7 @@ impl SpaceScene {
                 && !frame.jump_tunnel
                 && (distance_render <= 0.0
                     || frame.camera.is_none_or(|camera| {
-                        let d = f64::from(narrow_f32(distance_sq(camera, pose.position)));
+                        let d = f64::from(narrow_f32(distance_sq(camera, pick_centre)));
                         d < f64::from(distance_render) * f64::from(distance_render)
                     }));
             // The jump arm draws the player's ship without the walk: no
@@ -1104,7 +1115,7 @@ impl SpaceScene {
                 let light_radius = if solar && type_bits & 7 != 0 {
                     entry.extent
                 } else {
-                    frame.view.physical_radius(object).unwrap_or(entry.extent)
+                    physical.map_or(entry.extent, |(r, _)| r)
                 };
                 let pos = pose.position.to_words();
                 let nebula = object_nebula(frame, pos);
@@ -1134,8 +1145,8 @@ impl SpaceScene {
                 // records) only an object its LOD pick finds in the view
                 // (`ClassifySphere` at 3 or above).
                 let in_view = frame.frustum.as_ref().is_none_or(|(view, camera)| {
-                    let centre = transform_xform(view, pose.position);
-                    camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                    let centre = transform_xform(view, pick_centre);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
                 });
                 if self.record && in_view {
                     self.light_notes
@@ -2407,6 +2418,56 @@ mod tests {
                 "distance_render {distance_render}"
             );
             assert!(!scene.object_swept(aside), "out of the view");
+        }
+    }
+
+    /// PT48: `GameobjPickLod` classifies `Slot178`'s sphere, the physical
+    /// radius about its world centre, against the view. A ship just
+    /// outside the view by its model's extent but inside it by its physical
+    /// sphere is queued and swept (ng1's lifeboat at opening-2040).
+    #[test]
+    fn the_pick_classifies_the_physical_sphere() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        struct Physical {
+            inner: View,
+            sphere: Option<(f32, Vector)>,
+        }
+        impl ObjectView for Physical {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn physical_sphere(&self, _: &ClientObject) -> Option<(f32, Vector)> {
+                self.sphere
+            }
+        }
+        let at = Vector {
+            x: 150.0,
+            y: 0.0,
+            z: -100.0,
+        };
+        let edge = ObjectPose {
+            position: at,
+            ..pose(0.0, 5.0, 0)
+        };
+        for (sphere, want) in [(None, false), (Some((100.0, at)), true)] {
+            let view = Physical {
+                inner: View(vec![(1, edge, b"ship.cmp")]),
+                sphere,
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut camera = Camera::new(Surface::new(1024, 768));
+            let transform = camera.view_transform();
+            let mut models = Models::default();
+            let mut scene = SpaceScene::default();
+            let mut f = frame(&objects, &view, ALL);
+            f.frustum = Some((transform, &camera));
+            scene.update(&mut models, &f);
+            assert_eq!(scene.object_swept(ship), want, "{sphere:?}");
         }
     }
 
