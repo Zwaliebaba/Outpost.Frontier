@@ -56,9 +56,9 @@ use crate::gf_fog;
 use crate::neuronet::inventory::{self, InventoryInput};
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
-    RoomName, char_object_line, prop_load_lines, room_animations_line, room_char_line,
-    room_flashlights_line, room_lines, room_pads_line, room_runtime_line, room_scenes_line,
-    room_sequence_line, spawn_note_lines,
+    RoomLightNote, RoomName, char_object_line, prop_load_lines, room_animations_line,
+    room_char_line, room_flashlights_line, room_lines, room_object_light_line, room_pads_line,
+    room_runtime_line, room_scenes_line, room_sequence_line, spawn_note_lines,
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
@@ -1857,8 +1857,25 @@ impl LocationHost for ClientLocationHost<'_> {
             && self
                 .game
                 .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        // `OracleRoomBegin` (PT49): `RoomControlDraw` starts the room
+        // pass's records, which the next dump writes, only for a current
+        // room with its runtime (`DrawClientLocation`); a frame without
+        // one keeps the last set.
+        let oracle_frame = if self.runtimes.contains_key(&room) {
+            self.oracle.as_deref_mut().map(|o| {
+                o.room_begin();
+                o.frame()
+            })
+        } else {
+            None
+        };
+        let mut room_notes: Vec<String> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            let oracle_view = oracle_frame.map(|_| {
+                use neuron_client::render::appearance::Camera as _;
+                neuron_core::math::Transform::from_words(runtime.camera.view_transform())
+            });
             let shadows = shadow_glare && runtime.shadow_light;
             // `FObjectProp::DrawOpaque`: a type-5 prop casts its shadow at
             // height 0; the ships on the pads at their shadow height
@@ -1895,6 +1912,22 @@ impl LocationHost for ClientLocationHost<'_> {
                     [t.x, t.y, t.z]
                 });
                 let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
+                if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
+                    room_notes.push(room_object_light_line(
+                        frame,
+                        &RoomLightNote {
+                            call: "draw",
+                            room,
+                            layer: prop.layer,
+                            pos,
+                            fog: lit.fog,
+                            lit: prop.lit,
+                            group: prop.light_group,
+                            lighting: &lit.lighting,
+                        },
+                        view,
+                    ));
+                }
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
                     root,
                     layer: prop.layer as i8,
@@ -1989,6 +2022,22 @@ impl LocationHost for ClientLocationHost<'_> {
                         lighting,
                         fog_active,
                     );
+                    if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
+                        room_notes.push(room_object_light_line(
+                            frame,
+                            &RoomLightNote {
+                                call: "light",
+                                room,
+                                layer: character.layer,
+                                pos: root_pos.unwrap_or([0.0; 3]),
+                                fog: lit.fog,
+                                lit: character.lit,
+                                group: character.light_group,
+                                lighting: &lit.lighting,
+                            },
+                            view,
+                        ));
+                    }
                     list.push(neuron_client::engine::RoomCharacterDraw {
                         body,
                         lods: Some(lods),
@@ -1996,6 +2045,11 @@ impl LocationHost for ClientLocationHost<'_> {
                         lighting: Some(lit.lighting),
                     });
                 }
+            }
+        }
+        if let Some(oracle) = self.oracle.as_deref_mut() {
+            for line in room_notes {
+                oracle.room_record(line);
             }
         }
         if let Some(engine) = self.engine.as_deref_mut() {
