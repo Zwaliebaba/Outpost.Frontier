@@ -1,0 +1,80 @@
+# Oracle script (P5, PT9: the owner's screenshots of the port's NEW GAME opening): NEW GAME and
+# the in-engine opening scene up to the first base, with a screenshot every 120 frames. Run ng1
+# (the C++ client) and port-ng1 (crates/game-app/tests/fixtures/port_runs.txt; its trees and shots
+# are printed by port_run_reports.txt). single_player.txt (s1, s2) has two space shots only and
+# basic_play.txt (bp1) spends its frames on the comms' and the escorts' dumps.
+#
+# The client enters space (client state 2) about 26 frames after the click (s1), and the opening
+# docks at the first base (client state 3) about 2180 frames later (s1: f2206). A dump (tree and
+# shot) every 120 frames from client 2 to 3000 frames after it covers the whole opening whatever
+# the port's lead or lag (the screen change's own dump, client-3, shows the base's arrival); then
+# a tree every 300 frames in the base, labelled from the last opening dump (end-300 to end-900).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\new_game_opening.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:NEW GAME
+waitscreen client 2 600
+dump opening-0
+wait 120
+dump opening-120
+wait 120
+dump opening-240
+wait 120
+dump opening-360
+wait 120
+dump opening-480
+wait 120
+dump opening-600
+wait 120
+dump opening-720
+wait 120
+dump opening-840
+wait 120
+dump opening-960
+wait 120
+dump opening-1080
+wait 120
+dump opening-1200
+wait 120
+dump opening-1320
+wait 120
+dump opening-1440
+wait 120
+dump opening-1560
+wait 120
+dump opening-1680
+wait 120
+dump opening-1800
+wait 120
+dump opening-1920
+wait 120
+dump opening-2040
+wait 120
+dump opening-2160
+wait 120
+dump opening-2280
+wait 120
+dump opening-2400
+wait 120
+dump opening-2520
+wait 120
+dump opening-2640
+wait 120
+dump opening-2760
+wait 120
+dump opening-2880
+wait 120
+dump opening-3000
+waitscreen client 3 900
+wait 300
+tree end-300
+wait 300
+tree end-600
+wait 300
+tree end-900
+
+quit
