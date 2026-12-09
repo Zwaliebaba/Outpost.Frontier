@@ -5665,7 +5665,8 @@ fn with_location_host<I: Interface, C: Clock, R>(
             .as_mut()
             .and_then(|l| l.receiver.login.selected.as_mut())
     {
-        r.base_id = c.base;
+        let world = core.session.as_deref().map(|s| s.world_ref());
+        crate::receiver::set_player_base(r, c.base, world);
         r.location_id = c.location;
     }
     if failed {
@@ -5929,13 +5930,14 @@ impl MissionBriefing {
 
 /// `SetPlayerBaseIdbaseline(base)` on the selected character.
 fn set_player_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>, base: u32) {
+    let world = cx.core.session.as_deref().map(|s| s.world_ref());
     if let Some(r) = cx
         .core
         .link
         .as_mut()
         .and_then(|l| l.receiver.login.selected.as_mut())
     {
-        r.base_id = base;
+        crate::receiver::set_player_base(r, base, world);
     }
 }
 

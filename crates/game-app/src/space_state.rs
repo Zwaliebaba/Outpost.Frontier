@@ -1584,7 +1584,7 @@ where
         // calls have nothing to be made on.
         let _ = link.receiver.lanes.take_effects();
         app.refresh_effect_camera();
-        process_pending_land(link);
+        process_pending_land(link, None);
         return next_state(app, link);
     };
     let single_player = session.single_player();
@@ -1789,7 +1789,7 @@ where
         .update_mouse_flight(&mut player_ship, flight_frame);
     // `ProcessPendingSystemSwitch`'s landing (the pending system switch
     // before it is not ported).
-    process_pending_land(link);
+    process_pending_land(link, Some(&*world));
     // A finished camera (slot 0x60, no object watched): without a player
     // ship the ship-lost message once (`NnExitPostShipLostMessage`: the
     // caller posts it on `post_ship_lost`); otherwise back to `player`,
@@ -1927,10 +1927,10 @@ fn run_destruction<T>(
 /// base the player's ship asked for (`G_PendingLandBase`) becomes the
 /// player's base, location 0, the next state 3 (the base) and the request
 /// is consumed.
-pub fn process_pending_land<T>(link: &mut ClientLink<T>) {
+pub fn process_pending_land<T>(link: &mut ClientLink<T>, world: Option<&World>) {
     let base = std::mem::take(&mut link.receiver.player.pending_land_base);
     if base != 0 {
-        link.receiver.set_player_base(base);
+        link.receiver.set_player_base(base, world);
         link.receiver.player.space_next_state = 3;
     }
 }
