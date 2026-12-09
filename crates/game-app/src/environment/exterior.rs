@@ -8,6 +8,10 @@
 //! Each part is built here as world-space quads; the space effects hand
 //! them to the engine's backdrop pass (blended, without depth test or depth
 //! writes).
+//!
+//! The comparisons keep the reference's unordered cases (a NaN goes the
+//! way its `TEST AH` branch sends it), hence the negated comparisons.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use game_sim::data::zone::Zone;
 use neuron_core::math::{Transform, Vector, inverse_transform};
@@ -249,7 +253,7 @@ impl NebulaExterior {
         sheet_edge(zone, &mut edge_b);
         let scale_y = r(e(size.y) * e(1.15_f32));
         for v in &mut col1 {
-            *v = scale_y * *v;
+            *v *= scale_y;
         }
         let [u0, v0, u1, v1] = shape.uv;
         let uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
@@ -310,9 +314,7 @@ impl NebulaExterior {
         if fade > 0.5 {
             base = r((1.0 - ((e(fade) - 0.5) + (e(fade) - 0.5))) * e(base));
         }
-        let edge_fade = if !(fade <= 0.0) {
-            0.0
-        } else if fog_span < 7000.0 {
+        let edge_fade = if !(fade <= 0.0) || fog_span < 7000.0 {
             0.0
         } else if fog_span < 10000.0 {
             r(1.0 - e(10000.0 - fog_span) * e(0.000_333_333_33_f32))
