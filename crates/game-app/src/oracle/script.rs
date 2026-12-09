@@ -291,6 +291,10 @@ pub struct OracleScript {
     /// The last space scene's records and its frame ([`Self::scene_begin`]).
     scene: Vec<String>,
     scene_frame: u32,
+    /// The last room pass's records and its frame ([`Self::room_begin`],
+    /// PT49).
+    room: Vec<String>,
+    room_frame: u32,
     /// The `scenedump` heads and their records the dumps wrote, for
     /// `layout.jsonl`.
     scene_dumps: Vec<String>,
@@ -426,6 +430,18 @@ impl OracleScript {
         self.scene.push(line);
     }
 
+    /// `OracleRoomBegin` (`RoomControlDraw`, PT49): a new set of the room
+    /// pass's records, which the next dump writes under a `roomdump` head.
+    pub fn room_begin(&mut self) {
+        self.room.clear();
+        self.room_frame = self.frame;
+    }
+
+    /// `OracleRoomRecord`: a record of the current room pass.
+    pub fn room_record(&mut self, line: String) {
+        self.room.push(line);
+    }
+
     /// The `scenedump` heads and records the dumps wrote.
     #[must_use]
     pub fn scene_dumps(&self) -> &[String] {
@@ -462,6 +478,8 @@ impl OracleScript {
             tree: Vec::new(),
             scene: Vec::new(),
             scene_frame: 0,
+            room: Vec::new(),
+            room_frame: 0,
             scene_dumps: Vec::new(),
             fade: None,
             last_fade: None,
@@ -740,6 +758,20 @@ impl OracleScript {
                 );
             self.scene_dumps.push(j.finish());
             self.scene_dumps.extend(self.scene.iter().cloned());
+        }
+        // The room the screenshot shows: the last room pass's records
+        // (PT49).
+        if !self.room.is_empty() {
+            let mut j = self.head("roomdump");
+            j.uint("dump", dump)
+                .str("label", label)
+                .uint("drawn", self.room_frame)
+                .uint(
+                    "records",
+                    u32::try_from(self.room.len()).unwrap_or(u32::MAX),
+                );
+            self.scene_dumps.push(j.finish());
+            self.scene_dumps.extend(self.room.iter().cloned());
         }
         let mut j = self.head("dump");
         j.uint("dump", dump)
@@ -1500,6 +1532,31 @@ mod tests {
                 r#"{"frame":3,"rec":"scenedump","dump":2,"label":"in-space","drawn":2,"records":2}"#,
                 r#"{"rec":"spacecam"}"#,
                 r#"{"rec":"spaceobj"}"#,
+            ]
+        );
+    }
+
+    /// PT49: a dump writes the last room pass's records under a
+    /// `roomdump` head after the space scene's.
+    #[test]
+    fn a_dump_writes_the_last_room_passs_records() {
+        let script = "wait 2\ndump in-room\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h); // frame 1: wait 2
+        s.frame_tick(&mut h); // frame 2
+        s.scene_begin();
+        s.scene_record("{\"rec\":\"spacecam\"}".into());
+        s.room_begin();
+        s.room_record("{\"rec\":\"roomobjlight\"}".into());
+        s.frame_tick(&mut h); // frame 3: the dump
+        assert_eq!(
+            s.scene_dumps(),
+            [
+                r#"{"frame":3,"rec":"scenedump","dump":1,"label":"in-room","drawn":2,"records":1}"#,
+                r#"{"rec":"spacecam"}"#,
+                r#"{"frame":3,"rec":"roomdump","dump":1,"label":"in-room","drawn":2,"records":1}"#,
+                r#"{"rec":"roomobjlight"}"#,
             ]
         );
     }

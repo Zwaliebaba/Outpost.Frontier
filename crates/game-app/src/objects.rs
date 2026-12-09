@@ -200,10 +200,19 @@ pub trait ObjectView {
         None
     }
 
-    /// `Slot178` (`CObject::get_physical_radius_r`): the radius the draw
-    /// lights the object with; `None` where the view does not know it.
-    fn physical_radius(&self, _object: &ClientObject) -> Option<f32> {
+    /// `Slot178` (`CObject::get_physical_radius_r`): the physical sphere's
+    /// radius and world centre, which `GameobjPickLod` classifies against
+    /// the view and the draw lights the object with; `None` where the view
+    /// does not know it.
+    fn physical_sphere(&self, _object: &ClientObject) -> Option<(f32, Vector)> {
         None
+    }
+
+    /// The archetype companion's `distance_render` (+0x08), which
+    /// `GameobjPickLod` reads: past it the LOD's high word is 1. 0 (none)
+    /// for an object without an archetype.
+    fn distance_render(&self, _object: &ClientObject) -> f32 {
+        0.0
     }
 
     /// The extra material files its model loads with (the archetype
@@ -303,10 +312,10 @@ impl ObjectView for World {
             .collect()
     }
 
-    fn physical_radius(&self, object: &ClientObject) -> Option<f32> {
+    fn physical_sphere(&self, object: &ClientObject) -> Option<(f32, Vector)> {
         let h = object.handle?;
         self.get(h)?;
-        Some(self.physical_radius_r(h).0)
+        Some(self.physical_radius_r(h))
     }
 
     fn pose(&self, object: &ClientObject) -> Option<ObjectPose> {
@@ -401,6 +410,10 @@ impl ObjectView for World {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn distance_render(&self, object: &ClientObject) -> f32 {
+        archetype_root(self, object).map_or(0.0, |root| root.distance_render)
     }
 
     fn envmap(&self, object: &ClientObject) -> Option<(Vec<u8>, f32)> {
