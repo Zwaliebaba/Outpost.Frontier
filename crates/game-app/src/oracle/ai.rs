@@ -85,6 +85,12 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
             psi: world.psi_time(h).unwrap_or_default(),
             motion_state: motion.0,
             motion: motion.1,
+            pathfind: [m.pathfind.field_214, m.pathfind.field_240],
+            pf_goal: [
+                m.pathfind.field_22c.x,
+                m.pathfind.field_22c.y,
+                m.pathfind.field_22c.z,
+            ],
             follower: follower(world, h, manager),
         });
     }

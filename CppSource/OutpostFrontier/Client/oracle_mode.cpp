@@ -122,6 +122,7 @@
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
 #include "common_cobject.h"        // CEqObj (the fire command)
 #include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
+#include "common_pathfind.h"       // PathfindManager (the ai records' override record)
 #include "player_behavior.h"       // GetPlayerObjRW (the fire command)
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
 #include "win3d.h"
@@ -2042,6 +2043,11 @@ namespace
             // PosLastMotion, the inputs of classify_motion_state and damp_velocities' gate.
             unsigned int MotionState;
             float Motion[5];
+            // The pathfinder's override record (o1b's lane-ring goto): +0x214 its bits (1 a
+            // nudge direction, 2 a goal point), +0x240 its kind (1 the probe, 2 the user zone, 3
+            // the reaction, 4 an obstacle) and +0x22C the goal.
+            int PathfindFlags[2];
+            float PathfindGoal[3];
             FOracleAiFollower Follower;
         };
         static std::map<unsigned int, FKey> Last;
@@ -2107,6 +2113,14 @@ namespace
                 Row.Motion[3] = Core->PosLastMotion.y;
                 Row.Motion[4] = Core->PosLastMotion.z;
             }
+            if (Manager->Pathfind != nullptr)
+            {
+                Row.PathfindFlags[0] = Manager->Pathfind->Field_214;
+                Row.PathfindFlags[1] = Manager->Pathfind->Field_240;
+                Row.PathfindGoal[0] = Manager->Pathfind->Field_22C.x;
+                Row.PathfindGoal[1] = Manager->Pathfind->Field_22C.y;
+                Row.PathfindGoal[2] = Manager->Pathfind->Field_22C.z;
+            }
             OracleAiReadFollower(Manager, Row.Follower);
             Rows.push_back(Row);
         }
@@ -2150,6 +2164,11 @@ namespace
             J.FloatArray("psi", Row.Psi, 3);
             J.Uint("motion_state", Row.MotionState);
             J.FloatArray("motion", Row.Motion, 5);
+            J.BeginArray("pathfind");
+            J.Int(nullptr, Row.PathfindFlags[0]);
+            J.Int(nullptr, Row.PathfindFlags[1]);
+            J.EndArray();
+            J.FloatArray("pf_goal", Row.PathfindGoal, 3);
             FOracleAiFollower const& F = Row.Follower;
             J.BeginArray("order");
             J.Uint(nullptr, F.OrderObjectId);
