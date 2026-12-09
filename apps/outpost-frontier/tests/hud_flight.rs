@@ -2235,6 +2235,42 @@ fn fly_probe_with(
                 ))
             );
         }
+        if name.starts_with("m01-rt") && f.is_multiple_of(150) {
+            if let Some(world) = cx.core.session.as_deref_mut().map(|s| s.world()) {
+                let he01 = neuron_core::id::create_id(b"he01");
+                let hs = world.objects_in(he01);
+                let id_of = |h: Option<game_sim::object::ObjHandle>| {
+                    h.and_then(|h| world.get(h)).map_or(0, |o| o.simple.id)
+                };
+                let mut line = String::new();
+                for h in hs {
+                    let Some(i) = world.inspect(h) else { continue };
+                    let Some(ship) = i.ship.as_ref() else {
+                        continue;
+                    };
+                    let beh = world
+                        .behavior_manager(h)
+                        .map(|m| (m.state.behavior, m.state.directive));
+                    line += &format!(
+                        " [{:#x} arch {:#x} hp {:.0} pos ({:.0},{:.0},{:.0}) tgt {:#x} beh {:?} sys {:#x} body {} phys {}]",
+                        i.id,
+                        i.archetype,
+                        i.hit_pts,
+                        i.position.x,
+                        i.position.y,
+                        i.position.z,
+                        id_of(ship.target),
+                        beh,
+                        world.get(h).map_or(0, |o| o.physical.system),
+                        world.get(h).is_some_and(|o| o.physical.body.is_some()),
+                        world
+                            .get(h)
+                            .is_some_and(|o| world.physics(o.physical.system).is_some())
+                    );
+                }
+                println!("SHIPS {f}:{line}");
+            }
+        }
         for input in inputs_of(f, flying_from) {
             let key = match input {
                 ProbeInput::Key(command, down) => {
@@ -2345,6 +2381,11 @@ fn fly_probe_with(
             run.mission.len(),
             run.mission.iter().take(3).collect::<Vec<_>>()
         );
+        if name.starts_with("m01-rt") {
+            for r in &run.mission {
+                println!("MREC {r}");
+            }
+        }
     }
     let last = player_pose(&mut cx);
     ProbeOut {
@@ -2768,4 +2809,109 @@ fn a_chasecam_record_reads_as_the_ports_trace() {
     }
     line += "}";
     assert_eq!(parse_chase(&line), Some((911, fields)));
+}
+
+/// Scratch (PT9, not committed): the m01 probe at other frame times.
+#[test]
+#[ignore = "scratch"]
+fn rt_m01_frame_times() {
+    let mode = std::env::var("RT_MODE").unwrap_or_else(|_| "fixed".into());
+    let sim: f64 = std::env::var("RT_SIM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300.0);
+    let jitter = |f: u32| -> f64 {
+        let h = f.wrapping_mul(2_654_435_761) >> 16;
+        1.0 / 60.0 + (f64::from(h % 1000) / 1000.0) * (1.0 / 20.0 - 1.0 / 60.0)
+    };
+    let fixed = |dt: f64| move |_: u32| dt;
+    let dt_box: Box<dyn Fn(u32) -> f64> = match mode.as_str() {
+        "jitter" => Box::new(jitter),
+        "0.1" => Box::new(fixed(0.1)),
+        "0.25" => Box::new(fixed(0.25)),
+        "60" => Box::new(fixed(1.0 / 60.0)),
+        "144" => Box::new(fixed(1.0 / 144.0)),
+        "fixed" => Box::new(fixed(FRAME_SECONDS)),
+        v => Box::new(fixed(v.parse().unwrap())),
+    };
+    let mean = match mode.as_str() {
+        "0.1" => 0.1,
+        "0.25" => 0.25,
+        "60" => 1.0 / 60.0,
+        "144" => 1.0 / 144.0,
+        "fixed" | "jitter" => FRAME_SECONDS,
+        v => v.parse().unwrap(),
+    };
+    // The launch comes after about 1500 frames of menus and base at the
+    // script's own waits (frames); the flight gets `sim` seconds.
+    let flight = (sim / mean) as u32;
+    let dir = std::env::temp_dir().join(format!("outpost-m01rt-{}", std::process::id()));
+    let made = m01_user(&dir);
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 3 900\nwait 300\nclickat RoomControl2\nwaitscreen client 2 {}\nwait {flight}\nquit\n",
+        (50.0 / mean) as u32
+    );
+    let out = fly_probe_with(
+        "m01-rt",
+        &script,
+        Some(&made),
+        &*dt_box,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        flight + 4000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    println!(
+        "RT mode {mode}: last {:?} camera {:?}",
+        out.last, out.camera
+    );
+}
+
+/// Scratch (PT9, not committed): NEW GAME through the opening, the base,
+/// Juni's offer and M01A's launch (o1's script after its load), at a frame time.
+#[test]
+#[ignore = "scratch"]
+fn rt_new_game_to_m01() {
+    let mode = std::env::var("RT_MODE").unwrap_or_else(|_| "fixed".into());
+    let jitter = |f: u32| -> f64 {
+        let h = f.wrapping_mul(2_654_435_761) >> 16;
+        1.0 / 60.0 + (f64::from(h % 1000) / 1000.0) * (1.0 / 20.0 - 1.0 / 60.0)
+    };
+    let fixed = |dt: f64| move |_: u32| dt;
+    let dt_box: Box<dyn Fn(u32) -> f64> = match mode.as_str() {
+        "jitter" => Box::new(jitter),
+        "fixed" => Box::new(fixed(FRAME_SECONDS)),
+        v => Box::new(fixed(v.parse().unwrap())),
+    };
+    let offer = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../CppSource/OutpostFrontier/oracle/mission_offer.txt"),
+    )
+    .expect("mission_offer.txt");
+    let tail: String = offer
+        .split_once("waitscreen client 3 900\n")
+        .map(|(_, t)| t.to_string())
+        .expect("o1's load");
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 600\nwaitscreen client 3 200000\n{tail}"
+    );
+    let max: u32 = std::env::var("RT_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30000);
+    let out = fly_probe_with(
+        "m01-rt-ng",
+        &script,
+        None,
+        &*dt_box,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        max,
+    );
+    println!(
+        "RT ng mode {mode}: last {:?} camera {:?}",
+        out.last, out.camera
+    );
 }
