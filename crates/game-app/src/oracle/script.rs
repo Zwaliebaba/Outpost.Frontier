@@ -515,6 +515,19 @@ impl OracleScript {
         self.session.push(j.finish());
     }
 
+    /// `StarSysUpdate`'s `musicscan` record (PT10, oracle
+    /// instrumentation): one danger scan, its scanner list's length, the
+    /// first hostile's id (0 without one), the danger after it and the
+    /// music state before the frame's change.
+    pub fn note_music_scan(&mut self, scans: usize, hostile: u32, danger: bool, state: i32) {
+        let mut j = self.head("musicscan");
+        j.int("scans", i32::try_from(scans).unwrap_or(i32::MAX))
+            .uint("hostile", hostile)
+            .bool("danger", danger)
+            .int("state", state);
+        self.session.push(j.finish());
+    }
+
     /// The `session.jsonl` lines so far.
     #[must_use]
     pub fn session(&self) -> &[String] {
@@ -1545,6 +1558,24 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    /// PT10: the danger scan's `musicscan` record, data only (the session
+    /// comparison leaves it out).
+    #[test]
+    fn a_music_scan_writes_its_record() {
+        let mut s = OracleScript::start("wait 1\n", "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        s.note_music_scan(12, 0x24, true, 3);
+        assert_eq!(
+            s.session().last().map(String::as_str),
+            Some(
+                r#"{"frame":1,"rec":"musicscan","scans":12,"hostile":36,"danger":true,"state":3}"#
+            )
+        );
+        let compared = super::super::compare::session_records(s.session());
+        assert!(!compared.lines.iter().any(|l| l.contains("musicscan")));
     }
 
     /// `DoSelect`: a nickname goes to the host, whose note gives the id;
