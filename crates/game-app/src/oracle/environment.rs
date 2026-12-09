@@ -441,6 +441,19 @@ pub fn object_light_line(
         .float("radius", radius)
         .bool("flag", false)
         .uint("ambient", lighting.ambient);
+    device_lights(&mut j, lighting, view);
+    j.finish()
+}
+
+/// The `lights` array of `objlight` and `roomobjlight`: each light linked
+/// for the object as the device gets it, taken into the camera's `view`
+/// (`SoftCameraRewriteLight`): type, diffuse colour, position, direction,
+/// range and attenuation.
+pub(crate) fn device_lights(
+    j: &mut OracleJson,
+    lighting: &neuron_client::engine::light::ModelLighting,
+    view: &neuron_core::math::Transform,
+) {
     j.begin_array("lights");
     for (_, data) in &lighting.lights {
         let w = neuron_client::engine::light::camera_rewrite(*data, view).0;
@@ -463,7 +476,6 @@ pub fn object_light_line(
         j.end_object();
     }
     j.end_array();
-    j.finish()
 }
 
 /// The port-only `playership` record (no C++ counterpart; the comparison
@@ -512,6 +524,24 @@ pub fn shatter_line(frame: u32, note: &crate::explosion::ShatterNote) -> String 
             .end_object();
     }
     j.end_array();
+    j.finish()
+}
+
+/// The `eqflare` record (`CliEquipLightDrawFlare`, PT48) of a flare drawn:
+/// its world position, the blink brightness and the cone's fade, the bulb
+/// and glow colours and sizes.
+#[must_use]
+pub fn equip_flare_line(frame: u32, note: &crate::equip_light::FlareNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "eqflare")
+        .float_array("pos", &note.pos)
+        .float("brightness", note.brightness)
+        .float("fade", note.fade)
+        .float_array("bulb", &note.bulb)
+        .float_array("glow", &note.glow)
+        .float("bulb_size", note.bulb_size)
+        .float("glow_size", note.glow_size);
     j.finish()
 }
 
@@ -666,6 +696,25 @@ mod tests {
                 &neuron_core::math::Transform::IDENTITY
             ),
             r#"{"frame":12,"rec":"objlight","id":25,"radius":"42480000","flag":false,"ambient":4280299584,"lights":[{"type":3,"diffuse":["3f800000","3f000000","3e800000"],"pos":["00000000","00000000","00000000"],"dir":["00000000","bf800000","80000000"],"range":"47ea6000","atten":["3f800000","00000000","00000000"]}]}"#
+        );
+    }
+
+    /// `eqflare` (PT48): a flare's position, brightness and fade, its
+    /// bulb and glow colours and sizes.
+    #[test]
+    fn an_equip_flare_line_writes_the_flare() {
+        let note = crate::equip_light::FlareNote {
+            pos: [1.0, 2.0, 0.5],
+            brightness: 1.0,
+            fade: 0.5,
+            bulb: [1.0, 0.0, 0.0],
+            glow: [0.5, 0.0, 0.0],
+            bulb_size: 2.0,
+            glow_size: 4.0,
+        };
+        assert_eq!(
+            equip_flare_line(1918, &note),
+            r#"{"frame":1918,"rec":"eqflare","pos":["3f800000","40000000","3f000000"],"brightness":"3f800000","fade":"3f000000","bulb":["3f800000","00000000","00000000"],"glow":["3f000000","00000000","00000000"],"bulb_size":"40000000","glow_size":"40800000"}"#
         );
     }
 

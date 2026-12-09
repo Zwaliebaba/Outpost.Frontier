@@ -233,6 +233,26 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         let at = world.get(bolt.handle).expect("bullet").engine.position;
         assert!(at.z < from.z - 20.0, "the bolt flew: {from:?} to {at:?}");
     }
+    // PT47: a bullet a hit ends in the frame's collision pass
+    // (`end_bullet`, the reference's `Slot1b0`) gives up its effects in
+    // that frame's sweep, not when the world reaps it a frame later.
+    let ended = weapons.bolts[0].handle;
+    assert!(world.end_bullet(ended));
+    weapons.sweep(
+        &world,
+        &mut objects,
+        &mut effects,
+        &db,
+        &cli,
+        options,
+        &mut fx,
+        dt,
+    );
+    assert!(
+        weapons.bolts.iter().all(|b| b.handle != ended),
+        "the ended bolt is swept at once"
+    );
+    assert_eq!(weapons.bolts.len(), 2);
     for _ in 0..60 {
         space_frame::simulate(&mut world, &objects, he01, 1, dt, &mut Default::default());
         weapons.sweep(
