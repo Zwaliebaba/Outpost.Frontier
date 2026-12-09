@@ -417,6 +417,12 @@ pub struct World {
     pub oracle_contacts: std::collections::VecDeque<(u64, OracleContact)>,
     /// The number of the next [`World::oracle_contacts`] entry.
     pub oracle_contact_serial: u64,
+    /// Not in the reference: the source of the type-4 event about to reach
+    /// a manager (`OracleAiSetLaneSource`, PT53): 1 the server's notice of
+    /// a lane entry, 2 of a lane exit, 3 the client's notice of either, 4
+    /// the player's own lane exit, 5 a leader asking out; 0 unknown.
+    /// [`World::lane_event`] keeps it with the manager and resets it.
+    pub oracle_lane_source: u8,
     id_alloc: ObjectIdAllocator,
     pub(crate) rng: CrtRand,
     pub(crate) time: f64,
@@ -574,6 +580,7 @@ impl World {
             next_free_part: 0,
             oracle_contacts: std::collections::VecDeque::new(),
             oracle_contact_serial: 0,
+            oracle_lane_source: 0,
             id_alloc: ObjectIdAllocator::default(),
             rng: CrtRand::with_seed(config.seed),
             time: 0.0,

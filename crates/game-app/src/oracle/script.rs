@@ -419,6 +419,10 @@ pub struct AiFollower {
     /// order's pending flag as it started and the update's result; -1, -1
     /// before any.
     pub notify: [i32; 2],
+    /// PT53: the source of the last type-4 event the manager heard (1 the
+    /// server's entry notice, 2 its exit notice, 3 the client's, 4 the
+    /// player's own exit, 5 a leader asking out; 0 unknown).
+    pub lane_src: i32,
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -748,6 +752,7 @@ impl OracleScript {
                 j.item_int(v);
             }
             j.end_array();
+            j.int("lane_src", f.lane_src);
             j.begin_array("notify");
             for v in f.notify {
                 j.item_int(v);
@@ -1246,6 +1251,7 @@ mod tests {
                 lane_event_time: 0.0,
                 dirty: [0, 0, 0, 0, 0, 0, 3, 2, 1],
                 notify: [1, 0],
+                lane_src: 3,
             },
         }
     }
@@ -1307,7 +1313,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"motion_state":1,"motion":["00000000","00000000","00000000","00000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000","dirty":[0,0,0,0,0,0,3,2,1],"notify":[1,0]}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"motion_state":1,"motion":["00000000","00000000","00000000","00000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000","dirty":[0,0,0,0,0,0,3,2,1],"lane_src":3,"notify":[1,0]}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };

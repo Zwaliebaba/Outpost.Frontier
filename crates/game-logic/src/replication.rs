@@ -2772,7 +2772,7 @@ fn lane_ships(cx: &mut Cx<'_>, system: u32, event: &LaneEvent) -> u32 {
         if owner != 0 {
             continue;
         }
-        lane_event_to(cx, h, event);
+        lane_event_to(cx, h, event, 1);
     }
     skip
 }
@@ -2795,7 +2795,7 @@ fn lane_ships_left(cx: &mut Cx<'_>, system: u32, event: &LaneEvent, exit: u32) -
         if owner != 0 || is_destroyed(cx, h) {
             continue;
         }
-        lane_event_to(cx, h, event);
+        lane_event_to(cx, h, event, 2);
     }
     skip
 }
@@ -2828,7 +2828,9 @@ fn lane_ship(cx: &mut Cx<'_>, h: ObjHandle, system: u32, enter: bool, entrance: 
 /// The type-4 event to a ship's behaviour manager; the requests the
 /// behaviour makes of the server (`slot_60` from `HandleTargetEvent`) run
 /// at once, as they do inside the event in the reference.
-fn lane_event_to(cx: &mut Cx<'_>, h: ObjHandle, event: &LaneEvent) {
+fn lane_event_to(cx: &mut Cx<'_>, h: ObjHandle, event: &LaneEvent, source: u8) {
+    // The oracle's `lane_src` (PT53): 1 a lane entry's notice, 2 an exit's.
+    cx.world.oracle_lane_source = source;
     cx.world.lane_event(h, event);
     let requests = cx.world.take_server_requests();
     if !requests.is_empty() {

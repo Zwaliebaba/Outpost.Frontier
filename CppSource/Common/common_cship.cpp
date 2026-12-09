@@ -16,6 +16,7 @@
 #include "common_universe.h"
 
 #include "NeuronRuntime.h"
+#include "oracle_ai.h"             // OracleAiSetLaneSource (PT53 oracle instrumentation)
 
 #include <cmath>
 #include <cstdint>
@@ -2256,6 +2257,7 @@ void CShip::request_exit_tradelane()
         FBehaviorManagerEvent Event;
         Event.Type = 4;
         Event.Data = &Payload;
+        OracleAiSetLaneSource(5); // PT53 oracle instrumentation
         BehMgr->Slot00(&Event);
     }
 }

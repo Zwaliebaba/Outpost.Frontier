@@ -164,6 +164,9 @@ pub struct ManagerState {
     /// it started and the update's result; (-1, -1) before any (PT53,
     /// `OracleAiNoteNotify`).
     pub oracle_notify: (i32, i32),
+    /// Not in the reference: the source of the last type-4 event the
+    /// manager heard ([`crate::object::World::oracle_lane_source`], PT53).
+    pub oracle_lane_source: u8,
     /// +0x0C the pathfinder.
     pub pathfind: PathfindManager,
     /// `SystemManager::Thrust`.
@@ -242,6 +245,7 @@ impl ManagerState {
             oracle_lane_event_time: 0.0,
             oracle_dirty_calls: [0; 8],
             oracle_notify: (-1, -1),
+            oracle_lane_source: 0,
             pathfind: PathfindManager::default(),
             thrust: ThrustManager::new(is_player),
             personality: Personality::default(),

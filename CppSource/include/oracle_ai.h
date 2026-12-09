@@ -495,10 +495,18 @@ struct FOracleAiFollower
     // formation block's bOrderPending as it started and its result; -1, -1 before any.
     int NotifyPending;
     int NotifyResult;
+    // PT53: which caller sent the manager's last type-4 event (OracleAiSetLaneSource): 1 the
+    // server's notify_go_tradelane, 2 its notify_stop_tradelane, 3 the client's
+    // TlNotifyPlayerBehavior (a GOTRADELANE or STOPTRADELANE heard), 4 the client ship's own
+    // stop_tradelane, 5 CShip::request_exit_tradelane; 0 none or unknown.
+    int LaneSource;
 };
 
 // PT53: Slot00's type-4 event reached Manager (oracle runs only); OracleAiReadFollower reads it.
 COMMON_API void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager);
+// PT53: the source of the type-4 event about to be sent (see FOracleAiFollower::LaneSource);
+// OracleAiNoteLaneEvent records it with the time and resets it.
+COMMON_API void __cdecl OracleAiSetLaneSource(int Source);
 // PT53: setter Which (0 to 7, as DirtyCalls) marked Manager's behaviour dirty (oracle runs only).
 COMMON_API void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which);
 // PT53: a case-0 notification ran Manager's formation Slot7 with the order Pending, giving Result.

@@ -2177,6 +2177,7 @@ namespace
             for (int Count : F.DirtyCalls)
                 J.Int(nullptr, Count);
             J.EndArray();
+            J.Int("lane_src", F.LaneSource);
             J.BeginArray("notify");
             J.Int(nullptr, F.NotifyPending);
             J.Int(nullptr, F.NotifyResult);

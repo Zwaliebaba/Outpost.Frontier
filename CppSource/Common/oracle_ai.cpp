@@ -790,11 +790,21 @@ namespace
 {
 // PT53: each manager's last type-4 event time (OracleAiNoteLaneEvent).
 std::map<IBehaviorManager const*, double> G_OracleLaneEventTimes;
+// PT53: each manager's last type-4 event source, and the source of the coming one.
+std::map<IBehaviorManager const*, int> G_OracleLaneSources;
+int G_OracleLaneSource = 0;
+}
+
+void __cdecl OracleAiSetLaneSource(int Source)
+{
+    G_OracleLaneSource = Source;
 }
 
 void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager)
 {
     G_OracleLaneEventTimes[Manager] = Timing::GetGlobalTime();
+    G_OracleLaneSources[Manager] = G_OracleLaneSource;
+    G_OracleLaneSource = 0;
 }
 
 namespace
@@ -861,6 +871,8 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
     Out.DirtyCalls[8] = Manager->BehaviorDirty;
     std::map<IBehaviorManager const*, std::array<int, 2>>::const_iterator const Notify =
         G_OracleNotify.find(Manager);
+    std::map<IBehaviorManager const*, int>::const_iterator const Source = G_OracleLaneSources.find(Manager);
+    Out.LaneSource = Source != G_OracleLaneSources.end() ? Source->second : 0;
     Out.NotifyPending = Notify != G_OracleNotify.end() ? Notify->second[0] : -1;
     Out.NotifyResult = Notify != G_OracleNotify.end() ? Notify->second[1] : -1;
     if (Manager->BehaviorDispatchTable[7] != nullptr)

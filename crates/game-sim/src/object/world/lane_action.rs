@@ -501,6 +501,7 @@ impl World {
             ..LaneEvent::default()
         };
         for f in followers {
+            self.oracle_lane_source = 5;
             self.lane_event(f, &event);
         }
     }
@@ -539,11 +540,13 @@ impl World {
             return;
         }
         let now = self.time;
+        let source = std::mem::take(&mut self.oracle_lane_source);
         let _ = self.with_behavior_manager(h, |m, w| {
             // `OracleAiNoteLaneEvent` past `Slot00`'s current-behaviour
             // test (PT53).
             if m.state.behavior != -1 {
                 m.state.oracle_lane_event_time = now;
+                m.state.oracle_lane_source = source;
             }
             m.lane_event(w, h, event);
         });

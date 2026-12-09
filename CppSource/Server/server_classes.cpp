@@ -46,6 +46,7 @@
 #include <wchar.h>
 #include <stdarg.h>
 #include <algorithm>
+#include "../include/oracle_ai.h"         // OracleAiSetLaneSource (PT53 oracle instrumentation)
 
 #pragma comment(lib, "winmm.lib")
 
@@ -10520,6 +10521,7 @@ void StarSystem::notify_go_tradelane(unsigned int ShipId, unsigned int EntranceI
         FBehaviorManagerEvent LaneEvent;
         LaneEvent.Type = 4;
         LaneEvent.Data = &Payload;
+        OracleAiSetLaneSource(1); // PT53 oracle instrumentation
         Behavior->Slot00(&LaneEvent);
     }
 
@@ -10612,6 +10614,7 @@ void StarSystem::notify_stop_tradelane(unsigned int ShipId, unsigned int Entranc
         FBehaviorManagerEvent LaneEvent;
         LaneEvent.Type = 4;
         LaneEvent.Data = &Payload;
+        OracleAiSetLaneSource(2); // PT53 oracle instrumentation
         Behavior->Slot00(&LaneEvent);
     }
 
