@@ -356,6 +356,7 @@ impl EquipLight {
         world: &Transform,
         camera: &mut dyn Camera,
         shine: (u32, [f32; 4]),
+        notes: Option<&mut Vec<FlareNote>>,
     ) -> Option<ScreenBatch> {
         if self.blink_brightness < 0.0 {
             return None;
@@ -391,8 +392,33 @@ impl EquipLight {
             r(e(r(e(b) * e(span[1]))) + e(a.min_color[1])),
             r(e(b) * e(span[2]) + e(a.min_color[2])),
         ];
+        if let Some(notes) = notes {
+            notes.push(FlareNote {
+                pos: [p.x, p.y, p.z],
+                brightness: b,
+                fade,
+                bulb,
+                glow,
+                bulb_size: a.bulb_size,
+                glow_size: a.glow_size,
+            });
+        }
         enqueue_flare(camera, p, bulb, glow, a.bulb_size, a.glow_size, shine)
     }
+}
+
+/// What the oracle's `eqflare` record (`CliEquipLightDrawFlare`, PT48)
+/// says of a flare drawn: its world position, the blink brightness, the
+/// cone's fade, the bulb and glow colours and their sizes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlareNote {
+    pub pos: [f32; 3],
+    pub brightness: f32,
+    pub fade: f32,
+    pub bulb: [f32; 3],
+    pub glow: [f32; 3],
+    pub bulb_size: f32,
+    pub glow_size: f32,
 }
 
 /// `ScreenQuadEnqueueFlare`: the position into camera space; nothing

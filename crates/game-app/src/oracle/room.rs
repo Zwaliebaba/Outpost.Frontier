@@ -691,6 +691,49 @@ pub fn char_pos_line(frame: u32, room: u32, entry: &crate::base::hotspot::Hotspo
     j.finish()
 }
 
+/// What the room pass's `roomobjlight` record names of one object
+/// (PT49).
+#[derive(Clone, Copy, Debug)]
+pub struct RoomLightNote<'a> {
+    /// `"draw"` (`RoomControlDrawObject`) or `"light"`
+    /// (`RoomControlLightObject`, a character's).
+    pub call: &'static str,
+    pub room: u32,
+    pub layer: u8,
+    /// Its engine instance's position.
+    pub pos: [f32; 3],
+    /// The `D3DRS_FOGENABLE` the apply left.
+    pub fog: bool,
+    pub lit: bool,
+    pub group: u8,
+    /// The ambient and lights the apply left.
+    pub lighting: &'a neuron_client::engine::light::ModelLighting,
+}
+
+/// The `roomobjlight` record (PT49) `OracleOnRoomLighting` writes after
+/// `ApplyObjectLighting` in `RoomControlDrawObject` and
+/// `RoomControlLightObject`: the call, the room, the object's layer and
+/// position, the fog enable, the packed ambient, the lit flag and light
+/// group, and each light as the device gets it in the room camera's
+/// `view`.
+#[must_use]
+pub fn room_object_light_line(
+    frame: u32,
+    note: &RoomLightNote<'_>,
+    view: &neuron_core::math::Transform,
+) -> String {
+    let mut j = head(frame, "roomobjlight");
+    j.str("call", note.call)
+        .uint("room", note.room)
+        .uint("layer", u32::from(note.layer));
+    floats(&mut j, "pos", &note.pos);
+    j.bool("fog", note.fog)
+        .uint("ambient", note.lighting.ambient)
+        .bool("lit", note.lit)
+        .uint("group", u32::from(note.group));
+    super::environment::device_lights(&mut j, note.lighting, view);
+    j.finish()
+}
 /// The `charload` record (`FCharacterObject::Load`, PT6b) of a shared
 /// body: the record's key, the body's animation list count and its root
 /// bone's world position before `Load` poses it.
@@ -738,6 +781,42 @@ pub fn player_pose_line(
 
 #[cfg(test)]
 mod tests {
+    /// PT49: `roomobjlight` names the call, room, layer and position, the
+    /// fog, ambient, lit flag and group, and each light in the room
+    /// camera's view (an identity view leaves a light as it is).
+    #[test]
+    fn a_room_object_light_line_writes_the_lighting() {
+        let lighting = neuron_client::engine::light::ModelLighting {
+            ambient: 0x0010_2030,
+            lights: Vec::new(),
+            fog: None,
+        };
+        let line = room_object_light_line(
+            7,
+            &RoomLightNote {
+                call: "draw",
+                room: 2_695_128_518,
+                layer: 2,
+                pos: [1.0, 2.0, 3.0],
+                fog: true,
+                lit: true,
+                group: 1,
+                lighting: &lighting,
+            },
+            &neuron_core::math::Transform::IDENTITY,
+        );
+        assert!(
+            line.starts_with(
+                r#"{"frame":7,"rec":"roomobjlight","call":"draw","room":2695128518,"layer":2,"pos":["#
+            ),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(r#""fog":true,"ambient":1056816,"lit":true,"group":1,"lights":[]}"#),
+            "{line}"
+        );
+    }
+
     use super::*;
 
     /// `charload`: the key, the list count, the root before the pose.
