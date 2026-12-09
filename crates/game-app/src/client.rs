@@ -4721,6 +4721,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 player,
             });
         }
+        // `StarSysLeave(nullptr)`'s `ClientObjDb_ClearExcept` with no
+        // player kept (`star_sys.cpp:913`): every client object goes with
+        // the space state, so a later launch's records (the player's ship
+        // under the same id among them) are the only ones (PT59).
+        if let Some(link) = cx.core.link.as_mut() {
+            link.receiver.objects.clear_except(&[]);
+        }
         // The asteroid fields and the sound and voice preloads go with the
         // system (`StarSysLeave`).
         cx.core.entry_fields.clear();
