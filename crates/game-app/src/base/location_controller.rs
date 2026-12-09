@@ -39,6 +39,7 @@ use neuron_core::diag::{self, DumpFlags};
 
 use crate::audio::SoundCalls;
 use crate::login::wait_for_server_response;
+use crate::oracle::room::RoomName;
 use crate::receiver::ClientLink;
 use crate::receiver::location::{LOCATION_CONTROLLER_CPP, LocationDb};
 use crate::session::Session;
@@ -123,6 +124,10 @@ pub enum Launch {
 pub trait LocationHost {
     /// `RoomData::load` of a room's file.
     fn read_room(&mut self, file: &[u8]) -> RoomData;
+    /// The oracle mode's `OracleOnRoomLoaded` after a room's
+    /// `RoomData::load` in `LoadLocationBase`: its `room` record and those
+    /// of its cameras, set points, characters, ships and lights.
+    fn room_loaded(&mut self, _name: RoomName<'_>, _data: &RoomData) {}
     /// The client's sound calls (`ApplyLocationAudio`).
     fn sound(&mut self) -> &mut dyn SoundCalls;
     /// The oracle mode's `locaudio` record at the start of
@@ -459,6 +464,7 @@ struct BaseEntry {
 #[derive(Clone, Debug, Default)]
 struct RoomEntry {
     base: u32,
+    nickname: Vec<u8>,
     file: Vec<u8>,
     ref_count: i32,
     data: Option<RoomData>,
@@ -547,6 +553,7 @@ impl LocationController {
             for room in base.rooms.iter().flatten() {
                 self.rooms.entry(room.room_id).or_insert(RoomEntry {
                     base: room.base_id,
+                    nickname: room.nickname.clone(),
                     file: room.file.clone(),
                     ref_count: 0,
                     data: None,
@@ -694,7 +701,17 @@ impl LocationController {
         server.db().open_base(base);
         for room in entry.rooms.clone() {
             if let Some(r) = self.rooms.get_mut(&room) {
-                r.data = Some(host.read_room(&r.file));
+                let data = host.read_room(&r.file);
+                host.room_loaded(
+                    RoomName {
+                        room,
+                        base: r.base,
+                        nickname: Some(&r.nickname),
+                        file: Some(&r.file),
+                    },
+                    &data,
+                );
+                r.data = Some(data);
             }
         }
         if self.no_server_notify {
