@@ -16,7 +16,8 @@ use crate::objects::{ClientObjectKind, ClientObjects};
 /// the ship's throttle (`CShip` +0x29c), and its position, `get_velocity`
 /// and target's id (0 for none), for finding where NPC paths drift (PT31),
 /// and its `get_mass` and linear damping (`PhySys::GetDamping`), for the
-/// flight's acceleration.
+/// flight's acceleration, and the pushes its core took in the last physics
+/// step (`OnCorePush`'s sums).
 #[must_use]
 pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
     let mut rows = Vec::new();
@@ -41,6 +42,7 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
                 .filter_map(|slot| eq.equipment.get(slot))
                 .any(|t| t.is_active())
         });
+        let sums = world.push_sums(h).unwrap_or_default();
         let word = |v: i32| v.cast_unsigned();
         let th = &m.thrust;
         let thrust = u32::from(th.cruise_engaged)
@@ -69,6 +71,10 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
             mass: world.mass(h),
             damping: world.damping(h).map_or(0.0, |(linear, _)| linear),
             dt: world.last_physics_dt(),
+            pushes: sums.count,
+            push_linear: sums.linear.map(|v| v as f32),
+            push_angular_ws: sums.angular_ws.map(|v| v as f32),
+            push_angular_cs: sums.angular_cs.map(|v| v as f32),
         });
     }
     rows

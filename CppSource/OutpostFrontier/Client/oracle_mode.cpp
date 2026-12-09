@@ -134,6 +134,7 @@
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
 #include "oracle_ai.h"             // OracleAiReadManager (the ai records)
 #include "common_physys.h"         // PhySys::GetDamping (the ai records)
+#include "common_ivp_real_object.h" // IVP_Real_Object::core (the ai records' push sums)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
@@ -158,6 +159,9 @@
 
 // space_state.cpp: the step the last space frame handed PhySys::Update (the ai records' dt).
 extern float G_OraclePhysicsDt;
+// space_state.cpp: the number of PhySys::Update calls the space frames made (the ai records'
+// push sums restart at each).
+extern unsigned G_OraclePhysicsSteps;
 
 // hud_element_list.cpp: HudElementListRender's calls since the last "hudgate" record.
 extern int G_OracleHudRenders;
@@ -1716,6 +1720,50 @@ namespace
     }
 }
 
+namespace
+{
+// PT31: the pushes each IVP core took (push_core_linear, push_core_angular_ws and
+// push_core_angular_cs, GOracleSimHooks.OnCorePush) since the last PhySys::Update of a space
+// frame began: their number, and Direction * Magnitude summed in double per kind. A core's sums
+// restart when G_OraclePhysicsSteps moved on since its last push. OracleAi writes them.
+struct FOraclePushSums
+{
+    unsigned Step;
+    unsigned Count;
+    double Sums[3][3];
+};
+std::map<IVP_Core const*, FOraclePushSums> G_OraclePushSums;
+
+void __cdecl OracleOnCorePush(IVP_Core* Core, int Kind, Vector const* Direction, float Magnitude)
+{
+    if (Kind < 0 || Kind > 2)
+        return;
+    FOraclePushSums& Sums = G_OraclePushSums[Core];
+    if (Sums.Count == 0u || Sums.Step != G_OraclePhysicsSteps)
+    {
+        memset(&Sums, 0, sizeof(Sums));
+        Sums.Step = G_OraclePhysicsSteps;
+    }
+    ++Sums.Count;
+    Sums.Sums[Kind][0] += (double)(Direction->x) * Magnitude;
+    Sums.Sums[Kind][1] += (double)(Direction->y) * Magnitude;
+    Sums.Sums[Kind][2] += (double)(Direction->z) * Magnitude;
+}
+
+// The sums of a ship's core for the current step, zero without a body or a push in it.
+FOraclePushSums OracleReadPushSums(CObject const* Object)
+{
+    FOraclePushSums Out = {};
+    if (Object->BodyPtr == nullptr)
+        return Out;
+    std::map<IVP_Core const*, FOraclePushSums>::const_iterator const It =
+        G_OraclePushSums.find(Object->BodyPtr->core);
+    if (It != G_OraclePushSums.end() && It->second.Step == G_OraclePhysicsSteps)
+        Out = It->second;
+    return Out;
+}
+}
+
 void OracleSeedRandom()
 {
     if (!G.bActive)
@@ -1728,11 +1776,13 @@ void OracleSeedRandom()
     // fixed frame to the server time instead of the real clock's delta, IServerImpl::Startup
     // seeds rand() from StartupSeed instead of timeGetTime() (twice, as for the harness), and
     // the server's damage times read ClockSeconds (server_gameobject.cpp). The hooks' callbacks
-    // stay null. OracleFrameTick advances ClockSeconds.
+    // stay null but OnCorePush. OracleFrameTick advances ClockSeconds.
     GOracleSimHooks.bFixedClock = true;
     GOracleSimHooks.StartupSeed = kOracleRandSeed;
     GOracleSimHooks.FrameSeconds = kOracleFrameSeconds;
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart;
+    // PT31: the pushes into the IVP cores, for the ai records' sums.
+    GOracleSimHooks.OnCorePush = OracleOnCorePush;
     FOracleJson J;
     Head(J, "seed");
     J.Uint("seed", kOracleRandSeed);
@@ -1892,7 +1942,9 @@ namespace
     // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
     // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
     // position, get_velocity and get_target's id (0 for none), get_mass and PhySys::GetDamping's
-    // linear damping, and the step the last space frame handed PhySys::Update.
+    // linear damping, the step the last space frame handed PhySys::Update, and the pushes the
+    // ship's core took in it (OracleReadPushSums: their number and the linear, world-space and
+    // core-space angular sums).
     void OracleAi()
     {
         struct FKey
@@ -1915,6 +1967,7 @@ namespace
             unsigned int Target;
             float Mass;
             float Damping;
+            FOraclePushSums Pushes;
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
@@ -1965,6 +2018,7 @@ namespace
             Row.Mass = Ship->get_mass();
             Vector AngularDamping;
             PhySys::GetDamping(Ship, Row.Damping, AngularDamping);
+            Row.Pushes = OracleReadPushSums(Ship);
             Rows.push_back(Row);
         }
         std::sort(Rows.begin(), Rows.end(),
@@ -1996,6 +2050,14 @@ namespace
             J.Float("mass", Row.Mass);
             J.Float("damp", Row.Damping);
             J.Float("dt", G_OraclePhysicsDt);
+            J.Uint("pushes", Row.Pushes.Count);
+            static char const* const PushNames[3] = {"push_lin", "push_ws", "push_cs"};
+            for (int Kind = 0; Kind < 3; ++Kind)
+            {
+                float const Sum[3] = {(float)(Row.Pushes.Sums[Kind][0]), (float)(Row.Pushes.Sums[Kind][1]),
+                                      (float)(Row.Pushes.Sums[Kind][2])};
+                J.FloatArray(PushNames[Kind], Sum, 3);
+            }
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }

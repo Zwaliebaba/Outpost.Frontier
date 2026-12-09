@@ -92,6 +92,43 @@ pub struct Core {
     pub pos_last_motion: [f32; 3],
     /// +0x1a0 `pos_last_long_motion`.
     pub pos_last_long_motion: [f32; 3],
+    /// Not in the reference: the pushes since the world's last
+    /// [`Core::clear_push_sums`], for the oracle's `ai` records (PT31).
+    pub push_sums: PushSums,
+}
+
+/// The pushes a core took (`push_core_linear`, `push_core_angular_ws`,
+/// `push_core_angular_cs`), each `direction * magnitude` summed in `f64`, as
+/// the reference's oracle hook adds them (`oracle_mode.cpp`, `OnCorePush`).
+/// The two angular kinds are summed apart, as their axes are in different
+/// spaces. A diagnostic, not part of the core's state: any two compare
+/// equal, so a [`Core`] compares as the reference's state alone (the
+/// replay records carry no sums).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PushSums {
+    /// The number of pushes of any kind.
+    pub count: u32,
+    /// `push_core_linear`.
+    pub linear: [f64; 3],
+    /// `push_core_angular_ws`.
+    pub angular_ws: [f64; 3],
+    /// `push_core_angular_cs`.
+    pub angular_cs: [f64; 3],
+}
+
+impl PartialEq for PushSums {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl PushSums {
+    fn add(count: &mut u32, sum: &mut [f64; 3], direction: [f32; 3], magnitude: f32) {
+        *count += 1;
+        for (s, d) in sum.iter_mut().zip(direction) {
+            *s += e(d) * e(magnitude);
+        }
+    }
 }
 
 impl Default for Core {
@@ -130,6 +167,7 @@ impl Default for Core {
             q_last_long_motion: IvpQuat::IDENTITY,
             pos_last_motion: [0.0; 3],
             pos_last_long_motion: [0.0; 3],
+            push_sums: PushSums::default(),
         }
     }
 }
@@ -186,6 +224,8 @@ impl Core {
     /// `push_core_linear` (`ivp_core.cpp:1310`): `speed_change +=
     /// direction * (inv_mass * magnitude)`.
     pub fn push_core_linear(&mut self, direction: [f32; 3], magnitude: f32) {
+        let sums = &mut self.push_sums;
+        PushSums::add(&mut sums.count, &mut sums.linear, direction, magnitude);
         let k = e(self.inv_mass) * e(magnitude);
         let new_y = r(k * e(direction[1]) + e(self.speed_change[1]));
         let new_z = r(k * e(direction[2]) + e(self.speed_change[2]));
@@ -196,6 +236,8 @@ impl Core {
     /// `push_core_angular_ws` (`ivp_core.cpp:1326`): the axis rotated into
     /// core space, scaled by the inverse inertia.
     pub fn push_core_angular_ws(&mut self, axis_ws: [f32; 3], magnitude: f32) {
+        let sums = &mut self.push_sums;
+        PushSums::add(&mut sums.count, &mut sums.angular_ws, axis_ws, magnitude);
         let local = self.m_world_f_core_last_psi.vimult(axis_ws);
         let scaled_x = e(local[0]) * e(self.inv_rot_inertia[0]);
         let scaled_y = r(e(local[1]) * e(self.inv_rot_inertia[1]));
@@ -206,6 +248,8 @@ impl Core {
     /// `push_core_angular_cs`: as [`Core::push_core_angular_ws`] without the
     /// rotation.
     pub fn push_core_angular_cs(&mut self, axis_cs: [f32; 3], magnitude: f32) {
+        let sums = &mut self.push_sums;
+        PushSums::add(&mut sums.count, &mut sums.angular_cs, axis_cs, magnitude);
         let scaled_x = e(self.inv_rot_inertia[0]) * e(axis_cs[0]);
         let scaled_y = r(e(self.inv_rot_inertia[1]) * e(axis_cs[1]));
         let scaled_z = r(e(self.inv_rot_inertia[2]) * e(axis_cs[2]));

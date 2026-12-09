@@ -344,6 +344,17 @@ pub struct AiRow {
     pub damping: f32,
     /// The step the last space frame handed `PhySys::Update`.
     pub dt: f32,
+    /// The pushes the ship's core took since that step began: their
+    /// number, and the `direction * magnitude` sums of `push_core_linear`,
+    /// `push_core_angular_ws` and `push_core_angular_cs`, each rounded
+    /// once to `f32`.
+    pub pushes: u32,
+    /// `push_core_linear`'s sum.
+    pub push_linear: [f32; 3],
+    /// `push_core_angular_ws`'s sum.
+    pub push_angular_ws: [f32; 3],
+    /// `push_core_angular_cs`'s sum.
+    pub push_angular_cs: [f32; 3],
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -611,7 +622,11 @@ impl OracleScript {
                 .uint("target", row.target)
                 .float("mass", row.mass)
                 .float("damp", row.damping)
-                .float("dt", row.dt);
+                .float("dt", row.dt)
+                .uint("pushes", row.pushes)
+                .float_array("push_lin", &row.push_linear)
+                .float_array("push_ws", &row.push_angular_ws)
+                .float_array("push_cs", &row.push_angular_cs);
             self.ai.push(j.finish());
         }
     }
@@ -1040,6 +1055,10 @@ mod tests {
             mass: 2.0,
             damping: 0.5,
             dt: 0.25,
+            pushes: 2,
+            push_linear: [0.0, 0.0, -2.0],
+            push_angular_ws: [0.0; 3],
+            push_angular_cs: [0.0; 3],
         }
     }
 
@@ -1071,7 +1090,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000"}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"]}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };

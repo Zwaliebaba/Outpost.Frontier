@@ -1273,10 +1273,22 @@ impl World {
         self.last_physics_dt
     }
 
+    /// The pushes the object's core took since its system's last
+    /// [`Self::step_physics`] began (the oracle's `ai` records, PT31);
+    /// `None` without a body.
+    #[must_use]
+    pub fn push_sums(&self, h: ObjHandle) -> Option<neuron_core::physics::ivp::core::PushSums> {
+        let (s, b) = self.body(h)?;
+        self.physics.world(s)?.push_sums(b)
+    }
+
     /// `PhySys::Update(system, dt)` with the controller hook and the sync,
     /// then the instance trees of the moved objects.
     pub fn step_physics(&mut self, system: u32, dt: f32) {
         self.last_physics_dt = dt;
+        if let Some(world) = self.physics.world_mut(system) {
+            world.clear_push_sums();
+        }
         let mode = self.config.step_mode;
         let consts = self.data.constants.engine.clone();
         self.prepare_lanes(system);
