@@ -148,6 +148,10 @@ pub struct ManagerState {
     pub suppressed: bool,
     /// +0x1C8 bit 0: the target branch of the tick runs.
     pub flags_1c8: u8,
+    /// Not in the reference: the global time of the last type-4 event
+    /// (a ship's lane entry or exit) the manager heard, 0 before any, for
+    /// the oracle's `ai` records (PT53, `OracleAiNoteLaneEvent`).
+    pub oracle_lane_event_time: f64,
     /// +0x0C the pathfinder.
     pub pathfind: PathfindManager,
     /// `SystemManager::Thrust`.
@@ -223,6 +227,7 @@ impl ManagerState {
             docking_port_status: 0,
             suppressed: false,
             flags_1c8: 1,
+            oracle_lane_event_time: 0.0,
             pathfind: PathfindManager::default(),
             thrust: ThrustManager::new(is_player),
             personality: Personality::default(),

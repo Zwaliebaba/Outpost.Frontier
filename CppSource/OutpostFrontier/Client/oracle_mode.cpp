@@ -2103,6 +2103,8 @@ namespace
             J.Int(nullptr, F.bCommitted);
             J.Int(nullptr, F.bLeaderIdleFormation);
             J.EndArray();
+            J.Int("follower_result", F.FollowerResult);
+            J.Double("lane_event_time", F.LaneEventTime);
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }

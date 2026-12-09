@@ -7,6 +7,7 @@
 
 // The include order of the PhySys translation units (oracle_sim_hooks.cpp).
 #include "common_physys.h"
+#include "common_timing.h"        // Timing::GetGlobalTime (OracleAiNoteLaneEvent)
 #include "common_cobject.h"
 #include "common_iface.h"
 #include "common_newchar.h"        // IStateGraph, pub::StateGraph::LoadFromFile / Free
@@ -26,6 +27,7 @@
 #include "common_cequip_internal.h" // CmnCequip::InstanceRelative (OracleAiTurretGeometry)
 
 #include <cmath>
+#include <map>
 #include <cstring>
 #include <new>
 
@@ -783,6 +785,17 @@ bool __cdecl OracleAiReadManager(IBehaviorManager const* Manager, FOracleAiManag
     return true;
 }
 
+namespace
+{
+// PT53: each manager's last type-4 event time (OracleAiNoteLaneEvent).
+std::map<IBehaviorManager const*, double> G_OracleLaneEventTimes;
+}
+
+void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager)
+{
+    G_OracleLaneEventTimes[Manager] = Timing::GetGlobalTime();
+}
+
 bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out)
 {
     std::memset(&Out, 0, sizeof(Out));
@@ -810,7 +823,11 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
         Out.Flags[2] = Follower->Flag282;
         Out.Flags[3] = Follower->Flag283;
         Out.Flags[4] = Follower->Flag284;
+        Out.FollowerResult = Follower->UpdateResult;
     }
+    std::map<IBehaviorManager const*, double>::const_iterator const Lane = G_OracleLaneEventTimes.find(Manager);
+    if (Lane != G_OracleLaneEventTimes.end())
+        Out.LaneEventTime = Lane->second;
     if (Manager->BehaviorDispatchTable[7] != nullptr)
         Out.DockMode = static_cast<DockBehavior const*>(
                            static_cast<Behavior const*>(Manager->BehaviorDispatchTable[7]))

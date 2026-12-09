@@ -480,7 +480,15 @@ struct FOracleAiFollower
     int AttackState;
     int bCommitted;
     int bLeaderIdleFormation;
+    // PT53: the current follower behaviour's UpdateResult (+0x10, its last Slot7 result; 0 when
+    // no follower is current), and the global time (Timing::GetGlobalTime) of the last type-4
+    // event (a ship's lane entry or exit) the manager heard through Slot00, 0 before any.
+    int FollowerResult;
+    double LaneEventTime;
 };
+
+// PT53: Slot00's type-4 event reached Manager (oracle runs only); OracleAiReadFollower reads it.
+COMMON_API void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager);
 
 // Fills Out; false (Out zeroed, DockMode -1) for a null manager or one without a system manager.
 COMMON_API bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out);

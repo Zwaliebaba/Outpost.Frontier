@@ -20,7 +20,8 @@
 
 #include "common_misc.h" // SinglePlayer() -- UpdateBehaviorTick's docking-target probe
 #include "common_newchar.h"
-#include "oracle_sim_hooks.h" // Oracle instrumentation (P2.3 sim)
+#include "oracle_sim_hooks.h"
+#include "oracle_ai.h" // OracleAiNoteLaneEvent (PT53) // Oracle instrumentation (P2.3 sim)
 #include "common_pub.h"
 #include "common_pathfind.h" // PathfindManager -- IBehaviorManager+0x0C
 #include "common_universe.h"
@@ -2309,6 +2310,9 @@ void IBehaviorManager::Slot00(FBehaviorManagerEvent const* Event)
 
     case 4:
     {
+        // Oracle instrumentation (PT53): the time the lane event reached this manager.
+        if (GOracleSimHooks.bFixedClock)
+            OracleAiNoteLaneEvent(this);
         // . the routine(Rec) returns the record's watched object (already
         // -8 adjusted) or 0; its get_id() == [Data+0xc] -> the routine(Rec, byte [Data],
         // [Data+0x10], [Data+0x14], byte [Data+2], [Data+4]). Then, unconditionally, the

@@ -124,7 +124,9 @@ fn follower(world: &World, h: ObjHandle, manager: &BehaviorManager<World>) -> Ai
     } else {
         None
     };
+    out.lane_event_time = manager.state.oracle_lane_event_time;
     if let Some(f) = base {
+        out.follower_result = f.base.result;
         out.flags = [
             f.left_lane,
             f.lane_order,
