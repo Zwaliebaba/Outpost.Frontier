@@ -983,10 +983,14 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        match self {
-            Frame::Free(effects) => effects.star_fans(camera),
-            Frame::Objects(space) => space.effects.star_fans(camera),
-        }
+        // The suns' billboards, then the nebulae's exteriors (D1724).
+        let effects = match self {
+            Frame::Free(effects) => &mut **effects,
+            Frame::Objects(space) => &mut *space.effects,
+        };
+        let mut fans = effects.star_fans(camera);
+        fans.extend(effects.exterior_fans(camera));
+        fans
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         match self {
@@ -1203,6 +1207,71 @@ impl crate::environment::dust::DustEffects for DustFx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D1724: the run loop's frame draws the nebulae's exteriors in its
+    /// backdrop pass, as the space state's own effects do: the field
+    /// controller's fill sheets and its `nebext` note, with the second
+    /// sheet's alpha the refined `FaceB`, unclamped above 1.
+    #[test]
+    fn the_run_loops_frame_draws_the_nebula_exteriors() {
+        use crate::environment::exterior::{ExteriorShape, NebulaExterior};
+        use neuron_client::render::ff::device::RecordingBackend;
+        let mut zone = game_sim::data::zone::Zone::new(1);
+        zone.nickname = 7;
+        zone.pos = Vector {
+            x: 0.0,
+            y: 0.0,
+            z: -5000.0,
+        };
+        zone.size = Vector {
+            x: 1000.0,
+            y: 1000.0,
+            z: 1000.0,
+        };
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_amount = 0.0;
+        n.exterior = Some(NebulaExterior::new(
+            Vec::new(),
+            crate::environment::nebula::Exterior::default(),
+            0.0,
+        ));
+        let fill = ExteriorShape {
+            texture: 1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            has_alpha: true,
+        };
+        n.exterior_shapes = Some((Vec::new(), Some(fill)));
+        let mut effects = SpaceEffects::default();
+        effects.field_frame = Some(FieldFrame {
+            nebulae: vec![n],
+            fields: crate::environment::fields::SpaceFields {
+                controller: Some(0),
+                ..Default::default()
+            },
+            options: crate::environment::fields::FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        });
+        effects.exterior_notes = Some(Vec::new());
+        let mut camera = crate::cameras::StillCamera::new((640, 480));
+        let fans = SceneEffects::<RecordingBackend>::backdrop_fans(
+            &mut Frame::Free(&mut effects),
+            &mut camera,
+        );
+        assert_eq!(fans.len(), 2, "both sheets");
+        let notes = effects.exterior_notes.take().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].zone, 7);
+        // `FaceA` from the fast inverse square root's look (not quite on
+        // the axis), `FaceB` refined above 1.
+        let [face_a, face_b] = notes[0].sheets.unwrap();
+        assert!(face_a > 0.0 && face_a < 1.0, "{face_a}");
+        assert_eq!(face_b, 4.0);
+        assert!(!notes[0].in_view, "no anchors");
+    }
 
     /// A host whose objects are all gone.
     struct NoObjects;
