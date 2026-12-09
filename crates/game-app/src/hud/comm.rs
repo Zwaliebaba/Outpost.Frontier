@@ -521,6 +521,14 @@ impl CommCompleted {
     }
 }
 
+#[cfg(test)]
+impl CommChannel {
+    /// The watched speaker, as a message's `play` sets it (tests).
+    pub(crate) fn set_speaker_for_test(&mut self, speaker: u32) {
+        self.speaker = speaker;
+    }
+}
+
 impl CommChannel {
     /// `StopLines`, `DropDucking`, `ResetState` (the cursor is kept).
     fn stop_voice(&mut self, host: &mut dyn CommHost) {
