@@ -1267,9 +1267,16 @@ impl World {
         }
     }
 
+    /// The step the last [`Self::step_physics`] was given, 0 before any.
+    #[must_use]
+    pub fn last_physics_dt(&self) -> f32 {
+        self.last_physics_dt
+    }
+
     /// `PhySys::Update(system, dt)` with the controller hook and the sync,
     /// then the instance trees of the moved objects.
     pub fn step_physics(&mut self, system: u32, dt: f32) {
+        self.last_physics_dt = dt;
         let mode = self.config.step_mode;
         let consts = self.data.constants.engine.clone();
         self.prepare_lanes(system);

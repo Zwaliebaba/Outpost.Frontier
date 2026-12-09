@@ -68,6 +68,7 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
                 .map_or(0, |t| t.simple.id),
             mass: world.mass(h),
             damping: world.damping(h).map_or(0.0, |(linear, _)| linear),
+            dt: world.last_physics_dt(),
         });
     }
     rows

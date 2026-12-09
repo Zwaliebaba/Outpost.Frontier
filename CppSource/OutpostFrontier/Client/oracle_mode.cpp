@@ -156,6 +156,9 @@
 #include <intrin.h>
 #include <tlhelp32.h>
 
+// space_state.cpp: the step the last space frame handed PhySys::Update (the ai records' dt).
+extern float G_OraclePhysicsDt;
+
 // hud_element_list.cpp: HudElementListRender's calls since the last "hudgate" record.
 extern int G_OracleHudRenders;
 
@@ -1889,7 +1892,7 @@ namespace
     // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
     // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
     // position, get_velocity and get_target's id (0 for none), get_mass and PhySys::GetDamping's
-    // linear damping.
+    // linear damping, and the step the last space frame handed PhySys::Update.
     void OracleAi()
     {
         struct FKey
@@ -1992,6 +1995,7 @@ namespace
             J.Uint("target", Row.Target);
             J.Float("mass", Row.Mass);
             J.Float("damp", Row.Damping);
+            J.Float("dt", G_OraclePhysicsDt);
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }
