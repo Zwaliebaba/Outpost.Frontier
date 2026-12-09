@@ -1555,7 +1555,7 @@ where
         frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {
-            link.send(ToServer::Client(m));
+            link.send(m);
         }
         // The explosions' and the debris' updates (the client objects'
         // `ActionDB` and `FClientDebrisGameobj::update`).
