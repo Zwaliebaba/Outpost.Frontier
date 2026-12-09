@@ -551,7 +551,15 @@ impl World {
         if self.get(h).is_none() || !self.behavior_managers.contains_key(&h) {
             return;
         }
-        let _ = self.with_behavior_manager(h, |m, w| m.lane_event(w, h, event));
+        let now = self.time;
+        let _ = self.with_behavior_manager(h, |m, w| {
+            // `OracleAiNoteLaneEvent` past `Slot00`'s current-behaviour
+            // test (PT53).
+            if m.state.behavior != -1 {
+                m.state.oracle_lane_event_time = now;
+            }
+            m.lane_event(w, h, event);
+        });
     }
 
     /// `ActionDB::update` for the lane (`LaneAction::update`): the action

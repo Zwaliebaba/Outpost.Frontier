@@ -454,6 +454,14 @@ impl World {
         }
     }
 
+    /// `PhySys::GetDamping`: the linear and angular damping; `None`
+    /// without a body.
+    #[must_use]
+    pub fn damping(&self, h: ObjHandle) -> Option<(f32, Vector)> {
+        let (s, b) = self.body(h)?;
+        self.physics.world(s)?.damping(b)
+    }
+
     /// `PhySys::SetDamping`.
     pub fn set_damping(&mut self, h: ObjHandle, linear: f32, angular: Vector) {
         if let Some((s, b)) = self.body(h)

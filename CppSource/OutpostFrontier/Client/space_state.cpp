@@ -1014,6 +1014,12 @@ bool InitSpaceState(SpaceApp* State, int Param)
     return G_SpaceNextState == 0;
 }
 
+// Oracle instrumentation (P0.5, PT31): the step the last space frame handed PhySys::Update, which
+// the ai records write (oracle_mode.cpp, OracleAi).
+float G_OraclePhysicsDt = 0.0f;
+// And the number of those calls (the ai records' push sums restart at each).
+unsigned G_OraclePhysicsSteps = 0u;
+
 int UpdateSpaceState(SpaceApp* State, float DeltaSeconds)
 {
     // slot 14 (+0x38) of the space state vftable .rdata 0x005e0554, thiscall,
@@ -1051,6 +1057,8 @@ int UpdateSpaceState(SpaceApp* State, float DeltaSeconds)
         FClientTickScope PhysicsProfile(EClientTickSection::Physics);
         FClientPhysicsProfileScope PhysicsDetails;
         FClientTickScope StepProfile(EClientTickSection::PhysicsStep);
+        G_OraclePhysicsDt = DeltaSeconds;
+        ++G_OraclePhysicsSteps;
         PhySys::Update(StarSysGetActiveSystemId(), DeltaSeconds);
         StepProfile.Stop();
 

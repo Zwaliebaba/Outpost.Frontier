@@ -328,6 +328,9 @@ pub struct OracleScript {
     ai_rows: Vec<AiRow>,
     /// Each ship's last `ai` record's key.
     last_ai: std::collections::BTreeMap<u32, AiKey>,
+    /// PT31: `aiframes`' window, its first frame and its length: every
+    /// frame in it writes every ship's `ai` record.
+    ai_frames: (u32, u32),
     /// `ai.jsonl`.
     ai: Vec<String>,
 }
@@ -350,6 +353,64 @@ pub struct AiRow {
     pub velocity: Vector,
     /// `get_target`'s id, 0 for none.
     pub target: u32,
+    /// `get_mass`.
+    pub mass: f32,
+    /// `PhySys::GetDamping`'s linear damping.
+    pub damping: f32,
+    /// The step the last space frame handed `PhySys::Update`.
+    pub dt: f32,
+    /// The pushes the ship's core took since that step began: their
+    /// number, and the `direction * magnitude` sums of `push_core_linear`,
+    /// `push_core_angular_ws` and `push_core_angular_cs`, each rounded
+    /// once to `f32`.
+    pub pushes: u32,
+    /// `push_core_linear`'s sum.
+    pub push_linear: [f32; 3],
+    /// `push_core_angular_ws`'s sum.
+    pub push_angular_ws: [f32; 3],
+    /// `push_core_angular_cs`'s sum.
+    pub push_angular_cs: [f32; 3],
+    /// The core's `TimeOfLastPsi` (base, offset) and `IDeltaTime` after
+    /// the last step (PT31).
+    pub psi: [f32; 3],
+    /// The core's `movement_state` (PT31).
+    pub motion_state: u32,
+    /// The core's `time_of_last_motion` (base, offset) and
+    /// `pos_last_motion` (PT31).
+    pub motion: [f32; 5],
+    /// The formation follower's lane state (`OracleAiReadFollower`, PT53).
+    pub follower: AiFollower,
+}
+
+/// A formation follower's trade-lane state as `BaseFollowerBehavior::
+/// Slot7` reads it (`OracleAiReadFollower`, PT53).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AiFollower {
+    /// The formation block's order: its object, its second object,
+    /// pending, commit directly and `go_tradelane`'s speed (bits).
+    pub order: [u32; 5],
+    /// `Flag280`..`Flag284` while a follower behaviour (10 or 17) is
+    /// current, else 0.
+    pub flags: [i32; 5],
+    /// The dock behaviour's mode (`ModeState320`), -1 without it.
+    pub dock_mode: i32,
+    /// The own ship's physical centre to the order object's.
+    pub order_distance: f32,
+    /// The order object's physical radius.
+    pub order_radius: f32,
+    /// PT55: the manager's `Flags1c8` (the attack-target override runs
+    /// with bit 0), the target manager's attack state and drift commit,
+    /// and the formation block's `bLeaderIdleFormation`.
+    pub over: [i32; 4],
+    /// PT53: the current follower behaviour's last update result.
+    pub follower_result: i32,
+    /// PT53: the global time of the last lane event the manager heard.
+    pub lane_event_time: f64,
+    /// PT53: how many times each player-input setter marked the behaviour
+    /// dirty (reset direction, afterburner, brake/reverse, cruise,
+    /// direction, strafe burst, throttle), the leader's notifications 0
+    /// that reached the manager, then the dirty flag itself.
+    pub dirty: [i32; 9],
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -459,6 +520,7 @@ impl OracleScript {
             destroys: Vec::new(),
             ai_rows: Vec::new(),
             last_ai: std::collections::BTreeMap::new(),
+            ai_frames: (0, 0),
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -602,7 +664,9 @@ impl OracleScript {
     fn note_ai(&mut self) {
         let mut rows = std::mem::take(&mut self.ai_rows);
         rows.sort_by_key(|r| r.id);
-        let periodic = self.frame.is_multiple_of(15);
+        let (from, count) = self.ai_frames;
+        let periodic =
+            self.frame.is_multiple_of(15) || (self.frame >= from && self.frame - from < count);
         for row in rows {
             if !periodic && self.last_ai.get(&row.id) == Some(&row.key) {
                 continue;
@@ -625,7 +689,43 @@ impl OracleScript {
                 .float_array("timers", &row.timers)
                 .float_array("pos", &[row.position.x, row.position.y, row.position.z])
                 .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
-                .uint("target", row.target);
+                .uint("target", row.target)
+                .float("mass", row.mass)
+                .float("damp", row.damping)
+                .float("dt", row.dt)
+                .uint("pushes", row.pushes)
+                .float_array("push_lin", &row.push_linear)
+                .float_array("push_ws", &row.push_angular_ws)
+                .float_array("push_cs", &row.push_angular_cs)
+                .float_array("psi", &row.psi)
+                .uint("motion_state", row.motion_state)
+                .float_array("motion", &row.motion);
+            let f = &row.follower;
+            j.begin_array("order");
+            for word in f.order {
+                j.item_uint(word);
+            }
+            j.end_array();
+            j.begin_array("follower");
+            for flag in f.flags {
+                j.item_int(flag);
+            }
+            j.item_int(f.dock_mode);
+            j.end_array();
+            j.float("order_dist", f.order_distance)
+                .float("order_radius", f.order_radius);
+            j.begin_array("override");
+            for v in f.over {
+                j.item_int(v);
+            }
+            j.end_array();
+            j.int("follower_result", f.follower_result)
+                .double("lane_event_time", f.lane_event_time);
+            j.begin_array("dirty");
+            for v in f.dirty {
+                j.item_int(v);
+            }
+            j.end_array();
             self.ai.push(j.finish());
         }
     }
@@ -840,6 +940,15 @@ impl OracleScript {
                         .float_array("orient", &o.orient);
                     self.scene_dumps.push(j.finish());
                 }
+            }
+            // PT31: `aiframes <from> <count>`: the `ai` records of every frame
+            // from frame `from` for `count` frames.
+            "aiframes" => {
+                let usage = || "usage: aiframes <from> <count>".to_string();
+                let (from, count) = first_word(rest);
+                let from = parse_unsigned(from).ok_or_else(usage)?;
+                let count = parse_unsigned(count).ok_or_else(usage)?;
+                self.ai_frames = (from, count);
             }
             "roomview" => {
                 // `DoRoomView(label)` (PT4): the camera pool's active slot
@@ -1062,12 +1171,48 @@ mod tests {
             position: Vector::new(1.0, 0.0, 0.0),
             velocity: Vector::ZERO,
             target: 0,
+            mass: 2.0,
+            damping: 0.5,
+            dt: 0.25,
+            pushes: 2,
+            push_linear: [0.0, 0.0, -2.0],
+            push_angular_ws: [0.0; 3],
+            push_angular_cs: [0.0; 3],
+            psi: [0.0; 3],
+            motion_state: 1,
+            motion: [0.0; 5],
+            follower: AiFollower {
+                order: [0, 0, 0, 0, 0],
+                flags: [0; 5],
+                dock_mode: -1,
+                order_distance: 0.0,
+                order_radius: 0.0,
+                over: [1, 2, 0, 0],
+                follower_result: 0,
+                lane_event_time: 0.0,
+                dirty: [0, 0, 0, 0, 0, 0, 3, 2, 1],
+            },
         }
     }
 
     /// Every ship at the first frame, in id order; then only a ship whose
     /// key changed (a throttle alone does not count) until the 15th frame,
     /// which writes every ship again.
+    #[test]
+    fn aiframes_writes_every_ship_on_every_frame_of_its_window() {
+        // The window is frames 3 and 4: an unchanged ship is written there,
+        // and not on frame 5.
+        let mut s = OracleScript::start("aiframes 3 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let mut written = Vec::new();
+        for _ in 1..=5 {
+            s.set_ai(vec![row(15, 6, 1.0)]);
+            s.frame_tick(&mut host);
+            written.push(s.ai().len());
+        }
+        assert_eq!(written, [1, 1, 2, 3, 3]);
+    }
+
     #[test]
     fn ai_records_come_on_change_and_every_15_frames() {
         let mut s = OracleScript::start("wait 100\n", "t.txt", "out");
@@ -1078,7 +1223,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"motion_state":1,"motion":["00000000","00000000","00000000","00000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000","dirty":[0,0,0,0,0,0,3,2,1]}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };

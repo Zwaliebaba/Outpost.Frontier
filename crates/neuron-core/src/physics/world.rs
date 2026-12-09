@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::arena::{Arena, Index};
 use super::golem::{GOLEM_PRIORITY, Golem, GolemParms, RemotePhysicsController};
-use super::ivp::core::Core;
+use super::ivp::core::{Core, PushSums};
 use super::ivp::math::{IvpMatrix, IvpQuat, IvpTime, e, r};
 use super::ivp::psi::{self, AnomalyLimits, EventSim};
 use super::ivp::{
@@ -814,6 +814,46 @@ impl PhysicsWorld {
                 Vector::from_words(c.rot_speed_damp_factor),
             )
         })
+    }
+
+    /// The pushes a body's core took since the last
+    /// [`PhysicsWorld::clear_push_sums`] (the oracle's `ai` records, PT31).
+    #[must_use]
+    pub fn push_sums(&self, h: BodyHandle) -> Option<PushSums> {
+        self.core_of(h).map(|c| c.push_sums)
+    }
+
+    /// A body's core's `time_of_last_psi` (base and offset) and
+    /// `i_delta_time`, as the oracle's `ai` records read them (PT31).
+    #[must_use]
+    pub fn psi_time(&self, h: BodyHandle) -> Option<[f32; 3]> {
+        self.core_of(h).map(|c| {
+            [
+                c.time_of_last_psi.base,
+                c.time_of_last_psi.offset,
+                c.i_delta_time,
+            ]
+        })
+    }
+
+    /// The core's `movement_state`, then `time_of_last_motion` (base,
+    /// offset) and `pos_last_motion`: the oracle's `ai` records (PT31).
+    #[must_use]
+    pub fn motion_state(&self, h: BodyHandle) -> Option<(u32, [f32; 5])> {
+        self.core_of(h).map(|c| {
+            let t = c.time_of_last_motion;
+            let p = c.pos_last_motion;
+            (c.movement_state, [t.base, t.offset, p[0], p[1], p[2]])
+        })
+    }
+
+    /// Zeroes every core's [`PushSums`].
+    pub fn clear_push_sums(&mut self) {
+        for index in self.cores.indices() {
+            if let Some(slot) = self.cores.get_mut(index) {
+                slot.core.push_sums = PushSums::default();
+            }
+        }
     }
 
     /// `PhySys::SetDamping`.

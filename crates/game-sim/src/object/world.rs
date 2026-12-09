@@ -371,6 +371,9 @@ pub struct World {
     ids: BTreeMap<u32, ObjHandle>,
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
+    /// The step the last [`World::step_physics`] was given (the oracle's
+    /// `ai` records, PT31).
+    pub(crate) last_physics_dt: f32,
     /// While the client destroys groups ([`World::client_destroy_groups`]):
     /// the groups whose parts go in place, as `notify(8)` reports them.
     pub(crate) in_place_sink: Option<Vec<combat::InPlaceDetach>>,
@@ -531,6 +534,7 @@ impl World {
             ids: BTreeMap::new(),
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
+            last_physics_dt: 0.0,
             in_place_sink: None,
             scene,
             beam_arch,

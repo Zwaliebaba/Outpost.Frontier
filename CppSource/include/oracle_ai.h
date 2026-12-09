@@ -456,6 +456,50 @@ struct FOracleAiManager
 
 // Copies the manager's state; false (Out zeroed, StateGraphId -1) for a null manager.
 COMMON_API bool __cdecl OracleAiReadManager(IBehaviorManager const* Manager, FOracleAiManager& Out);
+
+// PT53 (Phase 5): a formation follower's trade-lane state, as BaseFollowerBehavior::Slot7 reads
+// it. The formation block's order (Sys->GunConvergenceStateBytes, GetDirectiveOrder's fields),
+// the follower's lane flags while a follower behaviour (10 formation, 17 follow) is current, the
+// manager's dock behaviour's mode, and the distance from the own ship's physical centre to the
+// order object's with that object's physical radius (get_physical_radius on both).
+struct FOracleAiFollower
+{
+    unsigned int OrderObjectId;       // +0xA8
+    unsigned int OrderSecondObjectId; // +0xAC
+    int bOrderPending;                // +0xBD
+    int bOrderCommitDirectly;         // +0xC2
+    unsigned int OrderLaneParam;      // +0xB8, float bits
+    int Flags[5];                     // Flag280..Flag284; 0 when no follower is current
+    int DockMode;                     // BehaviorDispatchTable[7]'s ModeState320, -1 without it
+    float OrderDistance;              // 0 without the order object or the owner
+    float OrderRadius;                // the order object's physical radius, 0 without it
+    // PT55: whether the attack-target override runs (IBehaviorManager::Flags1c8), the target
+    // manager's AttackState (+0x08) and bCommitted (+0x48), and the formation block's
+    // bLeaderIdleFormation (+0xC1), which makes the override clear the ship's target.
+    int Flags1c8;
+    int AttackState;
+    int bCommitted;
+    int bLeaderIdleFormation;
+    // PT53: the current follower behaviour's UpdateResult (+0x10, its last Slot7 result; 0 when
+    // no follower is current), and the global time (Timing::GetGlobalTime) of the last type-4
+    // event (a ship's lane entry or exit) the manager heard through Slot00, 0 before any.
+    int FollowerResult;
+    double LaneEventTime;
+    // PT53: how many times each of the manager's player-input setters marked the behaviour dirty
+    // (BehaviorDirty = 1): reset_current_behavior_direction, _afterburner, _brake_reverse,
+    // _cruise, _direction, _slide_strafe_burst and _throttle, in that order; then how many
+    // times QueueNotification's case 0 (a leader's notification that runs a current formation
+    // behaviour's Slot7 at once) reached the manager; then BehaviorDirty itself.
+    int DirtyCalls[9];
+};
+
+// PT53: Slot00's type-4 event reached Manager (oracle runs only); OracleAiReadFollower reads it.
+COMMON_API void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager);
+// PT53: setter Which (0 to 7, as DirtyCalls) marked Manager's behaviour dirty (oracle runs only).
+COMMON_API void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which);
+
+// Fills Out; false (Out zeroed, DockMode -1) for a null manager or one without a system manager.
+COMMON_API bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out);
 // The CSimple id of a CObject (0 for null or an object that is not a CSimple).
 COMMON_API unsigned int __cdecl OracleAiObjectId(CObject const* Object);
 

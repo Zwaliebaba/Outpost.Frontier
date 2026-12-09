@@ -148,6 +148,17 @@ pub struct ManagerState {
     pub suppressed: bool,
     /// +0x1C8 bit 0: the target branch of the tick runs.
     pub flags_1c8: u8,
+    /// Not in the reference: the global time of the last type-4 event
+    /// (a ship's lane entry or exit) the manager heard, 0 before any, for
+    /// the oracle's `ai` records (PT53, `OracleAiNoteLaneEvent`).
+    pub oracle_lane_event_time: f64,
+    /// Not in the reference: how many times each player-input setter marked
+    /// the behaviour dirty (`reset_current_behavior_direction`,
+    /// `_afterburner`, `_brake_reverse`, `_cruise`, `_direction`,
+    /// `_slide_strafe_burst`, `_throttle`), then how many times a leader's
+    /// notification 0 reached the manager (`QueueNotification`'s case 0),
+    /// for the oracle's `ai` records (PT53, `OracleAiNoteDirty`).
+    pub oracle_dirty_calls: [u32; 8],
     /// +0x0C the pathfinder.
     pub pathfind: PathfindManager,
     /// `SystemManager::Thrust`.
@@ -223,6 +234,8 @@ impl ManagerState {
             docking_port_status: 0,
             suppressed: false,
             flags_1c8: 1,
+            oracle_lane_event_time: 0.0,
+            oracle_dirty_calls: [0; 8],
             pathfind: PathfindManager::default(),
             thrust: ThrustManager::new(is_player),
             personality: Personality::default(),
@@ -946,6 +959,16 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         if !matches!(input, PlayerInput::EngageEngine(_)) {
             self.state.dirty = true;
         }
+        let which = match input {
+            PlayerInput::Afterburner(_) => Some(1),
+            PlayerInput::BrakeReverse(_) => Some(2),
+            PlayerInput::SlideStrafeBurst(_) => Some(5),
+            PlayerInput::Throttle(_) => Some(6),
+            PlayerInput::EngageEngine(_) => None,
+        };
+        if let Some(i) = which {
+            self.state.oracle_dirty_calls[i] += 1;
+        }
         self.with(world, ship, current, |b, cx| match input {
             PlayerInput::Afterburner(on) => b.set_afterburner(cx, on),
             PlayerInput::BrakeReverse(on) => b.brake_reverse(cx, on),
@@ -965,6 +988,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         }
         if self.state.pathfind.is_cruise_unobstructed() {
             self.state.dirty = true;
+            self.state.oracle_dirty_calls[3] += 1;
             self.with(world, ship, current, |b, cx| b.set_cruise(cx, on));
             return;
         }
@@ -995,6 +1019,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
     /// `reset_current_behavior_direction`.
     pub fn reset_current_behavior_direction(&mut self, world: &mut W, ship: W::Handle) {
         self.state.dirty = true;
+        self.state.oracle_dirty_calls[0] += 1;
         let current = self.state.behavior;
         self.with(world, ship, current, |b, cx| {
             b.set_direction(cx, Vector::ZERO)
@@ -1067,6 +1092,9 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
     pub fn receive_notification(&mut self, world: &mut W, ship: W::Handle, extra: u32) {
         match extra {
             0 | 1 => {
+                if extra == 0 {
+                    self.state.oracle_dirty_calls[7] += 1;
+                }
                 if extra == 0 && self.state.behavior == ids::FORMATION {
                     self.with(world, ship, ids::FORMATION, |b, cx| {
                         b.update(cx);
@@ -1503,6 +1531,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         let current = self.state.behavior;
         if Self::slot(current).is_some() {
             self.state.dirty = true;
+            self.state.oracle_dirty_calls[4] += 1;
             self.state.ship_up_flag = false;
             self.with(world, ship, current, |b, cx| b.set_direction(cx, clamped));
         }
