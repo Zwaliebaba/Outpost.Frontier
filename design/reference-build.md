@@ -345,7 +345,7 @@ hex after `0x`.
 | `waitscreen <kind> <id> <frames>` | continue once the latest screen change of `client`, `menu` or `room` has that id (at once if it already has); after `<frames>` frames continue anyway with result `timeout` |
 | `dump [label]` | interface tree and screenshot now |
 | `tree [label]`, `shot [label]` | only one of the two |
-| `scene [label]` | neither: the dump's head and the last space scene's records (`scenedump`, `spacecam`, `spaceobj`), with no tree or screenshot (PT4); the port draws the frames before it as for a screenshot |
+| `scene [label]` | neither: the dump's head and the last space scene's records (`scenedump`, `spacecam`, `spaceobj`, and with them `objlight`, `fxobj` and `pfxdraw`), with no tree or screenshot (PT4); the port draws the frames before it as for a screenshot. `pfxdraw` (PT47) is one particle draw of that scene: particlefx.dll's `ParticleFxOracleSetDrawHook` (`CppSource/include/oracle_particlefx.h`), set by the client at its first space scene, reports each `AlDrawContextDraw` with what `AlDrawContextEnd` saw: the context (0 basic, 1 rect, 2 perp, 3 oriented, 4 dust, 5 beam), `prim`, `verts`, `indices`, the sums of the vertices' diffuse alpha, red, green and blue bytes inside the lock, the positions' `min` and `max`, and the pipeline's `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE`. The port notes the same in `neuron_client::render::particles::draw` (`DrawState::oracle`) |
 | `objview [label]` | (PT5) one `objview` record per client game object of the ManagerKind buckets 7 (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in bucket and link order, into `layout.jsonl`: the label, bucket, id, `arch` (the archetype's nickname id, 0 without one), `pos` and `orient` |
 | `aiframes <from> <count>` | neither: from frame `<from>` for `<count>` frames every ship's `ai` record is written on every frame, not only every 15th frame and on a change (PT31) |
 | `roomview [label]` | (PT4) a `roomview` record into `layout.jsonl`: the label, the Gf camera pool's active slot (`G_GfCameraPool.ActiveIndex`, -1 outside a base or without one), its `cpos`, `corient` and half field of view `fov`, and the Gf object ship's instance `ipos` and `iorient`; the port writes the ship only while a script's `PlayerShip` compound drives it. Then `clocks`, each Gf script sequence's current script clock (`Slot19GetClock`) in the script manager's order, -1 for one with no current script or engine (PT4's one-frame lead) |
@@ -561,6 +561,12 @@ What the runner needs, found over runs 1 to 3:
 | DirectPlay disabled | Enabled with DISM (section 5) |
 | No `PerfOptions.ini` | Starts from one holding only `[PerfVersion]` with `SkipMachineWarnings=TRUE`, so a weak adapter's low-machine warning cannot stop the run; every option has its default, unlike an owner's folder with local settings |
 | Another window in front | The client's window is brought to the foreground once visible, because windowed single player runs no frame while the application is inactive (`window.cpp`, `OnActivateApp`) |
+
+On a branch the trial runs the subset of port runs `OUTPOST_PORT_RUNS` names
+(decision O68 (3)); main and a manual run (`workflow_dispatch`) take every line of
+`port_runs.txt`. Of PT10's Mission 1A runs, the branch subset has port-o1 and
+port-o1c (the convoy's lane cut and the ambush); port-o1b and port-o1d, the long
+ones, run on main and on a manual run only.
 
 ### Owner check (decision O53 (5))
 

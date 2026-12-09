@@ -11,6 +11,7 @@
 # the dock (USER_MANEUVER_DOCK on the waypoint, the ring) at f4900, f5020 and f5140, each answered
 # (RequestReturned, Response 4); tle_p1_docked and the lane ride (GoTradeLane, ring 146 on) f5252;
 # the lane's end, tlx_kingbush's w_tutorialsave and tlx_P1_FTB_arriv's objective f5939 to f5941.
+# comm-reinforce at f1700 (PT52): the C++ caption of lsf_reinforce1's comm (voice 2290238852, f1684).
 # Every pop-up is closed on the frame the earlier versions closed it, so the frames above hold:
 # 30 frames after it opens, but com_0410's 24 (where version 2's 60-frame close loop found it).
 # Stream A's checkpoints: each pop-up dumped there and closed, with trees 3, 6 and 9 frames on; an
@@ -50,7 +51,9 @@ wait 300
 tree o1b-1122
 wait 300
 tree o1b-1422
-wait 300
+wait 278
+tree comm-reinforce
+wait 22
 tree o1b-1722
 wait 300
 tree o1b-2022
