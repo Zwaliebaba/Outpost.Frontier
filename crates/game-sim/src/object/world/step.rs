@@ -1291,6 +1291,14 @@ impl World {
         self.physics.world(s)?.psi_time(b)
     }
 
+    /// The body core's motion state ([`PhysicsWorld::motion_state`], the
+    /// oracle's `ai` records, PT31); `None` without a body.
+    #[must_use]
+    pub fn motion_state(&self, h: ObjHandle) -> Option<(u32, [f32; 5])> {
+        let (s, b) = self.body(h)?;
+        self.physics.world(s)?.motion_state(b)
+    }
+
     /// `PhySys::Update(system, dt)` with the controller hook and the sync,
     /// then the instance trees of the moved objects.
     pub fn step_physics(&mut self, system: u32, dt: f32) {

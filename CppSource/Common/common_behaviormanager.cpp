@@ -508,6 +508,7 @@ void IBehaviorManager::reset_current_behavior_direction()
     //   If non-null: create zero vector {0,0,0}, vcall+0x30(behavior, &zeroVec)
     //   Zero [ESI+0x124], [ESI+0x128], [ESI+0x12c]
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 0); // PT53 oracle instrumentation
     // no -1 test here, unlike every sibling -- with no current behavior
     // baseline reads the dword at +0x170 (TickSuppressedFlag and its padding) as the entry.
     // Очень странно, but that is baseline's read; only the loaded pointer is null-tested.
@@ -772,6 +773,7 @@ void IBehaviorManager::update_current_behavior_afterburner(bool bOn)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 1); // PT53 oracle instrumentation
     Current->set_afterburner(bOn);
 }
 
@@ -808,6 +810,7 @@ void IBehaviorManager::update_current_behavior_brake_reverse(bool bOn)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 2); // PT53 oracle instrumentation
     Current->brake_reverse(bOn);
 }
 
@@ -825,6 +828,7 @@ void IBehaviorManager::update_current_behavior_cruise(bool bOn)
     if (Pathfind != nullptr && Pathfind->IsCruiseUnobstructed())
     {
         BehaviorDirty = 1;
+        if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 3); // PT53 oracle instrumentation
         Current->set_cruise(bOn);
         return;
     }
@@ -866,6 +870,7 @@ void IBehaviorManager::update_current_behavior_direction(Vector const& Dir)
     {
         Behavior* const BehaviorObj = BehaviorDispatchTable[CurrentBehaviorIndex];
         BehaviorDirty = 1;   // , stored before the CameraLevelStatus branch
+        if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 4); // PT53 oracle instrumentation
 
         if (CameraLevelStatus != 1 || LevelCameraFlag == 0)
         {
@@ -990,6 +995,7 @@ void IBehaviorManager::update_current_behavior_slide_strafe_burst(StrafeDir Dir)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 5); // PT53 oracle instrumentation
     Current->slide_strafe_burst(Dir);
 }
 
@@ -1007,6 +1013,7 @@ void IBehaviorManager::update_current_behavior_throttle(float Throttle)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 6); // PT53 oracle instrumentation
     Current->set_throttle(Throttle);
 }
 

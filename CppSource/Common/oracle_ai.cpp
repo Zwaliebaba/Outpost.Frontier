@@ -27,6 +27,7 @@
 #include "common_cequip_internal.h" // CmnCequip::InstanceRelative (OracleAiTurretGeometry)
 
 #include <cmath>
+#include <array>
 #include <map>
 #include <cstring>
 #include <new>
@@ -796,6 +797,18 @@ void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager)
     G_OracleLaneEventTimes[Manager] = Timing::GetGlobalTime();
 }
 
+namespace
+{
+// PT53: each manager's dirty-setter call counts (OracleAiNoteDirty).
+std::map<IBehaviorManager const*, std::array<int, 7>> G_OracleDirtyCalls;
+}
+
+void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which)
+{
+    if (Which >= 0 && Which < 7)
+        ++G_OracleDirtyCalls[Manager][Which];
+}
+
 bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out)
 {
     std::memset(&Out, 0, sizeof(Out));
@@ -828,6 +841,11 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
     std::map<IBehaviorManager const*, double>::const_iterator const Lane = G_OracleLaneEventTimes.find(Manager);
     if (Lane != G_OracleLaneEventTimes.end())
         Out.LaneEventTime = Lane->second;
+    std::map<IBehaviorManager const*, std::array<int, 7>>::const_iterator const Dirty =
+        G_OracleDirtyCalls.find(Manager);
+    for (int i = 0; i < 7; ++i)
+        Out.DirtyCalls[i] = Dirty != G_OracleDirtyCalls.end() ? Dirty->second[i] : 0;
+    Out.DirtyCalls[7] = Manager->BehaviorDirty;
     if (Manager->BehaviorDispatchTable[7] != nullptr)
         Out.DockMode = static_cast<DockBehavior const*>(
                            static_cast<Behavior const*>(Manager->BehaviorDispatchTable[7]))

@@ -362,6 +362,11 @@ pub struct AiRow {
     /// The core's `TimeOfLastPsi` (base, offset) and `IDeltaTime` after
     /// the last step (PT31).
     pub psi: [f32; 3],
+    /// The core's `movement_state` (PT31).
+    pub motion_state: u32,
+    /// The core's `time_of_last_motion` (base, offset) and
+    /// `pos_last_motion` (PT31).
+    pub motion: [f32; 5],
     /// The formation follower's lane state (`OracleAiReadFollower`, PT53).
     pub follower: AiFollower,
 }
@@ -390,6 +395,10 @@ pub struct AiFollower {
     pub follower_result: i32,
     /// PT53: the global time of the last lane event the manager heard.
     pub lane_event_time: f64,
+    /// PT53: how many times each player-input setter marked the behaviour
+    /// dirty (reset direction, afterburner, brake/reverse, cruise,
+    /// direction, strafe burst, throttle), then the dirty flag itself.
+    pub dirty: [i32; 8],
 }
 
 /// The fields of an `ai` record whose change writes one between the
@@ -676,7 +685,9 @@ impl OracleScript {
                 .float_array("push_lin", &row.push_linear)
                 .float_array("push_ws", &row.push_angular_ws)
                 .float_array("push_cs", &row.push_angular_cs)
-                .float_array("psi", &row.psi);
+                .float_array("psi", &row.psi)
+                .uint("motion_state", row.motion_state)
+                .float_array("motion", &row.motion);
             let f = &row.follower;
             j.begin_array("order");
             for word in f.order {
@@ -698,6 +709,11 @@ impl OracleScript {
             j.end_array();
             j.int("follower_result", f.follower_result)
                 .double("lane_event_time", f.lane_event_time);
+            j.begin_array("dirty");
+            for v in f.dirty {
+                j.item_int(v);
+            }
+            j.end_array();
             self.ai.push(j.finish());
         }
     }
@@ -1145,6 +1161,8 @@ mod tests {
             push_angular_ws: [0.0; 3],
             push_angular_cs: [0.0; 3],
             psi: [0.0; 3],
+            motion_state: 1,
+            motion: [0.0; 5],
             follower: AiFollower {
                 order: [0, 0, 0, 0, 0],
                 flags: [0; 5],
@@ -1154,6 +1172,7 @@ mod tests {
                 over: [1, 2, 0, 0],
                 follower_result: 0,
                 lane_event_time: 0.0,
+                dirty: [0, 0, 0, 0, 0, 0, 3, 1],
             },
         }
     }
@@ -1186,7 +1205,7 @@ mod tests {
         assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000"}"#
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0,"mass":"40000000","damp":"3f000000","dt":"3e800000","pushes":2,"push_lin":["00000000","00000000","c0000000"],"push_ws":["00000000","00000000","00000000"],"push_cs":["00000000","00000000","00000000"],"psi":["00000000","00000000","00000000"],"motion_state":1,"motion":["00000000","00000000","00000000","00000000","00000000"],"order":[0,0,0,0,0],"follower":[0,0,0,0,0,-1],"order_dist":"00000000","order_radius":"00000000","override":[1,2,0,0],"follower_result":0,"lane_event_time":"0000000000000000","dirty":[0,0,0,0,0,0,3,1]}"#
         );
         for frame in 2..15 {
             let behavior = if frame == 5 { 7 } else { 6 };

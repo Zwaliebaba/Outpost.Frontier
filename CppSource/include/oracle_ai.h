@@ -485,10 +485,17 @@ struct FOracleAiFollower
     // event (a ship's lane entry or exit) the manager heard through Slot00, 0 before any.
     int FollowerResult;
     double LaneEventTime;
+    // PT53: how many times each of the manager's player-input setters marked the behaviour dirty
+    // (BehaviorDirty = 1): reset_current_behavior_direction, _afterburner, _brake_reverse,
+    // _cruise, _direction, _slide_strafe_burst and _throttle, in that order; then BehaviorDirty
+    // itself.
+    int DirtyCalls[8];
 };
 
 // PT53: Slot00's type-4 event reached Manager (oracle runs only); OracleAiReadFollower reads it.
 COMMON_API void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager);
+// PT53: setter Which (0 to 6, as DirtyCalls) marked Manager's behaviour dirty (oracle runs only).
+COMMON_API void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which);
 
 // Fills Out; false (Out zeroed, DockMode -1) for a null manager or one without a system manager.
 COMMON_API bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out);

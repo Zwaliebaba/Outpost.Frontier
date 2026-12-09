@@ -49,6 +49,7 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
                 .any(|t| t.is_active())
         });
         let sums = world.push_sums(h).unwrap_or_default();
+        let motion = world.motion_state(h).unwrap_or_default();
         let word = |v: i32| v.cast_unsigned();
         let th = &m.thrust;
         let thrust = u32::from(th.cruise_engaged)
@@ -82,6 +83,8 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
             push_angular_ws: sums.angular_ws.map(|v| v as f32),
             push_angular_cs: sums.angular_cs.map(|v| v as f32),
             psi: world.psi_time(h).unwrap_or_default(),
+            motion_state: motion.0,
+            motion: motion.1,
             follower: follower(world, h, manager),
         });
     }
@@ -126,6 +129,11 @@ fn follower(world: &World, h: ObjHandle, manager: &BehaviorManager<World>) -> Ai
         None
     };
     out.lane_event_time = manager.state.oracle_lane_event_time;
+    let calls = manager.state.oracle_dirty_calls;
+    for (slot, count) in out.dirty.iter_mut().zip(calls) {
+        *slot = i32::try_from(count).unwrap_or(i32::MAX);
+    }
+    out.dirty[7] = i32::from(manager.state.dirty);
     if let Some(f) = base {
         out.follower_result = f.base.result;
         out.flags = [

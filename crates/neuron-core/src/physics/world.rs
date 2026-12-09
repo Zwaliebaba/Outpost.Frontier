@@ -836,6 +836,17 @@ impl PhysicsWorld {
         })
     }
 
+    /// The core's `movement_state`, then `time_of_last_motion` (base,
+    /// offset) and `pos_last_motion`: the oracle's `ai` records (PT31).
+    #[must_use]
+    pub fn motion_state(&self, h: BodyHandle) -> Option<(u32, [f32; 5])> {
+        self.core_of(h).map(|c| {
+            let t = c.time_of_last_motion;
+            let p = c.pos_last_motion;
+            (c.movement_state, [t.base, t.offset, p[0], p[1], p[2]])
+        })
+    }
+
     /// Zeroes every core's [`PushSums`].
     pub fn clear_push_sums(&mut self) {
         for index in self.cores.indices() {

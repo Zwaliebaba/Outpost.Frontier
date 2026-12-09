@@ -1991,6 +1991,10 @@ namespace
             float Damping;
             FOraclePushSums Pushes;
             float Psi[3];
+            // PT31: the core's MovementState, and TimeOfLastMotion (base, offset) with
+            // PosLastMotion, the inputs of classify_motion_state and damp_velocities' gate.
+            unsigned int MotionState;
+            float Motion[5];
             FOracleAiFollower Follower;
         };
         static std::map<unsigned int, FKey> Last;
@@ -2049,6 +2053,12 @@ namespace
                 Row.Psi[0] = Core->TimeOfLastPsi.time_base;
                 Row.Psi[1] = Core->TimeOfLastPsi.time_offset;
                 Row.Psi[2] = Core->IDeltaTime;
+                Row.MotionState = Core->MovementState;
+                Row.Motion[0] = Core->TimeOfLastMotion.time_base;
+                Row.Motion[1] = Core->TimeOfLastMotion.time_offset;
+                Row.Motion[2] = Core->PosLastMotion.x;
+                Row.Motion[3] = Core->PosLastMotion.y;
+                Row.Motion[4] = Core->PosLastMotion.z;
             }
             OracleAiReadFollower(Manager, Row.Follower);
             Rows.push_back(Row);
@@ -2091,6 +2101,8 @@ namespace
                 J.FloatArray(PushNames[Kind], Sum, 3);
             }
             J.FloatArray("psi", Row.Psi, 3);
+            J.Uint("motion_state", Row.MotionState);
+            J.FloatArray("motion", Row.Motion, 5);
             FOracleAiFollower const& F = Row.Follower;
             J.BeginArray("order");
             J.Uint(nullptr, F.OrderObjectId);
@@ -2114,6 +2126,10 @@ namespace
             J.EndArray();
             J.Int("follower_result", F.FollowerResult);
             J.Double("lane_event_time", F.LaneEventTime);
+            J.BeginArray("dirty");
+            for (int Count : F.DirtyCalls)
+                J.Int(nullptr, Count);
+            J.EndArray();
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }
