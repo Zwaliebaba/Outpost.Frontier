@@ -326,6 +326,10 @@ pub struct OracleScript {
     /// The ships' behaviour managers as the client left them before the
     /// coming frame ([`Self::set_ai`]).
     ai_rows: Vec<AiRow>,
+    /// The world's physics contacts not yet written (`collide`, port only).
+    contacts: Vec<(u64, game_sim::object::world::OracleContact)>,
+    /// The number of the next contact to write.
+    next_contact: u64,
     /// Each ship's last `ai` record's key.
     last_ai: std::collections::BTreeMap<u32, AiKey>,
     /// PT31: `aiframes`' window, its first frame and its length: every
@@ -523,6 +527,8 @@ impl OracleScript {
             last_hud_gate: None,
             destroys: Vec::new(),
             ai_rows: Vec::new(),
+            contacts: Vec::new(),
+            next_contact: 0,
             last_ai: std::collections::BTreeMap::new(),
             ai_frames: (0, 0),
             ai: Vec::new(),
@@ -656,6 +662,18 @@ impl OracleScript {
         self.ai_rows = rows;
     }
 
+    /// The world's kept physics contacts ([`World::oracle_contacts`]); those
+    /// not yet written become `collide` records with the next `ai` records.
+    ///
+    /// [`World::oracle_contacts`]: game_sim::object::World
+    pub fn set_contacts(
+        &mut self,
+        contacts: impl IntoIterator<Item = (u64, game_sim::object::world::OracleContact)>,
+    ) {
+        let next = self.next_contact;
+        self.contacts = contacts.into_iter().filter(|(n, _)| *n >= next).collect();
+    }
+
     /// `ai.jsonl`'s lines.
     #[must_use]
     pub fn ai(&self) -> &[String] {
@@ -736,6 +754,33 @@ impl OracleScript {
             }
             j.end_array();
             self.ai.push(j.finish());
+        }
+        // Port only: the physics contacts since the last records, inside
+        // the aiframes window (o1b's wave at its launch base).
+        let contacts = std::mem::take(&mut self.contacts);
+        if let Some((last, _)) = contacts.last() {
+            self.next_contact = last + 1;
+        }
+        if self.frame >= from && self.frame - from < count {
+            for (_, c) in contacts {
+                let mut j = self.head("collide");
+                j.uint("a", c.a)
+                    .uint("b", c.b)
+                    .bool("free_a", c.free[0])
+                    .bool("free_b", c.free[1])
+                    .uint("part_a", c.parts[0])
+                    .uint("part_b", c.parts[1])
+                    .float_array("normal", &[c.normal.x, c.normal.y, c.normal.z])
+                    .float_array(
+                        "rel_vel",
+                        &[
+                            c.relative_velocity.x,
+                            c.relative_velocity.y,
+                            c.relative_velocity.z,
+                        ],
+                    );
+                self.ai.push(j.finish());
+            }
         }
     }
 
@@ -1221,6 +1266,35 @@ mod tests {
             written.push(s.ai().len());
         }
         assert_eq!(written, [1, 1, 2, 3, 3]);
+    }
+
+    /// A physics contact is written once, as a `collide` record, when it
+    /// comes inside the aiframes window; one outside it is dropped.
+    #[test]
+    fn contacts_are_written_once_inside_the_window() {
+        use game_sim::object::world::OracleContact;
+        let c = |a| OracleContact {
+            a,
+            b: 7,
+            free: [false, true],
+            parts: [1, 2],
+            ..OracleContact::default()
+        };
+        let mut s = OracleScript::start("aiframes 3 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let kept = [(0, c(10)), (1, c(11))];
+        // The ticks are frames 0 to 4; the second contact first comes at 3.
+        for frame in 0..=4 {
+            let seen: &[(u64, OracleContact)] = if frame < 3 { &kept[..1] } else { &kept };
+            s.set_contacts(seen.iter().copied());
+            s.frame_tick(&mut host);
+        }
+        let collide: Vec<&String> = s.ai().iter().filter(|l| l.contains("collide")).collect();
+        assert_eq!(collide.len(), 1, "{collide:?}");
+        assert!(
+            collide[0]
+                .contains(r#""a":11,"b":7,"free_a":false,"free_b":true,"part_a":1,"part_b":2"#)
+        );
     }
 
     #[test]

@@ -625,6 +625,7 @@ impl World {
     /// reporting itself (`on_collision`).
     pub(crate) fn process_collisions(&mut self, system: u32, hooks: &mut dyn ServerHooks) {
         self.generate_beam_collisions(system, false);
+        self.note_oracle_contacts(system);
         for c in self.resolved_contacts(system) {
             self.on_collision(c.a, c.sub_a, c.b, c.sub_b, c.point, hooks);
             self.on_collision(c.b, c.sub_b, c.a, c.sub_a, c.point, hooks);
@@ -678,6 +679,48 @@ impl World {
             };
             if let Some(world) = self.physics.world_mut(system) {
                 let _ = world.generate_beam_collision(&query);
+            }
+        }
+    }
+
+    /// The system's physics contacts, kept for the oracle's `collide`
+    /// records ([`World::oracle_contacts`]).
+    fn note_oracle_contacts(&mut self, system: u32) {
+        let events: Vec<_> = self
+            .physics
+            .world(system)
+            .map(|w| w.collisions().to_vec())
+            .unwrap_or_default();
+        for ev in events {
+            let side = |w: &Self, key: u64| -> (u32, bool) {
+                let h = ObjHandle::from_key(key);
+                if let Some(o) = w.objects.get(h) {
+                    return (o.simple.id, false);
+                }
+                let physics = w.physics.world(system);
+                let owner = w.objects.iter().find(|(_, o)| {
+                    o.physical
+                        .free_parts
+                        .iter()
+                        .any(|p| physics.and_then(|pw| pw.user_key(p.body)) == Some(key))
+                });
+                (owner.map_or(0, |(_, o)| o.simple.id), true)
+            };
+            let (a, free_a) = side(self, ev.object_a);
+            let (b, free_b) = side(self, ev.object_b);
+            let contact = super::OracleContact {
+                a,
+                b,
+                free: [free_a, free_b],
+                parts: [ev.part_id_a, ev.part_id_b],
+                normal: ev.surface_normal,
+                relative_velocity: ev.relative_velocity,
+            };
+            let serial = self.oracle_contact_serial;
+            self.oracle_contact_serial += 1;
+            self.oracle_contacts.push_back((serial, contact));
+            while self.oracle_contacts.len() > super::ORACLE_CONTACTS_KEPT {
+                self.oracle_contacts.pop_front();
             }
         }
     }

@@ -356,6 +356,29 @@ impl Assets {
 /// A `.sur` file's parts, by part id.
 pub type SurParts = Arc<BTreeMap<u32, SurPart>>;
 
+/// How many contacts [`World::oracle_contacts`] keeps.
+pub const ORACLE_CONTACTS_KEPT: usize = 256;
+
+/// A physics contact as the server's collision pass saw it, for the
+/// oracle's `collide` records: each side's object id (a free part's owner),
+/// the raw body key's free-part flag, the part ids, the normal toward `a`
+/// and `a`'s velocity relative to `b`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OracleContact {
+    /// The first side's object id, its owner's for a free part.
+    pub a: u32,
+    /// The second side's.
+    pub b: u32,
+    /// Whether each side's body is a free part.
+    pub free: [bool; 2],
+    /// The parts hit.
+    pub parts: [u32; 2],
+    /// The surface normal, toward `a`.
+    pub normal: Vector,
+    /// `a`'s velocity relative to `b`.
+    pub relative_velocity: Vector,
+}
+
 /// One fire call's shooter id and each gun's result ([`World::set_fire_log`]).
 pub type FireCall = (
     u32,
@@ -388,6 +411,12 @@ pub struct World {
     next_controller: u64,
     /// The serial of the next free part's body key.
     pub(crate) next_free_part: u32,
+    /// Not in the reference: the last physics contacts the server's
+    /// collision pass saw, numbered, for the oracle's `collide` records
+    /// (o1b's wave at its launch base). At most [`ORACLE_CONTACTS_KEPT`].
+    pub oracle_contacts: std::collections::VecDeque<(u64, OracleContact)>,
+    /// The number of the next [`World::oracle_contacts`] entry.
+    pub oracle_contact_serial: u64,
     id_alloc: ObjectIdAllocator,
     pub(crate) rng: CrtRand,
     pub(crate) time: f64,
@@ -543,6 +572,8 @@ impl World {
             controllers: BTreeMap::new(),
             next_controller: 1,
             next_free_part: 0,
+            oracle_contacts: std::collections::VecDeque::new(),
+            oracle_contact_serial: 0,
             id_alloc: ObjectIdAllocator::default(),
             rng: CrtRand::with_seed(config.seed),
             time: 0.0,
