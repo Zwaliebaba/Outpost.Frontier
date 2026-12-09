@@ -351,6 +351,10 @@ struct ObjectModel {
     lod_pick: f32,
     /// Drawn this frame.
     visible: bool,
+    /// Its effect list swept this frame (`GameobjSubmitDraw` with a LOD
+    /// whose low word is 3 or above and whose high word is 0): its running
+    /// lights tick and draw.
+    swept: bool,
     /// `FClientEquippedObj` +0xe0 with the value: the opacity's bits the
     /// cloak stored as the root's instance value.
     cloaked: Option<u32>,
@@ -796,6 +800,7 @@ impl SpaceScene {
                         extent,
                         lod_pick: -1.0,
                         visible: true,
+                        swept: false,
                         cloaked: None,
                         envmap: frame.view.envmap(object),
                         equipment: Vec::new(),
@@ -845,6 +850,7 @@ impl SpaceScene {
                     extent,
                     lod_pick,
                     visible: true,
+                    swept: false,
                     cloaked: None,
                     envmap: frame.view.envmap(object),
                     equipment: Vec::new(),
@@ -948,26 +954,40 @@ impl SpaceScene {
             } else {
                 drawn
             };
+            // `EnqueueObject` queues a node only when the object's LOD pick
+            // finds it in the view (`ClassifySphere` at 3 or above), a far
+            // solar's against the 250000 far plane; the port's draw leaves
+            // that cull to the engine.
+            let queued = drawn
+                && frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                    let far = frame.camera.is_some_and(|c| {
+                        distance_sq(c, pose.position)
+                            >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                    });
+                    let mut camera = **camera;
+                    if far {
+                        camera.z_far = FAR_SOLAR_Z_FAR;
+                    }
+                    let centre = transform_xform(view, pose.position);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
+                });
+            // `GameobjSubmitDraw` sweeps the object's effect list
+            // (`GameobjSweepEffectList`, which links its running lights for
+            // the effect walk's tick and draw) only for a LOD whose high
+            // word is below 1: `GameobjPickLod` sets it to 1 at or past
+            // the companion's `distance_render` (when above 0). The jump
+            // arm draws the player's ship without `GameobjSubmitDraw`.
+            let distance_render = frame.view.distance_render(object);
+            entry.swept = queued
+                && !frame.jump_tunnel
+                && (distance_render <= 0.0
+                    || frame.camera.is_none_or(|camera| {
+                        let d = f64::from(narrow_f32(distance_sq(camera, pose.position)));
+                        d < f64::from(distance_render) * f64::from(distance_render)
+                    }));
             // The jump arm draws the player's ship without the walk: no
             // object is recorded.
             if self.record && visited && !frame.jump_tunnel {
-                // `EnqueueObject` queues a node only when the object's LOD
-                // pick finds it in the view (`ClassifySphere` at 3 or
-                // above), a far solar's against the 250000 far plane; the
-                // port's draw leaves that cull to the engine.
-                let queued = drawn
-                    && frame.frustum.as_ref().is_none_or(|(view, camera)| {
-                        let far = frame.camera.is_some_and(|c| {
-                            distance_sq(c, pose.position)
-                                >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
-                        });
-                        let mut camera = **camera;
-                        if far {
-                            camera.z_far = FAR_SOLAR_Z_FAR;
-                        }
-                        let centre = transform_xform(view, pose.position);
-                        camera.classify_sphere([centre.x, centre.y, centre.z], radius) >= 3
-                    });
                 self.notes.push(note(queued, entry.lod_pick, true));
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
@@ -1170,6 +1190,14 @@ impl SpaceScene {
         self.objects
             .get(&key)
             .is_some_and(|e| e.model.is_some() && e.visible)
+    }
+
+    /// Whether the frame swept the object's effect list
+    /// (`GameobjSubmitDraw`'s `GameobjSweepEffectList`): its running
+    /// lights tick their blink and draw their flares.
+    #[must_use]
+    pub fn object_swept(&self, key: GameobjKey) -> bool {
+        self.objects.get(&key).is_some_and(|e| e.swept)
     }
 
     /// How many of the object's mounted items' models the frame draws
@@ -2312,6 +2340,67 @@ mod tests {
             view.cloak.set(0.5);
             scene.update(&mut models, &frame(&objects, &view, ALL));
             assert_eq!(models.envmaps.last(), Some(&(model, None)));
+        }
+    }
+
+    /// PT48: `GameobjSubmitDraw` sweeps an object's effect list (its
+    /// running lights tick and draw) only for a LOD pick in the view whose
+    /// high word is 0: inside the archetype's `distance_render`, or with
+    /// none. A drawn ship out of the view, or past that distance, is not
+    /// swept.
+    #[test]
+    fn only_a_near_ship_in_view_sweeps_its_lights() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        struct Ranged {
+            inner: View,
+            distance_render: f32,
+        }
+        impl ObjectView for Ranged {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn distance_render(&self, _: &ClientObject) -> f32 {
+                self.distance_render
+            }
+        }
+        let ahead = ObjectPose {
+            position: Vector {
+                x: 0.0,
+                y: 0.0,
+                z: -100.0,
+            },
+            ..pose(0.0, 5.0, 0)
+        };
+        // The ahead ship is 100 from the camera; the other is beside it.
+        for (distance_render, want) in [(-1.0, true), (200.0, true), (50.0, false)] {
+            let view = Ranged {
+                inner: View(vec![
+                    (1, ahead, b"ship.cmp"),
+                    (2, pose(500.0, 5.0, 0), b"ship.cmp"),
+                ]),
+                distance_render,
+            };
+            let mut objects = ClientObjects::default();
+            let near = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let aside = objects.register(object(2, ClientObjectKind::Ship), &view);
+            let mut camera = Camera::new(Surface::new(1024, 768));
+            let transform = camera.view_transform();
+            let mut models = Models::default();
+            let mut scene = SpaceScene::default();
+            let mut f = frame(&objects, &view, ALL);
+            f.frustum = Some((transform, &camera));
+            scene.update(&mut models, &f);
+            assert!(scene.object_drawn(near) && scene.object_drawn(aside));
+            assert_eq!(
+                scene.object_swept(near),
+                want,
+                "distance_render {distance_render}"
+            );
+            assert!(!scene.object_swept(aside), "out of the view");
         }
     }
 
