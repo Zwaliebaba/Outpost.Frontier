@@ -3,6 +3,7 @@
 #pragma once
 
 #include "particlefx_types.h"
+#include "oracle_particlefx.h"
 
 struct ICamera;
 
@@ -155,6 +156,9 @@ namespace ParticleFxImpl
     extern INeuronComponent* G_RootNode;  // - GetRootNode / Detach root
     extern INeuronComponent* G_PipelineOuter;   // desc+8
     extern IRenderPipeline* G_RenderPipeline;  
+    // Oracle instrumentation (P0.5, PT47): the client's draw hook, null outside oracle mode
+    // (oracle_particlefx.h).
+    extern FParticleFxOracleDrawHook G_OracleDrawHook;
     extern INeuronComponent* G_TextureLibrary;  
     extern INeuronComponent* G_RpVertexBuffer;  
     extern INeuronComponent* G_RpIndexBuffer;   

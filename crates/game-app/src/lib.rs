@@ -987,10 +987,23 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 .as_ref()
                 .is_none_or(|r| r.script.shot_within(2));
             cx.interface.device().rasterize = rasterize;
+            // PT47: the particle module's draws are noted in an oracle run
+            // (`pfxdraw`, the C++'s `ParticleFxOracleSetDrawHook`).
+            if cx.core.oracle.is_some() && cx.interface.particles.draw.oracle.is_none() {
+                cx.interface.particles.draw.oracle = Some(Vec::new());
+            }
             let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
             cx.interface.device().rasterize = true;
             // `OracleOnEffectWalk`: the walk's particle effects join the
             // scene's records the next dump writes (D2036).
+            let draws = cx
+                .interface
+                .particles
+                .draw
+                .oracle
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
             if let Some(effects) = states.scene_effects() {
                 let notes = effects.particles.notes.take();
                 if let Some(run) = cx.core.oracle.as_mut() {
@@ -1000,6 +1013,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::effect_walk_line(at, note));
                     }
                     effects.particles.notes = Some(Vec::new());
+                    // PT47: a space scene's particle draws (`pfxdraw`).
+                    for note in &draws {
+                        run.script
+                            .scene_record(oracle::environment::particle_draw_line(at, note));
+                    }
                 }
             }
             // The audio device's failed calls, the first of each (the console

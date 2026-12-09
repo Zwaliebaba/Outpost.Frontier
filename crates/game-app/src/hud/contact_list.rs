@@ -134,6 +134,11 @@ pub struct HudContactList {
     pub filter_mode: i32,
     /// `bDirty`.
     pub dirty: bool,
+    /// The best paths' objectives count the list last saw
+    /// ([`crate::best_path::BestPaths::route_generation`]): a change marks
+    /// it dirty, as `G_bHudContactListRefreshRequested` does in `Draw`
+    /// (PT50); `None` until the first frame the list draws.
+    pub route_seen: Option<u32>,
     /// `LastPanelMode`: the target panel's mode the list last followed.
     pub last_panel_mode: i32,
     /// `NameRefreshTimer`.
@@ -660,6 +665,7 @@ const GROUP_NAME_DROP: f64 = 0.004;
 /// three seconds or when dirty, the rows rebuilt from `source` (made only
 /// then). `player` is the player's object id and its ship's target's,
 /// which the list's commands read.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare<S: rebuild::ContactSource>(
     ui: &mut Ui,
     window: NodeId,
@@ -667,6 +673,7 @@ pub fn prepare<S: rebuild::ContactSource>(
     single_player: bool,
     player: (u32, Option<u32>),
     targets: rebuild::WaypointTargets,
+    route_generation: Option<u32>,
     source: impl FnOnce() -> S,
 ) {
     let gate = ui
@@ -688,6 +695,15 @@ pub fn prepare<S: rebuild::ContactSource>(
     list.drawn = gate;
     if !gate {
         return;
+    }
+    // `G_bHudContactListRefreshRequested`, which `BestPathObjectivesChanged`
+    // raises and the draw takes once its gate passes (PT50): new objectives
+    // rebuild the rows this frame, not on the three-second timer.
+    if let Some(generation) = route_generation {
+        if list.route_seen.is_some_and(|seen| seen != generation) {
+            list.dirty = true;
+        }
+        list.route_seen = Some(generation);
     }
     // The waypoints' `AutoId`s the rows' names read, and what
     // `IsEntryTarget` reads.
@@ -1220,6 +1236,7 @@ mod tests {
                 true,
                 (7, None),
                 targets(auto_id, at),
+                Some(4),
                 || -> source::WorldContacts { unreachable!("no rebuild within three seconds") },
             );
             let list = ui.widget::<HudContactList>(id).unwrap();
@@ -1227,6 +1244,22 @@ mod tests {
             assert_eq!(list.waypoint_ids, [auto_id]);
             assert_eq!(list.waypoint_targets, targets(auto_id, at));
         }
+        // PT50: new objectives (`BestPathObjectivesChanged`) rebuild the rows
+        // on the next frame the list draws, not on the three-second timer.
+        prepare(
+            &mut ui,
+            id,
+            1.0 / 30.0,
+            true,
+            (7, None),
+            targets(1, 10.0),
+            Some(5),
+            source::WorldContacts::default,
+        );
+        let list = ui.widget::<HudContactList>(id).unwrap();
+        assert!(list.rebuilt);
+        assert!(!list.dirty);
+        assert_eq!(list.route_seen, Some(5));
     }
 
     #[test]

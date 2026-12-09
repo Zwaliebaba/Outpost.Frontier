@@ -80,7 +80,7 @@ fn objectives_replace_the_map_queue_their_requests_and_reset_the_waypoints() {
     };
     paths.set_objectives(&info, &mut waypoints);
     assert_eq!(waypoints.count(), 0, "the waypoints reset");
-    assert!(paths.nav_map_route_changed && paths.contact_list_refresh);
+    assert!(paths.nav_map_route_changed && paths.route_generation == 1);
     assert_eq!(paths.waypoint_count(), 2);
     // 0xb3: 0x80 and 0x20 and 0x10 queued in that order, the kind kept.
     assert_eq!(
