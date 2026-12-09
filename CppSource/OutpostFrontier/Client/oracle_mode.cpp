@@ -97,7 +97,10 @@
 
 #include "client_state.h"          // G_PendingClientStateId
 #include "fade_to_black.h"          // GetFadeLevel, GetFadeTarget, GetFadeColour (the fade record)
-#include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand
+#include "common_id.h"            // CreateID (the select command)
+#include "common_misc.h"          // SUBOBJ_ID_NONE (the select command)
+#include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand,
+                                   // FSpaceCommand, SpaceSendCommand (select)
 #include "hud_element_list.h"      // HUDItem
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
 #include "hud_target.h"           // HudIsMousePickBlocked (the command note)
@@ -1065,6 +1068,48 @@ namespace
         return bDown && bUp;
     }
 
+    // The select command (PT10, o1d): the select-target command 0x1c for the object whose
+    // nickname is <nickname> (its id CreateID's) or, as `#<id>`, whose id is <id>, sent through SpaceSendCommand as the contact
+    // list's SelectEntry sends a row's object (HUD_ContactList's SendSelectTarget), for an
+    // object no visible row lists. The note gives the id; "no controller" when the command
+    // was not sent.
+    bool DoSelect(std::string const& Nickname, std::string* Note)
+    {
+        if (Nickname.empty())
+        {
+            *Note = "usage: select <nickname>";
+            return false;
+        }
+        // "#<id>" names an object by its id (a mission's spawned ship has no nickname id).
+        unsigned ObjectId = 0;
+        if (Nickname[0] == '#')
+        {
+            if (!ParseUnsigned(Nickname.substr(1), &ObjectId))
+            {
+                *Note = "bad id";
+                return false;
+            }
+        }
+        else
+        {
+            ObjectId = CreateID(Nickname.c_str());
+        }
+        FSpaceCommand Command = {};
+        Command.Id = 0x1c;
+        Command.ObjectId = ObjectId;
+        Command.SubObjectId = SUBOBJ_ID_NONE;
+        Command.Byte26 = 1;
+        char Text[32];
+        sprintf(Text, "id=%u", Command.ObjectId);
+        *Note = Text;
+        if (!SpaceSendCommand(&Command))
+        {
+            *Note = "no controller";
+            return false;
+        }
+        return true;
+    }
+
     // The fire command (P5.6): a "fire" record of the player's ship as it stands, a "gun"
     // record per gun (its turret joints and barrel 0 in world space), then CliShipFireWeapons
     // with no hardpoint list at the point <distance> (default 1000) ahead of the ship, as the
@@ -1217,6 +1262,8 @@ namespace
             return DoKey(Rest, Note);
         if (Command == "fire")
             return DoFire(Rest, Note);
+        if (Command == "select")
+            return DoSelect(Rest, Note);
         // Oracle instrumentation (PT10, destroy): the label waits for OracleDestroyPending.
         if (Command == "destroy")
         {

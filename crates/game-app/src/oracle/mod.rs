@@ -501,6 +501,28 @@ impl script::OracleHost for ClientHost<'_> {
     fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
         self.gates.take()
     }
+    /// `#<id>` names the object by its id (a mission's spawned ship has
+    /// no nickname id), as `ParseUnsigned` reads it.
+    /// The id goes to the contact list's pending selection, which the
+    /// HUD's `apply_commands` turns into `SetTargetWithGuns` after the
+    /// frame's dispatch, as it does a clicked row's. Without the contact
+    /// list (no flight HUD) the command is not sent, as `SpaceSendCommand`
+    /// without the camera controller.
+    fn select(&mut self, nickname: &str) -> Result<String, String> {
+        let id = match nickname.strip_prefix('#') {
+            Some(digits) => script::parse_unsigned(digits).ok_or("bad id")?,
+            None => neuron_core::id::create_id(nickname.as_bytes()),
+        };
+        let list = self.ui.as_deref_mut().and_then(|ui| {
+            let node = ui.find_by_name(crate::hud::contact_list::NAME)?;
+            ui.widget_mut::<crate::hud::contact_list::HudContactList>(node)
+        });
+        let Some(list) = list else {
+            return Err("no controller".into());
+        };
+        list.pending_select = Some(id);
+        Ok(format!("id={id}"))
+    }
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
     /// frame's simulation (the C++ fires at once, from the script).
@@ -543,13 +565,22 @@ mod tests {
         out: &Path,
         f: impl FnOnce(&mut ClientHost<'_>) -> R,
     ) -> R {
+        with_ui_host(device, out, None, f)
+    }
+
+    fn with_ui_host<R>(
+        device: &mut dyn OracleDevice,
+        out: &Path,
+        ui: Option<&mut Ui>,
+        f: impl FnOnce(&mut ClientHost<'_>) -> R,
+    ) -> R {
         let keymap = key_map::KeyMap::default();
         let events = RefCell::new(HudEvents::default());
         let (mut pending, mut fire) = (None, None);
         f(&mut ClientHost {
             device,
             out,
-            ui: None,
+            ui,
             pending_state: &mut pending,
             keymap: &keymap,
             events: &events,
@@ -616,6 +647,33 @@ mod tests {
                 Some(compound)
             );
         });
+    }
+
+    /// `DoSelect`: the nickname's id becomes the contact list's pending
+    /// selection, which the HUD applies as a clicked row's; without the
+    /// contact list the command is not sent.
+    #[test]
+    fn select_hands_the_nicknames_id_to_the_contact_list() {
+        use crate::hud::contact_list;
+        let out = std::env::temp_dir();
+        let answer = with_host(&mut NoDevice, &out, |h| h.select("he01_Trade_Lane_Ring_34"));
+        assert_eq!(answer, Err("no controller".to_string()));
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let item = contact_list::create(&mut neuron_core::ini::IniReader::new(), &mut ui)
+            .expect("the contact list");
+        let window = item.window().unwrap();
+        let id = neuron_core::id::create_id(b"he01_Trade_Lane_Ring_34");
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| {
+            h.select("he01_Trade_Lane_Ring_34")
+        });
+        assert_eq!(answer, Ok(format!("id={id}")));
+        assert_eq!(contact_list::take_selection(&mut ui, window), Some(id));
+        // `#<id>` names an id directly; a bad one is refused.
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#13"));
+        assert_eq!(answer, Ok("id=13".to_string()));
+        assert_eq!(contact_list::take_selection(&mut ui, window), Some(13));
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#x"));
+        assert_eq!(answer, Err("bad id".to_string()));
     }
 
     #[test]
