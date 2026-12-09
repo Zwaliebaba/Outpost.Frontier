@@ -27,6 +27,9 @@ struct Server {
     world: World,
     end: LoopbackTransport<ToClient, ToServer>,
     calls: Calls,
+    /// The mission records made since the last take (PT46), each a name
+    /// the take stamps with the frame it is given.
+    mission: Calls,
 }
 
 impl Server {
@@ -87,6 +90,12 @@ impl Session for Server {
     }
     fn single_player(&self) -> bool {
         true
+    }
+    fn take_mission_trace(&mut self, frame: u32) -> Vec<String> {
+        std::mem::take(&mut *self.mission.borrow_mut())
+            .into_iter()
+            .map(|name| format!("{name}@{frame}"))
+            .collect()
     }
 }
 
@@ -164,6 +173,7 @@ fn starter(
             world: World::new(Arc::new(GameData::default()), WorldConfig::default()),
             end,
             calls: Rc::clone(&calls),
+            mission: Calls::default(),
         };
         Some((Box::new(server) as Box<dyn Session>, client))
     }
@@ -191,6 +201,45 @@ fn screens(cx: &ClientContext<'_, Ui, ManualClock>) -> Vec<String> {
         .filter(|l| l.contains("\"rec\":\"screen\""))
         .cloned()
         .collect()
+}
+
+/// PT46: a mission record the server makes after a frame's local-server
+/// tick (the space entry's and the landing's loading waits pump it) is
+/// stamped with that frame, as the C++ hook stamps a record as it is made,
+/// not with the next frame's.
+#[test]
+fn a_mission_record_after_the_frames_tick_keeps_its_frame() {
+    let calls = Calls::default();
+    let mission = Calls::default();
+    let mut start = {
+        let calls = Rc::clone(&calls);
+        let mission = Rc::clone(&mission);
+        move |_: &LocalServerRequest| {
+            let (client, end) = loopback();
+            let server = Server {
+                world: World::new(Arc::new(GameData::default()), WorldConfig::default()),
+                end,
+                calls: Rc::clone(&calls),
+                mission: Rc::clone(&mission),
+            };
+            Some((Box::new(server) as Box<dyn Session>, client))
+        }
+    };
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            frames(states, cx, 2);
+            let frame = cx.core.oracle.as_ref().unwrap().script.frame();
+            // Made after the frame's tick, as a loading wait's pump makes it.
+            mission.borrow_mut().push("launch".into());
+            frames(states, cx, 1);
+            let run = cx.core.oracle.as_ref().unwrap();
+            assert_eq!(run.mission, [format!("launch@{frame}")]);
+        },
+    );
 }
 
 #[test]
@@ -940,6 +989,7 @@ fn the_briefings_base_gives_the_player_its_system() {
                 world: World::new(Arc::new(data), WorldConfig::default()),
                 end,
                 calls: Rc::clone(&calls),
+                mission: Calls::default(),
             };
             Some((Box::new(server) as Box<dyn Session>, client))
         }
@@ -1046,6 +1096,68 @@ fn a_paused_pop_ups_close_lowers_the_flag_resumes_the_tick_and_deletes_it() {
             assert!(!cx.interface.services.skip_local_server_tick());
             assert!(!cx.core.cursor_drawn);
             assert_eq!(cx.interface.pending_requests(), 0);
+        },
+    );
+}
+
+/// PT9/PT45: a frame that skips the server's tick with no pausing window in
+/// the tree notes it once (the dump log's error line), until the tick runs
+/// again; a paused pop-up in the tree explains the pause.
+#[test]
+fn a_server_tick_pause_without_a_pausing_window_is_noted_once() {
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            mission_message::register(&mut cx.interface.factory);
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(true, true, "a test");
+            assert_eq!(cx.core.clock.server_tick_pause_depth(), 1);
+            frames(states, cx, 1);
+            assert!(cx.core.unexplained_pause_logged);
+            frames(states, cx, 1);
+            assert!(cx.core.unexplained_pause_logged);
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(false, true, "a test");
+            frames(states, cx, 1);
+            assert!(!cx.core.unexplained_pause_logged);
+            // A paused pop-up in the tree: the pause is explained.
+            let window = mission_message::NeuroNetMissionMessage::pop_up(
+                FmtStr::default(),
+                FmtStr::default(),
+                0x8,
+                false,
+            );
+            let id = mission_message::open(&mut cx.interface, window).expect("the pop-up");
+            if let Some(w) = cx
+                .interface
+                .widget_mut::<mission_message::NeuroNetMissionMessage>(id)
+            {
+                w.paused_game = true;
+            }
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(true, true, "a test");
+            frames(states, cx, 1);
+            assert!(cx.interface.contains(id));
+            assert!(!cx.core.unexplained_pause_logged);
+            // The client timing's pause (the error box's) held over a
+            // frame: noted once, cleared when it is popped.
+            crate::timing::ServerTickPause::timing_pause(&mut cx.core.clock, true);
+            frames(states, cx, 1);
+            assert!(cx.core.timing_pause_logged);
+            crate::timing::ServerTickPause::timing_pause(&mut cx.core.clock, false);
+            frames(states, cx, 1);
+            assert!(!cx.core.timing_pause_logged);
         },
     );
 }

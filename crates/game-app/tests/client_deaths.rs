@@ -28,7 +28,7 @@ use game_app::space_frame::simulate;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, SolarSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
-use game_sim::protocol::ClientMessage;
+use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::rng::CrtRand;
@@ -209,7 +209,9 @@ fn a_destroyed_dome_shatters_into_debris() {
     let debris_reports: Vec<_> = reports
         .iter()
         .filter_map(|m| match m {
-            ClientMessage::ObjCollision(c) if c.object_id == 0 || c.target_object_id == 0 => {
+            ToServer::Client(ClientMessage::ObjCollision(c))
+                if c.object_id == 0 || c.target_object_id == 0 =>
+            {
                 Some(c)
             }
             _ => None,
