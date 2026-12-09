@@ -42,4 +42,4 @@ port-o1c   mission_convoy.txt     o1c  convoy-end  loaded,banner-meettransports,
 # PT10 (stream D, 2026-12-08): port-o1d to the end of mission_pirates.txt, a discovery run from M01A's
 # w_tutorialsave autosave past the ambush with the oracle's `destroy pirates` (O73), to Pittsburgh,
 # SUCCEED and the landing; the mission stream for the triggers, the session's destroy records.
-port-o1d   mission_pirates.txt    o1d  o1d-end  loaded,o1d-ambush,o1d-3000,o1d-3300,o1d-3600,o1d-3900,o1d-lane,o1d-4200,o1d-4500,o1d-4800,o1d-5100,o1d-5400,o1d-5700,o1d-dockpitts-a,o1d-6000,o1d-dockpitts-b,o1d-6300,o1d-dockpitts-c,o1d-6600,o1d-dockpitts-d,o1d-6900,o1d-7200,o1d-7500,o1d-7800,o1d-8100,o1d-8400,o1d-8700,o1d-9000  iclient,audio,fade,hudgate,mission
+port-o1d   mission_pirates.txt    o1d  o1d-end  loaded,o1d-ambush,o1d-3000,o1d-3300,o1d-3600,o1d-3900,o1d-lane,o1d-4200,o1d-4500,o1d-4800,o1d-5100,o1d-5400,o1d-5700,o1d-dockpitts-a,o1d-6000,o1d-dockpitts-b,o1d-popup-21870,o1d-6300,o1d-dockpitts-c,o1d-popup-21885,o1d-6600,o1d-dockpitts-d,o1d-6900,o1d-7200,o1d-7500,o1d-7800,o1d-8100,o1d-8400,o1d-8700,o1d-9000  iclient,audio,fade,hudgate,mission

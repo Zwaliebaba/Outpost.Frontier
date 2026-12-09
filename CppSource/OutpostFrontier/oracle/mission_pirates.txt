@@ -21,8 +21,12 @@
 # formation at f4122, so the player rides the lane with it (pmn_P1_forms, wt_u_bad2_on,
 # tle_p1_leaveTLbreak, m01a.ini:3001); tree `o1d-lane` at f4302. From f5982 it docks at
 # he01_02_dock_ring every 300 frames (com_0997 allows it), trees `o1d-dockpitts-a` to `-d`. A dock
-# the maneuver bar refuses only notes it. Its C++ timeline places stream A's checkpoints 18 to 23
-# (Pittsburgh, pop-up 21870, the dock, SUCCEED, the landing and the base).
+# the maneuver bar refuses only notes it. In the C++ (run 48256766607) it reaches Pittsburgh: the
+# formation at f4123, the lane at Ring_34 from f4669 (tle_p1_leaveTLbreak f4938), the exit at
+# Ring_36 at f5356 (tlx_p1_pitts_good, tlx_p1_atpitts), com_0685's pop-up 21870 at f6351, the dock
+# at f6582 (pmn_levelledup, pop-up 21885 at f6583), spx_pitts' SUCCEED at f7916, the landing at
+# f7917 and the base at f8008. Version 5 dumps each pop-up before the close button: `o1d-popup-
+# 21870` at f6402 and `o1d-popup-21885` at f6642 (stream A's checkpoints 18 to 23).
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_pirates.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -322,6 +326,7 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+dump o1d-popup-21870
 clickat MissionCloseButton
 wait 60
 destroy pirates
@@ -338,6 +343,7 @@ tree o1d-dockpitts-c
 clickat MissionCloseButton
 wait 60
 destroy pirates
+dump o1d-popup-21885
 clickat MissionCloseButton
 wait 60
 destroy pirates
