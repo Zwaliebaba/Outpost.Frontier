@@ -195,8 +195,6 @@ pub struct BestPaths {
     /// count refreshes its objectives, which is how the reference's
     /// `RefreshObjectives` clears the flag.
     pub route_generation: u32,
-    /// `G_bHudContactListRefreshRequested`.
-    pub contact_list_refresh: bool,
     /// The story-star requests not yet taken.
     pub story_requests: Vec<StoryRequest>,
 }
@@ -357,8 +355,9 @@ impl BestPaths {
     /// and each record's one-shot requests queued and cleared.
     pub fn objectives_changed(&mut self, waypoints: &mut PlayerWaypoints) {
         self.nav_map_route_changed = true;
+        // The count also stands for `G_bHudContactListRefreshRequested`:
+        // the contact list rebuilds when it sees a new one (PT50).
         self.route_generation = self.route_generation.wrapping_add(1);
-        self.contact_list_refresh = true;
         let Some(path) = self.paths.values_mut().next() else {
             return;
         };
