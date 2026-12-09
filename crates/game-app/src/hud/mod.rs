@@ -1200,9 +1200,11 @@ pub fn apply_panel_commands(
 /// the order the panels took them: the target panel's clear, the status
 /// panel's ship commands (the afterburner, the flight toggles, the weapon
 /// groups and the launcher toggles), the target panel's sub-target and
-/// enemy commands, and the contact list's selected row (`SendSelectTarget`,
+/// enemy commands, the contact list's selected row (`SendSelectTarget`,
 /// the select-target command 0x1c that the ship's `Slot1cc` turns into
-/// `SetTargetWithGuns`). Answers the packets for the server, in order. The
+/// `SetTargetWithGuns`) and a click's pick, then the maneuver bar's
+/// commands, which read the target the click just set (PT38). Answers the
+/// packets for the server, in order. The
 /// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
 /// take none of these commands, are not asked (D2003).
 pub fn apply_commands(
@@ -1234,35 +1236,10 @@ pub fn apply_commands(
     );
     // `ShouldSkipLocalServerTick`: the ship ignores the space commands.
     let paused = ui.services.skip_local_server_tick();
-    // The maneuver bar's commands and its throttle ramp, queued by its
-    // handler and applied here after the dispatch (D2005), after the
-    // panels' leftovers.
-    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
-        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
-        Some((
-            n,
-            std::mem::take(&mut b.pending),
-            b.throttle_rate,
-            b.bar_state(),
-        ))
-    });
-    if let Some((node, commands, rate, mut state)) = bar {
-        let frame_time = ui.frame_time;
-        let packets = maneuver_input::apply(
-            world,
-            ship,
-            &mut state,
-            &commands,
-            rate,
-            frame_time,
-            client.voices,
-            client.hud_request,
-        );
-        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
-            b.set_bar_state(&state);
-        }
-        out.extend(packets.into_iter().map(ToServer::Client));
-    }
+    // PT38: the contact list's row and a click's pick select the target
+    // before the maneuver bar's commands act, as the reference's click
+    // sends `SendSelectTarget` at once: a formation the same frame forms
+    // on the row just clicked.
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
@@ -1292,6 +1269,35 @@ pub fn apply_commands(
         out.extend(targets(
             crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
+    }
+    // The maneuver bar's commands and its throttle ramp, queued by its
+    // handler and applied here after the dispatch (D2005), after the
+    // panels' leftovers.
+    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
+        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
+        Some((
+            n,
+            std::mem::take(&mut b.pending),
+            b.throttle_rate,
+            b.bar_state(),
+        ))
+    });
+    if let Some((node, commands, rate, mut state)) = bar {
+        let frame_time = ui.frame_time;
+        let packets = maneuver_input::apply(
+            world,
+            ship,
+            &mut state,
+            &commands,
+            rate,
+            frame_time,
+            client.voices,
+            client.hud_request,
+        );
+        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+            b.set_bar_state(&state);
+        }
+        out.extend(packets.into_iter().map(ToServer::Client));
     }
     // The target panel's update's clear of a target cloaked or beyond 10 km
     // (`HudTarget::Update`'s `ClearTargetOf`), made after the commands its
