@@ -796,6 +796,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 ..contact_list::rebuild::WaypointTargets::default()
             },
         };
+        let route_generation = nav.as_ref().map(|n| n.best_paths.route_generation);
         let nav = nav.as_mut();
         let world = player.world.as_deref_mut();
         contact_list::prepare(
@@ -805,6 +806,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             single_player,
             ids,
             targets,
+            route_generation,
             || match world {
                 Some(world) => {
                     let contacts = contact_list::source::WorldContacts::read(

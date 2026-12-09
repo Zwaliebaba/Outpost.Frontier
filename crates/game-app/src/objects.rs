@@ -200,6 +200,12 @@ pub trait ObjectView {
         None
     }
 
+    /// `Slot178` (`CObject::get_physical_radius_r`): the radius the draw
+    /// lights the object with; `None` where the view does not know it.
+    fn physical_radius(&self, _object: &ClientObject) -> Option<f32> {
+        None
+    }
+
     /// The extra material files its model loads with (the archetype
     /// companion's `material_library` lines, in order); none by default.
     fn material_files(&self, _object: &ClientObject) -> Vec<Vec<u8>> {
@@ -295,6 +301,12 @@ impl ObjectView for World {
                 })
             })
             .collect()
+    }
+
+    fn physical_radius(&self, object: &ClientObject) -> Option<f32> {
+        let h = object.handle?;
+        self.get(h)?;
+        Some(self.physical_radius_r(h).0)
     }
 
     fn pose(&self, object: &ClientObject) -> Option<ObjectPose> {
