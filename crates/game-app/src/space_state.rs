@@ -752,7 +752,7 @@ pub fn update_scene<T>(
         .light_seeds
         .keys()
         .copied()
-        .filter(|&k| app.scene.object_drawn(k))
+        .filter(|&k| app.scene.object_swept(k))
         .collect();
     app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, player, first_person, camera, dt);
