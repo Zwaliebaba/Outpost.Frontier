@@ -13,6 +13,13 @@
 #include "particlefx_ramp.h"
 #include "particlefx_factory.h"
 
+// Oracle instrumentation (P0.5, PT47): the client's oracle mode sets the draw hook
+// (oracle_particlefx.h); a null hook turns it off.
+extern "C" __declspec(dllexport) void __cdecl ParticleFxOracleSetDrawHook(FParticleFxOracleDrawHook Hook)
+{
+    ParticleFxImpl::G_OracleDrawHook = Hook;
+}
+
 // CPU selection precedes ordered factory/INI/pool startup.
 
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID /*Reserved*/)
