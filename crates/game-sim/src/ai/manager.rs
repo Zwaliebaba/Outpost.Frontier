@@ -155,9 +155,10 @@ pub struct ManagerState {
     /// Not in the reference: how many times each player-input setter marked
     /// the behaviour dirty (`reset_current_behavior_direction`,
     /// `_afterburner`, `_brake_reverse`, `_cruise`, `_direction`,
-    /// `_slide_strafe_burst`, `_throttle`), for the oracle's `ai` records
-    /// (PT53, `OracleAiNoteDirty`).
-    pub oracle_dirty_calls: [u32; 7],
+    /// `_slide_strafe_burst`, `_throttle`), then how many times a leader's
+    /// notification 0 reached the manager (`QueueNotification`'s case 0),
+    /// for the oracle's `ai` records (PT53, `OracleAiNoteDirty`).
+    pub oracle_dirty_calls: [u32; 8],
     /// +0x0C the pathfinder.
     pub pathfind: PathfindManager,
     /// `SystemManager::Thrust`.
@@ -234,7 +235,7 @@ impl ManagerState {
             suppressed: false,
             flags_1c8: 1,
             oracle_lane_event_time: 0.0,
-            oracle_dirty_calls: [0; 7],
+            oracle_dirty_calls: [0; 8],
             pathfind: PathfindManager::default(),
             thrust: ThrustManager::new(is_player),
             personality: Personality::default(),
@@ -1091,6 +1092,9 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
     pub fn receive_notification(&mut self, world: &mut W, ship: W::Handle, extra: u32) {
         match extra {
             0 | 1 => {
+                if extra == 0 {
+                    self.state.oracle_dirty_calls[7] += 1;
+                }
                 if extra == 0 && self.state.behavior == ids::FORMATION {
                     self.with(world, ship, ids::FORMATION, |b, cx| {
                         b.update(cx);

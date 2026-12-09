@@ -133,7 +133,7 @@ fn follower(world: &World, h: ObjHandle, manager: &BehaviorManager<World>) -> Ai
     for (slot, count) in out.dirty.iter_mut().zip(calls) {
         *slot = i32::try_from(count).unwrap_or(i32::MAX);
     }
-    out.dirty[7] = i32::from(manager.state.dirty);
+    out.dirty[8] = i32::from(manager.state.dirty);
     if let Some(f) = base {
         out.follower_result = f.base.result;
         out.flags = [

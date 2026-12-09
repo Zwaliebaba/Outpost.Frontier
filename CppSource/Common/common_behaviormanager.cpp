@@ -1305,6 +1305,7 @@ void IBehaviorManager::InsertNotification(IObjRW* Target, unsigned Extra, float 
     switch (Extra)
     {
     case 0:
+        if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(Mgr, 7); // PT53 oracle instrumentation
         // caseD_0 (Common): only when the target
         // manager's own CurrentBehaviorIndex == 0xa, call `[Mgr+0x19c]`'s vtable
         // slot +0x1c with no arguments, then fall through into case 1 exactly

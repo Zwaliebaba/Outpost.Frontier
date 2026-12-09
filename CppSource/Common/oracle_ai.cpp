@@ -800,12 +800,12 @@ void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager)
 namespace
 {
 // PT53: each manager's dirty-setter call counts (OracleAiNoteDirty).
-std::map<IBehaviorManager const*, std::array<int, 7>> G_OracleDirtyCalls;
+std::map<IBehaviorManager const*, std::array<int, 8>> G_OracleDirtyCalls;
 }
 
 void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which)
 {
-    if (Which >= 0 && Which < 7)
+    if (Which >= 0 && Which < 8)
         ++G_OracleDirtyCalls[Manager][Which];
 }
 
@@ -841,11 +841,11 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
     std::map<IBehaviorManager const*, double>::const_iterator const Lane = G_OracleLaneEventTimes.find(Manager);
     if (Lane != G_OracleLaneEventTimes.end())
         Out.LaneEventTime = Lane->second;
-    std::map<IBehaviorManager const*, std::array<int, 7>>::const_iterator const Dirty =
+    std::map<IBehaviorManager const*, std::array<int, 8>>::const_iterator const Dirty =
         G_OracleDirtyCalls.find(Manager);
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 8; ++i)
         Out.DirtyCalls[i] = Dirty != G_OracleDirtyCalls.end() ? Dirty->second[i] : 0;
-    Out.DirtyCalls[7] = Manager->BehaviorDirty;
+    Out.DirtyCalls[8] = Manager->BehaviorDirty;
     if (Manager->BehaviorDispatchTable[7] != nullptr)
         Out.DockMode = static_cast<DockBehavior const*>(
                            static_cast<Behavior const*>(Manager->BehaviorDispatchTable[7]))
