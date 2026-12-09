@@ -35,12 +35,16 @@ pub enum RealClock {
     /// double 1/30), whatever `dt` the frame passes as a float
     /// (`OracleSimFixElapsed`).
     Fixed,
+    /// A scripted wall clock (tests of the real-time path): each frame's
+    /// delta as the closure gives it.
+    Scripted(Box<dyn FnMut() -> f64>),
 }
 
 impl RealClock {
     fn delta(&mut self, _dt: f32) -> f64 {
         match self {
             Self::Fixed => game_app::oracle::script::FRAME_SECONDS,
+            Self::Scripted(next) => next(),
             Self::Wall(last) => {
                 let now = Instant::now();
                 let delta = last.map_or(0.0, |l| now.duration_since(l).as_secs_f64());
