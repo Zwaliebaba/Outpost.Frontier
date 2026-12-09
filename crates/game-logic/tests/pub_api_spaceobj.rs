@@ -564,6 +564,10 @@ fn spaceobj_actions_over_he01() {
     let npc_id = id(&cx, npc);
     let station = solar(&cx, b"he01_14");
     let station_id = id(&cx, station);
+    let ring = solar(&cx, b"he01_Trade_Lane_Ring_17");
+    let ring_id = id(&cx, ring);
+    let gate = solar(&cx, b"he01_to_he02");
+    let gate_id = id(&cx, gate);
     let unknown = create_id(b"no_such_object");
     // Player 1's client gets the NPC.
     tick(&mut cx, 0.01);
@@ -719,6 +723,38 @@ fn spaceobj_actions_over_he01() {
     assert_eq!(activated, [(1, station_id, 1, 0)]);
     so::activate(&mut cx, station_id, true, 0).unwrap();
     assert!(server_messages(&sink).is_empty());
+    // A lane ring (`CSolar::activate`) answers changed every time and keeps
+    // nothing: each grant and release for a ship (its id the index) is
+    // heard, again and again (PT10: ring 30's at o1c f2112 and f2893).
+    let activations = |sink: &Shared| -> Vec<(u32, u8, u32)> {
+        server_messages(sink)
+            .into_iter()
+            .filter_map(|(_, m)| match m {
+                ServerMessage::ActivateObject(a) => Some((a.object_id, a.activate, a.field_08)),
+                _ => None,
+            })
+            .collect()
+    };
+    so::activate(&mut cx, ring_id, true, npc_id.cast_signed()).unwrap();
+    so::activate(&mut cx, ring_id, true, npc_id.cast_signed()).unwrap();
+    so::activate(&mut cx, ring_id, false, npc_id.cast_signed()).unwrap();
+    assert_eq!(
+        activations(&sink),
+        [
+            (ring_id, 1, npc_id),
+            (ring_id, 1, npc_id),
+            (ring_id, 0, npc_id)
+        ]
+    );
+    assert_eq!(cx.world.activate_state(ring), (Vec::new(), false));
+    // A system gate opens and closes (`GateAnimDirection`): heard on a
+    // change only, and its state is the direction alone.
+    so::activate(&mut cx, gate_id, true, 0).unwrap();
+    so::activate(&mut cx, gate_id, true, 0).unwrap();
+    assert_eq!(activations(&sink), [(gate_id, 1, 0)]);
+    assert_eq!(cx.world.activate_state(gate), (vec![true], true));
+    so::activate(&mut cx, gate_id, false, 0).unwrap();
+    assert_eq!(activations(&sink), [(gate_id, 0, 0)]);
     assert_eq!(
         so::activate(&mut cx, station_id, true, 6),
         Err(PubError::NOT_FOUND)
