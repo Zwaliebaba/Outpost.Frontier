@@ -1994,8 +1994,9 @@ enum ProbeInput {
 struct ProbeOut {
     docked: bool,
     headings: Vec<(u32, [f32; 3])>,
-    /// The player ship's position and directive at the end, when it has
-    /// one.
+    /// The player ship's position and directive at the last frame it had
+    /// one (the script's quit leaves space, which clears the client's
+    /// objects, PT59).
     last: Option<([f32; 3], [i32; 3])>,
     /// The space camera active at the end, and the letterbox's target.
     camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
@@ -2188,6 +2189,7 @@ fn fly_probe_with(
     let mut headings = Vec::new();
     let mut flying_from = None;
     let mut last_comm = String::new();
+    let mut last = None;
     while !cx.core.quit_posted && cx.core.frame < max_frame {
         let dt = dt_of(cx.core.frame + 1);
         // On the wall clock the frame takes its real time: the server's
@@ -2208,6 +2210,9 @@ fn fly_probe_with(
         );
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
+        if let Some(pose) = player_pose(&mut cx) {
+            last = Some(pose);
+        }
         if let Some(app) = states.space_app() {
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
         }
@@ -2346,7 +2351,7 @@ fn fly_probe_with(
             run.mission.iter().take(3).collect::<Vec<_>>()
         );
     }
-    let last = player_pose(&mut cx);
+    let last = player_pose(&mut cx).or(last);
     ProbeOut {
         docked,
         headings,
