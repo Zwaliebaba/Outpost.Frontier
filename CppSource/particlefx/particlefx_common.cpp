@@ -1356,6 +1356,71 @@ namespace ParticleFxImpl
     // (particlefx_genericfx.cpp) since ALC-4; the free helper that took a bare handle and
     // added null tests baseline does not make is gone.
 
+    namespace
+    {
+        // Oracle instrumentation (P0.5, PT47): each context's vertex lock as Begin got it (the
+        // write pointer advances with every vertex, so End reads from here), and the last End's
+        // note for the draw that follows; only while the client's hook is set.
+        void const* G_OracleLockBase[6];
+        FParticleFxOracleDraw G_OraclePending;
+        bool G_bOraclePending = false;
+
+        unsigned OracleContextIndex(FAlDrawContext const& Context)
+        {
+            FAlDrawContext const* const Contexts[6] = {&G_BasicDrawContext,    &G_RectDrawContext,
+                                                       &G_PerpDrawContext,     &G_OrientedDrawContext,
+                                                       &G_DustDrawContext,     &G_BeamDrawContext};
+            for (unsigned Index = 0; Index < 6; ++Index)
+            {
+                if (Contexts[Index] == &Context)
+                    return Index;
+            }
+            return 0xffffffffu;
+        }
+
+        // After Begin's locks: the vertex lock's start, null when it failed.
+        void OracleBegin(FAlDrawContext const& Context, bool bVbLocked)
+        {
+            unsigned const Index = OracleContextIndex(Context);
+            if (Index < 6)
+                G_OracleLockBase[Index] = bVbLocked ? Context.LockedVerts : nullptr;
+        }
+
+        // Before End's unlocks: the vertices written inside the lock (the first RequestedVerts),
+        // read from the lock's start.
+        void OracleNoteEnd(FAlDrawContext const& Context)
+        {
+            FParticleFxOracleDraw& D = G_OraclePending;
+            std::memset(&D, 0, sizeof(D));
+            unsigned const Index = OracleContextIndex(Context);
+            D.Context = Index;
+            unsigned char const* const Verts =
+                Index < 6 ? static_cast<unsigned char const*>(G_OracleLockBase[Index]) : nullptr;
+            unsigned Count = Context.VertCount;
+            if (Count > Context.RequestedVerts)
+                Count = Context.RequestedVerts;
+            for (unsigned Vertex = 0; Verts != nullptr && Vertex < Count; ++Vertex)
+            {
+                FParticleFxVertex V;
+                std::memcpy(&V, Verts + Vertex * sizeof(FParticleFxVertex), sizeof(V));
+                float const P[3] = {V.X, V.Y, V.Z};
+                for (unsigned Axis = 0; Axis < 3; ++Axis)
+                {
+                    if (Vertex == 0 || P[Axis] < D.Min[Axis])
+                        D.Min[Axis] = P[Axis];
+                    if (Vertex == 0 || P[Axis] > D.Max[Axis])
+                        D.Max[Axis] = P[Axis];
+                }
+                unsigned long const Diffuse = V.Diffuse;
+                D.Sums[0] += static_cast<unsigned>(Diffuse >> 24);
+                D.Sums[1] += static_cast<unsigned>((Diffuse >> 16) & 0xffu);
+                D.Sums[2] += static_cast<unsigned>((Diffuse >> 8) & 0xffu);
+                D.Sums[3] += static_cast<unsigned>(Diffuse & 0xffu);
+            }
+            G_bOraclePending = true;
+        }
+    }
+
     // (thiscall on a draw context, RET 0x18), 0x06208aa0..0x06208af4:
     //   (u16 count at +4, zero-extended) > [+0x18] (signed JG) -> return (u16)[+0x18], nothing
     //   written; else the 6 dwords go to [+0x10], [+0x10] += 0x18, [+4] += 1, return the count
@@ -1567,6 +1632,8 @@ namespace ParticleFxImpl
             static_cast<IRPIndexBuffer*>(G_RpIndexBuffer)
                 ->LockIb(reinterpret_cast<void*>(static_cast<unsigned int>(-1)),
                          &Context.IbOffset, &Context.LockedIndices, IndexCount);
+        if (G_OracleDrawHook != nullptr)
+            OracleBegin(Context, VbLock >= 0);
         return VbLock >= 0 && IbLock >= 0;
     }
 
@@ -1576,58 +1643,6 @@ namespace ParticleFxImpl
     //   requested verts < [+4] -> FDUMP 0xa9, [+6] = 0;
     //   requested indices < [+6] -> FDUMP 0xb1, [+6] = 0 (signed JGE both);
     //   [+8] = 0; return [+6].
-    namespace
-    {
-        // Oracle instrumentation (P0.5, PT47): the context's vertices as End leaves them, for the
-        // draw that follows; only while the client's hook is set.
-        FParticleFxOracleDraw G_OraclePending;
-        bool G_bOraclePending = false;
-
-        unsigned OracleContextIndex(FAlDrawContext const& Context)
-        {
-            FAlDrawContext const* const Contexts[6] = {&G_BasicDrawContext,    &G_RectDrawContext,
-                                                       &G_PerpDrawContext,     &G_OrientedDrawContext,
-                                                       &G_DustDrawContext,     &G_BeamDrawContext};
-            for (unsigned Index = 0; Index < 6; ++Index)
-            {
-                if (Contexts[Index] == &Context)
-                    return Index;
-            }
-            return 0xffffffffu;
-        }
-
-        void OracleNoteEnd(FAlDrawContext const& Context)
-        {
-            FParticleFxOracleDraw& D = G_OraclePending;
-            std::memset(&D, 0, sizeof(D));
-            D.Context = OracleContextIndex(Context);
-            unsigned Count = Context.VertCount;
-            if (Count > Context.RequestedVerts)
-                Count = Context.RequestedVerts;
-            unsigned char const* const Verts = static_cast<unsigned char const*>(Context.LockedVerts);
-            for (unsigned Index = 0; Verts != nullptr && Index < Count; ++Index)
-            {
-                unsigned char const* const V = Verts + Index * kParticleFxVertexStride;
-                float P[3];
-                unsigned Diffuse = 0;
-                std::memcpy(P, V, sizeof(P));
-                std::memcpy(&Diffuse, V + 12, sizeof(Diffuse));
-                for (unsigned Axis = 0; Axis < 3; ++Axis)
-                {
-                    if (Index == 0 || P[Axis] < D.Min[Axis])
-                        D.Min[Axis] = P[Axis];
-                    if (Index == 0 || P[Axis] > D.Max[Axis])
-                        D.Max[Axis] = P[Axis];
-                }
-                D.Sums[0] += Diffuse >> 24;
-                D.Sums[1] += (Diffuse >> 16) & 0xffu;
-                D.Sums[2] += (Diffuse >> 8) & 0xffu;
-                D.Sums[3] += Diffuse & 0xffu;
-            }
-            G_bOraclePending = true;
-        }
-    }
-
     unsigned long AlDrawContextEnd(FAlDrawContext& Context)
     {
         if (Context.bInBegin == 0)
