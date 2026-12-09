@@ -1206,6 +1206,10 @@ namespace
             WriteRoomView(Rest);
             return true;
         }
+        // PT47: the port's per-draw summaries (`ffdraw <from> <count>`); the C++'s draws come
+        // from RenderTrace.dll (design/reference-build.md section 9), so nothing to do here.
+        if (Command == "ffdraw")
+            return true;
         if (Command == "objview")
         {
             WriteObjView(Rest);

@@ -576,6 +576,63 @@ pub fn effect_walk_line(
     j.finish()
 }
 
+/// One `ffdraw` record (PT47): a draw the device handed its backend
+/// ([`neuron_client::render::ff::oracle::DrawSummary`]), its index in the
+/// frame, the primitive and its count, the vertices, the FVF, the blend
+/// (`SRCBLEND`, `DESTBLEND`, `BLENDOP`; null while blending is off), the
+/// depth (`ZFUNC`, `ZWRITEENABLE`; null while `ZENABLE` is off), `CULLMODE`,
+/// `TEXTUREFACTOR`, whether the vertices are pretransformed, the view-space
+/// z range, the vertices outside the near plane and the others' x and y
+/// extent (normalised device coordinates, or screen pixels when
+/// pretransformed; null without one).
+#[must_use]
+pub fn ff_draw_line(frame: u32, d: &neuron_client::render::ff::oracle::DrawSummary) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "ffdraw")
+        .uint("i", d.index)
+        .uint("prim", d.primitive)
+        .uint("prims", d.primitive_count)
+        .uint("verts", d.vertex_count)
+        .uint("fvf", d.fvf);
+    match d.blend {
+        Some(blend) => {
+            j.begin_array("blend");
+            for v in blend {
+                j.item_uint(v);
+            }
+            j.end_array();
+        }
+        None => {
+            j.null("blend");
+        }
+    }
+    match d.depth {
+        Some((func, write)) => {
+            j.begin_array("depth");
+            j.item_uint(func).item_uint(u32::from(write));
+            j.end_array();
+        }
+        None => {
+            j.null("depth");
+        }
+    }
+    j.uint("cull", d.cull)
+        .uint("tfactor", d.texture_factor)
+        .bool("pre", d.pretransformed)
+        .float_array("z", &d.view_z)
+        .uint("behind", d.behind);
+    match d.extent {
+        Some(e) => {
+            j.float_array("extent", &e);
+        }
+        None => {
+            j.null("extent");
+        }
+    }
+    j.finish()
+}
+
 /// `OracleParticleDraw` (PT47): one `pfxdraw` record per particle draw of
 /// a space scene: the context, the primitive, the vertex and index counts,
 /// the diffuse sums (alpha, red, green, blue), the positions' bounds and
@@ -613,6 +670,31 @@ mod tests {
 
     /// PT47: a `pfxdraw` record carries the note's fields, the bounds as
     /// float bits and the states signed.
+    /// PT47: an `ffdraw` record writes the summary, nulls for what a draw
+    /// does not have.
+    #[test]
+    fn an_ff_draw_line_writes_the_summary() {
+        let d = neuron_client::render::ff::oracle::DrawSummary {
+            index: 3,
+            primitive: 4,
+            primitive_count: 2,
+            vertex_count: 4,
+            fvf: 0x144,
+            blend: Some([5, 2, 1]),
+            depth: None,
+            cull: 1,
+            texture_factor: 0xffff_ffff,
+            pretransformed: false,
+            view_z: [1.0, 2.0],
+            behind: 1,
+            extent: None,
+        };
+        assert_eq!(
+            ff_draw_line(9, &d),
+            r#"{"frame":9,"rec":"ffdraw","i":3,"prim":4,"prims":2,"verts":4,"fvf":324,"blend":[5,2,1],"depth":null,"cull":1,"tfactor":4294967295,"pre":false,"z":["3f800000","40000000"],"behind":1,"extent":null}"#
+        );
+    }
+
     #[test]
     fn a_particle_draw_line_writes_the_note() {
         let note = neuron_client::render::particles::draw::DrawNote {

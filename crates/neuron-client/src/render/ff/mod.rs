@@ -17,6 +17,7 @@ pub mod gamma;
 pub mod geometry;
 pub mod lights;
 pub mod model;
+pub mod oracle;
 pub mod screenshot;
 pub mod state;
 pub mod textures;
