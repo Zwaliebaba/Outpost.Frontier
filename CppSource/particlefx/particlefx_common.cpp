@@ -328,6 +328,7 @@ namespace ParticleFxImpl
     INeuronComponent* G_PipelineOuter = nullptr;   // desc+8
     IRenderPipeline* G_RenderPipeline = nullptr;  
     FParticleFxOracleDrawHook G_OracleDrawHook = nullptr;
+    void* G_OracleCurrentNode = nullptr;
     INeuronComponent* G_TextureLibrary = nullptr;  
     INeuronComponent* G_RpVertexBuffer = nullptr;  
     INeuronComponent* G_RpIndexBuffer = nullptr;   
@@ -1364,6 +1365,21 @@ namespace ParticleFxImpl
         void const* G_OracleLockBase[6];
         FParticleFxOracleDraw G_OraclePending;
         bool G_bOraclePending = false;
+        // PT47: the nodes whose fills went into the context begun last.
+        void* G_OracleFillNodes[PARTICLEFX_ORACLE_MAX_NODES];
+        unsigned G_OracleFillCount = 0;
+
+        // A node's instance name and age, as the draw names it.
+        void OracleNameNode(void* Node, char const*& Name, float& Age)
+        {
+            Name = nullptr;
+            Age = 0.0f;
+            IGenericFx* const Fx = AsFxNode(Node);
+            if (Fx == nullptr)
+                return;
+            Fx->GetInstanceName(&Name);
+            Fx->GetNodeAge(&Age);
+        }
 
         unsigned OracleContextIndex(FAlDrawContext const& Context)
         {
@@ -1384,6 +1400,9 @@ namespace ParticleFxImpl
             unsigned const Index = OracleContextIndex(Context);
             if (Index < 6)
                 G_OracleLockBase[Index] = bVbLocked ? Context.LockedVerts : nullptr;
+            G_OracleFillCount = 0;
+            if (G_OracleCurrentNode != nullptr)
+                OracleNoteFill(G_OracleCurrentNode);
         }
 
         // Before End's unlocks: the vertices written inside the lock (the first RequestedVerts),
@@ -1417,8 +1436,25 @@ namespace ParticleFxImpl
                 D.Sums[2] += static_cast<unsigned>((Diffuse >> 8) & 0xffu);
                 D.Sums[3] += static_cast<unsigned>(Diffuse & 0xffu);
             }
+            D.NodeCount = G_OracleFillCount;
+            for (unsigned Node = 0; Node < G_OracleFillCount && Node < PARTICLEFX_ORACLE_MAX_NODES; ++Node)
+            {
+                FParticleFxOracleNode& Out = D.Nodes[Node];
+                OracleNameNode(G_OracleFillNodes[Node], Out.Name, Out.Age);
+                void* Root = G_OracleFillNodes[Node];
+                for (void* Parent = Root; Parent != nullptr; Parent = AsFxNode(Parent)->GetAttachParent())
+                    Root = Parent;
+                OracleNameNode(Root, Out.RootName, Out.RootAge);
+            }
             G_bOraclePending = true;
         }
+    }
+
+    void OracleNoteFill(void* Node)
+    {
+        if (G_OracleFillCount < PARTICLEFX_ORACLE_MAX_NODES)
+            G_OracleFillNodes[G_OracleFillCount] = Node;
+        ++G_OracleFillCount;
     }
 
     // (thiscall on a draw context, RET 0x18), 0x06208aa0..0x06208af4:
@@ -1776,10 +1812,15 @@ namespace ParticleFxImpl
                 TotalIndices += Indices;
                 Member = BatchLinksOf(Member)->BatchNext_;
             }
+            // Oracle (PT47): the batch's draw names its members, not the node last drawn.
+            if (G_OracleDrawHook != nullptr)
+                G_OracleCurrentNode = nullptr;
             Head->BeginBatchedDraw(TotalVerts, TotalIndices);
             Member = Head;
             while (Member != nullptr)
             {
+                if (G_OracleDrawHook != nullptr)
+                    OracleNoteFill(Member);
                 Member->FillBatchedGeometry();
                 Member = BatchLinksOf(Member)->BatchNext_;
             }

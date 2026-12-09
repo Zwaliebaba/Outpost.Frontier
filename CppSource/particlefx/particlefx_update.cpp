@@ -461,6 +461,9 @@ namespace ParticleFxImpl
         INeuronComponent* Node = Start;
         while (Node != nullptr)
         {
+            // Oracle (PT47): the node a context begun inside its draw names.
+            if (G_OracleDrawHook != nullptr)
+                G_OracleCurrentNode = Node;
             AsFxNode(Node)->DrawOrEnqueue();
             if (AsFxNode(Node)->GetFirstChild() != nullptr)
                 Node = AsFxNode(Node)->GetFirstChild();
@@ -481,6 +484,7 @@ namespace ParticleFxImpl
                 }
             }
         }
+        G_OracleCurrentNode = nullptr;
         return GR_OK;
     }
 

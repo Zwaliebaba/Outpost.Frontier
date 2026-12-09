@@ -159,6 +159,10 @@ namespace ParticleFxImpl
     // Oracle instrumentation (P0.5, PT47): the client's draw hook, null outside oracle mode
     // (oracle_particlefx.h).
     extern FParticleFxOracleDrawHook G_OracleDrawHook;
+    // PT47: the node DrawNodes draws (null outside its walk), and each batch member before its
+    // fill (OracleNoteFill), for the draw's node list.
+    extern void* G_OracleCurrentNode;
+    void OracleNoteFill(void* Node);
     extern INeuronComponent* G_TextureLibrary;  
     extern INeuronComponent* G_RpVertexBuffer;  
     extern INeuronComponent* G_RpIndexBuffer;   

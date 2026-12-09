@@ -592,6 +592,23 @@ pub fn particle_draw_line(
         j.item_int(v.cast_signed());
     }
     j.end_array();
+    j.uint("node_count", note.node_count);
+    j.begin_array("nodes");
+    for node in &note.nodes {
+        j.begin_array_item();
+        match &node.name {
+            Some(name) => j.item_str_bytes(name),
+            None => j.item_null(),
+        };
+        j.item_float(f32::from_bits(node.age));
+        match &node.root_name {
+            Some(name) => j.item_str_bytes(name),
+            None => j.item_null(),
+        };
+        j.item_float(f32::from_bits(node.root_age));
+        j.end_array();
+    }
+    j.end_array();
     j.finish()
 }
 
@@ -612,10 +629,20 @@ mod tests {
             min: [1.0f32.to_bits(), 0, 0],
             max: [2.0f32.to_bits(), 0, 0],
             states: [5, 2, 1],
+            node_count: 2,
+            nodes: vec![
+                neuron_client::render::particles::draw::DrawNode {
+                    name: Some(b"Basic App".to_vec()),
+                    age: 0.5f32.to_bits(),
+                    root_name: Some(b"impact".to_vec()),
+                    root_age: 1.0f32.to_bits(),
+                },
+                neuron_client::render::particles::draw::DrawNode::default(),
+            ],
         };
         assert_eq!(
             particle_draw_line(7, &note),
-            r#"{"frame":7,"rec":"pfxdraw","context":0,"prim":4,"verts":8,"indices":12,"sums":[510,255,0,1],"min":["3f800000","00000000","00000000"],"max":["40000000","00000000","00000000"],"states":[5,2,1]}"#
+            r#"{"frame":7,"rec":"pfxdraw","context":0,"prim":4,"verts":8,"indices":12,"sums":[510,255,0,1],"min":["3f800000","00000000","00000000"],"max":["40000000","00000000","00000000"],"states":[5,2,1],"node_count":2,"nodes":[["Basic App","3f000000","impact","3f800000"],[null,"00000000",null,"00000000"]]}"#
         );
     }
     use neuron_client::engine::light::{D3dLight, ModelLighting};

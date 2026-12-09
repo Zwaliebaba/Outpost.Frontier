@@ -159,7 +159,13 @@ impl DrawContext {
 /// red, green, blue) over the vertices inside the lock, the positions'
 /// least and greatest x, y and z as bits (zero without a vertex), and the
 /// pipeline's `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE` at the draw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The positions are camera-space for the basic context (its modelview is
+/// the identity), node-local for rect and perp (view times the node) and
+/// world-space for the beam. Then the nodes whose fills went into the draw
+/// (`node_count` of them, the first [`ORACLE_MAX_NODES`] named): the node
+/// `draw_nodes` drew when it began the context, or each member of a batch
+/// flush.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DrawNote {
     pub context: u32,
     pub prim: u32,
@@ -169,6 +175,22 @@ pub struct DrawNote {
     pub min: [u32; 3],
     pub max: [u32; 3],
     pub states: [u32; 3],
+    pub node_count: u32,
+    pub nodes: Vec<DrawNode>,
+}
+
+/// The most nodes a [`DrawNote`] names (`PARTICLEFX_ORACLE_MAX_NODES`).
+pub const ORACLE_MAX_NODES: usize = 8;
+
+/// One node whose fill went into a draw (`FParticleFxOracleNode`): the
+/// appearance node's instance name and age (bits), and the same of its
+/// effect's root, the topmost node up its parents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawNode {
+    pub name: Option<Vec<u8>>,
+    pub age: u32,
+    pub root_name: Option<Vec<u8>>,
+    pub root_age: u32,
 }
 
 impl DrawNote {
@@ -243,6 +265,11 @@ pub struct DrawState {
     pub oracle: Option<Vec<DrawNote>>,
     /// The last `End`'s note, for the draw that follows.
     oracle_pending: Option<DrawNote>,
+    /// The node `draw_nodes` draws (`G_OracleCurrentNode`), for the
+    /// context its draw begins.
+    oracle_current: Option<NodeId>,
+    /// The nodes whose fills went into the context begun last.
+    oracle_fills: Vec<NodeId>,
 }
 
 impl Default for DrawState {
@@ -294,6 +321,8 @@ impl DrawState {
             draw_vb: 0,
             oracle: None,
             oracle_pending: None,
+            oracle_current: None,
+            oracle_fills: Vec::new(),
         }
     }
 }
@@ -372,6 +401,11 @@ impl ParticleFx {
             context.ib_locked = false;
             return false;
         }
+        if state.oracle.is_some() {
+            state.oracle_fills.clear();
+            state.oracle_fills.extend(state.oracle_current);
+        }
+        let context = &mut state.contexts[index];
         context.in_begin = true;
         state.draw_vb = state.vertex_buffer;
         context.prim = TRIANGLE_LIST;
@@ -410,10 +444,16 @@ impl ParticleFx {
         let room = (context.requested_verts as usize).saturating_mul(VERTEX_BYTES);
         let verts = std::mem::take(&mut context.verts);
         if self.draw.oracle.is_some() {
-            self.draw.oracle_pending = Some(DrawNote::of_vertices(
-                index,
-                &verts[..verts.len().min(room)],
-            ));
+            let mut note = DrawNote::of_vertices(index, &verts[..verts.len().min(room)]);
+            note.node_count = u32::try_from(self.draw.oracle_fills.len()).unwrap_or(u32::MAX);
+            note.nodes = self
+                .draw
+                .oracle_fills
+                .iter()
+                .take(ORACLE_MAX_NODES)
+                .map(|&id| self.oracle_node(id))
+                .collect();
+            self.draw.oracle_pending = Some(note);
         }
         let context = &mut self.draw.contexts[index];
         svc.unlock_vb(draw_vb, &verts[..verts.len().min(room)]);
@@ -541,6 +581,9 @@ impl ParticleFx {
             if self.node(id).is_none() {
                 break;
             }
+            if self.draw.oracle.is_some() {
+                self.draw.oracle_current = Some(id);
+            }
             self.draw_or_enqueue(id, camera, svc);
             let node = self.n(id);
             if let Some(child) = node.first_child {
@@ -561,7 +604,28 @@ impl ParticleFx {
                 }
             }
         }
+        self.draw.oracle_current = None;
         GR_OK
+    }
+
+    /// `OracleNameNode` of a node and of its root (PT47).
+    fn oracle_node(&self, id: NodeId) -> DrawNode {
+        let name_age = |id: NodeId| {
+            self.node(id)
+                .map_or((None, 0), |n| (n.props.name.clone(), n.age.to_bits()))
+        };
+        let mut root = id;
+        while let Some(parent) = self.node(root).and_then(|n| n.parent) {
+            root = parent;
+        }
+        let (name, age) = name_age(id);
+        let (root_name, root_age) = name_age(root);
+        DrawNode {
+            name,
+            age,
+            root_name,
+            root_age,
+        }
     }
 
     // --- The batch lists -----------------------------------------------------------------
@@ -629,8 +693,14 @@ impl ParticleFx {
             let Some(index) = context_of(self.n(head).class()) else {
                 continue;
             };
+            if self.draw.oracle.is_some() {
+                self.draw.oracle_current = None;
+            }
             self.context_begin(index, verts, indices, svc);
             for &member in &members {
+                if self.draw.oracle.is_some() {
+                    self.draw.oracle_fills.push(member);
+                }
                 self.fill_batched(member, camera, svc);
             }
             self.end_batched(head, camera, svc);
