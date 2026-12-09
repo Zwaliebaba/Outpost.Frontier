@@ -1077,9 +1077,15 @@ impl SpaceScene {
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
-                // `GameobjUpdateDrawLighting`'s radius is `Slot178`'s, the
-                // physical radius, else the model's extent.
-                let light_radius = frame.view.physical_radius(object).unwrap_or(entry.extent);
+                // `GameobjUpdateDrawLighting`'s radius is `Slot178`'s: the
+                // physical radius, else the model's extent; a planet, star
+                // or moon solar's (`FClientSolarGameobj::Slot178`, type
+                // `& 7`) is its instance's extent (`GetInstanceExtent`).
+                let light_radius = if solar && type_bits & 7 != 0 {
+                    entry.extent
+                } else {
+                    frame.view.physical_radius(object).unwrap_or(entry.extent)
+                };
                 let pos = pose.position.to_words();
                 let nebula = object_nebula(frame, pos);
                 let lighting = self.lights.object_lighting_in(
