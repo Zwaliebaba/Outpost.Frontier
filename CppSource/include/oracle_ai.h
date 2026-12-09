@@ -491,12 +491,18 @@ struct FOracleAiFollower
     // times QueueNotification's case 0 (a leader's notification that runs a current formation
     // behaviour's Slot7 at once) reached the manager; then BehaviorDirty itself.
     int DirtyCalls[9];
+    // PT53: at the last QueueNotification case 0 that ran the formation behaviour's Slot7, the
+    // formation block's bOrderPending as it started and its result; -1, -1 before any.
+    int NotifyPending;
+    int NotifyResult;
 };
 
 // PT53: Slot00's type-4 event reached Manager (oracle runs only); OracleAiReadFollower reads it.
 COMMON_API void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager);
 // PT53: setter Which (0 to 7, as DirtyCalls) marked Manager's behaviour dirty (oracle runs only).
 COMMON_API void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which);
+// PT53: a case-0 notification ran Manager's formation Slot7 with the order Pending, giving Result.
+COMMON_API void __cdecl OracleAiNoteNotify(IBehaviorManager const* Manager, int Pending, int Result);
 
 // Fills Out; false (Out zeroed, DockMode -1) for a null manager or one without a system manager.
 COMMON_API bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out);

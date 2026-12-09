@@ -159,6 +159,11 @@ pub struct ManagerState {
     /// notification 0 reached the manager (`QueueNotification`'s case 0),
     /// for the oracle's `ai` records (PT53, `OracleAiNoteDirty`).
     pub oracle_dirty_calls: [u32; 8],
+    /// Not in the reference: at the last notification 0 that ran the
+    /// formation behaviour's update, the formation order's pending flag as
+    /// it started and the update's result; (-1, -1) before any (PT53,
+    /// `OracleAiNoteNotify`).
+    pub oracle_notify: (i32, i32),
     /// +0x0C the pathfinder.
     pub pathfind: PathfindManager,
     /// `SystemManager::Thrust`.
@@ -236,6 +241,7 @@ impl ManagerState {
             flags_1c8: 1,
             oracle_lane_event_time: 0.0,
             oracle_dirty_calls: [0; 8],
+            oracle_notify: (-1, -1),
             pathfind: PathfindManager::default(),
             thrust: ThrustManager::new(is_player),
             personality: Personality::default(),
@@ -1096,9 +1102,11 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
                     self.state.oracle_dirty_calls[7] += 1;
                 }
                 if extra == 0 && self.state.behavior == ids::FORMATION {
-                    self.with(world, ship, ids::FORMATION, |b, cx| {
-                        b.update(cx);
-                    });
+                    let pending = i32::from(self.state.sys.formation.order.pending);
+                    let result = self
+                        .with(world, ship, ids::FORMATION, |b, cx| b.update(cx))
+                        .unwrap_or(-1);
+                    self.state.oracle_notify = (pending, result);
                 }
                 self.state.sys.formation.force_attack = false;
             }

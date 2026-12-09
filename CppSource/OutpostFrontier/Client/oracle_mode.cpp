@@ -2177,6 +2177,10 @@ namespace
             for (int Count : F.DirtyCalls)
                 J.Int(nullptr, Count);
             J.EndArray();
+            J.BeginArray("notify");
+            J.Int(nullptr, F.NotifyPending);
+            J.Int(nullptr, F.NotifyResult);
+            J.EndArray();
             OracleWriteRecord(kOracleAi, J.Finish());
         }
     }

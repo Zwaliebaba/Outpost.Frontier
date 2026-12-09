@@ -803,6 +803,17 @@ namespace
 std::map<IBehaviorManager const*, std::array<int, 8>> G_OracleDirtyCalls;
 }
 
+namespace
+{
+// PT53: each manager's last case-0 notification run (OracleAiNoteNotify).
+std::map<IBehaviorManager const*, std::array<int, 2>> G_OracleNotify;
+}
+
+void __cdecl OracleAiNoteNotify(IBehaviorManager const* Manager, int Pending, int Result)
+{
+    G_OracleNotify[Manager] = {Pending, Result};
+}
+
 void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which)
 {
     if (Which >= 0 && Which < 8)
@@ -813,6 +824,8 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
 {
     std::memset(&Out, 0, sizeof(Out));
     Out.DockMode = -1;
+    Out.NotifyPending = -1;
+    Out.NotifyResult = -1;
     if (Manager == nullptr || Manager->Sys == nullptr)
         return false;
     SystemManager const* const Sys = Manager->Sys;
@@ -846,6 +859,10 @@ bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFoll
     for (int i = 0; i < 8; ++i)
         Out.DirtyCalls[i] = Dirty != G_OracleDirtyCalls.end() ? Dirty->second[i] : 0;
     Out.DirtyCalls[8] = Manager->BehaviorDirty;
+    std::map<IBehaviorManager const*, std::array<int, 2>>::const_iterator const Notify =
+        G_OracleNotify.find(Manager);
+    Out.NotifyPending = Notify != G_OracleNotify.end() ? Notify->second[0] : -1;
+    Out.NotifyResult = Notify != G_OracleNotify.end() ? Notify->second[1] : -1;
     if (Manager->BehaviorDispatchTable[7] != nullptr)
         Out.DockMode = static_cast<DockBehavior const*>(
                            static_cast<Behavior const*>(Manager->BehaviorDispatchTable[7]))

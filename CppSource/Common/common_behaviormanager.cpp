@@ -1317,7 +1317,10 @@ void IBehaviorManager::InsertNotification(IObjRW* Target, unsigned Extra, float 
         // virtual call, not a raw dispatch into an unidentified class.
         if (Mgr->CurrentBehaviorIndex == 0xa && Mgr->BehaviorDispatchTable[0xa] != nullptr)
         {
-            Mgr->BehaviorDispatchTable[0xa]->Slot7();
+            // PT53 oracle instrumentation: the order's pending flag as the Slot7 starts.
+            int const OraclePending = Mgr->Sys->GunConvergenceStateBytes.bOrderPending;
+            int const OracleResult = Mgr->BehaviorDispatchTable[0xa]->Slot7();
+            if (GOracleSimHooks.bFixedClock) OracleAiNoteNotify(Mgr, OraclePending, OracleResult);
         }
         [[fallthrough]];
     case 1:

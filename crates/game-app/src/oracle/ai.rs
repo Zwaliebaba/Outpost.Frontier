@@ -134,6 +134,7 @@ fn follower(world: &World, h: ObjHandle, manager: &BehaviorManager<World>) -> Ai
         *slot = i32::try_from(count).unwrap_or(i32::MAX);
     }
     out.dirty[8] = i32::from(manager.state.dirty);
+    out.notify = [manager.state.oracle_notify.0, manager.state.oracle_notify.1];
     if let Some(f) = base {
         out.follower_result = f.base.result;
         out.flags = [
