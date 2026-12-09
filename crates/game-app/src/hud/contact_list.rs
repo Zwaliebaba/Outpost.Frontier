@@ -483,8 +483,11 @@ impl Widget for HudContactList {
     ) -> bool {
         // `Win3DModelCachePreload` of each icon: the draw's row icons find
         // their archetypes without loading.
+        // The chat icon too (PT51): the reference finds its montage tile
+        // here (`FindButtonMontageTile`); the port's draw must not load a
+        // mesh while the renderer is drawing.
         if let Some(loader) = ui.mesh_loader.as_mut() {
-            for path in ICON_PATHS {
+            for path in ICON_PATHS.into_iter().chain([CHAT_ICON_PATH]) {
                 let _ = loader.preload(path, b"");
             }
         }
