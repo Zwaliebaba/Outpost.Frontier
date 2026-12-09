@@ -3410,6 +3410,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(run) = core.oracle.as_mut() else {
             return;
         };
+        // PT46: the mission records the server made after the last frame's
+        // local-server tick, at that frame: the space entry and the landing
+        // pump the server from their loading waits (`tick_modal_server`),
+        // after it. The C++ hook stamps each record as it is made, with the
+        // frame then (`OracleMissionTraceLive`).
+        if let Some(session) = core.session.as_deref_mut() {
+            run.mission
+                .extend(session.take_mission_trace(run.script.frame()));
+        }
         // The fade as the earlier frames left it (`OracleFade`).
         let fade = &core.cinema.fade;
         run.script.set_fade(fade.level, fade.target, fade.colour);

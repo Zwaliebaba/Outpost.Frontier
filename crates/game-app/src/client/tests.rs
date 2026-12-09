@@ -27,6 +27,9 @@ struct Server {
     world: World,
     end: LoopbackTransport<ToClient, ToServer>,
     calls: Calls,
+    /// The mission records made since the last take (PT46), each a name
+    /// the take stamps with the frame it is given.
+    mission: Calls,
 }
 
 impl Server {
@@ -87,6 +90,12 @@ impl Session for Server {
     }
     fn single_player(&self) -> bool {
         true
+    }
+    fn take_mission_trace(&mut self, frame: u32) -> Vec<String> {
+        std::mem::take(&mut *self.mission.borrow_mut())
+            .into_iter()
+            .map(|name| format!("{name}@{frame}"))
+            .collect()
     }
 }
 
@@ -164,6 +173,7 @@ fn starter(
             world: World::new(Arc::new(GameData::default()), WorldConfig::default()),
             end,
             calls: Rc::clone(&calls),
+            mission: Calls::default(),
         };
         Some((Box::new(server) as Box<dyn Session>, client))
     }
@@ -191,6 +201,45 @@ fn screens(cx: &ClientContext<'_, Ui, ManualClock>) -> Vec<String> {
         .filter(|l| l.contains("\"rec\":\"screen\""))
         .cloned()
         .collect()
+}
+
+/// PT46: a mission record the server makes after a frame's local-server
+/// tick (the space entry's and the landing's loading waits pump it) is
+/// stamped with that frame, as the C++ hook stamps a record as it is made,
+/// not with the next frame's.
+#[test]
+fn a_mission_record_after_the_frames_tick_keeps_its_frame() {
+    let calls = Calls::default();
+    let mission = Calls::default();
+    let mut start = {
+        let calls = Rc::clone(&calls);
+        let mission = Rc::clone(&mission);
+        move |_: &LocalServerRequest| {
+            let (client, end) = loopback();
+            let server = Server {
+                world: World::new(Arc::new(GameData::default()), WorldConfig::default()),
+                end,
+                calls: Rc::clone(&calls),
+                mission: Rc::clone(&mission),
+            };
+            Some((Box::new(server) as Box<dyn Session>, client))
+        }
+    };
+    run_with(
+        plain_ui(),
+        "wait 1000\n",
+        &calls,
+        &mut start,
+        |states, cx| {
+            frames(states, cx, 2);
+            let frame = cx.core.oracle.as_ref().unwrap().script.frame();
+            // Made after the frame's tick, as a loading wait's pump makes it.
+            mission.borrow_mut().push("launch".into());
+            frames(states, cx, 1);
+            let run = cx.core.oracle.as_ref().unwrap();
+            assert_eq!(run.mission, [format!("launch@{frame}")]);
+        },
+    );
 }
 
 #[test]
@@ -940,6 +989,7 @@ fn the_briefings_base_gives_the_player_its_system() {
                 world: World::new(Arc::new(data), WorldConfig::default()),
                 end,
                 calls: Rc::clone(&calls),
+                mission: Calls::default(),
             };
             Some((Box::new(server) as Box<dyn Session>, client))
         }
