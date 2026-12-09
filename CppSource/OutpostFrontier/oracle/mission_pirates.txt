@@ -10,8 +10,13 @@
 # mission label `pirates` as Act_Destroy's EXPLODE does, so the waves the mission sends next
 # (tm_wave2pt1, dst_wave2pt2, tm_TLbreak_spawn, d_wave3) end as they come and Cnd_Destroyed fires;
 # MissionCloseButton is clicked (a click that finds no pop-up only notes "not found") and a tree
-# dumped every 300 frames, to f9222. Version 1 is a discovery run: its C++ timeline places stream
-# A's checkpoints 18 to 23 (Pittsburgh, pop-up 21870, SUCCEED, the landing and the base).
+# dumped every 300 frames, to f9222. Version 1 was a discovery run: in the C++ the player never
+# took the Pittsburgh lane, so tlx_p1_pitts_good (Cnd_TLExited Player, he01_Trade_Lane_Ring_36,
+# m01a.ini:3099; active from f4239) never fired and the mission failed at f6510. Version 2
+# (2026-12-09) selects he01_Trade_Lane_Ring_34 at f4242 with the oracle's `select` (the contact
+# list showed no row for it) and docks with it at f4302 (USER_MANEUVER_DOCK enters the lane), a
+# tree `o1d-lane` after the command; its C++ timeline places stream A's checkpoints 18 to 23
+# (Pittsburgh, pop-up 21870, the dock at he01_02_dock_ring, SUCCEED, the landing and the base).
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_pirates.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -187,9 +192,12 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+select he01_Trade_Lane_Ring_34
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_DOCK
+tree o1d-lane
 clickat MissionCloseButton
 wait 60
 destroy pirates
