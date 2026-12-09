@@ -10,8 +10,23 @@
 # mission label `pirates` as Act_Destroy's EXPLODE does, so the waves the mission sends next
 # (tm_wave2pt1, dst_wave2pt2, tm_TLbreak_spawn, d_wave3) end as they come and Cnd_Destroyed fires;
 # MissionCloseButton is clicked (a click that finds no pop-up only notes "not found") and a tree
-# dumped every 300 frames, to f9222. Version 1 is a discovery run: its C++ timeline places stream
-# A's checkpoints 18 to 23 (Pittsburgh, pop-up 21870, SUCCEED, the landing and the base).
+# dumped every 300 frames, to f9222. Version 1 was a discovery run: in the C++ the player never
+# took the Pittsburgh lane, so the mission failed at f6510. Versions 2 and 3 (2026-12-09) docked at
+# he01_Trade_Lane_Ring_34 with the oracle's `select` (#717's runs 48223370809 and 48240664065):
+# each dock was granted and the ring at once answered state 0 (Act_DisableTradelane, m01a.ini:2511),
+# Ring_35 and he01_02_dock_ring did not answer (Act_PlayerCanDock = false), and the mission ended
+# at f7110. Every way to Pittsburgh in m01a.ini needs the player in the Ring_34 lane, which the
+# convoy enters at f4240 (tle_T1takesTL). Version 4 forms on the convoy again before it: `select
+# #13` (transport1, the Transport USV Brandt, a spawned ship with no nickname id) at f4062 and the
+# formation at f4122, so the player rides the lane with it (pmn_P1_forms, wt_u_bad2_on,
+# tle_p1_leaveTLbreak, m01a.ini:3001); tree `o1d-lane` at f4302. From f5982 it docks at
+# he01_02_dock_ring every 300 frames (com_0997 allows it), trees `o1d-dockpitts-a` to `-d`. A dock
+# the maneuver bar refuses only notes it. In the C++ (run 48256766607) it reaches Pittsburgh: the
+# formation at f4123, the lane at Ring_34 from f4669 (tle_p1_leaveTLbreak f4938), the exit at
+# Ring_36 at f5356 (tlx_p1_pitts_good, tlx_p1_atpitts), com_0685's pop-up 21870 at f6351, the dock
+# at f6582 (pmn_levelledup, pop-up 21885 at f6583), spx_pitts' SUCCEED at f7916, the landing at
+# f7917 and the base at f8008. Version 5 dumps each pop-up before the close button: `o1d-popup-
+# 21870` at f6402 and `o1d-popup-21885` at f6642 (stream A's checkpoints 18 to 23).
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_pirates.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -177,9 +192,11 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+select #13
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_FORMATION
 tree o1d-3900
 clickat MissionCloseButton
 wait 60
@@ -190,6 +207,7 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+tree o1d-lane
 clickat MissionCloseButton
 wait 60
 destroy pirates
@@ -276,10 +294,13 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+select he01_02_dock_ring
 tree o1d-5700
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_DOCK
+tree o1d-dockpitts-a
 clickat MissionCloseButton
 wait 60
 destroy pirates
@@ -292,26 +313,37 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+select he01_02_dock_ring
 tree o1d-6000
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_DOCK
+tree o1d-dockpitts-b
 clickat MissionCloseButton
 wait 60
 destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+dump o1d-popup-21870
 clickat MissionCloseButton
 wait 60
 destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
+select he01_02_dock_ring
 tree o1d-6300
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_DOCK
+tree o1d-dockpitts-c
+clickat MissionCloseButton
+wait 60
+destroy pirates
+dump o1d-popup-21885
 clickat MissionCloseButton
 wait 60
 destroy pirates
@@ -321,13 +353,13 @@ destroy pirates
 clickat MissionCloseButton
 wait 60
 destroy pirates
-clickat MissionCloseButton
-wait 60
-destroy pirates
+select he01_02_dock_ring
 tree o1d-6600
 clickat MissionCloseButton
 wait 60
 destroy pirates
+command USER_MANEUVER_DOCK
+tree o1d-dockpitts-d
 clickat MissionCloseButton
 wait 60
 destroy pirates

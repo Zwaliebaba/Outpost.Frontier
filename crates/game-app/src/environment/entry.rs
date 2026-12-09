@@ -29,8 +29,16 @@ pub struct EntryNebula {
     pub zone: u32,
     /// Each `[Clouds]` section's puff table, in the file's order.
     pub clouds: Vec<NebulaClouds>,
-    /// `NebulaRebuild`'s bolt anchors (their drawn parts).
+    /// `NebulaRebuild`'s bolt anchors, placed on the zone's surface.
     pub anchors: Vec<super::nebula::BoltAnchor>,
+    /// The nebula's `[Exterior]` (its shapes, colour and fill shape), with
+    /// the shape weights normalised by the rebuild.
+    pub exterior: super::nebula::Exterior,
+    /// `NebulaRebuild`'s `+0xb8`: the exterior's base alpha at the detail.
+    pub base_alpha: f32,
+    /// The nebula file's `[TexturePanels]` shape files, whose shapes the
+    /// exterior names (`NebulaShapes`).
+    pub shape_files: Vec<Vec<u8>>,
 }
 
 /// The client's asteroid fields (`cli_asteroid.cpp`'s registry) and the
@@ -175,12 +183,21 @@ impl EntryFields {
                         .collect();
                     // `Load`'s end: `NebulaRebuild`, after the sections'
                     // clouds (PT35).
-                    let anchors = exterior.rebuild_anchors(self.nebula_detail, rand);
+                    let mut anchors = exterior.rebuild_anchors(self.nebula_detail, rand);
+                    let base_alpha = exterior.base_alpha(self.nebula_detail);
+                    if let Some(z) = cx.universe.zones.get(&zone) {
+                        exterior.place_anchors(&mut anchors, self.nebula_detail, z.pos, |p| {
+                            z.surface_point(p)
+                        });
+                    }
                     self.nebulae.push(EntryNebula {
                         path: s.file.clone(),
                         zone,
                         clouds,
                         anchors,
+                        exterior,
+                        base_alpha,
+                        shape_files: nebula.texture_panels,
                     });
                 }
             }

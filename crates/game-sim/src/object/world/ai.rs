@@ -839,6 +839,14 @@ impl AiWorld for World {
             .map(|m| (m.state.behavior, m.state.directive))
     }
 
+    fn manager_dock_target_of(&self, h: ObjHandle) -> Option<u32> {
+        let m = self.behavior_managers.get(&h)?;
+        if m.state.behavior != crate::ai::behavior::ids::DOCK {
+            return None;
+        }
+        m.behavior(crate::ai::behavior::ids::DOCK)?.dock_target()
+    }
+
     /// `CShip::generate_follow_offset(follower, out)`: the follower's slot
     /// in the leader's follow list (cleared slots counted) picks a ring of
     /// four (50 m to the side, 20 m back per ring) turned by a quarter per

@@ -594,6 +594,14 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
             ),
             _ => Vec::new(),
         });
+        // The exteriors the system entry made (D1724), by zone.
+        let exteriors = std::mem::take(&mut app.entry_exteriors);
+        for n in app.nebulae.iter_mut().flatten() {
+            if let Some((_, x, files)) = exteriors.iter().find(|(z, _, _)| *z == n.zone.nickname) {
+                n.exterior = Some(x.clone());
+                n.shape_files.clone_from(files);
+            }
+        }
     }
     let Some(camera) = app.cameras.active_camera() else {
         return;
@@ -608,16 +616,27 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
         }
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
+            // `NebulaDrawBolts`' sort: back to front while `+0x54` is
+            // above 1.15, then `+0x54` cleared (the reference sorts in
+            // the draw, once the zone is in view).
+            if n.fog_amount < 1.0
+                && n.timers[1] > 1.15
+                && let Some(x) = n.exterior.as_mut()
+            {
+                x.sort(n.zone.pos, pos);
+                n.timers[1] = 0.0;
+            }
         }
     }
     if !nebulae.is_empty() {
         app.fields_note = Some(pos);
     }
-    app.fields =
-        crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range)
-            .0;
+    let (fields, queue) =
+        crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range);
+    app.fields = fields;
     // The particle effects' field rules read the same frame (P5.6, D1405).
     app.effects.field_frame = Some(crate::space_effects::FieldFrame {
+        queue,
         nebulae: nebulae.clone(),
         fields: app.fields,
         options,
@@ -647,6 +666,77 @@ pub fn next_clear_color(app: &mut SpaceApp) -> [u8; 3] {
     })
 }
 
+/// The exteriors of the nebulae the system entry made (D1724): by zone,
+/// each nebula's placed bolt anchors, `[Exterior]` and base alpha, with its
+/// shape files; the space state attaches them to its nebulae as it makes
+/// them.
+#[must_use]
+pub fn entry_exteriors(
+    fields: &crate::environment::entry::EntryFields,
+) -> Vec<(
+    u32,
+    crate::environment::exterior::NebulaExterior,
+    Vec<Vec<u8>>,
+)> {
+    fields
+        .nebulae
+        .iter()
+        .map(|n| {
+            (
+                n.zone,
+                crate::environment::exterior::NebulaExterior::new(
+                    n.anchors.clone(),
+                    n.exterior.clone(),
+                    n.base_alpha,
+                ),
+                n.shape_files.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The nebulae's exterior shapes (D1724): each nebula file's
+/// `[TexturePanels]` shapes loaded once (`FNebulaEffect::Load`'s shape
+/// database), then the exterior's shapes and fill shape looked up in them
+/// (`NebulaShapes(nebula)->Find`) the first frame the nebula has its
+/// exterior.
+fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_scene::SceneModels) {
+    use crate::environment::exterior::ExteriorShape;
+    let Some(nebulae) = app.nebulae.as_mut() else {
+        return;
+    };
+    let to_shape = |s: neuron_client::engine::StarShape| ExteriorShape {
+        texture: s.texture,
+        uv: s.uv,
+        has_alpha: s.has_alpha,
+    };
+    for n in nebulae.iter_mut() {
+        if n.exterior_shapes.is_some() {
+            continue;
+        }
+        let Some(x) = n.exterior.as_ref() else {
+            continue;
+        };
+        for file in &n.shape_files {
+            if app.nebula_shape_files.insert(file.clone()) {
+                models.load_nebula_shapes(file);
+            }
+        }
+        let shapes = x
+            .exterior
+            .shapes
+            .iter()
+            .map(|name| models.nebula_shape(name).map(to_shape))
+            .collect();
+        let fill = x
+            .exterior
+            .fill_shape
+            .as_ref()
+            .and_then(|name| models.nebula_shape(name).map(to_shape));
+        n.exterior_shapes = Some((shapes, fill));
+    }
+}
+
 /// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
 /// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
 /// sphere and the client objects' models updated for the active camera.
@@ -661,6 +751,7 @@ pub fn update_scene<T>(
     now: f32,
     dt: f32,
 ) {
+    resolve_exterior_shapes(app, models);
     if !app.scene.background_read() {
         let path = crate::star_system::system_file_path(world, app.system).unwrap_or_default();
         let file = world
@@ -1021,6 +1112,15 @@ pub struct SpaceApp {
     pub weapon_data: crate::weapons_fx::WeaponData,
     /// The system's nebulae (`G_Nebulae`), made at the first frame.
     pub nebulae: Option<Vec<SpaceNebula>>,
+    /// The nebulae's exteriors the system entry made (zone id, exterior,
+    /// shape files), attached to [`SpaceApp::nebulae`] when they are made.
+    pub entry_exteriors: Vec<(
+        u32,
+        crate::environment::exterior::NebulaExterior,
+        Vec<Vec<u8>>,
+    )>,
+    /// The nebula shape files the engine has loaded.
+    pub nebula_shape_files: std::collections::BTreeSet<Vec<u8>>,
     /// The space dust around the camera (`space_dust.cpp`), its system
     /// dust read at the first frame.
     pub dust: crate::environment::dust::SpaceDust<neuron_client::render::effects::set::EffectId>,
@@ -1165,6 +1265,8 @@ impl SpaceApp {
             lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
+            entry_exteriors: Vec::new(),
+            nebula_shape_files: std::collections::BTreeSet::new(),
             dust: crate::environment::dust::SpaceDust::default(),
             dust_loaded: false,
             dust_detail: 1.0,
@@ -1585,6 +1687,7 @@ where
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             star_sys_leave(app, &mut weapons);
             app.system = system;
+            app.entry_exteriors = entry_exteriors(fields);
         }
     }
     let ship = link

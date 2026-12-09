@@ -1558,7 +1558,7 @@ fn add_player_solar(cx: &mut Cx<'_>, session: u32, h: ObjHandle) {
     for (gun, target, sub) in targets {
         send_set_target(cx.logic, session, id, gun, target, sub);
     }
-    let (states, any) = cx.world.docking_activate_state(h);
+    let (states, any) = cx.world.activate_state(h);
     if any {
         for (index, active) in states.into_iter().enumerate() {
             if active {

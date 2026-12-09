@@ -2120,3 +2120,43 @@ fn the_turn_sensitivity_option_reaches_the_ships_manager() {
         "clamped to 0.9"
     );
 }
+
+#[test]
+fn a_docking_leaders_target_is_seen_through_its_manager() {
+    use game_sim::ai::behavior::{DirectiveOp, DockOp, ids};
+    use game_sim::ai::world::AiWorld;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to dock with");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    world.load_system_solars(system);
+    let ring_id = create_id(b"he01_Trade_Lane_Ring_30");
+    let ring = world.find(ring_id).expect("Ring_30 is loaded");
+    let at = world.inspect(ring).unwrap().position;
+    let leader = fighter(&mut world, system, Vector::new(at.x + 600.0, at.y, at.z));
+    let idle = fighter(&mut world, system, Vector::new(at.x - 600.0, at.y, at.z));
+    let graph = world
+        .data()
+        .state_graphs
+        .find(b"FIGHTER", game_sim::ai::state_graph::GraphType::Leader);
+    world.submit_state(leader, graph, None);
+    world.submit_state(idle, graph, None);
+    let dock = DockOp {
+        dock_object: ring_id,
+        ..DockOp::default()
+    };
+    assert_eq!(world.submit_directive(leader, &DirectiveOp::Dock(dock)), 1);
+    for _ in 0..3 {
+        world.step(system, 1.0 / 30.0);
+    }
+    // The player's docking probe in formation asks the leader's manager
+    // (common_behaviormanager.cpp, the single-player branch of index 0xa).
+    assert_eq!(
+        world.behavior_manager(leader).unwrap().state.behavior,
+        ids::DOCK
+    );
+    assert_eq!(world.manager_dock_target_of(leader), Some(ring_id));
+    assert_eq!(world.manager_dock_target_of(idle), None);
+}

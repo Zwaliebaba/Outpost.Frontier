@@ -594,6 +594,9 @@ pub struct Engine<B: Backend + 'static> {
     /// `G_StarSphereShapeDB`: `solar\\StarArch.ini`'s shapes, the suns'
     /// glows and centres ([`Engine::load_star_shapes`]).
     star_shape_db: ShapeDb,
+    /// The nebulae's `[TexturePanels]` shapes (`NebulaShapes`), which their
+    /// exteriors draw with ([`Engine::load_nebula_shapes`]).
+    nebula_shape_db: ShapeDb,
     ime: Option<ImeBoxes>,
     /// The game options the draw reads, at the reference's defaults until
     /// the game sets them (P5).
@@ -1092,6 +1095,7 @@ impl<B: Backend + 'static> Engine<B> {
             ui_shape_db,
             effect_shape_db: ShapeDb::new(),
             star_shape_db: ShapeDb::new(),
+            nebula_shape_db: ShapeDb::new(),
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
@@ -2212,6 +2216,7 @@ impl<B: Backend + 'static> Engine<B> {
             self.ui_shape_db.clear(&mut lib);
             self.effect_shape_db.clear(&mut lib);
             self.star_shape_db.clear(&mut lib);
+            self.nebula_shape_db.clear(&mut lib);
             self.cursors.shapes.clear(&mut lib);
         }
         log(Stage::Ui);

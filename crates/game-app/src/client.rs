@@ -4651,6 +4651,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         });
         // `StarSysLoadIni`'s `snd` and `voice` preloads (the system file
         // read by the entry).
+        // The nebulae's exteriors the entry made (D1724).
+        app.entry_exteriors = space_state::entry_exteriors(&cx.core.entry_fields);
         let preloads = std::mem::take(&mut cx.core.entry_fields.preloads);
         let system_preloads = &mut cx.core.system_preloads;
         cx.interface.with_sound(&mut |s| {

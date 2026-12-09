@@ -696,6 +696,16 @@ pub trait AiWorld {
         None
     }
 
+    /// Another object's behaviour manager's dock target, when that manager
+    /// runs its dock behaviour (`get_behavior_interface()`,
+    /// `CurrentBehaviorIndex == 7`, `BehaviorDispatchTable[7]->Slot26()`):
+    /// the single-player docking probe of a follower in formation. `None`
+    /// otherwise. The default has none.
+    fn manager_dock_target_of(&self, h: Self::Handle) -> Option<u32> {
+        let _ = h;
+        None
+    }
+
     /// Another object's behaviour manager's content-callback creation type
     /// (`IBehaviorManager::ContentCbCreationType`, 3 until a callback is
     /// installed); `None` when the object has no manager. The default has
