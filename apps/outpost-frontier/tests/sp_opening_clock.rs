@@ -367,9 +367,18 @@ fn the_opening_reaches_the_first_base_in_real_time() {
     // frame (OUTPOST_LONG seconds, default 2) every OUTPOST_EVERY frames
     // (default 0: none) from OUTPOST_FROM on; the server reads the wall
     // delta, the client the delta capped at 1 s (`GetClientFrameTimeCapped`).
-    let long: f64 = std::env::var("OUTPOST_LONG").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
-    let every: u32 = std::env::var("OUTPOST_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let from: u32 = std::env::var("OUTPOST_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let long: f64 = std::env::var("OUTPOST_LONG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2.0);
+    let every: u32 = std::env::var("OUTPOST_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let from: u32 = std::env::var("OUTPOST_FROM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120);
     let jitter = std::env::var("OUTPOST_JITTER").is_ok();
     let mut seed: u32 = 12345;
     let mut wall_total = 0.0;
@@ -380,7 +389,10 @@ fn the_opening_reaches_the_first_base_in_real_time() {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             1.0 / 60.0 + f64::from((seed >> 16) & 0x7fff) / 32767.0 * (1.0 / 20.0 - 1.0 / 60.0)
         } else {
-            FRAME_SECONDS
+            std::env::var("OUTPOST_BASE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(FRAME_SECONDS)
         };
         if every != 0 && f >= from && (f - from) % every == 0 {
             wall = long;
@@ -390,7 +402,17 @@ fn the_opening_reaches_the_first_base_in_real_time() {
         WALL.with(|w| w.set(wall));
         tick_client_frame(&mut frame, &mut states, &mut cx, wall.min(1.0));
     }
-    println!("frames {} wall {wall_total:.1}s long frames {longs} quit {}", cx.core.frame, cx.core.quit_posted);
+    if std::env::var("OUTPOST_PRINT_MISSION").is_ok()
+        && let Some(run) = cx.core.oracle.as_ref()
+    {
+        for line in &run.mission {
+            println!("mission {line}");
+        }
+    }
+    println!(
+        "frames {} wall {wall_total:.1}s long frames {longs} quit {}",
+        cx.core.frame, cx.core.quit_posted
+    );
     let _ = fs::remove_dir_all(&user);
     let lines = cx
         .core
