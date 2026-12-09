@@ -113,6 +113,9 @@ port-sn1   scan_notice.txt        sn1  space  -  fade
 # 120 frames: judged to the main menu, as port-bp1 is; its opening dumps are printed by
 # port_run_reports.txt.
 port-ng1   new_game_opening.txt   ng1  main-menu  main-menu  iclient,fade
+# port-ng1t is ng1 at the owner's options (owner_perf_options.ini, in ng1t's starting folder; PT9,
+# the owner's hang after the opening's attack), judged to the main menu as port-ng1.
+port-ng1t  new_game_opening.txt   ng1t main-menu  main-menu  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last
