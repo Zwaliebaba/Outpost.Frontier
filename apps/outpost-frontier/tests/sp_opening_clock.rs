@@ -458,3 +458,58 @@ fn the_opening_reaches_the_first_base_in_real_time() {
         ours.len()
     );
 }
+
+/// PT9: the opening's six comm lines (voice 0xbb53d3c6) load and decode
+/// from the data's voice archive through the executable's wave reader.
+#[test]
+fn the_openings_comm_lines_load_from_the_voice_archive() {
+    if !outdir().join("data/INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let ini =
+        String::from_utf8_lossy(&fs::read(outdir().join("OutpostFrontier.ini")).expect("ini"))
+            .into_owned();
+    let mut sound = ClientSound::new();
+    let mut mixer = Mixer::new();
+    let mut device = SilentDevice;
+    for line in ini.lines() {
+        let line = line.split(';').next().unwrap_or_default().trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("voices")
+            && let Some(bytes) = data_path(value.trim().as_bytes()).and_then(|p| fs::read(p).ok())
+        {
+            sound.load_voices(&bytes, &|p: &[u8]| data_path(p).is_some());
+        }
+    }
+    let host = Host::new(outdir().join("data"));
+    let wavs = neuron_client::engine::sound::DataWavs(Some(&host));
+    let mut env = SoundEnv {
+        mixer: &mut mixer,
+        device: &mut device,
+        files: &wavs,
+        options: SoundOptions::default(),
+        now: 0,
+        attachments: &NoAttachments,
+    };
+    let profile = 0xbb53_d3c6;
+    let mut failed = Vec::new();
+    for msg in [
+        0x9f48_a900u32,
+        0x974b_168f,
+        0x9f49_ed02,
+        0x9f21_ec85,
+        0xb72a_3145,
+        0x9f4b_6507,
+    ] {
+        let arch = sound.voice_line(profile, msg);
+        let ok = arch.is_some_and(|a| sound.acquire(&mut env, a));
+        println!("line {msg:#x}: known {} loaded {ok}", arch.is_some());
+        if !ok {
+            failed.push(msg);
+        }
+    }
+    assert!(failed.is_empty(), "lines that do not load: {failed:x?}");
+}
