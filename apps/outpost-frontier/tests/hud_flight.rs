@@ -2455,6 +2455,10 @@ fn fly_probe_with(
             for r in &run.mission {
                 println!("MREC {r}");
             }
+            // PT10: the audio calls along the run (`audio.jsonl`'s lines).
+            for r in &run.audio.lines {
+                println!("AREC {r}");
+            }
         }
     }
     let last = player_pose(&mut cx).or(last);
@@ -3004,8 +3008,17 @@ fn rt_new_game_to_m01() {
                 Some((block, target, acts))
             })
             .collect();
+        // A phase whose target is `!` is raw script lines, run once at its
+        // block (`waitscreen`, a launch tab's `clickat`), and the select
+        // phase before it goes on around it.
+        let (raw, plan): (Vec<_>, Vec<_>) = plan.into_iter().partition(|(_, t, _)| t == "!");
         let blocks: String = (0..extend)
             .map(|i| {
+                let lines: String = raw
+                    .iter()
+                    .filter(|(b, ..)| *b == i)
+                    .flat_map(|(_, _, l)| l.iter().map(|l| format!("{l}\n")))
+                    .collect();
                 let phase = plan.iter().rev().find(|(b, ..)| *b <= i);
                 let d = match phase {
                     Some((b, target, acts)) if (i - b) % 5 == 0 => {
@@ -3014,7 +3027,7 @@ fn rt_new_game_to_m01() {
                     }
                     _ => String::new(),
                 };
-                format!("{d}clickat MissionCloseButton\nwait 60\ndestroy pirates\n")
+                format!("{lines}{d}clickat MissionCloseButton\nwait 60\ndestroy pirates\n")
             })
             .collect();
         format!("{body}{blocks}quit\n")
