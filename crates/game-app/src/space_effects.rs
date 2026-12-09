@@ -93,6 +93,9 @@ pub struct SpaceEffects {
     /// The running lights ([`crate::equip_light`]), in the order they were
     /// made.
     pub equip_lights: Vec<crate::equip_light::EquipLight>,
+    /// The oracle's `eqflare` records of the flares drawn this frame
+    /// (`None` outside the oracle mode).
+    pub flare_notes: Option<Vec<crate::equip_light::FlareNote>>,
     /// The light archetypes' companions.
     pub light_db: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// The objects whose effect lists the frame swept (drawn this frame).
@@ -409,6 +412,7 @@ impl Default for SpaceEffects {
             sun_frame: Vec::new(),
             sun_inputs: SunInputs::default(),
             equip_lights: Vec::new(),
+            flare_notes: None,
             light_db: None,
             swept: Vec::new(),
             player: None,
@@ -652,7 +656,7 @@ impl SpaceEffects {
                 })
                 .unwrap_or(Transform::IDENTITY);
             let world = neuron_core::math::mul_transform(&parent, &light.local);
-            batches.extend(light.flare(&world, scene.camera(), shine));
+            batches.extend(light.flare(&world, scene.camera(), shine, self.flare_notes.as_mut()));
         }
         if !batches.is_empty() {
             scene.draw_screen_batches(&batches);
