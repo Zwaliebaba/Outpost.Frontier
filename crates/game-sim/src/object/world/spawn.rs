@@ -1251,6 +1251,7 @@ impl World {
                 active: false,
                 playback: None,
                 last_duration: 0.0,
+                mixer: None,
             })
             .collect();
         if let Some(obj) = self.objects.get_mut(h) {

@@ -2160,3 +2160,80 @@ fn a_docking_leaders_target_is_seen_through_its_manager() {
     assert_eq!(world.manager_dock_target_of(leader), Some(ring_id));
     assert_eq!(world.manager_dock_target_of(idle), None);
 }
+
+/// A station's bay door is a free part whose golem the dock animation moves
+/// (`CEqObj::update_docking_animations`' `EvalPlayback` and `AnimDB::Add`,
+/// D182): opening he01_08's (largestation1) first berth slides the
+/// `dock1_door_lod1` body out of the bay, and closing it brings the body
+/// back. Its contact shape goes with it, so a ship leaving the bay does not
+/// meet a closed door (o1b's pirate wave).
+#[test]
+fn a_bay_door_moves_with_its_dock_animation() {
+    use game_sim::object::world::ActivateResult;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no bay doors");
+        return;
+    };
+    let system = create_id(b"he01");
+    let station = create_id(b"he01_08");
+    let made = world.load_system_solars_where(system, |s| s.nickname == station);
+    let h = *made.first().expect("he01_08 spawns");
+    world.set_always_update(h, true);
+    let door = neuron_core::hash::name_crc32(b"dock1_door_lod1");
+    let index = world
+        .get(h)
+        .and_then(|o| o.as_equipped())
+        .and_then(|eq| {
+            eq.docking_points
+                .iter()
+                .position(|p| p.anim.eq_ignore_ascii_case(b"Sc_open dock1"))
+        })
+        .expect("the first berth");
+    let body = world
+        .get(h)
+        .and_then(|o| {
+            o.physical
+                .free_parts
+                .iter()
+                .find(|p| p.part_map.first().is_some_and(|e| e.part_id == door))
+                .map(|p| p.body)
+        })
+        .expect("the door is a free part");
+    let at = |w: &game_sim::object::World| {
+        w.physics(system)
+            .and_then(|p| p.transform(body))
+            .map(|(pos, _)| pos)
+            .expect("the door's body")
+    };
+    let dt = 1.0 / 30.0;
+    for _ in 0..5 {
+        world.step(system, dt);
+    }
+    let closed = at(&world);
+    assert_eq!(
+        world.activate_docking_point(h, true, index),
+        ActivateResult::Changed
+    );
+    for _ in 0..300 {
+        world.step(system, dt);
+    }
+    let open = at(&world);
+    let moved = |a: Vector, b: Vector| {
+        let d = [
+            f64::from(a.x) - f64::from(b.x),
+            f64::from(a.y) - f64::from(b.y),
+            f64::from(a.z) - f64::from(b.z),
+        ];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    println!("door closed at {closed:?}, open at {open:?}");
+    assert!(moved(closed, open) > 1.0, "the door slides open");
+    assert_eq!(
+        world.activate_docking_point(h, false, index),
+        ActivateResult::Changed
+    );
+    for _ in 0..300 {
+        world.step(system, dt);
+    }
+    assert!(moved(closed, at(&world)) < 0.01, "and back");
+}
