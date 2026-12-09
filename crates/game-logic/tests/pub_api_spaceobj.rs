@@ -668,11 +668,15 @@ fn spaceobj_actions_over_he01() {
         Err(PubError::BAD_ID)
     );
 
-    // Shields drained.
+    // Shields drained: empty, and offline, so no longer functioning
+    // (`CEShield::IsFunctioning` reads `bOnline`; PT10's lane cut reads a
+    // drained ring's shield this way).
+    assert!(so::shield_health(&cx, npc_id).unwrap().unwrap().active);
     so::drain_shields(&mut cx, npc_id).unwrap();
     let drained = so::shield_health(&cx, npc_id).unwrap().unwrap();
     assert_eq!(drained.current, 0.0);
     assert!(drained.max > 0.0);
+    assert!(!drained.active);
     assert_eq!(so::drain_shields(&mut cx, 0), Err(PubError::BAD_ARGUMENT));
     assert_eq!(so::drain_shields(&mut cx, unknown), Err(PubError::BAD_ID));
 
