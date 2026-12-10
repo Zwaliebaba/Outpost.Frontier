@@ -5300,6 +5300,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 app.nebula_update_note = None;
                 app.fields_note = None;
             }
+            // PT10: the danger scan's `musicscan` session record.
+            if let Some(note) = app.music_scan_note.take()
+                && let Some(run) = core.oracle.as_mut()
+            {
+                run.script
+                    .note_music_scan(note.scans, note.hostile, note.danger, note.state);
+            }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435); the jump arm
             // returns before them, so the last scene's stay.

@@ -938,6 +938,20 @@ fn update_suns<T>(
         .is_some_and(|f| f.fields.enclosure == 2);
 }
 
+/// One danger scan of `StarSysUpdate`'s music (`ScannerSeesHostile`), for
+/// the `musicscan` record (PT10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MusicScanNote {
+    /// The player's scanner's list length.
+    pub scans: usize,
+    /// The first hostile's id, 0 without one.
+    pub hostile: u32,
+    /// `G_bMusicDanger` after the scan.
+    pub danger: bool,
+    /// `G_MusicState` before the frame's state change.
+    pub state: i32,
+}
+
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
 /// danger scan over the ship's scanner list, and the machine's change left
 /// in [`SpaceApp::music_change`].
@@ -987,8 +1001,12 @@ fn star_sys_music(
         cross_fade_delay: data.constants.general.music_cross_fade_delay,
     };
     // ScannerSeesHostile: a scanned object whose attitude to the player is
-    // at most -0.6 (GetAttitudeClass -1).
+    // at most -0.6 (GetAttitudeClass -1). The scan's list length and the
+    // first hostile's id go to the `musicscan` record (PT10).
+    let seen = std::cell::Cell::new(None::<(usize, u32)>);
+    let ran = std::cell::Cell::new(false);
     let hostile = || {
+        ran.set(true);
         let Some(h) = ship.filter(|&h| {
             world
                 .get(h)
@@ -1006,11 +1024,27 @@ fn star_sys_music(
         let EquipKind::Scanner(s) = &scanner.kind else {
             return false;
         };
-        s.scans
+        let first = s
+            .scans
             .iter()
-            .any(|&t| world.attitude(t, h).is_some_and(|a| a <= -0.6))
+            .find(|&&t| world.attitude(t, h).is_some_and(|a| a <= -0.6));
+        let id = first.and_then(|&t| world.get(t)).map_or(0, |o| o.simple.id);
+        seen.set(Some((s.scans.len(), id)));
+        first.is_some()
     };
+    let state_before = music.state;
     app.music_change = music.update(&frame, hostile);
+    // The scan ran this frame: the `musicscan` note, an empty list when the
+    // player has no ship or scanner.
+    if ran.get() {
+        let (scans, hostile) = seen.get().unwrap_or((0, 0));
+        app.music_scan_note = Some(crate::space_state::MusicScanNote {
+            scans,
+            hostile,
+            danger: music.danger,
+            state: state_before,
+        });
+    }
 }
 
 /// `GetPlayerStarSystemIdbaseline`: the player's system
@@ -1144,6 +1178,9 @@ pub struct SpaceApp {
     /// options on and nebulae listed): the camera position, its cut and
     /// `dt`, for the oracle's `nebulaupdate` record.
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The danger scan's result this frame, for the `musicscan` record
+    /// (PT10; `None` on frames without a scan).
+    pub music_scan_note: Option<MusicScanNote>,
     /// The draw camera's position at the frame's `SelectFieldControllers`
     /// with nebulae listed, for the oracle's `spacefields` record.
     pub fields_note: Option<[f32; 3]>,
@@ -1279,6 +1316,7 @@ impl SpaceApp {
             dust_background: true,
             dust_note: None,
             nebula_update_note: None,
+            music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {

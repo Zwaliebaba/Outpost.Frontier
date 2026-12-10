@@ -564,8 +564,15 @@ namespace
 
     // ------------------------------------------------------------ the routine
     // Is anything on the player's scanner hostile to the player?
+    // Oracle instrumentation (PT10, the danger music): the scan's list length and the first
+    // hostile's id, for the "musicscan" session record the danger scan writes.
+    int G_OracleMusicScans = 0;
+    unsigned G_OracleMusicHostile = 0;
+
     bool ScannerSeesHostile()
     {
+        G_OracleMusicScans = 0; // Oracle instrumentation (PT10)
+        G_OracleMusicHostile = 0;
         IObjRW* const Player = PlayerObjRW();
         if (Player == nullptr)
             return false;
@@ -580,6 +587,7 @@ namespace
         if (Scanner == nullptr)
             return false;
 
+        G_OracleMusicScans = Scanner->Scans.Count; // Oracle instrumentation (PT10)
         for (int I = 0; I < Scanner->Scans.Count; ++I)
         {
             Watchable const* const Watched = Scanner->Scans.Entries[I].target();
@@ -593,7 +601,10 @@ namespace
             // PUSH target, PUSH player -> the routine(player, target):
             // the target's attitude towards the player.
             if (GetAttitudeClass(PlayerObjRW(), Target) == -1)
+            {
+                G_OracleMusicHostile = Target->get_id(); // Oracle instrumentation (PT10)
                 return true;
+            }
         }
         return false;
     }
@@ -1083,6 +1094,18 @@ void StarSysUpdate(float Dt)
     if (ScanTime >= 2.0)
     {
         G_bMusicDanger = ScannerSeesHostile() ? 1 : 0;
+        // Oracle instrumentation (PT10): the danger scan's "musicscan" session record.
+        if (OracleModeActive())
+        {
+            FOracleJson J;
+            J.Uint("frame", OracleFrameNumber());
+            J.Str("rec", "musicscan");
+            J.Int("scans", G_OracleMusicScans);
+            J.Uint("hostile", G_OracleMusicHostile);
+            J.Bool("danger", G_bMusicDanger != 0);
+            J.Int("state", G_MusicState);
+            OracleWriteRecord(kOracleSession, J.Finish());
+        }
         G_MusicDangerScanTime = 0.0f;
     }
 
