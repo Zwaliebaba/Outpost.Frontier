@@ -343,3 +343,46 @@ fn a_formation_the_same_frame_forms_on_the_row_just_clicked() {
         "{out:?}"
     );
 }
+
+/// PT63: the formation request's answer (`RequestReturned`, response 0)
+/// runs the bar's `OnResult` where the delivery holds it, so the formation
+/// directive and its `SetManeuver` go in the frame of the answer, before
+/// the server's frame (C++ o1c: `pmn_player_secondTL` at f823), not with
+/// the next frame's commands.
+#[test]
+fn a_formation_answer_sends_its_maneuver_from_the_delivery() {
+    use game_sim::protocol::{ClientMessage, ToServer};
+
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = crate::player_behavior::formation_tests::ship(&mut world, 1);
+    let lead = crate::player_behavior::formation_tests::ship(&mut world, 13);
+    let _ = crate::player_target::set_target(
+        &mut world,
+        me,
+        Some(lead),
+        crate::player_target::SUBOBJ_ID_NONE,
+    );
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let bar = ui.alloc(Some(Box::new(maneuvers::HudManeuvers::default())));
+    ui.node_mut(bar).unwrap().set_name(Some(maneuvers::NAME));
+    ui.register(bar);
+    ui.widget_mut::<maneuvers::HudManeuvers>(bar)
+        .unwrap()
+        .formation_state = 1;
+    let mut slot = maneuver_input::HudRequestSlot::default();
+    // Nothing held: nothing sent.
+    assert!(apply_request_answers(&mut ui, &mut world, Some(me), &mut slot).is_empty());
+    slot.answers.push([1, 0, 0]);
+    let out = apply_request_answers(&mut ui, &mut world, Some(me), &mut slot);
+    assert!(slot.answers.is_empty(), "the answer is used up");
+    assert!(
+        out.iter()
+            .any(|m| matches!(m, ToServer::Client(ClientMessage::SetManeuver(_)))),
+        "{out:?}"
+    );
+    assert_eq!(
+        ui.widget::<maneuvers::HudManeuvers>(bar)
+            .map(|b| b.formation_state),
+        Some(2)
+    );
+}
