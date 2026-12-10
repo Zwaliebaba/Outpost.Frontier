@@ -146,9 +146,16 @@ jobs:
           New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null
           $ini = "$run\OutpostFrontier.ini"
           (Get-Content $ini) -replace '^(movie_file\s*=)', ';$1' | Set-Content $ini
+          # D198 (PT57): the data path made absolute, as the sim oracle opens it. With the shipped
+          # relative `.\data` the C++ server roots the system file's path twice and loads no
+          # asteroid field, and in single player the client makes no physical rocks of its own
+          # (`star_sys.cpp`, `CmnAsteroid::Update` outside single player only); the port loads
+          # the fields whatever the path, so the C++ runs load them too.
+          (Get-Content $ini) -replace '^(data path\s*=).*$', "`$1 $run\data" | Set-Content $ini
           $intro = 'outdir\data\INTERFACE\intro.ini'
           (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
           Select-String -Path $ini -Pattern 'movie_file' | ForEach-Object { Write-Host $_.Line }
+          Select-String -Path $ini -Pattern '^data path' | ForEach-Object { Write-Host $_.Line }
           Select-String -Path $intro -Pattern 'bDrawScripts' | ForEach-Object { Write-Host $_.Line }
 
       - name: Restore the C++ runs
@@ -159,7 +166,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v5-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v6-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
