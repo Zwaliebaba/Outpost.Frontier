@@ -21,7 +21,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use game_logic::content::gcs::{self, Event, ScanEvent, conversations::Kind};
+use game_logic::content::gcs::{self, CombatEvent, Event, ScanEvent, conversations::Kind};
 use game_logic::content::npc_ships::{self, NpcShipParams};
 use game_logic::events::{ControllerMessage, NpcShipKey, PhantomKey};
 use game_logic::server::{CreateParams, Cx, Logic, RecordingSink};
@@ -337,4 +337,74 @@ fn a_scan_is_announced_and_complied_with() {
     // Type 0x17 says nothing (the C++ calls through null there).
     assert_eq!(gcs::queue_conversation(&mut cx, &scan(0x17)), 0.0);
     assert!(cx.logic.content.state.gcs.conversations.is_empty());
+}
+
+/// The rand draws of a combat conversation name their call sites, not the
+/// shared helpers': the C++ inlines `(rand() * 2) / 32768` and
+/// `rand() / 32768` at each caller, so its rand records tell the cases
+/// apart by address, and the port's records do so by line (PT66).
+#[test]
+fn a_combat_conversations_draws_name_their_callers() {
+    let Some((mut world, mut logic)) = setup() else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let he01 = create_id(b"he01");
+    let (_, killer) = spawn(
+        &mut cx,
+        Vector::new(15000.0, 3000.0, -25000.0),
+        u32::MAX,
+        u32::MAX,
+    );
+    let (_, victim) = spawn(
+        &mut cx,
+        Vector::new(15300.0, 3000.0, -25000.0),
+        u32::MAX,
+        u32::MAX,
+    );
+    neuron_core::rng::log_draws(true);
+    let _ = gcs::queue_conversation(
+        &mut cx,
+        &Event::Combat(CombatEvent {
+            system: Some(he01),
+            kind: 7,
+            a: killer,
+            b: victim,
+            health: 0.0,
+            reason: 0,
+        }),
+    );
+    let draws = neuron_core::rng::take_draws();
+    neuron_core::rng::log_draws(false);
+    let files: Vec<&str> = draws.iter().map(|d| d.at.file()).collect();
+    assert!(
+        files.iter().any(|f| f.ends_with("conversations.rs")),
+        "the case's pick is drawn in the conversation: {files:?}"
+    );
+    let helpers = [
+        "fn rand_skips(cx: &mut Cx<'_>) -> bool {",
+        "pub fn rand_pick2(cx: &mut Cx<'_>) -> i32 {",
+    ];
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/content/gcs/lines.rs"),
+    )
+    .unwrap();
+    let bodies: Vec<u32> = helpers
+        .iter()
+        .map(|h| {
+            let at = source.find(h).unwrap();
+            u32::try_from(source[..at].lines().count() + 2).unwrap()
+        })
+        .collect();
+    for d in &draws {
+        assert!(
+            !(d.at.file().ends_with("lines.rs") && bodies.contains(&d.at.line())),
+            "a draw is labelled with a helper's body: {}:{}",
+            d.at.file(),
+            d.at.line()
+        );
+    }
 }
