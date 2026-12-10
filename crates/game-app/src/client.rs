@@ -4720,6 +4720,23 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Ship)
                 .and_then(|(_, o)| o.handle)
         });
+        // That attach, made here: the "player" camera's reset solve from
+        // the ship's pose at the load, whose latch makes the first frame's
+        // update leave that pose, so the first frame's `StarSysUpdate`
+        // reads the installed camera, as the C++'s does (PT76). The
+        // install's clear colour stays at the first frame's end, where the
+        // port's nebulae exist (D1436). A script camera requested in the
+        // entry keeps its install for the first frame.
+        if matches!(
+            app.cameras.active(),
+            Some(
+                crate::space_camera::SpaceCameraMode::ThirdPerson
+                    | crate::space_camera::SpaceCameraMode::FirstPerson
+            )
+        ) && let Some(session) = cx.core.session.as_deref_mut()
+        {
+            app.attach_camera(session.world(), self.hud_target);
+        }
         // `StarSysLoadIni`'s `snd` and `voice` preloads (the system file
         // read by the entry).
         // The nebulae's exteriors the entry made (D1724).
