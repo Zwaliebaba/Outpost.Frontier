@@ -1365,13 +1365,15 @@ impl ClientReceiver {
                     .and_then(|h| world.as_deref()?.get(h))
                     .and_then(|o| o.equipped.as_deref())
                     .map_or(0, |e| e.docking_point_base);
-                self.enter_base_from_dock(base);
+                self.enter_base_from_dock(base, world.as_deref());
             } else if let Some(o) = ship_handle.and_then(|h| world.as_deref_mut()?.get_mut(h)) {
                 o.simple.owner_player = self.login.connection_id;
             }
         }
         // `RequestLand` with a dock: `Action_Land` on the ship (the shared
         // world's), then the axis throttle zeroed.
+        let shared = world.is_some();
+        let mut landing = false;
         if let (Some(Some(dock_handle)), Some(ship), Some(w)) = (dock, ship_handle, world) {
             w.land(ship, dock_handle);
             let _ = w.command(
@@ -1380,11 +1382,22 @@ impl ClientReceiver {
             );
             if w.land_state(ship).is_some() {
                 self.lands.push((info.field_00, is_player));
+                landing = true;
             }
             // The player's view: the dock's "HPDockCam" 'A' hardpoint.
             if is_player {
                 self.docking_camera = Some(w.hardpoint_world(dock_handle, b"HPDockCamA"));
             }
+        }
+        // The player's landing at a dock found its ship or its dock gone
+        // from the shared world: the server's unload of the system the
+        // player left took them first (D613), where the C++ client keeps
+        // its `CObject`s and runs `Action_Land` on them. No landing can
+        // run, so the player's ship asks for the land's base at once, as a
+        // land without a dock does (PT60, D2043).
+        if shared && is_player && dock.is_some() && !landing {
+            self.request_land(false, true, info.field_08);
+            return;
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
@@ -1393,17 +1406,18 @@ impl ClientReceiver {
     /// (`SetPlayerBaseIdbaseline`), its location 0
     /// (`SetPlayerFactionScratchbaseline`) and the space state's next
     /// state 4.
-    fn enter_base_from_dock(&mut self, base: u32) {
-        self.set_player_base(base);
+    fn enter_base_from_dock(&mut self, base: u32, world: Option<&World>) {
+        self.set_player_base(base, world);
         self.player.space_next_state = 4;
     }
 
     /// `SetPlayerBaseIdbaseline(base)` and
     /// `SetPlayerFactionScratchbaseline(0)`: the selected character's base
-    /// and location, which the base state reads.
-    pub fn set_player_base(&mut self, base: u32) {
+    /// and location, which the base state reads, and for a base the
+    /// player's star system, the base's (PT9; see [`set_player_base`]).
+    pub fn set_player_base(&mut self, base: u32, world: Option<&World>) {
         if let Some(r) = self.login.selected.as_mut() {
-            r.base_id = base;
+            set_player_base(r, base, world);
             r.location_id = 0;
         }
     }
@@ -3278,6 +3292,34 @@ fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
     )
 }
 
+/// `SetPlayerBaseIdbaseline(base)` on a character record
+/// (`character_select_equip.cpp:468`): the base, and for an id with any of
+/// the low 30 bits set its system (`Universe::get_base(base)->SystemId`)
+/// as the player's star system. The client steps the physics of that
+/// system once in space, so a base the player lands at in another system
+/// than the one it started in (NEW GAME's opening, then Manhattan) moves
+/// it there (PT9). Without the world's universe (multiplayer, P5.10) the
+/// system stays.
+pub fn set_player_base(
+    record: &mut game_sim::protocol::to_client::CharacterRecord,
+    base: u32,
+    world: Option<&World>,
+) {
+    record.base_id = base;
+    if base & 0x3fff_ffff == 0 {
+        return;
+    }
+    if let Some(system) = world.and_then(|w| base_system(w, base)) {
+        record.system_id = system;
+    }
+}
+
+/// A base's star system (`Universe::IBase::SystemId`).
+#[must_use]
+pub fn base_system(world: &World, base: u32) -> Option<u32> {
+    world.data().universe.bases.get(&base).map(|b| b.system)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3620,6 +3662,28 @@ mod tests {
         // Without a world there is no landing or docking camera to ask for.
         assert!(r.unported_effects.is_empty());
         assert_eq!(r.docking_camera, None);
+    }
+
+    /// PT60: in single player the server's unload of the system the
+    /// player docked out of takes the ship (and the dock) from the shared
+    /// world before the land arrives (D613); with no landing to run, the
+    /// player's ship asks for the land's base at once (D2043).
+    #[test]
+    fn the_players_ship_gone_from_the_shared_world_asks_for_the_lands_base() {
+        let mut r = landing_receiver(11);
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let m = Land {
+            field_00: 11,
+            field_04: 11,
+            field_08: 0xabdd_ef44,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        assert!(r.lands.is_empty(), "no landing to run");
+        assert_eq!(r.player.pending_land_base, 0xabdd_ef44);
+        assert_eq!(r.player.fade_immediate, Some(1.0));
     }
 
     #[test]

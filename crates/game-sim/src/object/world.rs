@@ -397,6 +397,11 @@ pub struct World {
     /// `GAvoidIndexTableShuffled`: the first obstacle probe of the process
     /// has drawn its 50 `rand()` values.
     pub(crate) avoid_table_shuffled: bool,
+    /// While an object's behaviour tick runs from its update
+    /// ([`World::update_object_hooked`]): the notifications its manager
+    /// queued for other ships, delivered after the tick's server requests
+    /// (PT53, D730).
+    pub(crate) deferred_outbox: Option<Vec<crate::ai::manager::NotificationOut>>,
     /// Each loaded system's solar partition (`StarSystem::Spatial`), by
     /// system.
     solar_partitions: BTreeMap<u32, SolarPartition>,
@@ -547,6 +552,7 @@ impl World {
             content_answer: None,
             behavior_managers: BTreeMap::new(),
             avoid_table_shuffled: false,
+            deferred_outbox: None,
             solar_partitions: BTreeMap::new(),
             vibes,
             strings,
@@ -857,6 +863,39 @@ impl World {
             _ => true,
         });
         changed
+    }
+
+    /// The lane stops of ships no player owns (a `LaneAction`'s end on an
+    /// AI traveller, [`ServerRequest::StopTradeLane`]) not handed to the
+    /// server yet, oldest first; the world forgets them and keeps every
+    /// other request in its order. In single player the client's frame
+    /// runs the lanes' controllers, and the reference's traveller is then
+    /// the server's own wrapper (`Ship::stop_tradelane`), which notifies
+    /// inside the call (PT64); a player's ship is the client's and keeps
+    /// the server's next tick.
+    pub fn take_ai_lane_stops(&mut self) -> Vec<ServerRequest> {
+        let mut stops = Vec::new();
+        let owners: Vec<bool> = self
+            .server_requests
+            .iter()
+            .map(|r| match r {
+                ServerRequest::StopTradeLane { ship, .. } => self
+                    .objects
+                    .get(*ship)
+                    .is_some_and(|o| o.simple.owner_player == 0),
+                _ => false,
+            })
+            .collect();
+        let mut i = 0;
+        self.server_requests.retain(|r| {
+            let ai = owners[i];
+            i += 1;
+            if ai {
+                stops.push(r.clone());
+            }
+            !ai
+        });
+        stops
     }
 
     pub(crate) fn push_server_request(&mut self, request: ServerRequest) {

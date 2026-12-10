@@ -891,6 +891,39 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
 /// commands' launchers into `client.fires`. The client serves them as
 /// each handler returns (`ClientRequest::HudPanelCommands`, decision O70,
 /// D1287, D2002); [`apply_commands`] takes what the panels' updates left.
+/// The maneuver bar's `OnResult` for the answers the delivery held
+/// ([`maneuver_input::apply_answers`]), run on the bar's state where the
+/// reference's RPC pump runs it: inside the delivery of the frame's
+/// `TickLocalServer`, so its `SetManeuver` reaches the server in that
+/// tick. Nothing without the bar or answers.
+pub fn apply_request_answers(
+    ui: &mut Ui,
+    world: &mut game_sim::object::World,
+    ship: Option<game_sim::object::ObjHandle>,
+    hud_request: &mut maneuver_input::HudRequestSlot,
+) -> Vec<game_sim::protocol::ToServer> {
+    if hud_request.answers.is_empty() {
+        return Vec::new();
+    }
+    let Some(node) = ui.find_by_name(maneuvers::NAME) else {
+        return Vec::new();
+    };
+    let Some(mut state) = ui
+        .widget_mut::<maneuvers::HudManeuvers>(node)
+        .map(|b| b.bar_state())
+    else {
+        return Vec::new();
+    };
+    let packets = maneuver_input::apply_answers(world, ship, &mut state, hud_request);
+    if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+        b.set_bar_state(&state);
+    }
+    packets
+        .into_iter()
+        .map(game_sim::protocol::ToServer::Client)
+        .collect()
+}
+
 pub fn apply_panel_commands(
     ui: &mut Ui,
     world: &mut game_sim::object::World,

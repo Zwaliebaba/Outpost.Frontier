@@ -963,6 +963,50 @@ fn a_routes_briefing_waits_for_its_continue() {
     });
 }
 
+/// PT59: leaving space (`DestroySpaceState`'s `StarSysLeave(nullptr)`)
+/// clears the client's objects, so the next launch's player ship, under the
+/// same id, is the only record of it.
+#[test]
+fn leaving_space_clears_the_client_objects() {
+    use crate::client_state::Environment;
+    use crate::objects::{ClientObject, ClientObjectKind};
+    let calls = Calls::default();
+    let mut start = {
+        let calls = Rc::clone(&calls);
+        move |_: &LocalServerRequest| {
+            let (client, end) = loopback();
+            let server = Server {
+                world: World::new(Arc::new(GameData::default()), WorldConfig::default()),
+                end,
+                calls: Rc::clone(&calls),
+                mission: Calls::default(),
+            };
+            Some((Box::new(server) as Box<dyn Session>, client))
+        }
+    };
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let link = cx.core.link.as_mut().unwrap();
+        link.receiver.player.character_id = 11;
+        for (id, kind) in [(11, ClientObjectKind::Ship), (40, ClientObjectKind::Solar)] {
+            link.receiver.objects.register(
+                ClientObject {
+                    id,
+                    kind,
+                    archetype: 0,
+                    handle: None,
+                    remote_physics: false,
+                },
+                &(),
+            );
+        }
+        assert_eq!(link.receiver.objects.len(), 2);
+        let mut space = SpaceEnvironment::default();
+        Environment::destroy(&mut space, cx);
+        let link = cx.core.link.as_ref().unwrap();
+        assert_eq!(link.receiver.objects.len(), 0, "the player's ship too");
+    });
+}
+
 /// PT19: the briefing's base is the player's (`SetPlayerBase`), so the
 /// player's system (`GetPlayerStarSystemIdbaseline`), whose space music
 /// the briefing's first frame starts, is that base's system; with the
@@ -1013,7 +1057,9 @@ fn the_briefings_base_gives_the_player_its_system() {
         );
         cx.core.services.borrow_mut().mission_briefing_continue = true;
         assert_eq!(Environment::update(&mut briefing, cx, 0.03), 2);
-        assert_eq!(cx.core.player_star_system(), 0);
+        // `SetPlayerBaseIdbaseline(0)` returns before the system: the
+        // base's stays the player's (PT9).
+        assert_eq!(cx.core.player_star_system(), 9);
     });
 }
 
