@@ -1245,9 +1245,22 @@ impl World {
                 .objects
                 .get(t)
                 .is_some_and(|o| !o.dead && o.is_targetable());
-            if !keep && let Some(s) = self.objects.get_mut(h).and_then(|o| o.as_ship_mut()) {
-                s.target = None;
-                s.sub_target = 0;
+            if !keep {
+                // The lost target, when a ship, forgets this ship as a
+                // targeter (`notify_set_target(this, false)`).
+                let is_ship_type = self
+                    .objects
+                    .get(h)
+                    .is_some_and(|o| o.simple.type_bits & 0x3_0000 != 0);
+                if is_ship_type
+                    && let Some(ts) = self.objects.get_mut(t).and_then(|o| o.as_ship_mut())
+                {
+                    ts.targeters.retain(|&x| x != h);
+                }
+                if let Some(s) = self.objects.get_mut(h).and_then(|o| o.as_ship_mut()) {
+                    s.target = None;
+                    s.sub_target = 0;
+                }
             }
         }
         self.apply_wakeups(h);

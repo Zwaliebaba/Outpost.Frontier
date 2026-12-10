@@ -32,6 +32,38 @@ fn fighter(
 }
 
 #[test]
+fn a_ship_counts_the_ships_that_target_it() {
+    // PT75: `CShip::set_target` tells the old and new target ships
+    // (`notify_set_target`), and `get_targeted_enemy_count` counts the
+    // live targeters; the target manager weighs it against a mission's
+    // player enemy clamp.
+    use game_sim::ai::world::AiWorld;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no ships");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let a = fighter(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let b = fighter(&mut world, system, Vector::new(500.0, 0.0, 0.0));
+    let c = fighter(&mut world, system, Vector::new(-500.0, 0.0, 0.0));
+    let d = fighter(&mut world, system, Vector::new(0.0, 500.0, 0.0));
+    assert_eq!(world.targeted_enemy_count(a), 0);
+    let _ = world.command(b, Command::SetTarget(Some(a), 0));
+    let _ = world.command(c, Command::SetTarget(Some(a), 0));
+    assert_eq!(world.targeted_enemy_count(a), 2);
+    // The same target again changes nothing.
+    let _ = world.command(b, Command::SetTarget(Some(a), 0));
+    assert_eq!(world.targeted_enemy_count(a), 2);
+    // A retarget moves the count.
+    let _ = world.command(c, Command::SetTarget(Some(d), 0));
+    assert_eq!(world.targeted_enemy_count(a), 1);
+    assert_eq!(world.targeted_enemy_count(d), 1);
+    let _ = world.command(b, Command::SetTarget(None, 0));
+    assert_eq!(world.targeted_enemy_count(a), 0);
+}
+
+#[test]
 fn fighter_has_its_loadout_and_flies() {
     let Some(mut world) = support::world::world(WorldConfig {
         step_mode: StepMode::SinglePlayer,
