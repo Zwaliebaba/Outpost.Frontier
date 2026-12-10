@@ -3374,7 +3374,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .and_then(|(_, o)| o.handle);
         // The contact list's waypoint rows clicked this frame target their
         // objects before the commands act, as the reference's click does
-        // at once (PT64).
+        // at once (PT65).
         {
             let system = crate::space_state::player_system(link);
             let player = &mut link.receiver.player;

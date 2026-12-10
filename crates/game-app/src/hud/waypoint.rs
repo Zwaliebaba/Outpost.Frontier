@@ -581,7 +581,7 @@ fn select_rows(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost) {
 /// reference's `SelectEntry` calls `HudWaypointSelectBestPath` and
 /// `HudWaypointSelectPlayerWaypoint` inside the click, and their
 /// `SendTargetCommand` targets the waypoint's object at once, so a goto
-/// the same frame flies to it (o1b's Mission Waypoint goto, PT64).
+/// the same frame flies to it (o1b's Mission Waypoint goto, PT65).
 pub fn apply_row_selections(ui: &mut Ui, host: &mut dyn WaypointHost) {
     let window = ui
         .registered()
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn a_best_path_row_targets_its_object_with_the_frames_commands() {
-        // o1b (PT64): the contact list's Mission Waypoint row clicked, then
+        // o1b (PT65): the contact list's Mission Waypoint row clicked, then
         // the goto in the same frame. The row's object is targeted when
         // the frame's commands are applied, not at the render after them.
         let (mut ui, _window) = make(true);
