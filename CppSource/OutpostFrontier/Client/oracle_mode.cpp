@@ -1832,6 +1832,12 @@ FOraclePushSums OracleReadPushSums(CObject const* Object)
 }
 }
 
+namespace
+{
+    // Defined with the ai records (PT57's `rock` records).
+    void __cdecl OracleOnAsteroidMade(unsigned int ObjectId, unsigned long AsteroidId, Vector const& Pos);
+}
+
 void OracleSeedRandom()
 {
     if (!G.bActive)
@@ -1851,6 +1857,8 @@ void OracleSeedRandom()
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart;
     // PT31: the pushes into the IVP cores, for the ai records' sums.
     GOracleSimHooks.OnCorePush = OracleOnCorePush;
+    // PT57: the field rocks as made, for the ai stream's `rock` records.
+    GOracleSimHooks.OnAsteroidMade = OracleOnAsteroidMade;
     FOracleJson J;
     Head(J, "seed");
     J.Uint("seed", kOracleRandSeed);
@@ -2001,6 +2009,43 @@ namespace
         J.Float("timer_b", Timers[1]);
         J.Bool("dirty", Dirty != 0);
         OracleWriteRecord(kOracleServer, J.Finish());
+    }
+
+    // A collision event of the client's pass (OracleOnClientCollision, PT66/PT57).
+    struct FOracleCollide
+    {
+        unsigned A;
+        unsigned B;
+        bool bFreeA;
+        bool bFreeB;
+        unsigned PartA;
+        unsigned PartB;
+        float Normal[3];
+        float RelVel[3];
+    };
+    // The events since the last ai records.
+    std::vector<FOracleCollide> GOracleCollides;
+    // A field rock as made (OnAsteroidMade, PT57).
+    struct FOracleRock
+    {
+        unsigned Id;
+        unsigned long AsteroidId;
+        float Pos[3];
+    };
+    // The rocks made since the last ai records.
+    std::vector<FOracleRock> GOracleRocks;
+
+    void __cdecl OracleOnAsteroidMade(unsigned int ObjectId, unsigned long AsteroidId, Vector const& Pos)
+    {
+        if (!G.bActive)
+            return;
+        FOracleRock R = {};
+        R.Id = ObjectId;
+        R.AsteroidId = AsteroidId;
+        R.Pos[0] = Pos.x;
+        R.Pos[1] = Pos.y;
+        R.Pos[2] = Pos.z;
+        GOracleRocks.push_back(R);
     }
 
     // Every ship's behaviour manager as a frame begins (PT31: which behaviour, directive and
@@ -2216,6 +2261,41 @@ namespace
             J.Int(nullptr, F.NotifyResult);
             J.EndArray();
             OracleWriteRecord(kOracleAi, J.Finish());
+        }
+        // Every field rock made since the last records (not only inside the window: a cube is
+        // filled before its ships reach it).
+        std::vector<FOracleRock> Rocks;
+        Rocks.swap(GOracleRocks);
+        for (FOracleRock const& R : Rocks)
+        {
+            FOracleJson J;
+            Head(J, "rock");
+            J.Uint("id", R.Id);
+            J.Uint("asteroid_id", static_cast<unsigned>(R.AsteroidId));
+            J.FloatArray("pos", R.Pos, 3);
+            OracleWriteRecord(kOracleAi, J.Finish());
+        }
+        // The collision events the frames since the last records processed
+        // (OracleOnClientCollision), inside the aiframes window, after the ai rows, as the
+        // port writes its contacts.
+        std::vector<FOracleCollide> Contacts;
+        Contacts.swap(GOracleCollides);
+        if (G.Frame >= G.AiFramesFrom && G.Frame - G.AiFramesFrom < G.AiFramesCount)
+        {
+            for (FOracleCollide const& C : Contacts)
+            {
+                FOracleJson J;
+                Head(J, "collide");
+                J.Uint("a", C.A);
+                J.Uint("b", C.B);
+                J.Bool("free_a", C.bFreeA);
+                J.Bool("free_b", C.bFreeB);
+                J.Uint("part_a", C.PartA);
+                J.Uint("part_b", C.PartB);
+                J.FloatArray("normal", C.Normal, 3);
+                J.FloatArray("rel_vel", C.RelVel, 3);
+                OracleWriteRecord(kOracleAi, J.Finish());
+            }
         }
     }
 
@@ -3151,4 +3231,27 @@ void OracleOnRoomLoaded(RoomData const* Room)
         J.Uint("priority", Script->Priority);
         Layout(J);
     }
+}
+
+void OracleOnClientCollision(unsigned IdA, unsigned IdB, bool bFreeA, bool bFreeB, unsigned PartA,
+                             unsigned PartB, Vector const& Normal, Vector const& RelVel)
+{
+    if (!G.bActive)
+        return;
+    FOracleCollide C = {};
+    C.A = IdA;
+    C.B = IdB;
+    C.bFreeA = bFreeA;
+    C.bFreeB = bFreeB;
+    C.PartA = PartA;
+    C.PartB = PartB;
+    C.Normal[0] = Normal.x;
+    C.Normal[1] = Normal.y;
+    C.Normal[2] = Normal.z;
+    C.RelVel[0] = RelVel.x;
+    C.RelVel[1] = RelVel.y;
+    C.RelVel[2] = RelVel.z;
+    // Kept bounded, as the port keeps its last 256.
+    if (GOracleCollides.size() < 256)
+        GOracleCollides.push_back(C);
 }

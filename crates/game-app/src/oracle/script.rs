@@ -330,6 +330,10 @@ pub struct OracleScript {
     contacts: Vec<(u64, game_sim::object::world::OracleContact)>,
     /// The number of the next contact to write.
     next_contact: u64,
+    /// The world's field rocks not yet written (`rock`, PT57).
+    rocks: Vec<(u64, game_sim::object::world::OracleRock)>,
+    /// The number of the next rock to write.
+    next_rock: u64,
     /// Each ship's last `ai` record's key.
     last_ai: std::collections::BTreeMap<u32, AiKey>,
     /// PT31: `aiframes`' window, its first frame and its length: every
@@ -543,6 +547,8 @@ impl OracleScript {
             ai_rows: Vec::new(),
             contacts: Vec::new(),
             next_contact: 0,
+            rocks: Vec::new(),
+            next_rock: 0,
             last_ai: std::collections::BTreeMap::new(),
             ai_frames: (0, 0),
             ai: Vec::new(),
@@ -701,6 +707,19 @@ impl OracleScript {
         self.contacts = contacts.into_iter().filter(|(n, _)| *n >= next).collect();
     }
 
+    /// The world's kept field rocks ([`World::oracle_rocks`]); those not
+    /// yet written become `rock` records with the next `ai` records, inside
+    /// the aiframes window or not (a cube fills before its ships reach it).
+    ///
+    /// [`World::oracle_rocks`]: game_sim::object::World
+    pub fn set_rocks(
+        &mut self,
+        rocks: impl IntoIterator<Item = (u64, game_sim::object::world::OracleRock)>,
+    ) {
+        let next = self.next_rock;
+        self.rocks = rocks.into_iter().filter(|(n, _)| *n >= next).collect();
+    }
+
     /// `ai.jsonl`'s lines.
     #[must_use]
     pub fn ai(&self) -> &[String] {
@@ -795,7 +814,19 @@ impl OracleScript {
             j.end_array();
             self.ai.push(j.finish());
         }
-        // Port only: the physics contacts since the last records, inside
+        // The field rocks made since the last records (PT57).
+        let rocks = std::mem::take(&mut self.rocks);
+        if let Some((last, _)) = rocks.last() {
+            self.next_rock = last + 1;
+        }
+        for (_, r) in rocks {
+            let mut j = self.head("rock");
+            j.uint("id", r.id)
+                .uint("asteroid_id", r.asteroid_id)
+                .float_array("pos", &[r.position.x, r.position.y, r.position.z]);
+            self.ai.push(j.finish());
+        }
+        // The physics contacts since the last records, inside
         // the aiframes window (o1b's wave at its launch base).
         let contacts = std::mem::take(&mut self.contacts);
         if let Some((last, _)) = contacts.last() {
@@ -1339,6 +1370,36 @@ mod tests {
         assert!(
             collide[0]
                 .contains(r#""a":11,"b":7,"free_a":false,"free_b":true,"part_a":1,"part_b":2"#)
+        );
+    }
+
+    #[test]
+    fn rocks_are_written_once_outside_the_window_too() {
+        use game_sim::object::world::OracleRock;
+        let r = |id| OracleRock {
+            id,
+            asteroid_id: 5,
+            ..OracleRock::default()
+        };
+        let mut s = OracleScript::start("aiframes 30 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let kept = [(0, r(20)), (1, r(21))];
+        for frame in 0..=4 {
+            let seen: &[(u64, OracleRock)] = if frame < 3 { &kept[..1] } else { &kept };
+            s.set_rocks(seen.iter().copied());
+            s.frame_tick(&mut host);
+        }
+        let rocks: Vec<&String> = s.ai().iter().filter(|l| l.contains("\"rock\"")).collect();
+        assert_eq!(rocks.len(), 2, "{rocks:?}");
+        assert!(
+            rocks[0].contains(r#""id":20,"asteroid_id":5"#),
+            "{}",
+            rocks[0]
+        );
+        assert!(
+            rocks[1].contains(r#""id":21,"asteroid_id":5"#),
+            "{}",
+            rocks[1]
         );
     }
 
