@@ -7,6 +7,7 @@
 
 // The include order of the PhySys translation units (oracle_sim_hooks.cpp).
 #include "common_physys.h"
+#include "common_timing.h"        // Timing::GetGlobalTime (OracleAiNoteLaneEvent)
 #include "common_cobject.h"
 #include "common_iface.h"
 #include "common_newchar.h"        // IStateGraph, pub::StateGraph::LoadFromFile / Free
@@ -25,6 +26,9 @@
 #include "common_cequip.h"         // CELauncher (OracleAiLauncherBarrel)
 #include "common_cequip_internal.h" // CmnCequip::InstanceRelative (OracleAiTurretGeometry)
 
+#include <cmath>
+#include <array>
+#include <map>
 #include <cstring>
 #include <new>
 
@@ -778,6 +782,121 @@ bool __cdecl OracleAiReadManager(IBehaviorManager const* Manager, FOracleAiManag
         else
             OracleAiReadItl(*static_cast<InstantTradeLaneBehavior const*>(static_cast<Behavior const*>(B)),
                             Out.Behavior);
+    }
+    return true;
+}
+
+namespace
+{
+// PT53: each manager's last type-4 event time (OracleAiNoteLaneEvent).
+std::map<IBehaviorManager const*, double> G_OracleLaneEventTimes;
+// PT53: each manager's last type-4 event source, and the source of the coming one.
+std::map<IBehaviorManager const*, int> G_OracleLaneSources;
+int G_OracleLaneSource = 0;
+}
+
+void __cdecl OracleAiSetLaneSource(int Source)
+{
+    G_OracleLaneSource = Source;
+}
+
+void __cdecl OracleAiNoteLaneEvent(IBehaviorManager const* Manager)
+{
+    G_OracleLaneEventTimes[Manager] = Timing::GetGlobalTime();
+    G_OracleLaneSources[Manager] = G_OracleLaneSource;
+    G_OracleLaneSource = 0;
+}
+
+namespace
+{
+// PT53: each manager's dirty-setter call counts (OracleAiNoteDirty).
+std::map<IBehaviorManager const*, std::array<int, 8>> G_OracleDirtyCalls;
+}
+
+namespace
+{
+// PT53: each manager's last case-0 notification run (OracleAiNoteNotify).
+std::map<IBehaviorManager const*, std::array<int, 2>> G_OracleNotify;
+}
+
+void __cdecl OracleAiNoteNotify(IBehaviorManager const* Manager, int Pending, int Result)
+{
+    G_OracleNotify[Manager] = {Pending, Result};
+}
+
+void __cdecl OracleAiNoteDirty(IBehaviorManager const* Manager, int Which)
+{
+    if (Which >= 0 && Which < 8)
+        ++G_OracleDirtyCalls[Manager][Which];
+}
+
+bool __cdecl OracleAiReadFollower(IBehaviorManager const* Manager, FOracleAiFollower& Out)
+{
+    std::memset(&Out, 0, sizeof(Out));
+    Out.DockMode = -1;
+    Out.NotifyPending = -1;
+    Out.NotifyResult = -1;
+    if (Manager == nullptr || Manager->Sys == nullptr)
+        return false;
+    SystemManager const* const Sys = Manager->Sys;
+    FGunConvergenceStateBlock const& Block = Sys->GunConvergenceStateBytes;
+    Out.OrderObjectId = Block.OrderObjectId;
+    Out.OrderSecondObjectId = Block.OrderSecondObjectId;
+    Out.bOrderPending = Block.bOrderPending;
+    Out.bOrderCommitDirectly = Block.bOrderCommitDirectly;
+    Out.OrderLaneParam = Block.OrderLaneParam;
+    Out.Flags1c8 = Manager->Flags1c8;
+    Out.AttackState = Sys->Targeting.AttackState;
+    Out.bCommitted = Sys->Targeting.bCommitted ? 1 : 0;
+    Out.bLeaderIdleFormation = Block.bLeaderIdleFormation;
+    int const Current = Manager->CurrentBehaviorIndex;
+    if ((Current == 10 || Current == 17) && Manager->BehaviorDispatchTable[Current] != nullptr)
+    {
+        BaseFollowerBehavior const* const Follower = static_cast<BaseFollowerBehavior const*>(
+            static_cast<Behavior const*>(Manager->BehaviorDispatchTable[Current]));
+        Out.Flags[0] = Follower->Flag280;
+        Out.Flags[1] = Follower->Flag281;
+        Out.Flags[2] = Follower->Flag282;
+        Out.Flags[3] = Follower->Flag283;
+        Out.Flags[4] = Follower->Flag284;
+        Out.FollowerResult = Follower->UpdateResult;
+    }
+    std::map<IBehaviorManager const*, double>::const_iterator const Lane = G_OracleLaneEventTimes.find(Manager);
+    if (Lane != G_OracleLaneEventTimes.end())
+        Out.LaneEventTime = Lane->second;
+    std::map<IBehaviorManager const*, std::array<int, 8>>::const_iterator const Dirty =
+        G_OracleDirtyCalls.find(Manager);
+    for (int i = 0; i < 8; ++i)
+        Out.DirtyCalls[i] = Dirty != G_OracleDirtyCalls.end() ? Dirty->second[i] : 0;
+    Out.DirtyCalls[8] = Manager->BehaviorDirty;
+    std::map<IBehaviorManager const*, std::array<int, 2>>::const_iterator const Notify =
+        G_OracleNotify.find(Manager);
+    std::map<IBehaviorManager const*, int>::const_iterator const Source = G_OracleLaneSources.find(Manager);
+    Out.LaneSource = Source != G_OracleLaneSources.end() ? Source->second : 0;
+    Out.NotifyPending = Notify != G_OracleNotify.end() ? Notify->second[0] : -1;
+    Out.NotifyResult = Notify != G_OracleNotify.end() ? Notify->second[1] : -1;
+    if (Manager->BehaviorDispatchTable[7] != nullptr)
+        Out.DockMode = static_cast<DockBehavior const*>(
+                           static_cast<Behavior const*>(Manager->BehaviorDispatchTable[7]))
+                           ->ModeState320;
+    IObjInspect const* const Candidate = Sys->Timers.FindVerifiedObject(&Out.OrderObjectId);
+    IObjRW const* const Own = (Manager->WatchablePtr != nullptr)
+                                  ? ObjRwFromWatchable(Manager->WatchablePtr)
+                                  : nullptr;
+    if (Candidate != nullptr && Own != nullptr)
+    {
+        float Radius = 0.0f;
+        Vector Center = {0.0f, 0.0f, 0.0f};
+        Candidate->get_physical_radius(Radius, Center);
+        float OwnRadius = 0.0f;
+        Vector OwnCenter = {0.0f, 0.0f, 0.0f};
+        Own->get_physical_radius(OwnRadius, OwnCenter);
+        // As Slot7: ((dz*dz + dx*dx) + dy*dy) on the x87 stack, then FSQRT.
+        double const Dx = static_cast<double>(OwnCenter.x) - Center.x;
+        double const Dy = static_cast<double>(OwnCenter.y) - Center.y;
+        double const Dz = static_cast<double>(OwnCenter.z) - Center.z;
+        Out.OrderDistance = static_cast<float>(std::sqrt((Dz * Dz + Dx * Dx) + Dy * Dy));
+        Out.OrderRadius = Radius;
     }
     return true;
 }

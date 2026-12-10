@@ -11,6 +11,7 @@
 #include "common_csys.h"     // Acquire3DMathEngine (CAsteroidCube::init)
 #include "x86math.h"         // I3DMathEngine::TransformMatrix / MulMatrix
 #include "x87_trig.h"        // baseline's inline FSIN / FCOS (compute_cube_orientation)
+#include "oracle_sim_hooks.h" // GOracleSimHooks.OnAsteroidMade (oracle instrumentation, PT57)
 
 #include <cmath>
 #include <cstdlib>
@@ -337,6 +338,9 @@ void CAsteroidCube::init(Vector const& PosIn, unsigned long CubeIdValue,
         NewAsteroid->open(Entry.Arch);
         Entry.Arch->create_instance(NewObj);
         NewAsteroid->init(Parms); // non-virtual CAsteroid::init, module storage
+        // Oracle instrumentation (PT57): the rock as made.
+        if (GOracleSimHooks.OnAsteroidMade != nullptr)
+            GOracleSimHooks.OnAsteroidMade(Parms.Id, Parms.AsteroidId, Parms.Pos);
 
         // Common: link the new asteroid into this cube's Asteroids
         // list (baseline's intrusive list at this+0x48/0x4c -- this port's std::list).

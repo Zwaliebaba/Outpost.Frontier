@@ -2060,6 +2060,8 @@ impl ClientReceiver {
             .and_then(|k| self.objects.get(k))
             .and_then(|o| o.handle);
         if let Some(h) = player {
+            // The oracle's `lane_src` (PT53): the client's notice.
+            world.oracle_lane_source = 3;
             world.lane_event(h, event);
         }
     }

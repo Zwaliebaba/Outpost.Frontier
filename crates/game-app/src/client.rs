@@ -3488,6 +3488,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 session.world_ref(),
                 &link.receiver.objects,
             ));
+            run.script
+                .set_contacts(session.world_ref().oracle_contacts.iter().copied());
+            run.script
+                .set_rocks(session.world_ref().oracle_rocks.iter().copied());
         }
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();

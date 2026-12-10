@@ -356,6 +356,44 @@ impl Assets {
 /// A `.sur` file's parts, by part id.
 pub type SurParts = Arc<BTreeMap<u32, SurPart>>;
 
+/// How many contacts [`World::oracle_contacts`] keeps.
+pub const ORACLE_CONTACTS_KEPT: usize = 256;
+
+/// How many field rocks [`World::oracle_rocks`] keeps.
+pub const ORACLE_ROCKS_KEPT: usize = 4096;
+
+/// A field rock as made (`CAsteroidCube`'s `CAsteroid::init`), for the
+/// oracle's `rock` records (PT57): its object id, rock id and position.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OracleRock {
+    /// The object id.
+    pub id: u32,
+    /// The rock id (`compute_asteroid_id`).
+    pub asteroid_id: u32,
+    /// The position.
+    pub position: Vector,
+}
+
+/// A physics contact as the server's collision pass saw it, for the
+/// oracle's `collide` records: each side's object id (a free part's owner),
+/// the raw body key's free-part flag, the part ids, the normal toward `a`
+/// and `a`'s velocity relative to `b`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OracleContact {
+    /// The first side's object id, its owner's for a free part.
+    pub a: u32,
+    /// The second side's.
+    pub b: u32,
+    /// Whether each side's body is a free part.
+    pub free: [bool; 2],
+    /// The parts hit.
+    pub parts: [u32; 2],
+    /// The surface normal, toward `a`.
+    pub normal: Vector,
+    /// `a`'s velocity relative to `b`.
+    pub relative_velocity: Vector,
+}
+
 /// One fire call's shooter id and each gun's result ([`World::set_fire_log`]).
 pub type FireCall = (
     u32,
@@ -371,6 +409,9 @@ pub struct World {
     ids: BTreeMap<u32, ObjHandle>,
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
+    /// The step the last [`World::step_physics`] was given (the oracle's
+    /// `ai` records, PT31).
+    pub(crate) last_physics_dt: f32,
     /// While the client destroys groups ([`World::client_destroy_groups`]):
     /// the groups whose parts go in place, as `notify(8)` reports them.
     pub(crate) in_place_sink: Option<Vec<combat::InPlaceDetach>>,
@@ -385,6 +426,23 @@ pub struct World {
     next_controller: u64,
     /// The serial of the next free part's body key.
     pub(crate) next_free_part: u32,
+    /// Not in the reference: the last physics contacts the server's
+    /// collision pass saw, numbered, for the oracle's `collide` records
+    /// (o1b's wave at its launch base). At most [`ORACLE_CONTACTS_KEPT`].
+    pub oracle_contacts: std::collections::VecDeque<(u64, OracleContact)>,
+    /// The number of the next [`World::oracle_contacts`] entry.
+    pub oracle_contact_serial: u64,
+    /// Not in the reference: the field rocks made, numbered, for the
+    /// oracle's `rock` records (PT57). At most [`ORACLE_ROCKS_KEPT`].
+    pub oracle_rocks: std::collections::VecDeque<(u64, OracleRock)>,
+    /// The number of the next [`World::oracle_rocks`] entry.
+    pub oracle_rock_serial: u64,
+    /// Not in the reference: the source of the type-4 event about to reach
+    /// a manager (`OracleAiSetLaneSource`, PT53): 1 the server's notice of
+    /// a lane entry, 2 of a lane exit, 3 the client's notice of either, 4
+    /// the player's own lane exit, 5 a leader asking out; 0 unknown.
+    /// [`World::lane_event`] keeps it with the manager and resets it.
+    pub oracle_lane_source: u8,
     id_alloc: ObjectIdAllocator,
     pub(crate) rng: CrtRand,
     pub(crate) time: f64,
@@ -536,6 +594,7 @@ impl World {
             ids: BTreeMap::new(),
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
+            last_physics_dt: 0.0,
             in_place_sink: None,
             scene,
             beam_arch,
@@ -544,6 +603,11 @@ impl World {
             controllers: BTreeMap::new(),
             next_controller: 1,
             next_free_part: 0,
+            oracle_contacts: std::collections::VecDeque::new(),
+            oracle_contact_serial: 0,
+            oracle_rocks: std::collections::VecDeque::new(),
+            oracle_rock_serial: 0,
+            oracle_lane_source: 0,
             id_alloc: ObjectIdAllocator::default(),
             rng: CrtRand::with_seed(config.seed),
             time: 0.0,

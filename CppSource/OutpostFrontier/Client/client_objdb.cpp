@@ -11,6 +11,7 @@
 #include "common_physys.h"    // GenerateCollisions / GetCollisions (the routine)
 #include "common_server.h"
 #include "common_universe.h"
+#include "oracle_mode.h"      // OracleOnClientCollision (oracle instrumentation, PT66)
 #include "menu_sound_arch.h"  // GetClientSoundListenerObject (the routine)
 #include "player_spawn.h"     // GetPlayerConnectionId (the field)
 #include "server_connect.h"   // GetLocalServerInterface (the field)
@@ -834,6 +835,19 @@ void ClientObjDb_ProcessCollisions()
     for (PhySys::CollisionEvent const* Event = Begin; Event != End; ++Event)
     {
         ++GClientCollisionEventCount;
+
+        // Oracle instrumentation (PT66, PT57): the event as the port's contact record has it.
+        {
+            CObject* const RootA = Event->ObjectA != nullptr ? GetRoot(Event->ObjectA) : nullptr;
+            CObject* const RootB = Event->ObjectB != nullptr ? GetRoot(Event->ObjectB) : nullptr;
+            FClientGameobj* const OracleA = RootA != nullptr ? ClientObjDb_FindByCObject(RootA) : nullptr;
+            FClientGameobj* const OracleB = RootB != nullptr ? ClientObjDb_FindByCObject(RootB) : nullptr;
+            OracleOnClientCollision(OracleA != nullptr ? OracleA->get_id() : 0u,
+                                    OracleB != nullptr ? OracleB->get_id() : 0u,
+                                    Event->ObjectA != RootA, Event->ObjectB != RootB,
+                                    Event->PartIdA, Event->PartIdB, Event->SurfaceNormal,
+                                    Event->RelativeVelocity);
+        }
 
         FClientGameobj* GoA = nullptr;
         unsigned short SubA = 0;

@@ -20,7 +20,8 @@
 
 #include "common_misc.h" // SinglePlayer() -- UpdateBehaviorTick's docking-target probe
 #include "common_newchar.h"
-#include "oracle_sim_hooks.h" // Oracle instrumentation (P2.3 sim)
+#include "oracle_sim_hooks.h"
+#include "oracle_ai.h" // OracleAiNoteLaneEvent (PT53) // Oracle instrumentation (P2.3 sim)
 #include "common_pub.h"
 #include "common_pathfind.h" // PathfindManager -- IBehaviorManager+0x0C
 #include "common_universe.h"
@@ -507,6 +508,7 @@ void IBehaviorManager::reset_current_behavior_direction()
     //   If non-null: create zero vector {0,0,0}, vcall+0x30(behavior, &zeroVec)
     //   Zero [ESI+0x124], [ESI+0x128], [ESI+0x12c]
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 0); // PT53 oracle instrumentation
     // no -1 test here, unlike every sibling -- with no current behavior
     // baseline reads the dword at +0x170 (TickSuppressedFlag and its padding) as the entry.
     // Очень странно, but that is baseline's read; only the loaded pointer is null-tested.
@@ -771,6 +773,7 @@ void IBehaviorManager::update_current_behavior_afterburner(bool bOn)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 1); // PT53 oracle instrumentation
     Current->set_afterburner(bOn);
 }
 
@@ -807,6 +810,7 @@ void IBehaviorManager::update_current_behavior_brake_reverse(bool bOn)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 2); // PT53 oracle instrumentation
     Current->brake_reverse(bOn);
 }
 
@@ -824,6 +828,7 @@ void IBehaviorManager::update_current_behavior_cruise(bool bOn)
     if (Pathfind != nullptr && Pathfind->IsCruiseUnobstructed())
     {
         BehaviorDirty = 1;
+        if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 3); // PT53 oracle instrumentation
         Current->set_cruise(bOn);
         return;
     }
@@ -865,6 +870,7 @@ void IBehaviorManager::update_current_behavior_direction(Vector const& Dir)
     {
         Behavior* const BehaviorObj = BehaviorDispatchTable[CurrentBehaviorIndex];
         BehaviorDirty = 1;   // , stored before the CameraLevelStatus branch
+        if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 4); // PT53 oracle instrumentation
 
         if (CameraLevelStatus != 1 || LevelCameraFlag == 0)
         {
@@ -989,6 +995,7 @@ void IBehaviorManager::update_current_behavior_slide_strafe_burst(StrafeDir Dir)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 5); // PT53 oracle instrumentation
     Current->slide_strafe_burst(Dir);
 }
 
@@ -1006,6 +1013,7 @@ void IBehaviorManager::update_current_behavior_throttle(float Throttle)
     if (Current == nullptr)
         return;
     BehaviorDirty = 1;
+    if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(this, 6); // PT53 oracle instrumentation
     Current->set_throttle(Throttle);
 }
 
@@ -1297,6 +1305,7 @@ void IBehaviorManager::InsertNotification(IObjRW* Target, unsigned Extra, float 
     switch (Extra)
     {
     case 0:
+        if (GOracleSimHooks.bFixedClock) OracleAiNoteDirty(Mgr, 7); // PT53 oracle instrumentation
         // caseD_0 (Common): only when the target
         // manager's own CurrentBehaviorIndex == 0xa, call `[Mgr+0x19c]`'s vtable
         // slot +0x1c with no arguments, then fall through into case 1 exactly
@@ -1308,7 +1317,10 @@ void IBehaviorManager::InsertNotification(IObjRW* Target, unsigned Extra, float 
         // virtual call, not a raw dispatch into an unidentified class.
         if (Mgr->CurrentBehaviorIndex == 0xa && Mgr->BehaviorDispatchTable[0xa] != nullptr)
         {
-            Mgr->BehaviorDispatchTable[0xa]->Slot7();
+            // PT53 oracle instrumentation: the order's pending flag as the Slot7 starts.
+            int const OraclePending = Mgr->Sys->GunConvergenceStateBytes.bOrderPending;
+            int const OracleResult = Mgr->BehaviorDispatchTable[0xa]->Slot7();
+            if (GOracleSimHooks.bFixedClock) OracleAiNoteNotify(Mgr, OraclePending, OracleResult);
         }
         [[fallthrough]];
     case 1:
@@ -2309,6 +2321,9 @@ void IBehaviorManager::Slot00(FBehaviorManagerEvent const* Event)
 
     case 4:
     {
+        // Oracle instrumentation (PT53): the time the lane event reached this manager.
+        if (GOracleSimHooks.bFixedClock)
+            OracleAiNoteLaneEvent(this);
         // . the routine(Rec) returns the record's watched object (already
         // -8 adjusted) or 0; its get_id() == [Data+0xc] -> the routine(Rec, byte [Data],
         // [Data+0x10], [Data+0x14], byte [Data+2], [Data+4]). Then, unconditionally, the

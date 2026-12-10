@@ -122,6 +122,7 @@
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
 #include "common_cobject.h"        // CEqObj (the fire command)
 #include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
+#include "common_pathfind.h"       // PathfindManager (the ai records' override record)
 #include "player_behavior.h"       // GetPlayerObjRW (the fire command)
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
 #include "win3d.h"
@@ -136,6 +137,8 @@
 #include "scenescript_iface.h"     // IScriptEngine::Slot19GetClock (the roomview command's clocks)
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
 #include "oracle_ai.h"             // OracleAiReadManager (the ai records)
+#include "common_physys.h"         // PhySys::GetDamping (the ai records)
+#include "common_ivp_real_object.h" // IVP_Real_Object::core (the ai records' push sums)
 #include "oracle_particlefx.h"     // the particle module's draw hook (the pfxdraw records)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
@@ -158,6 +161,12 @@
 #include <windows.h>
 #include <intrin.h>
 #include <tlhelp32.h>
+
+// space_state.cpp: the step the last space frame handed PhySys::Update (the ai records' dt).
+extern float G_OraclePhysicsDt;
+// space_state.cpp: the number of PhySys::Update calls the space frames made (the ai records'
+// push sums restart at each).
+extern unsigned G_OraclePhysicsSteps;
 
 // hud_element_list.cpp: HudElementListRender's calls since the last "hudgate" record.
 extern int G_OracleHudRenders;
@@ -214,6 +223,10 @@ namespace
         FILE* Files[kOracleStreamCount];
         CRITICAL_SECTION Lock;
         unsigned Frame;
+        // PT31: aiframes' window, in frames: every frame from AiFramesFrom for AiFramesCount
+        // frames writes every ship's ai record.
+        unsigned AiFramesFrom;
+        unsigned AiFramesCount;
         volatile LONG IClientSeq;
 
         std::vector<std::string> Script;
@@ -1251,6 +1264,19 @@ namespace
             WriteRoomView(Rest);
             return true;
         }
+        // PT31: `aiframes <from> <count>`: the ai records of every frame from frame <from> for
+        // <count> frames, not only every 15th and the changes.
+        if (Command == "aiframes")
+        {
+            std::string Count;
+            std::string const From = FirstWord(Rest, &Count);
+            if (!ParseUnsigned(From, &G.AiFramesFrom) || !ParseUnsigned(Count, &G.AiFramesCount))
+            {
+                *Note = "usage: aiframes <from> <count>";
+                return false;
+            }
+            return true;
+        }
         if (Command == "objview")
         {
             WriteObjView(Rest);
@@ -1762,6 +1788,56 @@ namespace
     }
 }
 
+namespace
+{
+// PT31: the pushes each IVP core took (push_core_linear, push_core_angular_ws and
+// push_core_angular_cs, GOracleSimHooks.OnCorePush) since the last PhySys::Update of a space
+// frame began: their number, and Direction * Magnitude summed in double per kind. A core's sums
+// restart when G_OraclePhysicsSteps moved on since its last push. OracleAi writes them.
+struct FOraclePushSums
+{
+    unsigned Step;
+    unsigned Count;
+    double Sums[3][3];
+};
+std::map<IVP_Core const*, FOraclePushSums> G_OraclePushSums;
+
+void __cdecl OracleOnCorePush(IVP_Core* Core, int Kind, Vector const* Direction, float Magnitude)
+{
+    if (Kind < 0 || Kind > 2)
+        return;
+    FOraclePushSums& Sums = G_OraclePushSums[Core];
+    if (Sums.Count == 0u || Sums.Step != G_OraclePhysicsSteps)
+    {
+        memset(&Sums, 0, sizeof(Sums));
+        Sums.Step = G_OraclePhysicsSteps;
+    }
+    ++Sums.Count;
+    Sums.Sums[Kind][0] += (double)(Direction->x) * Magnitude;
+    Sums.Sums[Kind][1] += (double)(Direction->y) * Magnitude;
+    Sums.Sums[Kind][2] += (double)(Direction->z) * Magnitude;
+}
+
+// The sums of a ship's core for the current step, zero without a body or a push in it.
+FOraclePushSums OracleReadPushSums(CObject const* Object)
+{
+    FOraclePushSums Out = {};
+    if (Object->BodyPtr == nullptr)
+        return Out;
+    std::map<IVP_Core const*, FOraclePushSums>::const_iterator const It =
+        G_OraclePushSums.find(Object->BodyPtr->core);
+    if (It != G_OraclePushSums.end() && It->second.Step == G_OraclePhysicsSteps)
+        Out = It->second;
+    return Out;
+}
+}
+
+namespace
+{
+    // Defined with the ai records (PT57's `rock` records).
+    void __cdecl OracleOnAsteroidMade(unsigned int ObjectId, unsigned long AsteroidId, Vector const& Pos);
+}
+
 void OracleSeedRandom()
 {
     if (!G.bActive)
@@ -1774,11 +1850,15 @@ void OracleSeedRandom()
     // fixed frame to the server time instead of the real clock's delta, IServerImpl::Startup
     // seeds rand() from StartupSeed instead of timeGetTime() (twice, as for the harness), and
     // the server's damage times read ClockSeconds (server_gameobject.cpp). The hooks' callbacks
-    // stay null. OracleFrameTick advances ClockSeconds.
+    // stay null but OnCorePush. OracleFrameTick advances ClockSeconds.
     GOracleSimHooks.bFixedClock = true;
     GOracleSimHooks.StartupSeed = kOracleRandSeed;
     GOracleSimHooks.FrameSeconds = kOracleFrameSeconds;
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart;
+    // PT31: the pushes into the IVP cores, for the ai records' sums.
+    GOracleSimHooks.OnCorePush = OracleOnCorePush;
+    // PT57: the field rocks as made, for the ai stream's `rock` records.
+    GOracleSimHooks.OnAsteroidMade = OracleOnAsteroidMade;
     FOracleJson J;
     Head(J, "seed");
     J.Uint("seed", kOracleRandSeed);
@@ -1931,13 +2011,55 @@ namespace
         OracleWriteRecord(kOracleServer, J.Finish());
     }
 
+    // A collision event of the client's pass (OracleOnClientCollision, PT66/PT57).
+    struct FOracleCollide
+    {
+        unsigned A;
+        unsigned B;
+        bool bFreeA;
+        bool bFreeB;
+        unsigned PartA;
+        unsigned PartB;
+        float Normal[3];
+        float RelVel[3];
+    };
+    // The events since the last ai records.
+    std::vector<FOracleCollide> GOracleCollides;
+    // A field rock as made (OnAsteroidMade, PT57).
+    struct FOracleRock
+    {
+        unsigned Id;
+        unsigned long AsteroidId;
+        float Pos[3];
+    };
+    // The rocks made since the last ai records.
+    std::vector<FOracleRock> GOracleRocks;
+
+    void __cdecl OracleOnAsteroidMade(unsigned int ObjectId, unsigned long AsteroidId, Vector const& Pos)
+    {
+        if (!G.bActive)
+            return;
+        FOracleRock R = {};
+        R.Id = ObjectId;
+        R.AsteroidId = AsteroidId;
+        R.Pos[0] = Pos.x;
+        R.Pos[1] = Pos.y;
+        R.Pos[2] = Pos.z;
+        GOracleRocks.push_back(R);
+    }
+
     // Every ship's behaviour manager as a frame begins (PT31: which behaviour, directive and
     // thrusters the NPCs fly with), one "ai" record per ship of the client's ship bucket (1)
     // with a manager, in id order, into ai.jsonl: every 15 frames, and in between when the
     // behaviour, the state graph, the directive, the in-sights target, the thrust manager's
     // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
     // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
-    // position, get_velocity and get_target's id (0 for none).
+    // position, get_velocity and get_target's id (0 for none), get_mass and PhySys::GetDamping's
+    // linear damping, the step the last space frame handed PhySys::Update, and the pushes the
+    // ship's core took in it (OracleReadPushSums: their number and the linear, world-space and
+    // core-space angular sums), and the formation follower's lane state (OracleAiReadFollower,
+    // PT53: the order, the follower's flags 280-284 and the dock behaviour's mode, the distance
+    // to the order object and its radius).
     void OracleAi()
     {
         struct FKey
@@ -1958,10 +2080,29 @@ namespace
             float Position[3];
             float Velocity[3];
             unsigned int Target;
+            float Mass;
+            float Damping;
+            FOraclePushSums Pushes;
+            float Psi[3];
+            // PT31: the core's MovementState, and TimeOfLastMotion (base, offset) with
+            // PosLastMotion, the inputs of classify_motion_state and damp_velocities' gate.
+            unsigned int MotionState;
+            float Motion[5];
+            // The pathfinder's override record (o1b's lane-ring goto): +0x214 its bits (1 a
+            // nudge direction, 2 a goal point), +0x240 its kind (1 the probe, 2 the user zone, 3
+            // the reaction, 4 an obstacle) and +0x22C the goal.
+            int PathfindFlags[2];
+            float PathfindGoal[3];
+            // The steering engine (CShip +0x230, o1b's lane-ring goto): bControllerEnabled,
+            // bActive and AxisThrottle, the inputs of its do_simulation_controller torque.
+            int SteeringFlags[2];
+            float SteerAxis[3];
+            FOracleAiFollower Follower;
         };
         static std::map<unsigned int, FKey> Last;
         static FOracleAiManager M;
-        bool const bPeriodic = (G.Frame % 15u) == 0u;
+        bool const bPeriodic = (G.Frame % 15u) == 0u ||
+                               (G.Frame >= G.AiFramesFrom && G.Frame - G.AiFramesFrom < G.AiFramesCount);
         std::vector<FRow> Rows;
         int const Kind = 1;
         for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
@@ -2004,6 +2145,37 @@ namespace
             Row.Velocity[2] = Velocity.z;
             IObjRW const* const Target = Ship->get_target();
             Row.Target = Target != nullptr ? Target->get_id() : 0u;
+            Row.Mass = Ship->get_mass();
+            Vector AngularDamping;
+            PhySys::GetDamping(Ship, Row.Damping, AngularDamping);
+            Row.Pushes = OracleReadPushSums(Ship);
+            if (Ship->BodyPtr != nullptr && Ship->BodyPtr->core != nullptr)
+            {
+                IVP_Core const* const Core = Ship->BodyPtr->core;
+                Row.Psi[0] = Core->TimeOfLastPsi.time_base;
+                Row.Psi[1] = Core->TimeOfLastPsi.time_offset;
+                Row.Psi[2] = Core->IDeltaTime;
+                Row.MotionState = Core->MovementState;
+                Row.Motion[0] = Core->TimeOfLastMotion.time_base;
+                Row.Motion[1] = Core->TimeOfLastMotion.time_offset;
+                Row.Motion[2] = Core->PosLastMotion.x;
+                Row.Motion[3] = Core->PosLastMotion.y;
+                Row.Motion[4] = Core->PosLastMotion.z;
+            }
+            if (Manager->Pathfind != nullptr)
+            {
+                Row.PathfindFlags[0] = Manager->Pathfind->Field_214;
+                Row.PathfindFlags[1] = Manager->Pathfind->Field_240;
+                Row.PathfindGoal[0] = Manager->Pathfind->Field_22C.x;
+                Row.PathfindGoal[1] = Manager->Pathfind->Field_22C.y;
+                Row.PathfindGoal[2] = Manager->Pathfind->Field_22C.z;
+            }
+            Row.SteeringFlags[0] = Ship->Steering.bControllerEnabled ? 1 : 0;
+            Row.SteeringFlags[1] = Ship->Steering.bActive ? 1 : 0;
+            Row.SteerAxis[0] = Ship->Steering.AxisThrottle.x;
+            Row.SteerAxis[1] = Ship->Steering.AxisThrottle.y;
+            Row.SteerAxis[2] = Ship->Steering.AxisThrottle.z;
+            OracleAiReadFollower(Manager, Row.Follower);
             Rows.push_back(Row);
         }
         std::sort(Rows.begin(), Rows.end(),
@@ -2032,7 +2204,98 @@ namespace
             J.FloatArray("pos", Row.Position, 3);
             J.FloatArray("vel", Row.Velocity, 3);
             J.Uint("target", Row.Target);
+            J.Float("mass", Row.Mass);
+            J.Float("damp", Row.Damping);
+            J.Float("dt", G_OraclePhysicsDt);
+            J.Uint("pushes", Row.Pushes.Count);
+            static char const* const PushNames[3] = {"push_lin", "push_ws", "push_cs"};
+            for (int Kind = 0; Kind < 3; ++Kind)
+            {
+                float const Sum[3] = {(float)(Row.Pushes.Sums[Kind][0]), (float)(Row.Pushes.Sums[Kind][1]),
+                                      (float)(Row.Pushes.Sums[Kind][2])};
+                J.FloatArray(PushNames[Kind], Sum, 3);
+            }
+            J.FloatArray("psi", Row.Psi, 3);
+            J.Uint("motion_state", Row.MotionState);
+            J.FloatArray("motion", Row.Motion, 5);
+            J.BeginArray("pathfind");
+            J.Int(nullptr, Row.PathfindFlags[0]);
+            J.Int(nullptr, Row.PathfindFlags[1]);
+            J.EndArray();
+            J.FloatArray("pf_goal", Row.PathfindGoal, 3);
+            J.BeginArray("steering");
+            J.Int(nullptr, Row.SteeringFlags[0]);
+            J.Int(nullptr, Row.SteeringFlags[1]);
+            J.EndArray();
+            J.FloatArray("steer_axis", Row.SteerAxis, 3);
+            FOracleAiFollower const& F = Row.Follower;
+            J.BeginArray("order");
+            J.Uint(nullptr, F.OrderObjectId);
+            J.Uint(nullptr, F.OrderSecondObjectId);
+            J.Uint(nullptr, static_cast<unsigned>(F.bOrderPending));
+            J.Uint(nullptr, static_cast<unsigned>(F.bOrderCommitDirectly));
+            J.Uint(nullptr, F.OrderLaneParam);
+            J.EndArray();
+            J.BeginArray("follower");
+            for (int Flag : F.Flags)
+                J.Int(nullptr, Flag);
+            J.Int(nullptr, F.DockMode);
+            J.EndArray();
+            J.Float("order_dist", F.OrderDistance);
+            J.Float("order_radius", F.OrderRadius);
+            J.BeginArray("override");
+            J.Int(nullptr, F.Flags1c8);
+            J.Int(nullptr, F.AttackState);
+            J.Int(nullptr, F.bCommitted);
+            J.Int(nullptr, F.bLeaderIdleFormation);
+            J.EndArray();
+            J.Int("follower_result", F.FollowerResult);
+            J.Double("lane_event_time", F.LaneEventTime);
+            J.BeginArray("dirty");
+            for (int Count : F.DirtyCalls)
+                J.Int(nullptr, Count);
+            J.EndArray();
+            J.Int("lane_src", F.LaneSource);
+            J.BeginArray("notify");
+            J.Int(nullptr, F.NotifyPending);
+            J.Int(nullptr, F.NotifyResult);
+            J.EndArray();
             OracleWriteRecord(kOracleAi, J.Finish());
+        }
+        // Every field rock made since the last records (not only inside the window: a cube is
+        // filled before its ships reach it).
+        std::vector<FOracleRock> Rocks;
+        Rocks.swap(GOracleRocks);
+        for (FOracleRock const& R : Rocks)
+        {
+            FOracleJson J;
+            Head(J, "rock");
+            J.Uint("id", R.Id);
+            J.Uint("asteroid_id", static_cast<unsigned>(R.AsteroidId));
+            J.FloatArray("pos", R.Pos, 3);
+            OracleWriteRecord(kOracleAi, J.Finish());
+        }
+        // The collision events the frames since the last records processed
+        // (OracleOnClientCollision), inside the aiframes window, after the ai rows, as the
+        // port writes its contacts.
+        std::vector<FOracleCollide> Contacts;
+        Contacts.swap(GOracleCollides);
+        if (G.Frame >= G.AiFramesFrom && G.Frame - G.AiFramesFrom < G.AiFramesCount)
+        {
+            for (FOracleCollide const& C : Contacts)
+            {
+                FOracleJson J;
+                Head(J, "collide");
+                J.Uint("a", C.A);
+                J.Uint("b", C.B);
+                J.Bool("free_a", C.bFreeA);
+                J.Bool("free_b", C.bFreeB);
+                J.Uint("part_a", C.PartA);
+                J.Uint("part_b", C.PartB);
+                J.FloatArray("normal", C.Normal, 3);
+                J.FloatArray("rel_vel", C.RelVel, 3);
+                OracleWriteRecord(kOracleAi, J.Finish());
+            }
         }
     }
 
@@ -2968,4 +3231,27 @@ void OracleOnRoomLoaded(RoomData const* Room)
         J.Uint("priority", Script->Priority);
         Layout(J);
     }
+}
+
+void OracleOnClientCollision(unsigned IdA, unsigned IdB, bool bFreeA, bool bFreeB, unsigned PartA,
+                             unsigned PartB, Vector const& Normal, Vector const& RelVel)
+{
+    if (!G.bActive)
+        return;
+    FOracleCollide C = {};
+    C.A = IdA;
+    C.B = IdB;
+    C.bFreeA = bFreeA;
+    C.bFreeB = bFreeB;
+    C.PartA = PartA;
+    C.PartB = PartB;
+    C.Normal[0] = Normal.x;
+    C.Normal[1] = Normal.y;
+    C.Normal[2] = Normal.z;
+    C.RelVel[0] = RelVel.x;
+    C.RelVel[1] = RelVel.y;
+    C.RelVel[2] = RelVel.z;
+    // Kept bounded, as the port keeps its last 256.
+    if (GOracleCollides.size() < 256)
+        GOracleCollides.push_back(C);
 }

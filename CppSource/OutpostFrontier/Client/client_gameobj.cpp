@@ -66,6 +66,7 @@
 #include <set>
 #include <string>
 #include <windows.h>
+#include "oracle_ai.h"             // OracleAiSetLaneSource (PT53 oracle instrumentation)
 
 namespace
 {
@@ -3945,6 +3946,7 @@ int FClientShipGameobj::stop_tradelane()
     FBehaviorManagerEvent Event;
     Event.Type = 4;
     Event.Data = &Block;
+    OracleAiSetLaneSource(4); // PT53 oracle instrumentation
     Behavior->Slot00(&Event);
 
     // IServer::StopTradelane (vt+0x1c) with the field, own id,

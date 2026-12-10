@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "oracle_ai.h"             // OracleAiSetLaneSource (PT53 oracle instrumentation)
 
 namespace
 {
@@ -992,6 +993,7 @@ namespace
         FBehaviorManagerEvent Event;
         Event.Type = 4;
         Event.Data = Block;
+        OracleAiSetLaneSource(3); // PT53 oracle instrumentation
         Behavior->Slot00(&Event);
     }
 

@@ -42,6 +42,7 @@ class RoomData;
 class NnPreferences;
 class IClient;
 class IChatClient;
+class Vector;
 
 // True when the command line held `+oracle` and the session started.
 bool OracleModeActive();
@@ -106,6 +107,13 @@ void OracleOnAsteroidFieldRead(char const* Path, FCliAsteroid const* Field, int 
 // values its file gave (those the constructor, Load or the section readers set), written after
 // the sections and before the rebuild (or with opened false when the file did not open).
 void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpened);
+
+// ClientObjDb_ProcessCollisions (PT66, PT57): one PhySys collision event of the client's pass,
+// its sides' root Gameobj ids (0 for none), whether each part is not its root (a free part),
+// the parts, the surface normal and the relative velocity. Written as `collide` records in
+// ai.jsonl after the next ai rows, inside the aiframes window, as the port writes its contacts.
+void OracleOnClientCollision(unsigned IdA, unsigned IdB, bool bFreeA, bool bFreeB, unsigned PartA,
+                             unsigned PartB, Vector const& Normal, Vector const& RelVel);
 
 // GetClientInterface / GetChatClientInterface: the logging proxy when the oracle is on,
 // otherwise Real unchanged.

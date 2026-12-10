@@ -210,6 +210,9 @@ struct FOracleSimHooks
                                        int Depth);
     // The deliveries in progress (FOracleSimDeliverScope).
     int DeliverDepth;
+    // PT57 (the client oracle's `rock` records): CAsteroidCube's field rock after CAsteroid::init,
+    // with its object id, rock id and position.
+    void(__cdecl* OnAsteroidMade)(unsigned int ObjectId, unsigned long AsteroidId, Vector const& Pos);
 };
 
 COMMON_API extern FOracleSimHooks GOracleSimHooks;

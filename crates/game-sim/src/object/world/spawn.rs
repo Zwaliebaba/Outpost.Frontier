@@ -2039,6 +2039,19 @@ impl World {
             .ok_or(SpawnError::UnknownArchetype(archetype))?;
         let mut rock = rock;
         rock.collision_group_id = system;
+        let serial = self.oracle_rock_serial;
+        self.oracle_rock_serial += 1;
+        self.oracle_rocks.push_back((
+            serial,
+            super::OracleRock {
+                id,
+                asteroid_id: rock.asteroid_id,
+                position,
+            },
+        ));
+        while self.oracle_rocks.len() > super::ORACLE_ROCKS_KEPT {
+            self.oracle_rocks.pop_front();
+        }
         let mut obj = self.base_object(
             ObjectKind::Asteroid,
             &arch.root,

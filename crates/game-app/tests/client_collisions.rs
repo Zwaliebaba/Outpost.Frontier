@@ -189,6 +189,15 @@ fn two_ships_report_each_other() {
         pairs.contains(&(a_id, b_id)) && pairs.contains(&(b_id, a_id)),
         "{pairs:?}"
     );
+    // The oracle's `collide` records read the client pass's contacts.
+    assert!(
+        world
+            .oracle_contacts
+            .iter()
+            .any(|(_, c)| { (c.a, c.b) == (a_id, b_id) || (c.a, c.b) == (b_id, a_id) }),
+        "{:?}",
+        world.oracle_contacts
+    );
 }
 
 /// D1117: the collision pass tells each side of a ship-to-ship collision

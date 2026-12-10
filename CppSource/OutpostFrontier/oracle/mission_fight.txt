@@ -22,6 +22,12 @@
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_fight.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
+# o1b's first combat split: pirates 18, 19 and 21 (behaviours 1 and 3) are equal at f255 and fly
+# differently by f270 (#744's run 48452861170), so ship 13's first hit on 21 lands at port f281
+# against C++ f280 and the later combat rolls shift (PT66, d_mostorderites); the ai and collide
+# records of every frame from f250 to f275 (aiframes) give the frame and the field.
+aiframes 250 26
+
 waitscreen menu 1 900
 wait 90
 
