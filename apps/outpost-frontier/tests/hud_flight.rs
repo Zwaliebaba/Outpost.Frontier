@@ -2992,7 +2992,23 @@ fn rt_new_game_to_m01() {
             .trim_end()
             .strip_suffix("quit")
             .expect("o1 ends with quit");
-        // `RT_PLAN` (`block:target:maneuver/maneuver;...`, by first block):
+        // `RT_PLAN` (`block:target:maneuver/maneuver;...`, by first block;
+        // a target `-` ends the select phase before it). Mission 1 to
+        // M01B's SUCCEED (f67570 on main at 6a6eaf25d; the `#` ids are the
+        // session's spawn order and move with its timing, so check the
+        // `PLAYER` lines when they do): Goto then Dock at
+        // he01_Trade_Lane_Ring_146 from block 0; formation on transport1
+        // (`#96`) from 60; dock at he01_02_dock_ring from 140; at 166 the
+        // raw lines `waitscreen room 2758929350 9000`, `clickat
+        // MissionCloseButton`, `clickat ButtonControl1`, `clickat
+        // RoomControl2`, `waitscreen client 8 1800`, `clickat
+        // NavMapContinueButton` (Pittsburgh's launch and M01B's briefing);
+        // formation on gmg_leader (`#116`) from 170; `-` at 375; raw
+        // `clickat text:Mission Waypoint` and `command USER_MANEUVER_GOTO`
+        // every 10 blocks from 377 to 587 (the nav markers); formation on
+        // King (`#115`) from 592, with raw `destroy lbl_launch_host` and
+        // `destroy base_pirate` every 5 blocks from 596; Goto he01_02 from
+        // 728 (the debrief). `RT_EXTEND=1200 RT_MAX=110000`.
         // from its block on, every fifth block the player selects the
         // phase's target (a nickname or `#<id>`) and runs its next
         // maneuver, a player's way through the mission (to a trade lane, a
@@ -3021,7 +3037,7 @@ fn rt_new_game_to_m01() {
                     .collect();
                 let phase = plan.iter().rev().find(|(b, ..)| *b <= i);
                 let d = match phase {
-                    Some((b, target, acts)) if (i - b) % 5 == 0 => {
+                    Some((b, target, acts)) if target != "-" && (i - b) % 5 == 0 => {
                         let act = &acts[((i - b) as usize / 5) % acts.len()];
                         format!("select {target}\nwait 2\ncommand {act}\n")
                     }
