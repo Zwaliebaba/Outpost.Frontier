@@ -435,6 +435,11 @@ pub struct World {
     /// `GAvoidIndexTableShuffled`: the first obstacle probe of the process
     /// has drawn its 50 `rand()` values.
     pub(crate) avoid_table_shuffled: bool,
+    /// While an object's behaviour tick runs from its update
+    /// ([`World::update_object_hooked`]): the notifications its manager
+    /// queued for other ships, delivered after the tick's server requests
+    /// (PT53, D730).
+    pub(crate) deferred_outbox: Option<Vec<crate::ai::manager::NotificationOut>>,
     /// Each loaded system's solar partition (`StarSystem::Spatial`), by
     /// system.
     solar_partitions: BTreeMap<u32, SolarPartition>,
@@ -589,6 +594,7 @@ impl World {
             content_answer: None,
             behavior_managers: BTreeMap::new(),
             avoid_table_shuffled: false,
+            deferred_outbox: None,
             solar_partitions: BTreeMap::new(),
             vibes,
             strings,

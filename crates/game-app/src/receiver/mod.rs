@@ -1372,6 +1372,8 @@ impl ClientReceiver {
         }
         // `RequestLand` with a dock: `Action_Land` on the ship (the shared
         // world's), then the axis throttle zeroed.
+        let shared = world.is_some();
+        let mut landing = false;
         if let (Some(Some(dock_handle)), Some(ship), Some(w)) = (dock, ship_handle, world) {
             w.land(ship, dock_handle);
             let _ = w.command(
@@ -1380,11 +1382,22 @@ impl ClientReceiver {
             );
             if w.land_state(ship).is_some() {
                 self.lands.push((info.field_00, is_player));
+                landing = true;
             }
             // The player's view: the dock's "HPDockCam" 'A' hardpoint.
             if is_player {
                 self.docking_camera = Some(w.hardpoint_world(dock_handle, b"HPDockCamA"));
             }
+        }
+        // The player's landing at a dock found its ship or its dock gone
+        // from the shared world: the server's unload of the system the
+        // player left took them first (D613), where the C++ client keeps
+        // its `CObject`s and runs `Action_Land` on them. No landing can
+        // run, so the player's ship asks for the land's base at once, as a
+        // land without a dock does (PT60, D2043).
+        if shared && is_player && dock.is_some() && !landing {
+            self.request_land(false, true, info.field_08);
+            return;
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
@@ -3651,6 +3664,28 @@ mod tests {
         // Without a world there is no landing or docking camera to ask for.
         assert!(r.unported_effects.is_empty());
         assert_eq!(r.docking_camera, None);
+    }
+
+    /// PT60: in single player the server's unload of the system the
+    /// player docked out of takes the ship (and the dock) from the shared
+    /// world before the land arrives (D613); with no landing to run, the
+    /// player's ship asks for the land's base at once (D2043).
+    #[test]
+    fn the_players_ship_gone_from_the_shared_world_asks_for_the_lands_base() {
+        let mut r = landing_receiver(11);
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let m = Land {
+            field_00: 11,
+            field_04: 11,
+            field_08: 0xabdd_ef44,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        assert!(r.lands.is_empty(), "no landing to run");
+        assert_eq!(r.player.pending_land_base, 0xabdd_ef44);
+        assert_eq!(r.player.fade_immediate, Some(1.0));
     }
 
     #[test]

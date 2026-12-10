@@ -3825,6 +3825,28 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let interface = &mut self.interface;
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
+            // `HUD_Maneuvers::OnResult` runs inside the delivery of its
+            // `RequestReturned` (the player's ship's request callback): its
+            // `SetManeuver` goes before the server's frame, as the
+            // reference's RPC pump sends it (PT63).
+            if !link.receiver.player.hud_request.answers.is_empty()
+                && let Some(ui) = interface.ui()
+            {
+                let ship = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)
+                    .and_then(|(_, o)| o.handle);
+                let packets = crate::hud::apply_request_answers(
+                    ui,
+                    s.world(),
+                    ship,
+                    &mut link.receiver.player.hud_request,
+                );
+                for message in packets {
+                    link.send(message);
+                }
+            }
             // `RpcClientPump`'s handlers draw inside the delivery, before
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space {
@@ -4723,6 +4745,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 player,
             });
         }
+        // `StarSysLeave(nullptr)`'s `ClientObjDb_ClearExcept` with no
+        // player kept (`star_sys.cpp:913`): every client object goes with
+        // the space state, so a later launch's records (the player's ship
+        // under the same id among them) are the only ones (PT59).
+        if let Some(link) = cx.core.link.as_mut() {
+            link.receiver.objects.clear_except(&[]);
+        }
         // The asteroid fields and the sound and voice preloads go with the
         // system (`StarSysLeave`).
         cx.core.entry_fields.clear();
@@ -5272,6 +5301,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             } else {
                 app.nebula_update_note = None;
                 app.fields_note = None;
+            }
+            // PT10: the danger scan's `musicscan` session record.
+            if let Some(note) = app.music_scan_note.take()
+                && let Some(run) = core.oracle.as_mut()
+            {
+                run.script
+                    .note_music_scan(note.scans, note.hostile, note.danger, note.state);
             }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435); the jump arm
