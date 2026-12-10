@@ -574,6 +574,48 @@ fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'
     app.dust_note = Some((transform, app.dust_detail, app.dust_background));
 }
 
+/// `StarSysUpdate`'s asteroid fields after its nebulae
+/// (`CliAsteroidUpdateFields`, P5.8, PT75): the dynamic asteroids about
+/// the active camera, from the client's shared `rand` (the objects'
+/// generator, linked to it, taken for the update and put back).
+fn star_sys_asteroids<T>(
+    app: &SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    ship: Option<game_sim::object::ObjHandle>,
+    fields: &mut crate::environment::entry::EntryFields,
+    dt: f32,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let player_in_lane = ship.is_some_and(|h| {
+        world
+            .get(h)
+            .is_some_and(|o| o.kind == game_sim::object::ObjectKind::Ship)
+            && world.is_using_tradelane(h)
+    });
+    let frame = crate::environment::dynamic_asteroids::FieldsFrame {
+        camera_pos: camera.camera.world_pos.to_words(),
+        camera_orientation: camera.camera.world.to_words(),
+        cut: camera.cut,
+        dt,
+        player_in_lane,
+        system: app.system,
+    };
+    let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+    crate::environment::dynamic_asteroids::update_fields(
+        &mut fields.fields,
+        app.asteroid_options,
+        &frame,
+        world,
+        &mut rng,
+    );
+    link.receiver.objects.rand = rng;
+}
+
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
@@ -1188,6 +1230,9 @@ pub struct SpaceApp {
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
     pub field_options: FieldOptions,
+    /// `ASTEROIDS`, `[OBJECTS]` and `DYN_ASTEROIDS`, which the client
+    /// state reads from the game options each frame.
+    pub asteroid_options: crate::environment::dynamic_asteroids::AsteroidOptions,
     /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
     /// less 1000, at least 0; 20000 without one).
     pub draw_range: f32,
@@ -1323,6 +1368,7 @@ impl SpaceApp {
                 effects: true,
                 nebula: true,
             },
+            asteroid_options: crate::environment::dynamic_asteroids::AsteroidOptions::default(),
             draw_range: 20_000.0,
             space_color: SPACE_COLOR,
             clear_color: SPACE_COLOR,
@@ -1829,6 +1875,7 @@ where
         star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, dt);
+        star_sys_asteroids(app, link, world, ship, fields, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
         world: &mut *world,

@@ -152,6 +152,14 @@ pub struct ClientAsteroidField {
     pub file: AsteroidFieldFile,
     /// The billboard block, when the file has `[AsteroidBillboards]`.
     pub billboards: Option<BillboardBlock>,
+    /// The common field's exclusion manager (`ExclusionMgr`), with the
+    /// dynamic asteroids' distance `CliAsteroidApplyDetail` sets.
+    pub exclusion: Option<game_sim::data::zone::exclusion::AsteroidExclusionZoneMgr>,
+    /// `+0xd8`, the exclusion sort's timer: 100 from the constructor, so
+    /// the first update sorts.
+    pub exclusion_timer: f32,
+    /// Each `[DynamicAsteroids]`'s manager, in the file's order.
+    pub dynamic: Vec<super::dynamic_asteroids::DynamicAsteroidManager>,
 }
 
 /// What the fields of one system entry share: the world's data source and
@@ -219,11 +227,34 @@ impl ClientAsteroidField {
             let far = (f64::from(file.field.cube_size) * 1.25 + f64::from(fill)) as f32;
             block.set_fade_planes(fill, far);
         }
+        // `CliAsteroidApplyDetail`'s setters: the dynamic asteroids'
+        // exclusion distance, 100.
+        let mut exclusion = common.exclusion;
+        if let Some(mgr) = exclusion.as_mut() {
+            mgr.set_max_dynamicasteroid_exclusion_distance(100.0);
+        }
+        let dynamic = file
+            .dynamic
+            .iter()
+            .map(|d| {
+                super::dynamic_asteroids::DynamicAsteroidManager::new(
+                    d.clone(),
+                    detail,
+                    cx.world,
+                    &cx.universe,
+                    cx.system,
+                    zone,
+                )
+            })
+            .collect();
         Some(ClientAsteroidField {
             path: path.to_vec(),
             zone,
             file,
             billboards,
+            exclusion,
+            exclusion_timer: 100.0,
+            dynamic,
         })
     }
 }
