@@ -5361,6 +5361,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .jumps
                 .player_in_tunnel(link.receiver.player.character_id)
                 .is_some();
+            // `SelectFieldControllers` as the draw begins (PT77).
+            space_state::select_draw_fields(app, in_tunnel);
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
