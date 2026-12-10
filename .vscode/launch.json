@@ -10,6 +10,16 @@
       "cwd": "${workspaceFolder}/outdir",
       "console": "integratedTerminal",
       "preLaunchTask": "Build OutpostFrontier with assets (Debug)"
-    }
+    },
+       {
+      "name": "OutpostFrontier (release)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/x86_64-pc-windows-msvc/release/OutpostFrontier.exe",
+      "args": ["-W"],
+      "cwd": "${workspaceFolder}/outdir",
+      "console": "integratedTerminal",
+      "preLaunchTask": "Build OutpostFrontier with assets (Release)"
+    } 
   ]
 }

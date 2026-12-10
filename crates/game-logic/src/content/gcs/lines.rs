@@ -155,11 +155,13 @@ impl Line {
 
 /// `rand() / 32768 != 0`, the test every constructor but a few makes: the
 /// CRT's 15-bit `rand()` makes it 0, so it only draws.
+#[track_caller]
 fn rand_skips(cx: &mut Cx<'_>) -> bool {
     cx.world.rng().rand() / 32768 != 0
 }
 
 /// `(rand() * 2) / 32768`: 0 or 1.
+#[track_caller]
 pub fn rand_pick2(cx: &mut Cx<'_>) -> i32 {
     cx.world.rng().rand() * 2 / 32768
 }
