@@ -1052,6 +1052,23 @@ impl World {
         self.find(id).is_some_and(|h| self.hand_over.contains(&h))
     }
 
+    /// The client received the destroy of the object with id `id` that is
+    /// to be handed over at the next reap (O64): the hand-over is made now,
+    /// as `SendServerDestroyObject`'s `connect(GetClientObjDb())` takes the
+    /// object at the packet's receipt, and its new handle answered. A
+    /// destroy made outside the server's tick (the oracle's `destroy`)
+    /// reaches the client's pump before the reap. None for an object not
+    /// being handed over.
+    pub fn hand_over_for_client(&mut self, id: u32) -> Option<ObjHandle> {
+        let h = self.find(id).filter(|h| self.hand_over.contains(h))?;
+        if !self.objects.get(h).is_some_and(|o| o.dead) {
+            return None;
+        }
+        self.hand_over.remove(&h);
+        self.hand_over_now(h);
+        self.held_handle(id)
+    }
+
     /// The new handle of the object held for the client with id `id`
     /// (O64); none for an object not held.
     #[must_use]

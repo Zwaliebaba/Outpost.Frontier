@@ -657,12 +657,14 @@ fn spawn_container(world: &mut World, system: u32, crate_arch: u32, at: Vector) 
 }
 
 /// A death the server announces after its step's reap (a mission's
-/// `Act_Destroy`, M01A's four at f11391): the object is only marked for
-/// the hand-over (O64) when the client handles the destroy, so the death
-/// waits, and it is queued with the held handle once the next reap hands
-/// the object over (D2040).
+/// `Act_Destroy`, M01A's four at f11391, or the oracle's `destroy` outside
+/// the tick): the object is only marked for the hand-over (O64) when the
+/// client's pump handles the destroy, so the pump has the world hand it
+/// over at once, as the reference's `connect(GetClientObjDb())` takes it at
+/// the packet's receipt, and the death is queued with the held handle in
+/// the packet's frame (D2040).
 #[test]
-fn a_destroy_before_the_hand_over_waits_for_it() {
+fn a_destroy_before_the_hand_over_is_handed_over_at_its_receipt() {
     use game_app::receiver::ClientReceiver;
     use game_sim::protocol::ToClient;
     use game_sim::protocol::to_client::DestroyObject;
@@ -720,14 +722,10 @@ fn a_destroy_before_the_hand_over_waits_for_it() {
     r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
     assert!(r.deaths.is_empty(), "nothing held yet");
     assert_eq!(r.pending_deaths.len(), 1);
-    r.resolve_pending_deaths(&world);
-    assert!(
-        r.deaths.is_empty() && r.pending_deaths.len() == 1,
-        "still waiting"
-    );
-    // The next tick's reap hands it over.
-    world.reap();
-    r.resolve_pending_deaths(&world);
+    // The client's pump takes it at the packet's receipt, as the
+    // reference's `connect(GetClientObjDb())` does, before the reap.
+    r.resolve_pending_deaths(&mut world);
+    assert!(!world.handing_over(id));
     let held = world.held_handle(id).expect("held");
     assert_eq!(r.deaths.len(), 1);
     assert_eq!((r.deaths[0].id, r.deaths[0].destroy_type), (id, 1));

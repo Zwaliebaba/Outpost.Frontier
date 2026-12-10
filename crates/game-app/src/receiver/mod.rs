@@ -2501,14 +2501,18 @@ impl ClientReceiver {
         }
     }
 
-    /// The pending deaths whose object the world now holds (the server's
-    /// reap handed it over) go to [`Self::deaths`] with the held handle;
-    /// one whose object is neither held nor waiting any more is dropped
-    /// (D2040).
-    pub fn resolve_pending_deaths(&mut self, world: &World) {
+    /// The pending deaths whose object the world holds (the server's reap
+    /// handed it over, or the world hands it over now: the reference takes
+    /// it at the packet's receipt, D2040) go to [`Self::deaths`] with the
+    /// held handle; one whose object is neither held nor waiting any more
+    /// is dropped.
+    pub fn resolve_pending_deaths(&mut self, world: &mut World) {
         let pending = std::mem::take(&mut self.pending_deaths);
         for (id, destroy_type, key) in pending {
-            if let Some(held) = world.held_handle(id) {
+            let held = world
+                .held_handle(id)
+                .or_else(|| world.hand_over_for_client(id));
+            if let Some(held) = held {
                 if let Some(o) = self.objects.get_mut(key) {
                     o.handle = Some(held);
                     self.deaths.push(crate::destruction::Death {
