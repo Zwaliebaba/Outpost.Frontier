@@ -21,7 +21,9 @@ use crate::audio::client::config::{ListenerSetting, SoundOptions};
 use crate::audio::client::source::ArchRef;
 #[cfg(windows)]
 use crate::audio::client::streamed::ClientStreamer;
-use crate::audio::client::{ClientSound, PlayKey, SoundDevice, SoundEnv, SourceKey, WavFiles};
+use crate::audio::client::{
+    ClientSound, ListenerPose, PlayKey, SoundDevice, SoundEnv, SourceKey, WavFiles,
+};
 use crate::audio::listener::Listener;
 use crate::audio::mixer::{Archetype, ArchetypeId, Emitter, VoiceBackend, VoiceId};
 use crate::audio::reverb::{EaxState, reverb_parameters};
@@ -623,6 +625,13 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// The sound manager's listener (`GetListenerPosition` and the rest,
+    /// as stored: Z scaled by the handedness).
+    #[must_use]
+    pub fn sound_listener(&self) -> Listener {
+        self.mixer.listener
+    }
+
     /// The sources of the client's playing list.
     #[must_use]
     pub fn sounds_playing(&self) -> usize {
@@ -671,24 +680,29 @@ impl<B: Backend + 'static> Engine<B> {
     }
 
     /// The frame's sound step: the manager's clock moves by the frame's
-    /// time (divergence D520), the client's sound tick runs unless the
-    /// state ran it (`TickClientSoundMixer` without a camera: the manager
-    /// keeps its listener, divergence D521), and a reverb the scene
-    /// scripts changed goes to the device.
+    /// time (divergence D520), the client's sound tick runs without a
+    /// camera unless the state ran it (the intro menu, space and the base
+    /// frame tick it in their updates; the others, as the briefing's
+    /// `TickClientSoundMixer(nullptr, dt)`, leave the manager its
+    /// listener), and a reverb the scene scripts changed goes to the
+    /// device.
     pub(super) fn tick_sounds(&mut self, dt: f64, tick: bool) {
         self.sound.clock_ms += dt * 1000.0;
         if tick {
             #[allow(clippy::cast_possible_truncation)]
-            self.tick_client_sound_mixer(dt as f32);
+            self.tick_client_sound_mixer(dt as f32, None);
         }
         self.apply_reverb();
     }
 
-    /// `TickClientSoundMixer(nullptr, dt)` at the caller's place in its
-    /// update (the intro menu's frame): the client's sound tick without a
-    /// camera, at the manager's clock as the last frame left it. The
-    /// frame after it is told so ([`super::FrameInput::sounds_ticked`]).
-    pub fn tick_client_sound_mixer(&mut self, dt: f32) {
+    /// `TickClientSoundMixer(camera, dt)` at the caller's place in its
+    /// update, at the manager's clock as the last frame left it: the intro
+    /// menu's without a camera, the space state's with its active camera
+    /// (`space_state.cpp:1101`) and the base frame's with the room camera
+    /// (`gameflow.cpp:373`), whose pose (and, for the space camera, the
+    /// listener object's velocity) the listener takes. The frame after it
+    /// is told so ([`super::FrameInput::sounds_ticked`]).
+    pub fn tick_client_sound_mixer(&mut self, dt: f32, camera: Option<&ListenerPose>) {
         let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
@@ -698,7 +712,7 @@ impl<B: Backend + 'static> Engine<B> {
             now,
             attachments: &attachments,
         };
-        client.tick(&mut env, None, dt, &attachments);
+        client.tick(&mut env, camera, dt, &attachments);
     }
 
     /// The teardown of the client's sounds (`StopAllClientSounds`,

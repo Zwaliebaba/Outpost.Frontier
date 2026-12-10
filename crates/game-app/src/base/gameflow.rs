@@ -511,7 +511,8 @@ pub fn base_frame(
         state.mission_briefing = true;
     }
     // `SetClientAudioMode(3)` after the draw (`gameflow.cpp:372`); the
-    // mixer's tick with the room camera is the engine's frame's (D521).
+    // mixer's tick with the room camera follows in the base state's
+    // update (`gameflow.cpp:373`).
     host.sound().set_audio_mode(3);
     state.frame_result()
 }

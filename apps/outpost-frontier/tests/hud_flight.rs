@@ -2002,6 +2002,18 @@ struct ProbeOut {
     camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
     /// The oracle run's mission records (`mission.jsonl`'s lines).
     mission: Vec<String>,
+    /// The frames whose sound listener was checked against the camera the
+    /// frame ticked the mixer with (space's active camera, a base's room
+    /// camera), and those where it was elsewhere (PT73).
+    listener: ListenerCheck,
+}
+
+/// [`ProbeOut::listener`].
+#[derive(Debug, Default)]
+struct ListenerCheck {
+    space: u32,
+    room: u32,
+    off: Vec<String>,
 }
 
 /// The new game's script for [`fly_probe`].
@@ -2060,6 +2072,7 @@ fn fly_probe_with(
             last: None,
             camera: (None, 0.0),
             mission: Vec::new(),
+            listener: ListenerCheck::default(),
         };
     }
     println!("probe {name}");
@@ -2197,6 +2210,7 @@ fn fly_probe_with(
     };
     let mut frame = FrameState::default();
     let mut camera = (None, 0.0);
+    let mut listener = ListenerCheck::default();
     let press_at = 3200;
     let mut pressed = Vec::new();
     let mut headings = Vec::new();
@@ -2229,6 +2243,37 @@ fn fly_probe_with(
         }
         if let Some(app) = states.space_app() {
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
+        }
+        // The listener is where the camera the state ticked the mixer with
+        // is: space's active camera, a base's room camera (PT73).
+        if sounds_ticked {
+            let heard = cx.interface.sound_listener().get_position();
+            // The intro menu ticks without a camera, as the C++'s
+            // (`menu_enter_state.cpp:865`).
+            use game_app::client_state::EnvironmentKind;
+            let seen = match states.current() {
+                Some(EnvironmentKind::Space) => states.space_app().and_then(|app| {
+                    app.cameras
+                        .active_camera()
+                        .map(|c| ("space", c.camera.world_pos.to_words()))
+                }),
+                Some(EnvironmentKind::Gameflow) => {
+                    cx.core.room_camera().map(|c| ("room", c.position))
+                }
+                _ => None,
+            };
+            if let Some((kind, at)) = seen {
+                if kind == "space" {
+                    listener.space += 1;
+                } else {
+                    listener.room += 1;
+                }
+                if heard != at {
+                    listener
+                        .off
+                        .push(format!("frame {f} {kind}: {heard:?} != {at:?}"));
+                }
+            }
         }
         if name.starts_with("m01") {
             let comm = comm_summary(&mut cx);
@@ -2497,6 +2542,7 @@ fn fly_probe_with(
         last,
         camera,
         mission,
+        listener,
     }
 }
 
@@ -2816,6 +2862,17 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the player's camera is back: {mode:?}"
     );
     assert_eq!(letterbox, 0.0, "the letterbox is gone");
+    // PT73: the base frame ticks the mixer with the room camera
+    // (`gameflow.cpp:373`) and space with its active camera
+    // (`space_state.cpp:1101`), so the listener is at the camera each
+    // frame, not where the manager started it.
+    let l = &out.listener;
+    assert!(l.room > 0 && l.space > 0, "both states ticked: {l:?}");
+    assert!(
+        l.off.is_empty(),
+        "the listener left the camera: {:?}",
+        &l.off[..l.off.len().min(5)]
+    );
 }
 
 #[test]

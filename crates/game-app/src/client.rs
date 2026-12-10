@@ -161,11 +161,16 @@ pub trait Interface {
     fn set_client_audio_mode(&mut self, mode: i32) {
         self.with_sound(&mut |s| s.set_audio_mode(mode));
     }
-    /// `TickClientSoundMixer(nullptr, dt)` at the state's place in its
-    /// update: whether the client's sounds were ticked (the engine's frame
-    /// then leaves them, [`neuron_client::engine::FrameInput::sounds_ticked`]);
-    /// nothing without an engine.
-    fn tick_sound_mixer(&mut self, _dt: f32) -> bool {
+    /// `TickClientSoundMixer(camera, dt)` at the state's place in its
+    /// update, the listener taken from `camera` when there is one: whether
+    /// the client's sounds were ticked (the engine's frame then leaves
+    /// them, [`neuron_client::engine::FrameInput::sounds_ticked`]); nothing
+    /// without an engine.
+    fn tick_sound_mixer(
+        &mut self,
+        _dt: f32,
+        _camera: Option<&neuron_client::audio::client::ListenerPose>,
+    ) -> bool {
         false
     }
     /// `TickMaterialAnimationPlayback(dt)` at the state's place in its
@@ -331,8 +336,12 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
         Engine::effect_shape_handle(self, name, frame)
     }
-    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
-        self.tick_client_sound_mixer(dt);
+    fn tick_sound_mixer(
+        &mut self,
+        dt: f32,
+        camera: Option<&neuron_client::audio::client::ListenerPose>,
+    ) -> bool {
+        self.tick_client_sound_mixer(dt, camera);
         true
     }
     fn tick_material_animations(&mut self, dt: f32) {
@@ -4161,7 +4170,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             self.leave_intro_base(cx);
         }
         cx.interface.set_client_audio_mode(3);
-        if cx.interface.tick_sound_mixer(dt) {
+        if cx.interface.tick_sound_mixer(dt, None) {
             cx.core.sounds_ticked = true;
         }
         if self.nav.entered {
@@ -4965,10 +4974,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.tick_material_animations(dt);
         }
         // The sound block (`space_state.cpp:1096-1101`): the active
-        // camera's sound mode (`SetClientAudioMode(GetSoundMode())`); the
-        // mixer's tick with the camera is the engine's frame's (D521).
+        // camera's sound mode (`SetClientAudioMode(GetSoundMode())`), then
+        // the mixer's tick with the camera (`TickClientSoundMixer`): the
+        // listener takes its orientation, position and, from the camera as
+        // the sound listener object, its velocity (PT73).
         if had_camera && let Some(mode) = app.cameras.active() {
             interface.set_client_audio_mode(mode.sound_mode());
+            if let Some(camera) = app.cameras.active_camera() {
+                let pose = camera.listener_pose();
+                if interface.tick_sound_mixer(dt, Some(&pose)) {
+                    core.sounds_ticked = true;
+                }
+            }
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
@@ -5871,12 +5888,42 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             let now = (cx.core.now)();
             cx.core.loading_screen.reset(cx.interface.ui(), now);
+            // Then, after `SetClientAudioMode(3)` (the base frame's end),
+            // `TickClientSoundMixer(GetClientRoomCamera(), Dt)`
+            // (`gameflow.cpp:373`): the listener takes the room camera's
+            // orientation and position. No velocity: the sound listener
+            // object is the space state's camera, which leaving space
+            // cleared (`InstallSpaceCamera(nullptr)`), so the listener keeps
+            // the one it had (PT73).
+            let pose = self.room_camera.map(|c| room_listener_pose(&c));
+            #[allow(clippy::cast_possible_truncation)]
+            if cx
+                .interface
+                .tick_sound_mixer(frame_dt as f32, pose.as_ref())
+            {
+                cx.core.sounds_ticked = true;
+            }
             return next;
         }
         // The black frame's `LoadingScreenReset`.
         let now = (cx.core.now)();
         cx.core.loading_screen.reset(cx.interface.ui(), now);
         0
+    }
+}
+
+/// What `TickClientSoundMixer` reads of the room camera
+/// (`FRoomCamera::GetPosition`, `GetOrientation`): its position and its
+/// row-major orientation; no velocity, as no sound listener object is set
+/// in a base.
+#[must_use]
+pub fn room_listener_pose(
+    camera: &neuron_client::engine::camera::ViewCamera,
+) -> neuron_client::audio::client::ListenerPose {
+    neuron_client::audio::client::ListenerPose {
+        position: camera.position,
+        orientation: camera.orientation,
+        velocity: None,
     }
 }
 
