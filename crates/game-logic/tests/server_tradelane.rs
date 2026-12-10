@@ -27,7 +27,7 @@ use game_sim::ai::state_graph::GraphType;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::ship::{Lane, LaneRing};
 use game_sim::object::world::{Assets, ControllerRef, ServerRequest, ShipSpawn, WorldConfig};
-use game_sim::object::{ObjHandle, World};
+use game_sim::object::{Command, ObjHandle, World};
 use game_sim::protocol::ToClient;
 use game_sim::protocol::common::CommonMessage;
 use game_sim::protocol::to_client::ServerMessage;
@@ -1137,4 +1137,46 @@ fn a_players_closed_route_is_refused() {
     assert_eq!(dock::request(&mut cx, npc, 2, r16_id, 0, 0, false), 0);
     let _ = heard();
     assert_eq!(returned(sink.take()), [(npc_id, 4)]);
+}
+
+/// A `LaneAction`'s stop sets the throttle to 1 after `Ship::stop_tradelane`
+/// (`LaneAction::stop`, `common_laneaction.cpp:134-137`): the server's
+/// notice runs first and its behaviours may set another throttle (o1d's
+/// ships 12 and 13 leaving the lane into a Goto at f2890), then the 1
+/// wins. The AI's own `stop_tradelane` (IObjAffect slot 26) leaves it.
+#[test]
+fn a_lane_actions_stop_sets_the_throttle_after_the_notice() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("the lane stop's throttle", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_players(&mut cx);
+    let npc = fighter(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    let throttle = |cx: &Cx<'_>| {
+        cx.world
+            .get(npc)
+            .unwrap()
+            .as_ship()
+            .unwrap()
+            .flight
+            .throttle
+    };
+    for (restore, expected) in [(false, 0.0), (true, 1.0)] {
+        let _ = cx.world.command(npc, Command::SetThrottle(0.0));
+        assert_eq!(throttle(&cx), 0.0);
+        game_logic::tradelane::server_request(
+            &mut cx,
+            ServerRequest::StopTradeLane {
+                ship: npc,
+                entrance: 0,
+                exit: 0,
+                restore_throttle: restore,
+            },
+        );
+        assert_eq!(throttle(&cx), expected, "restore {restore}");
+    }
 }
