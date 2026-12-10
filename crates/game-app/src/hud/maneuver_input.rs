@@ -384,8 +384,31 @@ fn activate(
     }
 }
 
-/// The bar's `OnResult` with the answers its request heard
-/// (`hud_request`), then its commands applied in order, and its throttle
+/// The bar's `OnResult` (`HUD_Maneuvers::OnResult`, the player's ship's
+/// request callback) with the answers its request heard (`hud_request`),
+/// as the reference runs it inside the delivery of `RequestReturned`
+/// (the RPC pump of the frame's `TickLocalServer`): the `SetManeuver` it
+/// sends reaches the server in the same tick (PT63). Nothing without
+/// answers.
+pub fn apply_answers(
+    world: &mut World,
+    ship: Option<ObjHandle>,
+    bar: &mut BarState,
+    hud_request: &mut HudRequestSlot,
+) -> Vec<ClientMessage> {
+    let mut packets = Vec::new();
+    if hud_request.answers.is_empty() {
+        return packets;
+    }
+    let ship = ship.filter(|&h| world.ensure_behavior_manager(h));
+    for answer in std::mem::take(&mut hud_request.answers) {
+        on_result(world, ship, bar, answer, &mut packets);
+    }
+    packets
+}
+
+/// The bar's `OnResult` with any answers still held (none once the
+/// delivery ran them, [`apply_answers`]), then its commands applied in order, and its throttle
 /// ramp (`rate`, `Update`'s first step); the `SetManeuver` and
 /// `RequestEvent` packets for the server. The voices they ask for are
 /// added to `voices` (`NnVoiceEnqueue`). A formation request sent makes
