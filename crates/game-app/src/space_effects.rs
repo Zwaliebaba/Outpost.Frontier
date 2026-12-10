@@ -182,8 +182,18 @@ impl SpaceEffects {
         for watch in gone {
             self.clear_object_list(watch, host, fx);
         }
+        self.detach_orphans(host);
+    }
+
+    /// The effects left on an instance whose object the world no longer
+    /// has, whether or not the client still holds its record (a munition
+    /// the world ended on its hit lives a frame longer as a client object,
+    /// PT80), are put in the world where the last walk saw them (D1416):
+    /// their freeze would find no object (D1404). The reference's watcher
+    /// is the client object, which keeps its instance until it goes.
+    pub fn detach_orphans(&mut self, host: &dyn EffectHost) {
         let orphaned = |base: &neuron_client::render::effects::set::EffectBase| {
-            base.instance != -1 && base.watch.is_some_and(|w| !live(w)) && !base.watching(host)
+            base.instance != -1 && base.watch.is_some() && !base.watching(host)
         };
         let particles: Vec<_> = self
             .particles
@@ -1288,6 +1298,21 @@ mod tests {
         }
     }
 
+    /// A host that has the object `.0` and no other.
+    struct Watching(u32);
+
+    impl EffectHost for Watching {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, watch: u32) -> bool {
+            watch == self.0
+        }
+    }
+
     /// D1416: a one-shot left on an instance of an object that is gone (no
     /// list holds it, as a splash on a struck missile) is put in the world
     /// where the last walk saw it, so its freeze finds no instance; an
@@ -1306,7 +1331,7 @@ mod tests {
         let mut kept = ParticleEffect::new(13);
         kept.base.attach(Some(7), 12, Transform::IDENTITY);
         let kept = effects.particles.insert(kept);
-        effects.prune_object_lists(&|w| w == 7, &NoObjects, &mut crate::fx_host::no_fx());
+        effects.prune_object_lists(&|w| w == 7, &Watching(7), &mut crate::fx_host::no_fx());
         let base = &effects.particles.get(orphan).expect("the one-shot").base;
         assert_eq!((base.instance, base.watch), (-1, None));
         assert_eq!(base.local.translation, seen.translation);
@@ -1319,6 +1344,29 @@ mod tests {
             .expect("the one-shot")
             .base
             .freeze_to_world(&NoObjects);
+    }
+
+    /// PT80: an effect on an instance whose client record is still held
+    /// while the world no longer has its object (a munition ended on its
+    /// hit) is put in the world as well, so the walk's freeze of the
+    /// effect once it is out of view finds no gone object (D1404).
+    #[test]
+    fn a_held_records_gone_object_frees_its_effects() {
+        let mut effects = SpaceEffects::default();
+        let mut effect = ParticleEffect::new(13);
+        let seen = Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            Vector::new(4.0, 5.0, 6.0),
+        );
+        effect.base.attach(Some(394), 2286, Transform::IDENTITY);
+        effect.base.last_world = Some(seen);
+        let id = effects.particles.insert(effect);
+        // The record 394 is live, but the world has no object for it.
+        effects.prune_object_lists(&|w| w == 394, &NoObjects, &mut crate::fx_host::no_fx());
+        let base = &mut effects.particles.get_mut(id).expect("the effect").base;
+        assert_eq!((base.instance, base.watch), (-1, None));
+        assert_eq!(base.local.translation, seen.translation);
+        base.freeze_to_world(&NoObjects);
     }
 
     #[test]
