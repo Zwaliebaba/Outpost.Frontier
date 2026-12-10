@@ -223,6 +223,52 @@ impl World {
         self.asteroid_fields.insert(system, fields);
     }
 
+    /// Each loaded field of the system with a zone: the zone, its fill
+    /// distance and its empty-cube frequency, in load order.
+    #[must_use]
+    pub fn asteroid_field_fills(&self, system: u32) -> Vec<(u32, i32, f32)> {
+        self.asteroid_fields
+            .get(&system)
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(|f| {
+                        f.field
+                            .zone
+                            .map(|z| (z, f.field.fill_dist, f.field.empty_freq))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The client's `set_fill_dist` and `set_empty_freq` on the common
+    /// field of the zone `zone` (`CliAsteroidCreateAndLoad`,
+    /// `CliAsteroidApplyDetail`): in single player the client's field is the
+    /// one the server's walk fills (the shared `CmnAsteroid` registry), with
+    /// the client's float empty-cube frequency (the server's own load,
+    /// `FSrvAsteroidField::load`, truncates it to an integer) and its fill
+    /// distance scaled by the asteroid detail (PT57). Every field of the
+    /// system on that zone takes it; false when none is.
+    pub fn set_asteroid_field_fill(
+        &mut self,
+        system: u32,
+        zone: u32,
+        fill_dist: i32,
+        empty_freq: f32,
+    ) -> bool {
+        let Some(fields) = self.asteroid_fields.get_mut(&system) else {
+            return false;
+        };
+        let mut found = false;
+        for f in fields.iter_mut().filter(|f| f.field.zone == Some(zone)) {
+            f.field.fill_dist = fill_dist;
+            f.field.empty_freq = empty_freq;
+            found = true;
+        }
+        found
+    }
+
     /// The field walk around the system's ships.
     pub(crate) fn update_asteroid_fields(&mut self, system: u32, dt: f32) {
         if !self.asteroid_fields.contains_key(&system) {

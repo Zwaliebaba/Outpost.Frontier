@@ -977,6 +977,51 @@ fn rocks(world: &game_sim::object::World, system: u32) -> Vec<game_sim::object::
 }
 
 #[test]
+fn a_fields_empty_cube_frequency_leaves_cubes_without_rocks() {
+    // PT57: the server's load truncates `empty_cube_frequency` to an integer
+    // (`FSrvAsteroidField::load`), so its fields fill every cube; in single
+    // player the walked field is the client's, whose float frequency
+    // (`CliAsteroidCreateAndLoad`'s `set_empty_freq`) the world takes
+    // through `set_asteroid_field_fill` and leaves some cubes empty.
+    let placed_ids = |freq: Option<f32>| {
+        let mut world = support::world::world(WorldConfig::default())?;
+        let system = create_id(b"ve03");
+        world.load_asteroid_fields(system);
+        if let Some(freq) = freq {
+            for (zone, fill, _) in world.asteroid_field_fills(system) {
+                assert!(world.set_asteroid_field_fill(system, zone, fill, freq));
+                assert!(
+                    world
+                        .asteroid_field_fills(system)
+                        .iter()
+                        .any(|&(z, f, e)| z == zone && f == fill && e == freq)
+                );
+            }
+        }
+        let _ship = fighter(&mut world, system, Vector::new(53637.0, 0.0, -25391.0));
+        world.step(system, 1.0 / 30.0);
+        let mut ids: Vec<u32> = rocks(&world, system)
+            .into_iter()
+            .filter_map(|h| world.get(h).map(|o| o.simple.id))
+            .collect();
+        ids.sort_unstable();
+        Some(ids)
+    };
+    let Some(server) = placed_ids(None) else {
+        println!("outdir/ is missing: no asteroid fields");
+        return;
+    };
+    let client = placed_ids(Some(0.6)).expect("the same world");
+    println!(
+        "server's frequency: {} rocks, 0.6: {}",
+        server.len(),
+        client.len()
+    );
+    assert!(client.len() < server.len(), "some cubes are left empty");
+    assert!(client.iter().all(|id| server.binary_search(id).is_ok()));
+}
+
+#[test]
 fn an_asteroid_field_fills_around_a_ship_and_empties_behind_it() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
         println!("outdir/ is missing: no asteroid fields");
