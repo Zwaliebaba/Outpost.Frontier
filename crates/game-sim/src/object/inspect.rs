@@ -11,7 +11,7 @@ use crate::equip::flight::StrafeDir;
 use crate::equip::launcher::FireResult;
 use crate::equip::{EquipKind, SubObjId, types};
 use crate::object::ship::BayState;
-use crate::object::{KindData, ObjHandle, ObjectKind};
+use crate::object::{KindData, ObjHandle, Object, ObjectKind};
 
 use super::World;
 
@@ -179,6 +179,47 @@ impl World {
         })
     }
 
+    /// `CShip::set_target`: a change of target tells the old target, when
+    /// it is a ship, to forget this ship as a targeter and the new one,
+    /// when it is a ship, to learn it (`CShip::notify_set_target`, which
+    /// counts only a targeter of a ship type, `TypeBits & 0x30000`); the
+    /// target and sub-target are then set. A ship's targeters give
+    /// `get_targeted_enemy_count`, which the target manager weighs against
+    /// a mission's player enemy clamp (PT75).
+    fn set_ship_target(
+        &mut self,
+        h: ObjHandle,
+        target: Option<ObjHandle>,
+        sub: SubObjId,
+    ) -> CommandResult {
+        let Some(o) = self.get(h) else {
+            return CommandResult::Refused;
+        };
+        let Some(old) = o.as_ship().map(|s| s.target) else {
+            return CommandResult::Refused;
+        };
+        let is_ship_type = o.simple.type_bits & 0x3_0000 != 0;
+        if old != target && is_ship_type {
+            if let Some(s) = old
+                .and_then(|t| self.get_mut(t))
+                .and_then(Object::as_ship_mut)
+            {
+                s.targeters.retain(|&t| t != h);
+            }
+            if let Some(s) = target
+                .and_then(|t| self.get_mut(t))
+                .and_then(Object::as_ship_mut)
+            {
+                s.targeters.push(h);
+            }
+        }
+        if let Some(s) = self.get_mut(h).and_then(Object::as_ship_mut) {
+            s.target = target;
+            s.sub_target = sub;
+        }
+        CommandResult::Ok
+    }
+
     /// Commands an object.
     pub fn command(&mut self, h: ObjHandle, command: Command) -> CommandResult {
         let Some(o) = self.get(h) else {
@@ -199,6 +240,7 @@ impl World {
                 CommandResult::Ok
             }
             Command::ActivateEquip(id, on) => self.activate_equip(h, id, on),
+            Command::SetTarget(t, sub) => self.set_ship_target(h, t, sub),
             other => {
                 let Some(o) = self.get_mut(h) else {
                     return CommandResult::Refused;
@@ -232,11 +274,6 @@ impl World {
                     }
                     Command::SetStrafeDir(d) => {
                         ship.flight.strafe.set_strafe(d);
-                        CommandResult::Ok
-                    }
-                    Command::SetTarget(t, sub) => {
-                        ship.target = t;
-                        ship.sub_target = sub;
                         CommandResult::Ok
                     }
                     Command::SetAngularDragFactor(f) => {
