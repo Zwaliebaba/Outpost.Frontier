@@ -424,6 +424,15 @@ impl PhysicsWorld {
         Some((e(core.inv_mass), rot, core.inv_rot_inertia.map(e)))
     }
 
+    /// Whether a body's core is immovable: fixed (`IVP_Core::Flags & 0xc`)
+    /// or, for the port's fixed bodies, deactivated (D121).
+    fn is_fixed(&self, h: BodyHandle) -> bool {
+        self.bodies
+            .get(h.0)
+            .and_then(|body| self.cores.get(body.core))
+            .is_some_and(|slot| slot.simulation_disabled || slot.core.flags & FLAG_FIXED_MASK != 0)
+    }
+
     fn resolve(&mut self, impact: Impact, clock: &PsiClock) {
         let (Some(ta), Some(tb)) = (self.response_terms(impact.a), self.response_terms(impact.b))
         else {
@@ -499,7 +508,19 @@ impl PhysicsWorld {
             self.rebuild_controller_buckets(impact.a);
             self.rebuild_controller_buckets(impact.b);
         }
-        let relative_velocity = [0, 1, 2].map(|i| r(va[i] - vb[i]));
+        // The event's speed (D89): IVP's long-term speed is B's velocity
+        // minus A's at the contact, and the impact negates it when B's core
+        // is fixed (`ivp_impact.cpp`: `CoreB->Flags & 0xc`), so a contact
+        // with a fixed body reads A's minus B's and one between two moving
+        // bodies B's minus A's.
+        let b_fixed = self.is_fixed(impact.b);
+        let relative_velocity = [0, 1, 2].map(|i| {
+            if b_fixed {
+                r(va[i] - vb[i])
+            } else {
+                r(vb[i] - va[i])
+            }
+        });
         self.apply_impulse(impact.b, impulse, rb, t);
         self.apply_impulse(impact.a, impulse.map(|c| -c), ra, t);
         self.record_collision(impact, relative_velocity, clock);
