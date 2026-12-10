@@ -1753,6 +1753,18 @@ where
         // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
         session.serve_world_requests();
         world = session.world();
+        // The effects on the objects the step ended (a munition on its
+        // hit, whose client record lives on to the sweep) leave their
+        // instances before the hits stop or kill any of them (PT80).
+        {
+            let host = crate::space_effects::ObjectEffects {
+                objects: &link.receiver.objects,
+                view: &*world,
+                lod: None,
+                fields: None,
+            };
+            app.effects.detach_orphans(&host);
+        }
         frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {

@@ -2145,6 +2145,8 @@ fn fly_probe_with(
         let _ = perf.load(fs::read(&path).ok(), None);
         cx.set_perf_options(perf);
     }
+    // `RT_FX`: draw the space scene's effects each frame (see the loop).
+    let fx_draws = std::env::var_os("RT_FX").is_some();
     let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
     cx.core.hud_ini = ini
@@ -2226,15 +2228,55 @@ fn fly_probe_with(
         }
         tick_client_frame(&mut frame, &mut states, &mut cx, dt);
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
-        let _ = cx.interface.frame(
-            FrameInput {
-                ui_updated: true,
-                sounds_ticked,
-                materials_ticked_by_states: true,
-                ..FrameInput::idle(dt)
-            },
-            &mut Viewer,
-        );
+        let input = FrameInput {
+            ui_updated: true,
+            sounds_ticked,
+            materials_ticked_by_states: true,
+            ..FrameInput::idle(dt)
+        };
+        if fx_draws {
+            // `RT_FX`: the frame as `run` draws it, with the space state's
+            // effects in its draw phase (`SpaceEffectsDrawFrame`: the
+            // effects' walk, their expiry and `EffectFreezeToWorld`).
+            let mut scene_camera = states.scene_camera();
+            let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+            let tunnel = cx.core.link.as_ref().and_then(|l| {
+                l.receiver
+                    .jumps
+                    .player_tunnel(l.receiver.player.character_id)
+            });
+            let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+                l.receiver
+                    .jumps
+                    .player_in_tunnel(l.receiver.player.character_id)
+                    .is_some()
+            });
+            let view = cx
+                .core
+                .session
+                .as_deref()
+                .map(|s| s.world_ref() as &dyn game_app::objects::ObjectView);
+            let mut space = states.scene_effects().map(|effects| match (objects, view) {
+                (Some(objects), Some(view)) => {
+                    game_app::space_effects::Frame::Objects(game_app::space_effects::SpaceScene {
+                        effects,
+                        objects,
+                        view,
+                        tunnel,
+                        in_tunnel,
+                    })
+                }
+                _ => game_app::space_effects::Frame::Free(effects),
+            });
+            let _ = match scene_camera.as_mut() {
+                Some(c) => cx.interface.frame_scene(input, c, None, space.as_mut()),
+                None => cx
+                    .interface
+                    .frame_scene(input, &mut Viewer, None, space.as_mut()),
+            };
+        } else {
+            let _ = cx.interface.frame(input, &mut Viewer);
+        }
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
         SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
@@ -2325,6 +2367,23 @@ fn fly_probe_with(
                 r.player.space_next_state,
                 ship.is_some()
             );
+        }
+        if fx_draws && let Some(app) = states.space_app() {
+            use neuron_client::render::effects::set::SpaceEffect as _;
+            let fx = &app.effects;
+            let mut types = std::collections::BTreeMap::<usize, u32>::new();
+            for (_, e) in fx.particles.iter() {
+                *types.entry(e.base().type_id).or_default() += 1;
+            }
+            let beams = fx.beams.iter().count();
+            // Every 150 frames, and every frame with a large projectile's
+            // effect (type 13, PT80's).
+            if types.contains_key(&13) || f.is_multiple_of(150) {
+                println!(
+                    "FX {f}: particles by type {types:?} beams {beams} camera {}",
+                    fx.camera.is_some()
+                );
+            }
         }
         if name.starts_with("m01-rt") && f.is_multiple_of(150) {
             let app_system = states.space_app().map(|a| a.system);
@@ -3096,6 +3155,9 @@ fn rt_new_game_to_m01() {
         // with `RT_OPTIONS` at the owner's options the ids are `#93`,
         // `#113` and `#112`, and tm_end1b comes at f67620. `RT_SPEW`
         // counts the run's dump lines (FLSpew), grouped.
+        // `RT_FX` draws each frame as `run` does, with the space state's
+        // effects (their walk, expiry and `EffectFreezeToWorld`), and prints
+        // the live effects by type (`FX`).
         // from its block on, every fifth block the player selects the
         // phase's target (a nickname or `#<id>`) and runs its next
         // maneuver, a player's way through the mission (to a trade lane, a
