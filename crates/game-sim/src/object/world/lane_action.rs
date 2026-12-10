@@ -983,4 +983,36 @@ mod client_slot_tests {
             "a server's world"
         );
     }
+
+    /// PT64: an AI traveller's lane stop is taken for the server at once;
+    /// a player's ship's, and every other request, stay for its tick, in
+    /// their order.
+    #[test]
+    fn an_ai_travellers_lane_stop_is_taken_alone() {
+        use crate::object::world::ServerRequest;
+
+        let (mut world, npc, [a, b]) = lane_world(true, 0);
+        let mut spawn = ShipSpawn::new(0x1234, 0, Vector::new(0.0, 0.0, 200.0), Matrix::IDENTITY);
+        spawn.owner_player = 1;
+        let player = world.spawn_ship(SYSTEM, &spawn).expect("the player's ship");
+        assert_eq!(world.ai_go_tradelane(npc, Some(a), Some(b), false, 1.0), 0);
+        world.traveller_stop_tradelane(player);
+        world.traveller_stop_tradelane(npc);
+        let stops = world.take_ai_lane_stops();
+        assert!(
+            matches!(stops.as_slice(), [ServerRequest::StopTradeLane { ship, .. }] if *ship == npc),
+            "{stops:?}"
+        );
+        let rest = world.take_server_requests();
+        assert!(
+            matches!(
+                rest.as_slice(),
+                [
+                    ServerRequest::GoTradeLane { ship: g, .. },
+                    ServerRequest::StopTradeLane { ship: s, .. }
+                ] if *g == npc && *s == player
+            ),
+            "{rest:?}"
+        );
+    }
 }
