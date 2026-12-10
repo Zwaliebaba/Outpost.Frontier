@@ -466,3 +466,38 @@ fn the_view_carries_what_the_information_window_shows_of_a_ship() {
     let info = view_of(&mut world, me).unwrap().info;
     assert_eq!((info.attitude, info.hull, info.group), (None, None, 0));
 }
+
+/// PT78: the cloak and 10 km clear looks the target up among the client's
+/// ships only (`ClientObjDb_FindObject(id, 1)`): a far solar stays the
+/// target, a far ship does not, and a target without a client object is
+/// lost.
+#[test]
+fn only_a_far_ship_is_cleared_not_a_far_solar() {
+    use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
+    let world = crate::player_behavior::formation_tests::world();
+    let object = |id, kind| ClientObject {
+        id,
+        kind,
+        archetype: 0,
+        handle: None,
+        remote_physics: false,
+    };
+    let mut objects = ClientObjects::default();
+    let _ = objects.register(object(40, ClientObjectKind::Solar), &world);
+    let _ = objects.register(object(11, ClientObjectKind::Ship), &world);
+    let far = |id| TargetView {
+        id,
+        far: true,
+        cloaked: true,
+        ..TargetView::default()
+    };
+    let mut solar = far(40);
+    crate::hud::sync_target_objects(&mut solar, Some(&objects));
+    assert!(!solar.lost && !solar.far && !solar.cloaked);
+    let mut ship = far(11);
+    crate::hud::sync_target_objects(&mut ship, Some(&objects));
+    assert!(!ship.lost && ship.far && ship.cloaked);
+    let mut gone = far(12);
+    crate::hud::sync_target_objects(&mut gone, Some(&objects));
+    assert!(gone.lost);
+}
