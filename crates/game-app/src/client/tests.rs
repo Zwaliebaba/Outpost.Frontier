@@ -656,8 +656,18 @@ impl Interface for Recording {
     fn set_client_audio_mode(&mut self, mode: i32) {
         self.calls.borrow_mut().push(format!("mode {mode}"));
     }
-    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
-        self.calls.borrow_mut().push(format!("tick {dt}"));
+    fn tick_sound_mixer(
+        &mut self,
+        dt: f32,
+        camera: Option<&neuron_client::audio::client::ListenerPose>,
+    ) -> bool {
+        match camera {
+            None => self.calls.borrow_mut().push(format!("tick {dt}")),
+            Some(c) => self
+                .calls
+                .borrow_mut()
+                .push(format!("tick {dt} camera {:?}", c.position)),
+        }
         true
     }
     fn tick_material_animations(&mut self, dt: f32) {
