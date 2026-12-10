@@ -3853,6 +3853,28 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let interface = &mut self.interface;
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
+            // `HUD_Maneuvers::OnResult` runs inside the delivery of its
+            // `RequestReturned` (the player's ship's request callback): its
+            // `SetManeuver` goes before the server's frame, as the
+            // reference's RPC pump sends it (PT63).
+            if !link.receiver.player.hud_request.answers.is_empty()
+                && let Some(ui) = interface.ui()
+            {
+                let ship = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)
+                    .and_then(|(_, o)| o.handle);
+                let packets = crate::hud::apply_request_answers(
+                    ui,
+                    s.world(),
+                    ship,
+                    &mut link.receiver.player.hud_request,
+                );
+                for message in packets {
+                    link.send(message);
+                }
+            }
             // `RpcClientPump`'s handlers draw inside the delivery, before
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space {
