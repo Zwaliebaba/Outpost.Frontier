@@ -110,6 +110,29 @@ impl EntryFields {
         }
     }
 
+    /// Each field's zone with the fill distance and empty-cube frequency
+    /// its common field takes (`CliAsteroidCreateAndLoad`'s
+    /// `set_fill_dist(ftol(fill * Scale230))` and `set_empty_freq`, the fill
+    /// again at each `CliAsteroidApplyDetail`), at the current asteroid
+    /// detail. In single player the server's walk fills these fields (the
+    /// shared `CmnAsteroid` registry), so the shared world takes them
+    /// (PT57). A field whose file did not open (`Flag2C` 0) sets nothing.
+    #[must_use]
+    pub fn common_fills(&self) -> Vec<(u32, i32, f32)> {
+        let d = f64::from(self.asteroid_detail);
+        let scale = ((1.0 - d) * f64::from(0.65_f32) + d) as f32;
+        self.fields
+            .iter()
+            .filter(|f| f.file.opened)
+            .map(|f| {
+                let fill = neuron_core::num::trunc_to_i32(
+                    f64::from(f.file.field.fill_dist) * f64::from(scale),
+                );
+                (f.zone, fill, f.file.field.empty_cube_frequency)
+            })
+            .collect()
+    }
+
     /// Drops the system's fields and clouds (`StarSysLeave`).
     pub fn clear(&mut self) {
         self.fields.clear();
@@ -222,5 +245,43 @@ impl EntryFields {
             .flat_map(|n| &n.clouds)
             .map(|c| c.puffs.len())
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environment::asteroid_field::AsteroidFieldFile;
+
+    fn field(zone: u32, fill: i32, opened: bool) -> ClientAsteroidField {
+        let mut file = AsteroidFieldFile {
+            opened,
+            ..AsteroidFieldFile::default()
+        };
+        file.field.fill_dist = fill;
+        file.field.empty_cube_frequency = 0.25;
+        ClientAsteroidField {
+            path: b"f.ini".to_vec(),
+            zone,
+            file,
+            billboards: None,
+        }
+    }
+
+    #[test]
+    fn the_common_fields_take_the_fill_at_the_asteroid_detail() {
+        // PT57: `ftol(fill * Scale230)`, `Scale230 = (1 - d) * 0.65 + d`;
+        // a field whose file did not open sets nothing.
+        let mut entry = EntryFields {
+            fields: vec![field(7, 1500, true), field(8, 1200, false)],
+            ..EntryFields::default()
+        };
+        entry.asteroid_detail = 0.0;
+        assert_eq!(entry.common_fills(), [(7, 974, 0.25)]);
+        entry.asteroid_detail = 1.0;
+        assert_eq!(entry.common_fills(), [(7, 1500, 0.25)]);
+        entry.asteroid_detail = 0.5;
+        // (1 - 0.5) * 0.65 + 0.5 = 0.825 (as a float), 1500 * that.
+        assert_eq!(entry.common_fills(), [(7, 1237, 0.25)]);
     }
 }

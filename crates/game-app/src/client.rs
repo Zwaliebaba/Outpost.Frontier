@@ -4914,6 +4914,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             core.entry_fields
                 .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
         }
+        // In single player the client's asteroid fields are the ones the
+        // server's walk fills (the shared `CmnAsteroid` registry): their common
+        // fields take the client's empty-cube frequency, a float where the
+        // server's load truncates it to an integer, and its fill distance at
+        // the asteroid detail (`CliAsteroidCreateAndLoad`,
+        // `CliAsteroidApplyDetail`; PT57).
+        if link.receiver.single_player
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let world = session.world();
+            for (zone, fill, empty) in core.entry_fields.common_fills() {
+                world.set_asteroid_field_fill(app.system, zone, fill, empty);
+            }
+        }
         // The lock toggles the HUD camera's 0xc8 asked for
         // (`ToggleMouseFlightLock`, its UI sound).
         let sounds =
