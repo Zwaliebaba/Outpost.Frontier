@@ -1196,6 +1196,39 @@ fn a_server_tick_pause_without_a_pausing_window_is_noted_once() {
             frames(states, cx, 1);
             assert!(cx.interface.contains(id));
             assert!(!cx.core.unexplained_pause_logged);
+            cx.interface.delete_tree(id);
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(false, true, "a test");
+            frames(states, cx, 1);
+            // PT68: the forced mission log (a failed mission's) pauses the
+            // game under it, which explains the pause too.
+            let log = cx
+                .interface
+                .create(
+                    Box::new(crate::neuronet::story_star::NeuroNetStoryStar::new()),
+                    None,
+                    None,
+                    &mut neuron_client::ui::tree::Payload::None,
+                )
+                .expect("the mission log");
+            if let Some(n) = cx.interface.node_mut(log) {
+                n.set_name(Some(crate::neuronet::story_star::CLASS));
+            }
+            if let Some(w) = cx
+                .interface
+                .widget_mut::<crate::neuronet::story_star::NeuroNetStoryStar>(log)
+            {
+                w.paused_game = true;
+            }
+            let _ = cx
+                .core
+                .clock
+                .set_server_tick_pause_logged(true, true, "a test");
+            frames(states, cx, 1);
+            assert!(cx.interface.contains(log));
+            assert!(!cx.core.unexplained_pause_logged);
             // The client timing's pause (the error box's) held over a
             // frame: noted once, cleared when it is popped.
             crate::timing::ServerTickPause::timing_pause(&mut cx.core.clock, true);
