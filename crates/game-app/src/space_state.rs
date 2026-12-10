@@ -1632,7 +1632,7 @@ where
         return next_state(app, link);
     };
     let single_player = session.single_player();
-    let world = session.world();
+    let mut world = session.world();
     let player = link.receiver.login.connection_id;
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
@@ -1698,6 +1698,11 @@ where
             dt,
             &mut hits,
         );
+        // The AI travellers' lane stops the frame's physics made, served
+        // at once: the reference's `LaneAction` calls the server's own
+        // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
+        session.serve_world_requests();
+        world = session.world();
         frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {
