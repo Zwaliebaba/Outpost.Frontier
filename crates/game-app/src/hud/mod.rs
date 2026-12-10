@@ -711,10 +711,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => None,
         };
-        // `SyncPlayerTarget`: a target without a client object is lost.
+        // `SyncPlayerTarget`'s and `HudTarget::Update`'s client objects.
         let target = target.map(|t| {
             t.map(|mut view| {
-                view.lost = player.objects.is_some_and(|o| o.find(view.id, 0).is_none());
+                sync_target_objects(&mut view, player.objects);
                 view
             })
         });
@@ -1360,6 +1360,23 @@ pub fn apply_commands(
         common(&mut out, CommonMessage::SetTarget(p));
     }
     out
+}
+
+/// The client objects' part of the target panel's view: `SyncPlayerTarget`
+/// loses a target without a client object (`ClientObjDb_FindObject(id,
+/// 0)`), and `HudTarget::Update`'s cloak and 10 km clear looks the target
+/// up among the client's ships (`ClientObjDb_FindObject(id, 1)`,
+/// `hud_target_panel.cpp:1199`): any other target, a solar's or a loot's,
+/// is never cleared by it (PT78).
+pub(crate) fn sync_target_objects(
+    view: &mut target::TargetView,
+    objects: Option<&crate::objects::ClientObjects>,
+) {
+    view.lost = objects.is_some_and(|o| o.find(view.id, 0).is_none());
+    if !objects.is_some_and(|o| o.find(view.id, 1).is_some()) {
+        view.cloaked = false;
+        view.far = false;
+    }
 }
 
 /// What the client hands [`apply_commands`] of the player: the weapon

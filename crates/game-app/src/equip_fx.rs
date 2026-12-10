@@ -8,8 +8,9 @@
 //! throttle with `use_throttle`), the internal-FX item
 //! (`FCliInternalFxEquipFx`: a looping 3D voice on the host playing its
 //! `use_sound`) and the thruster (`FCliThrusterEquipFx`: its exhaust on
-//! `hp_particles`, at full intensity while the thruster is active). The
-//! other wrappers come with later increments.
+//! `hp_particles`, at full intensity while the thruster is active), the
+//! engine, the cloak and the shield (`FCliShieldEquipFx`: its collapse
+//! and rebuilt sounds). The other wrappers come with later increments.
 //!
 //! The reference's wrappers hear their item's events at once
 //! (`CEquip::Notify`); here each frame compares the item's state with
@@ -71,6 +72,21 @@ pub enum EquipFxWrapper {
         host: u32,
         /// The item's active flag as last seen.
         active: bool,
+    },
+    /// `FCliShieldEquipFx` (0x18 bytes): the shield's collapse and rebuilt
+    /// sounds, and its going offline (D1417: seen as the item's
+    /// `offline_end_time` moving on, and its online flag rising).
+    Shield {
+        /// The dominant generator whose companion gave the sounds.
+        generator: Option<u32>,
+        /// +0x10 the companion's `shield_collapse_sound`, acquired.
+        collapse_sound: Option<u32>,
+        /// +0x14 the companion's `shield_rebuilt_sound`, acquired.
+        rebuilt_sound: Option<u32>,
+        /// The item's `offline_end_time` as last seen.
+        offline_end: f64,
+        /// The item's online flag as last seen.
+        online: bool,
     },
     /// `FCliInternalFxEquipFx` (0x14 bytes).
     InternalFx {
@@ -163,6 +179,7 @@ impl EquipFx {
                             EquipKind::Thruster(_) => Some((e.id, Item::Thruster)),
                             EquipKind::Engine(_) => Some((e.id, Item::Engine)),
                             EquipKind::Cloak(_) => Some((e.id, Item::Cloak)),
+                            EquipKind::Shield(_) => Some((e.id, Item::Shield)),
                             _ => None,
                         })
                         .collect()
@@ -181,6 +198,7 @@ impl EquipFx {
                         host: watch,
                         active: item(cx.world, h, id).is_some_and(|e| e.active),
                     },
+                    Item::Shield => shield(cx, h, id),
                 };
                 self.wrappers.insert((h, id), wrapper);
                 if let Some(o) = cx.world.get(h) {
@@ -298,6 +316,11 @@ impl EquipFx {
             cloak_edge(cx, h, id, *host, now);
         }
         for (&(h, id), w) in &mut self.wrappers {
+            if let EquipFxWrapper::Shield { .. } = w {
+                shield_events(cx, h, id, w);
+            }
+        }
+        for (&(h, id), w) in &mut self.wrappers {
             if let EquipFxWrapper::Engine {
                 host,
                 nozzles,
@@ -359,6 +382,143 @@ enum Item {
     Thruster,
     Engine,
     Cloak,
+    Shield,
+}
+
+/// The shield item's state the wrapper follows: its dominant generator,
+/// `offline_end_time` and online flag.
+fn shield_state(
+    cx: &EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+) -> Option<(Option<u32>, f64, bool)> {
+    match &item(cx.world, h, id)?.kind {
+        EquipKind::Shield(s) => Some((s.dominant.map(|(g, _)| g), s.offline_end_time, s.online)),
+        _ => None,
+    }
+}
+
+/// `FCliShieldEquipFx::LoadSounds`: the generator companion's collapse
+/// and rebuilt sounds, each named one looked up and acquired.
+fn shield_sounds(cx: &mut EquipFxCx<'_>, generator: Option<u32>) -> (Option<u32>, Option<u32>) {
+    let Some(EqCompanion::ShieldGenerator {
+        collapse_sound,
+        rebuilt_sound,
+        ..
+    }) = generator.and_then(|g| cx.cli.equipment(g))
+    else {
+        return (None, None);
+    };
+    let (collapse, rebuilt) = (*collapse_sound, *rebuilt_sound);
+    let mut load = |sound: u32| (sound != 0 && cx.fx.preload(sound)).then_some(sound);
+    (load(collapse), load(rebuilt))
+}
+
+/// `CliShieldEquipFxConstruct`: the wrapper with its sounds loaded, and
+/// the item's state as it is now (D1417: what came before is not heard).
+fn shield(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> EquipFxWrapper {
+    let (generator, offline_end, online) = shield_state(cx, h, id).unwrap_or((None, 0.0, false));
+    let (collapse_sound, rebuilt_sound) = shield_sounds(cx, generator);
+    EquipFxWrapper::Shield {
+        generator,
+        collapse_sound,
+        rebuilt_sound,
+        offline_end,
+        online,
+    }
+}
+
+/// `CliShieldWorldFrame`: the world frame of the shield's root part
+/// (`GetRootIndex`, `GetInstanceTransform`; the identity without one).
+fn shield_world_frame(cx: &EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> Transform {
+    let root = item(cx.world, h, id)
+        .and_then(|e| e.attached.as_ref())
+        .and_then(|a| a.attachment.as_ref())
+        .and_then(game_sim::equip::Attachment::root_instance);
+    cx.world.scene().instance_transform(root)
+}
+
+/// `FCliShieldEquipFx::notify` as the frame sees the item (D1417):
+/// `ShieldGeneratorSetChanged` (a new dominant generator) releases and
+/// reloads the sounds; `ShieldWentOffline` (the `offline_end_time` moved
+/// on) on a host not dead voices `nnv_shield_failed` for the live player,
+/// starts the companion's `collapse_particle` in the world at the shield's
+/// frame with the host's velocity and plays the collapse sound there;
+/// `ShieldOfflineStateChanged(true)` (the online flag rose) plays the
+/// rebuilt sound there.
+fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut EquipFxWrapper) {
+    let EquipFxWrapper::Shield {
+        generator,
+        collapse_sound,
+        rebuilt_sound,
+        offline_end,
+        online,
+    } = w
+    else {
+        return;
+    };
+    let Some((now_generator, now_offline_end, now_online)) = shield_state(cx, h, id) else {
+        return;
+    };
+    if now_generator != *generator {
+        for sound in [collapse_sound.take(), rebuilt_sound.take()]
+            .into_iter()
+            .flatten()
+        {
+            cx.fx.release_arch(sound);
+        }
+        *generator = now_generator;
+        (*collapse_sound, *rebuilt_sound) = shield_sounds(cx, now_generator);
+    }
+    let went_offline = now_offline_end > *offline_end;
+    *offline_end = now_offline_end;
+    if went_offline && let Some(o) = cx.world.get(h).filter(|o| !o.dead) {
+        let live_player =
+            o.simple.id == cx.player_id && o.simple.hit_pts > 0.0 && o.as_ship().is_some();
+        if live_player {
+            cx.voices
+                .push((neuron_core::id::create_id(b"nnv_shield_failed"), false));
+        }
+        let frame = shield_world_frame(cx, h, id);
+        let particle = match generator.and_then(|g| cx.cli.equipment(g)) {
+            Some(EqCompanion::ShieldGenerator {
+                collapse_particle, ..
+            }) => *collapse_particle,
+            _ => 0,
+        };
+        let velocity = cx.world.velocity(h);
+        if let Some(arch) = (particle != 0).then(|| cx.db.find(particle)).flatten() {
+            let host = ObjectEffects {
+                objects: cx.objects,
+                view: cx.world,
+                lod: None,
+                fields: None,
+            };
+            let _ = create_one_shot(
+                cx.effects,
+                cx.db,
+                arch,
+                Placement::World {
+                    local: frame,
+                    velocity,
+                },
+                None,
+                cx.options,
+                false,
+                &host,
+                cx.fx,
+            );
+        }
+        if let Some(sound) = *collapse_sound {
+            let _ = cx.fx.play_positioned(sound, frame.translation.to_words());
+        }
+    }
+    let rose = now_online && !*online;
+    *online = now_online;
+    if rose && let Some(sound) = *rebuilt_sound {
+        let frame = shield_world_frame(cx, h, id);
+        let _ = cx.fx.play_positioned(sound, frame.translation.to_words());
+    }
 }
 
 /// `FCliCloakEquipFx::notify`: on `EquipActivating` (the cloak engages)
@@ -1016,6 +1176,15 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         // `~FCliCloakEquipFx`'s `RemoveAppearanceInstanceValue` is the
         // space scene's: the value goes with the cloak or the model.
         EquipFxWrapper::Cloak { .. } => {}
+        EquipFxWrapper::Shield {
+            collapse_sound,
+            rebuilt_sound,
+            ..
+        } => {
+            for sound in [collapse_sound, rebuilt_sound].into_iter().flatten() {
+                cx.fx.release_arch(sound);
+            }
+        }
         EquipFxWrapper::InternalFx { voice } => {
             if let Some(v) = voice {
                 cx.fx.stop(v);
