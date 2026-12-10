@@ -1394,8 +1394,10 @@ impl ClientReceiver {
         // player left took them first (D613), where the C++ client keeps
         // its `CObject`s and runs `Action_Land` on them. No landing can
         // run, so the player's ship asks for the land's base at once, as a
-        // land without a dock does (PT60, D2043).
+        // land without a dock does (PT60, D2043), with no docking camera
+        // (PT69: the reference's lands without a dock start none).
         if shared && is_player && dock.is_some() && !landing {
+            self.docking_camera = None;
             self.request_land(false, true, info.field_08);
             return;
         }
@@ -3684,6 +3686,47 @@ mod tests {
         assert!(r.lands.is_empty(), "no landing to run");
         assert_eq!(r.player.pending_land_base, 0xabdd_ef44);
         assert_eq!(r.player.fade_immediate, Some(1.0));
+    }
+
+    /// PT69: with the player's ship still in the shared world but its dock
+    /// gone (D613), the land asks for the base at once (D2043) and, as a
+    /// land without a dock, starts no docking camera: before, it queued one
+    /// with no frame, whose fade wrote `static docking camera must be the
+    /// active camera` to the dump log at M01A's landing.
+    #[test]
+    fn a_land_at_a_dock_gone_from_the_shared_world_asks_for_no_docking_camera() {
+        use crate::player_behavior::formation_tests::{ship, world};
+        let mut world = world();
+        let me = ship(&mut world, 11);
+        let dock = ship(&mut world, 13);
+        world.destroy(dock, 0);
+        world.reap();
+        assert!(world.get(dock).is_none());
+        let mut r = ClientReceiver::new(false);
+        r.login.connection_id = 1;
+        r.login.selected = Some(CharacterRecord::default());
+        r.player.character_id = 11;
+        for (id, h) in [(11, me), (13, dock)] {
+            r.objects.register(
+                ClientObject {
+                    id,
+                    kind: ClientObjectKind::Ship,
+                    archetype: 0,
+                    handle: Some(h),
+                    remote_physics: false,
+                },
+                &world,
+            );
+        }
+        let m = Land {
+            field_00: 11,
+            field_04: 13,
+            field_08: 0xabdd_ef44,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        assert!(r.lands.is_empty(), "no landing to run");
+        assert_eq!(r.player.pending_land_base, 0xabdd_ef44);
+        assert_eq!(r.docking_camera, None);
     }
 
     #[test]
