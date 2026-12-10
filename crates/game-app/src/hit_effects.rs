@@ -674,11 +674,14 @@ fn munition_hull_damage(world: &World, munition: u32) -> f32 {
 /// `EquippedObjFindEquipFx` and the shield test of `FClientEquippedObj`'s
 /// slots: for a shield item at `sub`, its dominant generator (`None` for
 /// none); `None` for no shield item there, which takes the hull's path.
+/// A destroyed item has none either: `FClientEquip::notify`'s
+/// `EquipDestroying` cleared its wrapper's equipment, so the lookup finds
+/// no wrapper (as after `FClientEquippedObj::Slot1b0`, the explosion).
 fn dominant_generator(o: &game_sim::object::Object, sub: SubObjId) -> Option<Option<u32>> {
     o.equipped
         .as_deref()
         .and_then(|eq| eq.equipment.by_id(sub))
-        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD)
+        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD && !e.destroyed)
         .map(|e| match &e.kind {
             game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
             _ => None,

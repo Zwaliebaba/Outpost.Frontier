@@ -498,4 +498,39 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         "the shield's own hit effect shows: {visuals:?}"
     );
     assert_eq!(shield_next, next, "the same two draws as the hull's path");
+
+    // Once the target explodes (`FClientEquippedObj::Slot1b0`), its shield
+    // item is destroyed and its wrapper holds no equipment, so a hit on
+    // the shield takes the hull's path.
+    world.client_explode_equipped(target);
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut cx = HitCx {
+        world: &world,
+        objects: &objects,
+        effects: &mut effects,
+        db: &db,
+        cli: &cli,
+        fx: &mut fx,
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        rng: &mut rng,
+        player: None,
+        surface_hits: true,
+        splash_hits: false,
+    };
+    HitEffects::default().slot_1a4(&shield_hit, &mut cx);
+    let visuals: Vec<Vec<u8>> = effects
+        .particles
+        .iter()
+        .filter_map(|(_, p)| p.vis.as_ref().map(|v| v.nickname.to_ascii_lowercase()))
+        .collect();
+    assert!(!visuals.is_empty(), "the hull's hit effect shows");
+    assert!(
+        !visuals.iter().any(|v| shield_visuals.contains(v)),
+        "no shield hit effect after the explosion: {visuals:?}"
+    );
 }
