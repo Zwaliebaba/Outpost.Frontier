@@ -1705,31 +1705,9 @@ where
         .note_alive(&mut link.receiver.lanes, &app.effects, &*weapons.fx);
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
-        // The damage lists this frame's delivery queued (`Slot198`'s
-        // `destroy_sub_objs`): the groups they destroy, and the debris of
-        // those that separate.
-        let damages = std::mem::take(&mut link.receiver.damage_messages);
-        if !damages.is_empty() {
-            run_destruction(app, link, world, &mut weapons, |d, cx| {
-                for (key, list) in &damages {
-                    d.receive_damage(*key, list, cx);
-                }
-            });
-        }
-        // The objects the server kept that this frame's delivery took
-        // away (`Slot15c(true)`), then the deaths it queued (`Slot19c`).
-        let vanished = std::mem::take(&mut link.receiver.vanished);
-        // The deaths of objects the server's last reap handed over (O64).
-        link.receiver.resolve_pending_deaths(world);
-        let deaths = std::mem::take(&mut link.receiver.deaths);
-        run_destruction(app, link, world, &mut weapons, |d, cx| {
-            for key in vanished {
-                d.vanish(key, cx);
-            }
-            for death in deaths {
-                d.die(death, cx);
-            }
-        });
+        // What a delivery outside the local server's pump queued (the
+        // pump's own is run inside it, [`delivered`]).
+        delivered_destruction(app, link, world, &mut weapons);
         // The shots the delivery queued (`slot_34`) that [`delivered`] did
         // not make: none in single player.
         remote_fire(app, link, world, &mut weapons, single_player);
@@ -1753,6 +1731,11 @@ where
         // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
         // collisions, whose hit effects come after them (D2031).
         run_fuses(app, link, world, &mut weapons, |f, cx| f.burn(dt, cx));
+        // The explosions' and the debris' updates (the client objects'
+        // `ActionDB` and `FClientDebrisGameobj::update`), in
+        // `ClientObjDb_UpdateAll` before the physics step and its
+        // collisions' hit effects (o1d f3102: the shatter, then the hit).
+        run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
@@ -1774,9 +1757,6 @@ where
         for m in reports {
             link.send(m);
         }
-        // The explosions' and the debris' updates (the client objects'
-        // `ActionDB` and `FClientDebrisGameobj::update`).
-        run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
         update_jumps(app, link, world, dt);
         update_lands(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
@@ -2219,7 +2199,48 @@ pub fn delivered<T>(
     if app.cameras.active().is_none() {
         return;
     }
+    delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+}
+
+/// The destruction a delivery queued, run where the reference's RPC pump
+/// runs its handlers, before the server's frame (o1d f3102: the deaths'
+/// explosions are made before the AI and the server's fuses, so their
+/// first update is that frame's):
+/// - the damage lists (`Slot198`'s `destroy_sub_objs`): the groups they
+///   destroy, and the debris of those that separate;
+/// - the objects the server kept that the delivery took away
+///   (`Slot15c(true)`);
+/// - the deaths of objects the server's last reap handed over (O64), then
+///   the deaths it queued (`Slot19c`).
+fn delivered_destruction<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+) {
+    let damages = std::mem::take(&mut link.receiver.damage_messages);
+    if !damages.is_empty() {
+        run_destruction(app, link, world, weapons, |d, cx| {
+            for (key, list) in &damages {
+                d.receive_damage(*key, list, cx);
+            }
+        });
+    }
+    let vanished = std::mem::take(&mut link.receiver.vanished);
+    link.receiver.resolve_pending_deaths(world);
+    let deaths = std::mem::take(&mut link.receiver.deaths);
+    if vanished.is_empty() && deaths.is_empty() {
+        return;
+    }
+    run_destruction(app, link, world, weapons, |d, cx| {
+        for key in vanished {
+            d.vanish(key, cx);
+        }
+        for death in deaths {
+            d.die(death, cx);
+        }
+    });
 }
 
 /// The shots of other sources the delivery queued
