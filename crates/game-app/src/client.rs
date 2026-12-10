@@ -1967,7 +1967,8 @@ impl RequestParts<'_> {
                 if let Some(sounds) = self.clock.set_server_tick_pause_logged(
                     pause,
                     !self.multiplayer,
-                    "a NeuroNet modal (NN_Exit, NN_LoadSave or NN_Preferences)",
+                    "a NeuroNet modal (NN_Exit, NN_LoadSave, NN_Preferences, NN_Pause, NN_Error or \
+                     the forced mission log)",
                 ) {
                     self.services.borrow_mut().push_pause(sounds);
                 }
@@ -2650,7 +2651,8 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// Port only (PT9/PT45): a frame that skips the local server's tick
     /// while no window that pauses it is in the tree (a mission pop-up that
-    /// paused the game, `NN_Exit`, `NN_LoadSave`, `NN_Preferences`) writes
+    /// paused the game, the forced mission log, `NN_Exit`, `NN_LoadSave`,
+    /// `NN_Preferences`, `NN_Pause`, `NN_Error`) writes
     /// one error line to the dump log (`FLSpew.txt`) with the pause depth,
     /// once until the tick runs again. Such a pause is never resumed, so
     /// the server stands still under a live HUD; nothing is resumed here.
@@ -2686,14 +2688,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 ui.widget::<crate::neuronet::mission_message::NeuroNetMissionMessage>(id)
             })
             .is_some_and(|w| w.paused_game);
+        // The forced mission log (a failed mission's or the player's
+        // death's) pauses the game under it, as the C++'s does.
+        let mission_log = ui
+            .find_by_name(crate::neuronet::story_star::CLASS)
+            .and_then(|id| ui.widget::<crate::neuronet::story_star::NeuroNetStoryStar>(id))
+            .is_some_and(|w| w.paused_game);
         let modal = [
             crate::neuronet::exit::CLASS,
             crate::neuronet::load_save::CLASS,
             crate::nn_preferences::CLASS,
+            crate::neuronet::pause::CLASS,
+            crate::neuronet::error::CLASS,
         ]
         .iter()
         .any(|class| ui.find_by_name(class).is_some());
-        if pop_up || modal {
+        if pop_up || mission_log || modal {
             return;
         }
         self.core.unexplained_pause_logged = true;
