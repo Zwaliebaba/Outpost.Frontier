@@ -620,9 +620,8 @@ fn star_sys_asteroids<T>(
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
-/// with both options on, then the frame's field controller
-/// (`SelectFieldControllers`, which the reference runs as the scene's draw
-/// begins, after the update).
+/// with both options on. The frame's field controller is the draw's
+/// ([`select_draw_fields`]).
 fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     let system = app.system;
     if app.nebulae.is_none() {
@@ -676,6 +675,26 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
             }
         }
     }
+}
+
+/// `DrawScene`'s `SelectFieldControllers` (`space_scene_obj_draw.cpp`,
+/// before the far pass): the frame's field controller about the active
+/// camera, which the draw reads, with the oracle's `spacefields` after it.
+/// The draw runs on every drawn frame, the frames whose update a held local
+/// server tick skips included (PT77). The jump arm returns before it, with
+/// the controller dropped (`G_FieldController = 0`).
+pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
+    if in_tunnel {
+        app.fields.controller = None;
+        return;
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let p = camera.camera.world_pos;
+    let pos = [p.x, p.y, p.z];
+    let options = app.field_options;
+    let nebulae = app.nebulae.as_deref().unwrap_or_default();
     if !nebulae.is_empty() {
         app.fields_note = Some(pos);
     }
@@ -685,7 +704,7 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     // The particle effects' field rules read the same frame (P5.6, D1405).
     app.effects.field_frame = Some(crate::space_effects::FieldFrame {
         queue,
-        nebulae: nebulae.clone(),
+        nebulae: nebulae.to_vec(),
         fields: app.fields,
         options,
         camera: p,
@@ -2826,6 +2845,33 @@ mod tests {
         assert_eq!(next_clear_color(&mut app), [10, 40, 80], "not in the core");
         app.nebulae.as_mut().unwrap()[0].fog_amount = 1.0;
         assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
+    }
+
+    /// PT77: the draw picks the field controller about the active camera
+    /// (`SelectFieldControllers`), with or without the frame's update, and
+    /// notes the oracle's `spacefields`; the jump arm drops the controller.
+    #[test]
+    fn the_draw_picks_the_field_controller() {
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        let _ = app.cameras.switch_mode(b"player");
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.size = neuron_core::math::Vector {
+            x: 100.0,
+            y: 100.0,
+            z: 100.0,
+        };
+        let n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        app.nebulae = Some(vec![n]);
+        select_draw_fields(&mut app, false);
+        assert_eq!(
+            app.fields.controller,
+            Some(0),
+            "the camera is inside the zone"
+        );
+        assert_eq!(app.fields_note, Some([0.0, 0.0, 0.0]));
+        assert!(app.effects.field_frame.is_some());
+        select_draw_fields(&mut app, true);
+        assert_eq!(app.fields.controller, None);
     }
 
     /// D1436: a camera's install takes the fog colour at its position as
