@@ -323,6 +323,10 @@ pub enum ServerRequest {
         /// What `get_tradelane_exit_ring` answers (the current leg's first
         /// ring, as the reference reads it).
         exit: u32,
+        /// From the `LaneAction`'s stop: its `set_throttle(1)` follows the
+        /// stop (`LaneAction::stop`, `common_laneaction.cpp:134-137`), so
+        /// the server sets it again once the notice's behaviours have run.
+        restore_throttle: bool,
     },
 }
 

@@ -423,7 +423,7 @@ impl World {
         self.set_control_exclusion(h, 0);
         self.set_collisions(h, true);
         if !skip_stop_tradelane {
-            self.traveller_stop_tradelane(h);
+            self.traveller_stop_tradelane(h, true);
         }
         let _ = self.command(h, Command::SetThrottle(1.0));
     }
@@ -431,7 +431,7 @@ impl World {
     /// `IObjAffect::stop_tradelane` on the traveller, the ship's own
     /// wrapper: `CShip::stop_tradelane`, then the rings it reports, and the
     /// server's part as a [`ServerRequest::StopTradeLane`] (D730).
-    pub(crate) fn traveller_stop_tradelane(&mut self, h: ObjHandle) {
+    pub(crate) fn traveller_stop_tradelane(&mut self, h: ObjHandle, restore_throttle: bool) {
         self.stop_tradelane(h);
         let exit = self.tradelane_exit_ring(h);
         let entrance = self.tradelane_entrance_ring(h);
@@ -439,6 +439,7 @@ impl World {
             ship: h,
             entrance,
             exit,
+            restore_throttle,
         });
         // A player's ship: the client game object's tail
         // (`TradeLaneShipStop`).
@@ -636,8 +637,8 @@ impl World {
             }
             self.unregister(h, ControllerRef::Lane);
             self.set_collisions(h, true);
+            self.traveller_stop_tradelane(h, true);
             let _ = self.command(h, Command::SetThrottle(1.0));
-            self.traveller_stop_tradelane(h);
         }
     }
 
@@ -957,7 +958,7 @@ mod client_slot_tests {
     fn a_players_lane_slots_are_kept_for_the_single_player_client() {
         let (mut world, ship, [a, b]) = lane_world(true, 1);
         assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
-        world.traveller_stop_tradelane(ship);
+        world.traveller_stop_tradelane(ship, false);
         assert_eq!(
             world.take_client_lane_slots(),
             [
@@ -977,7 +978,7 @@ mod client_slot_tests {
 
         let (mut world, ship, [a, b]) = lane_world(false, 1);
         assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
-        world.traveller_stop_tradelane(ship);
+        world.traveller_stop_tradelane(ship, false);
         assert!(
             world.take_client_lane_slots().is_empty(),
             "a server's world"
@@ -996,8 +997,8 @@ mod client_slot_tests {
         spawn.owner_player = 1;
         let player = world.spawn_ship(SYSTEM, &spawn).expect("the player's ship");
         assert_eq!(world.ai_go_tradelane(npc, Some(a), Some(b), false, 1.0), 0);
-        world.traveller_stop_tradelane(player);
-        world.traveller_stop_tradelane(npc);
+        world.traveller_stop_tradelane(player, false);
+        world.traveller_stop_tradelane(npc, false);
         let stops = world.take_ai_lane_stops();
         assert!(
             matches!(stops.as_slice(), [ServerRequest::StopTradeLane { ship, .. }] if *ship == npc),

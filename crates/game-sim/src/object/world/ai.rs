@@ -1100,7 +1100,7 @@ impl AiWorld for World {
                 if self.ship_data(h).is_none() {
                     return -3;
                 }
-                self.traveller_stop_tradelane(h);
+                self.traveller_stop_tradelane(h, false);
                 return 0;
             }
             // `CShip::request_exit_tradelane`, called on the ship directly.
