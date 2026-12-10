@@ -36,6 +36,7 @@ mod cargo;
 mod combat;
 mod debris;
 mod descs;
+mod dynamic_asteroid;
 mod fields;
 mod guided;
 mod jump;

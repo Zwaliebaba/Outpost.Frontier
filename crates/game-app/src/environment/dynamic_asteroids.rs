@@ -1,0 +1,432 @@
+//! The client's dynamic asteroids (`FCliDynamicAsteroid`,
+//! `cli_asteroid_dynamic.cpp`; work package P5.8, PT75): each
+//! `[DynamicAsteroids]` section of a client asteroid field keeps a few small
+//! free rocks about the camera. Every frame (`CliDynamicAsteroidUpdate`) a
+//! rock beyond the recycle distance is placed again on a sphere about a
+//! point ahead of the camera: two `rand()` for the point
+//! (`random_on_unit_sphere`) and six for its new velocity and spin
+//! (`FCliDynamicAsteroidGameobj::Place`), all from the client's shared
+//! sequence (D1421), so the rocks keep that sequence in step with the
+//! reference's.
+//!
+//! The rocks are bodies of the shared world, as the reference's are of its
+//! one `PhySys`. Their particle effect, sound, light, draw, hits and loot
+//! are not made here (D1729).
+
+use game_sim::data::universe::Universe;
+use game_sim::data::zone::Zone;
+use game_sim::data::zone::exclusion::{AsteroidExclusionZoneMgr, ExcludeObjectType};
+use game_sim::object::{ObjHandle, World};
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::num::trunc_to_i32_via_i64;
+use neuron_core::rng::CrtRand;
+
+use super::asteroid_field::DynamicAsteroids;
+
+/// `kRandScale`, 1/32768.
+const RAND_SCALE: f32 = 3.051_757_8e-5;
+/// `kRandScale2`, 1/16384.
+const RAND_SCALE2: f32 = 6.103_515_6e-5;
+/// `kVisibleAlpha`: the alpha above which a rock counts as visible.
+const VISIBLE_ALPHA: f32 = 0.005;
+/// `kSpawnImmersion`: the zone immersion the spawn point must exceed.
+const SPAWN_IMMERSION: f32 = 0.001;
+/// `kFarFactor`: the recycle distance's factor on the squared radius.
+const FAR_FACTOR: f32 = 1.05;
+/// `kFadeFactor`: the fade band's factor on the squared radius.
+const FADE_FACTOR: f32 = 0.35;
+
+/// A value stored to a `float`.
+#[allow(clippy::cast_possible_truncation)]
+fn r(v: f64) -> f32 {
+    v as f32
+}
+
+/// One slot's rock (`FCliDynamicAsteroidGameobj`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicRock {
+    /// Its object in the world.
+    pub handle: ObjHandle,
+    /// `bPlaced`: at a valid position.
+    pub placed: bool,
+    /// `bActive`.
+    pub active: bool,
+    /// `Alpha`, the fade at the edge of the placement sphere.
+    pub alpha: f32,
+}
+
+/// One `[DynamicAsteroids]` section's manager (`FCliDynamicAsteroid`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynamicAsteroidManager {
+    /// What the section read.
+    pub params: DynamicAsteroids,
+    /// The archetype (`Archetype::GetDynamicAsteroid`), when it exists.
+    pub archetype: Option<u32>,
+    /// `DetailScale`: `(1 - d) * 0.5 + d` of the asteroid detail.
+    pub detail_scale: f32,
+    /// The zone the spawn point must be in: the last `zone` the system
+    /// has, else the field's.
+    pub zone: Option<Zone>,
+    /// The slots (`SlotPtrs`); `None` until the first update, and again
+    /// while `DYN_ASTEROIDS` is off.
+    pub slots: Option<Vec<Option<DynamicRock>>>,
+    /// `bSpawnAllowed`.
+    pub spawn_allowed: bool,
+    /// `bAnyVisible`.
+    pub any_visible: bool,
+}
+
+/// What a frame's update reads of the client.
+pub struct DynamicFrame<'a> {
+    /// The active camera's position (slot 3).
+    pub camera_pos: [f32; 3],
+    /// The active camera's orientation, row-major (slot 4).
+    pub camera_orientation: [f32; 9],
+    /// The player's ship is in a trade lane.
+    pub player_in_lane: bool,
+    /// The active system.
+    pub system: u32,
+    /// The field's exclusion manager.
+    pub exclusion: Option<&'a AsteroidExclusionZoneMgr>,
+}
+
+impl DynamicAsteroidManager {
+    /// `CliDynamicAsteroidConstruct`, the detail scale and
+    /// `CliDynamicAsteroidParseIni` of `params` at the asteroid detail
+    /// `detail`, its zone resolved in `system` (`Universe::get_zone`, the
+    /// last one found; none found, `field_zone`).
+    #[must_use]
+    pub fn new(
+        params: DynamicAsteroids,
+        detail: f32,
+        world: &World,
+        universe: &Universe,
+        system: u32,
+        field_zone: u32,
+    ) -> Self {
+        let d = f64::from(detail);
+        let detail_scale = r((1.0 - d) * 0.5 + d);
+        let archetype = params
+            .asteroid
+            .as_deref()
+            .map(create_id)
+            .filter(|id| world.data().archetypes.dynamic_asteroids.contains_key(id));
+        let in_system = |id: u32| {
+            universe
+                .zones
+                .get(&id)
+                .filter(|z| z.system == system)
+                .cloned()
+        };
+        let zone = params
+            .zones
+            .iter()
+            .rev()
+            .find_map(|n| in_system(create_id(n)))
+            .or_else(|| universe.zones.get(&field_zone).cloned());
+        DynamicAsteroidManager {
+            params,
+            archetype,
+            detail_scale,
+            zone,
+            slots: None,
+            spawn_allowed: false,
+            any_visible: false,
+        }
+    }
+
+    /// `ftol(CountIni * DetailScale + 0.5)`.
+    #[must_use]
+    pub fn slot_count(&self) -> usize {
+        let count =
+            trunc_to_i32_via_i64(f64::from(self.params.count) * f64::from(self.detail_scale) + 0.5);
+        usize::try_from(count).unwrap_or(0)
+    }
+
+    /// Every rock released (`CliDynamicAsteroidReleaseSlots`, the array
+    /// freed as `DYN_ASTEROIDS` off does).
+    pub fn release(&mut self, world: &mut World) {
+        for rock in self.slots.take().into_iter().flatten().flatten() {
+            world.release_dynamic_asteroid(rock.handle);
+        }
+    }
+
+    /// `CliDynamicAsteroidUpdate(camera, dt, exclusion)` with
+    /// `DYN_ASTEROIDS` on (`enabled`); the time is not read.
+    pub fn update(
+        &mut self,
+        enabled: bool,
+        frame: &DynamicFrame<'_>,
+        world: &mut World,
+        rand: &mut CrtRand,
+    ) {
+        if !enabled {
+            self.release(world);
+            return;
+        }
+        if self.slots.is_none() {
+            self.slots = Some(vec![None; self.slot_count()]);
+        }
+        // The spawn centre: the camera plus its view axis (the third
+        // column) times -PlacementRadiusInner.
+        let o = &frame.camera_orientation;
+        let neg_inner = -f64::from(self.params.placement_radius_inner);
+        let offset = [o[2], o[5], o[8]].map(|c| r(f64::from(c) * neg_inner));
+        let p = frame.camera_pos;
+        let centre = Vector::new(
+            r(f64::from(offset[0]) + f64::from(p[0])),
+            r(f64::from(offset[1]) + f64::from(p[1])),
+            r(f64::from(offset[2]) + f64::from(p[2])),
+        );
+        self.spawn_allowed = if frame.player_in_lane {
+            false
+        } else if let Some(z) = &self.zone {
+            z.immersion(centre) > f64::from(SPAWN_IMMERSION)
+        } else {
+            true
+        };
+        if self.spawn_allowed
+            && let Some(mgr) = frame.exclusion
+        {
+            let mut unused = 0.0;
+            self.spawn_allowed =
+                !mgr.is_excluded(centre, ExcludeObjectType::DynamicAsteroid, &mut unused);
+        }
+        let radius = f64::from(self.params.placement_radius);
+        let radius_sq = radius * radius;
+        let far_sq = f64::from(FAR_FACTOR) * radius_sq;
+        let fade_sq = radius_sq * f64::from(FADE_FACTOR);
+        let band_start = far_sq - fade_sq;
+        self.any_visible = false;
+        let count = self.slots.as_ref().map_or(0, Vec::len);
+        for index in 0..count {
+            let mut dist_sq = 0.0_f32;
+            let mut fade = false;
+            if let Some(Some(rock)) = self.slot_mut(index)
+                && rock.placed
+            {
+                let pos = world
+                    .get(rock.handle)
+                    .map_or(Vector::ZERO, |o| o.engine.position);
+                let dx = r(f64::from(pos.x) - f64::from(centre.x));
+                let dy = r(f64::from(pos.y) - f64::from(centre.y));
+                let dz = r(f64::from(pos.z) - f64::from(centre.z));
+                dist_sq = r(
+                    (f64::from(dz) * f64::from(dz) + f64::from(dy) * f64::from(dy))
+                        + f64::from(dx) * f64::from(dx),
+                );
+                if f64::from(dist_sq) > far_sq {
+                    rock.placed = false;
+                } else {
+                    fade = true;
+                }
+            }
+            if fade {
+                let Some(Some(rock)) = self.slot_mut(index) else {
+                    continue;
+                };
+                if !rock.active {
+                    continue;
+                }
+                let mut alpha = 1.0;
+                if f64::from(dist_sq) > band_start {
+                    alpha = (far_sq - f64::from(dist_sq)) / fade_sq;
+                }
+                rock.alpha = r(alpha);
+                if alpha > f64::from(VISIBLE_ALPHA) {
+                    self.any_visible = true;
+                }
+                continue;
+            }
+            if !self.spawn_allowed {
+                if let Some(slot) = self.slot_mut(index)
+                    && let Some(rock) = slot.take()
+                {
+                    world.release_dynamic_asteroid(rock.handle);
+                }
+                continue;
+            }
+            if matches!(self.slot_mut(index), Some(None)) {
+                let made = self
+                    .archetype
+                    .and_then(|a| world.spawn_dynamic_asteroid(frame.system, a).ok());
+                if let (Some(slot), Some(handle)) = (self.slot_mut(index), made) {
+                    *slot = Some(DynamicRock {
+                        handle,
+                        placed: false,
+                        active: false,
+                        alpha: 0.0,
+                    });
+                }
+            }
+            let Some(Some(rock)) = self.slot_mut(index).copied() else {
+                // `dynamic asteroid not created`: the reference goes on
+                // through a null pointer; nothing is placed here.
+                continue;
+            };
+            // A random point on the placement sphere about the centre.
+            let unit = crate::explosion::random_on_unit_sphere(rand);
+            let place_radius = f64::from(self.params.placement_radius);
+            let at = Vector::new(
+                r(place_radius * f64::from(unit.x) + f64::from(centre.x)),
+                r(place_radius * f64::from(unit.y) + f64::from(centre.y)),
+                r(place_radius * f64::from(unit.z) + f64::from(centre.z)),
+            );
+            world.set_collisions(rock.handle, false);
+            place(
+                world,
+                rock.handle,
+                at,
+                self.params.max_velocity,
+                self.params.max_angular_velocity,
+                rand,
+            );
+            world.set_collisions(rock.handle, true);
+            if let Some(Some(rock)) = self.slot_mut(index) {
+                rock.placed = true;
+                rock.active = true;
+            }
+            self.any_visible = true;
+        }
+    }
+
+    fn slot_mut(&mut self, index: usize) -> Option<&mut Option<DynamicRock>> {
+        self.slots.as_mut()?.get_mut(index)
+    }
+}
+
+/// `FCliDynamicAsteroidGameobj::Place(pos, max_velocity,
+/// max_angular_velocity)`: beamed to `at` at rest with no turn, then the
+/// velocity and the object-space spin made the random targets (three
+/// `rand()` each) through the differences from the current ones.
+pub fn place(
+    world: &mut World,
+    h: ObjHandle,
+    at: Vector,
+    max_velocity: f32,
+    max_angular_velocity: f32,
+    rand: &mut CrtRand,
+) {
+    world.beam_object(h, at, Matrix::IDENTITY);
+    let unit = |rand: &mut CrtRand| r(f64::from(rand.rand()) * f64::from(RAND_SCALE2) - 1.0);
+    let x = unit(rand);
+    let y = unit(rand);
+    let z = unit(rand);
+    // Each squared, negated unless the value is above 0.
+    let signed = |v: f32| {
+        let sq = r(f64::from(v) * f64::from(v));
+        if v > 0.0 { sq } else { -sq }
+    };
+    let m = f64::from(max_velocity);
+    let target = Vector::new(
+        r(f64::from(signed(x)) * m),
+        r(f64::from(signed(y)) * m),
+        r(f64::from(signed(z)) * m),
+    );
+    let current = world.velocity(h);
+    let delta = Vector::new(
+        r(f64::from(target.x) - f64::from(current.x)),
+        r(f64::from(target.y) - f64::from(current.y)),
+        r(f64::from(target.z) - f64::from(current.z)),
+    );
+    world.add_to_velocity(h, delta);
+    let ang_current = world.angular_velocity_os(h);
+    let ma = f64::from(max_angular_velocity);
+    let r1 = r(f64::from(rand.rand()) * f64::from(RAND_SCALE));
+    let r2_scaled = r(f64::from(rand.rand()) * f64::from(RAND_SCALE) * ma);
+    let ang_x = r((f64::from(r2_scaled) + f64::from(r2_scaled)) - ma);
+    let r1_scaled = r(f64::from(r1) * ma);
+    let ang_y = r((f64::from(r1_scaled) + f64::from(r1_scaled)) - ma);
+    let ang_z = r(f64::from(rand.rand()) * ma * f64::from(RAND_SCALE2) - ma);
+    let ang_delta = Vector::new(
+        r(f64::from(ang_x) - f64::from(ang_current.x)),
+        r(f64::from(ang_y) - f64::from(ang_current.y)),
+        r(f64::from(ang_z) - f64::from(ang_current.z)),
+    );
+    world.add_to_angular_velocity_os(h, ang_delta);
+}
+
+/// `ASTEROIDS`.
+pub const OPT_ASTEROIDS: u32 = 0x21;
+/// `[OBJECTS]`.
+pub const OPT_OBJECTS: u32 = 0x1b;
+/// `DYN_ASTEROIDS`.
+pub const OPT_DYN_ASTEROIDS: u32 = 0x22;
+
+/// The game options the fields' update reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsteroidOptions {
+    /// `ASTEROIDS` (0x21).
+    pub asteroids: bool,
+    /// `[OBJECTS]` (0x1b).
+    pub objects: bool,
+    /// `DYN_ASTEROIDS` (0x22).
+    pub dynamic: bool,
+}
+
+impl Default for AsteroidOptions {
+    fn default() -> Self {
+        AsteroidOptions {
+            asteroids: true,
+            objects: true,
+            dynamic: true,
+        }
+    }
+}
+
+/// What the fields' update reads of the frame besides the options.
+pub struct FieldsFrame {
+    /// The active camera's position and orientation (row-major).
+    pub camera_pos: [f32; 3],
+    pub camera_orientation: [f32; 9],
+    /// The active camera's hard cut (`+0xbc`).
+    pub cut: bool,
+    /// The frame's time.
+    pub dt: f32,
+    /// The player's ship is in a trade lane.
+    pub player_in_lane: bool,
+    /// The active system.
+    pub system: u32,
+}
+
+/// `CliAsteroidUpdateFields(camera, dt)`'s dynamic asteroids: with
+/// `ASTEROIDS` on, each field in order (`CliAsteroidUpdate`) advances its
+/// exclusion timer and, above 0.5 or on a camera cut, sorts its exclusion
+/// zones about the camera; then with `[OBJECTS]` on, after the common
+/// field's cube events (not ported here), each of its managers updates.
+pub fn update_fields(
+    fields: &mut [super::billboards::ClientAsteroidField],
+    options: AsteroidOptions,
+    frame: &FieldsFrame,
+    world: &mut World,
+    rand: &mut CrtRand,
+) {
+    if !options.asteroids {
+        return;
+    }
+    let p = frame.camera_pos;
+    let camera = Vector::new(p[0], p[1], p[2]);
+    for field in fields {
+        field.exclusion_timer = r(f64::from(field.exclusion_timer) + f64::from(frame.dt));
+        if field.exclusion_timer > 0.5 || frame.cut {
+            field.exclusion_timer = 0.0;
+            if let Some(mgr) = field.exclusion.as_mut() {
+                mgr.sort(camera);
+            }
+        }
+        if !options.objects {
+            continue;
+        }
+        let dynamic_frame = DynamicFrame {
+            camera_pos: frame.camera_pos,
+            camera_orientation: frame.camera_orientation,
+            player_in_lane: frame.player_in_lane,
+            system: frame.system,
+            exclusion: field.exclusion.as_ref(),
+        };
+        for manager in &mut field.dynamic {
+            manager.update(options.dynamic, &dynamic_frame, world, rand);
+        }
+    }
+}

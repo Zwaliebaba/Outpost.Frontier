@@ -831,6 +831,12 @@ impl World {
         let (Some(o), Some(other_obj)) = (self.objects.get(h), self.objects.get(other)) else {
             return;
         };
+        // A dynamic asteroid is the client's own object in the shared
+        // `PhySys` (PT75): the server has no game object for it, so its
+        // contacts make no server collision.
+        if o.kind == ObjectKind::DynamicAsteroid || other_obj.kind == ObjectKind::DynamicAsteroid {
+            return;
+        }
         // `Guided::on_collision` runs whether or not the other side's
         // report destroyed the missile first.
         if o.kind == ObjectKind::Guided {

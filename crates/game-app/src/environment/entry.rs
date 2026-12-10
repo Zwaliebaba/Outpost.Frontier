@@ -265,6 +265,9 @@ mod tests {
             zone,
             file,
             billboards: None,
+            exclusion: None,
+            exclusion_timer: 100.0,
+            dynamic: Vec::new(),
         }
     }
 

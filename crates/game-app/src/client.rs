@@ -4964,6 +4964,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.game_option(crate::space_effects::OPT_PARTICLEFX_LOD) != 0;
         app.effects.walk.server_paused = core.clock.skip_local_server_tick(!core.multiplayer);
         app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
+        // The asteroid fields' options (`CliAsteroidUpdateFields`,
+        // `CliDynamicAsteroidUpdate`).
+        app.asteroid_options = crate::environment::dynamic_asteroids::AsteroidOptions {
+            asteroids: interface.game_option(crate::environment::dynamic_asteroids::OPT_ASTEROIDS)
+                != 0,
+            objects: interface.game_option(crate::environment::dynamic_asteroids::OPT_OBJECTS) != 0,
+            dynamic: interface
+                .game_option(crate::environment::dynamic_asteroids::OPT_DYN_ASTEROIDS)
+                != 0,
+        };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
         // The frame, with the engine's particle system for the HUD camera's
