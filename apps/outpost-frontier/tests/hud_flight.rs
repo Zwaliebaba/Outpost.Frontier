@@ -2122,6 +2122,16 @@ fn fly_probe_with(
             t
         }),
     );
+    // `RT_OPTIONS=<file>`: the user folder's `PerfOptions.ini` from that
+    // file (the owner's, `tests/fixtures/owner_perf_options.ini`), loaded
+    // as `run` loads it.
+    if let Ok(options) = std::env::var("RT_OPTIONS") {
+        let path = dir.join(game_app::perf_options::FILE_NAME);
+        fs::copy(&options, &path).expect("the options file");
+        let mut perf = game_app::perf_options::PerfOptions::default();
+        let _ = perf.load(fs::read(&path).ok(), None);
+        cx.set_perf_options(perf);
+    }
     let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
     cx.core.hud_ini = ini
@@ -2213,6 +2223,7 @@ fn fly_probe_with(
         );
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
+        SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
         if let Some(pose) = player_pose(&mut cx) {
             last = Some(pose);
         }
@@ -2303,10 +2314,19 @@ fn fly_probe_with(
                     .into_iter()
                     .filter(|h| client_ships.contains(h))
                     .count();
-                // The system the client's frame steps, and how many of its
-                // ships are he01's.
+                // The system the client's frame steps, how many of its
+                // ships are he01's, and the player's position.
+                let player_ship = cx.core.link.as_ref().and_then(|l| {
+                    l.receiver
+                        .objects
+                        .find(l.receiver.player.character_id, 1)
+                        .and_then(|(_, o)| o.handle)
+                });
+                let pos = player_ship
+                    .and_then(|h| world.get(h))
+                    .map(|o| o.engine.position);
                 println!(
-                    "CLIENT {f}: app.system {app_system:x?} client ships {} he01's {in_db}",
+                    "CLIENT {f}: app.system {app_system:x?} client ships {} he01's {in_db} pos {pos:?}",
                     client_ships.len(),
                 );
             }
@@ -2417,7 +2437,10 @@ fn fly_probe_with(
     {
         // The script's player actions as the session log answered them.
         for l in run.script.session().iter().filter(|l| {
-            l.contains("\"select ") || l.contains("MANEUVER") || l.contains("\"screen\"")
+            l.contains("\"select ")
+                || l.contains("clickat text:")
+                || l.contains("MANEUVER")
+                || l.contains("\"screen\"")
         }) {
             println!("SREC {l}");
         }
@@ -3007,8 +3030,15 @@ fn rt_new_game_to_m01() {
         // `clickat text:Mission Waypoint` and `command USER_MANEUVER_GOTO`
         // every 10 blocks from 377 to 587 (the nav markers); formation on
         // King (`#115`) from 592, with raw `destroy lbl_launch_host` and
-        // `destroy base_pirate` every 5 blocks from 596; Goto he01_02 from
-        // 728 (the debrief). `RT_EXTEND=1200 RT_MAX=110000`.
+        // `destroy base_pirate` every 5 blocks from 596; `-` at 728 and
+        // raw `clickat ContactListNameText1` (the Mission Waypoint row
+        // under King's; a `text:` click takes King's row, whose text node
+        // keeps an earlier caption under the label it draws) and `command
+        // USER_MANEUVER_GOTO` every 10 blocks from 729 (the debrief at
+        // Breakwater). `RT_EXTEND=1200 RT_MAX=110000`: tm_end1b at f67560;
+        // with `RT_OPTIONS` at the owner's options the ids are `#93`,
+        // `#113` and `#112`, and tm_end1b comes at f67620. `RT_SPEW`
+        // counts the run's dump lines (FLSpew), grouped.
         // from its block on, every fifth block the player selects the
         // phase's target (a nickname or `#<id>`) and runs its next
         // maneuver, a player's way through the mission (to a trade lane, a
@@ -3057,6 +3087,10 @@ fn rt_new_game_to_m01() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(16200);
+    // `RT_SPEW`: the port's `FDUMP` lines along the run (its FLSpew),
+    // grouped with their digits as `#` and counted.
+    let spew = std::env::var("RT_SPEW").is_ok().then(SpewCount::default);
+    let _guard = spew.clone().map(tracing::subscriber::set_default);
     let out = fly_probe_with(
         "m01-rt-ng",
         &script,
@@ -3071,6 +3105,14 @@ fn rt_new_game_to_m01() {
         "RT ng mode {mode}: last {:?} camera {:?}",
         out.last, out.camera
     );
+    if let Some(spew) = &spew {
+        let counts = spew.0.lock().expect("the spew counts");
+        let mut lines: Vec<_> = counts.iter().collect();
+        lines.sort_by_key(|l| std::cmp::Reverse(l.1.0));
+        for (text, (n, first)) in lines {
+            println!("SPEW {n:>7} first f{first:<6} {text}");
+        }
+    }
     if !outdir().join("data").is_dir() {
         return;
     }
@@ -3101,4 +3143,62 @@ fn rt_new_game_to_m01() {
             String::from_utf8_lossy(trigger)
         );
     }
+}
+
+/// A `tracing` subscriber that counts the port's `FDUMP` lines (target
+/// `neuron_core::diag::DUMP_TARGET`), keyed by the message with each run of
+/// digits as `#`: the count and the first oracle frame each was seen at
+/// (the frame the counter reads when it is set, 0 otherwise).
+#[derive(Clone, Default)]
+struct SpewCount(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (u32, u32)>>>);
+
+/// The frame the probe is on, for [`SpewCount`].
+static SPEW_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct SpewMessage(String);
+
+impl tracing::field::Visit for SpewMessage {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl tracing::Subscriber for SpewCount {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == neuron_core::diag::DUMP_TARGET
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = SpewMessage(String::new());
+        event.record(&mut message);
+        let mut key = String::with_capacity(message.0.len());
+        let mut digits = false;
+        for c in message.0.trim().chars() {
+            if c.is_ascii_digit() {
+                if !digits {
+                    key.push('#');
+                }
+                digits = true;
+            } else {
+                digits = false;
+                key.push(c);
+            }
+        }
+        let key = format!("{} {key}", event.metadata().level());
+        let frame = SPEW_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+        let mut counts = self.0.lock().expect("the spew counts");
+        let entry = counts.entry(key).or_insert((0, frame));
+        entry.0 += 1;
+        if entry.0 <= 3 {
+            println!("SPEWRAW f{frame} {}", message.0.trim());
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }
