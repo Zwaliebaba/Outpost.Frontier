@@ -267,6 +267,11 @@ where
     if system == 0 {
         return None;
     }
+    // `SetPlayerStarSystemIdbaseline(G_PendingJumpSystem)`, between the
+    // leave and the entry (nothing in them reads it).
+    if let Some(r) = link.receiver.login.selected.as_mut() {
+        r.system_id = system;
+    }
     let ship_id = link.receiver.player.character_id;
     let ship = link
         .receiver
@@ -933,6 +938,20 @@ fn update_suns<T>(
         .is_some_and(|f| f.fields.enclosure == 2);
 }
 
+/// One danger scan of `StarSysUpdate`'s music (`ScannerSeesHostile`), for
+/// the `musicscan` record (PT10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MusicScanNote {
+    /// The player's scanner's list length.
+    pub scans: usize,
+    /// The first hostile's id, 0 without one.
+    pub hostile: u32,
+    /// `G_bMusicDanger` after the scan.
+    pub danger: bool,
+    /// `G_MusicState` before the frame's state change.
+    pub state: i32,
+}
+
 /// `StarSysUpdate`'s music: the zone music at the player's ship, the
 /// danger scan over the ship's scanner list, and the machine's change left
 /// in [`SpaceApp::music_change`].
@@ -982,8 +1001,12 @@ fn star_sys_music(
         cross_fade_delay: data.constants.general.music_cross_fade_delay,
     };
     // ScannerSeesHostile: a scanned object whose attitude to the player is
-    // at most -0.6 (GetAttitudeClass -1).
+    // at most -0.6 (GetAttitudeClass -1). The scan's list length and the
+    // first hostile's id go to the `musicscan` record (PT10).
+    let seen = std::cell::Cell::new(None::<(usize, u32)>);
+    let ran = std::cell::Cell::new(false);
     let hostile = || {
+        ran.set(true);
         let Some(h) = ship.filter(|&h| {
             world
                 .get(h)
@@ -1001,23 +1024,40 @@ fn star_sys_music(
         let EquipKind::Scanner(s) = &scanner.kind else {
             return false;
         };
-        s.scans
+        let first = s
+            .scans
             .iter()
-            .any(|&t| world.attitude(t, h).is_some_and(|a| a <= -0.6))
+            .find(|&&t| world.attitude(t, h).is_some_and(|a| a <= -0.6));
+        let id = first.and_then(|&t| world.get(t)).map_or(0, |o| o.simple.id);
+        seen.set(Some((s.scans.len(), id)));
+        first.is_some()
     };
+    let state_before = music.state;
     app.music_change = music.update(&frame, hostile);
+    // The scan ran this frame: the `musicscan` note, an empty list when the
+    // player has no ship or scanner.
+    if ran.get() {
+        let (scans, hostile) = seen.get().unwrap_or((0, 0));
+        app.music_scan_note = Some(crate::space_state::MusicScanNote {
+            scans,
+            hostile,
+            danger: music.danger,
+            state: state_before,
+        });
+    }
 }
 
-/// `GetPlayerStarSystemIdbaseline`: the selected character's system, 0
-/// when it is in a base (`ApplyCharacterSelectEquipFields`).
+/// `GetPlayerStarSystemIdbaseline`: the player's system
+/// (`G_PlayerStarSystemId`), which the selected character's record holds:
+/// the character select and every `SetPlayerBaseIdbaseline` of a base set
+/// it to the base's system ([`crate::receiver::set_player_base`]), a jump
+/// to the new one.
 pub(crate) fn player_system<T>(link: &ClientLink<T>) -> u32 {
-    link.receiver.login.selected.as_ref().map_or(0, |r| {
-        if r.base_id & 0x3fff_ffff != 0 {
-            0
-        } else {
-            r.system_id
-        }
-    })
+    link.receiver
+        .login
+        .selected
+        .as_ref()
+        .map_or(0, |r| r.system_id)
 }
 
 fn no_answer<T>(link: &mut ClientLink<T>) -> SpaceEntry {
@@ -1138,6 +1178,9 @@ pub struct SpaceApp {
     /// options on and nebulae listed): the camera position, its cut and
     /// `dt`, for the oracle's `nebulaupdate` record.
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The danger scan's result this frame, for the `musicscan` record
+    /// (PT10; `None` on frames without a scan).
+    pub music_scan_note: Option<MusicScanNote>,
     /// The draw camera's position at the frame's `SelectFieldControllers`
     /// with nebulae listed, for the oracle's `spacefields` record.
     pub fields_note: Option<[f32; 3]>,
@@ -1273,6 +1316,7 @@ impl SpaceApp {
             dust_background: true,
             dust_note: None,
             nebula_update_note: None,
+            music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
@@ -2933,6 +2977,32 @@ mod tests {
             -5000.0,
             "the second object's pose before its script starts"
         );
+    }
+
+    /// `GetPlayerStarSystemIdbaseline` returns the player's system at a
+    /// base too (the base's, which `SetPlayerBaseIdbaseline` set), and a
+    /// jump records its new system (`space_state.cpp:812`).
+    #[test]
+    fn the_players_system_is_kept_at_a_base_and_follows_a_jump() {
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(true));
+        link.receiver.login.selected = Some(CharacterRecord {
+            base_id: 7,
+            system_id: 9,
+            ..CharacterRecord::default()
+        });
+        assert_eq!(player_system(&link), 9, "the base's system");
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        link.receiver.player.pending_jump_system = 5;
+        let mut fields = crate::environment::entry::EntryFields::default();
+        assert_eq!(
+            process_pending_system_switch(&mut link, &mut world, &mut fields),
+            Some(5)
+        );
+        assert_eq!(player_system(&link), 5, "the jump's system");
     }
 
     /// The player's ship takes the archetype `SendServerSetShipArch` set

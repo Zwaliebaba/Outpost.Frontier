@@ -1164,6 +1164,7 @@ impl World {
                 let answer = hooks.content_answer(self, h, handle);
                 self.content_answer = Some((h, answer));
             }
+            self.deferred_outbox = Some(Vec::new());
             hook.update_behavior_tick(self, h, dt);
             self.content_answer = None;
             self.put_behavior(Some(hook));
@@ -1173,6 +1174,23 @@ impl World {
         let requests = self.take_server_requests();
         if !requests.is_empty() {
             hooks.server_requests(self, requests);
+        }
+        // Then the notifications the tick queued for other ships. In the
+        // reference the server's part of an AI `go_tradelane` (its
+        // `notify_go_tradelane`, which gives the followers their lane
+        // order) runs inside the call, before the dock behaviour's
+        // `QueueNotification` runs the followers' formation update; here
+        // that part is one of the requests just served (D730), so the
+        // notifications follow it. What their deliveries ask of the server
+        // is served at once, as inside the reference's call (PT53).
+        if let Some(outbox) = self.deferred_outbox.take()
+            && !outbox.is_empty()
+        {
+            self.deliver_notifications(outbox);
+            let requests = self.take_server_requests();
+            if !requests.is_empty() {
+                hooks.server_requests(self, requests);
+            }
         }
         // The directive callbacks, which the tick's
         // `NotifyDirectiveCallbacks` calls at its end in the reference: the
