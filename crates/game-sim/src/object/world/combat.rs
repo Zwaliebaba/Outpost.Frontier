@@ -639,6 +639,9 @@ impl World {
     /// here.
     pub fn client_contacts(&mut self, system: u32) -> Vec<Contact> {
         self.generate_beam_collisions(system, true);
+        // In single player the server's pass never runs (the client steps
+        // the physics), so the oracle's contacts are kept here.
+        self.note_oracle_contacts(system);
         self.resolved_contacts(system)
     }
 
