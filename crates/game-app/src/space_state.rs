@@ -128,14 +128,15 @@ where
 
     wait_for_server_response_refreshing(
         link,
-        session.as_deref_mut(),
+        session,
         |r| r.player.launch_acknowledged,
         now,
         refresh,
     );
-    if let Some(s) = session {
-        apply_launch_placement(link, s.world());
-    }
+    // The launch's beam (`SendServerLaunch`, delivered in the wait) is the
+    // caller's to apply ([`apply_launch_placement`]): the C++ installs and
+    // attaches the "player" camera before this wait, on the ship as the
+    // server's launch and the mission's start left it (PT76).
     if link.receiver.player.launch_acknowledged {
         SpaceEntry::Entered
     } else {
