@@ -4990,6 +4990,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             dynamic: interface
                 .game_option(crate::environment::dynamic_asteroids::OPT_DYN_ASTEROIDS)
                 != 0,
+            effects: interface.game_option(crate::environment::dynamic_asteroids::OPT_EFFECTS) != 0,
+            asteroid_ext: interface
+                .game_option(crate::environment::dynamic_asteroids::OPT_ASTEROID_EXT),
         };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
@@ -5342,6 +5345,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             #[allow(clippy::cast_possible_truncation)]
             let dt = frame.frame_time as f32;
             let world = session.world();
+            // The space draw's asteroid fields (`CliAsteroidTickFields` in
+            // `SpaceObjDrawPass`): the billboards' rocks placed from the
+            // shared `rand` for the frame the camera draws, while the
+            // camera's cut is still up (PT75).
+            // The jump arm draws the tunnel and returns before them.
+            let in_tunnel = link
+                .receiver
+                .jumps
+                .player_in_tunnel(link.receiver.player.character_id)
+                .is_some();
+            if !in_tunnel {
+                let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+                place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
+                link.receiver.objects.rand = rng;
+            }
             app.scene.record = core.oracle.is_some();
             app.scene.envmap_slot = core.preferences.perf.envmap_slot();
             interface.with_scene(&mut |models| {
@@ -5951,6 +5969,38 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         cx.core.loading_screen.reset(cx.interface.ui(), now);
         0
     }
+}
+
+/// The billboards' placement of a drawn space frame
+/// ([`crate::environment::dynamic_asteroids::place_billboards`]) about the
+/// active camera, from the client objects' `rand` (linked to the shared
+/// one), the fields' zones from the world's universe.
+fn place_space_billboards(
+    app: &space_state::SpaceApp,
+    world: Option<&game_sim::object::World>,
+    fields: &mut crate::environment::entry::EntryFields,
+    rng: &mut neuron_core::rng::CrtRand,
+) {
+    let (Some(camera), Some(world)) = (app.cameras.active_camera(), world) else {
+        return;
+    };
+    let universe = &world.data().universe;
+    let zone_of = |id: u32| universe.zones.get(&id).cloned();
+    let frame = crate::environment::dynamic_asteroids::FieldsFrame {
+        camera_pos: camera.camera.world_pos.to_words(),
+        camera_orientation: camera.camera.world.to_words(),
+        cut: camera.cut,
+        dt: 0.0,
+        player_in_lane: false,
+        system: app.system,
+    };
+    crate::environment::dynamic_asteroids::place_billboards(
+        &mut fields.fields,
+        app.asteroid_options,
+        &frame,
+        &zone_of,
+        rng,
+    );
 }
 
 /// What `TickClientSoundMixer` reads of the room camera

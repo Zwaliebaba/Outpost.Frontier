@@ -353,6 +353,10 @@ pub const OPT_ASTEROIDS: u32 = 0x21;
 pub const OPT_OBJECTS: u32 = 0x1b;
 /// `DYN_ASTEROIDS`.
 pub const OPT_DYN_ASTEROIDS: u32 = 0x22;
+/// `[EFFECTS]`.
+pub const OPT_EFFECTS: u32 = 0x25;
+/// `ASTEROID_EXT`.
+pub const OPT_ASTEROID_EXT: u32 = 0x2c;
 
 /// The game options the fields' update reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +367,10 @@ pub struct AsteroidOptions {
     pub objects: bool,
     /// `DYN_ASTEROIDS` (0x22).
     pub dynamic: bool,
+    /// `[EFFECTS]` (0x25).
+    pub effects: bool,
+    /// `ASTEROID_EXT` (0x2c).
+    pub asteroid_ext: i32,
 }
 
 impl Default for AsteroidOptions {
@@ -371,6 +379,8 @@ impl Default for AsteroidOptions {
             asteroids: true,
             objects: true,
             dynamic: true,
+            effects: true,
+            asteroid_ext: 2,
         }
     }
 }
@@ -428,5 +438,44 @@ pub fn update_fields(
         for manager in &mut field.dynamic {
             manager.update(options.dynamic, &dynamic_frame, world, rand);
         }
+    }
+}
+
+/// `CliAsteroidTickFields(camera)`'s billboards, in the space draw: with
+/// `ASTEROIDS` on, each field in order whose file has billboards, with
+/// `ASTEROID_EXT` above 1, `[EFFECTS]` on and the camera near its zone
+/// (`BillboardNearCamera`), places its rocks (`BillboardDraw`'s draws,
+/// [`super::billboards::BillboardBlock::place_rocks`]). `zone_of` gives a
+/// field's zone. The ambient pass, the cubes and the draw itself are not
+/// made here (D1724).
+pub fn place_billboards(
+    fields: &mut [super::billboards::ClientAsteroidField],
+    options: AsteroidOptions,
+    frame: &FieldsFrame,
+    zone_of: &dyn Fn(u32) -> Option<Zone>,
+    rand: &mut CrtRand,
+) {
+    if !options.asteroids {
+        return;
+    }
+    for field in fields {
+        let zone = zone_of(field.zone);
+        let Some(block) = field.billboards.as_mut() else {
+            continue;
+        };
+        if options.asteroid_ext <= 1
+            || !options.effects
+            || !block.near_camera(zone.as_ref(), frame.camera_pos)
+        {
+            continue;
+        }
+        let has_shape = block.params.shape.is_some();
+        block.place_rocks(
+            frame.camera_pos,
+            &frame.camera_orientation,
+            frame.cut,
+            has_shape,
+            rand,
+        );
     }
 }

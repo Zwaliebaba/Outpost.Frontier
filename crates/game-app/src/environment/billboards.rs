@@ -48,6 +48,8 @@ pub struct BillboardRock {
     pub negate_apex: bool,
     /// The rock's index over the count.
     pub phase: f32,
+    /// Its position (`Pos`): the origin until the draw places it.
+    pub pos: [f32; 3],
 }
 
 /// A field's billboard block (`FAsteroidBillboardBlock`, +0x19c) past its
@@ -121,6 +123,7 @@ impl BillboardBlock {
                 swap_axes,
                 negate_apex,
                 phase: (f64::from(index) * inv_count) as f32,
+                pos: [0.0; 3],
             });
         }
         if self.params.start_dist > 0.0 {
@@ -132,6 +135,87 @@ impl BillboardBlock {
                 (r + a) as f32,
                 (r * f64::from(self.params.fade_dist_percent)) as f32,
             ];
+        }
+    }
+
+    /// `BillboardNearCamera(block, camera)` with the field's zone: within
+    /// the zone's radius plus `(start[1] + start[0]) * 1.25` of its centre,
+    /// and then within that margin of its surface along the line to it;
+    /// true without a zone.
+    #[must_use]
+    pub fn near_camera(&self, zone: Option<&game_sim::data::zone::Zone>, camera: [f32; 3]) -> bool {
+        let Some(zone) = zone else {
+            return true;
+        };
+        let margin = (f64::from(self.start[1] + self.start[0]) * 1.25) as f32;
+        let d = [0, 1, 2].map(|i| {
+            let c = [zone.pos.x, zone.pos.y, zone.pos.z][i];
+            (f64::from(camera[i]) - f64::from(c)) as f32
+        });
+        let reach = f64::from(zone.radius()) + f64::from(margin);
+        let dist_sq = (f64::from(d[0]) * f64::from(d[0]) + f64::from(d[2]) * f64::from(d[2]))
+            + f64::from(d[1]) * f64::from(d[1]);
+        if dist_sq > reach * reach {
+            return false;
+        }
+        let dist = (f64::from(dist_sq as f32)).sqrt() as f32;
+        let inv = f64::from(1.0_f32) / f64::from(dist);
+        let dir = neuron_core::math::Vector::new(
+            (f64::from(d[0]) * inv) as f32,
+            (f64::from(d[1]) * inv) as f32,
+            (f64::from(d[2]) * inv) as f32,
+        );
+        f64::from(dist) - zone.radius_along(dir) <= f64::from(margin)
+    }
+
+    /// `BillboardDraw`'s placement of the rocks (`asteroid_billboard.cpp`,
+    /// the opaque pass), the part that draws from `rand`: the rock sphere's
+    /// centre `start[1]` along the camera's view; on a hard cut every rock
+    /// anywhere inside the sphere of radius `start[0]`
+    /// (`random_inside_sphere`, three draws); otherwise a rock beyond the
+    /// radius squared plus 10 put back on the sphere's surface
+    /// (`random_on_unit_sphere`, two draws). Its visibility, fade and
+    /// triangles draw nothing and are not made here (D1724). No rocks (or
+    /// a block without a shape, `has_shape`) place nothing.
+    pub fn place_rocks(
+        &mut self,
+        camera_pos: [f32; 3],
+        orientation: &[f32; 9],
+        cut: bool,
+        has_shape: bool,
+        rand: &mut CrtRand,
+    ) {
+        if !has_shape || self.rocks.is_empty() {
+            return;
+        }
+        let forward = [-orientation[2], -orientation[5], -orientation[8]];
+        let far = f64::from(self.start[1]);
+        let centre: [f32; 3] =
+            [0, 1, 2].map(|i| (f64::from(forward[i]) * far + f64::from(camera_pos[i])) as f32);
+        let radius = self.start[0];
+        let radius_sq = f64::from(radius) * f64::from(radius);
+        for rock in &mut self.rocks {
+            if cut {
+                let offset = game_sim::object::csys::random_inside_sphere(radius, rand);
+                rock.pos = [
+                    (f64::from(centre[0]) + f64::from(offset.x)) as f32,
+                    (f64::from(centre[1]) + f64::from(offset.y)) as f32,
+                    (f64::from(centre[2]) + f64::from(offset.z)) as f32,
+                ];
+                continue;
+            }
+            let d = [0, 1, 2].map(|i| f64::from(rock.pos[i]) - f64::from(centre[i]));
+            let dist_sq = (d[0] * d[0] + d[2] * d[2]) + d[1] * d[1];
+            if dist_sq > radius_sq + 10.0 {
+                let dir = crate::explosion::random_on_unit_sphere(rand);
+                let r = f64::from(radius);
+                let offset_z = (r * f64::from(dir.z)) as f32;
+                rock.pos = [
+                    (r * f64::from(dir.x) + f64::from(centre[0])) as f32,
+                    (r * f64::from(dir.y) + f64::from(centre[1])) as f32,
+                    (f64::from(offset_z) + f64::from(centre[2])) as f32,
+                ];
+            }
         }
     }
 
@@ -330,5 +414,70 @@ mod tests {
         assert_eq!(b.fade_planes, [1700.0, 1200.0]);
         b.set_fade_planes(9.0, 3.0);
         assert_eq!(b.fade_planes, [9.0, 3.0]);
+    }
+
+    /// The draws `f` makes on this thread.
+    fn draws(f: impl FnOnce()) -> usize {
+        neuron_core::rng::log_draws(true);
+        let _ = neuron_core::rng::take_draws();
+        f();
+        let n = neuron_core::rng::take_draws().len();
+        neuron_core::rng::log_draws(false);
+        n
+    }
+
+    /// `BillboardDraw`'s placement (PT75): a cut scatters every rock inside
+    /// the sphere about the point `start[1]` along the view (three draws
+    /// each); a still camera draws nothing; a camera that moved off puts
+    /// every rock left outside back on the sphere (two draws each).
+    #[test]
+    fn the_rocks_are_scattered_on_a_cut_and_respawned_out_of_range() {
+        let mut b = block(8, [100.0, 300.0]);
+        let mut rand = CrtRand::with_seed(7);
+        b.ensure_rocks(&mut rand);
+        assert_eq!(b.rocks.len(), 8);
+        let [radius, far, _] = b.start;
+        // Looking down -Z: the view axis is the third column negated.
+        let ident = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let centre = [0.0, 0.0, -far];
+        let n = draws(|| b.place_rocks([0.0; 3], &ident, true, true, &mut rand));
+        assert_eq!(n, 24);
+        for rock in &b.rocks {
+            let d = (0..3)
+                .map(|i| f64::from(rock.pos[i] - centre[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            assert!(d <= f64::from(radius) + 1e-2, "inside the sphere: {d}");
+        }
+        let n = draws(|| b.place_rocks([0.0; 3], &ident, false, true, &mut rand));
+        assert_eq!(n, 0, "every rock in range");
+        let away = [0.0, 0.0, 10.0 * far];
+        let n = draws(|| b.place_rocks(away, &ident, false, true, &mut rand));
+        assert_eq!(n, 16);
+        let centre = [0.0, 0.0, 10.0 * far - far];
+        for rock in &b.rocks {
+            let d = (0..3)
+                .map(|i| f64::from(rock.pos[i] - centre[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            assert!((d - f64::from(radius)).abs() < 1.0, "on the sphere: {d}");
+        }
+        // No shape: nothing placed.
+        let n = draws(|| b.place_rocks([0.0; 3], &ident, true, false, &mut rand));
+        assert_eq!(n, 0);
+    }
+
+    /// `BillboardNearCamera`: true without a zone; within the zone's radius
+    /// plus 1.25 of the start distances, and that close to its surface.
+    #[test]
+    fn the_billboards_are_drawn_near_their_zone() {
+        let b = block(4, [100.0, 300.0]);
+        assert!(b.near_camera(None, [1.0e6, 0.0, 0.0]));
+        let mut zone = game_sim::data::zone::Zone::new(1);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = neuron_core::math::Vector::new(1000.0, 1000.0, 1000.0);
+        let margin = (b.start[1] + b.start[0]) * 1.25;
+        assert!(b.near_camera(Some(&zone), [1000.0 + margin - 1.0, 0.0, 0.0]));
+        assert!(!b.near_camera(Some(&zone), [1000.0 + margin + 10.0, 0.0, 0.0]));
     }
 }
