@@ -797,3 +797,129 @@ fn a_ship_leaving_its_system_lets_its_trails_run_out_in_the_world() {
         );
     }
 }
+
+/// PT62, decision O64: a ship the server destroys and hands over to the
+/// single-player client keeps its equipment effects under its new handle,
+/// as the reference's client object keeps them through its death; they
+/// are not made again for the dead ship, whose items are no longer
+/// attached (a thruster's hardpoint would not be found: the port-only
+/// `Thruster hardpoint not found: hpthrust` at M01A's `com_prepcockpit`,
+/// where `Act_Destroy` removes `fauxP1`). Once the client lets the ship
+/// go, they end.
+#[test]
+fn a_handed_over_ships_effects_follow_it() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", 0.0);
+    let id = world.get(fighter).expect("ship").simple.id;
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let run = |equip: &mut EquipFx,
+               world: &World,
+               objects: &ClientObjects,
+               effects: &mut SpaceEffects,
+               fx: &mut Hosts<Particles, RecordingSounds>| {
+        let mut cx = EquipFxCx {
+            world,
+            objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            fx,
+            dt: 1.0 / 30.0,
+            player_id: 0,
+            voices: &mut Vec::new(),
+            audio: 0,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+    };
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+    let before: Vec<_> = equip.wrappers.keys().map(|&(_, item)| item).collect();
+    assert!(!before.is_empty(), "the fighter's items have their effects");
+    assert!(
+        equip.wrappers.values().any(|w| matches!(
+            w,
+            EquipFxWrapper::Thruster {
+                companion: Some(_),
+                ..
+            }
+        )),
+        "its thruster's exhaust started"
+    );
+    let made = fx.particles.made;
+
+    // The server destroys it and the reap hands it to the client; the
+    // client still names the old handle this frame.
+    world.hold_for_client(fighter);
+    world.destroy(fighter, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("held for the client");
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+    let after: Vec<_> = equip.wrappers.keys().collect();
+    assert!(
+        after.iter().all(|&&(h, _)| h == held),
+        "the wrappers are under the held handle: {after:?}"
+    );
+    assert_eq!(
+        after.iter().map(|&&(_, item)| item).collect::<Vec<_>>(),
+        before,
+        "the same items' wrappers"
+    );
+    assert!(
+        equip.wrappers.values().any(|w| matches!(
+            w,
+            EquipFxWrapper::Thruster {
+                companion: Some(_),
+                ..
+            }
+        )),
+        "the thruster's exhaust goes on"
+    );
+    assert_eq!(fx.particles.made, made, "nothing is made again");
+
+    // The client points its object at the held handle: nothing changes.
+    objects.get_mut(key).expect("the fighter").handle = Some(held);
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+    assert_eq!(equip.wrappers.len(), before.len());
+    assert_eq!(fx.particles.made, made);
+
+    // Released, the wrappers end.
+    assert!(world.release_held(held));
+    run(&mut equip, &world, &objects, &mut effects, &mut fx);
+    assert!(equip.wrappers.is_empty(), "{:?}", equip.wrappers.keys());
+}

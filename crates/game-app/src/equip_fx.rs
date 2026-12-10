@@ -128,6 +128,10 @@ pub struct EquipFxCx<'a> {
 pub struct EquipFx {
     /// The wrappers.
     pub wrappers: BTreeMap<(ObjHandle, SubObjId), EquipFxWrapper>,
+    /// Each host's object id, as its wrappers were made: a host the server
+    /// hands over to the client (decision O64) is found again under its
+    /// new handle by it (PT62).
+    hosts: BTreeMap<ObjHandle, u32>,
 }
 
 impl EquipFx {
@@ -138,6 +142,7 @@ impl EquipFx {
     /// or host is gone is ended (its `notify(EquipDestroying)` and
     /// destructor).
     pub fn sync(&mut self, cx: &mut EquipFxCx<'_>) {
+        self.follow_hand_overs(cx);
         let hosts: Vec<(ObjHandle, u32)> = cx
             .objects
             .iter()
@@ -178,23 +183,75 @@ impl EquipFx {
                     },
                 };
                 self.wrappers.insert((h, id), wrapper);
+                if let Some(o) = cx.world.get(h) {
+                    self.hosts.insert(h, o.simple.id);
+                }
             }
         }
         // A host the client let go of while the world keeps it (a ship
         // that left its system) ends its wrappers as a gone host does: its
         // game object and its effect list went first.
-        let registered = |h: ObjHandle| cx.objects.iter().any(|(_, o)| o.handle == Some(h));
+        // A host handed over this frame is the client's still, under its id,
+        // until the client points its object at the new handle.
+        let hosts = &self.hosts;
+        let registered = |h: ObjHandle| {
+            cx.objects.iter().any(|(_, o)| o.handle == Some(h))
+                || hosts.get(&h).is_some_and(|&id| {
+                    cx.world.held_handle(id) == Some(h)
+                        && cx.objects.iter().any(|(_, o)| o.id == id)
+                })
+        };
         let gone: Vec<_> = self
             .wrappers
             .keys()
             .filter(|&&(h, id)| item(cx.world, h, id).is_none() || !registered(h))
             .copied()
             .collect();
-        for key in gone {
+        let host_present: Vec<bool> = gone
+            .iter()
+            .map(|key| cx.world.get(key.0).is_some() && registered(key.0))
+            .collect();
+        for (key, present) in gone.into_iter().zip(host_present) {
             if let Some(w) = self.wrappers.remove(&key) {
-                let host_present = cx.world.get(key.0).is_some() && registered(key.0);
-                end(w, host_present, cx);
+                end(w, present, cx);
             }
+        }
+        let wrappers = &self.wrappers;
+        self.hosts
+            .retain(|h, _| wrappers.keys().any(|&(wh, _)| wh == *h));
+    }
+
+    /// PT62, decision O64: a host the server handed over to the client
+    /// leaves the server's handle for a new one with its equipment, as the
+    /// reference's client object keeps its equipment effects through the
+    /// object's death. Its wrappers follow it to the new handle, where the
+    /// next steps find them, instead of ending and being made again for
+    /// the dead ship (whose items are no longer attached: a thruster's
+    /// hardpoint would not be found).
+    fn follow_hand_overs(&mut self, cx: &EquipFxCx<'_>) {
+        let moved: Vec<(ObjHandle, ObjHandle, u32)> = self
+            .hosts
+            .iter()
+            .filter(|&(&h, _)| cx.world.get(h).is_none())
+            .filter_map(|(&h, &id)| {
+                let new = cx.world.held_handle(id)?;
+                (new != h && cx.world.get(new).is_some()).then_some((h, new, id))
+            })
+            .collect();
+        for (old, new, id) in moved {
+            let keys: Vec<_> = self
+                .wrappers
+                .keys()
+                .filter(|&&(h, _)| h == old)
+                .copied()
+                .collect();
+            for key in keys {
+                if let Some(w) = self.wrappers.remove(&key) {
+                    self.wrappers.insert((new, key.1), w);
+                }
+            }
+            self.hosts.remove(&old);
+            self.hosts.insert(new, id);
         }
     }
 
