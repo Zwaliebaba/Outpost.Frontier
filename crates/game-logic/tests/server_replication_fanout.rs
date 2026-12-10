@@ -439,6 +439,34 @@ fn the_affect_notices_reach_the_observers_that_created_the_object_but_the_source
     assert!(got.is_empty());
 }
 
+/// In single player the players hear a lane's stop with no rings, as every
+/// `STOPTRADELANE` of the C++ client's runs (PT57); the ship still leaves
+/// the lane.
+#[test]
+fn a_single_player_lane_stop_carries_no_rings() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a single-player lane stop", true, &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let Scene { a, .. } = scene(&mut cx);
+    let a_id = id(&cx, a);
+    let (ring1, ring2) = (0x1234_5678, 0x0abc_def0);
+    replication::go_tradelane(&mut cx, he01(), a_id, ring1, ring2, true);
+    let _ = sink.take();
+    replication::stop_tradelane(&mut cx, he01(), a_id, ring1, ring2);
+    assert!(!cx.world.get(a).unwrap().as_ship().unwrap().using_tradelane);
+    let got = common(&sink.take(), |m| match m {
+        CommonMessage::StopTradeLane(x) => Some((x.tradelane_ring1, x.tradelane_ring2)),
+        _ => None,
+    });
+    assert!(!got.is_empty(), "a player sees the ship");
+    assert!(got.iter().all(|(_, rings)| *rings == (0, 0)), "{got:?}");
+}
+
 #[test]
 fn the_trade_lane_group_and_cargo_notices() {
     let sink = Shared::default();
