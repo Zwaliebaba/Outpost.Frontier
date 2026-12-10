@@ -923,3 +923,174 @@ fn a_handed_over_ships_effects_follow_it() {
     run(&mut equip, &world, &objects, &mut effects, &mut fx);
     assert!(equip.wrappers.is_empty(), "{:?}", equip.wrappers.keys());
 }
+
+/// `FCliShieldEquipFx` (o1d f2466, a lane ring's shield drained): the
+/// player's fighter's shield wrapper acquires its dominant generator's
+/// collapse and rebuilt sounds. Its shield going offline (the item's
+/// `offline_end_time` moving on, D1417) voices `nnv_shield_failed` for the
+/// live player and plays the collapse sound at the shield's world
+/// position (`CliShieldPlayAt`, a positioned key that draws the random
+/// pitch); coming back online plays the rebuilt sound there. A frame
+/// without a change plays nothing.
+#[test]
+fn a_shield_going_offline_plays_its_collapse_sound() {
+    use game_app::cli_arch::EqCompanion;
+    use game_sim::equip::EquipKind;
+    use game_sim::equip::shield::ShieldStatus;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"ge_fighter", b"msn_playerloadout", 0.0);
+    let id = world.get(fighter).expect("ship").simple.id;
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let (shield, generator) = world
+        .get(fighter)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| {
+            eq.equipment.iter().find_map(|e| match &e.kind {
+                EquipKind::Shield(s) => Some((e.id, s.dominant.map(|(g, _)| g))),
+                _ => None,
+            })
+        })
+        .expect("the fighter's shield");
+    let Some(EqCompanion::ShieldGenerator {
+        collapse_sound,
+        rebuilt_sound,
+        ..
+    }) = generator.and_then(|g| cli.equipment(g))
+    else {
+        panic!("the generator's companion");
+    };
+    let (collapse, rebuilt) = (*collapse_sound, *rebuilt_sound);
+    assert_ne!(collapse, 0, "a collapse sound is named");
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds {
+            known: vec![collapse, rebuilt],
+            ..Default::default()
+        },
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let mut voices = Vec::new();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let mut run = |world: &World,
+                   effects: &mut SpaceEffects,
+                   fx: &mut Hosts<Particles, RecordingSounds>,
+                   voices: &mut Vec<(u32, bool)>| {
+        let mut cx = EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx,
+            dt: 1.0 / 30.0,
+            player_id: id,
+            voices,
+            audio: 0,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+    };
+    run(&world, &mut effects, &mut fx, &mut voices);
+    assert!(
+        fx.sounds.calls.contains(&format!("preload {collapse:#x}")),
+        "the collapse sound is acquired"
+    );
+    let plays = |fx: &Hosts<Particles, RecordingSounds>| {
+        fx.sounds
+            .calls
+            .iter()
+            .filter(|c| c.starts_with("play "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(plays(&fx).is_empty(), "nothing before an edge");
+    assert!(voices.is_empty());
+
+    let status = ShieldStatus {
+        active: true,
+        disabled: false,
+        destroyed: false,
+        attached: true,
+    };
+    fn shield_of(
+        world: &mut World,
+        fighter: ObjHandle,
+        shield: game_sim::equip::SubObjId,
+    ) -> &mut game_sim::equip::shield::Shield {
+        match &mut world
+            .get_mut(fighter)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .and_then(|eq| eq.equipment.by_id_mut(shield))
+            .expect("the shield item")
+            .kind
+        {
+            EquipKind::Shield(s) => s,
+            _ => unreachable!(),
+        }
+    }
+    let mut events = Vec::new();
+    {
+        let s = shield_of(&mut world, fighter, shield);
+        assert!(s.online, "the shield starts online");
+        s.set_hit_points(0.0, status, 10.0, &mut events);
+        assert!(!s.online);
+    }
+    run(&world, &mut effects, &mut fx, &mut voices);
+    assert_eq!(voices, [(create_id(b"nnv_shield_failed"), false)]);
+    let played = plays(&fx);
+    assert_eq!(played.len(), 1, "{played:?}");
+    assert!(
+        played[0].starts_with(&format!("play {collapse:#x} at ")),
+        "{played:?}"
+    );
+    run(&world, &mut effects, &mut fx, &mut voices);
+    assert_eq!(plays(&fx).len(), 1, "once");
+    assert_eq!(voices.len(), 1, "once");
+
+    {
+        let s = shield_of(&mut world, fighter, shield);
+        s.hit_pts = s.max_hit_pts;
+        s.update(status, 1.0e6, &mut events);
+        assert!(s.online, "rebuilt");
+    }
+    run(&world, &mut effects, &mut fx, &mut voices);
+    let played = plays(&fx);
+    if rebuilt != 0 {
+        assert_eq!(played.len(), 2, "{played:?}");
+        assert!(
+            played[1].starts_with(&format!("play {rebuilt:#x} at ")),
+            "{played:?}"
+        );
+    }
+}
