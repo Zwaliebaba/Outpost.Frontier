@@ -833,6 +833,21 @@ impl AiWorld for World {
         }
     }
 
+    /// `CShip::get_targeted_enemy_count`: the ship's targeters whose
+    /// objects still exist (the watchers a deleted object clears).
+    fn targeted_enemy_count(&self, h: ObjHandle) -> i32 {
+        self.get(h)
+            .and_then(crate::object::Object::as_ship)
+            .map_or(0, |s| {
+                let live = s
+                    .targeters
+                    .iter()
+                    .filter(|&&t| self.get(t).is_some())
+                    .count();
+                i32::try_from(live).unwrap_or(i32::MAX)
+            })
+    }
+
     fn manager_of(&self, h: ObjHandle) -> Option<(i32, [i32; 3])> {
         self.behavior_managers
             .get(&h)
