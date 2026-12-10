@@ -3372,6 +3372,36 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .objects
             .find(link.receiver.player.character_id, 1)
             .and_then(|(_, o)| o.handle);
+        // The contact list's waypoint rows clicked this frame target their
+        // objects before the commands act, as the reference's click does
+        // at once (PT64).
+        {
+            let system = crate::space_state::player_system(link);
+            let player = &mut link.receiver.player;
+            let mut host = crate::hud::waypoint::WorldWaypointHost {
+                world: session.world(),
+                objects: &mut link.receiver.objects,
+                ship,
+                system,
+                route: crate::hud::waypoint::WaypointRoute {
+                    waypoints: &mut player.waypoints,
+                    best_paths: &player.best_paths,
+                    resolver: &mut player.base_resolver,
+                },
+                paused: core.clock.skip_local_server_tick(!core.multiplayer),
+                packets: Vec::new(),
+                voices: 0,
+            };
+            crate::hud::waypoint::apply_row_selections(ui, &mut host);
+            let (packets, voices) = (std::mem::take(&mut host.packets), host.voices);
+            for message in packets {
+                link.send(message);
+            }
+            for _ in 0..voices {
+                core.nn_voice_requests
+                    .push((neuron_core::id::create_id(b"objective_reached"), false));
+            }
+        }
         let player = &mut link.receiver.player;
         let messages = crate::hud::apply_commands(
             ui,
