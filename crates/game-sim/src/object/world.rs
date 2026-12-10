@@ -421,6 +421,8 @@ pub struct World {
     /// The destroyed objects the server announced to the single-player
     /// client this tick, which the reap hands over (O64).
     hand_over: std::collections::BTreeSet<ObjHandle>,
+    /// The reaps' hand-overs not yet taken ([`World::take_handed_over`]).
+    handed_over: Vec<(ObjHandle, ObjHandle)>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
     /// The requests the AI made of the server since they were last handed
@@ -560,6 +562,7 @@ impl World {
             reputation,
             always_update: Vec::new(),
             hand_over: std::collections::BTreeSet::new(),
+            handed_over: Vec::new(),
             held: BTreeMap::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -1052,21 +1055,19 @@ impl World {
         self.find(id).is_some_and(|h| self.hand_over.contains(&h))
     }
 
-    /// The client received the destroy of the object with id `id` that is
-    /// to be handed over at the next reap (O64): the hand-over is made now,
-    /// as `SendServerDestroyObject`'s `connect(GetClientObjDb())` takes the
-    /// object at the packet's receipt, and its new handle answered. A
-    /// destroy made outside the server's tick (the oracle's `destroy`)
-    /// reaches the client's pump before the reap. None for an object not
-    /// being handed over.
-    pub fn hand_over_for_client(&mut self, id: u32) -> Option<ObjHandle> {
-        let h = self.find(id).filter(|h| self.hand_over.contains(h))?;
-        if !self.objects.get(h).is_some_and(|o| o.dead) {
-            return None;
-        }
+    /// The client let go of `h` before the reap that was to hand it over
+    /// (O64): it is no longer marked, so the reap frees it as any other.
+    pub fn cancel_hand_over(&mut self, h: ObjHandle) {
         self.hand_over.remove(&h);
-        self.hand_over_now(h);
-        self.held_handle(id)
+    }
+
+    /// The hand-overs the reaps made since the last call, each object's
+    /// old handle and the new one it is held under (O64), in order: a
+    /// client that began an object's death on the server's handle (its
+    /// destroy reached the client's pump before the reap) points what it
+    /// keeps at the new one.
+    pub fn take_handed_over(&mut self) -> Vec<(ObjHandle, ObjHandle)> {
+        std::mem::take(&mut self.handed_over)
     }
 
     /// The new handle of the object held for the client with id `id`
@@ -1143,6 +1144,7 @@ impl World {
             }
         }
         self.held.insert(id, new);
+        self.handed_over.push((h, new));
     }
 
     /// Removes an object at once, as the reap does.

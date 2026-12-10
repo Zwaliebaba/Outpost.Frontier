@@ -1699,6 +1699,7 @@ where
     };
     let single_player = session.single_player();
     let mut world = session.world();
+    follow_hand_overs(app, link, world);
     let player = link.receiver.login.connection_id;
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
@@ -2201,6 +2202,33 @@ pub fn delivered<T>(
     }
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+}
+
+/// The objects the server's reap handed over (O64) since the last frame:
+/// the client records and the deaths begun on the server's handle (their
+/// destroy reached the client's pump before the reap, D2040) follow the
+/// handle the world now holds each under.
+pub fn follow_hand_overs<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) {
+    for (old, new) in world.take_handed_over() {
+        let keys: Vec<_> = link
+            .receiver
+            .objects
+            .iter()
+            .filter(|(_, o)| o.handle == Some(old))
+            .map(|(k, _)| k)
+            .collect();
+        for key in keys {
+            if let Some(o) = link.receiver.objects.get_mut(key) {
+                o.handle = Some(new);
+            }
+        }
+        for death in &mut link.receiver.deaths {
+            if death.handle == old {
+                death.handle = new;
+            }
+        }
+        app.destruction.follow_hand_over(old, new);
+    }
 }
 
 /// The destruction a delivery queued, run where the reference's RPC pump

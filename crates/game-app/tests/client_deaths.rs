@@ -659,10 +659,10 @@ fn spawn_container(world: &mut World, system: u32, crate_arch: u32, at: Vector) 
 /// A death the server announces after its step's reap (a mission's
 /// `Act_Destroy`, M01A's four at f11391, or the oracle's `destroy` outside
 /// the tick): the object is only marked for the hand-over (O64) when the
-/// client's pump handles the destroy, so the pump has the world hand it
-/// over at once, as the reference's `connect(GetClientObjDb())` takes it at
-/// the packet's receipt, and the death is queued with the held handle in
-/// the packet's frame (D2040).
+/// client's pump handles the destroy, so its death begins at once on the
+/// server's handle, as the reference's `connect(GetClientObjDb())` takes it
+/// at the packet's receipt, and follows the held handle once the reap has
+/// handed it over (D2040).
 #[test]
 fn a_destroy_before_the_hand_over_is_handed_over_at_its_receipt() {
     use game_app::receiver::ClientReceiver;
@@ -723,10 +723,18 @@ fn a_destroy_before_the_hand_over_is_handed_over_at_its_receipt() {
     assert!(r.deaths.is_empty(), "nothing held yet");
     assert_eq!(r.pending_deaths.len(), 1);
     // The client's pump takes it at the packet's receipt, as the
-    // reference's `connect(GetClientObjDb())` does, before the reap.
-    r.resolve_pending_deaths(&mut world);
-    assert!(!world.handing_over(id));
+    // reference's `connect(GetClientObjDb())` does, on the server's handle:
+    // the server's own object runs to the end of its tick.
+    r.resolve_pending_deaths(&world);
+    assert!(world.handing_over(id));
+    assert_eq!(r.deaths.len(), 1);
+    assert_eq!(r.deaths[0].handle, dome);
+    assert!(r.pending_deaths.is_empty());
+    // The tick's reap hands it over; the client follows the new handle.
+    world.reap();
     let held = world.held_handle(id).expect("held");
+    assert_eq!(world.take_handed_over(), [(dome, held)]);
+    r.deaths[0].handle = held;
     assert_eq!(r.deaths.len(), 1);
     assert_eq!((r.deaths[0].id, r.deaths[0].destroy_type), (id, 1));
     assert_eq!(r.deaths[0].handle, held);
