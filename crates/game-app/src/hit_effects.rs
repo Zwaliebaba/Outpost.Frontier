@@ -195,6 +195,14 @@ pub const OPT_SURFACE_HIT_EFFECTS: u32 = 0x38;
 /// `kGameOptSplashHitEffects`, "SPLASH_HIT_EFFECTS".
 pub const OPT_SPLASH_HIT_EFFECTS: u32 = 0x39;
 
+/// TEMP(f3112 trace): the oracle's frame.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// TEMP(f3112 trace): the frames traced.
+pub fn temp_traced() -> bool {
+    (3110..=3114).contains(&TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// `SubObjectID::IsShieldEquipID`: `[0xfff0, 0xffff)`.
 fn is_shield_equip_id(id: SubObjId) -> bool {
     (0xfff0..0xffff).contains(&id)
@@ -218,6 +226,25 @@ fn live<'d>(db: &'d EffectArchDb, ids: &[u32]) -> Vec<&'d EffectArch> {
 impl HitEffects {
     /// `FClientGameobj::Slot1a4` and its overrides for `hit`.
     pub fn slot_1a4(&mut self, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+        if temp_traced() {
+            let o = cx.world.get(hit.target);
+            eprintln!(
+                "TEMP-F f={} 1a4 handle={:?} id={:?} kind={:?} arch={:#x} sub={:#x} munition={:#x} client={:?} records={} item={:?}",
+                TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
+                hit.target,
+                o.map(|o| o.simple.id),
+                o.map(|o| o.kind),
+                o.map_or(0, |o| o.archetype),
+                hit.target_sub,
+                hit.munition,
+                o.and_then(|o| cx.objects.find_by_handle(o.kind, hit.target))
+                    .map(|(k, _)| k),
+                surface_records(cx.world, hit.target).len(),
+                o.and_then(|o| o.equipped.as_deref())
+                    .and_then(|eq| eq.equipment.by_id(hit.target_sub))
+                    .map(|e| (e.type_bits, e.destroyed)),
+            );
+        }
         let Some(o) = cx.world.get(hit.target) else {
             return;
         };
@@ -269,6 +296,18 @@ impl HitEffects {
     ///   `CalcCollisionDamage(|point|, own mass, other's mass)` as the
     ///   reference passes them, keyed by the other's id.
     pub fn slot_1a0(&mut self, hit: &CollisionHit, cx: &mut HitCx<'_>) {
+        if temp_traced() {
+            let o = cx.world.get(hit.target);
+            eprintln!(
+                "TEMP-F f={} 1a0 handle={:?} id={:?} kind={:?} sub={:#x} other={:?}",
+                TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
+                hit.target,
+                o.map(|o| o.simple.id),
+                o.map(|o| o.kind),
+                hit.target_sub,
+                cx.world.get(hit.other).map(|o| (o.simple.id, o.kind)),
+            );
+        }
         let Some(o) = cx.world.get(hit.target) else {
             return;
         };
