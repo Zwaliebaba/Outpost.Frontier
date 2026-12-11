@@ -228,6 +228,16 @@ impl HitEffects {
             _ => {}
         }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
+            // A field's rock: the reference's client makes a `MedAsteroid`
+            // gameobj for each live rock of its active cubes, whose hit is
+            // `FClientGameobj::Slot1a4`'s; the port has no client record
+            // for them, so the hit makes its picks and shows nothing (D1423).
+            if o.kind == ObjectKind::Asteroid {
+                let hull_damage = munition_hull_damage(cx.world, hit.munition);
+                let records = surface_records(cx.world, hit.target);
+                let _ = pick_record(&records, hull_damage, cx.db, cx.rng);
+                let _ = munition_splash_pick(hit, cx);
+            }
             return;
         };
         // `FClientShipGameobj::Slot1a4`, after the equipped object's: a
@@ -722,14 +732,20 @@ fn calc_collision_damage(
 /// `CliMunitionPickLiveEffect` on the munition's companion (one `rand()`
 /// for a companion with live hit effects), then `SpawnSplashHitEffect`.
 fn munition_splash(key: GameobjKey, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+    let splash = munition_splash_pick(hit, cx);
+    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+}
+
+/// `CliMunitionPickLiveEffect`: one of the munition's live hit effects,
+/// one `rand()` when it has any.
+fn munition_splash_pick(hit: &MunitionHit, cx: &mut HitCx<'_>) -> Option<EffectArch> {
     let ids = cx
         .cli
         .projectile(hit.munition)
         .and_then(|c| c.hit_effects.clone())
         .unwrap_or_default();
     let lives = live(cx.db, &ids);
-    let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
-    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+    (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone())
 }
 
 /// A munition archetype's `hull_damage` and `energy_damage`, 0 for none.
