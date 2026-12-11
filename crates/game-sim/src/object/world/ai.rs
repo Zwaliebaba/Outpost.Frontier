@@ -5,6 +5,9 @@
 //! predictions, slots 50 to 63) and the CRT `rand()` the AI shares with
 //! the world.
 
+/// TEMP(o1d player commands trace): the player's ship's AI commands since the last frame.
+pub static TEMP_COMMANDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 use neuron_core::math::{Matrix, Transform, Vector};
 
 use crate::ai::behavior::DirectiveOp;
@@ -971,6 +974,14 @@ impl AiWorld for World {
     }
 
     fn command(&mut self, h: ObjHandle, command: AiCommand<ObjHandle>) -> i32 {
+        // TEMP(o1d player commands trace): the player's ship's AI commands.
+        if self.get(h).is_some_and(|o| o.simple.owner_player != 0) {
+            let mut text = format!("{command:?}");
+            text.truncate(48);
+            if let Ok(mut buf) = TEMP_COMMANDS.lock() {
+                buf.push(text);
+            }
+        }
         let typed = match command {
             AiCommand::SetThrottle(t) => Command::SetThrottle(t),
             AiCommand::SetAxisThrottle(v) => Command::SetAxisThrottle(v),
