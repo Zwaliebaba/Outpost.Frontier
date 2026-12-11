@@ -1740,7 +1740,7 @@ where
     }
     // TEMP(f3113 trace): the client objects before the step.
     let temp_frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
-    if (3112..=3114).contains(&temp_frame) {
+    if temp_frame == 3113 {
         for (key, c) in link.receiver.objects.iter() {
             let Some(h) = c.handle else {
                 continue;
@@ -1752,7 +1752,7 @@ where
                 );
                 continue;
             };
-            let near16 = [0x10u32, 0x0b, 0x0c]
+            let near16 = [0x10u32]
                 .iter()
                 .filter_map(|&id| world.held_handle(id).or_else(|| world.find(id)))
                 .filter_map(|x| world.get(x))
@@ -1763,7 +1763,7 @@ where
                         d(t.engine.position.y, o.engine.position.y),
                         d(t.engine.position.z, o.engine.position.z),
                     );
-                    dx * dx + dy * dy + dz * dz < 1500.0 * 1500.0
+                    dx * dx + dy * dy + dz * dz < 600.0 * 600.0
                 });
             if matches!(
                 o.kind,
