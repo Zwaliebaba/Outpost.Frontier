@@ -3454,13 +3454,6 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         let core = &mut self.core;
         core.frame += 1;
-        // TEMP(o1d player commands trace): the last frame's commands.
-        if let Ok(mut buf) = game_sim::object::world::ai::TEMP_COMMANDS.lock() {
-            if (5364..=5381).contains(&core.frame) {
-                eprintln!("TEMP-C f={} {}", core.frame - 1, buf.join(" | "));
-            }
-            buf.clear();
-        }
         // What the script manager's face reads when a command reaches it.
         core.publish_script_events();
         let Some(run) = core.oracle.as_mut() else {
