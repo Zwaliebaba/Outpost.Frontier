@@ -332,8 +332,44 @@ trait FollowerWork<W: AiEnv + ?Sized> {
 fn follower_update<W: AiEnv + ?Sized, B: FollowerWork<W>>(b: &mut B, cx: &mut Cx<'_, W>) -> i32 {
     let result = follower_update_inner(b, cx);
     b.follower_mut().base.result = result;
+    // TEMP(o1d follower trace): the player's follower and its dock
+    // delegate, printed on each change in f4235..=f4675.
+    let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    if (4235..=4675).contains(&frame) && cx.own().is_some_and(|v| v.is_player) {
+        let mode = cx
+            .with_peer(super::behavior::ids::DOCK, |d, _| {
+                d.as_any_mut()
+                    .and_then(|a| a.downcast_mut::<DockBehavior>())
+                    .map(|d| (d.mode, Behavior::<W>::base(d).result))
+            })
+            .flatten();
+        let f = b.follower();
+        let line = format!(
+            "res={result} dock_running={} goto_running={} lane_order={} left_lane={} order={:?} dock={mode:?} behavior={}",
+            f.dock_running,
+            f.goto_running,
+            f.lane_order,
+            f.left_lane,
+            cx.state.sys.formation.order,
+            cx.state.behavior
+        );
+        TEMP_LAST.with(|last| {
+            if *last.borrow() != line {
+                eprintln!("TEMP-P f={frame} {line}");
+                *last.borrow_mut() = line;
+            }
+        });
+    }
     result
 }
+
+thread_local! {
+    /// TEMP(o1d follower trace): the last line printed.
+    static TEMP_LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// TEMP(o1d follower trace): the oracle's frame, set by the client.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn follower_update_inner<W: AiEnv + ?Sized, B: FollowerWork<W>>(
     b: &mut B,

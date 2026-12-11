@@ -821,6 +821,14 @@ impl DockBehavior {
                 self.flag_39a = 1;
                 let engine_query = self.watched_id(cx);
                 let answers = cx.request(ids::DOCK, slot_mode, engine_query, target_query, 0);
+                // TEMP(o1d follower trace): the player's dock request.
+                if cx.own().is_some_and(|v| v.is_player) {
+                    eprintln!(
+                        "TEMP-P f={} dock request mode={slot_mode} engine={engine_query} target={target_query} answers={}",
+                        super::follower::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
+                        answers.len()
+                    );
+                }
                 for a in answers {
                     if !Behavior::<W>::on_request_result(self, cx, a.kind, a.response, a.arg) {
                         cx.end_request();
