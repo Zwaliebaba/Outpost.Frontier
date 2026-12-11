@@ -694,6 +694,16 @@ impl DockBehavior {
             let ring = cx.world.handle_of(watched.id);
             let lane = self.target_ship.and_then(|id| cx.world.handle_of(id));
             let answer = cx.world.lane_start(cx.ship, ring, lane);
+            // TEMP(o1d follower trace): the player's lane approach.
+            if cx.own().is_some_and(|v| v.is_player) {
+                eprintln!(
+                    "TEMP-P f={} lane_start ring={ring:?} lane={lane:?} answer_lane={:?} start={:?} dir={:?}",
+                    super::follower::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
+                    answer.lane,
+                    answer.start,
+                    answer.direction
+                );
+            }
             self.target_ship = answer.lane.and_then(|h| cx.world.inspect(h)).map(|v| v.id);
             if let Some(start) = answer.start {
                 self.dest = start;
@@ -748,6 +758,34 @@ impl DockBehavior {
                     b.update(cx)
                 })
                 .unwrap_or(3);
+            // TEMP(o1d follower trace): the player's approach every 30 frames.
+            let frame = super::follower::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+            if let Some(own) = cx.own()
+                && own.is_player
+                && (4241..=4675).contains(&frame)
+                && (frame - 4241).is_multiple_of(30)
+            {
+                let p = own.position;
+                let d = self.dest;
+                let dist = ((f64::from(p.x) - f64::from(d.x)).powi(2)
+                    + (f64::from(p.y) - f64::from(d.y)).powi(2)
+                    + (f64::from(p.z) - f64::from(d.z)).powi(2))
+                .sqrt();
+                eprintln!(
+                    "TEMP-P f={frame} approach done={done} pos=({},{},{}) dest=({},{},{}) dist={dist:.1} near={} far={} flags={:#x} vel={:?} target_ship={:?}",
+                    p.x,
+                    p.y,
+                    p.z,
+                    d.x,
+                    d.y,
+                    d.z,
+                    self.prox.near,
+                    self.prox.far,
+                    self.type_flags,
+                    own.velocity,
+                    self.target_ship
+                );
+            }
             if done != 2 {
                 return self.base.result;
             }
