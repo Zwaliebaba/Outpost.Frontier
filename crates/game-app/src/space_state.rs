@@ -1738,53 +1738,53 @@ where
         // collisions' hit effects (o1d f3102: the shatter, then the hit).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
-    // TEMP(f3113 trace): the client objects before the step.
+    // TEMP(f3113 trace): the plain objects near a live beam before the step.
     let temp_frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
     if temp_frame == 3113 {
+        let beams: Vec<neuron_core::math::Vector> = link
+            .receiver
+            .objects
+            .iter()
+            .filter_map(|(_, c)| c.handle)
+            .filter_map(|h| world.get(h))
+            .filter(|o| o.kind == game_sim::object::ObjectKind::Beam)
+            .map(|o| o.engine.position)
+            .collect();
+        let mut plain = 0;
         for (key, c) in link.receiver.objects.iter() {
-            let Some(h) = c.handle else {
+            let Some(o) = c.handle.and_then(|h| world.get(h)) else {
                 continue;
             };
-            let Some(o) = world.get(h) else {
-                eprintln!(
-                    "TEMP-G f={temp_frame} key={key:?} id={:#x} {:?} handle={h:?} no world object",
-                    c.id, c.kind
+            if o.kind != game_sim::object::ObjectKind::Object {
+                continue;
+            }
+            plain += 1;
+            let p = o.engine.position;
+            let near = beams.iter().map(|b| {
+                let (dx, dy, dz) = (
+                    f64::from(b.x) - f64::from(p.x),
+                    f64::from(b.y) - f64::from(p.y),
+                    f64::from(b.z) - f64::from(p.z),
                 );
-                continue;
-            };
-            let near16 = [0x10u32]
-                .iter()
-                .filter_map(|&id| world.held_handle(id).or_else(|| world.find(id)))
-                .filter_map(|x| world.get(x))
-                .any(|t| {
-                    let d = |a: f32, b: f32| f64::from(a) - f64::from(b);
-                    let (dx, dy, dz) = (
-                        d(t.engine.position.x, o.engine.position.x),
-                        d(t.engine.position.y, o.engine.position.y),
-                        d(t.engine.position.z, o.engine.position.z),
-                    );
-                    dx * dx + dy * dy + dz * dz < 600.0 * 600.0
-                });
-            if matches!(
-                o.kind,
-                game_sim::object::ObjectKind::Beam | game_sim::object::ObjectKind::Guided
-            ) || near16
-            {
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            });
+            let nearest = near.fold(f64::INFINITY, f64::min);
+            if nearest < 400.0 {
                 eprintln!(
-                    "TEMP-G f={temp_frame} key={key:?} id={:#x} {:?} kind={:?} handle={h:?} arch={:#x} pos=({},{},{}) vel={:?} dead={} body={:?}",
-                    o.simple.id,
-                    c.kind,
-                    o.kind,
+                    "TEMP-G f={temp_frame} key={key:?} arch={:#x} pos=({},{},{}) nearest_beam={nearest:.1} body={:?} dead={}",
                     o.archetype,
-                    o.engine.position.x,
-                    o.engine.position.y,
-                    o.engine.position.z,
-                    world.velocity(h),
-                    o.dead,
-                    world.body(h),
+                    p.x,
+                    p.y,
+                    p.z,
+                    c.handle.and_then(|h| world.body(h)),
+                    o.dead
                 );
             }
         }
+        eprintln!(
+            "TEMP-G f={temp_frame} plain_objects={plain} beams={}",
+            beams.len()
+        );
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
