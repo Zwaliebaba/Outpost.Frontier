@@ -748,18 +748,34 @@ fn munition_damages(world: &World, munition: u32) -> (f32, f32) {
     }
 }
 
-/// The struck object's archetype's `surface_hit_effects` records.
-fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
+/// The struck object's archetype's `surface_hit_effects` records
+/// (`CompanionOfObjectArchetype`: the companion of whatever archetype the
+/// object holds). A plain object, such as a part a shatter cut off (opened
+/// on its owner's archetype), takes them from the table that archetype is
+/// in: the C++ reads the archetype, not the object's class.
+#[must_use]
+pub fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
     let Some(o) = world.get(h) else {
         return Vec::new();
     };
     let a = &world.data().archetypes;
+    let id = &o.archetype;
+    let ship = || a.ships.get(id).map(|s| &s.eq_obj.root);
+    let solar = || a.solars.get(id).map(|s| &s.eq_obj.root);
+    let asteroid = || a.asteroids.get(id).map(|s| &s.root);
+    let dynamic = || a.dynamic_asteroids.get(id);
+    let equipment = || a.equipment.get(id).map(|e| &e.root);
     let root = match o.kind {
-        ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
-        ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
-        ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
-        ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
-        _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+        ObjectKind::Ship => ship(),
+        ObjectKind::Solar => solar(),
+        ObjectKind::Asteroid => asteroid(),
+        ObjectKind::DynamicAsteroid => dynamic(),
+        ObjectKind::Object => ship()
+            .or_else(solar)
+            .or_else(asteroid)
+            .or_else(dynamic)
+            .or_else(equipment),
+        _ => equipment(),
     };
     root.map(|r| r.surface_hit_effects.clone())
         .unwrap_or_default()

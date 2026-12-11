@@ -533,4 +533,19 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         !visuals.iter().any(|v| shield_visuals.contains(v)),
         "no shield hit effect after the explosion: {visuals:?}"
     );
+
+    // A part the shatter cuts off is a plain object opened on the ship's
+    // archetype, and a hit on it picks from that archetype's surface
+    // records, as `CompanionOfObjectArchetype` reads them.
+    let ship_records = game_app::hit_effects::surface_records(&world, target);
+    assert!(!ship_records.is_empty(), "the ship has surface records");
+    let pieces = world.collect_shatter_pieces(target, 8);
+    let piece = *pieces.first().expect("a part comes off");
+    let o = world.get(piece).expect("the part");
+    assert_eq!(o.kind, game_sim::object::ObjectKind::Object);
+    assert_eq!(
+        game_app::hit_effects::surface_records(&world, piece),
+        ship_records,
+        "the part's records are its ship's"
+    );
 }
