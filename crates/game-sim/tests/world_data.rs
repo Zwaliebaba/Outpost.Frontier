@@ -2314,3 +2314,59 @@ fn a_bay_door_moves_with_its_dock_animation() {
     }
     assert!(moved(closed, at(&world)) < 0.01, "and back");
 }
+
+/// A single-player world's instances carry their meshes' spheres
+/// (`MeshSpheres::client`), and a part the shatter cuts off keeps its own
+/// as its extent, as the reference's `GetInstanceExtent` reads the render
+/// component's: the `.sur` box stands in only without one (D1411).
+#[test]
+fn a_shatter_piece_keeps_its_mesh_sphere() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        server_physics: false,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    // Each part instance's own extent before the shatter, by name.
+    let root = world
+        .get(ship)
+        .and_then(|o| o.engine.instance)
+        .expect("root");
+    let scene = world.scene();
+    let mut own = Vec::new();
+    let mut child = scene.related_instance(Some(root), 1, None);
+    while let Some(c) = child {
+        let name = scene.instance_name(Some(c)).0.map(<[u8]>::to_vec);
+        own.push((name, scene.instance_own_extent(Some(c))));
+        child = scene.related_instance(Some(root), 1, Some(c));
+    }
+    assert!(
+        own.iter().any(|(_, e)| e.is_some_and(|(r, _)| r > 0.0)),
+        "the parts have mesh spheres: {own:?}"
+    );
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    let mut kept = 0;
+    for p in pieces {
+        let instance = world.get(p).and_then(|o| o.engine.instance);
+        let name = world.scene().instance_name(instance).0.map(<[u8]>::to_vec);
+        // A name more than one instance carries (an attached item's
+        // `Root`) is a split piece's, not a part's.
+        if name.is_none() || own.iter().filter(|(n, _)| *n == name).count() != 1 {
+            continue;
+        }
+        let Some((_, Some((mesh, _)))) = own.iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
+        if *mesh > 0.0 {
+            let piece = world.scene().instance_own_extent(instance).map(|(r, _)| r);
+            assert_eq!(piece, Some(*mesh), "{name:?}");
+            kept += 1;
+        }
+    }
+    assert!(kept > 0, "a piece kept its mesh sphere");
+}
