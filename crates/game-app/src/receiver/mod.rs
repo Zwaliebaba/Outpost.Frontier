@@ -2501,25 +2501,30 @@ impl ClientReceiver {
         }
     }
 
-    /// The pending deaths whose object the world now holds (the server's
-    /// reap handed it over) go to [`Self::deaths`] with the held handle;
-    /// one whose object is neither held nor waiting any more is dropped
-    /// (D2040).
+    /// The pending deaths go to [`Self::deaths`]: with the handle the world
+    /// holds the object under once the server's reap handed it over, or,
+    /// when its destroy reached the client before that reap (O64), with the
+    /// server's handle, as the reference's client takes the object at the
+    /// packet's receipt while the server's own object runs to the end of
+    /// its tick (D2040); the client points what it keeps at the held handle
+    /// after the reap ([`crate::space_state::follow_hand_overs`]). One whose
+    /// object is neither held nor waiting any more is dropped.
     pub fn resolve_pending_deaths(&mut self, world: &World) {
         let pending = std::mem::take(&mut self.pending_deaths);
         for (id, destroy_type, key) in pending {
-            if let Some(held) = world.held_handle(id) {
-                if let Some(o) = self.objects.get_mut(key) {
-                    o.handle = Some(held);
-                    self.deaths.push(crate::destruction::Death {
-                        id,
-                        destroy_type,
-                        key,
-                        handle: held,
-                    });
-                }
-            } else if world.handing_over(id) {
-                self.pending_deaths.push((id, destroy_type, key));
+            let handle = world
+                .held_handle(id)
+                .or_else(|| world.handing_over(id).then(|| world.find(id)).flatten());
+            if let Some(handle) = handle
+                && let Some(o) = self.objects.get_mut(key)
+            {
+                o.handle = Some(handle);
+                self.deaths.push(crate::destruction::Death {
+                    id,
+                    destroy_type,
+                    key,
+                    handle,
+                });
             }
         }
     }
