@@ -1738,54 +1738,6 @@ where
         // collisions' hit effects (o1d f3102: the shatter, then the hit).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
-    // TEMP(f3113 trace): the client objects before the step.
-    let temp_frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
-    if (3112..=3114).contains(&temp_frame) {
-        for (key, c) in link.receiver.objects.iter() {
-            let Some(h) = c.handle else {
-                continue;
-            };
-            let Some(o) = world.get(h) else {
-                eprintln!(
-                    "TEMP-G f={temp_frame} key={key:?} id={:#x} {:?} handle={h:?} no world object",
-                    c.id, c.kind
-                );
-                continue;
-            };
-            let near16 = [0x10u32, 0x0b, 0x0c]
-                .iter()
-                .filter_map(|&id| world.held_handle(id).or_else(|| world.find(id)))
-                .filter_map(|x| world.get(x))
-                .any(|t| {
-                    let d = |a: f32, b: f32| f64::from(a) - f64::from(b);
-                    let (dx, dy, dz) = (
-                        d(t.engine.position.x, o.engine.position.x),
-                        d(t.engine.position.y, o.engine.position.y),
-                        d(t.engine.position.z, o.engine.position.z),
-                    );
-                    dx * dx + dy * dy + dz * dz < 1500.0 * 1500.0
-                });
-            if matches!(
-                o.kind,
-                game_sim::object::ObjectKind::Beam | game_sim::object::ObjectKind::Guided
-            ) || near16
-            {
-                eprintln!(
-                    "TEMP-G f={temp_frame} key={key:?} id={:#x} {:?} kind={:?} handle={h:?} arch={:#x} pos=({},{},{}) vel={:?} dead={} body={:?}",
-                    o.simple.id,
-                    c.kind,
-                    o.kind,
-                    o.archetype,
-                    o.engine.position.x,
-                    o.engine.position.y,
-                    o.engine.position.z,
-                    world.velocity(h),
-                    o.dead,
-                    world.body(h),
-                );
-            }
-        }
-    }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
@@ -1812,17 +1764,6 @@ where
                 fields: None,
             };
             app.effects.detach_orphans(&host);
-        }
-        // TEMP(f3113 trace): the step's hits.
-        if (3112..=3114).contains(&temp_frame) {
-            eprintln!(
-                "TEMP-G f={temp_frame} step munitions={:?} collisions={}",
-                hits.munitions
-                    .iter()
-                    .map(|m| (m.target, m.target_sub, m.munition))
-                    .collect::<Vec<_>>(),
-                hits.collisions.len()
-            );
         }
         frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
@@ -2728,9 +2669,6 @@ fn note_damage_flashes<T>(
     app.damage_flashes
         .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
-
-/// TEMP(f3113 trace): the oracle's frame.
-pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The effects of the collision pass's munition hits and collisions
 /// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`), in the
