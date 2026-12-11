@@ -549,3 +549,86 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         "the part's records are its ship's"
     );
 }
+
+/// A munition's hit on a field's rock, which has no client record (the
+/// reference's `MedAsteroid` gameobjs are not ported, D1423): the hit
+/// makes `FClientGameobj::Slot1a4`'s picks (the rock's surface record and
+/// the munition's splash) and shows nothing.
+#[test]
+fn a_hit_on_a_fields_rock_makes_its_picks() {
+    use game_app::cli_arch::CliArchDb;
+    use game_app::effect_arch::EffectArchDb;
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::hit_effects::{HitCx, HitEffects};
+    use game_app::space_effects::SpaceEffects;
+    use game_sim::object::ObjectKind;
+    let Some((mut world, _)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config");
+    let source = Host::new(root.join("data"));
+    let mut strings = world.data().strings.clone();
+    let db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let cli = CliArchDb::from_config(&source, &config);
+    // `ram_asteroid`'s start, in Keswick's ice field (ve03).
+    let system = create_id(b"ve03");
+    world.load_system(system);
+    world.load_asteroid_fields(system);
+    let pos = Vector::new(53637.0, 0.0, -25391.0);
+    let _ = ship(&mut world, system, pos);
+    world.step(system, 1.0 / 30.0);
+    let rock = world
+        .objects_in(system)
+        .into_iter()
+        .find(|&h| {
+            world
+                .get(h)
+                .is_some_and(|o| o.kind == ObjectKind::Asteroid && !o.dead)
+        })
+        .expect("a rock of the field");
+    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
+    let splashes = cli
+        .projectile(munition)
+        .and_then(|c| c.hit_effects.clone())
+        .unwrap_or_default();
+    assert!(
+        splashes.iter().any(|&id| db.find(id).is_some()),
+        "the munition has a live splash"
+    );
+    let hit = MunitionHit {
+        target: rock,
+        target_sub: 1,
+        munition,
+        owner: 0,
+        beam: false,
+        point: pos,
+        normal: Vector::new(0.0, 1.0, 0.0),
+        velocity: Vector::new(0.0, 0.0, -600.0),
+    };
+    let objects = ClientObjects::default();
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut cx = HitCx {
+        world: &world,
+        objects: &objects,
+        effects: &mut effects,
+        db: &db,
+        cli: &cli,
+        fx: &mut fx,
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        rng: &mut rng,
+        player: None,
+        surface_hits: true,
+        splash_hits: false,
+    };
+    HitEffects::default().slot_1a4(&hit, &mut cx);
+    assert_eq!(effects.live(), 0, "nothing shows");
+    let first = neuron_core::rng::CrtRand::default().rand();
+    assert_ne!(rng.rand(), first, "the splash pick drew");
+}
