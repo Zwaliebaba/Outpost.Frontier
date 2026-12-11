@@ -23,6 +23,9 @@
 //! The server's side (the dock queue and the bay handshake that answer
 //! the request and finally dock the ship) is P3.3's.
 
+/// TEMP(o1d landing trace): the oracle's frame, set by the client.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 use neuron_core::math::{Matrix, Transform, Vector, transform_matrix, transpose_transform};
 use neuron_core::util::spline::CrSplineSegment;
 
@@ -728,6 +731,18 @@ impl DockBehavior {
                 next = 0xd;
             }
         }
+        // TEMP(o1d landing trace): the approach's start.
+        if cx.own().is_some_and(|v| v.is_player) {
+            eprintln!(
+                "TEMP-L f={} recompute next={next} watched={:?} near={} far={} flags={:#x} lane={}",
+                TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
+                self.watched,
+                self.prox.near,
+                self.prox.far,
+                self.type_flags,
+                self.lane()
+            );
+        }
         self.enter_state(cx, next);
         self.move_idea.offset_4c = Vector::ZERO;
         self.move_idea.set_angle_38(PI_F);
@@ -748,6 +763,32 @@ impl DockBehavior {
                     b.update(cx)
                 })
                 .unwrap_or(3);
+            // TEMP(o1d landing trace): the player's approach every 10 frames.
+            let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+            if let Some(own) = cx.own()
+                && own.is_player
+                && (6582..=7000).contains(&frame)
+                && (frame.is_multiple_of(10) || done == 2)
+            {
+                let w = self.watched_view(cx);
+                let wp = w.as_ref().map_or(Vector::ZERO, |v| v.position);
+                let p = own.position;
+                let dist = ((f64::from(p.x) - f64::from(wp.x)).powi(2)
+                    + (f64::from(p.y) - f64::from(wp.y)).powi(2)
+                    + (f64::from(p.z) - f64::from(wp.z)).powi(2))
+                .sqrt();
+                eprintln!(
+                    "TEMP-L f={frame} approach done={done} dist={dist:.1} watched_r={:?} near={} far={} flags={:#x} speed={:.1}",
+                    w.as_ref().map(|v| v.radius),
+                    self.prox.near,
+                    self.prox.far,
+                    self.type_flags,
+                    (f64::from(own.velocity.x).powi(2)
+                        + f64::from(own.velocity.y).powi(2)
+                        + f64::from(own.velocity.z).powi(2))
+                    .sqrt()
+                );
+            }
             if done != 2 {
                 return self.base.result;
             }
@@ -821,6 +862,14 @@ impl DockBehavior {
                 self.flag_39a = 1;
                 let engine_query = self.watched_id(cx);
                 let answers = cx.request(ids::DOCK, slot_mode, engine_query, target_query, 0);
+                // TEMP(o1d landing trace): the player's dock request.
+                if cx.own().is_some_and(|v| v.is_player) {
+                    eprintln!(
+                        "TEMP-L f={} request mode={slot_mode} engine={engine_query} answers={}",
+                        TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
+                        answers.len()
+                    );
+                }
                 for a in answers {
                     if !Behavior::<W>::on_request_result(self, cx, a.kind, a.response, a.arg) {
                         cx.end_request();
