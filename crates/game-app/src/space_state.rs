@@ -1738,6 +1738,7 @@ where
         // collisions' hit effects (o1d f3102: the shatter, then the hit).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
+    temp_sweep(world, &link.receiver.objects, "before");
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
@@ -1764,6 +1765,14 @@ where
                 fields: None,
             };
             app.effects.detach_orphans(&host);
+        }
+        temp_sweep(world, &link.receiver.objects, "after");
+        if TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed) == 3113 {
+            eprintln!(
+                "TEMP-S hits munitions={} collisions={}",
+                hits.munitions.len(),
+                hits.collisions.len()
+            );
         }
         frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
@@ -2668,6 +2677,72 @@ fn note_damage_flashes<T>(
     let blasts = std::mem::take(&mut app.destruction.damage_flashes);
     app.damage_flashes
         .extend(blasts.into_iter().map(DamageFlash::Towards));
+}
+
+/// TEMP(f3113 sweep trace): the oracle's frame.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// TEMP(f3113 sweep trace): the beams' segments and the bodies of the
+/// plain objects near them.
+fn temp_sweep(world: &World, objects: &crate::objects::ClientObjects, when: &str) {
+    use game_sim::object::{KindData, ObjectKind};
+    let f = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    if f != 3113 {
+        return;
+    }
+    let handles: Vec<game_sim::object::ObjHandle> =
+        objects.iter().filter_map(|(_, c)| c.handle).collect();
+    let mut beams = Vec::new();
+    for &h in &handles {
+        let Some(o) = world.get(h) else { continue };
+        if let KindData::Beam(b) = &o.data {
+            let p = o.engine.position;
+            let last = b.last_pos(p);
+            eprintln!(
+                "TEMP-S {when} beam {h:?} last=({},{},{}) pos=({},{},{}) group={:?} alive={} dead={}",
+                last.x,
+                last.y,
+                last.z,
+                p.x,
+                p.y,
+                p.z,
+                String::from_utf8_lossy(&b.collision_group),
+                b.projectile.is_alive(),
+                o.dead
+            );
+            beams.push(p);
+        }
+    }
+    for &h in &handles {
+        let Some(o) = world.get(h) else { continue };
+        if o.kind != ObjectKind::Object {
+            continue;
+        }
+        let p = o.engine.position;
+        let near = beams.iter().any(|b| {
+            let (dx, dy, dz) = (
+                f64::from(b.x) - f64::from(p.x),
+                f64::from(b.y) - f64::from(p.y),
+                f64::from(b.z) - f64::from(p.z),
+            );
+            dx * dx + dy * dy + dz * dz < 80.0 * 80.0
+        });
+        if near {
+            let (radius, centre) = world.physical_radius_r(h);
+            eprintln!(
+                "TEMP-S {when} piece {h:?} pos=({},{},{}) radius={radius} centre=({},{},{}) body={:?} group={:?} own={:?}",
+                p.x,
+                p.y,
+                p.z,
+                centre.x,
+                centre.y,
+                centre.z,
+                world.body(h),
+                String::from_utf8_lossy(&world.collision_group(h)),
+                world.scene().instance_own_extent(o.engine.instance),
+            );
+        }
+    }
 }
 
 /// The effects of the collision pass's munition hits and collisions
