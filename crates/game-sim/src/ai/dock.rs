@@ -732,7 +732,9 @@ impl DockBehavior {
             }
         }
         // TEMP(o1d landing trace): the approach's start.
-        if cx.own().is_some_and(|v| v.is_player) {
+        if cx.own().is_some_and(|v| v.is_player)
+            && TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed) >= 6500
+        {
             eprintln!(
                 "TEMP-L f={} recompute next={next} watched={:?} near={} far={} flags={:#x} lane={}",
                 TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
@@ -763,12 +765,12 @@ impl DockBehavior {
                     b.update(cx)
                 })
                 .unwrap_or(3);
-            // TEMP(o1d landing trace): the player's approach every 10 frames.
+            // TEMP(o1d landing trace): the player's approach every 30 frames.
             let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
             if let Some(own) = cx.own()
                 && own.is_player
                 && (6582..=7000).contains(&frame)
-                && (frame.is_multiple_of(10) || done == 2)
+                && (frame.is_multiple_of(30) || done == 2)
             {
                 let w = self.watched_view(cx);
                 let wp = w.as_ref().map_or(Vector::ZERO, |v| v.position);
