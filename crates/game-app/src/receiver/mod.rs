@@ -2062,7 +2062,23 @@ impl ClientReceiver {
             .and_then(|k| self.objects.get(k))
             .and_then(|o| o.handle);
         if let Some(h) = player {
+            // TEMP(o1d follower trace): the player's manager around the event.
+            let state = |w: &World| {
+                w.behavior_manager(h).map(|m| {
+                    (
+                        m.state.behavior,
+                        m.state.sys.formation.current_leader(w),
+                        m.state.sys.formation.formation_leader,
+                        m.state.sys.formation.follow_leader,
+                        m.state.sys.formation.order,
+                    )
+                })
+            };
+            eprintln!("TEMP-F lane event {event:?} before {:?}", state(world));
             world.lane_event(h, event);
+            eprintln!("TEMP-F lane event after {:?}", state(world));
+        } else {
+            eprintln!("TEMP-F lane event {event:?} no player ship");
         }
     }
 

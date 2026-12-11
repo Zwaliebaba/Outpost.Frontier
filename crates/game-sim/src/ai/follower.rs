@@ -39,6 +39,9 @@ use super::move_idea::MoveIdea;
 use super::timer_table::slot;
 use super::world::{AiCommand, ObjectView, StrafeDir};
 
+/// TEMP(o1d follower trace): the lines printed.
+static TEMP_FOLLOWER_LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Behaviour ids a leader may not run (`get_behavior_id` 0x11 follow, 8
 /// launch).
 const BARRED_LEADER_BEHAVIORS: [i32; 2] = [0x11, 8];
@@ -407,6 +410,19 @@ fn follower_update_inner<W: AiEnv + ?Sized, B: FollowerWork<W>>(
     }
 
     let order = cx.state.sys.formation.order;
+    // TEMP(o1d follower trace): the order branch while an order is set.
+    if order.object != 0
+        && TEMP_FOLLOWER_LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20
+    {
+        eprintln!(
+            "TEMP-F follower own={} order={order:?} lane_order={} left_lane={} dock_running={} delegates={}",
+            own.id,
+            b.follower().lane_order,
+            b.follower().left_lane,
+            b.follower().dock_running,
+            b.follower().delegates
+        );
+    }
     let run_pending_lookup = if b.follower().lane_order != 0 {
         if order.pending || b.follower().left_lane == 0 {
             return 0;
