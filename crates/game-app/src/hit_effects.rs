@@ -195,6 +195,9 @@ pub const OPT_SURFACE_HIT_EFFECTS: u32 = 0x38;
 /// `kGameOptSplashHitEffects`, "SPLASH_HIT_EFFECTS".
 pub const OPT_SPLASH_HIT_EFFECTS: u32 = 0x39;
 
+/// TEMP(#767 f3102 trace): a traced hit is running.
+static TEMP_TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `SubObjectID::IsShieldEquipID`: `[0xfff0, 0xffff)`.
 fn is_shield_equip_id(id: SubObjId) -> bool {
     (0xfff0..0xffff).contains(&id)
@@ -240,20 +243,25 @@ impl HitEffects {
             };
             *self.ship_hits.entry(hit.target).or_default() |= bit;
         }
-        // TEMP(#767 f3102 trace): the hit's path and its shield item.
-        eprintln!(
-            "TEMP-HIT 1a4 target={:#x} kind={:?} sub={:#x} munition={:#x} item={:?} dominant={:?} hull_records={}",
-            o.simple.id,
-            o.kind,
-            hit.target_sub,
-            hit.munition,
-            o.equipped
-                .as_deref()
-                .and_then(|eq| eq.equipment.by_id(hit.target_sub))
-                .map(|e| (e.type_bits, e.destroyed)),
-            dominant_generator(o, hit.target_sub),
-            surface_records(cx.world, hit.target).len(),
-        );
+        // TEMP(#767 f3102 trace): the hit's path and its shield item, for
+        // the five pirates the oracle destroys at f3102 only.
+        let traced = (0x0f..=0x14).contains(&o.simple.id);
+        TEMP_TRACE.store(traced, std::sync::atomic::Ordering::Relaxed);
+        if traced {
+            eprintln!(
+                "TEMP-HIT 1a4 target={:#x} kind={:?} sub={:#x} munition={:#x} item={:?} dominant={:?} hull_records={}",
+                o.simple.id,
+                o.kind,
+                hit.target_sub,
+                hit.munition,
+                o.equipped
+                    .as_deref()
+                    .and_then(|eq| eq.equipment.by_id(hit.target_sub))
+                    .map(|e| (e.type_bits, e.destroyed)),
+                dominant_generator(o, hit.target_sub),
+                surface_records(cx.world, hit.target).len(),
+            );
+        }
         // `FClientEquippedObj::Slot1a4`: a hit on a shield sub-object
         // whose item is a shield goes to its wrapper
         // (`CliShieldEquipFxMunitionHit`); any other takes the hull's path.
@@ -301,11 +309,6 @@ impl HitEffects {
         let Some(other_id) = cx.world.get(hit.other).map(|other| other.simple.id) else {
             return;
         };
-        // TEMP(#767 f3102 trace): the collision's path.
-        eprintln!(
-            "TEMP-HIT 1a0 target={:#x} kind={:?} sub={:#x} other={:#x}",
-            o.simple.id, o.kind, hit.target_sub, other_id
-        );
         let surface = SurfaceHit {
             target: hit.target,
             source: other_id,
@@ -748,7 +751,9 @@ fn munition_splash(key: GameobjKey, hit: &MunitionHit, cx: &mut HitCx<'_>) {
         .unwrap_or_default();
     let lives = live(cx.db, &ids);
     // TEMP(#767 f3102 trace): the splash's live effects.
-    eprintln!("TEMP-HIT splash ids={} live={}", ids.len(), lives.len());
+    if TEMP_TRACE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("TEMP-HIT splash ids={} live={}", ids.len(), lives.len());
+    }
     let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
     spawn_splash_hit(key, hit, splash.as_ref(), cx);
 }
@@ -797,13 +802,15 @@ fn pick_record(
     rng: &mut neuron_core::rng::CrtRand,
 ) -> Option<EffectArch> {
     // TEMP(#767 f3102 trace): the pick's input.
-    eprintln!(
-        "TEMP-HIT pick distance={distance} thresholds={:?}",
-        records
-            .iter()
-            .map(|(t, ids)| (*t, ids.len()))
-            .collect::<Vec<_>>()
-    );
+    if TEMP_TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "TEMP-HIT pick distance={distance} thresholds={:?}",
+            records
+                .iter()
+                .map(|(t, ids)| (*t, ids.len()))
+                .collect::<Vec<_>>()
+        );
+    }
     let index = match records
         .iter()
         .position(|(threshold, _)| distance < *threshold)
