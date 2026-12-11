@@ -123,12 +123,6 @@ impl Destruction {
         // the collision groups die before the explosion. Each piece is the
         // owner's `notify(5)`, without its separation explosion while the
         // owner is being destroyed (`Slot154`, set by the type 1 death).
-        // TEMP(#767 f3102 trace): the explosion of the equipment.
-        eprintln!(
-            "TEMP-HIT die id={:?} type={}",
-            cx.world.get(death.handle).map(|o| o.simple.id),
-            death.destroy_type
-        );
         for separation in cx.world.client_explode_equipped(death.handle) {
             self.spawn_part_debris(
                 separation.piece,
