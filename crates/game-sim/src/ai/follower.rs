@@ -332,8 +332,34 @@ trait FollowerWork<W: AiEnv + ?Sized> {
 fn follower_update<W: AiEnv + ?Sized, B: FollowerWork<W>>(b: &mut B, cx: &mut Cx<'_, W>) -> i32 {
     let result = follower_update_inner(b, cx);
     b.follower_mut().base.result = result;
+    // TEMP(o1d follower exit trace): the player's follower each frame.
+    let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    if (5363..=5380).contains(&frame) && cx.own().is_some_and(|v| v.is_player) {
+        let dock = cx
+            .with_peer(super::behavior::ids::DOCK, |d, _| {
+                d.as_any_mut()
+                    .and_then(|a| a.downcast_mut::<DockBehavior>())
+                    .map(|d| (d.mode, Behavior::<W>::base(d).result))
+            })
+            .flatten();
+        let leader = cx.state.sys.formation.current_leader(&*cx.world);
+        let f = b.follower();
+        eprintln!(
+            "TEMP-B f={frame} res={result} dock_running={} dock={dock:?} goto_running={} lane_order={} left_lane={} consumed={} player={} order={:?} leader={leader:?}",
+            f.dock_running,
+            f.goto_running,
+            f.lane_order,
+            f.left_lane,
+            f.consumed,
+            f.player,
+            cx.state.sys.formation.order
+        );
+    }
     result
 }
+
+/// TEMP(o1d follower exit trace): the oracle's frame, set by the client.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn follower_update_inner<W: AiEnv + ?Sized, B: FollowerWork<W>>(
     b: &mut B,
