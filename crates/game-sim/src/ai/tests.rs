@@ -460,3 +460,65 @@ fn a_damaged_ship_flees_through_the_goto_behaviour() {
     m.update_behavior_tick(&mut world, 7, 0.25);
     assert_eq!(m.state.behavior, ids::FLEE);
 }
+
+/// A behaviour that answers `value`, or what its peer `next` answers.
+struct Relay {
+    base: super::behavior::BehaviorBase,
+    next: Option<i32>,
+    value: i32,
+}
+
+impl Relay {
+    fn new(next: Option<i32>, value: i32) -> Self {
+        Self {
+            base: super::behavior::BehaviorBase::new(-1),
+            next,
+            value,
+        }
+    }
+}
+
+impl super::behavior::Behavior<OneShip> for Relay {
+    fn base(&self) -> &super::behavior::BehaviorBase {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut super::behavior::BehaviorBase {
+        &mut self.base
+    }
+
+    fn bind(&mut self, _owner_id: Option<u32>) -> bool {
+        true
+    }
+
+    fn poll(&mut self, _cx: &mut super::behavior::Cx<'_, OneShip>, _timer_c: f32) -> i32 {
+        1
+    }
+
+    fn update(&mut self, cx: &mut super::behavior::Cx<'_, OneShip>) -> i32 {
+        match self.next {
+            Some(n) => cx.with_peer(n, |b, cx| b.update(cx)).unwrap_or(-1),
+            None => self.value,
+        }
+    }
+}
+
+/// A peer called through `Cx::with_peer` reaches the manager's other
+/// behaviours in turn, as the follower's dock delegate drives the goto
+/// behaviour; the table is whole again afterwards.
+#[test]
+fn a_peer_reaches_the_other_peers() {
+    let mut world = OneShip::new();
+    let mut state = super::manager::ManagerState::new(false);
+    let mut peers: Vec<Box<dyn super::behavior::Behavior<OneShip>>> = vec![
+        Box::new(Relay::new(Some(1), 0)),
+        Box::new(Relay::new(Some(2), 0)),
+        Box::new(Relay::new(None, 7)),
+    ];
+    let mut cx = super::behavior::Cx::new(&mut world, 7, &mut state);
+    cx.peers = Some(&mut peers);
+    assert_eq!(cx.with_peer(0, |b, cx| b.update(cx)), Some(7));
+    // An index outside the table is none.
+    assert_eq!(cx.with_peer(9, |b, cx| b.update(cx)), None);
+    assert_eq!(cx.with_peer(2, |b, cx| b.update(cx)), Some(7));
+}
