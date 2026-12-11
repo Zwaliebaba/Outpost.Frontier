@@ -1738,6 +1738,36 @@ where
         // collisions' hit effects (o1d f3102: the shatter, then the hit).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
+    // TEMP(o1d player tick trace): what gates the player's behaviour tick
+    // after its Ring_36 exit.
+    {
+        let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+        if (5363..=5380).contains(&frame)
+            && let Some(h) = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle)
+        {
+            let eq = world
+                .get(h)
+                .and_then(|o| o.equipped.as_deref())
+                .map(|e| (e.control_exclusion, e.has_behavior));
+            let m = world.behavior_manager(h).map(|m| {
+                (
+                    m.state.suppressed,
+                    m.state.behavior,
+                    m.state.state_graph.is_some(),
+                    m.state.lock,
+                    m.state.maneuver_mask,
+                )
+            });
+            eprintln!(
+                "TEMP-T f={frame} eq(exclusion, has_behavior)={eq:?} manager(suppressed, behavior, graph, lock, mask)={m:?} lane={}",
+                world.lane_state(h).is_some()
+            );
+        }
+    }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
@@ -2669,6 +2699,9 @@ fn note_damage_flashes<T>(
     app.damage_flashes
         .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
+
+/// TEMP(o1d player tick trace): the oracle's frame.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The effects of the collision pass's munition hits and collisions
 /// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`), in the
