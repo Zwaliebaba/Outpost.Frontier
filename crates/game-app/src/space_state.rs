@@ -1738,6 +1738,50 @@ where
         // collisions' hit effects (o1d f3102: the shatter, then the hit).
         run_destruction(app, link, world, &mut weapons, |d, cx| d.update(dt, cx));
     }
+    // TEMP(o1d lane-exit trace): the player's lane and motion around its
+    // Ring_36 exit, on each change and every 60 frames.
+    {
+        let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+        if (5340..=5600).contains(&frame)
+            && let Some(h) = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle)
+        {
+            let lane = world.lane_state(h).map(|l| {
+                (
+                    l.exit_state,
+                    l.exit_flag,
+                    l.speed,
+                    l.elapsed,
+                    l.ramp,
+                    l.exit_ramp_start,
+                    l.entrance_ring,
+                    l.exit_ring,
+                )
+            });
+            let view = world
+                .get(h)
+                .map(|o| (o.engine.position, o.engine.orientation));
+            let key = format!(
+                "lane={:?} using={} behavior={:?}",
+                lane.map(|l| (l.0, l.1, l.6, l.7)),
+                game_sim::ai::world::AiWorld::using_tradelane(&*world, h),
+                world.behavior_manager(h).map(|m| m.state.behavior)
+            );
+            TEMP_LAST.with(|last| {
+                if *last.borrow() != key || frame.is_multiple_of(15) {
+                    eprintln!(
+                        "TEMP-X f={frame} {key} detail={lane:?} vel={:?} pos={:?}",
+                        world.velocity(h),
+                        view.map(|v| v.0)
+                    );
+                    *last.borrow_mut() = key;
+                }
+            });
+        }
+    }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
         let reports = crate::space_frame::simulate(
@@ -2669,6 +2713,14 @@ fn note_damage_flashes<T>(
     app.damage_flashes
         .extend(blasts.into_iter().map(DamageFlash::Towards));
 }
+
+thread_local! {
+    /// TEMP(o1d lane-exit trace): the last line printed.
+    static TEMP_LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// TEMP(o1d lane-exit trace): the oracle's frame.
+pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The effects of the collision pass's munition hits and collisions
 /// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`), in the
