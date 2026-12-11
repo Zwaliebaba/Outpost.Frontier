@@ -5,9 +5,6 @@
 //! predictions, slots 50 to 63) and the CRT `rand()` the AI shares with
 //! the world.
 
-/// TEMP(o1d formation trace): the oracle's frame, set by the client.
-pub static TEMP_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 use neuron_core::math::{Matrix, Transform, Vector};
 
 use crate::ai::behavior::DirectiveOp;
@@ -1291,29 +1288,6 @@ impl World {
         let own_id = self.id_of_handle(h);
         match command {
             AiCommand::SetFormationLeader(leader) => {
-                // TEMP(o1d formation trace): a player's ship's leader changes,
-                // with the game-logic and game-sim frames of the caller.
-                let frame = TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed);
-                let player = self.get(h).is_some_and(|o| o.simple.owner_player != 0);
-                let old = self.ship_data(h).and_then(|s| s.formation_leader);
-                if player && old != leader && (4200..=5600).contains(&frame) {
-                    let trace = std::backtrace::Backtrace::force_capture().to_string();
-                    let frames: Vec<&str> = trace
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| {
-                            (l.contains("game_logic::") || l.contains("game_app::"))
-                                && !l.starts_with("at ")
-                        })
-                        .take(10)
-                        .collect();
-                    eprintln!(
-                        "TEMP-FL f={frame} own={own_id} old={:?} new={:?} via {}",
-                        old.map(|x| self.id_of_handle(x)),
-                        leader.map(|x| self.id_of_handle(x)),
-                        frames.join(" <- ")
-                    );
-                }
                 if let Some(s) = self.ship_data_mut(h) {
                     s.formation_leader = leader;
                 }

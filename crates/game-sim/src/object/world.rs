@@ -29,7 +29,7 @@
 //! bodies are built from the archetypes' `.sur` surfaces; without assets
 //! every body is the default part and no hardpoint is found.
 
-pub mod ai;
+mod ai;
 mod ambient;
 mod animate;
 mod cargo;

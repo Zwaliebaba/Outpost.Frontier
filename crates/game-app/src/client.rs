@@ -3454,9 +3454,6 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         }
         let core = &mut self.core;
         core.frame += 1;
-        // TEMP(o1d formation trace): the frame.
-        game_sim::object::world::ai::TEMP_FRAME
-            .store(core.frame, std::sync::atomic::Ordering::Relaxed);
         // What the script manager's face reads when a command reaches it.
         core.publish_script_events();
         let Some(run) = core.oracle.as_mut() else {

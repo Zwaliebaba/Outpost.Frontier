@@ -231,15 +231,6 @@ fn live_member(cx: &Cx<'_>, member: ShipKey) -> Option<ShipKey> {
 /// (`SetFormation(-1, -1, null)`) and is reset; a ship in no formation
 /// does nothing.
 pub fn remove_from_formation(cx: &mut Cx<'_>, ship: ShipKey) {
-    // TEMP(o1d formation trace).
-    if (4200..=5600).contains(
-        &game_sim::object::world::ai::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
-    ) {
-        eprintln!(
-            "TEMP-FL f={} remove_from_formation {ship:?}",
-            game_sim::object::world::ai::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed)
-        );
-    }
     let formation_id = ships::formation_id(&cx.logic.content.state, ship);
     if find_leader(&cx.logic.content.state, formation_id) == Some(ship) {
         let members = collect_members(&cx.logic.content.state, formation_id);
@@ -649,15 +640,6 @@ pub fn break_formation_at_dock(
     redirect_players: bool,
     release_players: bool,
 ) {
-    // TEMP(o1d formation trace).
-    if (4200..=5600).contains(
-        &game_sim::object::world::ai::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
-    ) {
-        eprintln!(
-            "TEMP-FL f={} break_formation_at_dock ship={ship} redirect={redirect_players} release={release_players}",
-            game_sim::object::world::ai::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed)
-        );
-    }
     // FindSystemInfo is not null-tested (D843).
     let Some(leader) = ships::find_in_system(cx, system, ship) else {
         return;
