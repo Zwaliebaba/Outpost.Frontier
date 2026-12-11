@@ -1765,16 +1765,6 @@ where
             };
             app.effects.detach_orphans(&host);
         }
-        // TEMP(f3112 trace): the step's hits.
-        if crate::hit_effects::temp_traced() {
-            eprintln!(
-                "TEMP-F f={} step munitions={} collisions={} reports={}",
-                crate::hit_effects::TEMP_FRAME.load(std::sync::atomic::Ordering::Relaxed),
-                hits.munitions.len(),
-                hits.collisions.len(),
-                reports.len()
-            );
-        }
         frame_hits(app, link, world, &mut weapons, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {
