@@ -119,9 +119,17 @@ pub fn read_data_path(ini: &[u8]) -> Option<Vec<u8>> {
     found
 }
 
-/// A path the INI names, relative to `base`, with Windows separators.
+/// A path the INI names, with Windows separators: relative to `base`, or
+/// as it is when absolute (a drive and a separator, a leading separator or
+/// this host's absolute form), as `NeuronRuntime::OpenData` opens it (PT74).
 fn ini_path(base: &Path, value: &[u8]) -> PathBuf {
     let text = String::from_utf8_lossy(value).replace('\\', "/");
+    let bytes = text.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
+    if drive || bytes.first() == Some(&b'/') || Path::new(&text).is_absolute() {
+        return PathBuf::from(text);
+    }
     let mut path = base.to_path_buf();
     for part in text.split('/').filter(|p| !p.is_empty() && *p != ".") {
         path.push(part);
@@ -350,5 +358,44 @@ mod tests {
             ini_path(base, b"a\\b/c"),
             base.join("a").join("b").join("c")
         );
+    }
+
+    /// PT74: the INI's absolute data path names the data folder itself, as
+    /// the client oracle job's `data path= D:\\a\\_temp\\run\\data` does.
+    #[test]
+    fn an_ini_with_an_absolute_data_path_reads_that_folder() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data");
+        let Ok(data) = data.canonicalize() else {
+            println!("outdir/ has no data: nothing to read");
+            return;
+        };
+        let install = std::env::temp_dir().join(format!("pt74-{}", std::process::id()));
+        std::fs::create_dir_all(&install).unwrap_or_else(|e| panic!("{e}"));
+        let ini = format!("[OutpostFrontier]\ndata path= {}\n", data.display());
+        std::fs::write(install.join(INI_FILE), ini).unwrap_or_else(|e| panic!("{e}"));
+        let read = read_ini(&install);
+        let _ = std::fs::remove_dir_all(&install);
+        let (_, dir) = read.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(dir, data);
+        assert!(dir.join("universe").exists() || dir.join("UNIVERSE").exists());
+    }
+
+    /// PT74: an absolute data path is used as it is, not joined to the
+    /// install folder.
+    #[test]
+    fn absolute_ini_paths_are_kept() {
+        let base = Path::new("/srv/outpost");
+        assert_eq!(
+            ini_path(base, b"D:\\a\\_temp\\run\\data"),
+            PathBuf::from("D:/a/_temp/run/data")
+        );
+        assert_eq!(
+            ini_path(base, b"\\games\\data"),
+            PathBuf::from("/games/data")
+        );
+        assert_eq!(ini_path(base, b"/srv/data"), PathBuf::from("/srv/data"));
+        // A drive with no separator is relative to that drive's folder,
+        // which is not this; it stays under the install folder.
+        assert_eq!(ini_path(base, b"data"), base.join("data"));
     }
 }
