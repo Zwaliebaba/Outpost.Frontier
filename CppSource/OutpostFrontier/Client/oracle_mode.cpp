@@ -65,6 +65,10 @@
 //                                      run after the frame's lines. session.jsonl gets a "destroy"
 //                                      record with the number destroyed (-1 without a story
 //                                      mission, -2 without Content.dll or its export)
+//   shipview <id> [frames]             (PT10) one "shipview" record in ai.jsonl for the ship
+//                                      <id> (decimal or 0x hex) as each of the next <frames>
+//                                      frames (default 1) begins: its position, orientation,
+//                                      velocities and the last steering and thrust it was given
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -84,7 +88,8 @@
 //   iclient.jsonl  every IClient / IChatClient call (oracle_iclient_args.h)
 //   server.jsonl   the in-process server's clock (pub::GetRwTime) at the start of each frame
 //   effects.jsonl  the fire command's records and the bolts CliLauncherFireProjectiles makes
-//   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change
+//   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change;
+//                  the shipview command's records
 //   shot_NNNN_<label>.bmp  screenshots, NNNN counting from 0001
 //
 // design/reference-build.md section 8 has every record layout.
@@ -121,6 +126,7 @@
 #include "client_gameobj.h"        // FClientEquippedObj (the fire command)
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
 #include "common_cobject.h"        // CEqObj (the fire command)
+#include "common_physys.h"         // PhySys::GetAngularVelocityOS (the shipview records)
 #include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
 #include "player_behavior.h"       // GetPlayerObjRW (the fire command)
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
@@ -233,6 +239,9 @@ namespace
         // Oracle instrumentation (PT10, destroy): the `destroy` lines' labels, in order, for
         // OracleDestroyPending after the frame's lines.
         std::vector<std::string> PendingDestroys;
+        // Oracle instrumentation (PT10, shipview): each watched ship's id and the last frame
+        // whose start records it.
+        std::map<unsigned, unsigned> ShipViews;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -1275,6 +1284,26 @@ namespace
             G.PendingDestroys.push_back(Rest);
             return true;
         }
+        // Oracle instrumentation (PT10, shipview): the ship is recorded from the next frame on.
+        if (Command == "shipview")
+        {
+            std::string::size_type const Gap = Rest.find(' ');
+            std::string const IdText = Rest.substr(0, Gap);
+            std::string FramesText;
+            if (Gap != std::string::npos)
+                FramesText = Rest.substr(Rest.find_first_not_of(' ', Gap) == std::string::npos
+                                             ? Rest.size()
+                                             : Rest.find_first_not_of(' ', Gap));
+            unsigned Id = 0;
+            unsigned Frames = 1;
+            if (!ParseUnsigned(IdText, &Id) || (!FramesText.empty() && !ParseUnsigned(FramesText, &Frames)))
+            {
+                *Note = "usage: shipview <id> [frames]";
+                return false;
+            }
+            G.ShipViews[Id] = G.Frame + Frames;
+            return true;
+        }
         if (Command == "click")
             return DoClick(Rest, Note);
         if (Command == "clickat")
@@ -2036,6 +2065,56 @@ namespace
         }
     }
 
+    // Oracle instrumentation (PT10, shipview): as a frame begins, after the ai records, one
+    // "shipview" record per watched ship of the client's ship bucket (1), in id order, into
+    // ai.jsonl: get_position, get_orientation (row order), get_velocity, the body's
+    // object-space angular velocity (PhySys::GetAngularVelocityOS, zero without a body), and
+    // what the ship was last told: get_throttle, get_axis_throttle, get_nudge_vec,
+    // get_strafe_dir and get_thrust_power. A watch past its last frame is dropped.
+    void OracleShipViews()
+    {
+        if (G.ShipViews.empty())
+            return;
+        int const Kind = 1;
+        for (std::map<unsigned, unsigned>::iterator It = G.ShipViews.begin(); It != G.ShipViews.end();)
+        {
+            if (G.Frame > It->second)
+            {
+                It = G.ShipViews.erase(It);
+                continue;
+            }
+            unsigned const Id = It->first;
+            ++It;
+            for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+            {
+                if (Go->get_id() != Id)
+                    continue;
+                CObject* const Object = Go->GetObject();
+                if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+                    break;
+                CShip* const Ship = static_cast<CShip*>(Object);
+                Vector const Velocity = Ship->get_velocity();
+                Vector const Angular = Ship->BodyPtr != nullptr ? PhySys::GetAngularVelocityOS(Ship)
+                                                               : Vector{0.0f, 0.0f, 0.0f};
+                Vector const Nudge = Ship->get_nudge_vec();
+                FOracleJson J;
+                Head(J, "shipview");
+                J.Uint("id", Id);
+                J.FloatArray("pos", &Ship->get_position().x, 3);
+                J.FloatArray("orient", &Ship->get_orientation().E[0][0], 9);
+                J.FloatArray("vel", &Velocity.x, 3);
+                J.FloatArray("angvel_os", &Angular.x, 3);
+                J.Float("throttle", Ship->get_throttle());
+                J.FloatArray("axis_throttle", &Ship->get_axis_throttle().x, 3);
+                J.FloatArray("nudge", &Nudge.x, 3);
+                J.Int("strafe", static_cast<int>(Ship->get_strafe_dir()));
+                J.Float("thrust_power", Ship->get_thrust_power());
+                OracleWriteRecord(kOracleAi, J.Finish());
+                break;
+            }
+        }
+    }
+
     // The fade to black as a frame begins, when it changed (the owner's black screen after
     // the launch, #443): the level, the target and the colour, as the previous frames left
     // them, into session.jsonl.
@@ -2129,6 +2208,7 @@ void OracleFrameTick()
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
     OracleAi();          // every ship's behaviour manager (PT31)
+    OracleShipViews();   // the watched ships' flight (PT10)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;

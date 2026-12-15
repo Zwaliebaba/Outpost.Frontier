@@ -6,7 +6,7 @@
 use game_sim::equip::types;
 use game_sim::object::World;
 
-use super::script::{AiKey, AiRow};
+use super::script::{AiKey, AiRow, ShipView};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// The client's ships (`ClientObjDb`'s ship bucket, 1) that have a
@@ -67,4 +67,48 @@ pub fn ai_rows(world: &World, objects: &ClientObjects) -> Vec<AiRow> {
         });
     }
     rows
+}
+
+/// The watched ships of the client's ship bucket (1), as `OracleShipViews`
+/// reads them (PT10): position, orientation, velocity, the body's
+/// object-space angular velocity, and the last throttle, steering, nudge,
+/// strafe and thrust power the ship was given.
+#[must_use]
+pub fn ship_views(world: &World, objects: &ClientObjects, ids: &[u32]) -> Vec<ShipView> {
+    let mut views = Vec::new();
+    if ids.is_empty() {
+        return views;
+    }
+    for (_, o) in objects.bucket(ClientObjectKind::Ship) {
+        if !ids.contains(&o.id) {
+            continue;
+        }
+        let Some(h) = o.handle else {
+            continue;
+        };
+        let Some(object) = world.get(h) else {
+            continue;
+        };
+        let Some(ship) = object.as_ship() else {
+            continue;
+        };
+        let v = |v: neuron_core::math::Vector| [v.x, v.y, v.z];
+        let m = &object.engine.orientation.m;
+        let flight = &ship.flight;
+        views.push(ShipView {
+            id: o.id,
+            pos: v(object.engine.position),
+            orient: [
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+            vel: v(world.velocity(h)),
+            angvel_os: v(world.angular_velocity_os(h)),
+            throttle: flight.throttle,
+            axis_throttle: v(flight.steering.axis_throttle),
+            nudge: v(flight.nudge.current),
+            strafe: flight.strafe.current.value(),
+            thrust_power: flight.thrust_power,
+        });
+    }
+    views
 }

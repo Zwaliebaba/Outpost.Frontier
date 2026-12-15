@@ -330,6 +330,38 @@ pub struct OracleScript {
     last_ai: std::collections::BTreeMap<u32, AiKey>,
     /// `ai.jsonl`.
     ai: Vec<String>,
+    /// The `shipview` lines' ships: each id and the last frame whose
+    /// start records it (PT10).
+    ship_watch: std::collections::BTreeMap<u32, u32>,
+    /// The watched ships as the client left them before the coming frame
+    /// ([`Self::set_ship_views`]).
+    ship_views: Vec<ShipView>,
+}
+
+/// A watched ship's flight as a `shipview` record reads it (PT10): where it
+/// is, how it moves, and what it was last told.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShipView {
+    /// The ship's id.
+    pub id: u32,
+    /// `get_position`.
+    pub pos: [f32; 3],
+    /// `get_orientation`, in row order.
+    pub orient: [f32; 9],
+    /// `get_velocity`.
+    pub vel: [f32; 3],
+    /// `PhySys::GetAngularVelocityOS`, zero without a body.
+    pub angvel_os: [f32; 3],
+    /// `get_throttle`.
+    pub throttle: f32,
+    /// `get_axis_throttle`.
+    pub axis_throttle: [f32; 3],
+    /// `get_nudge_vec`.
+    pub nudge: [f32; 3],
+    /// `get_strafe_dir`.
+    pub strafe: i32,
+    /// `get_thrust_power`.
+    pub thrust_power: f32,
 }
 
 /// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
@@ -459,6 +491,8 @@ impl OracleScript {
             destroys: Vec::new(),
             ai_rows: Vec::new(),
             last_ai: std::collections::BTreeMap::new(),
+            ship_watch: std::collections::BTreeMap::new(),
+            ship_views: Vec::new(),
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -639,6 +673,50 @@ impl OracleScript {
                 .float_array("pos", &[row.position.x, row.position.y, row.position.z])
                 .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
                 .uint("target", row.target);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// The ships the coming frame's `shipview` records watch, in id order.
+    #[must_use]
+    pub fn watched_ships(&self) -> Vec<u32> {
+        let next = self.frame + 1;
+        self.ship_watch
+            .iter()
+            .filter(|&(_, &last)| next <= last)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// The watched ships as the client left them before the coming frame,
+    /// in any order.
+    pub fn set_ship_views(&mut self, views: Vec<ShipView>) {
+        self.ship_views = views;
+    }
+
+    /// `OracleShipViews` (PT10): as a frame begins, after the `ai`
+    /// records, a `shipview` record per watched ship the client has, in id
+    /// order; a watch past its last frame is dropped.
+    fn note_ship_views(&mut self) {
+        let frame = self.frame;
+        self.ship_watch.retain(|_, &mut last| frame <= last);
+        let views = std::mem::take(&mut self.ship_views);
+        let ids: Vec<u32> = self.ship_watch.keys().copied().collect();
+        for id in ids {
+            let Some(v) = views.iter().find(|v| v.id == id) else {
+                continue;
+            };
+            let mut j = self.head("shipview");
+            j.uint("id", id)
+                .float_array("pos", &v.pos)
+                .float_array("orient", &v.orient)
+                .float_array("vel", &v.vel)
+                .float_array("angvel_os", &v.angvel_os)
+                .float("throttle", v.throttle)
+                .float_array("axis_throttle", &v.axis_throttle)
+                .float_array("nudge", &v.nudge)
+                .int("strafe", v.strafe)
+                .float("thrust_power", v.thrust_power);
             self.ai.push(j.finish());
         }
     }
@@ -918,6 +996,20 @@ impl OracleScript {
                 }
                 self.destroys.push(rest.to_string());
             }
+            // PT10: the ship is recorded from the next frame on.
+            "shipview" => {
+                const USAGE: &str = "usage: shipview <id> [frames]";
+                let (id, frames) = rest
+                    .split_once(' ')
+                    .map_or((rest, ""), |(a, b)| (a, b.trim_start()));
+                let id = parse_unsigned(id).ok_or(USAGE)?;
+                let frames = if frames.is_empty() {
+                    1
+                } else {
+                    parse_unsigned(frames).ok_or(USAGE)?
+                };
+                self.ship_watch.insert(id, self.frame.wrapping_add(frames));
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
             "quit" => self.quit(host, "script"),
@@ -1028,6 +1120,7 @@ impl OracleScript {
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
         self.note_ai();
+        self.note_ship_views();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -1103,6 +1196,43 @@ mod tests {
         s.set_ai(vec![row(15, 6, 0.5), row(16, 6, 1.0)]);
         s.frame_tick(&mut host);
         assert_eq!(s.ai().len(), 6, "frame 15 writes every ship");
+    }
+
+    /// PT10: `shipview <id> <frames>` records the ship as each of the next
+    /// frames begins, after the `ai` records, and then stops; a bad line
+    /// is refused.
+    #[test]
+    fn shipview_records_the_watched_ship_for_its_frames() {
+        let mut s = OracleScript::start("shipview 0x16 2\nshipview x\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let view = |id| ShipView {
+            id,
+            pos: [1.0, 0.0, 0.0],
+            orient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            strafe: 2,
+            throttle: 1.0,
+            ..ShipView::default()
+        };
+        assert!(s.watched_ships().is_empty());
+        s.frame_tick(&mut host);
+        assert!(s.ai().is_empty(), "the line's own frame has begun");
+        assert_eq!(s.watched_ships(), [0x16]);
+        for _ in 0..3 {
+            s.set_ship_views(vec![view(5), view(0x16)]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 2, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[0],
+            r#"{"frame":2,"rec":"shipview","id":22,"pos":["3f800000","00000000","00000000"],"orient":["3f800000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","3f800000"],"vel":["00000000","00000000","00000000"],"angvel_os":["00000000","00000000","00000000"],"throttle":"3f800000","axis_throttle":["00000000","00000000","00000000"],"nudge":["00000000","00000000","00000000"],"strafe":2,"thrust_power":"00000000"}"#
+        );
+        assert!(s.ai()[1].starts_with(r#"{"frame":3,"rec":"shipview","id":22,"#));
+        assert!(s.watched_ships().is_empty());
+        assert!(
+            s.session().iter().any(|l| l.contains("usage: shipview")),
+            "{:?}",
+            s.session()
+        );
     }
 
     #[derive(Default)]

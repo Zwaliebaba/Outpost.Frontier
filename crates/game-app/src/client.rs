@@ -3507,6 +3507,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 session.world_ref(),
                 &link.receiver.objects,
             ));
+            let watched = run.script.watched_ships();
+            run.script.set_ship_views(crate::oracle::ai::ship_views(
+                session.world_ref(),
+                &link.receiver.objects,
+                &watched,
+            ));
         }
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
