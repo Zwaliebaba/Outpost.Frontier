@@ -128,7 +128,13 @@ fn ini_path(base: &Path, value: &[u8]) -> PathBuf {
     let drive =
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
     if drive || bytes.first() == Some(&b'/') || Path::new(&text).is_absolute() {
-        return PathBuf::from(text);
+        // Windows takes the path as written (a `\\?\` verbatim path has
+        // no `/` separators); elsewhere with `/` for its separators.
+        return if cfg!(windows) {
+            PathBuf::from(String::from_utf8_lossy(value).into_owned())
+        } else {
+            PathBuf::from(text)
+        };
     }
     let mut path = base.to_path_buf();
     for part in text.split('/').filter(|p| !p.is_empty() && *p != ".") {
