@@ -134,11 +134,25 @@ fn rigid_inverse(rotation: &Matrix, position: Vector) -> neuron_core::math::Tran
 /// script's `PlayerShip` entity, the ship's frame seen from its `HpMount`
 /// hardpoint (the hardpoint's local frame inverted, times its instance's
 /// inverse transform, times the ship's); the identity without the
-/// hardpoint.
+/// hardpoint. The summary is the ship's `Visuals.Summary`
+/// (`GetHardpointSummary`), made before the loadout was attached, so the
+/// last `HpMount` of its name is the ship's own and not an attached item's
+/// (PT4); without one the ship's tree as it stands.
 #[must_use]
-pub fn ship_mount_offset(scene: &neuron_core::scene::Engine, ship: Option<InstanceId>) -> Frame {
-    let mut summary = HardpointSummary::default();
-    summary.analyze_instance(scene, ship);
+pub fn ship_mount_offset(
+    scene: &neuron_core::scene::Engine,
+    summary: Option<&HardpointSummary>,
+    ship: Option<InstanceId>,
+) -> Frame {
+    let analyzed;
+    let summary = if let Some(s) = summary {
+        s
+    } else {
+        let mut s = HardpointSummary::default();
+        s.analyze_instance(scene, ship);
+        analyzed = s;
+        &analyzed
+    };
     let Some(index) = summary.find_name(b"HpMount") else {
         return Frame::IDENTITY;
     };
@@ -587,6 +601,28 @@ pub struct DeformCommand {
     pub height: Option<f32>,
     /// A motion of the body's script (`StartMotion`, `StopMotion`).
     pub motion: Option<MotionCommand>,
+    /// What the oracle's `playerpose` record of it names; none for the
+    /// writes the reference does not record.
+    pub source: Option<Rc<PoseSource>>,
+}
+
+/// What an oracle `playerpose` record of a pose write or motion start
+/// names: a DEFORMABLE's (the owning script's room, `Owner->Room`, and
+/// file, the entity's name, and its character, which the record needs to
+/// be its room's player character, `RoomControlPlayerCharacter`), or a
+/// sequence's restore of the player (`StopPlayback`, the saved position),
+/// recorded after its last write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoseSource {
+    Deformable {
+        room: Option<u32>,
+        script: Vec<u8>,
+        actor: Vec<u8>,
+        character: SharedCharacter,
+    },
+    Restore {
+        pos: [f32; 3],
+    },
 }
 
 /// A script's character motion (`FSceneScriptDeformable::StartMotion`,
@@ -605,6 +641,10 @@ pub enum MotionCommand {
     /// `IDeformable::DestroyHandle` of the slot's playback, then
     /// `CharacterInfoDb::ReleaseScript`.
     Stop { slot: (u32, usize), script: u32 },
+    /// `AdvanceTime(delta)`: the character's `Update` by the script time
+    /// since the last one, which walks its body (with the OBJECTS and
+    /// CHARACTERS options on).
+    Advance { seconds: f32 },
 }
 
 /// `kMotionSlots` of `FSceneScriptDeformable`.
@@ -643,11 +683,13 @@ pub struct Deformable {
     serial: u32,
     /// `Motions`.
     motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
+    /// Its commands' oracle source.
+    source: Rc<PoseSource>,
 }
 
 impl Deformable {
     /// The constructor: the character, the entity's name, the script's
-    /// release flag.
+    /// release flag; the owning script's room and file name its commands.
     #[must_use]
     pub fn new(
         character: SharedCharacter,
@@ -655,7 +697,14 @@ impl Deformable {
         release: bool,
         scene: Option<SceneHandle>,
         deforms: SharedDeforms,
+        owner: (Option<u32>, &[u8]),
     ) -> Deformable {
+        let source = Rc::new(PoseSource::Deformable {
+            room: owner.0,
+            script: owner.1.to_vec(),
+            actor: actor_name.clone().unwrap_or_default(),
+            character: character.clone(),
+        });
         Deformable {
             character,
             actor_name,
@@ -665,6 +714,7 @@ impl Deformable {
             deforms,
             serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
+            source,
         }
     }
 
@@ -705,6 +755,30 @@ impl Deformable {
                     twist: motion.heading,
                 },
             }),
+            source: Some(self.source.clone()),
+        });
+    }
+
+    /// `AdvanceTime(delta)` (`gf_scenescript_deformable.cpp:251`): the
+    /// character's `Update` with `delta * 0.001` seconds, a double the
+    /// update stores to a `float` for the walk. The scripts call it at each
+    /// event's start time and at the end of each update
+    /// (`FrameUpdateEntities`), so a window that starts several motions
+    /// walks the body between them. A character the script let go
+    /// (`ScriptState` 2) is no longer the script's: the room's update
+    /// restarts its own script.
+    pub fn advance_time(&mut self, delta_ms: i32) {
+        let Some(body) = self.character.borrow().lod.body else {
+            return;
+        };
+        let seconds = (f64::from(delta_ms) * 0.001) as f32;
+        self.deforms.borrow_mut().push(DeformCommand {
+            body,
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Advance { seconds }),
+            source: Some(self.source.clone()),
         });
     }
 
@@ -734,6 +808,7 @@ impl Deformable {
                     slot: (self.serial, slot),
                     script: m.script,
                 }),
+                source: Some(self.source.clone()),
             });
         }
     }
@@ -758,6 +833,7 @@ impl Deformable {
                 orient,
                 height,
                 motion: None,
+                source: Some(self.source.clone()),
             });
         }
     }
@@ -1441,7 +1517,7 @@ impl Compound {
 
     /// The instance's world pose (`GetInstancePosition`,
     /// `GetInstanceOrientation`).
-    fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
+    pub(crate) fn instance_pose(&self) -> Option<([f32; 3], [f32; 9])> {
         let scene = self.scene.as_ref()?;
         let p = scene.instance_position(self.instance);
         let o = scene.instance_orientation(self.instance);
@@ -2323,6 +2399,15 @@ impl EntityControls for Controls {
         }
         self.set_detached(primary, false);
     }
+    /// `AdvanceTime(delta)`: a DEFORMABLE's character updated by the
+    /// script time; the other components' do nothing.
+    fn advance_time(&mut self, delta_ms: i32) {
+        self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.advance_time(delta_ms);
+            }
+        });
+    }
     fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
         if let EventPayload::Motion {
             start_time,
@@ -2514,7 +2599,7 @@ mod tests {
     fn the_ship_mount_offset_and_its_inverse_frame() {
         let mut scene = neuron_core::scene::Engine::new();
         scene.add_component(Box::new(neuron_core::scene::Hardpoints::new()));
-        assert_eq!(ship_mount_offset(&scene, None), Frame::IDENTITY);
+        assert_eq!(ship_mount_offset(&scene, None, None), Frame::IDENTITY);
         let rotation = Matrix {
             m: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
         };

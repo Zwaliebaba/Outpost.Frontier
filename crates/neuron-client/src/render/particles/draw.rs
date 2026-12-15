@@ -152,6 +152,59 @@ impl DrawContext {
     }
 }
 
+/// One context's draw as the oracle's `pfxdraw` record reads it (PT47,
+/// `oracle_particlefx.h`'s `FParticleFxOracleDraw`): the context (0 basic,
+/// 1 rect, 2 perp, 3 oriented, 4 dust, 5 beam), the primitive type, the
+/// vertices and indices submitted, the sums of the diffuse bytes (alpha,
+/// red, green, blue) over the vertices inside the lock, the positions'
+/// least and greatest x, y and z as bits (zero without a vertex), and the
+/// pipeline's `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE` at the draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrawNote {
+    pub context: u32,
+    pub prim: u32,
+    pub verts: u32,
+    pub indices: u32,
+    pub sums: [u32; 4],
+    pub min: [u32; 3],
+    pub max: [u32; 3],
+    pub states: [u32; 3],
+}
+
+impl DrawNote {
+    /// `OracleNoteEnd`: the sums and bounds of the vertices `End` hands to
+    /// the unlock (`x, y, z, diffuse, u, v` words each).
+    fn of_vertices(context: usize, verts: &[u8]) -> Self {
+        let mut note = Self {
+            context: u32::try_from(context).unwrap_or(u32::MAX),
+            ..Self::default()
+        };
+        let mut min = [0.0f32; 3];
+        let mut max = [0.0f32; 3];
+        for (i, v) in verts.as_chunks::<VERTEX_BYTES>().0.iter().enumerate() {
+            let word =
+                |k: usize| u32::from_le_bytes([v[4 * k], v[4 * k + 1], v[4 * k + 2], v[4 * k + 3]]);
+            for axis in 0..3 {
+                let p = f32::from_bits(word(axis));
+                if i == 0 || p < min[axis] {
+                    min[axis] = p;
+                }
+                if i == 0 || p > max[axis] {
+                    max[axis] = p;
+                }
+            }
+            let diffuse = word(3);
+            note.sums[0] = note.sums[0].wrapping_add(diffuse >> 24);
+            note.sums[1] = note.sums[1].wrapping_add((diffuse >> 16) & 0xff);
+            note.sums[2] = note.sums[2].wrapping_add((diffuse >> 8) & 0xff);
+            note.sums[3] = note.sums[3].wrapping_add(diffuse & 0xff);
+        }
+        note.min = min.map(f32::to_bits);
+        note.max = max.map(f32::to_bits);
+        note
+    }
+}
+
 /// A batch list (`FBatchList`): head, tail and count; the links are the
 /// appearances' own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +238,11 @@ pub struct DrawState {
     saved: [u32; 6],
     lists: [BatchList; 4],
     draw_vb: u32,
+    /// The oracle's draws (PT47): `Some` while the client records them,
+    /// which the client drains; `None` reads no vertex and no state.
+    pub oracle: Option<Vec<DrawNote>>,
+    /// The last `End`'s note, for the draw that follows.
+    oracle_pending: Option<DrawNote>,
 }
 
 impl Default for DrawState {
@@ -234,6 +292,8 @@ impl DrawState {
             saved: [0; 6],
             lists: [BatchList::default(); 4],
             draw_vb: 0,
+            oracle: None,
+            oracle_pending: None,
         }
     }
 }
@@ -349,6 +409,13 @@ impl ParticleFx {
         // count plus one) lands outside it in the reference (D377).
         let room = (context.requested_verts as usize).saturating_mul(VERTEX_BYTES);
         let verts = std::mem::take(&mut context.verts);
+        if self.draw.oracle.is_some() {
+            self.draw.oracle_pending = Some(DrawNote::of_vertices(
+                index,
+                &verts[..verts.len().min(room)],
+            ));
+        }
+        let context = &mut self.draw.contexts[index];
         svc.unlock_vb(draw_vb, &verts[..verts.len().min(room)]);
         let indices = std::mem::take(&mut context.indices);
         svc.unlock_ib(&indices);
@@ -386,6 +453,19 @@ impl ParticleFx {
             context.ib_offset,
             u32::from(context.index_count),
         );
+        if self.draw.oracle.is_some()
+            && let Some(mut note) = self.draw.oracle_pending.take()
+        {
+            let context = &self.draw.contexts[index];
+            note.prim = context.prim;
+            note.verts = u32::from(context.vert_count);
+            note.indices = u32::from(context.index_count);
+            // SRCBLEND, DESTBLEND, ALPHABLENDENABLE.
+            note.states = [19, 20, 27].map(|state| svc.render_state(state));
+            if let Some(notes) = self.draw.oracle.as_mut() {
+                notes.push(note);
+            }
+        }
         GR_OK
     }
 
@@ -745,6 +825,34 @@ mod tests {
         sizes[PoolKind::Rect as usize] = 3000;
         let state = DrawState::new(&sizes);
         assert_eq!((state.vb_capacity, state.max_indices), (12000, 18000));
+    }
+
+    /// PT47's `pfxdraw` note: the diffuse bytes summed per channel and the
+    /// positions' bounds, from the first vertex on.
+    #[test]
+    fn a_draw_note_sums_the_diffuse_bytes_and_bounds_the_vertices() {
+        let vertex = |p: [f32; 3], diffuse: u32| {
+            let mut v = Vec::new();
+            for w in [
+                p[0].to_bits(),
+                p[1].to_bits(),
+                p[2].to_bits(),
+                diffuse,
+                0,
+                0,
+            ] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+            v
+        };
+        let mut verts = vertex([1.0, -2.0, 3.0], 0x80ff_1002);
+        verts.extend(vertex([-1.0, 4.0, 2.0], 0x40ff_2001));
+        let note = DrawNote::of_vertices(2, &verts);
+        assert_eq!(note.context, 2);
+        assert_eq!(note.sums, [0xc0, 0x1fe, 0x30, 3]);
+        assert_eq!(note.min.map(f32::from_bits), [-1.0, -2.0, 2.0]);
+        assert_eq!(note.max.map(f32::from_bits), [1.0, 4.0, 3.0]);
+        assert_eq!(DrawNote::of_vertices(0, &[]).min, [0; 3]);
     }
 
     #[test]

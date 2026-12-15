@@ -1046,7 +1046,18 @@ impl WeaponsFx {
         self.update_launchers(world, fx);
         let mut live = Vec::with_capacity(self.bolts.len());
         for mut bolt in std::mem::take(&mut self.bolts) {
-            let alive = world.get(bolt.handle).is_some_and(|o| !o.dead);
+            // A bolt is over once the world ends it or its projectile is
+            // dead: a hit's `end_bullet` (`Slot1b0`, in the frame's
+            // collision pass) or its lifetime, which the reference's
+            // client acts on in that frame, before the world reaps the
+            // object (PT47: the trail was killed a frame late).
+            let alive = world.get(bolt.handle).is_some_and(|o| {
+                !o.dead
+                    && match &o.data {
+                        game_sim::object::KindData::Beam(b) => b.projectile.is_alive(),
+                        _ => true,
+                    }
+            });
             if let Some(o) = world.get(bolt.handle) {
                 bolt.last = o.engine.instance.map(|i| {
                     (

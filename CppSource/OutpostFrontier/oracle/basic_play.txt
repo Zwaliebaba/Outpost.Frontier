@@ -38,8 +38,13 @@ dump opening
 # the convoy toward the station, and show up only shortly before it explodes): the three
 # escorts are created at frame 270, after `opening`; approach-319 splits the wait below, and
 # approach-835, -1035 and -1235 split the fight's, so every other dump keeps its frame.
+# The owner's still container (PT5, 2026-12-06): the convoy's container rotates in the C++ client
+# and hangs still in the port. After each approach and fight dump up to frame 1500 an objview
+# writes the client's loot, dynamic asteroids and plain objects (bucket, id, archetype, pose); a
+# command takes no frame, so every dump keeps its frame.
 wait 50
 dump approach-319
+objview approach-319
 wait 84
 dump comm-2-open
 wait 20
@@ -63,42 +68,61 @@ dump comm-3-later
 # dump keeps its frame, and the last (1980) comes long before the base docks.
 wait 200
 dump approach-835
+objview approach-835
 wait 200
 dump approach-1035
+objview approach-1035
 wait 200
 dump approach-1235
+objview approach-1235
 wait 30
 dump explosion-1265
+objview explosion-1265
 wait 30
 dump explosion-1295
+objview explosion-1295
 wait 30
 dump explosion-1325
+objview explosion-1325
 wait 25
 dump fight-hits
+objview fight-hits
 wait 30
 dump explosion-1380
+objview explosion-1380
 wait 30
 dump explosion-1410
+objview explosion-1410
 wait 20
 dump explosion-1430
+objview explosion-1430
 wait 10
 dump explosion-1440
+objview explosion-1440
 wait 10
 dump explosion-1450
+objview explosion-1450
 wait 5
 dump fight-explosion
+objview fight-explosion
 wait 5
 dump explosion-1460
+objview explosion-1460
 wait 10
 dump explosion-1470
+objview explosion-1470
 wait 10
 dump explosion-1480
+objview explosion-1480
 wait 10
 dump explosion-1490
+objview explosion-1490
 wait 10
 dump explosion-1500
+objview explosion-1500
 wait 15
 dump fight-debris
+objview fight-debris
 wait 15
 dump explosion-1530
 wait 15

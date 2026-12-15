@@ -566,7 +566,7 @@ impl Vibes {
 
     /// `Vibe::GetAffiliation`: (-2, none) for no record; a player-owned
     /// record answers none when `exclude_players`.
-    pub fn affiliation(&mut self, key: i32, exclude_players: bool) -> (i32, u32) {
+    pub fn affiliation(&self, key: i32, exclude_players: bool) -> (i32, u32) {
         let Some(slot) = self.find(key) else {
             return (-2, NO_AFFILIATION);
         };
@@ -663,7 +663,7 @@ impl Vibes {
     }
 
     /// `Vibe::GetName`: the two names and the display name, or `None` (-2).
-    pub fn name(&mut self, key: i32) -> Option<(FmtStr, FmtStr, Vec<u16>)> {
+    pub fn name(&self, key: i32) -> Option<(FmtStr, FmtStr, Vec<u16>)> {
         let slot = self.find(key)?;
         let v = self.value(slot);
         Some((v.name1.clone(), v.name2.clone(), v.display_name.clone()))

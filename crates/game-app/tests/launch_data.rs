@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::ClientReceiver;
+use game_app::space_camera_script::SpaceCameraRequest;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
@@ -90,10 +91,14 @@ fn receiver(world: &World, ships: &[ObjHandle; 2], ring: ObjHandle) -> (ClientRe
 }
 
 fn launch(r: &mut ClientReceiver, world: &mut World, ship: u32, dock: u32) {
+    launch_at(r, world, ship, dock, 1);
+}
+
+fn launch_at(r: &mut ClientReceiver, world: &mut World, ship: u32, dock: u32, index: u32) {
     let m = Launch {
         field_00: ship,
         field_04: dock,
-        field_08: 1,
+        field_08: index,
         position: [-33366.5, 3.1, -28720.2],
         orientation: [1.0, 0.0, 0.0, 0.0],
     };
@@ -113,6 +118,10 @@ fn the_players_launch_from_a_ring_starts_its_launch_action() {
     launch(&mut r, &mut world, ids[1], ids[2]);
     assert!(!world.is_launching(ships[1]));
     assert!(r.player.launch_acknowledged);
+    assert!(
+        r.player.space_scripts.is_empty(),
+        "no camera for another ship"
+    );
 
     // A launch into open space only places the ship.
     r.player.launch_acknowledged = false;
@@ -131,4 +140,40 @@ fn the_players_launch_from_a_ring_starts_its_launch_action() {
     assert_eq!(action.launch_type, 1);
     assert!(r.player.launch_placement.is_none());
     assert!(r.player.launch_acknowledged);
+    // Its camera: the docking camera at the ring's launch camera of the
+    // launch point's letter, `HPLaunchCamB` (D2039).
+    let frame = world
+        .hardpoint_world(ring, b"HPLaunchCamB")
+        .expect("the ring's HPLaunchCamB");
+    assert_eq!(
+        r.player.space_scripts,
+        [SpaceCameraRequest::Docking(frame.0, frame.1)]
+    );
+}
+
+/// A launch point without its launch camera falls back to the docking
+/// camera of the same letter: the ring has `HPLaunchCamB` and
+/// `HPDockCamA` only, so launch point 0 takes `HPDockCamA`; a letter with
+/// neither asks for the player's camera.
+#[test]
+fn a_launch_point_without_a_launch_camera_takes_its_dock_camera() {
+    let Some((mut world, ships, ring)) = world() else {
+        println!("notice: outdir/ has no data; nothing launched");
+        return;
+    };
+    let (mut r, ids) = receiver(&world, &ships, ring);
+    assert!(world.hardpoint_world(ring, b"HPLaunchCamA").is_none());
+    let frame = world
+        .hardpoint_world(ring, b"HPDockCamA")
+        .expect("the ring's HPDockCamA");
+    launch_at(&mut r, &mut world, ids[0], ids[2], 0);
+    assert_eq!(
+        std::mem::take(&mut r.player.space_scripts),
+        [SpaceCameraRequest::Docking(frame.0, frame.1)]
+    );
+    launch_at(&mut r, &mut world, ids[0], ids[2], 2);
+    assert_eq!(
+        r.player.space_scripts,
+        [SpaceCameraRequest::Mode(b"player")]
+    );
 }

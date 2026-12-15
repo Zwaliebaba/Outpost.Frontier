@@ -188,6 +188,18 @@ pub fn nebula_line(frame: u32, path: &[u8], file: &NebulaFile) -> String {
     j.finish()
 }
 
+/// The `nebulaupdate` record `OracleOnNebulaUpdate` writes as
+/// `StarSysUpdate` updates the nebulae (both options on, nebulae listed):
+/// the camera's position, its cut and `dt`.
+#[must_use]
+pub fn nebula_update_line(frame: u32, camera: [f32; 3], cut: bool, dt: f32) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "nebulaupdate");
+    floats(&mut j, "camera", &camera);
+    j.bool("cut", cut).float("dt", dt);
+    j.finish()
+}
+
 /// The `spacefields` record `OracleOnSpaceFields` writes as the scene's
 /// draw begins: the draw camera, the field controller (its index in the
 /// nebula list, -1 for none), the enclosure and radius squared, and each
@@ -411,15 +423,16 @@ pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> St
 /// (`OracleOnLighting`, PT15): its id, the radius its lights were
 /// collected with, the caller flag (the port collects without it), the
 /// packed ambient and each light linked for it: type, diffuse colour,
-/// position, direction, range and attenuation. The port's position and
-/// direction are the light's own (the engine rewrites them into view space
-/// at the draw); the C++ client's are the device's, in view space.
+/// position, direction, range and attenuation, as the device gets them:
+/// taken into the camera's `view` (`SoftCameraRewriteLight`, which the
+/// engine makes at the draw).
 #[must_use]
 pub fn object_light_line(
     frame: u32,
     id: u32,
     radius: f32,
     lighting: &neuron_client::engine::light::ModelLighting,
+    view: &neuron_core::math::Transform,
 ) -> String {
     let mut j = OracleJson::new();
     j.uint("frame", frame)
@@ -428,9 +441,22 @@ pub fn object_light_line(
         .float("radius", radius)
         .bool("flag", false)
         .uint("ambient", lighting.ambient);
+    device_lights(&mut j, lighting, view);
+    j.finish()
+}
+
+/// The `lights` array of `objlight` and `roomobjlight`: each light linked
+/// for the object as the device gets it, taken into the camera's `view`
+/// (`SoftCameraRewriteLight`): type, diffuse colour, position, direction,
+/// range and attenuation.
+pub(crate) fn device_lights(
+    j: &mut OracleJson,
+    lighting: &neuron_client::engine::light::ModelLighting,
+    view: &neuron_core::math::Transform,
+) {
     j.begin_array("lights");
     for (_, data) in &lighting.lights {
-        let w = data.0;
+        let w = neuron_client::engine::light::camera_rewrite(*data, view).0;
         let f = |i: usize| f32::from_bits(w[i]);
         j.begin_object_item();
         j.uint("type", w[0]);
@@ -450,6 +476,109 @@ pub fn object_light_line(
         j.end_object();
     }
     j.end_array();
+}
+
+/// The `nebext` record (D1724) `OracleOnNebulaExterior` writes at the end
+/// of each `FNebulaEffect::DrawBoltsPass`: the nebula's zone, its fade
+/// (`+0x294`), the fill sheets' alphas (`null` when `DrawFogShell` drew
+/// none: fully inside, or no fill shape), whether `NebulaDrawBolts` found
+/// the zone in view, and each bolt it drew: its world position, radius and
+/// alpha.
+#[must_use]
+pub fn nebula_exterior_line(
+    frame: u32,
+    note: &crate::environment::exterior::ExteriorNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "nebext")
+        .uint("zone", note.zone)
+        .float("fade", note.fade);
+    match note.sheets {
+        Some(faces) => {
+            j.float_array("sheets", &faces);
+        }
+        None => {
+            j.null("sheets");
+        }
+    }
+    j.bool("in_view", note.in_view);
+    j.begin_array("bolts");
+    for (pos, radius, alpha) in &note.bolts {
+        j.begin_object_item();
+        j.float_array("pos", pos)
+            .float("r", *radius)
+            .float("a", *alpha);
+        j.end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The port-only `playership` record (no C++ counterpart; the comparison
+/// skips it): what the space entry's player ship creation did, for
+/// tracing a ship that has none of its mounted equipment (o1 at f10434).
+#[must_use]
+pub fn player_ship_line(frame: u32, note: &crate::receiver::PlayerShipNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "playership")
+        .uint("id", note.id)
+        .uint("arch", note.archetype)
+        .bool("world", note.world)
+        .str("error", note.error.as_deref().unwrap_or(""))
+        .uint("items", u32::try_from(note.items).unwrap_or(u32::MAX))
+        .uint("mounted", u32::try_from(note.mounted).unwrap_or(u32::MAX))
+        .uint("lights", u32::try_from(note.lights).unwrap_or(u32::MAX));
+    j.finish()
+}
+
+/// The `shatter` record of an `Action_Explode::Shatter`: the owner's id,
+/// the pieces collected and, port-only, its items connected as it began
+/// and the pieces with a radius above 0; then each piece's instance name,
+/// archetype and radius, as the C++ writes them.
+#[must_use]
+pub fn shatter_line(frame: u32, note: &crate::explosion::ShatterNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "shatter")
+        .uint("id", note.id)
+        .uint(
+            "connected",
+            u32::try_from(note.connected).unwrap_or(u32::MAX),
+        )
+        .uint("pieces", u32::try_from(note.pieces).unwrap_or(u32::MAX))
+        .uint(
+            "with_radius",
+            u32::try_from(note.with_radius).unwrap_or(u32::MAX),
+        );
+    j.begin_array("parts");
+    for (name, arch, radius) in &note.parts {
+        j.begin_object_item()
+            .str_bytes("name", name)
+            .uint("arch", *arch)
+            .float("radius", *radius)
+            .end_object();
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The `eqflare` record (`CliEquipLightDrawFlare`, PT48) of a flare drawn:
+/// its world position, the blink brightness and the cone's fade, the bulb
+/// and glow colours and sizes.
+#[must_use]
+pub fn equip_flare_line(frame: u32, note: &crate::equip_light::FlareNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "eqflare")
+        .float_array("pos", &note.pos)
+        .float("brightness", note.brightness)
+        .float("fade", note.fade)
+        .float_array("bulb", &note.bulb)
+        .float_array("glow", &note.glow)
+        .float("bulb_size", note.bulb_size)
+        .float("glow_size", note.glow_size);
     j.finish()
 }
 
@@ -484,13 +613,124 @@ pub fn effect_walk_line(
     j.finish()
 }
 
+/// `OracleParticleDraw` (PT47): one `pfxdraw` record per particle draw of
+/// a space scene: the context, the primitive, the vertex and index counts,
+/// the diffuse sums (alpha, red, green, blue), the positions' bounds and
+/// the `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE` states.
+#[must_use]
+pub fn particle_draw_line(
+    frame: u32,
+    note: &neuron_client::render::particles::draw::DrawNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "pfxdraw")
+        .uint("context", note.context)
+        .uint("prim", note.prim)
+        .uint("verts", note.verts)
+        .uint("indices", note.indices);
+    j.begin_array("sums");
+    for v in note.sums {
+        j.item_uint(v);
+    }
+    j.end_array();
+    j.float_array("min", &note.min.map(f32::from_bits))
+        .float_array("max", &note.max.map(f32::from_bits));
+    j.begin_array("states");
+    for v in note.states {
+        j.item_int(v.cast_signed());
+    }
+    j.end_array();
+    j.finish()
+}
+
 #[cfg(test)]
 mod tests {
+    /// D1724: `nebext` names the zone, fade, sheets (or null), whether the
+    /// zone was in view and each drawn bolt.
+    #[test]
+    fn a_nebula_exterior_line_writes_the_draw() {
+        let note = crate::environment::exterior::ExteriorNote {
+            zone: 5,
+            fade: 0.0,
+            sheets: None,
+            in_view: true,
+            bolts: vec![([1.0, 2.0, 3.0], 4.0, 0.5)],
+        };
+        let line = nebula_exterior_line(9, &note);
+        assert!(
+            line.starts_with(r#"{"frame":9,"rec":"nebext","zone":5,"fade":"#),
+            "{line}"
+        );
+        assert!(
+            line.contains(r#""sheets":null,"in_view":true,"bolts":[{"pos":["#),
+            "{line}"
+        );
+    }
+
     use super::*;
+
+    /// PT47: a `pfxdraw` record carries the note's fields, the bounds as
+    /// float bits and the states signed.
+    #[test]
+    fn a_particle_draw_line_writes_the_note() {
+        let note = neuron_client::render::particles::draw::DrawNote {
+            context: 0,
+            prim: 4,
+            verts: 8,
+            indices: 12,
+            sums: [510, 255, 0, 1],
+            min: [1.0f32.to_bits(), 0, 0],
+            max: [2.0f32.to_bits(), 0, 0],
+            states: [5, 2, 1],
+        };
+        assert_eq!(
+            particle_draw_line(7, &note),
+            r#"{"frame":7,"rec":"pfxdraw","context":0,"prim":4,"verts":8,"indices":12,"sums":[510,255,0,1],"min":["3f800000","00000000","00000000"],"max":["40000000","00000000","00000000"],"states":[5,2,1]}"#
+        );
+    }
     use neuron_client::engine::light::{D3dLight, ModelLighting};
 
+    /// The port-only `playership` record: the creation's outcome, counts
+    /// and spawn error.
+    #[test]
+    fn a_player_ship_line_writes_the_creation() {
+        let note = crate::receiver::PlayerShipNote {
+            id: 11,
+            archetype: 2_151_746_432,
+            world: true,
+            error: Some("Taken".into()),
+            items: 18,
+            mounted: 12,
+            lights: 4,
+        };
+        assert_eq!(
+            player_ship_line(10434, &note),
+            r#"{"frame":10434,"rec":"playership","id":11,"arch":2151746432,"world":true,"error":"Taken","items":18,"mounted":12,"lights":4}"#
+        );
+    }
+
+    /// The port-only `shatter` record: the owner, its connected items and
+    /// the pieces with and without a radius.
+    #[test]
+    fn a_shatter_line_writes_the_counts() {
+        let note = crate::explosion::ShatterNote {
+            id: 19,
+            connected: 8,
+            pieces: 2,
+            with_radius: 1,
+            parts: vec![(b"Rh_tail_lod1".to_vec(), 7, 2.5), (Vec::new(), 0, 0.0)],
+        };
+        assert_eq!(
+            shatter_line(11989, &note),
+            r#"{"frame":11989,"rec":"shatter","id":19,"connected":8,"pieces":2,"with_radius":1,"parts":[{"name":"Rh_tail_lod1","arch":7,"radius":"40200000"},{"name":"","arch":0,"radius":"00000000"}]}"#
+        );
+    }
+
     /// `objlight` (PT15): the packed ambient and each linked light's
-    /// type, diffuse colour, position, direction, range and attenuation.
+    /// type, diffuse colour, position, direction, range and attenuation,
+    /// in the view (an identity view stores the direction's Z negated
+    /// twice, as a negative zero here).
     #[test]
     fn an_object_light_line_writes_its_lights() {
         let light = D3dLight {
@@ -507,8 +747,43 @@ mod tests {
             fog: None,
         };
         assert_eq!(
-            object_light_line(12, 25, 50.0, &lighting),
-            r#"{"frame":12,"rec":"objlight","id":25,"radius":"42480000","flag":false,"ambient":4280299584,"lights":[{"type":3,"diffuse":["3f800000","3f000000","3e800000"],"pos":["00000000","00000000","00000000"],"dir":["00000000","bf800000","00000000"],"range":"47ea6000","atten":["3f800000","00000000","00000000"]}]}"#
+            object_light_line(
+                12,
+                25,
+                50.0,
+                &lighting,
+                &neuron_core::math::Transform::IDENTITY
+            ),
+            r#"{"frame":12,"rec":"objlight","id":25,"radius":"42480000","flag":false,"ambient":4280299584,"lights":[{"type":3,"diffuse":["3f800000","3f000000","3e800000"],"pos":["00000000","00000000","00000000"],"dir":["00000000","bf800000","80000000"],"range":"47ea6000","atten":["3f800000","00000000","00000000"]}]}"#
+        );
+    }
+
+    /// `eqflare` (PT48): a flare's position, brightness and fade, its
+    /// bulb and glow colours and sizes.
+    #[test]
+    fn an_equip_flare_line_writes_the_flare() {
+        let note = crate::equip_light::FlareNote {
+            pos: [1.0, 2.0, 0.5],
+            brightness: 1.0,
+            fade: 0.5,
+            bulb: [1.0, 0.0, 0.0],
+            glow: [0.5, 0.0, 0.0],
+            bulb_size: 2.0,
+            glow_size: 4.0,
+        };
+        assert_eq!(
+            equip_flare_line(1918, &note),
+            r#"{"frame":1918,"rec":"eqflare","pos":["3f800000","40000000","3f000000"],"brightness":"3f800000","fade":"3f000000","bulb":["3f800000","00000000","00000000"],"glow":["3f000000","00000000","00000000"],"bulb_size":"40000000","glow_size":"40800000"}"#
+        );
+    }
+
+    /// `nebulaupdate` (PT10): the camera's position as hex words, its
+    /// cut and `dt`, as `OracleOnNebulaUpdate` writes them.
+    #[test]
+    fn a_nebula_update_line_writes_the_camera_cut_and_dt() {
+        assert_eq!(
+            nebula_update_line(11040, [1.0, -2.0, 0.5], true, 1.0 / 30.0),
+            r#"{"frame":11040,"rec":"nebulaupdate","camera":["3f800000","c0000000","3f000000"],"cut":true,"dt":"3d088889"}"#
         );
     }
 }

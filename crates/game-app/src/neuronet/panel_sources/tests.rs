@@ -124,6 +124,9 @@ fn docked<'a>(
         single_player: true,
         vibes: None,
         player_vibe: -1,
+        player_base: 0,
+        player_pose: None,
+        route_positions: &[],
     }
 }
 
@@ -274,6 +277,9 @@ fn without_a_session_or_a_link_the_inputs_are_empty() {
             single_player: true,
             vibes: None,
             player_vibe: -1,
+            player_base: 0,
+            player_pose: None,
+            route_positions: &[],
         },
         &mut inputs,
     );
@@ -625,4 +631,70 @@ fn a_packages_addons_become_rows() {
             (31, 4, true, None)
         ]
     );
+}
+
+/// The navigation map's player place and route records: docked, the base's
+/// position is its docking object's (`CachedBasePosition`); a record the
+/// client did not resolve takes its token walk's answer (the object
+/// docking with a base token's base, in its system); in space the ship's
+/// pose is kept as the last one.
+#[test]
+fn the_navmap_places_the_player_and_the_route_records() {
+    let (data, mut files) = world();
+    files.0.insert(
+        b"universe\\li01.ini".to_vec(),
+        b"[Object]\nnickname = Li01_01_dock\npos = 10, 20, 30\ndock_with = Li01_01_Base\n".to_vec(),
+    );
+    let (mut player, market) = (player(), market());
+    let mut base_record = game_sim::protocol::fmtstr::FmtStr::new(1);
+    base_record.append_base(create_id(BASE));
+    player.best_paths.paths.insert(
+        1,
+        crate::best_path::BestPath {
+            waypoints: vec![
+                crate::best_path::BestPathWaypoint {
+                    marker: base_record,
+                    state: 0xa,
+                },
+                crate::best_path::BestPathWaypoint {
+                    marker: game_sim::protocol::fmtstr::FmtStr::new(1),
+                    state: 0xa,
+                },
+            ],
+            ..crate::best_path::BestPath::default()
+        },
+    );
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    let answered = [None, Some((Vector::new(7.0, 8.0, 9.0), 5))];
+    sources.fill(
+        &PanelFrame {
+            player_base: create_id(BASE),
+            space_system: create_id(SYSTEM),
+            route_positions: &answered,
+            ..docked(&data, &files, &player, &market, 1)
+        },
+        &mut inputs,
+    );
+    let dock = Vector::new(10.0, 20.0, 30.0);
+    assert_eq!(inputs.navmap.place.base_position, Some(dock));
+    assert_eq!(
+        inputs.navmap.route_positions,
+        [Some((dock, create_id(SYSTEM))), answered[1]]
+    );
+
+    // In space the pose is the last one, and stays when the ship is gone.
+    let pose = (
+        Vector::new(1.0, 2.0, 3.0),
+        neuron_core::math::Matrix::IDENTITY,
+    );
+    let space = |pose| PanelFrame {
+        base_id: 0,
+        player_pose: pose,
+        ..docked(&data, &files, &player, &market, 1)
+    };
+    sources.fill(&space(Some(pose)), &mut inputs);
+    assert_eq!(inputs.navmap.place.base_position, None);
+    sources.fill(&space(None), &mut inputs);
+    assert_eq!(inputs.navmap.place.last_position, pose.0);
 }

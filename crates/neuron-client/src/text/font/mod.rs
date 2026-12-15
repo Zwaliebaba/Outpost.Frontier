@@ -307,6 +307,14 @@ impl FontSystem {
         crate::text::layout::style::apply_rich_styles(contents, &mut self.styles);
     }
 
+    /// `ChatRegisterTextStyles`: the client's compiled-in styles over the
+    /// rich fonts' ones, in the HUD chrome and the pulse amber.
+    pub fn register_chat_styles(&mut self) {
+        let [r, g, b, _] = crate::ui::pulse::HUD_CHROME_RGBA;
+        let [ar, ag, ab, _] = crate::ui::pulse::palette::AMBER.to_le_bytes();
+        crate::text::layout::style::register_chat_styles(&mut self.styles, [r, g, b], [ar, ag, ab]);
+    }
+
     /// `FindMenuFontImp`: the first font whose name equals `nickname`
     /// under `stricmp`.
     #[must_use]

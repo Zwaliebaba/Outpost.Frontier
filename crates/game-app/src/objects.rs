@@ -200,6 +200,21 @@ pub trait ObjectView {
         None
     }
 
+    /// `Slot178` (`CObject::get_physical_radius_r`): the physical sphere's
+    /// radius and world centre, which `GameobjPickLod` classifies against
+    /// the view and the draw lights the object with; `None` where the view
+    /// does not know it.
+    fn physical_sphere(&self, _object: &ClientObject) -> Option<(f32, Vector)> {
+        None
+    }
+
+    /// The archetype companion's `distance_render` (+0x08), which
+    /// `GameobjPickLod` reads: past it the LOD's high word is 1. 0 (none)
+    /// for an object without an archetype.
+    fn distance_render(&self, _object: &ClientObject) -> f32 {
+        0.0
+    }
+
     /// The extra material files its model loads with (the archetype
     /// companion's `material_library` lines, in order); none by default.
     fn material_files(&self, _object: &ClientObject) -> Vec<Vec<u8>> {
@@ -217,12 +232,6 @@ pub trait ObjectView {
     /// archetype or with an empty name.
     fn envmap(&self, _object: &ClientObject) -> Option<(Vec<u8>, f32)> {
         None
-    }
-
-    /// The archetype's `distance_render` (`Archetype::Root`), 0 for none:
-    /// the LOD pick's high word is 1 beyond it (`GameobjPickLod`).
-    fn distance_render(&self, _object: &ClientObject) -> f32 {
-        0.0
     }
 
     /// The models of the object's mounted items (D1418, PT5): each
@@ -301,6 +310,12 @@ impl ObjectView for World {
                 })
             })
             .collect()
+    }
+
+    fn physical_sphere(&self, object: &ClientObject) -> Option<(f32, Vector)> {
+        let h = object.handle?;
+        self.get(h)?;
+        Some(self.physical_radius_r(h))
     }
 
     fn pose(&self, object: &ClientObject) -> Option<ObjectPose> {
@@ -397,14 +412,14 @@ impl ObjectView for World {
             .unwrap_or_default()
     }
 
+    fn distance_render(&self, object: &ClientObject) -> f32 {
+        archetype_root(self, object).map_or(0.0, |root| root.distance_render)
+    }
+
     fn envmap(&self, object: &ClientObject) -> Option<(Vec<u8>, f32)> {
         let root = archetype_root(self, object)?;
         let name = self.strings().get(root.envmap_material);
         (!name.is_empty()).then(|| (name.to_vec(), root.distance_render))
-    }
-
-    fn distance_render(&self, object: &ClientObject) -> f32 {
-        archetype_root(self, object).map_or(0.0, |root| root.distance_render)
     }
 
     fn cloak_percent(&self, object: &ClientObject) -> Option<f32> {

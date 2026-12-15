@@ -348,6 +348,26 @@ pub trait CommHost {
     fn play_ui_sound(&mut self, _slot: u32) {}
     /// The comm's constants (`CommConstants`).
     fn constants(&self) -> CommConstants;
+    /// The oracle's `commdispatch` record of a message `Dispatch` took
+    /// (PT20); nothing by default.
+    fn dispatched(&mut self, _record: DispatchRecord) {}
+}
+
+/// How `HUD_Receiver::Dispatch` took a message, for the oracle's
+/// `commdispatch` record (PT20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DispatchRecord {
+    /// The player's slot (A) or the others' (B).
+    pub player_slot: bool,
+    pub sender: u32,
+    pub receiver: u32,
+    pub voice: u32,
+    pub caption: u32,
+    /// `invalid`, `cancelled`, `chatter`, `head` or `noportrait`.
+    pub way: &'static str,
+    pub no_costume: bool,
+    /// `IsLetterboxVisible` as the branch read it.
+    pub letterbox: bool,
 }
 
 /// The constants the slots read (`COMM_*`, `CHATTER_*`, `WALLA_*`).
@@ -498,6 +518,14 @@ impl CommCompleted {
                 CommResult::Cancelled => 2,
             },
         }
+    }
+}
+
+#[cfg(test)]
+impl CommChannel {
+    /// The watched speaker, as a message's `play` sets it (tests).
+    pub(crate) fn set_speaker_for_test(&mut self, speaker: u32) {
+        self.speaker = speaker;
     }
 }
 
@@ -940,6 +968,9 @@ impl CommHost for DuckHost<'_> {
     fn constants(&self) -> CommConstants {
         self.inner.constants()
     }
+    fn dispatched(&mut self, record: DispatchRecord) {
+        self.inner.dispatched(record);
+    }
 }
 
 /// `MaxVoicePriority`: the highest priority of the message's lines in its
@@ -1072,6 +1103,16 @@ fn dispatch(
             msg.sender, msg.receiver, msg.voice, msg.text_ids
         )
     });
+    let record = |msg: &CommMessage, way: &'static str, letterbox: bool| DispatchRecord {
+        player_slot: talking_head,
+        sender: msg.sender,
+        receiver: msg.receiver,
+        voice: msg.voice,
+        caption: msg.caption_ids,
+        way,
+        no_costume: msg.costume.is_empty(),
+        letterbox,
+    };
     if !host.has_voice(msg.voice) {
         // The message is dropped without a `CommComplete`, so a mission
         // waiting on it (`Cnd_CommComplete`) waits for good: the warning
@@ -1083,6 +1124,8 @@ fn dispatch(
                 msg.voice
             ),
         );
+        let letterbox = host.letterbox();
+        host.dispatched(record(&msg, "invalid", letterbox));
         return;
     }
     let c = host.constants();
@@ -1104,6 +1147,8 @@ fn dispatch(
     {
         let Some((at, radius)) = host.object(msg.sender) else {
             cancel(&msg, completed);
+            let letterbox = host.letterbox();
+            host.dispatched(record(&msg, "cancelled", letterbox));
             return;
         };
         if !is_player(msg.sender) {
@@ -1140,6 +1185,8 @@ fn dispatch(
                     msg.attenuation = start;
                 } else if distance > max_dist {
                     cancel(&msg, completed);
+                    let letterbox = host.letterbox();
+                    host.dispatched(record(&msg, "cancelled", letterbox));
                     return;
                 } else {
                     msg.attenuation = ((f64::from(max_atten) - f64::from(start))
@@ -1153,6 +1200,8 @@ fn dispatch(
     slot.active = true;
     let channel = &mut slot.channel;
     if !is_player(msg.receiver) && !is_player(msg.sender) {
+        let letterbox = host.letterbox();
+        host.dispatched(record(&msg, "chatter", letterbox));
         channel.reset(host);
         channel.play(host, &msg, false, true);
         channel.linger = msg.linger;
@@ -1165,6 +1214,7 @@ fn dispatch(
         && !msg.costume.is_empty()
         && !letterbox
     {
+        host.dispatched(record(&msg, "head", letterbox));
         channel.reset(host);
         host.play_ui_sound(TALKING_HEAD_SOUND);
         // `Appearance`: the window (its portrait is D1115's).
@@ -1174,6 +1224,7 @@ fn dispatch(
         return;
     }
     // `PlayNoPortrait`.
+    host.dispatched(record(&msg, "noportrait", letterbox));
     channel.reset(host);
     channel.play(host, &msg, false, !letterbox);
     channel.linger = msg.linger;
@@ -1199,9 +1250,14 @@ pub struct ClientComm<'a> {
     pub listener: Option<[f32; 12]>,
     /// `GetIdsStringWWithRawFallback(ids, buffer, 0x100)`.
     pub ids_text: &'a dyn Fn(u32) -> Vec<u16>,
+    /// The messages dispatched this update, for the oracle (PT20).
+    pub dispatches: Vec<DispatchRecord>,
 }
 
 impl CommHost for ClientComm<'_> {
+    fn dispatched(&mut self, record: DispatchRecord) {
+        self.dispatches.push(record);
+    }
     fn dynamic_comm_head(&self) -> bool {
         self.dynamic_comm_head
     }
@@ -1238,9 +1294,12 @@ impl CommHost for ClientComm<'_> {
     fn sound(&self) -> CommSound {
         CommSound::from(&self.sound.sound_config())
     }
-    /// A ship's group name and its archetype's `ids_name`; the port's ships
-    /// have no pilot name, and another object's own name is not read
-    /// (D1115).
+    /// A ship's pilot name (`GetShipPilotName`: `CShip::get_pilot_name`,
+    /// its reputation vibe's display name from `Vibe::GetName`, none
+    /// without the vibe), its group name (`CShip::get_group_name`: its own
+    /// group name id, else its vibe's affiliation's name,
+    /// `Reputation::get_name`) and its archetype's `ids_name`; another
+    /// object's own name is not read (D1115).
     fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
         let world = self.world?;
         let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
@@ -1252,9 +1311,21 @@ impl CommHost for ClientComm<'_> {
             .ships
             .get(&o.archetype)
             .map_or(0, |a| a.eq_obj.root.ids_name.cast_unsigned());
+        let (vibes, reputation) = world.vibe_store();
+        let vibe = o.as_equipped().map(|e| e.vibe);
+        let pilot = vibe
+            .and_then(|v| vibes.name(v))
+            .map(|(_, _, display)| display);
+        let group_ids = match ship.group_name_id {
+            0 => vibe.map_or(0, |v| match vibes.affiliation(v, false) {
+                (0, group) => reputation.get_name(group),
+                _ => 0,
+            }),
+            id => id,
+        };
         Some(SpeakerNames {
-            pilot: None,
-            group_ids: Some(ship.group_name_id),
+            pilot,
+            group_ids: Some(group_ids),
             object_ids,
         })
     }

@@ -153,7 +153,8 @@ fn head_on_balls_bounce_with_the_contact_elasticity() {
     let event = events[0];
     assert_eq!((event.object_a, event.object_b), (1, 2));
     assert!(event.surface_normal.x < -0.99, "the normal points to A");
-    assert!((event.relative_velocity.x - 40.0).abs() < 1e-3);
+    // Two moving cores: B's velocity minus A's (D89, `ivp_impact.cpp`).
+    assert!((event.relative_velocity.x + 40.0).abs() < 1e-3);
     let (va, vb) = (world.velocity(a, true), world.velocity(b, true));
     // Restitution 0.9 × 0.9 (`IVP_Material_Manager::get_elasticity`).
     assert!(
@@ -402,6 +403,28 @@ fn phantoms_report_the_overlap_of_the_step_before() {
             (16.0, vec![false], vec![]),
         ]
     );
+}
+
+#[test]
+fn a_contact_with_a_fixed_body_reads_a_minus_b() {
+    // D89: the impact negates IVP's speed (B's minus A's) when B's core is
+    // fixed (`ivp_impact.cpp`, `CoreB->Flags & 0xc`); the port's fixed
+    // bodies are deactivated (D121).
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mut random = IvpRandom::default();
+    let a = ball(&mut world, 1, 1.0, Vector::new(-3.0, 0.0, 0.0));
+    let b = ball(&mut world, 2, 1.0, Vector::new(3.0, 0.0, 0.0));
+    world.deactivate(b);
+    world.add_to_velocity(a, Vector::new(20.0, 0.0, 0.0));
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        step(&mut world, &mut NoControllers, &mut random, 0.05);
+        events.extend_from_slice(world.collisions());
+    }
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = events[0];
+    assert_eq!((event.object_a, event.object_b), (1, 2));
+    assert!((event.relative_velocity.x - 20.0).abs() < 1e-3, "{event:?}");
 }
 
 #[test]

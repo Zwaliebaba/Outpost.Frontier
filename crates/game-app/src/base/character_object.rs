@@ -159,6 +159,9 @@ pub struct CharacterObject {
     pub lod: CharacterLod,
     /// `+0x3ad`: the body is the pc characters' shared one.
     pub shared: bool,
+    /// The oracle's `charload` of a shared body: its list count and root
+    /// bone's world position before `Load` posed it.
+    pub load_note: Option<(usize, [f32; 3])>,
     /// `+0x304`: the body's hardpoints.
     pub hardpoints: HardpointSummary,
     /// `+0x1d0`, `+0x1f0`, `+0x2f0`: the accessories, one per costume
@@ -296,6 +299,7 @@ impl CharacterObject {
             role,
             lod,
             shared,
+            load_note: None,
             hardpoints: HardpointSummary::default(),
             accessories: Vec::new(),
             material_entries: Vec::new(),
@@ -325,6 +329,11 @@ impl CharacterObject {
         if let (Some(engine), Some(body), Some(_)) =
             (cx.engine.as_deref_mut(), object.lod.body, root)
         {
+            if object.shared {
+                let count = engine.character_list_count(body).unwrap_or(0);
+                let p = engine.instance_transform(root).translation;
+                object.load_note = Some((count, [p.x, p.y, p.z]));
+            }
             engine.set_character_pose(body, Some(&desc.frame.pos), None, None);
             engine.set_character_pose(body, None, None, Some(desc.frame.pos[1]));
             object.height = desc.frame.pos[1];
@@ -531,8 +540,9 @@ impl CharacterObject {
 /// `FCharacterObject::Update`'s script part, for a character that updates
 /// itself: with the OBJECTS and CHARACTERS options on, a character a script
 /// let go (state 2) has its own script again (`RestartOwnScript`) and no
-/// more self-update. The pose's walk of the mixer, the tooltip and the
-/// cursor are D1712's.
+/// more self-update. The body's walk follows (the room's update queues it
+/// with the frame's time, the scripts' `AdvanceTime` with theirs); the
+/// tooltip and the cursor are [`update_hover`]'s (D1712).
 pub fn update_character(
     character: &SharedCharacter,
     options_on: bool,

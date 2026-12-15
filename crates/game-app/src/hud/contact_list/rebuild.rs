@@ -626,8 +626,9 @@ pub fn rebuild(
     }
 
     // The client's watch list: a watched object the filter allows gets a
-    // row (at distance 0, as `FHudContactEntry(kind, object, 0, 0, 0)`
-    // makes it), or the watch-list byte of the row already listing it.
+    // row (`FHudContactEntry(kind, object, 0, 0, 0)`, whose constructor
+    // measures the object's distance as every object row's), or the
+    // watch-list byte of the row already listing it.
     for o in src.watch_list() {
         if o.id == exclude {
             continue;
@@ -651,17 +652,10 @@ pub fn rebuild(
         {
             e.watch_listed = true;
         } else {
-            if o.id == b.target_id {
-                b.target_listed = true;
+            b.push(kind, &o);
+            if let Some(e) = b.entries.last_mut() {
+                e.watch_listed = true;
             }
-            b.entries.push(ContactEntry {
-                kind,
-                object: Some(o.clone()),
-                distance: 0.0,
-                id: o.id,
-                index: 0,
-                watch_listed: true,
-            });
         }
     }
 
@@ -997,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn a_watched_object_gets_a_row_at_distance_zero_or_marks_its_listed_row() {
+    fn a_watched_object_gets_a_row_at_its_distance_or_marks_its_listed_row() {
         let near = solar(20, 0x100, 500.0, 10.0, false);
         let far = solar(30, 0x100, 90_000.0, 10.0, false);
         let src = Fixed {
@@ -1014,9 +1008,10 @@ mod tests {
             .iter()
             .map(|e| (e.id, e.distance, e.watch_listed))
             .collect();
-        // The query's row for 20 is marked; 30 is added at 0 and sorts
-        // first.
-        assert_eq!(rows, [(30, 0.0, true), (20, 490.0, true)]);
+        // The query's row for 20 is marked; 30 is added at its distance
+        // from the player, less its radius (PT44: a watched ship 858 m
+        // away read 0 m), and sorts after it.
+        assert_eq!(rows, [(20, 490.0, true), (30, 89_990.0, true)]);
         // The "ships" filter (1) leaves the watched solar out.
         assert!(
             rebuild(&src, 1, 0, true)

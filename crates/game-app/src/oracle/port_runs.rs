@@ -29,6 +29,12 @@ pub enum Stream {
     /// `mission.jsonl`: the in-process server's trigger engine
     /// (`OracleMissionTraceLive`), judged without the records' frames.
     Mission,
+    /// `session.jsonl`'s `hudgate` records: the HUD's draw gate as each
+    /// frame begins, when it changed (`OracleHudGate`: the active space
+    /// camera, the letterbox, the cursor flag, whether the HUD rendered,
+    /// the target panel's mode; P5.7, PT17). A stream mask on
+    /// `session.jsonl` names the fade's records, not these.
+    HudGate,
 }
 
 impl Stream {
@@ -40,6 +46,7 @@ impl Stream {
             "audio" => Some(Stream::Audio),
             "fade" => Some(Stream::Fade),
             "mission" => Some(Stream::Mission),
+            "hudgate" => Some(Stream::HudGate),
             _ => None,
         }
     }
@@ -50,7 +57,7 @@ impl Stream {
         match self {
             Stream::IClient => "iclient.jsonl",
             Stream::Audio => "audio.jsonl",
-            Stream::Fade => "session.jsonl",
+            Stream::Fade | Stream::HudGate => "session.jsonl",
             Stream::Mission => "mission.jsonl",
         }
     }
@@ -325,7 +332,11 @@ pub fn stream_records(
     let upto: Vec<String> = lines
         .iter()
         .take_while(|l| record_frame(l).is_some_and(|f| f <= until))
-        .filter(|l| stream != Stream::Fade || is_fade_record(l))
+        .filter(|l| match stream {
+            Stream::Fade => is_fade_record(l),
+            Stream::HudGate => is_hud_gate_record(l),
+            _ => true,
+        })
         .map(|l| {
             if stream == Stream::Mission {
                 without_frame(l)
@@ -362,6 +373,12 @@ pub fn without_frame(line: &str) -> String {
 #[must_use]
 pub fn is_fade_record(line: &str) -> bool {
     line.contains("\"rec\":\"fade\"")
+}
+
+/// Whether a `session.jsonl` line is a `hudgate` record.
+#[must_use]
+pub fn is_hud_gate_record(line: &str) -> bool {
+    line.contains("\"rec\":\"hudgate\"")
 }
 
 /// A comparison of the port's records with the C++ run's.
@@ -525,6 +542,18 @@ mod tests {
             ]
         );
         assert_eq!(Stream::from_name("mission"), Some(Stream::Mission));
+        // The session's fade and hudgate records: each stream keeps its own.
+        let session = [
+            r#"{"frame":10,"rec":"fade","level":"3f800000"}"#.to_owned(),
+            r#"{"frame":10,"rec":"hudgate","camera":"docking"}"#.to_owned(),
+            r#"{"frame":11,"rec":"dump","dump":4}"#.to_owned(),
+        ];
+        assert_eq!(Stream::from_name("hudgate"), Some(Stream::HudGate));
+        assert_eq!(Stream::HudGate.file(), "session.jsonl");
+        let gates = stream_records(&session, 11, &[], "r", Stream::HudGate, &mut Vec::new());
+        assert_eq!(gates, [session[1].clone()]);
+        let fades = stream_records(&session, 11, &[], "r", Stream::Fade, &mut Vec::new());
+        assert_eq!(fades, [session[0].clone()]);
         assert_eq!(record_frame(r#"{"seq":2}"#), None);
     }
 

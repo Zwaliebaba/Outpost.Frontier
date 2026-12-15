@@ -359,9 +359,14 @@ void HudElementListSetViewport(int const* ViewRect4)
         Item->SetViewport(ViewRect4);
 }
 
+// Oracle instrumentation (P5.7, PT17): HudElementListRender's calls since the oracle's last
+// "hudgate" record, which reads and clears it (oracle_mode.cpp).
+int G_OracleHudRenders = 0;
+
 void HudElementListRender(FSpaceCamera* Camera, float DeltaSeconds)
 {
     // .
+    G_OracleHudRenders += 1;
     NeuronRuntime::MaterialBatcher->SetBinOrder(1, -1);
     for (HUDItem* Item = G_HudItemHead; Item != nullptr; Item = Item->Next)
         Item->Render(Camera, DeltaSeconds);

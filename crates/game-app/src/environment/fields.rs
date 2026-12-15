@@ -59,7 +59,9 @@ pub struct SpaceNebula {
     pub exclusion_immersion: f32,
     /// `+0x2c` and `+0x30`: the zone has a shell of this nebula, by id.
     pub exclusion_shell: Option<u32>,
-    /// `+0x50`, `+0x54` and `+0x58`: the update's timers.
+    /// `+0x50`, `+0x54` and `+0x58`: the update's timers (0.1, 10 and 0.2
+    /// from the constructor). `+0x54` above 1.15 sorts the exterior's
+    /// bolts; `+0x58` above 1 re-aims them.
     pub timers: [f32; 3],
     /// `+0x2b4`: the clouds' largest reach.
     pub reach: f32,
@@ -83,6 +85,18 @@ pub struct SpaceNebula {
     pub flashing: bool,
     /// `+0x1c`: the frame time of the last update.
     pub dt: f32,
+    /// The exterior the system entry made (D1724): its bolt anchors on the
+    /// zone, its `[Exterior]` and base alpha; `None` until attached.
+    pub exterior: Option<crate::environment::exterior::NebulaExterior>,
+    /// The exterior's shapes as the engine resolved them: each of
+    /// [`crate::environment::nebula::Exterior::shapes`], then the fill
+    /// shape; `None` until resolved.
+    pub exterior_shapes: Option<(
+        Vec<Option<crate::environment::exterior::ExteriorShape>>,
+        Option<crate::environment::exterior::ExteriorShape>,
+    )>,
+    /// The nebula file's `[TexturePanels]` shape files.
+    pub shape_files: Vec<Vec<u8>>,
 }
 
 impl SpaceNebula {
@@ -102,7 +116,11 @@ impl SpaceNebula {
             exclusion: None,
             exclusion_immersion: 0.0,
             exclusion_shell: None,
-            timers: [0.0; 3],
+            timers: [
+                f32::from_bits(0x3dcc_cccd),
+                f32::from_bits(0x4120_0000),
+                f32::from_bits(0x3e4c_cccd),
+            ],
             reach: 0.0,
             reloaded: true,
             cloud_reaches: Vec::new(),
@@ -112,6 +130,9 @@ impl SpaceNebula {
             background_lightning: crate::environment::nebula::BackgroundLightning::default(),
             flashing: false,
             dt: 0.0,
+            exterior: None,
+            exterior_shapes: None,
+            shape_files: Vec::new(),
         }
     }
 
@@ -337,8 +358,8 @@ impl SpaceNebula {
     /// the `fog_far` of the exclusion zone the camera is in; outside it
     /// both follow the depth. Then the timers advance.
     ///
-    /// Not here: the bolts, the clouds, the ambient light and its switch,
-    /// which come with the nebula's drawing.
+    /// Not here: the clouds, the ambient light and its switch, which come
+    /// with the nebula's drawing.
     pub fn update_fog(&mut self, camera: [f32; 3], cut: bool, dt: f32) {
         self.dt = dt;
         if self.reloaded {
@@ -359,6 +380,10 @@ impl SpaceNebula {
             z: camera[2],
         };
         if e(self.fog_amount) < 1.0 && (self.timers[2] > 1.0 || cut) {
+            // `NebulaOrientBolts(camera)`.
+            if let Some(x) = self.exterior.as_mut() {
+                x.orient(self.zone.pos, camera);
+            }
             self.timers[2] = 0.0;
         }
         if e(self.fog_amount) > 0.0 {

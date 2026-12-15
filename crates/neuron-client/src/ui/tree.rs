@@ -209,6 +209,10 @@ pub enum MeshPass {
     /// holder's colour (`ClientMeshHolderSetColor`, the bytes R, G, B, A),
     /// the render states left as they are.
     Holder { tint: [u8; 4], flags: u32 },
+    /// `ClientMeshHolderRender(holder, camera, flags)` with the holder's
+    /// colour as it is (the navigation map's `DrawHolder`, whose items keep
+    /// their own floats), the render states left as they are.
+    Render { flags: u32 },
     /// `SubmitWin3DTintedEngineInstanceWrapped(camera, instance,
     /// front_cull, tint, lighting, scale, 0)`.
     TintedScaled {

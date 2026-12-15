@@ -1301,8 +1301,10 @@ pub fn activate(cx: &mut Cx<'_>, object: u32, on: bool, index: i32) -> Result<()
 }
 
 /// `StarSystem::activate_object(Obj, On, Index)`: false for an object
-/// without equipment or when `CEqObj::activate` fails; a change is told to
-/// the players ([`crate::replication::object_activated`]).
+/// without equipment or when its `activate` fails (`CSolar::activate` for a
+/// solar: a gate's direction, a lane ring always changed; else
+/// `CEqObj::activate`); a change is told to the players
+/// ([`crate::replication::object_activated`]).
 fn activate_object(
     cx: &mut Cx<'_>,
     system: Option<u32>,
@@ -1313,10 +1315,7 @@ fn activate_object(
     if !is_eq_obj(cx, h) {
         return false;
     }
-    let Ok(at) = usize::try_from(index) else {
-        return false;
-    };
-    match cx.world.activate_docking_point(h, on, at) {
+    match cx.world.activate_object(h, on, index) {
         ActivateResult::Failed => false,
         ActivateResult::NoChange => true,
         ActivateResult::Changed => {

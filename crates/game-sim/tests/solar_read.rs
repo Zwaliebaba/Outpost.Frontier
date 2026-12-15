@@ -133,3 +133,56 @@ fn the_archetypes_keep_their_envmap_material() {
     assert!(ships > 30 && solars > 50, "{ships} ships, {solars} solars");
     assert!(ranged >= 2, "{ranged} with distance_render");
 }
+
+/// The root extents (`CObject::Radius`, [`World::centered_radius`]) of
+/// he01's solars of `archetype`, loaded in a world with `config`.
+///
+/// [`World::centered_radius`]: game_sim::object::World::centered_radius
+fn he01_extents(config: WorldConfig, archetype: &[u8]) -> Option<Vec<f32>> {
+    let mut world = support::world::world(config)?;
+    let made = world.load_system_solars(create_id(b"he01"));
+    let id = create_id(archetype);
+    Some(
+        made.iter()
+            .filter(|&&h| world.get(h).is_some_and(|o| o.archetype == id))
+            .filter_map(|&h| world.centered_radius(h))
+            .map(|(radius, _)| radius)
+            .collect(),
+    )
+}
+
+#[test]
+fn a_single_player_worlds_solars_carry_their_vmesh_spheres() {
+    // A single-player server shares the client's engine, whose render
+    // manager has `VMesh` (`NeuronComponents.ini`): each multi-part
+    // solar's root instance gets its `VMeshRef`'s sphere
+    // (`FVMeshPlugin::CreateMeshInstance`), which the solars' spatial
+    // partition and `GetRadius` read. A dedicated server's has none
+    // (`NeuronComponentssrv.ini`, D1420), and a `.sph` planet is the same
+    // in both.
+    let server = WorldConfig::default();
+    let single = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let Some(container_mp) = he01_extents(server, b"space_shipping02") else {
+        println!("outdir/ is missing: no he01");
+        return;
+    };
+    let container_sp = he01_extents(single, b"space_shipping02").unwrap_or_default();
+    assert!(!container_sp.is_empty(), "he01 has a space_shipping02");
+    assert!(container_mp.iter().all(|&r| r == 0.0), "{container_mp:?}");
+    assert!(
+        container_sp.iter().all(|&r| (680.0..681.0).contains(&r)),
+        "{container_sp:?}"
+    );
+    let rings_sp = he01_extents(single, b"trade_lane_ring").unwrap_or_default();
+    assert!(
+        !rings_sp.is_empty() && rings_sp.iter().all(|&r| r > 0.0),
+        "{rings_sp:?}"
+    );
+    let planet_mp = he01_extents(server, b"planet_earthgrncld_4000").unwrap_or_default();
+    let planet_sp = he01_extents(single, b"planet_earthgrncld_4000").unwrap_or_default();
+    assert_eq!(planet_mp, vec![4000.0]);
+    assert_eq!(planet_sp, planet_mp);
+}

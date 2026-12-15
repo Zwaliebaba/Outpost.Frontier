@@ -250,6 +250,11 @@ pub trait SoundArchetypes {
     /// started on the archetype; false for an unknown one or one that does
     /// not start.
     fn play_2d(&mut self, sound_id: u32) -> bool;
+    /// `PlayClientSoundArch(arch, key, no handle, 0)` with a key whose
+    /// flags are 2 (positioned) and whose position is `position`: the
+    /// source started there (its random pitch drawn); false for an
+    /// unknown archetype or one that does not play.
+    fn play_positioned(&mut self, sound_id: u32, position: [f32; 3]) -> bool;
     /// `LookupClientSoundArch`: the archetype is known (nothing acquired).
     fn is_known(&self, sound_id: u32) -> bool;
 }
@@ -297,6 +302,9 @@ impl SoundArchetypes for Silent {
     }
     fn release_arch(&mut self, _: u32) {}
     fn play_2d(&mut self, _: u32) -> bool {
+        false
+    }
+    fn play_positioned(&mut self, _: u32, _: [f32; 3]) -> bool {
         false
     }
     fn is_known(&self, _: u32) -> bool {
@@ -416,6 +424,18 @@ impl SoundArchetypes for SoundLayer<'_, '_> {
             return false;
         };
         self.sound.play(&mut self.env, arch, None, false).0
+    }
+    fn play_positioned(&mut self, sound_id: u32, position: [f32; 3]) -> bool {
+        let Some(arch) = self.sound.sound_by_id(sound_id) else {
+            return false;
+        };
+        let key = neuron_client::audio::client::PlayKey {
+            start: 0,
+            flags: 2,
+            position,
+            attenuation: 0.0,
+        };
+        self.sound.play(&mut self.env, arch, Some(&key), false).0
     }
     fn is_known(&self, sound_id: u32) -> bool {
         self.sound.sound_by_id(sound_id).is_some()
@@ -860,6 +880,15 @@ impl SoundCalls for Logged<'_> {
         self.inner.fade_background_ambient(target_db, rate);
         let m = "FadeClientBackgroundAmbient";
         self.log.call(self.frame, m, &[], &[target_db, rate], None);
+    }
+    fn link_rand(&mut self, shared: &neuron_core::rng::SharedCrtState) {
+        self.inner.link_rand(shared);
+    }
+    fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
+        self.inner.set_source_pan(key, pan);
+    }
+    fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
+        self.inner.sound_config()
     }
     fn push_ducking(&mut self) {
         self.inner.push_ducking();

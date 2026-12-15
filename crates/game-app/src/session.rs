@@ -35,6 +35,13 @@ pub trait Session {
     /// `SinglePlayer()`: the server runs in this process.
     fn single_player(&self) -> bool;
 
+    /// The AI travellers' lane stops the client frame's physics queued in
+    /// the shared world (single player, `World::take_ai_lane_stops`),
+    /// served at once, as the reference's `LaneAction` calls the server's
+    /// own wrapper (`Ship::stop_tradelane`) inside the client's frame
+    /// (PT64). Nothing by default.
+    fn serve_world_requests(&mut self) {}
+
     /// The client's frame runs at the x87 FPU's 24-bit precision, which the
     /// in-process server's next frame inherits (D1400). A server that does
     /// not model it ignores the flag.
@@ -48,6 +55,15 @@ pub trait Session {
     /// client oracle's `frame`; none on a server without one.
     fn take_mission_trace(&mut self, _frame: u32) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The `+oracle` script's `destroy <label>` (oracle instrumentation,
+    /// PT10, decision O73): every live object a story mission keeps under
+    /// `label` destroyed as `Act_Destroy`'s `EXPLODE` destroys one. The
+    /// number destroyed, -1 when no story mission is live, -2 on a server
+    /// without the command (Content.dll's export missing).
+    fn oracle_destroy_label(&mut self, _label: &str) -> i32 {
+        -2
     }
 }
 

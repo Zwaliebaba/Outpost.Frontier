@@ -3,6 +3,7 @@
 //! ([reference-build.md](../../../design/reference-build.md) section 8),
 //! written at the same hooks so that CI compares the two clients' files.
 
+pub mod ai;
 pub mod audio;
 pub mod compare;
 pub mod effects;
@@ -34,7 +35,7 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 9] = [
+pub const FILES: [&str; 10] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
@@ -44,6 +45,7 @@ pub const FILES: [&str; 9] = [
     "effects.jsonl",
     "rand.jsonl",
     "mission.jsonl",
+    "ai.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -137,7 +139,7 @@ impl OracleRun {
         }
     }
 
-    /// The nine files written, each line ended by `\n`.
+    /// The ten files written, each line ended by `\n`.
     ///
     /// # Errors
     ///
@@ -149,7 +151,7 @@ impl OracleRun {
             .chain(self.script.scene_dumps())
             .cloned()
             .collect();
-        let streams: [&[String]; 9] = [
+        let streams: [&[String]; 10] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
@@ -159,6 +161,7 @@ impl OracleRun {
             &self.effects,
             &self.rand,
             &self.mission,
+            self.script.ai(),
         ];
         for (name, lines) in FILES.iter().zip(streams) {
             let mut file = std::fs::File::create(self.out.join(name))?;
@@ -197,6 +200,14 @@ pub trait OracleDevice {
     /// engine.
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
+    }
+    /// The engine's `GetInstancePosition` and `GetInstanceOrientation` of
+    /// `instance` (row-major); none without an engine (the default).
+    fn instance_pose(
+        &mut self,
+        _instance: neuron_core::scene::InstanceId,
+    ) -> Option<([f32; 3], [f32; 9])> {
+        None
     }
 }
 
@@ -240,11 +251,19 @@ pub struct ClientHost<'a> {
     pub server_tick_paused: bool,
     /// The gates the last `command` left.
     pub gates: Option<script::CmdGates>,
+    /// The Gf ship's instance on its pad (`GfObjectShip`), for the
+    /// `roomview` record.
+    pub room_ship: Option<neuron_core::scene::InstanceId>,
     /// The client's server of the windows' requests (decision O70): what a
     /// line's click or row made a window ask is served before the next
     /// line, and a command's after each handler, as the reference's window
     /// made the call inside the line's.
     pub serve: Option<&'a mut crate::client::ServeFx<'a>>,
+    /// The `roomview` command's state, taken before the frame's lines.
+    pub room_view: Option<script::RoomView>,
+    /// The `objview` command's objects, taken before the frame's lines
+    /// when one is upcoming.
+    pub obj_views: Vec<script::ObjView>,
     /// `layout.jsonl`, for the `charpos` records, and the frame they carry.
     pub layout: Option<&'a mut Vec<String>>,
     pub frame: u32,
@@ -362,6 +381,21 @@ impl ClientHost<'_> {
 }
 
 impl script::OracleHost for ClientHost<'_> {
+    /// The record's state; without a script's `PlayerShip` compound the
+    /// ship's pose is the Gf ship's instance on its pad (`WriteRoomView`
+    /// reads `GfObjectShip()`'s engine instance whenever there is one).
+    fn room_view(&mut self) -> Option<script::RoomView> {
+        let mut view = self.room_view.clone()?;
+        if view.ship.is_none()
+            && let Some(instance) = self.room_ship
+        {
+            view.ship = self.device.instance_pose(instance);
+        }
+        Some(view)
+    }
+    fn obj_views(&mut self) -> Vec<script::ObjView> {
+        self.obj_views.clone()
+    }
     /// `TakeShot`: `PrintScreen` into `<out>\\<name>`; false when the
     /// renderer made no file or it could not be written.
     fn take_shot(&mut self, name: &str) -> bool {
@@ -467,6 +501,28 @@ impl script::OracleHost for ClientHost<'_> {
     fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
         self.gates.take()
     }
+    /// `#<id>` names the object by its id (a mission's spawned ship has
+    /// no nickname id), as `ParseUnsigned` reads it.
+    /// The id goes to the contact list's pending selection, which the
+    /// HUD's `apply_commands` turns into `SetTargetWithGuns` after the
+    /// frame's dispatch, as it does a clicked row's. Without the contact
+    /// list (no flight HUD) the command is not sent, as `SpaceSendCommand`
+    /// without the camera controller.
+    fn select(&mut self, nickname: &str) -> Result<String, String> {
+        let id = match nickname.strip_prefix('#') {
+            Some(digits) => script::parse_unsigned(digits).ok_or("bad id")?,
+            None => neuron_core::id::create_id(nickname.as_bytes()),
+        };
+        let list = self.ui.as_deref_mut().and_then(|ui| {
+            let node = ui.find_by_name(crate::hud::contact_list::NAME)?;
+            ui.widget_mut::<crate::hud::contact_list::HudContactList>(node)
+        });
+        let Some(list) = list else {
+            return Err("no controller".into());
+        };
+        list.pending_select = Some(id);
+        Ok(format!("id={id}"))
+    }
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
     /// frame's simulation (the C++ fires at once, from the script).
@@ -509,13 +565,22 @@ mod tests {
         out: &Path,
         f: impl FnOnce(&mut ClientHost<'_>) -> R,
     ) -> R {
+        with_ui_host(device, out, None, f)
+    }
+
+    fn with_ui_host<R>(
+        device: &mut dyn OracleDevice,
+        out: &Path,
+        ui: Option<&mut Ui>,
+        f: impl FnOnce(&mut ClientHost<'_>) -> R,
+    ) -> R {
         let keymap = key_map::KeyMap::default();
         let events = RefCell::new(HudEvents::default());
         let (mut pending, mut fire) = (None, None);
         f(&mut ClientHost {
             device,
             out,
-            ui: None,
+            ui,
             pending_state: &mut pending,
             keymap: &keymap,
             events: &events,
@@ -524,10 +589,91 @@ mod tests {
             in_transition: false,
             server_tick_paused: false,
             gates: None,
+            room_ship: None,
             serve: None,
+            room_view: None,
+            obj_views: Vec::new(),
             layout: None,
             frame: 0,
         })
+    }
+
+    /// A device whose engine holds one instance with a known pose.
+    struct PoseDevice;
+
+    impl OracleDevice for PoseDevice {
+        fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn post_key(&mut self, _: u32) -> bool {
+            false
+        }
+        fn instance_pose(
+            &mut self,
+            instance: neuron_core::scene::InstanceId,
+        ) -> Option<([f32; 3], [f32; 9])> {
+            (instance.index() == 7)
+                .then_some(([57.44, 4.24, -62.57], [1., 0., 0., 0., 1., 0., 0., 0., 1.]))
+        }
+    }
+
+    #[test]
+    fn the_room_view_takes_the_pad_ships_pose_without_a_script_compound() {
+        let out = std::env::temp_dir();
+        let mut device = PoseDevice;
+        let pad = neuron_core::scene::InstanceId::from_index(7);
+        with_host(&mut device, &out, |host| {
+            // Outside a base: no record state, the pad ship is not read.
+            host.room_ship = Some(pad);
+            assert_eq!(script::OracleHost::room_view(host), None);
+            // In a base with no script compound: the pad ship's pose.
+            host.room_view = Some(script::RoomView {
+                slot: -1,
+                ..script::RoomView::default()
+            });
+            let view = script::OracleHost::room_view(host).unwrap();
+            assert_eq!(view.slot, -1);
+            assert_eq!(view.ship.unwrap().0, [57.44, 4.24, -62.57]);
+            // A script's compound pose is kept.
+            let compound = ([1.0, 2.0, 3.0], [0.0; 9]);
+            host.room_view = Some(script::RoomView {
+                slot: 0,
+                camera: None,
+                ship: Some(compound),
+                clocks: Vec::new(),
+            });
+            assert_eq!(
+                script::OracleHost::room_view(host).unwrap().ship,
+                Some(compound)
+            );
+        });
+    }
+
+    /// `DoSelect`: the nickname's id becomes the contact list's pending
+    /// selection, which the HUD applies as a clicked row's; without the
+    /// contact list the command is not sent.
+    #[test]
+    fn select_hands_the_nicknames_id_to_the_contact_list() {
+        use crate::hud::contact_list;
+        let out = std::env::temp_dir();
+        let answer = with_host(&mut NoDevice, &out, |h| h.select("he01_Trade_Lane_Ring_34"));
+        assert_eq!(answer, Err("no controller".to_string()));
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let item = contact_list::create(&mut neuron_core::ini::IniReader::new(), &mut ui)
+            .expect("the contact list");
+        let window = item.window().unwrap();
+        let id = neuron_core::id::create_id(b"he01_Trade_Lane_Ring_34");
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| {
+            h.select("he01_Trade_Lane_Ring_34")
+        });
+        assert_eq!(answer, Ok(format!("id={id}")));
+        assert_eq!(contact_list::take_selection(&mut ui, window), Some(id));
+        // `#<id>` names an id directly; a bad one is refused.
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#13"));
+        assert_eq!(answer, Ok("id=13".to_string()));
+        assert_eq!(contact_list::take_selection(&mut ui, window), Some(13));
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#x"));
+        assert_eq!(answer, Err("bad id".to_string()));
     }
 
     #[test]

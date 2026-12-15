@@ -105,6 +105,7 @@ fn the_field_rules_read_the_frames_fields() {
     let outside_key = register(&mut objects, &world, outside, 2);
 
     let frame = FieldFrame {
+        queue: Vec::new(),
         nebulae,
         fields,
         options,

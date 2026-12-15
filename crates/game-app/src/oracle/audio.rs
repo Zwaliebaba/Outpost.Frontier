@@ -71,6 +71,36 @@ impl AudioLog {
     }
 }
 
+/// `OracleOnCommDispatch`'s `commdispatch` layout record (PT20): the slot
+/// (`a`, the player's; `b`, the others'), the message's ids, the way
+/// `Dispatch` took it, the costume's emptiness, the letterbox the branch
+/// read, and that letterbox's inputs: the services' flag (`lbstate`), the
+/// cinema letterbox's amount and target.
+#[must_use]
+pub fn comm_dispatch_line(
+    frame: u32,
+    r: &crate::hud::comm::DispatchRecord,
+    lb_state: bool,
+    lb_amount: f32,
+    lb_target: f32,
+) -> String {
+    let mut j = super::json::OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "commdispatch")
+        .str("slot", if r.player_slot { "a" } else { "b" })
+        .uint("sender", r.sender)
+        .uint("receiver", r.receiver)
+        .uint("voice", r.voice)
+        .uint("caption", r.caption)
+        .str("way", r.way)
+        .bool("nocostume", r.no_costume)
+        .bool("letterbox", r.letterbox)
+        .float("lbamount", lb_amount)
+        .float("lbtarget", lb_target)
+        .bool("lbstate", lb_state);
+    j.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
