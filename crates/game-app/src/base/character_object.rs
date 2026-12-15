@@ -208,6 +208,22 @@ pub struct CharacterObject {
     /// `RoomObject +0x0c` (`AmbientSource`): the script scene a DEFORMABLE
     /// gave it (`SetScene`), whose ambient overrides the room's.
     pub ambient_source: Option<AmbientSource>,
+    /// `+0x324`: `FindPart`'s cache of the parts found by name.
+    pub part_cache: [PartCacheEntry; PART_CACHE_ENTRIES],
+}
+
+/// `kPartCacheEntries`: the entries of a character's part cache.
+pub const PART_CACHE_ENTRIES: usize = 5;
+
+/// An entry of a character's part cache (`FPartCacheEntry`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartCacheEntry {
+    /// `+0x00`: the name it was found by.
+    pub name: Option<Vec<u8>>,
+    /// `+0x04`: the part, -1 (`None`) not resolved.
+    pub part: Option<InstanceId>,
+    /// The entry is used.
+    pub used: bool,
 }
 
 /// A room object's ambient source (`FRoomObject::AmbientSource`): the
@@ -263,6 +279,40 @@ pub struct CharacterCx<'a, 'e> {
 }
 
 impl CharacterObject {
+    /// `FindPart(name)`: a used cache entry with the name (ignoring ASCII
+    /// case) and a part gives its part; else the first of the body's root
+    /// bone and its descendants with the part name
+    /// (`CompoundInstanceFindFirstName`), which a hit caches in the first
+    /// unused entry (entry 0 when all are used); `None` (-1) for none.
+    pub fn find_part(
+        &mut self,
+        scene: &neuron_core::scene::Engine,
+        name: &[u8],
+    ) -> Option<InstanceId> {
+        let mut unused = None;
+        for (index, entry) in self.part_cache.iter().enumerate() {
+            if entry.used
+                && entry.part.is_some()
+                && entry
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            {
+                return entry.part;
+            }
+            if unused.is_none() && !entry.used {
+                unused = Some(index);
+            }
+        }
+        let part = scene.find_first_name(self.root, name)?;
+        self.part_cache[unused.unwrap_or(0)] = PartCacheEntry {
+            name: Some(name.to_vec()),
+            part: Some(part),
+            used: true,
+        };
+        Some(part)
+    }
+
     /// `FCharacterObject::Load` up to the own script: the record, the role,
     /// the body (its own, or the shared one made the first time), the body
     /// at the frame (the position, the height, the orientation) when it
@@ -322,6 +372,7 @@ impl CharacterObject {
             lit: true,
             fog: true,
             ambient_source: None,
+            part_cache: Default::default(),
             props,
         };
         let root = object.root(cx.engine.as_deref());
@@ -1056,6 +1107,56 @@ pub(crate) fn test_character(
 
 #[cfg(test)]
 mod tests {
+
+    /// `FindPart`: the body's part by name, ignoring case, cached in the
+    /// first unused entry, and a cached entry answers without the walk.
+    #[test]
+    fn find_part_finds_and_caches_the_bodys_parts() {
+        use neuron_core::scene::Engine;
+        use neuron_core::vfs::UtfFileSystem;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../neuron-core/tests/fixtures/oracle/scene/nested.cmp"
+        );
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut fs =
+            UtfFileSystem::from_bytes(bytes, b"nested.cmp").unwrap_or_else(|e| panic!("{e:?}"));
+        let mut scene = Engine::new();
+        let top = scene
+            .create_archetype_handle(b"nested.cmp", Some(&mut fs))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("no archetype"));
+        let root = scene.create_instance(top);
+        let child = scene.related_instance(root, 0, None);
+        let name = scene
+            .instance_name(child)
+            .0
+            .unwrap_or_else(|| panic!("the child is no part"))
+            .to_vec();
+
+        let character = test_character(1, 77, 0, 0, u32::MAX);
+        let mut c = character.borrow_mut();
+        assert_eq!(c.find_part(&scene, &name), None, "no body");
+        assert!(c.part_cache.iter().all(|e| !e.used), "a miss is not cached");
+        c.root = root;
+        assert_eq!(c.find_part(&scene, &name.to_ascii_uppercase()), child);
+        assert_eq!(c.part_cache[0].part, child);
+        assert!(c.part_cache[0].used);
+        assert_eq!(c.find_part(&scene, b"Body_Head"), None);
+        assert!(!c.part_cache[1].used);
+        // A cached entry answers by name without the walk.
+        c.root = None;
+        assert_eq!(c.find_part(&scene, &name), child);
+        // All used: a new hit replaces entry 0.
+        for entry in &mut c.part_cache[1..] {
+            entry.used = true;
+        }
+        c.root = root;
+        let root_name = scene.instance_name(root).0.unwrap_or_default().to_vec();
+        assert_eq!(c.find_part(&scene, &root_name), root);
+        assert_eq!(c.part_cache[0].part, root);
+        assert_eq!(c.part_cache[0].name.as_deref(), Some(root_name.as_slice()));
+    }
 
     /// `Update`'s tail: a character feeds the tooltip only while hovered,
     /// then its name keyed on itself.

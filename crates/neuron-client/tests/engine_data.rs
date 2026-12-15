@@ -2272,3 +2272,60 @@ fn high_detail_textures_caps_the_loaded_textures_at_128() {
         "whole at 1: 6 and 7 levels"
     );
 }
+
+/// PT61: a character's parts are found by name from its root bone
+/// (`FCharacterObject::FindPart`, `CompoundInstanceFindFirstName`), as
+/// the scene scripts' `GetHardpointXform` type 2 asks for them: the
+/// body's bones and the head's.
+#[test]
+fn a_character_bodys_parts_are_found_by_name() {
+    let data = outdir().join("data");
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(outdir().join("NeuronComponents.ini")),
+        fs::read(outdir().join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir/ has no data: nothing to load");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let meshes = [
+        Some(b"CHARACTERS\\BODIES\\br_bartender_body.dfm".to_vec()),
+        Some(b"CHARACTERS\\HEADS\\br_bartender_head.dfm".to_vec()),
+        Some(b"CHARACTERS\\HANDS\\benchmarkmalehandleft.dfm".to_vec()),
+        Some(b"CHARACTERS\\HANDS\\benchmarkmalehandright.dfm".to_vec()),
+    ];
+    let body = engine
+        .create_character_deformable(&meshes, false)
+        .expect("the character body")
+        .id;
+    let root = engine.deformable_root(body);
+    assert!(root.is_some(), "the body has a root bone");
+    let scene = engine.scene().borrow();
+    for name in [
+        &b"Body_Head"[..],
+        b"Root",
+        b"LowerTorso",
+        b"body_neck",
+        b"Eye IK Left",
+        b"Spine3",
+    ] {
+        let part = scene.find_first_name(root, name);
+        assert!(part.is_some(), "{} found", String::from_utf8_lossy(name));
+        assert!(
+            scene
+                .instance_name(part)
+                .0
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        );
+    }
+}
