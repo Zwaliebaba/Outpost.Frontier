@@ -1332,6 +1332,11 @@ fn on_mission_fail(cx: &mut Cx<'_>, id: ControllerId) {
 /// they go.
 pub fn end_mission(cx: &mut Cx<'_>, id: ControllerId) {
     let Some(s) = script_mut(cx, id) else { return };
+    // Port only (PT9/PT45): the dump log (`FLSpew.txt`) names the end.
+    neuron_core::diag::dump(
+        neuron_core::diag::DumpFlags::NOTICE,
+        &format!("mission {:?} (controller {}) ends\n", s.kind, id.0),
+    );
     s.nags.clear();
     s.timers.clear();
     let player = s.object.player;

@@ -1,0 +1,284 @@
+# Oracle script (PT10, stream D with stream A's labels, 2026-12-08): Mission 1A from M01A's
+# `w_tutorialsave` autosave (Act_Save 32010, written by tlx_kingbush at the first trade lane's end;
+# the C++ o1b of #678's run 48032208039 leaves it as the newest save, Save6aed.fl and AutoSave.fl,
+# in he01 at (3734.28, -254.509, -50104.8)) to 600 frames past the pirate ambush.
+# The client-oracle job's o1c runs it from the user folder o1b leaves. The load replays
+# w_tutorialsave (Cnd_SpaceEnter: mlog_meettransports, w_tutorial); then com_0480's formation
+# pop-up (21850/21910, wt_P1_formstatus_FtBush_on, 342 frames after the lane's end in o1b), the
+# convoy (pmn_player_secondTL: Cnd_PlayerManeuver formation on transport1, the Transport USV Brandt),
+# the lanes from ring 30 and ring 34, the pirate waves, Pittsburgh's ring (com_0685's pop-up 21870,
+# the dock, pmn_levelledup's pop-up 21885) and the space exit.
+# Frames are the C++ client's in #678's runs 48052034545 and 48091902289 (loaded f222): w_tutorialsave's
+# objective at f191; com_0480's formation pop-up 21850 at f532, closed at f582; the formation on the
+# contact list's row 0 (the Transport USV Brandt, object 13: pmn_player_secondTL and tr_convoyleaves
+# at f823, its objective at f824); com_0500 at f1795; the convoy's lane at f2436 (tle_player_ring30
+# f2437, tm_tl_disable f2466); the lane cut (tlx_T1orders) at f2891-2895; the ambush (dst_piratestate,
+# six ships) at f2804; tm_shieldpopup's pop-up 21896 at f3090, closed at f3102. The player does not
+# fight, so the mission fails at f7646 (state 3 to 0) and the NeuroNet log with LOAD AUTOSAVE opens
+# by f7722; the port's player is destroyed at f4998 instead (PT40), and its convoy rides the lane to
+# its end (PT39). Version 2 clicked row 0 then row 1; this version keeps row 0 only. Stream A's
+# checkpoints 13 to 17 are placed; every 60 frames a tree and MissionCloseButton clicked (a click
+# that finds no pop-up only notes "not found"). Version 3 ends at f3402, 600 frames past the ambush
+# (the first pirate shot at f2997), well before the port's death at f4998 and the C++'s fail at
+# f7646. The fight and the rest of the mission (Pittsburgh, pop-up 21870, SUCCEED, the landing) are
+# o1d's, with the oracle's `destroy pirates` (the conductor's choice, PT10).
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_convoy.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 30
+dump loaded
+dump banner-meettransports
+wait 60
+tree convoy-60
+clickat MissionCloseButton
+wait 60
+tree convoy-120
+clickat MissionCloseButton
+wait 60
+tree convoy-180
+clickat MissionCloseButton
+wait 60
+tree convoy-240
+clickat MissionCloseButton
+wait 60
+tree convoy-300
+clickat MissionCloseButton
+wait 60
+dump popup-21850
+clickat MissionCloseButton
+tree banner-21850
+wait 3
+tree popup-21850-close+3
+wait 3
+tree popup-21850-close+6
+wait 3
+tree popup-21850-close+9
+wait 51
+tree convoy-420
+clickat MissionCloseButton
+wait 60
+tree convoy-480
+clickat MissionCloseButton
+wait 3
+tree banner-21850+123
+wait 3
+tree banner-21850+126
+wait 3
+tree banner-21850+129
+wait 3
+tree banner-21850+132
+wait 3
+tree banner-21850+135
+wait 3
+tree banner-21850+138
+wait 3
+tree banner-21850+141
+wait 3
+tree banner-21850+144
+wait 3
+tree banner-21850+147
+wait 3
+tree banner-21850+150
+wait 30
+tree convoy-540
+clickat MissionCloseButton
+wait 60
+tree convoy-600
+clickat MissionCloseButton
+clickat ContactListNameText0
+command USER_MANEUVER_FORMATION
+tree formation-row0
+wait 32
+dump banner-objsoon-convoy
+wait 28
+tree convoy-660
+clickat MissionCloseButton
+wait 60
+tree convoy-720
+clickat MissionCloseButton
+wait 5
+tree banner-objsoon-convoy+123
+wait 3
+tree banner-objsoon-convoy+126
+wait 3
+tree banner-objsoon-convoy+129
+wait 3
+tree banner-objsoon-convoy+132
+wait 3
+tree banner-objsoon-convoy+135
+wait 3
+tree banner-objsoon-convoy+138
+wait 3
+tree banner-objsoon-convoy+141
+wait 3
+tree banner-objsoon-convoy+144
+wait 3
+tree banner-objsoon-convoy+147
+wait 3
+tree banner-objsoon-convoy+150
+wait 28
+tree convoy-780
+clickat MissionCloseButton
+wait 60
+tree convoy-840
+clickat MissionCloseButton
+wait 60
+tree convoy-900
+clickat MissionCloseButton
+wait 60
+tree convoy-960
+clickat MissionCloseButton
+wait 60
+tree convoy-1020
+clickat MissionCloseButton
+wait 60
+tree convoy-1080
+clickat MissionCloseButton
+wait 60
+tree convoy-1140
+clickat MissionCloseButton
+wait 60
+tree convoy-1200
+clickat MissionCloseButton
+wait 60
+tree convoy-1260
+clickat MissionCloseButton
+wait 60
+tree convoy-1320
+clickat MissionCloseButton
+wait 60
+tree convoy-1380
+clickat MissionCloseButton
+wait 60
+tree convoy-1440
+clickat MissionCloseButton
+wait 60
+tree convoy-1500
+clickat MissionCloseButton
+wait 60
+tree convoy-1560
+clickat MissionCloseButton
+wait 60
+tree convoy-1620
+clickat MissionCloseButton
+wait 13
+tree nnids-30035
+wait 47
+tree convoy-1680
+clickat MissionCloseButton
+wait 60
+tree convoy-1740
+clickat MissionCloseButton
+wait 60
+tree convoy-1800
+clickat MissionCloseButton
+wait 60
+tree convoy-1860
+clickat MissionCloseButton
+wait 60
+tree convoy-1920
+clickat MissionCloseButton
+wait 60
+tree convoy-1980
+clickat MissionCloseButton
+wait 60
+tree convoy-2040
+clickat MissionCloseButton
+wait 60
+tree convoy-2100
+clickat MissionCloseButton
+wait 60
+tree convoy-2160
+clickat MissionCloseButton
+wait 60
+tree convoy-2220
+clickat MissionCloseButton
+wait 60
+tree convoy-2280
+clickat MissionCloseButton
+wait 60
+tree convoy-2340
+clickat MissionCloseButton
+wait 60
+tree convoy-2400
+clickat MissionCloseButton
+wait 60
+tree convoy-2460
+clickat MissionCloseButton
+wait 60
+tree convoy-2520
+clickat MissionCloseButton
+wait 60
+tree convoy-2580
+clickat MissionCloseButton
+wait 60
+tree convoy-2640
+clickat MissionCloseButton
+wait 60
+tree convoy-2700
+clickat MissionCloseButton
+wait 60
+tree convoy-2760
+clickat MissionCloseButton
+wait 60
+tree convoy-2820
+clickat MissionCloseButton
+wait 60
+dump popup-21896
+tree convoy-2880
+clickat MissionCloseButton
+tree banner-21860
+wait 3
+tree popup-21896-close+3
+wait 3
+tree popup-21896-close+6
+wait 3
+tree popup-21896-close+9
+wait 51
+tree convoy-2940
+clickat MissionCloseButton
+wait 60
+tree convoy-3000
+clickat MissionCloseButton
+wait 3
+tree banner-21860+123
+wait 3
+tree banner-21860+126
+wait 3
+tree banner-21860+129
+wait 3
+tree banner-21860+132
+wait 3
+tree banner-21860+135
+wait 3
+tree banner-21860+138
+wait 3
+tree banner-21860+141
+wait 3
+tree banner-21860+144
+wait 3
+tree banner-21860+147
+wait 3
+tree banner-21860+150
+wait 30
+tree convoy-3060
+clickat MissionCloseButton
+wait 60
+tree convoy-3120
+clickat MissionCloseButton
+wait 60
+tree convoy-3180
+clickat MissionCloseButton
+dump convoy-end
+
+quit

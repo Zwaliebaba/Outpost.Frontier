@@ -521,6 +521,14 @@ impl CommCompleted {
     }
 }
 
+#[cfg(test)]
+impl CommChannel {
+    /// The watched speaker, as a message's `play` sets it (tests).
+    pub(crate) fn set_speaker_for_test(&mut self, speaker: u32) {
+        self.speaker = speaker;
+    }
+}
+
 impl CommChannel {
     /// `StopLines`, `DropDucking`, `ResetState` (the cursor is kept).
     fn stop_voice(&mut self, host: &mut dyn CommHost) {
@@ -1290,13 +1298,28 @@ impl CommHost for ClientComm<'_> {
     /// its reputation vibe's display name from `Vibe::GetName`, none
     /// without the vibe), its group name (`CShip::get_group_name`: its own
     /// group name id, else its vibe's affiliation's name,
-    /// `Reputation::get_name`) and its archetype's `ids_name`; another
-    /// object's own name is not read (D1115).
+    /// `Reputation::get_name`) and its archetype's `ids_name`; any other
+    /// `CEqObj` (`CommObjectOf`'s class test), a solar such as a docking
+    /// ring, has no pilot or group line and its own name
+    /// (`GetObjectIdsName`: `CSimple::get_name`, the system file's
+    /// `ids_name`).
     fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
         let world = self.world?;
         let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
         let o = world.get(h)?;
-        let ship = o.as_ship()?;
+        if !o.is(game_sim::object::class::EQ_OBJ) {
+            return None;
+        }
+        let Some(ship) = o.as_ship() else {
+            let system = o.simple.system.unwrap_or(0);
+            let mut names = super::target_view::SolarNames::default();
+            return Some(SpeakerNames {
+                pilot: None,
+                group_ids: None,
+                object_ids: super::target_view::object_ids_name(world, h, system, &mut names)
+                    .unwrap_or(0),
+            });
+        };
         let object_ids = world
             .data()
             .archetypes

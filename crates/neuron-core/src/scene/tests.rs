@@ -209,3 +209,33 @@ fn damaged_archives_do_not_panic() {
         engine.release_handle(top);
     }
 }
+
+#[test]
+fn find_first_name_walks_the_tree_parents_first_ignoring_case() {
+    let mut engine = engine();
+    let mut fs = UtfFileSystem::from_bytes(fixture("nested.cmp"), b"nested.cmp")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let top = engine
+        .create_archetype_handle(b"nested.cmp", Some(&mut fs))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("no archetype"));
+    let root = engine
+        .create_instance(top)
+        .unwrap_or_else(|| panic!("no root"));
+    let child = engine.related_instance(Some(root), 0, None);
+    let (name, _) = engine.instance_name(child);
+    let name = name
+        .unwrap_or_else(|| panic!("the child is no part"))
+        .to_vec();
+    assert_eq!(engine.find_first_name(Some(root), &name), child);
+    assert_eq!(
+        engine.find_first_name(Some(root), &name.to_ascii_uppercase()),
+        child
+    );
+    assert_eq!(engine.find_first_name(Some(root), b"no such part"), None);
+    // The root itself comes first.
+    let (root_name, _) = engine.instance_name(Some(root));
+    let root_name = root_name.unwrap_or_default().to_vec();
+    assert_eq!(engine.find_first_name(Some(root), &root_name), Some(root));
+    assert_eq!(engine.find_first_name(None, &name), None);
+}

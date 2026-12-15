@@ -1697,6 +1697,84 @@ fn an_enable_enc_resets_the_encounters_populator_on_outdir() {
     assert!(checked.get(), "the probe ran at tick 3");
 }
 
+/// The `+oracle` client's `destroy <label>` (PT10, decision O73,
+/// `OracleDestroyMissionLabel`): at tick 3 a trigger waiting on
+/// `Cnd_Destroyed = lbl_fp7_convoy, -1, ALL_IGNORE_LANDING` is added to the
+/// live mission and activated, then the label's ships are destroyed: each
+/// one counted, the label left without members, and the trigger fired by
+/// the last `ObjectDestroyed`.
+#[test]
+fn an_oracle_destroy_ends_every_object_of_the_label_on_outdir() {
+    use game_logic::content::mission::{oracle, trigger};
+
+    let root = outdir();
+    let Some(file) = read_session() else {
+        println!("notice: CppSource/Oracle/mission_session.txt does not parse");
+        return;
+    };
+    let checked = Cell::new(false);
+    let mut probe = |cx: &mut Cx<'_>, id: ControllerId, tick: u32| {
+        if tick != 3 {
+            return;
+        }
+        checked.set(true);
+        let label = create_id(b"lbl_fp7_convoy");
+        let watcher = create_id(b"oracle_convoy_gone");
+        let Some(Instance::Mission(mut script)) = cx.logic.content.instances.remove(&id) else {
+            panic!("the mission");
+        };
+        let mut reader = IniReader::new();
+        reader.open_memory(
+            b"[Trigger]\nnickname = oracle_convoy_gone\n\
+              Cnd_Destroyed = lbl_fp7_convoy, -1, ALL_IGNORE_LANDING\n",
+        );
+        assert!(reader.read_header());
+        let mut triggers = std::mem::take(&mut script.triggers);
+        let mut initially_active = std::mem::take(&mut script.initially_active);
+        trigger::load_section(
+            cx,
+            &mut reader,
+            &mut script,
+            &mut triggers,
+            &mut initially_active,
+        );
+        script.triggers = triggers;
+        script.initially_active = initially_active;
+        cx.logic
+            .content
+            .instances
+            .insert(id, Instance::Mission(script));
+        engine::activate_trigger(cx, id, watcher);
+        assert!(firings(cx, id, watcher).is_empty());
+
+        let members = script_of(cx, id)
+            .and_then(|s| s.object.formation_members.get(&label).cloned())
+            .expect("the convoy's ships");
+        assert!(members.len() >= 3, "{members:?}");
+        assert!(members.iter().all(|&m| cx.world.find(m).is_some()));
+        // An unknown label destroys nothing.
+        assert_eq!(oracle::destroy_label(cx, b"no_such_label"), 0);
+        let count = oracle::destroy_label(cx, b"lbl_fp7_convoy");
+        assert_eq!(usize::try_from(count).ok(), Some(members.len()));
+        assert!(
+            members
+                .iter()
+                .all(|&m| api::space_obj::exists_and_alive(cx, m).is_err())
+        );
+        let left = script_of(cx, id).and_then(|s| s.object.formation_members.get(&label).cloned());
+        assert!(left.as_ref().is_none_or(Vec::is_empty), "{left:?}");
+        // `ObjectDestroyed` (0x39) of the last member fires it, at once.
+        assert_eq!(firings(cx, id, watcher), [(3, 0x39)]);
+        // Nothing is left under the label: a second destroy counts none.
+        assert_eq!(oracle::destroy_label(cx, b"lbl_fp7_convoy"), 0);
+    };
+    if run_session(&root, &root.join("data"), &file, &mut probe).is_none() {
+        println!("notice: outdir/ is missing or the session could not start; it was not run");
+        return;
+    }
+    assert!(checked.get(), "the probe ran at tick 3");
+}
+
 // ---- P3.5c4: the dialogs, the cut scenes and the guides' hand-over ------------------------------
 
 /// A client sink the probes read (the session's own is boxed away).

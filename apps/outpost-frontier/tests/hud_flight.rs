@@ -1994,11 +1994,26 @@ enum ProbeInput {
 struct ProbeOut {
     docked: bool,
     headings: Vec<(u32, [f32; 3])>,
-    /// The player ship's position and directive at the end, when it has
-    /// one.
+    /// The player ship's position and directive at the last frame it had
+    /// one (the script's quit leaves space, which clears the client's
+    /// objects, PT59).
     last: Option<([f32; 3], [i32; 3])>,
     /// The space camera active at the end, and the letterbox's target.
     camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
+    /// The oracle run's mission records (`mission.jsonl`'s lines).
+    mission: Vec<String>,
+    /// The frames whose sound listener was checked against the camera the
+    /// frame ticked the mixer with (space's active camera, a base's room
+    /// camera), and those where it was elsewhere (PT73).
+    listener: ListenerCheck,
+}
+
+/// [`ProbeOut::listener`].
+#[derive(Debug, Default)]
+struct ListenerCheck {
+    space: u32,
+    room: u32,
+    off: Vec<String>,
 }
 
 /// The new game's script for [`fly_probe`].
@@ -2056,6 +2071,8 @@ fn fly_probe_with(
             headings: Vec::new(),
             last: None,
             camera: (None, 0.0),
+            mission: Vec::new(),
+            listener: ListenerCheck::default(),
         };
     }
     println!("probe {name}");
@@ -2118,6 +2135,18 @@ fn fly_probe_with(
             t
         }),
     );
+    // `RT_OPTIONS=<file>`: the user folder's `PerfOptions.ini` from that
+    // file (the owner's, `tests/fixtures/owner_perf_options.ini`), loaded
+    // as `run` loads it.
+    if let Ok(options) = std::env::var("RT_OPTIONS") {
+        let path = dir.join(game_app::perf_options::FILE_NAME);
+        fs::copy(&options, &path).expect("the options file");
+        let mut perf = game_app::perf_options::PerfOptions::default();
+        let _ = perf.load(fs::read(&path).ok(), None);
+        cx.set_perf_options(perf);
+    }
+    // `RT_FX`: draw the space scene's effects each frame (see the loop).
+    let fx_draws = std::env::var_os("RT_FX").is_some();
     let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
     cx.core.hud_ini = ini
@@ -2183,11 +2212,13 @@ fn fly_probe_with(
     };
     let mut frame = FrameState::default();
     let mut camera = (None, 0.0);
+    let mut listener = ListenerCheck::default();
     let press_at = 3200;
     let mut pressed = Vec::new();
     let mut headings = Vec::new();
     let mut flying_from = None;
     let mut last_comm = String::new();
+    let mut last = None;
     while !cx.core.quit_posted && cx.core.frame < max_frame {
         let dt = dt_of(cx.core.frame + 1);
         // On the wall clock the frame takes its real time: the server's
@@ -2197,19 +2228,94 @@ fn fly_probe_with(
         }
         tick_client_frame(&mut frame, &mut states, &mut cx, dt);
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
-        let _ = cx.interface.frame(
-            FrameInput {
-                ui_updated: true,
-                sounds_ticked,
-                materials_ticked_by_states: true,
-                ..FrameInput::idle(dt)
-            },
-            &mut Viewer,
-        );
+        let input = FrameInput {
+            ui_updated: true,
+            sounds_ticked,
+            materials_ticked_by_states: true,
+            ..FrameInput::idle(dt)
+        };
+        if fx_draws {
+            // `RT_FX`: the frame as `run` draws it, with the space state's
+            // effects in its draw phase (`SpaceEffectsDrawFrame`: the
+            // effects' walk, their expiry and `EffectFreezeToWorld`).
+            let mut scene_camera = states.scene_camera();
+            let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+            let tunnel = cx.core.link.as_ref().and_then(|l| {
+                l.receiver
+                    .jumps
+                    .player_tunnel(l.receiver.player.character_id)
+            });
+            let in_tunnel = cx.core.link.as_ref().is_some_and(|l| {
+                l.receiver
+                    .jumps
+                    .player_in_tunnel(l.receiver.player.character_id)
+                    .is_some()
+            });
+            let view = cx
+                .core
+                .session
+                .as_deref()
+                .map(|s| s.world_ref() as &dyn game_app::objects::ObjectView);
+            let mut space = states.scene_effects().map(|effects| match (objects, view) {
+                (Some(objects), Some(view)) => {
+                    game_app::space_effects::Frame::Objects(game_app::space_effects::SpaceScene {
+                        effects,
+                        objects,
+                        view,
+                        tunnel,
+                        in_tunnel,
+                    })
+                }
+                _ => game_app::space_effects::Frame::Free(effects),
+            });
+            let _ = match scene_camera.as_mut() {
+                Some(c) => cx.interface.frame_scene(input, c, None, space.as_mut()),
+                None => cx
+                    .interface
+                    .frame_scene(input, &mut Viewer, None, space.as_mut()),
+            };
+        } else {
+            let _ = cx.interface.frame(input, &mut Viewer);
+        }
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
+        SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
+        if let Some(pose) = player_pose(&mut cx) {
+            last = Some(pose);
+        }
         if let Some(app) = states.space_app() {
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
+        }
+        // The listener is where the camera the state ticked the mixer with
+        // is: space's active camera, a base's room camera (PT73).
+        if sounds_ticked {
+            let heard = cx.interface.sound_listener().get_position();
+            // The intro menu ticks without a camera, as the C++'s
+            // (`menu_enter_state.cpp:865`).
+            use game_app::client_state::EnvironmentKind;
+            let seen = match states.current() {
+                Some(EnvironmentKind::Space) => states.space_app().and_then(|app| {
+                    app.cameras
+                        .active_camera()
+                        .map(|c| ("space", c.camera.world_pos.to_words()))
+                }),
+                Some(EnvironmentKind::Gameflow) => {
+                    cx.core.room_camera().map(|c| ("room", c.position))
+                }
+                _ => None,
+            };
+            if let Some((kind, at)) = seen {
+                if kind == "space" {
+                    listener.space += 1;
+                } else {
+                    listener.room += 1;
+                }
+                if heard != at {
+                    listener
+                        .off
+                        .push(format!("frame {f} {kind}: {heard:?} != {at:?}"));
+                }
+            }
         }
         if name.starts_with("m01") {
             let comm = comm_summary(&mut cx);
@@ -2234,6 +2340,100 @@ fn fly_probe_with(
                     cx.core.location.current_base
                 ))
             );
+        }
+        if name.starts_with("m01-rt")
+            && let Ok(w) = std::env::var("RT_WATCH")
+            && let Some((a, b)) = w.split_once('-')
+            && (a.parse().unwrap_or(0)..b.parse().unwrap_or(0)).contains(&f)
+            && let Some(link) = cx.core.link.as_ref()
+        {
+            // The landing's client state, frame by frame (`RT_WATCH=a-b`).
+            let r = &link.receiver;
+            let ship = r
+                .objects
+                .find(r.player.character_id, 1)
+                .and_then(|(_, o)| o.handle);
+            let world = cx.core.session.as_deref_mut().map(|s| s.world());
+            let (alive, land) = world.map_or((false, false), |w| {
+                (
+                    ship.is_some_and(|h| w.get(h).is_some()),
+                    ship.is_some_and(|h| w.land_state(h).is_some()),
+                )
+            });
+            println!(
+                "LAND {f}: lands {:?} pending {:#x} next {} ship {} alive {alive} land {land}",
+                r.lands,
+                r.player.pending_land_base,
+                r.player.space_next_state,
+                ship.is_some()
+            );
+        }
+        if fx_draws && let Some(app) = states.space_app() {
+            use neuron_client::render::effects::set::SpaceEffect as _;
+            let fx = &app.effects;
+            let mut types = std::collections::BTreeMap::<usize, u32>::new();
+            for (_, e) in fx.particles.iter() {
+                *types.entry(e.base().type_id).or_default() += 1;
+            }
+            let beams = fx.beams.iter().count();
+            // Every 150 frames, and every frame with a large projectile's
+            // effect (type 13, PT80's).
+            if types.contains_key(&13) || f.is_multiple_of(150) {
+                println!(
+                    "FX {f}: particles by type {types:?} beams {beams} camera {}",
+                    fx.camera.is_some()
+                );
+            }
+        }
+        if name.starts_with("m01-rt") && f.is_multiple_of(150) {
+            let app_system = states.space_app().map(|a| a.system);
+            if let Some(l) = cx.core.link.as_ref() {
+                let ids: Vec<u32> = l
+                    .receiver
+                    .objects
+                    .bucket(game_app::objects::ClientObjectKind::Ship)
+                    .map(|(_, o)| o.id)
+                    .collect();
+                println!(
+                    "PLAYER {f}: character_id {:#x} ship ids {ids:x?}",
+                    l.receiver.player.character_id
+                );
+            }
+            let client_ships: Vec<game_sim::object::ObjHandle> = cx
+                .core
+                .link
+                .as_ref()
+                .map(|l| {
+                    l.receiver
+                        .objects
+                        .bucket(game_app::objects::ClientObjectKind::Ship)
+                        .filter_map(|(_, o)| o.handle)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(world) = cx.core.session.as_deref_mut().map(|s| s.world()) {
+                let he01 = neuron_core::id::create_id(b"he01");
+                let in_db = world
+                    .objects_in(he01)
+                    .into_iter()
+                    .filter(|h| client_ships.contains(h))
+                    .count();
+                // The system the client's frame steps, how many of its
+                // ships are he01's, and the player's position.
+                let player_ship = cx.core.link.as_ref().and_then(|l| {
+                    l.receiver
+                        .objects
+                        .find(l.receiver.player.character_id, 1)
+                        .and_then(|(_, o)| o.handle)
+                });
+                let pos = player_ship
+                    .and_then(|h| world.get(h))
+                    .map(|o| o.engine.position);
+                println!(
+                    "CLIENT {f}: app.system {app_system:x?} client ships {} he01's {in_db} pos {pos:?}",
+                    client_ships.len(),
+                );
+            }
         }
         for input in inputs_of(f, flying_from) {
             let key = match input {
@@ -2336,6 +2536,39 @@ fn fly_probe_with(
     );
     let docked = cx.core.location.current_base != 0;
     println!("probe {name}: docked {docked} at frame {}", cx.core.frame);
+    if name.starts_with("m01-rt")
+        && let Some(run) = cx.core.oracle.as_ref()
+    {
+        // The script's player actions as the session log answered them.
+        for l in run.script.session().iter().filter(|l| {
+            l.contains("\"select ")
+                || l.contains("clickat text:")
+                || l.contains("MANEUVER")
+                || l.contains("\"screen\"")
+        }) {
+            println!("SREC {l}");
+        }
+        // The space exits and landings the client heard.
+        if let Some(log) = cx.core.link.as_ref().and_then(|l| l.receiver.log.as_ref()) {
+            for l in log.lines().iter().filter(|l| {
+                l.contains("Land")
+                    || l.contains("Launch")
+                    || l.contains("Base")
+                    || std::env::var("RT_WATCH").is_ok_and(|w| {
+                        w.split_once('-').is_some_and(|(a, b)| {
+                            let at = l
+                                .strip_prefix("{\"frame\":")
+                                .and_then(|r| r.split(',').next())
+                                .and_then(|v| v.parse::<u32>().ok())
+                                .unwrap_or(0);
+                            (a.parse().unwrap_or(0)..b.parse().unwrap_or(0)).contains(&at)
+                        })
+                    })
+            }) {
+                println!("IREC {l}");
+            }
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
     if name.starts_with("m01")
         && let Some(run) = cx.core.oracle.as_ref()
@@ -2345,13 +2578,30 @@ fn fly_probe_with(
             run.mission.len(),
             run.mission.iter().take(3).collect::<Vec<_>>()
         );
+        if name.starts_with("m01-rt") {
+            for r in &run.mission {
+                println!("MREC {r}");
+            }
+            // PT10: the audio calls along the run (`audio.jsonl`'s lines).
+            for r in &run.audio.lines {
+                println!("AREC {r}");
+            }
+        }
     }
-    let last = player_pose(&mut cx);
+    let last = player_pose(&mut cx).or(last);
+    let mission = cx
+        .core
+        .oracle
+        .as_ref()
+        .map(|run| run.mission.clone())
+        .unwrap_or_default();
     ProbeOut {
         docked,
         headings,
         last,
         camera,
+        mission,
+        listener,
     }
 }
 
@@ -2671,6 +2921,17 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the player's camera is back: {mode:?}"
     );
     assert_eq!(letterbox, 0.0, "the letterbox is gone");
+    // PT73: the base frame ticks the mixer with the room camera
+    // (`gameflow.cpp:373`) and space with its active camera
+    // (`space_state.cpp:1101`), so the listener is at the camera each
+    // frame, not where the manager started it.
+    let l = &out.listener;
+    assert!(l.room > 0 && l.space > 0, "both states ticked: {l:?}");
+    assert!(
+        l.off.is_empty(),
+        "the listener left the camera: {:?}",
+        &l.off[..l.off.len().min(5)]
+    );
 }
 
 #[test]
@@ -2768,4 +3029,295 @@ fn a_chasecam_record_reads_as_the_ports_trace() {
     }
     line += "}";
     assert_eq!(parse_chase(&line), Some((911, fields)));
+}
+
+/// PT9's comparison run: the m01 probe (M01A from its start save) at other
+/// frame times (`RT_MODE`), for `RT_SIM` seconds of flight.
+#[test]
+#[ignore = "a probe of PT9; run by hand"]
+fn rt_m01_frame_times() {
+    let mode = std::env::var("RT_MODE").unwrap_or_else(|_| "fixed".into());
+    let sim: f64 = std::env::var("RT_SIM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300.0);
+    let jitter = |f: u32| -> f64 {
+        let h = f.wrapping_mul(2_654_435_761) >> 16;
+        1.0 / 60.0 + (f64::from(h % 1000) / 1000.0) * (1.0 / 20.0 - 1.0 / 60.0)
+    };
+    let fixed = |dt: f64| move |_: u32| dt;
+    let dt_box: Box<dyn Fn(u32) -> f64> = match mode.as_str() {
+        "jitter" => Box::new(jitter),
+        "0.1" => Box::new(fixed(0.1)),
+        "0.25" => Box::new(fixed(0.25)),
+        "60" => Box::new(fixed(1.0 / 60.0)),
+        "144" => Box::new(fixed(1.0 / 144.0)),
+        "fixed" => Box::new(fixed(FRAME_SECONDS)),
+        v => Box::new(fixed(v.parse().unwrap())),
+    };
+    let mean = match mode.as_str() {
+        "0.1" => 0.1,
+        "0.25" => 0.25,
+        "60" => 1.0 / 60.0,
+        "144" => 1.0 / 144.0,
+        "fixed" | "jitter" => FRAME_SECONDS,
+        v => v.parse().unwrap(),
+    };
+    // The launch comes after about 1500 frames of menus and base at the
+    // script's own waits (frames); the flight gets `sim` seconds.
+    let flight = (sim / mean) as u32;
+    let dir = std::env::temp_dir().join(format!("outpost-m01rt-{}", std::process::id()));
+    let made = m01_user(&dir);
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 3 900\nwait 300\nclickat RoomControl2\nwaitscreen client 2 {}\nwait {flight}\nquit\n",
+        (50.0 / mean) as u32
+    );
+    let out = fly_probe_with(
+        "m01-rt",
+        &script,
+        Some(&made),
+        &*dt_box,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        flight + 4000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    println!(
+        "RT mode {mode}: last {:?} camera {:?}",
+        out.last, out.camera
+    );
+}
+
+/// PT9's gate run: NEW GAME through the opening, he01_01_Base (the
+/// opening's `Act_ForceLand`), Juni's offer and M01A's launch (o1's script
+/// after its load) in one session, at a frame time (`RT_MODE`: `fixed`,
+/// `jitter` or seconds). The cruiser's hit and the player's release must
+/// follow `com_0190`: before the launch took the base's system as the
+/// player's (`SetPlayerBaseIdbaseline`), the client stepped the opening's
+/// system's physics and nothing in he01 moved.
+#[test]
+#[ignore = "PT9's gate: about a minute in release, run by hand"]
+fn rt_new_game_to_m01() {
+    let mode = std::env::var("RT_MODE").unwrap_or_else(|_| "fixed".into());
+    let jitter = |f: u32| -> f64 {
+        let h = f.wrapping_mul(2_654_435_761) >> 16;
+        1.0 / 60.0 + (f64::from(h % 1000) / 1000.0) * (1.0 / 20.0 - 1.0 / 60.0)
+    };
+    let fixed = |dt: f64| move |_: u32| dt;
+    let dt_box: Box<dyn Fn(u32) -> f64> = match mode.as_str() {
+        "jitter" => Box::new(jitter),
+        "fixed" => Box::new(fixed(FRAME_SECONDS)),
+        v => Box::new(fixed(v.parse().unwrap())),
+    };
+    let offer = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../CppSource/OutpostFrontier/oracle/mission_offer.txt"),
+    )
+    .expect("mission_offer.txt");
+    let tail: String = offer
+        .split_once("waitscreen client 3 900\n")
+        .map(|(_, t)| t.to_string())
+        .expect("o1's load");
+    // `RT_EXTEND=<n>` (PT10): instead of o1's quit after `space-end`, n
+    // blocks of o1d's (a pop-up closed, 60 frames, the pirates destroyed),
+    // so the run goes on towards M01A's end.
+    let extend: u32 = std::env::var("RT_EXTEND")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let tail = if extend > 0 {
+        let body = tail
+            .trim_end()
+            .strip_suffix("quit")
+            .expect("o1 ends with quit");
+        // `RT_PLAN` (`block:target:maneuver/maneuver;...`, by first block;
+        // a target `-` ends the select phase before it). Mission 1 to
+        // M01B's SUCCEED (f67570 on main at 6a6eaf25d; the `#` ids are the
+        // session's spawn order and move with its timing, so check the
+        // `PLAYER` lines when they do): Goto then Dock at
+        // he01_Trade_Lane_Ring_146 from block 0; formation on transport1
+        // (`#96`) from 60; dock at he01_02_dock_ring from 140; at 166 the
+        // raw lines `waitscreen room 2758929350 9000`, `clickat
+        // MissionCloseButton`, `clickat ButtonControl1`, `clickat
+        // RoomControl2`, `waitscreen client 8 1800`, `clickat
+        // NavMapContinueButton` (Pittsburgh's launch and M01B's briefing);
+        // formation on gmg_leader (`#116`) from 170; `-` at 375; raw
+        // `clickat text:Mission Waypoint` and `command USER_MANEUVER_GOTO`
+        // every 10 blocks from 377 to 587 (the nav markers); formation on
+        // King (`#115`) from 592, with raw `destroy lbl_launch_host` and
+        // `destroy base_pirate` every 5 blocks from 596; `-` at 728 and
+        // raw `clickat ContactListNameText1` (the Mission Waypoint row
+        // under King's; a `text:` click takes King's row, whose text node
+        // keeps an earlier caption under the label it draws) and `command
+        // USER_MANEUVER_GOTO` every 10 blocks from 729 (the debrief at
+        // Breakwater). `RT_EXTEND=1200 RT_MAX=110000`: tm_end1b at f67560;
+        // with `RT_OPTIONS` at the owner's options the ids are `#93`,
+        // `#113` and `#112`, and tm_end1b comes at f67620. `RT_SPEW`
+        // counts the run's dump lines (FLSpew), grouped.
+        // `RT_FX` draws each frame as `run` does, with the space state's
+        // effects (their walk, expiry and `EffectFreezeToWorld`), and prints
+        // the live effects by type (`FX`).
+        // from its block on, every fifth block the player selects the
+        // phase's target (a nickname or `#<id>`) and runs its next
+        // maneuver, a player's way through the mission (to a trade lane, a
+        // formation, a base's dock), as o1d docks.
+        let plan: Vec<(u32, String, Vec<String>)> = std::env::var("RT_PLAN")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|p| {
+                let mut f = p.splitn(3, ':');
+                let block = f.next()?.trim().parse().ok()?;
+                let target = f.next()?.to_string();
+                let acts = f.next()?.split('/').map(str::to_string).collect();
+                Some((block, target, acts))
+            })
+            .collect();
+        // A phase whose target is `!` is raw script lines, run once at its
+        // block (`waitscreen`, a launch tab's `clickat`), and the select
+        // phase before it goes on around it.
+        let (raw, plan): (Vec<_>, Vec<_>) = plan.into_iter().partition(|(_, t, _)| t == "!");
+        let blocks: String = (0..extend)
+            .map(|i| {
+                let lines: String = raw
+                    .iter()
+                    .filter(|(b, ..)| *b == i)
+                    .flat_map(|(_, _, l)| l.iter().map(|l| format!("{l}\n")))
+                    .collect();
+                let phase = plan.iter().rev().find(|(b, ..)| *b <= i);
+                let d = match phase {
+                    Some((b, target, acts)) if target != "-" && (i - b) % 5 == 0 => {
+                        let act = &acts[((i - b) as usize / 5) % acts.len()];
+                        format!("select {target}\nwait 2\ncommand {act}\n")
+                    }
+                    _ => String::new(),
+                };
+                format!("{lines}{d}clickat MissionCloseButton\nwait 60\ndestroy pirates\n")
+            })
+            .collect();
+        format!("{body}{blocks}quit\n")
+    } else {
+        tail
+    };
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 600\nwaitscreen client 3 200000\n{tail}"
+    );
+    let max: u32 = std::env::var("RT_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16200);
+    // `RT_SPEW`: the port's `FDUMP` lines along the run (its FLSpew),
+    // grouped with their digits as `#` and counted.
+    let spew = std::env::var("RT_SPEW").is_ok().then(SpewCount::default);
+    let _guard = spew.clone().map(tracing::subscriber::set_default);
+    let out = fly_probe_with(
+        "m01-rt-ng",
+        &script,
+        None,
+        &*dt_box,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        max,
+    );
+    println!(
+        "RT ng mode {mode}: last {:?} camera {:?}",
+        out.last, out.camera
+    );
+    if let Some(spew) = &spew {
+        let counts = spew.0.lock().expect("the spew counts");
+        let mut lines: Vec<_> = counts.iter().collect();
+        lines.sort_by_key(|l| std::cmp::Reverse(l.1.0));
+        for (text, (n, first)) in lines {
+            println!("SPEW {n:>7} first f{first:<6} {text}");
+        }
+    }
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    let fired = |trigger: &[u8]| {
+        let id = neuron_core::id::create_id(trigger);
+        let key = format!("\"rec\":\"fire\",\"trigger\":{id},");
+        out.mission.iter().find_map(|r| {
+            let frame = r.strip_prefix("{\"frame\":")?.split(',').next()?;
+            r.contains(&key).then(|| frame.parse::<u32>().ok())?
+        })
+    };
+    let call = fired(b"com_0190").expect("M01A reached com_0190");
+    for trigger in [
+        &b"pjh_dlg_donau_hit"[..],
+        b"rh_cruiser_impact_cam",
+        b"com_prepcockpit",
+        b"tm_releaseP1",
+    ] {
+        let at = fired(trigger).unwrap_or_else(|| {
+            panic!(
+                "{} never fired after com_0190",
+                String::from_utf8_lossy(trigger)
+            )
+        });
+        assert!(
+            at >= call,
+            "{} before com_0190",
+            String::from_utf8_lossy(trigger)
+        );
+    }
+}
+
+/// A `tracing` subscriber that counts the port's `FDUMP` lines (target
+/// `neuron_core::diag::DUMP_TARGET`), keyed by the message with each run of
+/// digits as `#`: the count and the first oracle frame each was seen at
+/// (the frame the counter reads when it is set, 0 otherwise).
+#[derive(Clone, Default)]
+struct SpewCount(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (u32, u32)>>>);
+
+/// The frame the probe is on, for [`SpewCount`].
+static SPEW_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct SpewMessage(String);
+
+impl tracing::field::Visit for SpewMessage {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl tracing::Subscriber for SpewCount {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == neuron_core::diag::DUMP_TARGET
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = SpewMessage(String::new());
+        event.record(&mut message);
+        let mut key = String::with_capacity(message.0.len());
+        let mut digits = false;
+        for c in message.0.trim().chars() {
+            if c.is_ascii_digit() {
+                if !digits {
+                    key.push('#');
+                }
+                digits = true;
+            } else {
+                digits = false;
+                key.push(c);
+            }
+        }
+        let key = format!("{} {key}", event.metadata().level());
+        let frame = SPEW_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+        let mut counts = self.0.lock().expect("the spew counts");
+        let entry = counts.entry(key).or_insert((0, frame));
+        entry.0 += 1;
+        if entry.0 <= 3 {
+            println!("SPEWRAW f{frame} {}", message.0.trim());
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }

@@ -81,20 +81,44 @@ port-mp1   mission_popup.txt      mp1  closed-120  started,popup-2879,popup-3179
 # Gf camera pool's active slot, the camera and the Gf object ship's instance) every 5 frames;
 # compared up to the load's dump, the launch read from the records.
 port-la1   mission_launch.txt     la1  loaded      -
+# port-o1b is PT10's Mission 1A after the player's release (mission_fight.txt), from the saveit
+# autosave o1 leaves: judged to its load's dump, the rest reported (port_run_reports.txt).
+port-o1b   mission_fight.txt      o1b  loaded      -
+# port-o1c is PT10's Mission 1A from the w_tutorialsave autosave o1b leaves to the ambush
+# (mission_convoy.txt): judged to its load's dump, the rest reported (port_run_reports.txt).
+port-o1c   mission_convoy.txt     o1c  loaded      -
+# port-o1d is PT10's Mission 1A from the same save past the ambush with `destroy pirates`
+# (mission_pirates.txt, O73): judged to its load's dump, the rest reported (port_run_reports.txt).
+port-o1d   mission_pirates.txt    o1d  loaded      -
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
 # 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
 # select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and
 # 6000 frames of space, with the IClient calls and a scene record (the space camera and the
-# objects the draw looked at) every 5 frames from the launch click and from space (PT4). Compared
-# to the `briefing` dump: at the launch
-# (RoomControl2) both clients enter the mission briefing (client state 8, PT8: M01A's route on the
-# nav map in BriefingParentWindow), whose tree is compared; the script then clicks its Continue.
-port-o1    mission_offer.txt      o1   briefing   base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,briefing  iclient,fade
+# objects the draw looked at) every 5 frames from the launch click and from space (PT4). At the
+# launch (RoomControl2) both clients enter the mission briefing (client state 8, PT8: M01A's route
+# on the nav map in BriefingParentWindow), whose tree is compared; the script then clicks its
+# Continue. Compared to `space-1200` (f12263 on run 48848850797): the IClient calls split at f12533
+# (SendServerCreateGuided's pose, o1's parked drift, stream B), the session at f12779 (hudgate's
+# letterbox ulps). The trees are compared to banner-21830+123 (dump 293): the next one,
+# banner-21830+126, has the comm speaker's contact list icon (stream A).
+port-o1    mission_offer.txt      o1   space-1200 base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,briefing,launched,space-300,space-600,space-900,space-1200,space-1500,banner-21830,save-32005,space-1800,banner-21830+123  iclient,fade
 # port-o2 is PT2's (the owner's play-test, 2026-12-06): from o1's start, Juni clicked by her bar
 # fidget during the bar's entry scene and again with its pop-up still up; every dump's tree is
 # compared, the last ends the session comparison.
 port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-900,bar-scene,popup-30,popup-120,popup-900  fade
+# port-o3 is PT2's owner sequence (2026-12-08): from o1's start at the owner's options (the
+# transition scripts play), Juni clicked by her bar fidget after the entry scene with its pop-up
+# closed; every dump's tree is compared, the last ends the session comparison.
+port-o3    juni_after_entry.txt   o3   click-900  base,bar-scene,popup-closed,click-30,click-120,click-900  fade
 port-sn1   scan_notice.txt        sn1  space  -  fade
+#
+# port-ng1 is NEW GAME's opening scene to the first base (new_game_opening.txt, PT9), a shot every
+# 120 frames: judged to the main menu, as port-bp1 is; its opening dumps are printed by
+# port_run_reports.txt.
+port-ng1   new_game_opening.txt   ng1  main-menu  main-menu  iclient,fade
+# port-ng1t is ng1 at the owner's options (owner_perf_options.ini, in ng1t's starting folder; PT9,
+# the owner's hang after the opening's attack), judged to the main menu as port-ng1.
+port-ng1t  new_game_opening.txt   ng1t main-menu  main-menu  iclient,fade
 # The story missions' start saves (Gate G5.3; mission_runs_data.rs also judges their IClient
 # and audio records).
 port-m01a  mission_start.txt      m01a started started,later,last

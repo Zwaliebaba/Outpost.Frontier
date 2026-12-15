@@ -229,6 +229,12 @@ pub struct ArchGroup {
     pub separation_explosion: u32,
     /// +0x1c the object a separation split off (`RetreiveDestroyedObj`).
     pub destroyed_obj: Option<crate::object::ObjHandle>,
+    /// `dmg_hp` / `dmg_obj` (`ParentDamageObjs`): attached to the owner
+    /// when the group is destroyed.
+    pub dmg_objs: Vec<crate::data::archetype::eq_obj::DamageObj>,
+    /// `group_dmg_hp` / `group_dmg_obj` (`GroupDamageObjs`): attached to
+    /// the piece a separation splits off.
+    pub group_dmg_objs: Vec<crate::data::archetype::eq_obj::DamageObj>,
 }
 
 impl ArchGroup {
@@ -259,6 +265,8 @@ impl ArchGroup {
             debris_type: arch.debris_type,
             separation_explosion: arch.separation_explosion,
             destroyed_obj: None,
+            dmg_objs: arch.dmg_objs.clone(),
+            group_dmg_objs: arch.group_dmg_objs.clone(),
         }
     }
 

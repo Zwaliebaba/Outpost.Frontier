@@ -478,7 +478,15 @@ mod tests {
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let mut r = create(70, 7, &room, &inputs, None, &mut reports);
+        let mut r = create(
+            70,
+            7,
+            &room,
+            &inputs,
+            None,
+            &mut reports,
+            &mut neuron_core::rng::CrtRand::default(),
+        );
         let scene_inputs = SceneInputs {
             game: &game,
             mirror: Some(&mirror),
@@ -570,7 +578,15 @@ mod tests {
             surface: (1024, 768),
         };
         let mut reports = Reports::default();
-        let mut r = create(70, 7, &room, &inputs, None, &mut reports);
+        let mut r = create(
+            70,
+            7,
+            &room,
+            &inputs,
+            None,
+            &mut reports,
+            &mut neuron_core::rng::CrtRand::default(),
+        );
         r.characters[0] = Some(crate::base::room_runtime::RoomCharacter {
             key: 4,
             placement: Some(0),

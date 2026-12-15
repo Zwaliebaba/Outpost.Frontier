@@ -197,6 +197,20 @@ impl GameCamera {
         true
     }
 
+    /// What `TickClientSoundMixer` reads of the camera as the space
+    /// state's active camera and sound listener object
+    /// (`menu_sound_arch.cpp:3411-3437`): its position (slot 3), its
+    /// orientation (slot 4, row-major) and its velocity (`GetVelocity`,
+    /// slot 0x48).
+    #[must_use]
+    pub fn listener_pose(&self) -> neuron_client::audio::client::ListenerPose {
+        neuron_client::audio::client::ListenerPose {
+            position: self.camera.world_pos.to_words(),
+            orientation: self.camera.world.to_words(),
+            velocity: Some(self.velocity.to_words()),
+        }
+    }
+
     /// `GameCameraUpdate` (slot 0x6c): the velocity from the position's
     /// change (skipped for a `dt` of exactly zero), then the position kept.
     pub fn update(&mut self, dt: f32) {

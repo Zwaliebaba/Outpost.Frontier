@@ -304,7 +304,7 @@ pub fn exe_session_records(lines: &[String]) -> Masked {
 fn session_records_from(lines: &[String], mask_shots: bool) -> Masked {
     let mut out = Masked::default();
     for l in lines {
-        if !["screen", "dump", "waitscreen", "script"]
+        if !["screen", "dump", "waitscreen", "script", "destroy"]
             .iter()
             .any(|r| l.contains(&format!("\"rec\":\"{r}\"")))
         {

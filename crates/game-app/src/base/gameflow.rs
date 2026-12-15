@@ -410,7 +410,7 @@ pub(crate) fn tick_room_scene(
     for (_, done) in host.update_camera_moves(dt as f32) {
         run_callback(done, controller, server, host);
     }
-    host.update_rooms(server.db(), &*controller);
+    host.update_rooms(server.db(), &*controller, dt);
     // `FRoomRuntime::Update`'s start script selects its character inside
     // the update (`RoomControlRunStartScript`).
     send_obj_selects(server, host);
@@ -478,11 +478,6 @@ pub fn base_frame(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) -> i32 {
-    let dt = if frame_count > state.hold_until_frame {
-        frame_dt
-    } else {
-        0.0
-    };
     // The NavBar's click of the interface update before this frame, then
     // what that update's `NavBar::Update` left (D1721).
     if let Some(click) = host.take_nav_click() {
@@ -501,13 +496,23 @@ pub fn base_frame(
         Some(super::location_controller::Launch::Script) => state.state_five = true,
         None => {}
     }
+    // The frame's time, zero while the frame count has not passed the
+    // hold. The reference's click ran in the interface update, before this
+    // frame: a `HoldGameflowTime` it made (two frames on from this one)
+    // already holds this frame, as one the port's click made above does.
+    let dt = if frame_count > state.hold_until_frame && !host.hold_requested() {
+        frame_dt
+    } else {
+        0.0
+    };
     if !skip_local_server_tick
         && tick_room_scene(&mut state.ms_remainder, controller, dt, server, host)
     {
         state.mission_briefing = true;
     }
     // `SetClientAudioMode(3)` after the draw (`gameflow.cpp:372`); the
-    // mixer's tick with the room camera is the engine's frame's (D521).
+    // mixer's tick with the room camera follows in the base state's
+    // update (`gameflow.cpp:373`).
     host.sound().set_audio_mode(3);
     state.frame_result()
 }
@@ -562,9 +567,14 @@ mod tests {
         nav_click: Option<(u32, i32)>,
         /// The current room's buttons.
         buttons: Vec<crate::base::room_runtime::RoomButton>,
+        /// `HoldGameflowTime` was called in the frame's calls.
+        held: bool,
     }
 
     impl LocationHost for Host {
+        fn hold_requested(&self) -> bool {
+            self.held
+        }
         fn read_room(&mut self, _: &[u8]) -> RoomData {
             RoomData::default()
         }
@@ -614,7 +624,7 @@ mod tests {
             self.selects.push(key);
             vec![notify]
         }
-        fn update_rooms(&mut self, _: &LocationDb, _: &dyn RoomSource) {
+        fn update_rooms(&mut self, _: &LocationDb, _: &dyn RoomSource, _: f64) {
             self.events.push("rooms".into());
             self.selects.push(9);
         }
@@ -824,6 +834,33 @@ mod tests {
         assert_eq!(host.events[0], "scripts 33");
         assert!((0.0004..0.0006).contains(&state.ms_remainder));
         assert_eq!(host.sound.audio_mode, 3);
+    }
+
+    /// PT4: a `HoldGameflowTime` the frame's click made (the launch tab's)
+    /// holds this frame's room scene too, as the reference's click ran in
+    /// the interface update before the base frame read the hold: the
+    /// sequences take no time. Without it they take the frame's.
+    #[test]
+    fn a_hold_the_click_made_holds_its_own_frame() {
+        for (held, ticked) in [(true, "scripts 0"), (false, "scripts 100")] {
+            let mut state = GameflowState::default();
+            let mut controller = LocationController::default();
+            let mut server = Server::default();
+            let mut host = Host {
+                held,
+                ..Host::default()
+            };
+            let _ = base_frame(
+                &mut state,
+                &mut controller,
+                20,
+                0.1,
+                false,
+                &mut server,
+                &mut host,
+            );
+            assert_eq!(host.events[0], ticked, "held {held}");
+        }
     }
 
     /// `EnterGameflowBase` sets the audio mode to 3 (`gameflow.cpp:704`),

@@ -41,7 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 3 `SendCommonActivateThrusters`, 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
+//! | B | 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
@@ -60,8 +60,9 @@ use game_sim::ai::behavior::{DirectiveOp, DockOp, FollowOp, GotoOp, LaneEvent};
 use game_sim::ai::manager::PlayerInput;
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, FireWeapon, GoTradeLane, PopUpDialog, RequestRankLevel,
-    SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup, StopTradeLane,
+    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, PopUpDialog,
+    RequestRankLevel, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
+    StopTradeLane,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
@@ -90,6 +91,8 @@ pub const SLOT_FIRE_WEAPON: i32 = 0;
 pub const SLOT_ACTIVATE_EQUIP: i32 = 1;
 /// `IClient` slot 2.
 pub const SLOT_ACTIVATE_CRUISE: i32 = 2;
+/// `IClient` slot 3.
+pub const SLOT_ACTIVATE_THRUSTERS: i32 = 3;
 /// `IClient` slot 48, `SendServerCreateLoot`.
 pub const SLOT_CREATE_LOOT: i32 = 48;
 /// `IClient` slot 49.
@@ -672,6 +675,7 @@ impl ClientReceiver {
                 CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
                 CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
+                CommonMessage::ActivateThrusters(m) => self.activate_thrusters(c, &m),
                 CommonMessage::SetTarget(m) => self.set_target(c, &m),
                 CommonMessage::GoTradeLane(m) => self.go_trade_lane(world, c, &m),
                 CommonMessage::StopTradeLane(m) => self.stop_trade_lane(world, c, &m),
@@ -875,6 +879,9 @@ impl ClientReceiver {
             let is_player = info.field_00 == self.player.character_id;
             if let Some(w) = world {
                 Self::launch_from_dock(w, is_player, ship_handle, dock, info.field_08);
+                if is_player && let Some(request) = Self::launch_camera(w, dock, info.field_08) {
+                    self.player.space_scripts.push(request);
+                }
             }
         }
         self.player.launch_acknowledged = true;
@@ -888,8 +895,8 @@ impl ClientReceiver {
     /// launch path for its 3 s and then reports the launch to the server,
     /// `slot_70`'s `LaunchComplete`). The player's collisions suppressed
     /// for 7 s (`StarSysSuppressPlayerCollisions`) are read only by the
-    /// multiplayer collision filter; the docking camera at the dock's
-    /// `HPLaunchCam` frame is not ported (D2039).
+    /// multiplayer collision filter (D2039); the docking camera is
+    /// [`Self::launch_camera`]'s.
     fn launch_from_dock(
         world: &mut World,
         is_player: bool,
@@ -903,6 +910,37 @@ impl ClientReceiver {
         if let (Some(ship), Some(dock)) = (ship, dock) {
             world.launch(ship, dock, index as i32);
         }
+    }
+
+    /// `LaunchFromDock`'s camera for the player's watched ship
+    /// (`client_gameobj.cpp:4402-4440`): the dock's `HPLaunchCam` hardpoint
+    /// of the launch point's letter (`'A' + index`, `"%s%c"`), else its
+    /// `HPDockCam` of that letter, as the docking camera's frame
+    /// (`SetDockingCameraTransform`, which switches to `docking`); with
+    /// neither, `RequestSpaceCameraMode("player")`. The rear and turret
+    /// views' close (`CloseRearAndTurretViewsForDocking`) is the HUD's
+    /// (D1290). `None` without the dock (the C++ reads through it).
+    fn launch_camera(
+        world: &World,
+        dock: Option<game_sim::object::ObjHandle>,
+        index: u32,
+    ) -> Option<crate::space_camera_script::SpaceCameraRequest> {
+        use crate::space_camera_script::SpaceCameraRequest;
+        let dock = dock?;
+        // `%c` prints the low byte of `'A' + index`.
+        #[allow(clippy::cast_possible_truncation)]
+        let letter = 0x41u32.wrapping_add(index) as u8;
+        let hardpoint = |prefix: &[u8]| {
+            let mut name = prefix.to_vec();
+            name.push(letter);
+            world.hardpoint_world(dock, &name)
+        };
+        Some(
+            match hardpoint(b"HPLaunchCam").or_else(|| hardpoint(b"HPDockCam")) {
+                Some((position, orientation)) => SpaceCameraRequest::Docking(position, orientation),
+                None => SpaceCameraRequest::Mode(b"player"),
+            },
+        )
     }
 
     /// `IClientImpl::SendServerRequestCreateShipResp` (slot 61):
@@ -1327,13 +1365,15 @@ impl ClientReceiver {
                     .and_then(|h| world.as_deref()?.get(h))
                     .and_then(|o| o.equipped.as_deref())
                     .map_or(0, |e| e.docking_point_base);
-                self.enter_base_from_dock(base);
+                self.enter_base_from_dock(base, world.as_deref());
             } else if let Some(o) = ship_handle.and_then(|h| world.as_deref_mut()?.get_mut(h)) {
                 o.simple.owner_player = self.login.connection_id;
             }
         }
         // `RequestLand` with a dock: `Action_Land` on the ship (the shared
         // world's), then the axis throttle zeroed.
+        let shared = world.is_some();
+        let mut landing = false;
         if let (Some(Some(dock_handle)), Some(ship), Some(w)) = (dock, ship_handle, world) {
             w.land(ship, dock_handle);
             let _ = w.command(
@@ -1342,11 +1382,24 @@ impl ClientReceiver {
             );
             if w.land_state(ship).is_some() {
                 self.lands.push((info.field_00, is_player));
+                landing = true;
             }
             // The player's view: the dock's "HPDockCam" 'A' hardpoint.
             if is_player {
                 self.docking_camera = Some(w.hardpoint_world(dock_handle, b"HPDockCamA"));
             }
+        }
+        // The player's landing at a dock found its ship or its dock gone
+        // from the shared world: the server's unload of the system the
+        // player left took them first (D613), where the C++ client keeps
+        // its `CObject`s and runs `Action_Land` on them. No landing can
+        // run, so the player's ship asks for the land's base at once, as a
+        // land without a dock does (PT60, D2043), with no docking camera
+        // (PT69: the reference's lands without a dock start none).
+        if shared && is_player && dock.is_some() && !landing {
+            self.docking_camera = None;
+            self.request_land(false, true, info.field_08);
+            return;
         }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
@@ -1355,17 +1408,18 @@ impl ClientReceiver {
     /// (`SetPlayerBaseIdbaseline`), its location 0
     /// (`SetPlayerFactionScratchbaseline`) and the space state's next
     /// state 4.
-    fn enter_base_from_dock(&mut self, base: u32) {
-        self.set_player_base(base);
+    fn enter_base_from_dock(&mut self, base: u32, world: Option<&World>) {
+        self.set_player_base(base, world);
         self.player.space_next_state = 4;
     }
 
     /// `SetPlayerBaseIdbaseline(base)` and
     /// `SetPlayerFactionScratchbaseline(0)`: the selected character's base
-    /// and location, which the base state reads.
-    pub fn set_player_base(&mut self, base: u32) {
+    /// and location, which the base state reads, and for a base the
+    /// player's star system, the base's (PT9; see [`set_player_base`]).
+    pub fn set_player_base(&mut self, base: u32, world: Option<&World>) {
         if let Some(r) = self.login.selected.as_mut() {
-            r.base_id = base;
+            set_player_base(r, base, world);
             r.location_id = 0;
         }
     }
@@ -2358,6 +2412,22 @@ impl ClientReceiver {
         }
     }
 
+    /// `IClientImpl::SendCommonActivateThrusters` (slot 3): the ship's
+    /// `IObjAffect` slot 21 (`slot_54`) with the active byte, nothing
+    /// without the ship. In single player the ship is the shared world's,
+    /// whose thrusters the server set before it sent this; the client's
+    /// thruster effects read them from the world.
+    fn activate_thrusters(&mut self, client_id: u32, info: &ActivateThrusters) {
+        let bytes = args::activate_thrusters(info);
+        self.call(
+            SLOT_ACTIVATE_THRUSTERS,
+            "SendCommonActivateThrusters",
+            |a| {
+                a.uint("ClientId", client_id).bytes("Info", &bytes);
+            },
+        );
+    }
+
     /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
     /// the object. The player's ship asks for a zero hull on type 1 and
     /// arms the death camera; any other object is taken over by the client
@@ -2431,25 +2501,30 @@ impl ClientReceiver {
         }
     }
 
-    /// The pending deaths whose object the world now holds (the server's
-    /// reap handed it over) go to [`Self::deaths`] with the held handle;
-    /// one whose object is neither held nor waiting any more is dropped
-    /// (D2040).
+    /// The pending deaths go to [`Self::deaths`]: with the handle the world
+    /// holds the object under once the server's reap handed it over, or,
+    /// when its destroy reached the client before that reap (O64), with the
+    /// server's handle, as the reference's client takes the object at the
+    /// packet's receipt while the server's own object runs to the end of
+    /// its tick (D2040); the client points what it keeps at the held handle
+    /// after the reap ([`crate::space_state::follow_hand_overs`]). One whose
+    /// object is neither held nor waiting any more is dropped.
     pub fn resolve_pending_deaths(&mut self, world: &World) {
         let pending = std::mem::take(&mut self.pending_deaths);
         for (id, destroy_type, key) in pending {
-            if let Some(held) = world.held_handle(id) {
-                if let Some(o) = self.objects.get_mut(key) {
-                    o.handle = Some(held);
-                    self.deaths.push(crate::destruction::Death {
-                        id,
-                        destroy_type,
-                        key,
-                        handle: held,
-                    });
-                }
-            } else if world.handing_over(id) {
-                self.pending_deaths.push((id, destroy_type, key));
+            let handle = world
+                .held_handle(id)
+                .or_else(|| world.handing_over(id).then(|| world.find(id)).flatten());
+            if let Some(handle) = handle
+                && let Some(o) = self.objects.get_mut(key)
+            {
+                o.handle = Some(handle);
+                self.deaths.push(crate::destruction::Death {
+                    id,
+                    destroy_type,
+                    key,
+                    handle,
+                });
             }
         }
     }
@@ -3224,6 +3299,34 @@ fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
     )
 }
 
+/// `SetPlayerBaseIdbaseline(base)` on a character record
+/// (`character_select_equip.cpp:468`): the base, and for an id with any of
+/// the low 30 bits set its system (`Universe::get_base(base)->SystemId`)
+/// as the player's star system. The client steps the physics of that
+/// system once in space, so a base the player lands at in another system
+/// than the one it started in (NEW GAME's opening, then Manhattan) moves
+/// it there (PT9). Without the world's universe (multiplayer, P5.10) the
+/// system stays.
+pub fn set_player_base(
+    record: &mut game_sim::protocol::to_client::CharacterRecord,
+    base: u32,
+    world: Option<&World>,
+) {
+    record.base_id = base;
+    if base & 0x3fff_ffff == 0 {
+        return;
+    }
+    if let Some(system) = world.and_then(|w| base_system(w, base)) {
+        record.system_id = system;
+    }
+}
+
+/// A base's star system (`Universe::IBase::SystemId`).
+#[must_use]
+pub fn base_system(world: &World, base: u32) -> Option<u32> {
+    world.data().universe.bases.get(&base).map(|b| b.system)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3565,6 +3668,69 @@ mod tests {
         assert_eq!(r.player.pending_land_base, 0);
         // Without a world there is no landing or docking camera to ask for.
         assert!(r.unported_effects.is_empty());
+        assert_eq!(r.docking_camera, None);
+    }
+
+    /// PT60: in single player the server's unload of the system the
+    /// player docked out of takes the ship (and the dock) from the shared
+    /// world before the land arrives (D613); with no landing to run, the
+    /// player's ship asks for the land's base at once (D2043).
+    #[test]
+    fn the_players_ship_gone_from_the_shared_world_asks_for_the_lands_base() {
+        let mut r = landing_receiver(11);
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let m = Land {
+            field_00: 11,
+            field_04: 11,
+            field_08: 0xabdd_ef44,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        assert!(r.lands.is_empty(), "no landing to run");
+        assert_eq!(r.player.pending_land_base, 0xabdd_ef44);
+        assert_eq!(r.player.fade_immediate, Some(1.0));
+    }
+
+    /// PT69: with the player's ship still in the shared world but its dock
+    /// gone (D613), the land asks for the base at once (D2043) and, as a
+    /// land without a dock, starts no docking camera: before, it queued one
+    /// with no frame, whose fade wrote `static docking camera must be the
+    /// active camera` to the dump log at M01A's landing.
+    #[test]
+    fn a_land_at_a_dock_gone_from_the_shared_world_asks_for_no_docking_camera() {
+        use crate::player_behavior::formation_tests::{ship, world};
+        let mut world = world();
+        let me = ship(&mut world, 11);
+        let dock = ship(&mut world, 13);
+        world.destroy(dock, 0);
+        world.reap();
+        assert!(world.get(dock).is_none());
+        let mut r = ClientReceiver::new(false);
+        r.login.connection_id = 1;
+        r.login.selected = Some(CharacterRecord::default());
+        r.player.character_id = 11;
+        for (id, h) in [(11, me), (13, dock)] {
+            r.objects.register(
+                ClientObject {
+                    id,
+                    kind: ClientObjectKind::Ship,
+                    archetype: 0,
+                    handle: Some(h),
+                    remote_physics: false,
+                },
+                &world,
+            );
+        }
+        let m = Land {
+            field_00: 11,
+            field_04: 13,
+            field_08: 0xabdd_ef44,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
+        assert!(r.lands.is_empty(), "no landing to run");
+        assert_eq!(r.player.pending_land_base, 0xabdd_ef44);
         assert_eq!(r.docking_camera, None);
     }
 

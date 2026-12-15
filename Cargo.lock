@@ -1023,6 +1023,7 @@ dependencies = [
  "neuron-client",
  "neuron-core",
  "toml",
+ "tracing",
 ]
 
 [[package]]

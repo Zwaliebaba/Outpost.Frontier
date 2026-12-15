@@ -29,6 +29,16 @@ pub struct EntryNebula {
     pub zone: u32,
     /// Each `[Clouds]` section's puff table, in the file's order.
     pub clouds: Vec<NebulaClouds>,
+    /// `NebulaRebuild`'s bolt anchors, placed on the zone's surface.
+    pub anchors: Vec<super::nebula::BoltAnchor>,
+    /// The nebula's `[Exterior]` (its shapes, colour and fill shape), with
+    /// the shape weights normalised by the rebuild.
+    pub exterior: super::nebula::Exterior,
+    /// `NebulaRebuild`'s `+0xb8`: the exterior's base alpha at the detail.
+    pub base_alpha: f32,
+    /// The nebula file's `[TexturePanels]` shape files, whose shapes the
+    /// exterior names (`NebulaShapes`).
+    pub shape_files: Vec<Vec<u8>>,
 }
 
 /// The client's asteroid fields (`cli_asteroid.cpp`'s registry) and the
@@ -53,6 +63,19 @@ pub struct EntryFields {
     /// take (`StarSysLoadIni`'s `snd` and `voice` preloads,
     /// [`crate::system_preloads`]).
     pub preloads: Vec<crate::star_system::Preload>,
+    /// The oracle's run is on: the files read are kept in [`Self::read`].
+    pub record: bool,
+    /// The asteroid field and nebula files read since the last take, in
+    /// order (`OracleOnAsteroidFieldRead`, `OracleOnNebulaRead`).
+    pub read: Vec<EntryFileRead>,
+}
+
+/// A file the entry read, for the oracle's `asteroidfield` and `nebula`
+/// records: its data-relative path and what it gave.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryFileRead {
+    Asteroids(Vec<u8>, super::asteroid_field::AsteroidFieldFile),
+    Nebula(Vec<u8>, NebulaFile),
 }
 
 impl Default for EntryFields {
@@ -63,6 +86,8 @@ impl Default for EntryFields {
             fields: Vec::new(),
             nebulae: Vec::new(),
             preloads: Vec::new(),
+            record: false,
+            read: Vec::new(),
         }
     }
 }
@@ -83,6 +108,29 @@ impl EntryFields {
         if let Some(v) = applied(nebula) {
             self.nebula_detail = v;
         }
+    }
+
+    /// Each field's zone with the fill distance and empty-cube frequency
+    /// its common field takes (`CliAsteroidCreateAndLoad`'s
+    /// `set_fill_dist(ftol(fill * Scale230))` and `set_empty_freq`, the fill
+    /// again at each `CliAsteroidApplyDetail`), at the current asteroid
+    /// detail. In single player the server's walk fills these fields (the
+    /// shared `CmnAsteroid` registry), so the shared world takes them
+    /// (PT57). A field whose file did not open (`Flag2C` 0) sets nothing.
+    #[must_use]
+    pub fn common_fills(&self) -> Vec<(u32, i32, f32)> {
+        let d = f64::from(self.asteroid_detail);
+        let scale = ((1.0 - d) * f64::from(0.65_f32) + d) as f32;
+        self.fields
+            .iter()
+            .filter(|f| f.file.opened)
+            .map(|f| {
+                let fill = neuron_core::num::trunc_to_i32(
+                    f64::from(f.file.field.fill_dist) * f64::from(scale),
+                );
+                (f.zone, fill, f.file.field.empty_cube_frequency)
+            })
+            .collect()
     }
 
     /// Drops the system's fields and clouds (`StarSysLeave`).
@@ -118,6 +166,13 @@ impl EntryFields {
                     let Some(s) = file.asteroids.get(i) else {
                         continue;
                     };
+                    // The field's file is read once its zone is found.
+                    if self.record && cx.universe.zones.contains_key(&create_id(&s.zone)) {
+                        self.read.push(EntryFileRead::Asteroids(
+                            s.file.clone(),
+                            super::asteroid_field::AsteroidFieldFile::load(source, &s.file),
+                        ));
+                    }
                     if let Some(field) = ClientAsteroidField::load(
                         &mut cx,
                         &s.file,
@@ -139,15 +194,33 @@ impl EntryFields {
                     // Each `[Clouds]`: constructed, `SetDetail`, then the
                     // parse's rebuild.
                     let nebula = NebulaFile::load(source, &s.file);
+                    if self.record {
+                        self.read
+                            .push(EntryFileRead::Nebula(s.file.clone(), nebula.clone()));
+                    }
+                    let mut exterior = nebula.exterior;
                     let clouds = nebula
                         .clouds
                         .into_iter()
                         .map(|c| NebulaClouds::build(c, self.nebula_detail, rand))
                         .collect();
+                    // `Load`'s end: `NebulaRebuild`, after the sections'
+                    // clouds (PT35).
+                    let mut anchors = exterior.rebuild_anchors(self.nebula_detail, rand);
+                    let base_alpha = exterior.base_alpha(self.nebula_detail);
+                    if let Some(z) = cx.universe.zones.get(&zone) {
+                        exterior.place_anchors(&mut anchors, self.nebula_detail, z.pos, |p| {
+                            z.surface_point(p)
+                        });
+                    }
                     self.nebulae.push(EntryNebula {
                         path: s.file.clone(),
                         zone,
                         clouds,
+                        anchors,
+                        exterior,
+                        base_alpha,
+                        shape_files: nebula.texture_panels,
                     });
                 }
             }
@@ -172,5 +245,46 @@ impl EntryFields {
             .flat_map(|n| &n.clouds)
             .map(|c| c.puffs.len())
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environment::asteroid_field::AsteroidFieldFile;
+
+    fn field(zone: u32, fill: i32, opened: bool) -> ClientAsteroidField {
+        let mut file = AsteroidFieldFile {
+            opened,
+            ..AsteroidFieldFile::default()
+        };
+        file.field.fill_dist = fill;
+        file.field.empty_cube_frequency = 0.25;
+        ClientAsteroidField {
+            path: b"f.ini".to_vec(),
+            zone,
+            file,
+            billboards: None,
+            exclusion: None,
+            exclusion_timer: 100.0,
+            dynamic: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_common_fields_take_the_fill_at_the_asteroid_detail() {
+        // PT57: `ftol(fill * Scale230)`, `Scale230 = (1 - d) * 0.65 + d`;
+        // a field whose file did not open sets nothing.
+        let mut entry = EntryFields {
+            fields: vec![field(7, 1500, true), field(8, 1200, false)],
+            ..EntryFields::default()
+        };
+        entry.asteroid_detail = 0.0;
+        assert_eq!(entry.common_fills(), [(7, 974, 0.25)]);
+        entry.asteroid_detail = 1.0;
+        assert_eq!(entry.common_fills(), [(7, 1500, 0.25)]);
+        entry.asteroid_detail = 0.5;
+        // (1 - 0.5) * 0.65 + 0.5 = 0.825 (as a float), 1500 * that.
+        assert_eq!(entry.common_fills(), [(7, 1237, 0.25)]);
     }
 }

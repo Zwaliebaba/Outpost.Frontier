@@ -58,6 +58,13 @@
 //                                      hardpoint list at the point <distance> (default 1000)
 //                                      ahead of the ship. effects.jsonl gets a "fire" record of
 //                                      the ship and a "gun" record per gun first
+//   destroy <label>                    (PT10) every live object a story mission keeps under the
+//                                      mission label <label> (the rest of the line) destroyed
+//                                      through the server's normal destroy path, as Act_Destroy's
+//                                      EXPLODE destroys one: Content.dll's OracleDestroyMissionLabel,
+//                                      run after the frame's lines. session.jsonl gets a "destroy"
+//                                      record with the number destroyed (-1 without a story
+//                                      mission, -2 without Content.dll or its export)
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -77,6 +84,7 @@
 //   iclient.jsonl  every IClient / IChatClient call (oracle_iclient_args.h)
 //   server.jsonl   the in-process server's clock (pub::GetRwTime) at the start of each frame
 //   effects.jsonl  the fire command's records and the bolts CliLauncherFireProjectiles makes
+//   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change
 //   shot_NNNN_<label>.bmp  screenshots, NNNN counting from 0001
 //
 // design/reference-build.md section 8 has every record layout.
@@ -89,7 +97,10 @@
 
 #include "client_state.h"          // G_PendingClientStateId
 #include "fade_to_black.h"          // GetFadeLevel, GetFadeTarget, GetFadeColour (the fade record)
-#include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand
+#include "common_id.h"            // CreateID (the select command)
+#include "common_misc.h"          // SUBOBJ_ID_NONE (the select command)
+#include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand,
+                                   // FSpaceCommand, SpaceSendCommand (select)
 #include "hud_element_list.h"      // HUDItem
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
 #include "hud_target.h"           // HudIsMousePickBlocked (the command note)
@@ -124,6 +135,8 @@
 #include "gf_script_object.h"      // G_GfScriptManager (the roomview command's clocks)
 #include "scenescript_iface.h"     // IScriptEngine::Slot19GetClock (the roomview command's clocks)
 #include "client_objdb.h"          // ClientObjDb_GetKindHead (the objview command)
+#include "oracle_ai.h"             // OracleAiReadManager (the ai records)
+#include "oracle_particlefx.h"     // the particle module's draw hook (the pfxdraw records)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
 
 #include "NeuronRuntime.h"
@@ -139,6 +152,7 @@
 #include <string.h>
 #include <string>
 #include <typeinfo>
+#include <algorithm>
 #include <map>
 #include <vector>
 #include <windows.h>
@@ -191,7 +205,7 @@ namespace
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
-        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl"};
+        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl", "ai.jsonl"};
 
     struct FOracleState
     {
@@ -216,6 +230,9 @@ namespace
         std::string AutoLabel;
         // OracleMissionTrace asked Content.dll for the live mission trace.
         bool bMissionTrace;
+        // Oracle instrumentation (PT10, destroy): the `destroy` lines' labels, in order, for
+        // OracleDestroyPending after the frame's lines.
+        std::vector<std::string> PendingDestroys;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -228,6 +245,11 @@ namespace
         // layout.jsonl with the next dump, whose screenshot shows that draw.
         std::vector<std::string> SceneRecords;
         unsigned SceneFrame;
+
+        // The last RoomControlDraw's records and its frame (OracleRoomBegin), written to
+        // layout.jsonl with the next dump under a "roomdump" head (PT49).
+        std::vector<std::string> RoomRecords;
+        unsigned RoomFrame;
     };
 
     FOracleState G;
@@ -648,6 +670,20 @@ namespace
                 OracleWriteRecord(kOracleLayout, Line);
         }
 
+        // The room the screenshot shows: the last RoomControlDraw's records (PT49).
+        if (!G.RoomRecords.empty())
+        {
+            FOracleJson RoomJ;
+            Head(RoomJ, "roomdump");
+            RoomJ.Uint("dump", DumpId);
+            RoomJ.Str("label", Label.c_str());
+            RoomJ.Uint("drawn", G.RoomFrame);
+            RoomJ.Uint("records", static_cast<unsigned>(G.RoomRecords.size()));
+            OracleWriteRecord(kOracleLayout, RoomJ.Finish());
+            for (std::string const& Line : G.RoomRecords)
+                OracleWriteRecord(kOracleLayout, Line);
+        }
+
         FOracleJson J;
         Head(J, "dump");
         J.Uint("dump", DumpId);
@@ -1032,6 +1068,48 @@ namespace
         return bDown && bUp;
     }
 
+    // The select command (PT10, o1d): the select-target command 0x1c for the object whose
+    // nickname is <nickname> (its id CreateID's) or, as `#<id>`, whose id is <id>, sent through SpaceSendCommand as the contact
+    // list's SelectEntry sends a row's object (HUD_ContactList's SendSelectTarget), for an
+    // object no visible row lists. The note gives the id; "no controller" when the command
+    // was not sent.
+    bool DoSelect(std::string const& Nickname, std::string* Note)
+    {
+        if (Nickname.empty())
+        {
+            *Note = "usage: select <nickname>";
+            return false;
+        }
+        // "#<id>" names an object by its id (a mission's spawned ship has no nickname id).
+        unsigned ObjectId = 0;
+        if (Nickname[0] == '#')
+        {
+            if (!ParseUnsigned(Nickname.substr(1), &ObjectId))
+            {
+                *Note = "bad id";
+                return false;
+            }
+        }
+        else
+        {
+            ObjectId = CreateID(Nickname.c_str());
+        }
+        FSpaceCommand Command = {};
+        Command.Id = 0x1c;
+        Command.ObjectId = ObjectId;
+        Command.SubObjectId = SUBOBJ_ID_NONE;
+        Command.Byte26 = 1;
+        char Text[32];
+        sprintf(Text, "id=%u", Command.ObjectId);
+        *Note = Text;
+        if (!SpaceSendCommand(&Command))
+        {
+            *Note = "no controller";
+            return false;
+        }
+        return true;
+    }
+
     // The fire command (P5.6): a "fire" record of the player's ship as it stands, a "gun"
     // record per gun (its turret joints and barrel 0 in world space), then CliShipFireWeapons
     // with no hardpoint list at the point <distance> (default 1000) ahead of the ship, as the
@@ -1184,6 +1262,19 @@ namespace
             return DoKey(Rest, Note);
         if (Command == "fire")
             return DoFire(Rest, Note);
+        if (Command == "select")
+            return DoSelect(Rest, Note);
+        // Oracle instrumentation (PT10, destroy): the label waits for OracleDestroyPending.
+        if (Command == "destroy")
+        {
+            if (Rest.empty())
+            {
+                *Note = "usage: destroy <label>";
+                return false;
+            }
+            G.PendingDestroys.push_back(Rest);
+            return true;
+        }
         if (Command == "click")
             return DoClick(Rest, Note);
         if (Command == "clickat")
@@ -1747,6 +1838,33 @@ namespace
         Session(J);
     }
 
+    // Oracle instrumentation (PT10, destroy): the labels the `destroy` lines queued, each handed to
+    // Content.dll's export OracleDestroyMissionLabel (found by name, as OracleMissionTrace finds
+    // its export, so the client needs no import of it), then a session `destroy` record of the
+    // label and the number it destroyed; -2 without Content.dll or the export.
+    void OracleDestroyPending()
+    {
+        if (G.PendingDestroys.empty())
+            return;
+        std::vector<std::string> Labels;
+        Labels.swap(G.PendingDestroys);
+        typedef int(__cdecl * FDestroyLabel)(char const*);
+        HMODULE const Content = GetModuleHandleA("Content.dll");
+        FDestroyLabel const DestroyLabel =
+            Content == nullptr
+                ? nullptr
+                : reinterpret_cast<FDestroyLabel>(GetProcAddress(Content, "OracleDestroyMissionLabel"));
+        for (size_t Index = 0; Index < Labels.size(); ++Index)
+        {
+            int const Count = DestroyLabel != nullptr ? DestroyLabel(Labels[Index].c_str()) : -2;
+            FOracleJson J;
+            Head(J, "destroy");
+            J.Str("label", Labels[Index].c_str());
+            J.Int("count", Count);
+            Session(J);
+        }
+    }
+
     // The player engine's cruise state as a frame begins, when it changed (P5.7, D2008):
     // whether the cruise is on (CEEngine +0x54) and the charge time so far (+0x50), the
     // fields HUD_CruiseProgress reads. Nothing without the player's ship or its engine.
@@ -1811,6 +1929,111 @@ namespace
         J.Float("timer_b", Timers[1]);
         J.Bool("dirty", Dirty != 0);
         OracleWriteRecord(kOracleServer, J.Finish());
+    }
+
+    // Every ship's behaviour manager as a frame begins (PT31: which behaviour, directive and
+    // thrusters the NPCs fly with), one "ai" record per ship of the client's ship bucket (1)
+    // with a manager, in id order, into ai.jsonl: every 15 frames, and in between when the
+    // behaviour, the state graph, the directive, the in-sights target, the thrust manager's
+    // flags or the thrusters changed. The fields are OracleAiReadManager's (`ai_in`'s names),
+    // the thrusters whether any thruster is active, the ship's throttle (CShip +0x29c), its
+    // position, get_velocity and get_target's id (0 for none).
+    void OracleAi()
+    {
+        struct FKey
+        {
+            int Behavior;
+            int StateGraph;
+            unsigned int Directive[3];
+            unsigned int InSights;
+            int Thrust;
+            int Thrusters;
+        };
+        struct FRow
+        {
+            unsigned int Id;
+            FKey Key;
+            float Timers[3];
+            float Throttle;
+            float Position[3];
+            float Velocity[3];
+            unsigned int Target;
+        };
+        static std::map<unsigned int, FKey> Last;
+        static FOracleAiManager M;
+        bool const bPeriodic = (G.Frame % 15u) == 0u;
+        std::vector<FRow> Rows;
+        int const Kind = 1;
+        for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+        {
+            CObject* const Object = Go->GetObject();
+            if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+                continue;
+            CShip* const Ship = static_cast<CShip*>(Object);
+            IBehaviorManager const* const Manager = Ship->get_behavior_interface();
+            if (Manager == nullptr || !OracleAiReadManager(Manager, M))
+                continue;
+            FRow Row = {};
+            Row.Id = Go->get_id();
+            Row.Key.Behavior = M.BehaviorIndex;
+            Row.Key.StateGraph = M.StateGraphId;
+            memcpy(Row.Key.Directive, M.Directive, sizeof(Row.Key.Directive));
+            Row.Key.InSights = M.InSightsTargetId;
+            Row.Key.Thrust = M.ThrustFlags;
+            CEquipTraverser Walk(EquipTypeThruster);
+            for (CEquip* Thruster = Ship->EquipManager.Traverse(Walk); Thruster != nullptr;
+                 Thruster = Ship->EquipManager.Traverse(Walk))
+            {
+                if (Thruster->IsActive())
+                {
+                    Row.Key.Thrusters = 1;
+                    break;
+                }
+            }
+            Row.Timers[0] = M.TimerA;
+            Row.Timers[1] = M.TimerB;
+            Row.Timers[2] = M.TimerC;
+            Row.Throttle = Ship->Throttle;
+            Vector const& Position = Ship->get_position();
+            Vector const Velocity = Ship->get_velocity();
+            Row.Position[0] = Position.x;
+            Row.Position[1] = Position.y;
+            Row.Position[2] = Position.z;
+            Row.Velocity[0] = Velocity.x;
+            Row.Velocity[1] = Velocity.y;
+            Row.Velocity[2] = Velocity.z;
+            IObjRW const* const Target = Ship->get_target();
+            Row.Target = Target != nullptr ? Target->get_id() : 0u;
+            Rows.push_back(Row);
+        }
+        std::sort(Rows.begin(), Rows.end(),
+                  [](FRow const& A, FRow const& B) { return A.Id < B.Id; });
+        for (FRow const& Row : Rows)
+        {
+            std::map<unsigned int, FKey>::iterator const It = Last.find(Row.Id);
+            bool const bChanged = It == Last.end() || memcmp(&It->second, &Row.Key, sizeof(FKey)) != 0;
+            if (!bChanged && !bPeriodic)
+                continue;
+            Last[Row.Id] = Row.Key;
+            FOracleJson J;
+            Head(J, "ai");
+            J.Uint("id", Row.Id);
+            J.Int("behavior", Row.Key.Behavior);
+            J.Int("state_graph", Row.Key.StateGraph);
+            J.BeginArray("directive");
+            for (unsigned int Word : Row.Key.Directive)
+                J.Uint(nullptr, Word);
+            J.EndArray();
+            J.Uint("in_sights", Row.Key.InSights);
+            J.Int("thrust", Row.Key.Thrust);
+            J.Bool("thrusters", Row.Key.Thrusters != 0);
+            J.Float("throttle", Row.Throttle);
+            J.FloatArray("timers", Row.Timers, 3);
+            J.FloatArray("pos", Row.Position, 3);
+            J.FloatArray("vel", Row.Velocity, 3);
+            J.Uint("target", Row.Target);
+            OracleWriteRecord(kOracleAi, J.Finish());
+        }
     }
 
     // The fade to black as a frame begins, when it changed (the owner's black screen after
@@ -1905,6 +2128,7 @@ void OracleFrameTick()
     OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
+    OracleAi();          // every ship's behaviour manager (PT31)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
@@ -1915,6 +2139,7 @@ void OracleFrameTick()
         Dump(Label, true, true, "screen");
     }
     RunScript();
+    OracleDestroyPending(); // Oracle instrumentation (PT10, destroy): after the frame's lines
 }
 
 void OracleNoteScreen(char const* Kind, unsigned Id)
@@ -2195,10 +2420,60 @@ void OracleWriteRecord(EOracleStream Stream, std::string const& Line)
     LeaveCriticalSection(&G.Lock);
 }
 
+namespace
+{
+    // PT47: one "pfxdraw" record per particle draw (oracle_particlefx.h), into the scene's
+    // records the next dump writes: the context, the primitive, the counts, the diffuse sums
+    // (alpha, red, green, blue), the positions' bounds and the three blend states.
+    void __cdecl OracleParticleDraw(FParticleFxOracleDraw const* D)
+    {
+        // A space scene's draws only (OracleSceneBegin this frame), as the port drains them.
+        if (!G.bActive || G.SceneFrame != G.Frame)
+            return;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "pfxdraw");
+        J.Uint("context", D->Context);
+        J.Uint("prim", D->Prim);
+        J.Uint("verts", D->VertCount);
+        J.Uint("indices", D->IndexCount);
+        J.BeginArray("sums");
+        for (unsigned Index = 0; Index < 4; ++Index)
+            J.Uint(nullptr, D->Sums[Index]);
+        J.EndArray();
+        J.FloatArray("min", D->Min, 3);
+        J.FloatArray("max", D->Max, 3);
+        J.BeginArray("states");
+        for (unsigned Index = 0; Index < 3; ++Index)
+            J.Int(nullptr, D->States[Index]);
+        J.EndArray();
+        OracleSceneRecord(J.Finish());
+    }
+
+    // The hook is set once particlefx.dll is loaded, at the first space scene after it. Its
+    // draws read the context's vertices and three render states, nothing else.
+    void OracleInstallParticleDrawHook()
+    {
+        static bool bInstalled = false;
+        if (bInstalled)
+            return;
+        HMODULE const Module = GetModuleHandleA("particlefx.dll");
+        if (Module == nullptr)
+            return;
+        FParticleFxOracleSetDrawHook const Set = reinterpret_cast<FParticleFxOracleSetDrawHook>(
+            GetProcAddress(Module, PARTICLEFX_ORACLE_SET_DRAW_HOOK));
+        if (Set == nullptr)
+            return;
+        Set(&OracleParticleDraw);
+        bInstalled = true;
+    }
+}
+
 void OracleSceneBegin()
 {
     if (!G.bActive)
         return;
+    OracleInstallParticleDrawHook();
     G.SceneRecords.clear();
     G.SceneFrame = G.Frame;
 }
@@ -2208,6 +2483,21 @@ void OracleSceneRecord(std::string const& Line)
     if (!G.bActive)
         return;
     G.SceneRecords.push_back(Line);
+}
+
+void OracleRoomBegin()
+{
+    if (!G.bActive)
+        return;
+    G.RoomRecords.clear();
+    G.RoomFrame = G.Frame;
+}
+
+void OracleRoomRecord(std::string const& Line)
+{
+    if (!G.bActive)
+        return;
+    G.RoomRecords.push_back(Line);
 }
 
 unsigned OracleFrameNumber()

@@ -1438,10 +1438,21 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             dock_target
         } else if current == ids::FORMATION {
             proximity = true;
-            // The leader's own dock target (single player) or target
-            // (multiplayer) through the formation block's current leader: the
-            // other manager's dock behaviour is not reachable here, so none.
-            None
+            // Single player: the dock target of the formation block's current
+            // leader's own manager, when it runs its dock behaviour.
+            // Multiplayer asks the leader for its target when its behaviour
+            // is the dock's; the dedicated server's world answers no
+            // manager, so none.
+            if world.single_player() {
+                self.state
+                    .sys
+                    .formation
+                    .current_leader(&*world)
+                    .and_then(|id| world.handle_of(id))
+                    .and_then(|h| world.manager_dock_target_of(h))
+            } else {
+                None
+            }
         } else {
             None
         };

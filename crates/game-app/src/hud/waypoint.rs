@@ -557,11 +557,9 @@ impl WaypointHost for WorldWaypointHost<'_> {
     }
 }
 
-/// The waypoint's part of the HUD's render: the reset's hook
-/// (`HudWaypointOnPlayerWaypointsCleared`) when the list was emptied, the
-/// contact list's waypoint row clicks (`HudWaypointSelectPlayerWaypoint`,
-/// `HudWaypointSelectBestPath`), then `HUD_Waypoint::Render`.
-pub fn render(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost, dt: f32, cleared: bool) {
+/// The contact list's waypoint row clicks (`HudWaypointSelectPlayerWaypoint`,
+/// `HudWaypointSelectBestPath`), in order, on the waypoint element.
+fn select_rows(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost) {
     let selects = ui
         .find_by_name(super::contact_list::NAME)
         .map(|w| super::contact_list::take_waypoint_selections(ui, w))
@@ -569,9 +567,6 @@ pub fn render(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost, dt: f32,
     let Some(w) = ui.widget_mut::<HudWaypoint>(window) else {
         return;
     };
-    if cleared {
-        w.on_player_waypoints_cleared(host);
-    }
     for (kind, index) in selects {
         if kind == 4 {
             w.select_player_waypoint(host, index);
@@ -579,6 +574,35 @@ pub fn render(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost, dt: f32,
             w.select_best_path(host, index);
         }
     }
+}
+
+/// The contact list's waypoint row clicks applied with the frame's
+/// commands, before the maneuver bar's (`hud::apply_commands`): the
+/// reference's `SelectEntry` calls `HudWaypointSelectBestPath` and
+/// `HudWaypointSelectPlayerWaypoint` inside the click, and their
+/// `SendTargetCommand` targets the waypoint's object at once, so a goto
+/// the same frame flies to it (o1b's Mission Waypoint goto, PT65).
+pub fn apply_row_selections(ui: &mut Ui, host: &mut dyn WaypointHost) {
+    let window = ui
+        .registered()
+        .find(|&id| ui.widget::<HudWaypoint>(id).is_some());
+    if let Some(window) = window {
+        select_rows(ui, window, host);
+    }
+}
+
+/// The waypoint's part of the HUD's render: the reset's hook
+/// (`HudWaypointOnPlayerWaypointsCleared`) when the list was emptied, the
+/// contact list's waypoint row clicks the frame's commands left, then
+/// `HUD_Waypoint::Render`.
+pub fn render(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost, dt: f32, cleared: bool) {
+    if cleared && let Some(w) = ui.widget_mut::<HudWaypoint>(window) {
+        w.on_player_waypoints_cleared(host);
+    }
+    select_rows(ui, window, host);
+    let Some(w) = ui.widget_mut::<HudWaypoint>(window) else {
+        return;
+    };
     w.render(host, dt);
 }
 
@@ -894,6 +918,45 @@ mod tests {
             id: -1,
             ..HudWaypoint::default()
         }
+    }
+
+    #[test]
+    fn a_best_path_row_targets_its_object_with_the_frames_commands() {
+        // o1b (PT65): the contact list's Mission Waypoint row clicked, then
+        // the goto in the same frame. The row's object is targeted when
+        // the frame's commands are applied, not at the render after them.
+        let (mut ui, _window) = make(true);
+        let list = ui.alloc(Some(Box::new(
+            super::super::contact_list::HudContactList::default(),
+        )));
+        ui.node_mut(list)
+            .unwrap()
+            .set_name(Some(super::super::contact_list::NAME));
+        ui.register(list);
+        ui.widget_mut::<super::super::contact_list::HudContactList>(list)
+            .unwrap()
+            .pending_waypoints = vec![(3, 0)];
+        let mut host = Mock {
+            player: Some(Vector::ZERO),
+            best: vec![(Some((Vector::new(500.0, 0.0, 0.0), 1)), Some(55))],
+            system: 1,
+            ..Mock::default()
+        };
+        apply_row_selections(&mut ui, &mut host);
+        assert_eq!(host.log, ["target 55"]);
+        assert_eq!(host.target, Some(55));
+        // The render after finds the row taken.
+        host.log.clear();
+        let window = ui
+            .registered()
+            .find(|&id| ui.widget::<HudWaypoint>(id).is_some())
+            .unwrap();
+        render(&mut ui, window, &mut host, 0.0, false);
+        assert!(
+            !host.log.iter().any(|l| l.starts_with("target")),
+            "{:?}",
+            host.log
+        );
     }
 
     #[test]

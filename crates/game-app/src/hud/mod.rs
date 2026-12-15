@@ -711,10 +711,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             }
             _ => None,
         };
-        // `SyncPlayerTarget`: a target without a client object is lost.
+        // `SyncPlayerTarget`'s and `HudTarget::Update`'s client objects.
         let target = target.map(|t| {
             t.map(|mut view| {
-                view.lost = player.objects.is_some_and(|o| o.find(view.id, 0).is_none());
+                sync_target_objects(&mut view, player.objects);
                 view
             })
         });
@@ -796,6 +796,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 ..contact_list::rebuild::WaypointTargets::default()
             },
         };
+        let route_generation = nav.as_ref().map(|n| n.best_paths.route_generation);
         let nav = nav.as_mut();
         let world = player.world.as_deref_mut();
         contact_list::prepare(
@@ -805,6 +806,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             single_player,
             ids,
             targets,
+            route_generation,
             || match world {
                 Some(world) => {
                     let contacts = contact_list::source::WorldContacts::read(
@@ -855,7 +857,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
     }
     // `HudCommIsWatchedObjectId`'s speakers, which the targetable objects'
     // marks read.
-    let comm_watched = window(receiver::SECTION)
+    // The receiver's window is a nameless root, found by its widget as the
+    // comm's update finds it: its HUD item's name is `RadioReceiver`, not
+    // the section's (PT51).
+    let comm_watched = receiver::find(ui)
         .and_then(|w| ui.widget::<receiver::HudReceiver>(w))
         .map_or([0; 2], |r| r.slots.watched_ids());
     if let Some(t) = window(targetable_objects::SECTION)
@@ -886,6 +891,39 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
 /// commands' launchers into `client.fires`. The client serves them as
 /// each handler returns (`ClientRequest::HudPanelCommands`, decision O70,
 /// D1287, D2002); [`apply_commands`] takes what the panels' updates left.
+/// The maneuver bar's `OnResult` for the answers the delivery held
+/// ([`maneuver_input::apply_answers`]), run on the bar's state where the
+/// reference's RPC pump runs it: inside the delivery of the frame's
+/// `TickLocalServer`, so its `SetManeuver` reaches the server in that
+/// tick. Nothing without the bar or answers.
+pub fn apply_request_answers(
+    ui: &mut Ui,
+    world: &mut game_sim::object::World,
+    ship: Option<game_sim::object::ObjHandle>,
+    hud_request: &mut maneuver_input::HudRequestSlot,
+) -> Vec<game_sim::protocol::ToServer> {
+    if hud_request.answers.is_empty() {
+        return Vec::new();
+    }
+    let Some(node) = ui.find_by_name(maneuvers::NAME) else {
+        return Vec::new();
+    };
+    let Some(mut state) = ui
+        .widget_mut::<maneuvers::HudManeuvers>(node)
+        .map(|b| b.bar_state())
+    else {
+        return Vec::new();
+    };
+    let packets = maneuver_input::apply_answers(world, ship, &mut state, hud_request);
+    if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+        b.set_bar_state(&state);
+    }
+    packets
+        .into_iter()
+        .map(game_sim::protocol::ToServer::Client)
+        .collect()
+}
+
 pub fn apply_panel_commands(
     ui: &mut Ui,
     world: &mut game_sim::object::World,
@@ -1198,9 +1236,11 @@ pub fn apply_panel_commands(
 /// the order the panels took them: the target panel's clear, the status
 /// panel's ship commands (the afterburner, the flight toggles, the weapon
 /// groups and the launcher toggles), the target panel's sub-target and
-/// enemy commands, and the contact list's selected row (`SendSelectTarget`,
+/// enemy commands, the contact list's selected row (`SendSelectTarget`,
 /// the select-target command 0x1c that the ship's `Slot1cc` turns into
-/// `SetTargetWithGuns`). Answers the packets for the server, in order. The
+/// `SetTargetWithGuns`) and a click's pick, then the maneuver bar's
+/// commands, which read the target the click just set (PT38). Answers the
+/// packets for the server, in order. The
 /// camera's command slots (`HandleCommand70`, `HandleCommand74`), which
 /// take none of these commands, are not asked (D2003).
 pub fn apply_commands(
@@ -1232,35 +1272,10 @@ pub fn apply_commands(
     );
     // `ShouldSkipLocalServerTick`: the ship ignores the space commands.
     let paused = ui.services.skip_local_server_tick();
-    // The maneuver bar's commands and its throttle ramp, queued by its
-    // handler and applied here after the dispatch (D2005), after the
-    // panels' leftovers.
-    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
-        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
-        Some((
-            n,
-            std::mem::take(&mut b.pending),
-            b.throttle_rate,
-            b.bar_state(),
-        ))
-    });
-    if let Some((node, commands, rate, mut state)) = bar {
-        let frame_time = ui.frame_time;
-        let packets = maneuver_input::apply(
-            world,
-            ship,
-            &mut state,
-            &commands,
-            rate,
-            frame_time,
-            client.voices,
-            client.hud_request,
-        );
-        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
-            b.set_bar_state(&state);
-        }
-        out.extend(packets.into_iter().map(ToServer::Client));
-    }
+    // PT38: the contact list's row and a click's pick select the target
+    // before the maneuver bar's commands act, as the reference's click
+    // sends `SendSelectTarget` at once: a formation the same frame forms
+    // on the row just clicked.
     let selection = ui
         .find_by_name(contact_list::NAME)
         .and_then(|list| contact_list::take_selection(ui, list));
@@ -1291,6 +1306,35 @@ pub fn apply_commands(
             crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
         ));
     }
+    // The maneuver bar's commands and its throttle ramp, queued by its
+    // handler and applied here after the dispatch (D2005), after the
+    // panels' leftovers.
+    let bar = ui.find_by_name(maneuvers::NAME).and_then(|n| {
+        let b = ui.widget_mut::<maneuvers::HudManeuvers>(n)?;
+        Some((
+            n,
+            std::mem::take(&mut b.pending),
+            b.throttle_rate,
+            b.bar_state(),
+        ))
+    });
+    if let Some((node, commands, rate, mut state)) = bar {
+        let frame_time = ui.frame_time;
+        let packets = maneuver_input::apply(
+            world,
+            ship,
+            &mut state,
+            &commands,
+            rate,
+            frame_time,
+            client.voices,
+            client.hud_request,
+        );
+        if let Some(b) = ui.widget_mut::<maneuvers::HudManeuvers>(node) {
+            b.set_bar_state(&state);
+        }
+        out.extend(packets.into_iter().map(ToServer::Client));
+    }
     // The target panel's update's clear of a target cloaked or beyond 10 km
     // (`HudTarget::Update`'s `ClearTargetOf`), made after the commands its
     // frame's input gave, as the reference's update follows their
@@ -1316,6 +1360,23 @@ pub fn apply_commands(
         common(&mut out, CommonMessage::SetTarget(p));
     }
     out
+}
+
+/// The client objects' part of the target panel's view: `SyncPlayerTarget`
+/// loses a target without a client object (`ClientObjDb_FindObject(id,
+/// 0)`), and `HudTarget::Update`'s cloak and 10 km clear looks the target
+/// up among the client's ships (`ClientObjDb_FindObject(id, 1)`,
+/// `hud_target_panel.cpp:1199`): any other target, a solar's or a loot's,
+/// is never cleared by it (PT78).
+pub(crate) fn sync_target_objects(
+    view: &mut target::TargetView,
+    objects: Option<&crate::objects::ClientObjects>,
+) {
+    view.lost = objects.is_some_and(|o| o.find(view.id, 0).is_none());
+    if !objects.is_some_and(|o| o.find(view.id, 1).is_some()) {
+        view.cloaked = false;
+        view.far = false;
+    }
 }
 
 /// What the client hands [`apply_commands`] of the player: the weapon

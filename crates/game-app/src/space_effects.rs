@@ -83,6 +83,9 @@ pub struct SpaceEffects {
     /// Their `DrawBillboard` alpha and scale
     /// ([`crate::space_scene::SpaceScene::star_factors`]).
     pub star_factors: (f32, f32),
+    /// The nebulae's exteriors drawn this frame, for the oracle's
+    /// `nebext` records; `None` outside an oracle run.
+    pub exterior_notes: Option<Vec<crate::environment::exterior::ExteriorNote>>,
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -93,6 +96,9 @@ pub struct SpaceEffects {
     /// The running lights ([`crate::equip_light`]), in the order they were
     /// made.
     pub equip_lights: Vec<crate::equip_light::EquipLight>,
+    /// The oracle's `eqflare` records of the flares drawn this frame
+    /// (`None` outside the oracle mode).
+    pub flare_notes: Option<Vec<crate::equip_light::FlareNote>>,
     /// The light archetypes' companions.
     pub light_db: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// The objects whose effect lists the frame swept (drawn this frame).
@@ -157,7 +163,10 @@ impl SpaceEffects {
     /// The lists of objects that are gone (`live` answers false) are
     /// cleared (`~FClientGameobj`'s `CliEffectListClear(list, none)`: every
     /// node stopped and released) and dropped. An effect on an instance of
-    /// an object the world no longer has is detached first (D1416).
+    /// an object the world no longer has is detached first (D1416). So is
+    /// any other effect left on an instance of a gone object, such as a
+    /// splash one-shot (`CliCreateEffectOneShot` on the struck object, in
+    /// no list), whose freeze would otherwise find no object (D1404).
     pub fn prune_object_lists(
         &mut self,
         live: &dyn Fn(u32) -> bool,
@@ -172,6 +181,41 @@ impl SpaceEffects {
             .collect();
         for watch in gone {
             self.clear_object_list(watch, host, fx);
+        }
+        self.detach_orphans(host);
+    }
+
+    /// The effects left on an instance whose object the world no longer
+    /// has, whether or not the client still holds its record (a munition
+    /// the world ended on its hit lives a frame longer as a client object,
+    /// PT80), are put in the world where the last walk saw them (D1416):
+    /// their freeze would find no object (D1404). The reference's watcher
+    /// is the client object, which keeps its instance until it goes.
+    pub fn detach_orphans(&mut self, host: &dyn EffectHost) {
+        let orphaned = |base: &neuron_client::render::effects::set::EffectBase| {
+            base.instance != -1 && base.watch.is_some() && !base.watching(host)
+        };
+        let particles: Vec<_> = self
+            .particles
+            .iter()
+            .filter(|(_, p)| orphaned(&p.base))
+            .map(|(id, _)| id)
+            .collect();
+        for id in particles {
+            if let Some(p) = self.particles.get_mut(id) {
+                p.base.detach_at_last_world();
+            }
+        }
+        let beams: Vec<_> = self
+            .beams
+            .iter()
+            .filter(|(_, b)| orphaned(&b.base))
+            .map(|(id, _)| id)
+            .collect();
+        for id in beams {
+            if let Some(b) = self.beams.get_mut(id) {
+                b.base.detach_at_last_world();
+            }
         }
     }
 
@@ -268,6 +312,9 @@ pub struct FieldFrame {
     pub options: crate::environment::fields::FieldOptions,
     /// The camera's position.
     pub camera: Vector,
+    /// The nebulae `SelectFieldControllers` queued for the far pass
+    /// (`PushNebulaZItem`), with their scores.
+    pub queue: Vec<(f32, usize)>,
 }
 
 /// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
@@ -376,11 +423,13 @@ impl Default for SpaceEffects {
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
+            exterior_notes: None,
             star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),
             sun_inputs: SunInputs::default(),
             equip_lights: Vec::new(),
+            flare_notes: None,
             light_db: None,
             swept: Vec::new(),
             player: None,
@@ -624,7 +673,7 @@ impl SpaceEffects {
                 })
                 .unwrap_or(Transform::IDENTITY);
             let world = neuron_core::math::mul_transform(&parent, &light.local);
-            batches.extend(light.flare(&world, scene.camera(), shine));
+            batches.extend(light.flare(&world, scene.camera(), shine, self.flare_notes.as_mut()));
         }
         if !batches.is_empty() {
             scene.draw_screen_batches(&batches);
@@ -680,6 +729,102 @@ impl SpaceEffects {
     }
 }
 
+impl SpaceEffects {
+    /// The nebulae's exteriors (D1724): the far pass's nebulae, farthest
+    /// first (`SortBucketNodes`' descending scores), then the field
+    /// controller unless it fully encloses the camera, each drawn as
+    /// `FZItemNebula::Draw` draws it: `DrawFogShell`'s fill sheets
+    /// (`NebulaUpdateBoltCamera`), then `DrawBoltsPass`' exterior
+    /// billboards (`NebulaDrawBolts`), both only before the camera is fully
+    /// inside the fog. The quads go to the backdrop pass as fans.
+    pub fn exterior_fans(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<SceneFan> {
+        use crate::environment::exterior::{ExteriorNote, NebulaExterior};
+        let Some(frame) = self.field_frame.as_ref() else {
+            return Vec::new();
+        };
+        if !frame.options.effects || !frame.options.nebula {
+            return Vec::new();
+        }
+        let mut queue = frame.queue.clone();
+        queue.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut order: Vec<usize> = queue.into_iter().map(|(_, i)| i).collect();
+        if frame.fields.enclosure != 2
+            && let Some(c) = frame.fields.controller
+        {
+            order.push(c);
+        }
+        let block = camera.orientation_block();
+        let cam_t = neuron_core::math::Transform::from_words(block);
+        let cam = [block[9], block[10], block[11]];
+        let mut notes = Vec::new();
+        let mut quads = Vec::new();
+        for i in order {
+            let Some(n) = frame.nebulae.get(i) else {
+                continue;
+            };
+            let Some(x) = n.exterior.as_ref() else {
+                continue;
+            };
+            let (shapes, fill) = n
+                .exterior_shapes
+                .as_ref()
+                .map_or((&[][..], None), |(s, f)| (s.as_slice(), *f));
+            // `DrawFogShell`: only before the camera is fully inside.
+            let faces = if n.fog_amount < 1.0 {
+                let (sheets, faces) = NebulaExterior::sheets(&n.zone, cam, n.fog_color, fill);
+                quads.extend(sheets);
+                faces
+            } else {
+                None
+            };
+            // `NebulaDrawBolts` classifies the zone only with anchors and
+            // before the camera is fully inside.
+            let in_view = !x.anchors.is_empty() && n.fog_amount < 1.0 && {
+                let centre = neuron_core::math::inverse_transform(&cam_t, n.zone.pos);
+                camera.classify_sphere([centre.x, centre.y, centre.z], n.zone.radius()) >= 3
+            };
+            let mut note = ExteriorNote {
+                zone: n.zone.nickname,
+                fade: n.fog_amount,
+                sheets: faces,
+                in_view,
+                bolts: Vec::new(),
+            };
+            let fog_span = n.fog_near_now - n.fog_near;
+            quads.extend(x.bolts(
+                &n.zone,
+                &cam_t,
+                n.fog_amount,
+                fog_span,
+                in_view,
+                &|j| shapes.get(j).copied().flatten(),
+                Some(&mut note),
+            ));
+            notes.push(note);
+        }
+        if let Some(out) = self.exterior_notes.as_mut() {
+            *out = notes;
+        }
+        quads
+            .into_iter()
+            .map(|q| SceneFan {
+                texture: q.texture,
+                blend: q.blend,
+                vertices: (0..4)
+                    .map(|k| neuron_client::engine::FanVertex {
+                        position: q.corners[k],
+                        color: q.color,
+                        uv: q.uvs[k],
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     /// Without the client's objects every effect stands free.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
@@ -689,7 +834,9 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        self.star_fans(camera)
+        let mut fans = self.star_fans(camera);
+        fans.extend(self.exterior_fans(camera));
+        fans
     }
 }
 
@@ -716,7 +863,9 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        self.effects.star_fans(camera)
+        let mut fans = self.effects.star_fans(camera);
+        fans.extend(self.effects.exterior_fans(camera));
+        fans
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
@@ -844,10 +993,14 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        match self {
-            Frame::Free(effects) => effects.star_fans(camera),
-            Frame::Objects(space) => space.effects.star_fans(camera),
-        }
+        // The suns' billboards, then the nebulae's exteriors (D1724).
+        let effects = match self {
+            Frame::Free(effects) => &mut **effects,
+            Frame::Objects(space) => &mut *space.effects,
+        };
+        let mut fans = effects.star_fans(camera);
+        fans.extend(effects.exterior_fans(camera));
+        fans
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         match self {
@@ -1064,6 +1217,157 @@ impl crate::environment::dust::DustEffects for DustFx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D1724: the run loop's frame draws the nebulae's exteriors in its
+    /// backdrop pass, as the space state's own effects do: the field
+    /// controller's fill sheets and its `nebext` note, with the second
+    /// sheet's alpha the refined `FaceB`, unclamped above 1.
+    #[test]
+    fn the_run_loops_frame_draws_the_nebula_exteriors() {
+        use crate::environment::exterior::{ExteriorShape, NebulaExterior};
+        use neuron_client::render::ff::device::RecordingBackend;
+        let mut zone = game_sim::data::zone::Zone::new(1);
+        zone.nickname = 7;
+        zone.pos = Vector {
+            x: 0.0,
+            y: 0.0,
+            z: -5000.0,
+        };
+        zone.size = Vector {
+            x: 1000.0,
+            y: 1000.0,
+            z: 1000.0,
+        };
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_amount = 0.0;
+        n.exterior = Some(NebulaExterior::new(
+            Vec::new(),
+            crate::environment::nebula::Exterior::default(),
+            0.0,
+        ));
+        let fill = ExteriorShape {
+            texture: 1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            has_alpha: true,
+        };
+        n.exterior_shapes = Some((Vec::new(), Some(fill)));
+        let mut effects = SpaceEffects::default();
+        effects.field_frame = Some(FieldFrame {
+            nebulae: vec![n],
+            fields: crate::environment::fields::SpaceFields {
+                controller: Some(0),
+                ..Default::default()
+            },
+            options: crate::environment::fields::FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        });
+        effects.exterior_notes = Some(Vec::new());
+        let mut camera = crate::cameras::StillCamera::new((640, 480));
+        let fans = SceneEffects::<RecordingBackend>::backdrop_fans(
+            &mut Frame::Free(&mut effects),
+            &mut camera,
+        );
+        assert_eq!(fans.len(), 2, "both sheets");
+        let notes = effects.exterior_notes.take().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].zone, 7);
+        // `FaceA` from the fast inverse square root's look (not quite on
+        // the axis), `FaceB` refined above 1.
+        let [face_a, face_b] = notes[0].sheets.unwrap();
+        assert!(face_a > 0.0 && face_a < 1.0, "{face_a}");
+        assert_eq!(face_b, 4.0);
+        assert!(!notes[0].in_view, "no anchors");
+    }
+
+    /// A host whose objects are all gone.
+    struct NoObjects;
+
+    impl EffectHost for NoObjects {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, _watch: u32) -> bool {
+            false
+        }
+    }
+
+    /// A host that has the object `.0` and no other.
+    struct Watching(u32);
+
+    impl EffectHost for Watching {
+        fn instance_transform(&self, _instance: i32) -> Transform {
+            Transform::IDENTITY
+        }
+        fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+            None
+        }
+        fn watched(&self, watch: u32) -> bool {
+            watch == self.0
+        }
+    }
+
+    /// D1416: a one-shot left on an instance of an object that is gone (no
+    /// list holds it, as a splash on a struck missile) is put in the world
+    /// where the last walk saw it, so its freeze finds no instance; an
+    /// effect watching a live record is left alone.
+    #[test]
+    fn a_gone_objects_one_shot_is_put_in_the_world() {
+        let mut effects = SpaceEffects::default();
+        let mut orphan = ParticleEffect::new(13);
+        let seen = Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            Vector::new(1.0, 2.0, 3.0),
+        );
+        orphan.base.attach(Some(338), 2110, Transform::IDENTITY);
+        orphan.base.last_world = Some(seen);
+        let orphan = effects.particles.insert(orphan);
+        let mut kept = ParticleEffect::new(13);
+        kept.base.attach(Some(7), 12, Transform::IDENTITY);
+        let kept = effects.particles.insert(kept);
+        effects.prune_object_lists(&|w| w == 7, &Watching(7), &mut crate::fx_host::no_fx());
+        let base = &effects.particles.get(orphan).expect("the one-shot").base;
+        assert_eq!((base.instance, base.watch), (-1, None));
+        assert_eq!(base.local.translation, seen.translation);
+        let base = &effects.particles.get(kept).expect("the live one").base;
+        assert_eq!((base.instance, base.watch), (12, Some(7)));
+        // Its freeze now finds nothing to recurse on.
+        effects
+            .particles
+            .get_mut(orphan)
+            .expect("the one-shot")
+            .base
+            .freeze_to_world(&NoObjects);
+    }
+
+    /// PT80: an effect on an instance whose client record is still held
+    /// while the world no longer has its object (a munition ended on its
+    /// hit) is put in the world as well, so the walk's freeze of the
+    /// effect once it is out of view finds no gone object (D1404).
+    #[test]
+    fn a_held_records_gone_object_frees_its_effects() {
+        let mut effects = SpaceEffects::default();
+        let mut effect = ParticleEffect::new(13);
+        let seen = Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            Vector::new(4.0, 5.0, 6.0),
+        );
+        effect.base.attach(Some(394), 2286, Transform::IDENTITY);
+        effect.base.last_world = Some(seen);
+        let id = effects.particles.insert(effect);
+        // The record 394 is live, but the world has no object for it.
+        effects.prune_object_lists(&|w| w == 394, &NoObjects, &mut crate::fx_host::no_fx());
+        let base = &mut effects.particles.get_mut(id).expect("the effect").base;
+        assert_eq!((base.instance, base.watch), (-1, None));
+        assert_eq!(base.local.translation, seen.translation);
+        base.freeze_to_world(&NoObjects);
+    }
 
     #[test]
     fn the_walk_reads_the_type_table() {
