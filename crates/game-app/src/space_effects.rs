@@ -248,6 +248,27 @@ impl SpaceEffects {
             }
         }
         list.clear(None, self, host, fx);
+        // The effects the object holds outside its list (an engine
+        // nozzle's flame and cruise effects, which `~FCliEngineEquipFx`
+        // kills before the base destructor runs): put in the world at the
+        // pose they have while the object is still there, so their kill
+        // when the wrapper ends finds them there.
+        let watched = host.watched(watch);
+        let held: Vec<_> = self
+            .particles
+            .iter()
+            .filter(|(_, p)| p.base.watch == Some(watch) && p.base.instance != -1)
+            .map(|(id, _)| id)
+            .collect();
+        for id in held {
+            if let Some(p) = self.particles.get_mut(id) {
+                if watched {
+                    p.base.freeze_to_world(host);
+                } else {
+                    p.base.detach_at_last_world();
+                }
+            }
+        }
     }
 }
 
