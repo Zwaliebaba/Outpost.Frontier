@@ -93,13 +93,32 @@ impl World {
             .iter()
             .map(|n| self.anim_duration(&path, n).map(Playback::new))
             .collect();
+        // The same scripts in the animation mixer, on the object's
+        // instance, so that their channels move the parts (D182).
+        let root = self.objects.get(h).and_then(|o| o.engine.instance);
+        let script = if names.iter().any(|n| !n.is_empty()) && root.is_some() {
+            self.anim_script(&path)
+        } else {
+            None
+        };
+        let mixers: Vec<Option<u32>> = names
+            .iter()
+            .map(|n| {
+                let script = script.as_ref().filter(|_| !n.is_empty())?;
+                self.animation
+                    .play_script(&self.scene, script, root, n, 0, 0)
+            })
+            .collect();
         if let Some(eq) = self
             .objects
             .get_mut(h)
             .and_then(|o| o.equipped.as_deref_mut())
         {
-            for (point, playback) in eq.docking_points.iter_mut().zip(playbacks) {
+            for ((point, playback), mixer) in
+                eq.docking_points.iter_mut().zip(playbacks).zip(mixers)
+            {
                 point.playback = playback;
+                point.mixer = mixer;
             }
         }
         let name = match kind {
@@ -259,6 +278,7 @@ impl World {
             return;
         };
         let mut added = Vec::new();
+        let mut mixed = Vec::new();
         for (index, point) in eq.docking_points.iter_mut().enumerate() {
             let Some(playback) = point.playback.as_mut() else {
                 continue;
@@ -276,10 +296,32 @@ impl World {
                 if add {
                     added.push(index);
                 }
+                if let Some(id) = point.mixer {
+                    mixed.push((id, reverse, start, add));
+                }
             }
         }
         for index in added {
             self.register_playback(h, AnimKind::Dock(index));
+        }
+        // `EvalPlayback(channel, reverse, start, 1, 0, 1, 1, 0)` and
+        // `AnimDB::Add` on the mixer's playback: its channels move the
+        // parts, and Phases D and E the free parts' golems (D182).
+        for (id, reverse, start, add) in mixed {
+            self.animation.eval_playback(
+                &self.scene,
+                id,
+                u32::from(reverse),
+                start,
+                1.0,
+                0.0,
+                1.0,
+                1.0,
+                None,
+            );
+            if add {
+                self.ambient_add(h, id);
+            }
         }
     }
 

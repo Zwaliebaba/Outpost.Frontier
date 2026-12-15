@@ -202,21 +202,34 @@ impl<'a, W: AiEnv + ?Sized> Cx<'a, W> {
 
     /// Runs `f` on the manager's behaviour `index` with this tick's world
     /// and state; `None` outside the manager or for an index outside the
-    /// table.
+    /// table. The called behaviour reaches the others in turn (its own
+    /// entry holds a stand-in meanwhile).
     pub fn with_peer<T>(
         &mut self,
         index: i32,
         f: impl FnOnce(&mut dyn Behavior<W>, &mut Cx<'_, W>) -> T,
     ) -> Option<T> {
         let peers = self.peers.as_deref_mut()?;
-        let b = peers.get_mut(usize::try_from(index).ok()?)?;
-        let mut cx = Cx {
-            world: &mut *self.world,
-            ship: self.ship,
-            state: &mut *self.state,
-            peers: None,
+        let i = usize::try_from(index).ok().filter(|&i| i < peers.len())?;
+        // The peer leaves the table for the call, as the manager's own
+        // dispatch does, so that it can reach the others in turn: the
+        // follower's dock delegate drives the manager's goto behaviour
+        // (`BaseFollowerBehavior::DockDelegate`, `DockBehavior`'s approach).
+        let mut b = std::mem::replace(
+            &mut peers[i],
+            Box::new(super::behaviors::UnportedBehavior::new(-1)),
+        );
+        let out = {
+            let mut cx = Cx {
+                world: &mut *self.world,
+                ship: self.ship,
+                state: &mut *self.state,
+                peers: Some(&mut *peers),
+            };
+            f(&mut *b, &mut cx)
         };
-        Some(f(&mut **b, &mut cx))
+        peers[i] = b;
+        Some(out)
     }
 
     /// The content-callback report of `IBehaviorManager::NotifyFollowEvent`,

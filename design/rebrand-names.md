@@ -30,6 +30,7 @@ but only in its text files:
 | same | SOUND templates `VoiceProfile_$BGCS_Trent_*`, `VoiceProfile_GCS_Trent_*` | voice messages of `rellan_voice` in `AUDIO/voices_recognizable.ini` | Renamed |
 | same | SOUND templates `dx_s*_Trent` | sound nicknames `dx_s*_Rellan` in `AUDIO/story_sounds.ini` | Renamed |
 | `Server/server_pub.cpp`, `SetRellan` | `CreateID("trent")` (`0xb8249f07`) | costume nickname `rellan` | Now `CreateID("rellan")` (`0x960dd804`) |
+| `AUDIO/trent_voice.utf` (226 entries) | archive name and the entries' message hashes (`DX_M01_0110_TRENT`) | voice profile `rellan_voice` in `AUDIO/voices_recognizable.ini` (`audio\<nickname>.utf`) and its renamed messages (`DX_M01_0110_RELLAN`) | Renamed to `rellan_voice.utf`, the entry names rewritten in place (O74, PT58) |
 
 Before the rename none of the 916 costume and sound templates naming the
 player character resolved; after it, 914 do. The two left

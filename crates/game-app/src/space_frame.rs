@@ -155,6 +155,7 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
                 ship,
                 entrance,
                 exit,
+                ..
             } => out.push(ToServer::Common(CommonMessage::StopTradeLane(
                 StopTradeLane {
                     ship_id: id(ship),
@@ -475,6 +476,7 @@ mod tests {
                 ship: h,
                 entrance: r1,
                 exit: r2,
+                restore_throttle: true,
             },
             ServerRequest::Cancel {
                 ship: h,

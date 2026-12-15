@@ -847,14 +847,14 @@ impl Deformable {
         self.pose(None, None, Some(y));
     }
 
-    /// `GetHardpointXform(type, name)`: the world pose of the root (0) or
-    /// of the named hardpoint of the body (1), into the script frame; a
-    /// part (2) is not found (D1713), any other type is the identity.
+    /// `GetHardpointXform(type, name)`: the world pose of the root (0), of
+    /// the named hardpoint of the body (1) or of the named part (2,
+    /// `FindPart`), into the script frame; any other type is the identity.
     fn hardpoint_xform(&self, frame: &Frame, target_type: i32, name: &[u8], xform: &mut [f32; 12]) {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let c = self.character.borrow();
+        let mut c = self.character.borrow_mut();
         let (pos, orient) = match target_type {
             0 => {
                 let Some(root) = c.root else {
@@ -890,14 +890,21 @@ impl Deformable {
                 )
             }
             2 => {
-                neuron_core::diag::dump(
-                    neuron_core::diag::DumpFlags::WARNING,
-                    &format!(
-                        "{SCRIPT_DEFORMABLE}(597) : *** WARNING: Invalid part name {} in get_sub_part_transform()",
-                        String::from_utf8_lossy(name)
-                    ),
-                );
-                return;
+                let Some(part) = scene.with_scene(|e| c.find_part(e, name)) else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::WARNING,
+                        &format!(
+                            "{SCRIPT_DEFORMABLE}(597) : *** WARNING: Invalid part name {} in get_sub_part_transform()",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
+                    return;
+                };
+                let p = scene.instance_position(Some(part));
+                (
+                    [p.x, p.y, p.z],
+                    words(&scene.instance_orientation(Some(part))),
+                )
             }
             _ => ([0.0; 3], Frame::IDENTITY.orient),
         };

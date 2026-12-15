@@ -5,6 +5,7 @@ pub mod asteroid_field;
 pub mod billboards;
 pub mod clouds;
 pub mod dust;
+pub mod dynamic_asteroids;
 pub mod entry;
 pub mod exterior;
 pub mod fields;

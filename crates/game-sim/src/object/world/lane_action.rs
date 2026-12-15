@@ -423,7 +423,7 @@ impl World {
         self.set_control_exclusion(h, 0);
         self.set_collisions(h, true);
         if !skip_stop_tradelane {
-            self.traveller_stop_tradelane(h);
+            self.traveller_stop_tradelane(h, true);
         }
         let _ = self.command(h, Command::SetThrottle(1.0));
     }
@@ -431,14 +431,29 @@ impl World {
     /// `IObjAffect::stop_tradelane` on the traveller, the ship's own
     /// wrapper: `CShip::stop_tradelane`, then the rings it reports, and the
     /// server's part as a [`ServerRequest::StopTradeLane`] (D730).
-    pub(crate) fn traveller_stop_tradelane(&mut self, h: ObjHandle) {
+    pub(crate) fn traveller_stop_tradelane(&mut self, h: ObjHandle, restore_throttle: bool) {
         self.stop_tradelane(h);
+        // A player's ship: the client game object's own behaviour manager
+        // hears that the ship left the lane (`FClientShipGameobj::
+        // stop_tradelane`: the type-4 event with its id and the entrance
+        // ring), which the server's `notify_stop_tradelane` does not send
+        // the ship's owner. It ends the follower's lane dock and marks the
+        // lane left.
+        if self.get(h).is_some_and(|o| o.simple.owner_player != 0) {
+            let event = crate::ai::behavior::LaneEvent {
+                ship: self.ring_id(h),
+                entrance: self.tradelane_entrance_ring(h),
+                ..crate::ai::behavior::LaneEvent::default()
+            };
+            self.lane_event(h, &event);
+        }
         let exit = self.tradelane_exit_ring(h);
         let entrance = self.tradelane_entrance_ring(h);
         self.push_server_request(ServerRequest::StopTradeLane {
             ship: h,
             entrance,
             exit,
+            restore_throttle,
         });
         // A player's ship: the client game object's tail
         // (`TradeLaneShipStop`).
@@ -636,8 +651,8 @@ impl World {
             }
             self.unregister(h, ControllerRef::Lane);
             self.set_collisions(h, true);
+            self.traveller_stop_tradelane(h, true);
             let _ = self.command(h, Command::SetThrottle(1.0));
-            self.traveller_stop_tradelane(h);
         }
     }
 
@@ -957,7 +972,7 @@ mod client_slot_tests {
     fn a_players_lane_slots_are_kept_for_the_single_player_client() {
         let (mut world, ship, [a, b]) = lane_world(true, 1);
         assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
-        world.traveller_stop_tradelane(ship);
+        world.traveller_stop_tradelane(ship, false);
         assert_eq!(
             world.take_client_lane_slots(),
             [
@@ -977,10 +992,66 @@ mod client_slot_tests {
 
         let (mut world, ship, [a, b]) = lane_world(false, 1);
         assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
-        world.traveller_stop_tradelane(ship);
+        world.traveller_stop_tradelane(ship, false);
         assert!(
             world.take_client_lane_slots().is_empty(),
             "a server's world"
+        );
+    }
+
+    /// A player's ship's own behaviour manager hears that the ship left
+    /// the lane (`FClientShipGameobj::stop_tradelane`), so its formation
+    /// follower marks the lane left; an NPC's hears it from the server.
+    #[test]
+    fn a_players_ship_hears_its_own_lane_stop() {
+        use crate::ai::behavior::ids;
+        use crate::ai::follower::FormationBehavior;
+
+        let (mut world, ship, [a, b]) = lane_world(true, 1);
+        assert!(world.ensure_behavior_manager(ship));
+        let _ = world.with_behavior_manager(ship, |m, w| {
+            m.set_current_behavior(w, ship, ids::FORMATION, true, None);
+        });
+        assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
+        world.traveller_stop_tradelane(ship, false);
+        let left = world
+            .behavior_manager(ship)
+            .and_then(|m| m.behavior(ids::FORMATION))
+            .and_then(|b| b.as_any())
+            .and_then(|a| a.downcast_ref::<FormationBehavior>())
+            .map(|f| f.f.left_lane);
+        assert_eq!(left, Some(1), "the follower heard its own ship leave");
+    }
+
+    /// PT64: an AI traveller's lane stop is taken for the server at once;
+    /// a player's ship's, and every other request, stay for its tick, in
+    /// their order.
+    #[test]
+    fn an_ai_travellers_lane_stop_is_taken_alone() {
+        use crate::object::world::ServerRequest;
+
+        let (mut world, npc, [a, b]) = lane_world(true, 0);
+        let mut spawn = ShipSpawn::new(0x1234, 0, Vector::new(0.0, 0.0, 200.0), Matrix::IDENTITY);
+        spawn.owner_player = 1;
+        let player = world.spawn_ship(SYSTEM, &spawn).expect("the player's ship");
+        assert_eq!(world.ai_go_tradelane(npc, Some(a), Some(b), false, 1.0), 0);
+        world.traveller_stop_tradelane(player, false);
+        world.traveller_stop_tradelane(npc, false);
+        let stops = world.take_ai_lane_stops();
+        assert!(
+            matches!(stops.as_slice(), [ServerRequest::StopTradeLane { ship, .. }] if *ship == npc),
+            "{stops:?}"
+        );
+        let rest = world.take_server_requests();
+        assert!(
+            matches!(
+                rest.as_slice(),
+                [
+                    ServerRequest::GoTradeLane { ship: g, .. },
+                    ServerRequest::StopTradeLane { ship: s, .. }
+                ] if *g == npc && *s == player
+            ),
+            "{rest:?}"
         );
     }
 }

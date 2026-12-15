@@ -1251,6 +1251,7 @@ impl World {
                 active: false,
                 playback: None,
                 last_duration: 0.0,
+                mixer: None,
             })
             .collect();
         if let Some(obj) = self.objects.get_mut(h) {
@@ -2056,6 +2057,50 @@ impl World {
             inertia: None,
         };
         self.build_body(h, parms, None, true);
+        Ok(h)
+    }
+
+    /// `CliDynamicAsteroidSpawn`'s object: `create(arch)`, then
+    /// `CDynamicAsteroid::init` (the system's collision group, its velocity
+    /// and spin left unapplied, as the reference leaves them), mass 1,
+    /// linear damping 1e-5, no angular damping, free; collisions then off
+    /// until the rock is placed (`PhySys::SetCollisionState(false)`).
+    ///
+    /// # Errors
+    ///
+    /// An unknown archetype or system.
+    pub fn spawn_dynamic_asteroid(
+        &mut self,
+        system: u32,
+        archetype: u32,
+    ) -> Result<ObjHandle, SpawnError> {
+        self.require_system(system)?;
+        let root = self
+            .data
+            .archetypes
+            .dynamic_asteroids
+            .get(&archetype)
+            .cloned()
+            .ok_or(SpawnError::UnknownArchetype(archetype))?;
+        let mut obj = self.base_object(
+            ObjectKind::DynamicAsteroid,
+            &root,
+            KindData::DynamicAsteroid(asteroid::DynamicAsteroidData),
+        );
+        World::init_simple(&mut obj, system, 0, 0, -1.0, Vector::ZERO, Matrix::IDENTITY);
+        let h = self.insert(system, obj);
+        self.sync_instance(h);
+        let (mass, damping, name) = asteroid::DYNAMIC_ASTEROID_BODY;
+        let parms = CreateParms {
+            mass,
+            linear_damping: damping,
+            angular_damping: Vector::ZERO,
+            name: name.to_vec(),
+            enable_collisions: true,
+            inertia: None,
+        };
+        self.build_body(h, parms, None, false);
+        self.set_collisions(h, false);
         Ok(h)
     }
 }

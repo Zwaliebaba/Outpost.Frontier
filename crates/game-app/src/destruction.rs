@@ -361,6 +361,31 @@ impl Destruction {
         self.explosions.push(running);
     }
 
+    /// An object the server's reap handed over (O64) is held under `new`
+    /// now: the explosions on it and the debris split from it, begun on
+    /// the server's handle `old`, follow it.
+    pub fn follow_hand_over(
+        &mut self,
+        old: game_sim::object::ObjHandle,
+        new: game_sim::object::ObjHandle,
+    ) {
+        for running in &mut self.explosions {
+            if running.action.owner == old {
+                running.action.owner = new;
+            }
+        }
+        for piece in &mut self.debris {
+            if piece.handle == old {
+                piece.handle = new;
+            }
+            if let Some((owner, _)) = piece.split.as_mut()
+                && *owner == old
+            {
+                *owner = new;
+            }
+        }
+    }
+
     /// The frame's update: the explosions, then the debris; a finished
     /// explosion leaves the list.
     pub fn update(&mut self, dt: f32, cx: &mut DestructionCx<'_>) {
@@ -563,7 +588,12 @@ fn done(world: &mut World, objects: &mut ClientObjects, key: Option<GameobjKey>,
     if let Some(k) = key {
         let _ = objects.unregister(k);
     }
-    if !world.release_held(h) && world.get(h).is_some() {
-        world.destroy(h, 0);
+    if !world.release_held(h) {
+        // A death begun before the reap that was to hand the object over
+        // (O64): let go of it there, so the reap frees it.
+        world.cancel_hand_over(h);
+        if world.get(h).is_some() {
+            world.destroy(h, 0);
+        }
     }
 }

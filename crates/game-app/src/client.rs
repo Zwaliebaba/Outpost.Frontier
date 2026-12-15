@@ -161,11 +161,16 @@ pub trait Interface {
     fn set_client_audio_mode(&mut self, mode: i32) {
         self.with_sound(&mut |s| s.set_audio_mode(mode));
     }
-    /// `TickClientSoundMixer(nullptr, dt)` at the state's place in its
-    /// update: whether the client's sounds were ticked (the engine's frame
-    /// then leaves them, [`neuron_client::engine::FrameInput::sounds_ticked`]);
-    /// nothing without an engine.
-    fn tick_sound_mixer(&mut self, _dt: f32) -> bool {
+    /// `TickClientSoundMixer(camera, dt)` at the state's place in its
+    /// update, the listener taken from `camera` when there is one: whether
+    /// the client's sounds were ticked (the engine's frame then leaves
+    /// them, [`neuron_client::engine::FrameInput::sounds_ticked`]); nothing
+    /// without an engine.
+    fn tick_sound_mixer(
+        &mut self,
+        _dt: f32,
+        _camera: Option<&neuron_client::audio::client::ListenerPose>,
+    ) -> bool {
         false
     }
     /// `TickMaterialAnimationPlayback(dt)` at the state's place in its
@@ -331,8 +336,12 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn effect_shape_handle(&mut self, name: &[u8], frame: i32) -> Option<u32> {
         Engine::effect_shape_handle(self, name, frame)
     }
-    fn tick_sound_mixer(&mut self, dt: f32) -> bool {
-        self.tick_client_sound_mixer(dt);
+    fn tick_sound_mixer(
+        &mut self,
+        dt: f32,
+        camera: Option<&neuron_client::audio::client::ListenerPose>,
+    ) -> bool {
+        self.tick_client_sound_mixer(dt, camera);
         true
     }
     fn tick_material_animations(&mut self, dt: f32) {
@@ -1967,7 +1976,8 @@ impl RequestParts<'_> {
                 if let Some(sounds) = self.clock.set_server_tick_pause_logged(
                     pause,
                     !self.multiplayer,
-                    "a NeuroNet modal (NN_Exit, NN_LoadSave or NN_Preferences)",
+                    "a NeuroNet modal (NN_Exit, NN_LoadSave, NN_Preferences, NN_Pause, NN_Error or \
+                     the forced mission log)",
                 ) {
                     self.services.borrow_mut().push_pause(sounds);
                 }
@@ -2650,7 +2660,8 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     /// Port only (PT9/PT45): a frame that skips the local server's tick
     /// while no window that pauses it is in the tree (a mission pop-up that
-    /// paused the game, `NN_Exit`, `NN_LoadSave`, `NN_Preferences`) writes
+    /// paused the game, the forced mission log, `NN_Exit`, `NN_LoadSave`,
+    /// `NN_Preferences`, `NN_Pause`, `NN_Error`) writes
     /// one error line to the dump log (`FLSpew.txt`) with the pause depth,
     /// once until the tick runs again. Such a pause is never resumed, so
     /// the server stands still under a live HUD; nothing is resumed here.
@@ -2686,14 +2697,22 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 ui.widget::<crate::neuronet::mission_message::NeuroNetMissionMessage>(id)
             })
             .is_some_and(|w| w.paused_game);
+        // The forced mission log (a failed mission's or the player's
+        // death's) pauses the game under it, as the C++'s does.
+        let mission_log = ui
+            .find_by_name(crate::neuronet::story_star::CLASS)
+            .and_then(|id| ui.widget::<crate::neuronet::story_star::NeuroNetStoryStar>(id))
+            .is_some_and(|w| w.paused_game);
         let modal = [
             crate::neuronet::exit::CLASS,
             crate::neuronet::load_save::CLASS,
             crate::nn_preferences::CLASS,
+            crate::neuronet::pause::CLASS,
+            crate::neuronet::error::CLASS,
         ]
         .iter()
         .any(|class| ui.find_by_name(class).is_some());
-        if pop_up || modal {
+        if pop_up || mission_log || modal {
             return;
         }
         self.core.unexplained_pause_logged = true;
@@ -3372,6 +3391,36 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .objects
             .find(link.receiver.player.character_id, 1)
             .and_then(|(_, o)| o.handle);
+        // The contact list's waypoint rows clicked this frame target their
+        // objects before the commands act, as the reference's click does
+        // at once (PT65).
+        {
+            let system = crate::space_state::player_system(link);
+            let player = &mut link.receiver.player;
+            let mut host = crate::hud::waypoint::WorldWaypointHost {
+                world: session.world(),
+                objects: &mut link.receiver.objects,
+                ship,
+                system,
+                route: crate::hud::waypoint::WaypointRoute {
+                    waypoints: &mut player.waypoints,
+                    best_paths: &player.best_paths,
+                    resolver: &mut player.base_resolver,
+                },
+                paused: core.clock.skip_local_server_tick(!core.multiplayer),
+                packets: Vec::new(),
+                voices: 0,
+            };
+            crate::hud::waypoint::apply_row_selections(ui, &mut host);
+            let (packets, voices) = (std::mem::take(&mut host.packets), host.voices);
+            for message in packets {
+                link.send(message);
+            }
+            for _ in 0..voices {
+                core.nn_voice_requests
+                    .push((neuron_core::id::create_id(b"objective_reached"), false));
+            }
+        }
         let player = &mut link.receiver.player;
         let messages = crate::hud::apply_commands(
             ui,
@@ -3823,6 +3872,28 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let interface = &mut self.interface;
         session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
             link.deliver_all(Some(s.world()));
+            // `HUD_Maneuvers::OnResult` runs inside the delivery of its
+            // `RequestReturned` (the player's ship's request callback): its
+            // `SetManeuver` goes before the server's frame, as the
+            // reference's RPC pump sends it (PT63).
+            if !link.receiver.player.hud_request.answers.is_empty()
+                && let Some(ui) = interface.ui()
+            {
+                let ship = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)
+                    .and_then(|(_, o)| o.handle);
+                let packets = crate::hud::apply_request_answers(
+                    ui,
+                    s.world(),
+                    ship,
+                    &mut link.receiver.player.hud_request,
+                );
+                for message in packets {
+                    link.send(message);
+                }
+            }
             // `RpcClientPump`'s handlers draw inside the delivery, before
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space {
@@ -4099,7 +4170,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             self.leave_intro_base(cx);
         }
         cx.interface.set_client_audio_mode(3);
-        if cx.interface.tick_sound_mixer(dt) {
+        if cx.interface.tick_sound_mixer(dt, None) {
             cx.core.sounds_ticked = true;
         }
         if self.nav.entered {
@@ -4649,6 +4720,29 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .filter(|(_, o)| o.kind == crate::objects::ClientObjectKind::Ship)
                 .and_then(|(_, o)| o.handle)
         });
+        // That attach, made here: the "player" camera's reset solve from
+        // the ship's pose before the launch's beam, which the C++ delivers
+        // in the launch wait after the install: the pose the server's
+        // launch and the mission's start left (o1d's `Act_MovePlayer`). The
+        // attach's latch makes the first frame's update leave that pose, so
+        // the first frame's `StarSysUpdate` reads the install pose, as the
+        // C++'s does (PT76). The install's clear colour stays at the first
+        // frame's end, where the port's nebulae exist (D1436). A script
+        // camera requested in the entry keeps its install for the first
+        // frame. Then the beam.
+        if let (Some(session), Some(link)) = (cx.core.session.as_deref_mut(), cx.core.link.as_mut())
+        {
+            if matches!(
+                app.cameras.active(),
+                Some(
+                    crate::space_camera::SpaceCameraMode::ThirdPerson
+                        | crate::space_camera::SpaceCameraMode::FirstPerson
+                )
+            ) {
+                app.attach_camera(session.world(), self.hud_target);
+            }
+            space_state::apply_launch_placement(link, session.world());
+        }
         // `StarSysLoadIni`'s `snd` and `voice` preloads (the system file
         // read by the entry).
         // The nebulae's exteriors the entry made (D1724).
@@ -4720,6 +4814,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 objects: &receiver.objects,
                 player,
             });
+        }
+        // `StarSysLeave(nullptr)`'s `ClientObjDb_ClearExcept` with no
+        // player kept (`star_sys.cpp:913`): every client object goes with
+        // the space state, so a later launch's records (the player's ship
+        // under the same id among them) are the only ones (PT59).
+        if let Some(link) = cx.core.link.as_mut() {
+            link.receiver.objects.clear_except(&[]);
         }
         // The asteroid fields and the sound and voice preloads go with the
         // system (`StarSysLeave`).
@@ -4836,6 +4937,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             core.entry_fields
                 .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
         }
+        // In single player the client's asteroid fields are the ones the
+        // server's walk fills (the shared `CmnAsteroid` registry): their common
+        // fields take the client's empty-cube frequency, a float where the
+        // server's load truncates it to an integer, and its fill distance at
+        // the asteroid detail (`CliAsteroidCreateAndLoad`,
+        // `CliAsteroidApplyDetail`; PT57).
+        if link.receiver.single_player
+            && let Some(session) = core.session.as_deref_mut()
+        {
+            let world = session.world();
+            for (zone, fill, empty) in core.entry_fields.common_fills() {
+                world.set_asteroid_field_fill(app.system, zone, fill, empty);
+            }
+        }
         // The lock toggles the HUD camera's 0xc8 asked for
         // (`ToggleMouseFlightLock`, its UI sound).
         let sounds =
@@ -4872,6 +4987,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.game_option(crate::space_effects::OPT_PARTICLEFX_LOD) != 0;
         app.effects.walk.server_paused = core.clock.skip_local_server_tick(!core.multiplayer);
         app.splash_hits = interface.game_option(crate::hit_effects::OPT_SPLASH_HIT_EFFECTS) != 0;
+        // The asteroid fields' options (`CliAsteroidUpdateFields`,
+        // `CliDynamicAsteroidUpdate`).
+        app.asteroid_options = crate::environment::dynamic_asteroids::AsteroidOptions {
+            asteroids: interface.game_option(crate::environment::dynamic_asteroids::OPT_ASTEROIDS)
+                != 0,
+            objects: interface.game_option(crate::environment::dynamic_asteroids::OPT_OBJECTS) != 0,
+            dynamic: interface
+                .game_option(crate::environment::dynamic_asteroids::OPT_DYN_ASTEROIDS)
+                != 0,
+            effects: interface.game_option(crate::environment::dynamic_asteroids::OPT_EFFECTS) != 0,
+            asteroid_ext: interface
+                .game_option(crate::environment::dynamic_asteroids::OPT_ASTEROID_EXT),
+        };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
         // The frame, with the engine's particle system for the HUD camera's
@@ -4896,10 +5024,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.tick_material_animations(dt);
         }
         // The sound block (`space_state.cpp:1096-1101`): the active
-        // camera's sound mode (`SetClientAudioMode(GetSoundMode())`); the
-        // mixer's tick with the camera is the engine's frame's (D521).
+        // camera's sound mode (`SetClientAudioMode(GetSoundMode())`), then
+        // the mixer's tick with the camera (`TickClientSoundMixer`): the
+        // listener takes its orientation, position and, from the camera as
+        // the sound listener object, its velocity (PT73).
         if had_camera && let Some(mode) = app.cameras.active() {
             interface.set_client_audio_mode(mode.sound_mode());
+            if let Some(camera) = app.cameras.active_camera() {
+                let pose = camera.listener_pose();
+                if interface.tick_sound_mixer(dt, Some(&pose)) {
+                    core.sounds_ticked = true;
+                }
+            }
         }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
@@ -5215,6 +5351,23 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             #[allow(clippy::cast_possible_truncation)]
             let dt = frame.frame_time as f32;
             let world = session.world();
+            // The space draw's asteroid fields (`CliAsteroidTickFields` in
+            // `SpaceObjDrawPass`): the billboards' rocks placed from the
+            // shared `rand` for the frame the camera draws, while the
+            // camera's cut is still up (PT75).
+            // The jump arm draws the tunnel and returns before them.
+            let in_tunnel = link
+                .receiver
+                .jumps
+                .player_in_tunnel(link.receiver.player.character_id)
+                .is_some();
+            // `SelectFieldControllers` as the draw begins (PT77).
+            space_state::select_draw_fields(app, in_tunnel);
+            if !in_tunnel {
+                let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+                place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
+                link.receiver.objects.rand = rng;
+            }
             app.scene.record = core.oracle.is_some();
             app.scene.envmap_slot = core.preferences.perf.envmap_slot();
             interface.with_scene(&mut |models| {
@@ -5270,6 +5423,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             } else {
                 app.nebula_update_note = None;
                 app.fields_note = None;
+            }
+            // PT10: the danger scan's `musicscan` session record.
+            if let Some(note) = app.music_scan_note.take()
+                && let Some(run) = core.oracle.as_mut()
+            {
+                run.script
+                    .note_music_scan(note.scans, note.hostile, note.danger, note.state);
             }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435); the jump arm
@@ -5665,7 +5825,8 @@ fn with_location_host<I: Interface, C: Clock, R>(
             .as_mut()
             .and_then(|l| l.receiver.login.selected.as_mut())
     {
-        r.base_id = c.base;
+        let world = core.session.as_deref().map(|s| s.world_ref());
+        crate::receiver::set_player_base(r, c.base, world);
         r.location_id = c.location;
     }
     if failed {
@@ -5794,12 +5955,74 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
             let now = (cx.core.now)();
             cx.core.loading_screen.reset(cx.interface.ui(), now);
+            // Then, after `SetClientAudioMode(3)` (the base frame's end),
+            // `TickClientSoundMixer(GetClientRoomCamera(), Dt)`
+            // (`gameflow.cpp:373`): the listener takes the room camera's
+            // orientation and position. No velocity: the sound listener
+            // object is the space state's camera, which leaving space
+            // cleared (`InstallSpaceCamera(nullptr)`), so the listener keeps
+            // the one it had (PT73).
+            let pose = self.room_camera.map(|c| room_listener_pose(&c));
+            #[allow(clippy::cast_possible_truncation)]
+            if cx
+                .interface
+                .tick_sound_mixer(frame_dt as f32, pose.as_ref())
+            {
+                cx.core.sounds_ticked = true;
+            }
             return next;
         }
         // The black frame's `LoadingScreenReset`.
         let now = (cx.core.now)();
         cx.core.loading_screen.reset(cx.interface.ui(), now);
         0
+    }
+}
+
+/// The billboards' placement of a drawn space frame
+/// ([`crate::environment::dynamic_asteroids::place_billboards`]) about the
+/// active camera, from the client objects' `rand` (linked to the shared
+/// one), the fields' zones from the world's universe.
+fn place_space_billboards(
+    app: &space_state::SpaceApp,
+    world: Option<&game_sim::object::World>,
+    fields: &mut crate::environment::entry::EntryFields,
+    rng: &mut neuron_core::rng::CrtRand,
+) {
+    let (Some(camera), Some(world)) = (app.cameras.active_camera(), world) else {
+        return;
+    };
+    let universe = &world.data().universe;
+    let zone_of = |id: u32| universe.zones.get(&id).cloned();
+    let frame = crate::environment::dynamic_asteroids::FieldsFrame {
+        camera_pos: camera.camera.world_pos.to_words(),
+        camera_orientation: camera.camera.world.to_words(),
+        cut: camera.cut,
+        dt: 0.0,
+        player_in_lane: false,
+        system: app.system,
+    };
+    crate::environment::dynamic_asteroids::place_billboards(
+        &mut fields.fields,
+        app.asteroid_options,
+        &frame,
+        &zone_of,
+        rng,
+    );
+}
+
+/// What `TickClientSoundMixer` reads of the room camera
+/// (`FRoomCamera::GetPosition`, `GetOrientation`): its position and its
+/// row-major orientation; no velocity, as no sound listener object is set
+/// in a base.
+#[must_use]
+pub fn room_listener_pose(
+    camera: &neuron_client::engine::camera::ViewCamera,
+) -> neuron_client::audio::client::ListenerPose {
+    neuron_client::audio::client::ListenerPose {
+        position: camera.position,
+        orientation: camera.orientation,
+        velocity: None,
     }
 }
 
@@ -5929,13 +6152,14 @@ impl MissionBriefing {
 
 /// `SetPlayerBaseIdbaseline(base)` on the selected character.
 fn set_player_base<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>, base: u32) {
+    let world = cx.core.session.as_deref().map(|s| s.world_ref());
     if let Some(r) = cx
         .core
         .link
         .as_mut()
         .and_then(|l| l.receiver.login.selected.as_mut())
     {
-        r.base_id = base;
+        crate::receiver::set_player_base(r, base, world);
     }
 }
 

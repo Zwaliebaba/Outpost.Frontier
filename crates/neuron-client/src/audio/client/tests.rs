@@ -523,3 +523,60 @@ fn play_or_rewind_starts_once_then_rewinds() {
         "rewound to the start"
     );
 }
+
+/// `TickClientSoundMixer(camera, dt)` (`menu_sound_arch.cpp:3411-3443`):
+/// with a camera the listener takes its orientation
+/// (`SetOrientationFromMatrix`: column 2 the front, column 1 the up), its
+/// position and the listener object's velocity, each Z scaled by the
+/// handedness; a camera without a listener object (the base's room camera)
+/// leaves the velocity; no camera leaves the listener as it is (PT73).
+#[test]
+fn the_tick_takes_the_listener_from_the_camera() {
+    let mut mixer = Mixer::new();
+    mixer.listener = Listener::with_handedness(true);
+    let mut device = Device::default();
+    let mut sound = ClientSound::new();
+    // A camera turned a quarter about Y: its Z axis (column 2) along +X.
+    let camera = ListenerPose {
+        position: [4500.0, 710.0, -21_600.0],
+        orientation: [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0],
+        velocity: Some([10.0, 0.0, -300.0]),
+    };
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 0),
+        Some(&camera),
+        0.1,
+        &NoAttachments,
+    );
+    let l = mixer.listener;
+    assert_eq!(l.position, [4500.0, 710.0, 21_600.0], "Z scaled by -1");
+    assert_eq!(l.get_position(), camera.position);
+    assert_eq!(l.velocity, [10.0, 0.0, 300.0]);
+    // The front negated, then Z scaled; the up's Z scaled.
+    assert_eq!(l.front, [-1.0, -0.0, 0.0]);
+    assert_eq!(l.up, [0.0, 1.0, -0.0]);
+
+    // The room camera: a pose with no velocity keeps the last one.
+    let room = ListenerPose {
+        position: [1.0, 2.0, 3.0],
+        velocity: None,
+        ..camera
+    };
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 100),
+        Some(&room),
+        0.1,
+        &NoAttachments,
+    );
+    assert_eq!(mixer.listener.get_position(), [1.0, 2.0, 3.0]);
+    assert_eq!(mixer.listener.velocity, [10.0, 0.0, 300.0]);
+
+    // No camera: the manager keeps its listener.
+    sound.tick(
+        &mut env(&mut mixer, &mut device, 200),
+        None,
+        0.1,
+        &NoAttachments,
+    );
+    assert_eq!(mixer.listener.get_position(), [1.0, 2.0, 3.0]);
+}

@@ -106,6 +106,19 @@ pub fn ai_stop_tradelane(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: 
     notify_stop(cx, ship, entrance, exit);
 }
 
+/// A `LaneAction`'s stop: `Ship::stop_tradelane`'s notice, then the
+/// action's `set_throttle(1)` (`LaneAction::stop`,
+/// `common_laneaction.cpp:134-137`), over whatever the behaviours that
+/// heard the notice set (a directive's next behaviour leaves 0, o1d f2890).
+fn lane_action_stop(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: u32) {
+    notify_stop(cx, ship, entrance, exit);
+    if cx.world.get(ship).is_some() {
+        let _ = cx
+            .world
+            .command(ship, game_sim::object::Command::SetThrottle(1.0));
+    }
+}
+
 fn notify_go(
     cx: &mut Cx<'_>,
     ship: ObjHandle,
@@ -144,7 +157,14 @@ pub fn server_request(cx: &mut Cx<'_>, request: ServerRequest) {
             ship,
             entrance,
             exit,
-        } => ai_stop_tradelane(cx, ship, entrance, exit),
+            restore_throttle,
+        } => {
+            if restore_throttle {
+                lane_action_stop(cx, ship, entrance, exit);
+            } else {
+                ai_stop_tradelane(cx, ship, entrance, exit);
+            }
+        }
         _ => {}
     }
 }

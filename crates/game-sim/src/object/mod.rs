@@ -334,6 +334,12 @@ pub struct DockingPoint {
     /// +0x08 the playback's time at the last update
     /// (`update_docking_animations`).
     pub last_duration: f32,
+    /// The same `PlayScript` in the world's animation mixer, whose joint
+    /// channels move the parts (a station's bay door); the evaluations of
+    /// `update_docking_animations` go to both, and `AnimDB::Add` puts it
+    /// with the ambient playbacks, whose Phases D and E move the free
+    /// parts' golems. `None` without a script or an instance.
+    pub mixer: Option<u32>,
 }
 
 /// `CEqObj` (0xe4..0x1a4).

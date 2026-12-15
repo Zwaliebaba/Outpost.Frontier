@@ -228,6 +228,16 @@ impl HitEffects {
             _ => {}
         }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
+            // A field's rock: the reference's client makes a `MedAsteroid`
+            // gameobj for each live rock of its active cubes, whose hit is
+            // `FClientGameobj::Slot1a4`'s; the port has no client record
+            // for them, so the hit makes its picks and shows nothing (D1423).
+            if o.kind == ObjectKind::Asteroid {
+                let hull_damage = munition_hull_damage(cx.world, hit.munition);
+                let records = surface_records(cx.world, hit.target);
+                let _ = pick_record(&records, hull_damage, cx.db, cx.rng);
+                let _ = munition_splash_pick(hit, cx);
+            }
             return;
         };
         // `FClientShipGameobj::Slot1a4`, after the equipped object's: a
@@ -674,11 +684,14 @@ fn munition_hull_damage(world: &World, munition: u32) -> f32 {
 /// `EquippedObjFindEquipFx` and the shield test of `FClientEquippedObj`'s
 /// slots: for a shield item at `sub`, its dominant generator (`None` for
 /// none); `None` for no shield item there, which takes the hull's path.
+/// A destroyed item has none either: `FClientEquip::notify`'s
+/// `EquipDestroying` cleared its wrapper's equipment, so the lookup finds
+/// no wrapper (as after `FClientEquippedObj::Slot1b0`, the explosion).
 fn dominant_generator(o: &game_sim::object::Object, sub: SubObjId) -> Option<Option<u32>> {
     o.equipped
         .as_deref()
         .and_then(|eq| eq.equipment.by_id(sub))
-        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD)
+        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD && !e.destroyed)
         .map(|e| match &e.kind {
             game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
             _ => None,
@@ -719,14 +732,20 @@ fn calc_collision_damage(
 /// `CliMunitionPickLiveEffect` on the munition's companion (one `rand()`
 /// for a companion with live hit effects), then `SpawnSplashHitEffect`.
 fn munition_splash(key: GameobjKey, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+    let splash = munition_splash_pick(hit, cx);
+    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+}
+
+/// `CliMunitionPickLiveEffect`: one of the munition's live hit effects,
+/// one `rand()` when it has any.
+fn munition_splash_pick(hit: &MunitionHit, cx: &mut HitCx<'_>) -> Option<EffectArch> {
     let ids = cx
         .cli
         .projectile(hit.munition)
         .and_then(|c| c.hit_effects.clone())
         .unwrap_or_default();
     let lives = live(cx.db, &ids);
-    let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
-    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+    (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone())
 }
 
 /// A munition archetype's `hull_damage` and `energy_damage`, 0 for none.
@@ -745,18 +764,34 @@ fn munition_damages(world: &World, munition: u32) -> (f32, f32) {
     }
 }
 
-/// The struck object's archetype's `surface_hit_effects` records.
-fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
+/// The struck object's archetype's `surface_hit_effects` records
+/// (`CompanionOfObjectArchetype`: the companion of whatever archetype the
+/// object holds). A plain object, such as a part a shatter cut off (opened
+/// on its owner's archetype), takes them from the table that archetype is
+/// in: the C++ reads the archetype, not the object's class.
+#[must_use]
+pub fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
     let Some(o) = world.get(h) else {
         return Vec::new();
     };
     let a = &world.data().archetypes;
+    let id = &o.archetype;
+    let ship = || a.ships.get(id).map(|s| &s.eq_obj.root);
+    let solar = || a.solars.get(id).map(|s| &s.eq_obj.root);
+    let asteroid = || a.asteroids.get(id).map(|s| &s.root);
+    let dynamic = || a.dynamic_asteroids.get(id);
+    let equipment = || a.equipment.get(id).map(|e| &e.root);
     let root = match o.kind {
-        ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
-        ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
-        ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
-        ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
-        _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+        ObjectKind::Ship => ship(),
+        ObjectKind::Solar => solar(),
+        ObjectKind::Asteroid => asteroid(),
+        ObjectKind::DynamicAsteroid => dynamic(),
+        ObjectKind::Object => ship()
+            .or_else(solar)
+            .or_else(asteroid)
+            .or_else(dynamic)
+            .or_else(equipment),
+        _ => equipment(),
     };
     root.map(|r| r.surface_hit_effects.clone())
         .unwrap_or_default()

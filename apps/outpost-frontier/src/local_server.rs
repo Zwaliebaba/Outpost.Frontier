@@ -135,6 +135,13 @@ impl Session for LocalSession {
         !self.host.logic.multiplayer_server
     }
 
+    fn serve_world_requests(&mut self) {
+        let requests = self.host.world.take_ai_lane_stops();
+        if !requests.is_empty() {
+            game_logic::dock::server_requests(&mut self.host.cx(), requests);
+        }
+    }
+
     fn set_single_precision(&mut self, single: bool) {
         self.single_precision = single;
     }
