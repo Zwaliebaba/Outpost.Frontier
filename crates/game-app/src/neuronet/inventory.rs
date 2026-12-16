@@ -3308,6 +3308,21 @@ impl NnInventory {
             ui.lend(id, self, super::main_button::on_modal_open);
             return 1;
         }
+        // The trade-route button: under the commodity filter with a
+        // selected item, the bar's panel closes and the trade routes of the
+        // item's commodity open (`NN_CommodityByBase` with its archetype,
+        // made by the client: [`crate::client::ClientRequest::OpenCommodityByBase`]).
+        if self.trade_route_button == Some(from) {
+            if self.mode == 4
+                && self.selected_index != -1
+                && let Some(item) = self.selected_loadout_item(ui)
+            {
+                let arch_id = item.view.arch_id;
+                ui.lend(id, self, super::main_button::on_modal_open);
+                ui.request(crate::client::ClientRequest::OpenCommodityByBase(arch_id));
+            }
+            return 1;
+        }
         // The ship dealer's continue: without a ship of the player's the
         // panel closes; with the restore pending nothing; else `BuyShip`.
         if self.dealer_mode
@@ -6749,6 +6764,45 @@ mod tests {
         assert_eq!((removed.equip_id, removed.count), (4, 2));
         let off = DealerSell { good_id: 8, ..sell };
         assert!(sell_messages(&mut market, 7, &off).is_empty());
+    }
+
+    /// The trade-route button: under the commodity filter with a selected
+    /// item it asks the client for the commodity's trade routes; under
+    /// another filter, or with nothing selected, nothing.
+    #[test]
+    fn the_trade_route_button_opens_the_commoditys_routes() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut window = NnInventory::new_inventory();
+        window.input.ship_arch_id = 5;
+        window.input.loadout = vec![cargo(1, 30, 4, 7)];
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
+        let button = ui.alloc(None);
+        window.trade_route_button = Some(button);
+        let id = ui.alloc(None);
+        let mut asked = Vec::new();
+        for (mode, selected) in [(3, 0), (4, -1), (4, 0)] {
+            window.mode = mode;
+            window.selected_index = selected;
+            let answer = window.property(
+                &mut ui,
+                id,
+                Property::FromChild {
+                    msg: 0x26,
+                    from: button,
+                    value: 0,
+                },
+            );
+            assert_eq!(answer, 1);
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::OpenCommodityByBase(arch) = *r
+                {
+                    asked.push((mode, selected, arch));
+                }
+            });
+        }
+        assert_eq!(asked, [(4, 0, 30)]);
     }
 
     /// The inventory's selected row is the filter's item at that position;
