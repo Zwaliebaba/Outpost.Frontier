@@ -720,7 +720,7 @@ impl<B: Backend + 'static> Engine<B> {
                     // an object's translucent faces draw right after it,
                     // under its lights and the pass's depth states.
                     let request = crate::render::mesh::manager::DrawRequest {
-                        flags: 0,
+                        flags: model.draw_flags,
                         matrix: None,
                         extra: model.extra,
                     };
