@@ -46,7 +46,8 @@
 # the waits split so space-1200 keeps its frame.
 # PT10 (stream B, owner 2026-12-15): o1's first numeric split, ship 22's position at f11160 (the
 # follower moving from rest at f11154) and ship 0x11's throttle, read as shipview records (each
-# ship's flight every frame) from f11139 to f11178: armed at continue-105 (f11138).
+# ship's flight every frame) from the space entry to f11178: armed at continue-0 (f11033), so
+# the C++'s slow core on ship 22 (movement 2, already at f11139) is found where it starts.
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -550,6 +551,8 @@ dump briefing
 clickat NavMapContinueButton
 waitscreen client 2 1800
 scene continue-0
+shipview 22 145
+shipview 0x11 145
 wait 5
 scene continue-5
 wait 5
@@ -594,8 +597,6 @@ wait 5
 scene continue-100
 wait 5
 scene continue-105
-shipview 22 40
-shipview 0x11 40
 wait 5
 scene continue-110
 wait 5
