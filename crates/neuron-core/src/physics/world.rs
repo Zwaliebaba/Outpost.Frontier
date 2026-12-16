@@ -371,7 +371,7 @@ pub struct PhysicsWorld {
 /// (PT10): the keys of the unit's bodies, whether the movement check came
 /// to it, its core's movement byte afterwards and whether it went to
 /// sleep, then the environment's countdown and IVP's seed after the unit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PsiUnitNote {
     pub keys: Vec<u64>,
     pub check: bool,
@@ -379,6 +379,12 @@ pub struct PsiUnitNote {
     pub slept: bool,
     pub counter: i16,
     pub seed: u32,
+    /// The core's `time_of_last_motion` and `time_of_last_long_motion`
+    /// (base, offset), the PSI's time and the core's position, after it.
+    pub last_motion: [f32; 2],
+    pub last_long_motion: [f32; 2],
+    pub now: [f32; 2],
+    pub pos: [f32; 3],
 }
 
 /// A unit's core at the start and at the end of its PSI, and for a

@@ -3517,6 +3517,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                             slept: n.slept,
                             counter: n.counter,
                             seed: n.seed,
+                            last_motion: n.last_motion,
+                            last_long_motion: n.last_long_motion,
+                            now: n.now,
+                            pos: n.pos,
                         })
                         .collect(),
                 );

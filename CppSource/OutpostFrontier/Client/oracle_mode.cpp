@@ -2209,10 +2209,12 @@ namespace
         FOracleSimEnv EnvIn = {};
         OracleSimReadEnv(Environment, EnvIn);
         int Movement = -1;
+        FOracleSimCore CoreIn = {};
+        bool bCore = false;
         if (!GPsiObjects.empty())
         {
-            FOracleSimCore CoreIn = {};
-            if (OracleSimReadCore(OracleSimCoreOf(GPsiObjects[0]), CoreIn))
+            bCore = OracleSimReadCore(OracleSimCoreOf(GPsiObjects[0]), CoreIn);
+            if (bCore)
                 Movement = static_cast<signed char>(CoreIn.MovementState & 0xffu);
         }
         FOracleJson J;
@@ -2227,6 +2229,14 @@ namespace
         J.Bool("slept", Movement >= 8);
         J.Int("count", EnvIn.MovementCheck);
         J.Uint("seed", EnvIn.IvpSeed);
+        // The core's times of last motion and last long motion, the environment's time and
+        // the core's position, then the first object's class (a non-CSimple object's id above
+        // is not its id).
+        J.FloatArray("tlm", CoreIn.TimeOfLastMotion, 2);
+        J.FloatArray("tllm", CoreIn.TimeOfLastLongMotion, 2);
+        J.FloatArray("now", EnvIn.Time, 2);
+        J.FloatArray("pos", CoreIn.Pos, 3);
+        J.Int("class", GPsiObjects.empty() ? -1 : static_cast<int>(GPsiObjects[0]->ObjectClass));
         OracleWriteRecord(kOracleAi, J.Finish());
     }
 

@@ -184,6 +184,16 @@ impl PhysicsWorld {
                     slept,
                     counter: self.movement_check.counter,
                     seed: random.seed,
+                    last_motion: [
+                        slot.core.time_of_last_motion.base,
+                        slot.core.time_of_last_motion.offset,
+                    ],
+                    last_long_motion: [
+                        slot.core.time_of_last_long_motion.base,
+                        slot.core.time_of_last_long_motion.offset,
+                    ],
+                    now: [now.base, now.offset],
+                    pos: slot.core.pos_world_f_core_last_psi,
                 };
                 if let Some(notes) = self.psi_notes.as_mut() {
                     notes.push(note);

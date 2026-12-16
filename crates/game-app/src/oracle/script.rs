@@ -354,7 +354,7 @@ pub struct OracleScript {
 /// system, its bodies' object ids, whether the movement check came to it,
 /// its core's movement byte after the PSI and whether it went to sleep,
 /// then the environment's countdown and IVP's seed after it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PsiUnit {
     pub system: u32,
     pub ids: Vec<u32>,
@@ -363,6 +363,12 @@ pub struct PsiUnit {
     pub slept: bool,
     pub counter: i16,
     pub seed: u32,
+    /// The core's times of last motion and last long motion, the PSI's
+    /// time (base, offset each) and the core's position.
+    pub last_motion: [f32; 2],
+    pub last_long_motion: [f32; 2],
+    pub now: [f32; 2],
+    pub pos: [f32; 3],
 }
 
 /// A kind-10 object (debris, a plain object) as a `debrisview` record reads
@@ -817,7 +823,11 @@ impl OracleScript {
                 .int("movement", i32::from(u.movement))
                 .bool("slept", u.slept)
                 .int("count", i32::from(u.counter))
-                .uint("seed", u.seed);
+                .uint("seed", u.seed)
+                .float_array("tlm", &u.last_motion)
+                .float_array("tllm", &u.last_long_motion)
+                .float_array("now", &u.now)
+                .float_array("pos", &u.pos);
             self.ai.push(j.finish());
         }
     }
@@ -1436,7 +1446,7 @@ mod tests {
         assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
         assert_eq!(
             s.ai()[1],
-            r#"{"frame":2,"rec":"psiunit","n":1,"system":5,"ids":[22],"check":true,"movement":2,"slept":false,"count":17,"seed":285702609}"#
+            r#"{"frame":2,"rec":"psiunit","n":1,"system":5,"ids":[22],"check":true,"movement":2,"slept":false,"count":17,"seed":285702609,"tlm":["00000000","00000000"],"tllm":["00000000","00000000"],"now":["00000000","00000000"],"pos":["00000000","00000000","00000000"]}"#
         );
         assert!(s.ai()[3].starts_with(r#"{"frame":3,"#));
         assert!(!s.watching_psi());
