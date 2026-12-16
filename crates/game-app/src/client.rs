@@ -1619,6 +1619,10 @@ pub enum ClientRequest {
     /// The navigation map's `InitialShow` opened on this system (0: the map
     /// closed), which consumes a request for it.
     NavMapShows(u32),
+    /// The inventory's trade-route button: `NN_CommodityByBase` made with
+    /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
+    /// the universe's bases, their markets and the player's visit map).
+    OpenCommodityByBase(u32),
     /// The own inventory window's jettison (`JettisonSelected`, the
     /// panel's accept): `JettisonCargo(item, count)` from the player's ship
     /// when the client has it, and the "cargo_jettisoned" voice
@@ -1810,6 +1814,34 @@ impl RequestParts<'_> {
                 .any(|o| neuron_core::id::create_id(&o.nickname) == id)
                 .then_some(system)
         })
+    }
+
+    /// `NN_CommodityByBase::Create(arch_id)`: the commodity's name ids and
+    /// rows over the universe's bases ([`crate::neuronet::commodity_by_base::build_rows`],
+    /// the base's known by the player's visit map), docked when the player
+    /// is at a base. Nothing without the game data.
+    fn open_commodity_by_base(&mut self, ui: &mut Ui, arch_id: u32) {
+        let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+            return;
+        };
+        let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+        let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+        let input = crate::neuronet::commodity_by_base::CommodityByBaseInput {
+            arch_id,
+            equipment_name_ids: data
+                .archetypes
+                .equipment
+                .get(&arch_id)
+                .map(|e| e.root.ids_name),
+            table: crate::neuronet::commodity_by_base::build_rows(
+                data,
+                ui.catalogs.as_deref(),
+                arch_id,
+                &flags,
+            ),
+            docked: self.panel_inputs.borrow().inventory.market.is_some(),
+        };
+        let _ = crate::neuronet::commodity_by_base::open(ui, input);
     }
 
     fn player_ship(&self) -> Option<game_sim::object::ObjHandle> {
@@ -2123,6 +2155,7 @@ impl RequestParts<'_> {
             ClientRequest::ShipPackage { window, good_id } => {
                 self.ship_packages.push((window, good_id));
             }
+            ClientRequest::OpenCommodityByBase(arch_id) => self.open_commodity_by_base(ui, arch_id),
             ClientRequest::OpenShipDealer(index) => {
                 let input = self.panel_inputs.borrow().inventory.clone();
                 crate::base::nav_services::open_ship_dealer(ui, index, &input);

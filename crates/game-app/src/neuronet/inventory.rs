@@ -1096,7 +1096,8 @@ impl NnInventory {
     /// `NN_Dealer::NN_Dealer`: the inventory's constructor, then the
     /// dealer's fields (trade mode 1). The base's feeling comes with the
     /// input; the single player's rank refresh and the multiplayer's
-    /// player-stats request are D1148's.
+    /// player-stats request are asked once the window has its input
+    /// ([`open_dealer`]).
     #[must_use]
     pub fn new_dealer() -> Self {
         Self {
@@ -3321,6 +3322,21 @@ impl NnInventory {
     fn click(&mut self, ui: &mut Ui, id: NodeId, from: NodeId) -> isize {
         if self.close_button == Some(from) {
             ui.lend(id, self, super::main_button::on_modal_open);
+            return 1;
+        }
+        // The trade-route button: under the commodity filter with a
+        // selected item, the bar's panel closes and the trade routes of the
+        // item's commodity open (`NN_CommodityByBase` with its archetype,
+        // made by the client: [`crate::client::ClientRequest::OpenCommodityByBase`]).
+        if self.trade_route_button == Some(from) {
+            if self.mode == 4
+                && self.selected_index != -1
+                && let Some(item) = self.selected_loadout_item(ui)
+            {
+                let arch_id = item.view.arch_id;
+                ui.lend(id, self, super::main_button::on_modal_open);
+                ui.request(crate::client::ClientRequest::OpenCommodityByBase(arch_id));
+            }
             return 1;
         }
         // The jettison panel's cancel and accept (`QuantityControl[4]`,
@@ -5637,6 +5653,14 @@ pub fn open_dealer(
     let parent = ui.node(inventory).and_then(|n| n.parent());
     if let Some(dealer) = ui.create_by_class(Some(DEALER), DEALER, parent, &mut Payload::None) {
         set_input(ui, dealer, input);
+        // `NN_Dealer::NN_Dealer`'s tail: in single player the rank refresh
+        // (`HudMessageQueueRequestRankRefresh`), else the player-stats
+        // request (`IServer::RequestPlayerStats` with a zeroed block).
+        ui.request(if input.single_player {
+            crate::client::ClientRequest::RequestRankRefresh
+        } else {
+            crate::client::ClientRequest::RequestPlayerStats
+        });
         flags_and(ui, Some(dealer), 0xfc);
         if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
             i.dealer = Some(dealer);
@@ -5875,6 +5899,37 @@ mod tests {
             ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
             "the dealer hidden"
         );
+    }
+
+    /// `NN_Dealer::NN_Dealer`'s tail: opening a dealer asks for the rank
+    /// refresh in single player and for the player's statistics otherwise.
+    #[test]
+    fn opening_a_dealer_asks_for_the_rank_or_the_statistics() {
+        for single_player in [true, false] {
+            let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+            crate::neuronet::register(&mut ui.factory);
+            let mut bar = None;
+            super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+            let button = ui
+                .find_by_name(b"NNInventoryButton")
+                .expect("the bar's inventory button");
+            let input = InventoryInput {
+                single_player,
+                ..InventoryInput::default()
+            };
+            open_dealer(&mut ui, button, 1, 0, &input).expect("NN_Inventory");
+            let mut asked = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                    match *r {
+                        crate::client::ClientRequest::RequestRankRefresh => asked.push("rank"),
+                        crate::client::ClientRequest::RequestPlayerStats => asked.push("stats"),
+                        _ => {}
+                    }
+                }
+            });
+            assert_eq!(asked, [if single_player { "rank" } else { "stats" }]);
+        }
     }
 
     /// A commodity dealer's row click selects the row at the first row's
@@ -6963,6 +7018,45 @@ mod tests {
         assert_eq!((removed.equip_id, removed.count), (4, 2));
         let off = DealerSell { good_id: 8, ..sell };
         assert!(sell_messages(&mut market, 7, &off).is_empty());
+    }
+
+    /// The trade-route button: under the commodity filter with a selected
+    /// item it asks the client for the commodity's trade routes; under
+    /// another filter, or with nothing selected, nothing.
+    #[test]
+    fn the_trade_route_button_opens_the_commoditys_routes() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut window = NnInventory::new_inventory();
+        window.input.ship_arch_id = 5;
+        window.input.loadout = vec![cargo(1, 30, 4, 7)];
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
+        let button = ui.alloc(None);
+        window.trade_route_button = Some(button);
+        let id = ui.alloc(None);
+        let mut asked = Vec::new();
+        for (mode, selected) in [(3, 0), (4, -1), (4, 0)] {
+            window.mode = mode;
+            window.selected_index = selected;
+            let answer = window.property(
+                &mut ui,
+                id,
+                Property::FromChild {
+                    msg: 0x26,
+                    from: button,
+                    value: 0,
+                },
+            );
+            assert_eq!(answer, 1);
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::OpenCommodityByBase(arch) = *r
+                {
+                    asked.push((mode, selected, arch));
+                }
+            });
+        }
+        assert_eq!(asked, [(4, 0, 30)]);
     }
 
     /// Out of a base the own window jettisons its selected item: the button
