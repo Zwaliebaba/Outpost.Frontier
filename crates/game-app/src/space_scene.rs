@@ -429,6 +429,10 @@ pub struct SpaceScene {
     /// frame ([`SceneFrame::frustum`]), which the caller hands to the
     /// pieces.
     pub debris_out_of_view: Vec<GameobjKey>,
+    /// The objects whose effect lists the frame swept (each one's
+    /// [`SpaceScene::object_swept`]), in the walk's order: the effects
+    /// flag their live particles (`GameobjSweepEffectList`).
+    pub effect_swept: Vec<GameobjKey>,
     /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
     /// the caller sets each frame (0: no environment maps).
     pub envmap_slot: f32,
@@ -498,6 +502,7 @@ impl Default for SpaceScene {
         Self {
             record: false,
             debris_out_of_view: Vec::new(),
+            effect_swept: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
             jump_arm: false,
@@ -767,6 +772,7 @@ impl SpaceScene {
         self.notes.clear();
         self.light_notes.clear();
         self.debris_out_of_view.clear();
+        self.effect_swept.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             // The projectiles (manager kinds 4 to 6: missiles, mines and
@@ -1018,6 +1024,11 @@ impl SpaceScene {
             // object is recorded.
             if self.record && visited && !frame.jump_tunnel {
                 self.notes.push(note(queued, entry.lod_pick, true));
+            }
+            // The swept list's live particle effects take the head flag
+            // (`GameobjSweepEffectList`).
+            if entry.swept {
+                self.effect_swept.push(key);
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
