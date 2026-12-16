@@ -1432,6 +1432,15 @@ namespace
         return EngineLightSample(Light, ZonePos, OutDir3, InOutAmbient3, OutColor3) ? 1 : 0;
     }
 
+    // Oracle instrumentation (D1724, PT42): what each band's last bake took -- the ambient
+    // bytes, the three ambient values before the lights, the ambient scale, the three after
+    // it, then each directional light's direction and colour -- for its "band" record.
+    std::map<unsigned char const*, std::vector<float>>& OracleBandBake()
+    {
+        static std::map<unsigned char const*, std::vector<float>> Bakes;
+        return Bakes;
+    }
+
     // — bake per-particle lit RGB into +0x1c / +0x28 from nearby lights.
     void BandBakeLighting(unsigned char* Blob)
     {
@@ -1493,6 +1502,23 @@ namespace
         AmbR = AmbWork[0] * AmbScale;
         AmbG = AmbWork[1] * AmbScale;
         AmbB = AmbWork[2] * AmbScale;
+        if (OracleModeActive()) // Oracle instrumentation (D1724)
+        {
+            std::vector<float>& Bake = OracleBandBake()[Blob];
+            Bake.clear();
+            Bake.push_back(static_cast<float>(AmbientBytes[0]));
+            Bake.push_back(static_cast<float>(AmbientBytes[1]));
+            Bake.push_back(static_cast<float>(AmbientBytes[2]));
+            Bake.push_back(AmbWork[0]);
+            Bake.push_back(AmbWork[1]);
+            Bake.push_back(AmbWork[2]);
+            Bake.push_back(AmbScale);
+            Bake.push_back(AmbR);
+            Bake.push_back(AmbG);
+            Bake.push_back(AmbB);
+            for (int L = 0; L < DirCount * 6; ++L)
+                Bake.push_back(LightPack[L]);
+        }
 
         int const PointCount = static_cast<int>(*reinterpret_cast<unsigned*>(Blob + 0x44));
         float* Particles = *reinterpret_cast<float**>(Blob + 0x3c);
@@ -1697,6 +1723,11 @@ namespace
         float const SideB[3] = {0.2f, 0.2f, 0.2f};
         J.FloatArray("side_a", bFirst ? Particles + 7 : SideA, 3);
         J.FloatArray("side_b", bFirst ? Particles + 10 : SideB, 3);
+        std::vector<float> const& Bake = OracleBandBake()[Blob];
+        J.BeginArray("bake");
+        for (float V : Bake)
+            J.Float(nullptr, V);
+        J.EndArray();
         unsigned& Quads = OracleBandQuads()[Blob];
         J.Uint("quads", Quads);
         Quads = 0;
