@@ -1041,6 +1041,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         run.script
                             .scene_record(oracle::environment::ff_draw_line(at, d));
                     }
+                    // TEMP (PT47): the texture records' names by handle.
+                    if ff_summaries.is_some() {
+                        for (h, name, info) in cx.interface.texture_names() {
+                            let mut j = crate::oracle::json::OracleJson::new();
+                            j.uint("frame", at)
+                                .str("rec", "fftex")
+                                .str("h", &h)
+                                .str("name", &name)
+                                .str("info", &info);
+                            run.script.scene_record(j.finish());
+                        }
+                    }
                     // D1724: the nebulae's exteriors (`nebext`).
                     for note in exteriors.iter().flatten() {
                         run.script

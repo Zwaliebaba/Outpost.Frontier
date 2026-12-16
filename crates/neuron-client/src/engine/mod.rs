@@ -1166,6 +1166,39 @@ impl<B: Backend + 'static> Engine<B> {
             .apply_material_record_option(record, value);
     }
 
+    /// TEMP (PT47, never merge): every live texture record with its own
+    /// texture, as (the device handle as it prints, the record's name, the
+    /// texture's format and size, its level 0's alpha mean or -1).
+    pub fn texture_names(&self) -> Vec<(String, String, String)> {
+        let side = self.render.borrow();
+        let shading = &side.stack.shading;
+        let mut out = Vec::new();
+        for r in &shading.textures.loader().records {
+            if !r.alive || r.handle == 0 {
+                continue;
+            }
+            let Some(h) = shading.handles.get(r.handle) else {
+                continue;
+            };
+            let info = shading.device.textures.get(h).map_or(String::new(), |t| {
+                let l = t.level(0).unwrap_or(&[]);
+                let alpha = if l.len() == (t.width * t.height * 4) as usize && !l.is_empty() {
+                    (l.chunks_exact(4).map(|p| u64::from(p[3])).sum::<u64>() / (l.len() as u64 / 4))
+                        as i64
+                } else {
+                    -1
+                };
+                format!("{:?} {}x{} alpha {alpha}", t.format, t.width, t.height)
+            });
+            out.push((
+                format!("{h:?}"),
+                String::from_utf8_lossy(&r.name).into_owned(),
+                info,
+            ));
+        }
+        out
+    }
+
     /// The render device (through the render side).
     pub fn device(&self) -> RefMut<'_, Device<B>> {
         RefMut::map(self.render.borrow_mut(), |s| &mut s.stack.shading.device)
