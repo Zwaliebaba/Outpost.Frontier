@@ -1663,11 +1663,12 @@ namespace
             ++OracleBandQuads()[Blob];
     }
 
-    // The "band" record: the field's own band after BandUpdate -- its points (+0x44) and
+    // The "band" record: the field's own band as the draw finds it (after the frame's
+    // BandUpdate; the scene's records start at its draw) -- its points (+0x44) and
     // parts (+0x58), the bake (+0x7c), the first point's half height, the fade distances
     // (+0x64..+0x70), each point's fade (+0x34) and facing (+0x38), the first point's two
     // colours (+0x1c, +0x28; the constructor's when there is none) and the quads drawn.
-    void OracleOnAsteroidBand(FCliAsteroid const* Field)
+    void OracleWriteAsteroidBand(FCliAsteroid const* Field)
     {
         if (!OracleModeActive())
             return;
@@ -1979,10 +1980,7 @@ void CliAsteroidUpdate(FCliAsteroid* This, FSpaceCamera* Cam, float Dt)
 
     // the field's own band (+0xfc) when [Band] was read (+0xf8).
     if (This->FlagF8 != 0)
-    {
         BandUpdate(This->BandBlob, &CamPos);
-        OracleOnAsteroidBand(This); // Oracle instrumentation (D1724)
-    }
 
     // with exclusion bands (+0x180): near_field_fraction(camera,
     // 1000.0f) once, then per band +0x54 = that fraction and the routine.
@@ -2059,6 +2057,14 @@ void CliAsteroidForEach(FCliAsteroidVisitFn Fn, void* Ctx)
     std::list<FCliAsteroid*>& List = Registry();
     for (std::list<FCliAsteroid*>::iterator It = List.begin(); It != List.end(); ++It)
         Fn(*It, Ctx);
+}
+
+// Oracle instrumentation (D1724, PT42): the "band" record of a field with a [Band], written
+// from the scene draw's far-piece walk (EnqueueAsteroidFarHelpers).
+void OracleOnAsteroidBand(FCliAsteroid const* Field)
+{
+    if (Field->FlagF8 != 0)
+        OracleWriteAsteroidBand(Field);
 }
 
 void CliAsteroidDrawFarPiece(FCliAsteroid* Field, FSpaceCamera* Cam, int PieceIndex)

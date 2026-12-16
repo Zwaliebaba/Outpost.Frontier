@@ -806,7 +806,8 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
 
 /// A field's band in the space draw (D1724, PT42): `CliAsteroidUpdate`'s
 /// `BandUpdate` (with `ASTEROIDS`, `[EFFECTS]`, the common field and
-/// `ASTEROID_EXT` in (0, 3)), its `band` record, then
+/// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
+/// `ASTEROID_EXT` not 0), then
 /// `CliAsteroidDrawFarPiece` for each of its pieces (`ASTEROID_EXT` in
 /// (0, 3) and `[EFFECTS]`) into the backdrop pass.
 fn band_frame(
@@ -836,9 +837,14 @@ fn band_frame(
     let lights = || scene.lights.band_lights(zone_pos, ambient, now);
     if options.asteroids && options.effects && field.file.opened && ext > 0 && ext < 3 {
         ring.update(cam_pos, &lights);
-        if let Some(notes) = app.effects.band_notes.as_mut() {
-            notes.push(ring.note(field.zone));
-        }
+    }
+    // The `band` record as the reference's draw writes it, in its far-piece
+    // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`).
+    if options.effects
+        && ext != 0
+        && let Some(notes) = app.effects.band_notes.as_mut()
+    {
+        notes.push(ring.note(field.zone));
     }
     if ext == 0 || !options.effects || ext >= 3 {
         return;
