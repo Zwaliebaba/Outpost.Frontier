@@ -153,6 +153,8 @@ pub struct PanelSources {
     /// The navigation map's system view of the system it shows (or will
     /// show), read once per system.
     navmap_system: Option<Rc<navmap::NavMapSystem>>,
+    /// The universe as the map reads it, with the server it was read for.
+    navmap_universe: Option<(u64, Rc<navmap::NavMapUniverse>)>,
     /// `G_NavMapRequestedSystem`: the system a focus request asks the map
     /// to open on, until the map shows it.
     pub navmap_request: Option<u32>,
@@ -291,6 +293,23 @@ impl PanelSources {
             self.navmap_system = Self::navmap_system(frame, shown).map(Rc::new);
         }
         inputs.navmap.system.clone_from(&self.navmap_system);
+        // The universe's systems (read once per server) with the visit-map
+        // flags of each system, then of each connection's object.
+        if self.navmap_universe.as_ref().map(|(s, _)| *s) != Some(frame.server) {
+            self.navmap_universe = data.map(|d| (frame.server, Rc::new(Self::navmap_universe(d))));
+        }
+        inputs.navmap.universe = self.navmap_universe.as_ref().map(|(_, u)| Rc::clone(u));
+        inputs.navmap.universe_visits = inputs.navmap.universe.as_ref().map_or_else(Vec::new, |u| {
+            u.systems
+                .iter()
+                .map(|s| visit(s.id))
+                .chain(
+                    u.systems
+                        .iter()
+                        .flat_map(|s| s.connections.iter().map(|&(_, object, _)| visit(object))),
+                )
+                .collect()
+        });
         inputs.navmap.object_visits = self.navmap_system.as_ref().map_or_else(Vec::new, |s| {
             s.objects.iter().map(|o| visit(o.id)).collect()
         });
@@ -315,6 +334,10 @@ impl PanelSources {
             .route
             .as_ref()
             .map_or(&[][..], |r| &r.waypoints[..]);
+        inputs.navmap.route_systems = records
+            .iter()
+            .map(|record| self.route_system(frame, record))
+            .collect();
         inputs.navmap.route_positions = records
             .iter()
             .enumerate()
@@ -513,6 +536,33 @@ impl PanelSources {
         })
     }
 
+    /// `BuildUniverseItems`' and `BuildJumpLinks`' reads of each system,
+    /// in id order (`GetFirstSystem` / `GetNextSystem`).
+    fn navmap_universe(data: &GameData) -> navmap::NavMapUniverse {
+        navmap::NavMapUniverse {
+            systems: data
+                .universe
+                .systems
+                .iter()
+                .map(|(&id, s)| navmap::NavMapUniverseSystem {
+                    id,
+                    pos: [s.pos.x, s.pos.y],
+                    visit: s.visit,
+                    ids_info: s.ids_info,
+                    strid_name: s.strid_name,
+                    hidden: navmap::HIDDEN_SYSTEMS
+                        .iter()
+                        .any(|n| create_id(n) == id),
+                    connections: s
+                        .connections
+                        .iter()
+                        .map(|c| (c.goto_system, c.object_id, c.visit))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
     /// `CachedBasePosition(base, system)` (`nn_navmap_update.cpp:249`):
     /// the position of the system's object that docks with the base, else
     /// a mission-created solar's of the base, else zero.
@@ -554,6 +604,37 @@ impl PanelSources {
     /// a navigation marker's system and position, or the object docking
     /// with a base token's base, searched in the system token's system when
     /// one came first, else in the base's own system and then the others.
+    /// `BestPathWaypointSystem` (`nn_navmap_panels.cpp`): the first of the
+    /// record's tokens that names a system: a base's (the system one of
+    /// whose objects docks with it), a nav marker's first word, a system's
+    /// id; 0 for none.
+    fn route_system(
+        &mut self,
+        frame: &PanelFrame<'_>,
+        record: &crate::best_path::BestPathWaypoint,
+    ) -> u32 {
+        use game_sim::protocol::fmtstr::{FmtValue, TAG_BASE, TAG_SYSTEM};
+        for value in &record.marker.values {
+            match value {
+                FmtValue::Value { tag, value, .. } if *tag == TAG_BASE => {
+                    let key = (frame.server, None, *value);
+                    let answer = if let Some(&answer) = self.token_places.get(&key) {
+                        answer
+                    } else {
+                        let answer = Self::find_docking(frame, None, *value);
+                        self.token_places.insert(key, answer);
+                        answer
+                    };
+                    return answer.map_or(0, |(_, system)| system);
+                }
+                FmtValue::NavMarker { data, .. } => return data[0],
+                FmtValue::Value { tag, value, .. } if *tag == TAG_SYSTEM => return *value,
+                _ => {}
+            }
+        }
+        0
+    }
+
     fn resolve_tokens(
         &mut self,
         frame: &PanelFrame<'_>,

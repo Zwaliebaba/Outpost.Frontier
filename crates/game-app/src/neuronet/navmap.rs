@@ -66,6 +66,11 @@ const INFO_STYLE: u16 = 0x9ca4;
 const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x1, 0x3c8];
 /// The name ids of the hidden systems' name (`SetProperty(0x1e, 0x62a)`).
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
+/// The universe view's title, "Universe".
+const IDS_UNIVERSE: u32 = 0x505;
+/// `kNavMapSwitchSeconds`, `kNavMapViewSwitchSeconds`: a view switch's
+/// fade.
+const SWITCH_SECONDS: f32 = 0.4;
 /// The slide's seconds.
 const SLIDE_SECONDS: f32 = 0.4;
 /// `G_NnTextScratchCapacity`: the scratch lines, in characters.
@@ -325,6 +330,15 @@ pub struct NavMapInput {
     /// `G_NavMapRequestedPos` with the request (`G_bNavMapRequestedPos`):
     /// the requested system object's position, `None` for none.
     pub requested_pos: Option<[f32; 3]>,
+    /// `BestPathWaypointSystem` of each of [`NavMapInput::route`]'s
+    /// records (0 for none).
+    pub route_systems: Vec<u32>,
+    /// The universe's systems (`None` without the data).
+    pub universe: Option<std::rc::Rc<NavMapUniverse>>,
+    /// The player's visit-map flags (`GetPlayerVisitFlags`) of each of
+    /// [`NavMapUniverse::systems`], then of each system's connection
+    /// objects, in their order.
+    pub universe_visits: Vec<u8>,
 }
 
 /// What the map reads of a system it opens on (`ISystem` slots 3 and 20,
@@ -348,6 +362,39 @@ pub struct NavMapSystem {
     pub nav_map_scale: f32,
     /// The system objects with a solar archetype, in the file's order.
     pub objects: Vec<NavMapObject>,
+}
+
+/// One system as `BuildUniverseItems` and `BuildJumpLinks` read it
+/// (`Universe::GetFirstSystem` / `GetNextSystem`, in id order).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapUniverseSystem {
+    /// `GetId`.
+    pub id: u32,
+    /// `GetPos`'s x and y.
+    pub pos: [f32; 2],
+    /// `GetVisit`, `GetIdsInfo`, `GetStridName`.
+    pub visit: u8,
+    pub ids_info: i32,
+    pub strid_name: i32,
+    /// One of the four systems the map never names (`SkipSystemIds`).
+    pub hidden: bool,
+    /// `GetConnection`'s records: the `goto` system, the object's id
+    /// (`ObjectId`) and its `visit` byte.
+    pub connections: Vec<(u32, u32, u8)>,
+}
+
+/// The universe as the map reads it: every system, read once per session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapUniverse {
+    pub systems: Vec<NavMapUniverseSystem>,
+}
+
+impl NavMapUniverse {
+    /// `Universe::get_system(id)`.
+    #[must_use]
+    pub fn system(&self, id: u32) -> Option<&NavMapUniverseSystem> {
+        self.systems.iter().find(|s| s.id == id)
+    }
 }
 
 /// One `[Object]` of a system file with a solar archetype.
@@ -1347,8 +1394,16 @@ pub struct NeuroNetNavMap {
     pub drawn_once: bool,
     /// `Field_0x818`.
     pub field_0x818: bool,
-    /// `bTransition`.
+    /// `bTransition`, `bViewSwitch`.
     pub transition: bool,
+    pub view_switch: bool,
+    /// `PendingSystem`: the system a click asks the map to open (its id).
+    pub pending_system: Option<u32>,
+    /// `EnterSystemView` waits for the client's objects of the system it
+    /// opens (the client hears of it through `NavMapShows`).
+    pub system_items_pending: bool,
+    /// `FilterModeBeforeInfoCard`.
+    pub filter_mode_before_info_card: i32,
     /// `G_NavMapRequestedPos` as the first show took it with the requested
     /// system: zoomed on once the system view is built.
     pub requested_pos: Option<[f32; 3]>,
@@ -1397,9 +1452,253 @@ impl NeuroNetNavMap {
                     .collect()
             })
             .unwrap_or_default();
+        let mut visits = visits;
+        if self.view_mode == 0
+            && let Some(universe) = &self.input.universe
+        {
+            for (system, &v) in universe.systems.iter().zip(&self.input.universe_visits) {
+                visits.insert(system.id, v);
+            }
+        }
+        let zooming = self.transition && !self.view_switch;
         self.map
-            .place_items(ui, &|id| visits.get(&id).copied().unwrap_or(0));
+            .place_items(ui, &|id| visits.get(&id).copied().unwrap_or(0), zooming);
     }
+
+    /// Whether `system` is one of the four the map never names.
+    fn hidden_system(system: u32) -> bool {
+        system == 0
+            || HIDDEN_SYSTEMS
+                .iter()
+                .any(|n| neuron_core::id::create_id(n) == system)
+    }
+
+    /// `NavMapShowSystemName`: the system's name in capitals, or "hidden
+    /// system" (ids 0x62a) for none or one of the four.
+    fn show_system_name(&self, ui: &mut Ui, system: u32) {
+        let name_ids = if system == self.input.player_system {
+            Some(self.input.player_system_name_ids)
+        } else {
+            self.input
+                .universe
+                .as_ref()
+                .and_then(|u| u.system(system))
+                .map(|s| s.strid_name)
+        };
+        let c = &self.c;
+        match name_ids {
+            Some(ids) if !Self::hidden_system(system) => {
+                let catalogs = ui.catalogs.clone();
+                let name = ids_text(catalogs.as_deref(), ids.cast_unsigned(), 0x1000);
+                let upper = char_upper(&name);
+                prop(ui, c.system_name, Property::SetText(Some(&upper)));
+            }
+            _ => prop(
+                ui,
+                c.system_name,
+                Property::Other(0x1e, IDS_HIDDEN_SYSTEM as usize, 0),
+            ),
+        }
+    }
+
+    /// `EnterSystemView` (`nn_navmap_view.cpp:278`): the info card's filter
+    /// mode given back, view 1, the items cleared and the system's built
+    /// with the player's marker, the universe button shown, the filter row
+    /// shown unless the system is hidden (the mission filter only with
+    /// mission zones, the political ones only in modes 1 and 2), the
+    /// faction labels hidden; no pan, the flat mesh opaque, the items and
+    /// grid placed and every grid label shown. The client is asked for the
+    /// system's objects (`NavMapShows`); until they come the items wait
+    /// (the reference reads the system at once).
+    fn enter_system_view(&mut self, ui: &mut Ui) {
+        if self.statics.filter_mode == 6 {
+            self.set_filter_mode(ui, self.filter_mode_before_info_card);
+        }
+        self.view_mode = 1;
+        self.map.clear_items();
+        ui.request(crate::client::ClientRequest::NavMapShows(
+            self.current_system,
+        ));
+        self.system_items_pending = true;
+        self.build_entered_system(ui);
+        let c = self.c.clone();
+        hide(ui, c.universe_button, false);
+        let hidden = Self::hidden_system(self.current_system);
+        for control in [
+            c.label_button,
+            c.physical_filter,
+            c.political_filter,
+            c.patrol_filter,
+            c.mineable_filter,
+        ] {
+            hide(ui, control, hidden);
+        }
+        // No mission zones yet (D1170): the mission filter stays hidden.
+        hide(ui, c.mission_filter, true);
+        let mode = self.statics.filter_mode;
+        for control in c.zone_filters() {
+            hide(ui, control, !(mode == 1 || mode == 2) || hidden);
+        }
+        for control in [c.filter_title, c.legend_filter, c.base_list_filter] {
+            hide(ui, control, hidden);
+        }
+        for label in c.faction_labels {
+            hide(ui, label, true);
+        }
+        self.map.pan_offset = [0.0; 3];
+        self.map.set_map_mesh_transform(self.view_mode, 1.0);
+        self.place_items(ui);
+        self.place_grid_labels(ui);
+        for label in c.grid_letters.into_iter().chain(c.grid_numbers) {
+            hide(ui, label, false);
+        }
+    }
+
+    /// `EnterSystemView`'s `BuildSystemItems` and `AddPlayerMarker`, once
+    /// the client's objects are those of the open system.
+    fn build_entered_system(&mut self, ui: &mut Ui) {
+        if !self.system_items_pending
+            || self.input.system.as_ref().map(|s| s.system) != Some(self.current_system)
+        {
+            return;
+        }
+        self.system_items_pending = false;
+        let hidden = Self::hidden_system(self.current_system);
+        self.map.build_system_items(ui, &self.input, hidden);
+        self.map.add_player_marker(
+            ui,
+            &self.input,
+            &self.input.place,
+            self.view_mode,
+            self.current_system,
+        );
+        self.place_items(ui);
+    }
+
+    /// `EnterUniverseView` (`nn_navmap_view.cpp:374`): view 0, the base
+    /// list's and legend's filter mode back to 0 (the info card's to its
+    /// saved one), the items cleared and the stars built with the jump
+    /// links and the player's marker on the player's star; the filter row
+    /// hidden and the faction labels shown; no pan, the items placed, the
+    /// grid hidden and the title "Universe" (ids 0x505).
+    fn enter_universe_view(&mut self, ui: &mut Ui) {
+        self.view_mode = 0;
+        match self.statics.filter_mode {
+            4 | 7 => self.set_filter_mode(ui, 0),
+            6 => self.set_filter_mode(ui, self.filter_mode_before_info_card),
+            _ => {}
+        }
+        self.map.clear_items();
+        self.system_items_pending = false;
+        if let Some(universe) = self.input.universe.clone() {
+            let player = self.input.player_system;
+            let route_systems = self.input.route_systems.clone();
+            let waypoint_systems: Vec<u32> =
+                self.input.waypoints.iter().map(|w| w.system).collect();
+            let on_path = |system: u32| {
+                (
+                    system == player || route_systems.contains(&system),
+                    system == player || waypoint_systems.contains(&system),
+                )
+            };
+            self.map
+                .build_universe_items(ui, &universe, &self.input.universe_visits, &on_path);
+        }
+        self.map.add_player_marker(
+            ui,
+            &self.input,
+            &self.input.place,
+            self.view_mode,
+            self.current_system,
+        );
+        self.map.player_marker_to_star(self.input.player_system);
+        let c = self.c.clone();
+        for control in [
+            c.label_button,
+            c.universe_button,
+            c.physical_filter,
+            c.political_filter,
+            c.patrol_filter,
+            c.mission_filter,
+            c.mineable_filter,
+            c.legend_filter,
+            c.base_list_filter,
+            c.all_filter,
+            c.hostile_filter,
+            c.friendly_filter,
+            c.filter_title,
+        ] {
+            hide(ui, control, true);
+        }
+        for label in c.faction_labels {
+            hide(ui, label, false);
+        }
+        self.map.pan_offset = [0.0; 3];
+        self.place_items(ui);
+        for label in c.grid_letters.into_iter().chain(c.grid_numbers) {
+            hide(ui, label, true);
+        }
+        prop(ui, c.system_name, Property::Other(0x1e, IDS_UNIVERSE as usize, 0));
+    }
+
+    /// `NavMapTintTexts`: the palette's idle colour with `alpha` on the
+    /// system's name, the faction labels and the grid labels, the override
+    /// on with `on`.
+    fn tint_texts(&self, ui: &mut Ui, alpha: u8, on: bool) {
+        let mut colour = palette::IDLE.to_le_bytes();
+        colour[3] = alpha;
+        let c = &self.c;
+        for control in [c.system_name]
+            .into_iter()
+            .chain(c.faction_labels)
+            .chain(c.grid_letters)
+            .chain(c.grid_numbers)
+        {
+            prop(ui, control, Property::Colour(colour, on));
+        }
+    }
+
+    /// A view switch's start (sound 8): the texts fade out over 0.4 s
+    /// towards `view`.
+    fn start_view_switch(&mut self, ui: &mut Ui, view: i32) {
+        self.view_switch = true;
+        self.transition = true;
+        self.map.transition_view = view;
+        self.map.transition_time = 0.0;
+        self.map.transition_duration = SWITCH_SECONDS;
+        ui.services.play_or_rewind_ui_sound_slot(8);
+    }
+
+    /// `Update`'s pending system (`nn_navmap_update.cpp:1469`), once no
+    /// transition runs: done when it is open; from the universe a switch
+    /// into its star's system (none without the star); from a system
+    /// straight into the other one.
+    fn open_pending_system(&mut self, ui: &mut Ui) {
+        if self.transition {
+            return;
+        }
+        let Some(pending) = self.pending_system else {
+            return;
+        };
+        if pending == self.current_system && matches!(self.view_mode, 1 | 2) {
+            self.pending_system = None;
+        } else if !matches!(self.view_mode, 1 | 2) {
+            if self.map.has_star(pending) {
+                self.current_system = pending;
+                self.start_view_switch(ui, 1);
+            }
+        } else {
+            self.set_filter_mode(ui, 0);
+            self.current_system = pending;
+            self.show_system_name(ui, pending);
+            self.map.zoom_scale = 1.0;
+            self.view_switch = false;
+            self.transition = false;
+            self.enter_system_view(ui);
+            self.map.transition_view = self.view_mode;
+        }
+    }
+
 
     /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
     /// rows of the player's waypoints (`bBestPathObjectives` clear, the
@@ -1494,19 +1793,40 @@ impl NeuroNetNavMap {
         ui.services.play_or_rewind_ui_sound_slot(6);
     }
 
-    /// `Update`'s transition step (`nn_navmap_update.cpp:1752-1866`) for a
-    /// zoom: the clock runs by the frame; at its end the view becomes the
-    /// target one and both zoomed meshes are opaque; then the eased pan and
-    /// zoom, the meshes and the grid labels. True when the items need
-    /// placing again. The view switches between the universe and a system
-    /// (`bViewSwitch`) are D1170's.
+    /// `Update`'s transition step (`nn_navmap_update.cpp:1752-1866`): the
+    /// clock runs by the frame. At its end a switch out of a system
+    /// enters the universe and fades its texts back in, and one into a
+    /// system enters it with its name; a switch that has faded in gives
+    /// the texts their opaque colour and the mission info again; a zoom
+    /// makes the target view current with both zoomed meshes opaque. Then
+    /// the ease: a switch fades the texts (out, then back in on the way
+    /// into the target view); a zoom moves the pan and zoom, the meshes
+    /// and the grid labels. True when the items need placing again.
     fn advance_transition(&mut self, ui: &mut Ui, frame_time: f64) -> bool {
         let time = frame_time + f64::from(self.map.transition_time);
         self.map.transition_time = time as f32;
         if time >= f64::from(self.map.transition_duration) {
+            let view = self.map.transition_view;
             self.map.transition_time = self.map.transition_duration;
             self.transition = false;
-            self.view_mode = self.map.transition_view;
+            if view == 0 || (view == 1 && self.view_mode != 2) {
+                self.view_switch = false;
+                if self.view_mode == view {
+                    self.tint_texts(ui, palette::IDLE.to_le_bytes()[3], false);
+                    self.refresh_mission_info(ui);
+                    return false;
+                }
+                if view == 0 {
+                    self.map.zoom_scale = 1.0;
+                    self.enter_universe_view(ui);
+                } else {
+                    self.enter_system_view(ui);
+                    self.show_system_name(ui, self.current_system);
+                }
+                self.start_view_switch_silent(view);
+                return false;
+            }
+            self.view_mode = view;
             self.map.zoom_meshes_opaque();
         }
         let ease = (1.0
@@ -1516,9 +1836,29 @@ impl NeuroNetNavMap {
                 + 1.0)
                 * 0.5) as f32;
         self.map.transition_ease = ease;
+        if self.view_switch {
+            if self.map.transition_view == self.view_mode {
+                self.map.transition_ease = (1.0 - f64::from(ease)) as f32;
+            }
+            let alpha = neuron_core::num::trunc_to_i32(
+                (1.0 - f64::from(self.map.transition_ease))
+                    * f64::from(palette::IDLE.to_le_bytes()[3]),
+            );
+            self.tint_texts(ui, alpha.to_le_bytes()[0], true);
+            return false;
+        }
         self.map.zoom_step(ease, self.view_mode);
         self.place_grid_labels(ui);
         true
+    }
+
+    /// The fade back in after a switch's view change (no sound).
+    fn start_view_switch_silent(&mut self, view: i32) {
+        self.view_switch = true;
+        self.transition = true;
+        self.map.transition_view = view;
+        self.map.transition_time = 0.0;
+        self.map.transition_duration = SWITCH_SECONDS;
     }
 
     /// `PlaceGridLabels`: the grid letters along the bottom and numbers down
@@ -2039,6 +2379,27 @@ impl Widget for NeuroNetNavMap {
                 self.continue_briefing(ui, id);
                 1
             }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.mover.is_active()
+                && (self.c.universe_button == Some(from) || self.c.ship_button == Some(from)) =>
+            {
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.universe_button == Some(from) => {
+                if !self.transition {
+                    self.start_view_switch(ui, 0);
+                }
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.ship_button == Some(from) => {
+                self.pending_system = Some(self.input.player_system);
+                0
+            }
             _ => 0,
         }
     }
@@ -2064,9 +2425,15 @@ impl Widget for NeuroNetNavMap {
         // The first frame after a draw builds the system view.
         if self.system_view_pending && self.drawn_once {
             self.system_view_pending = false;
-            self.map.build_system_items(ui, &self.input);
-            self.map
-                .add_player_marker(ui, &self.input, &self.input.place, self.current_system);
+            let hidden = Self::hidden_system(self.current_system);
+            self.map.build_system_items(ui, &self.input, hidden);
+            self.map.add_player_marker(
+                ui,
+                &self.input,
+                &self.input.place,
+                self.view_mode,
+                self.current_system,
+            );
             self.place_items(ui);
             // A requested point, scaled into the map, is zoomed on.
             if let Some(pos) = self.requested_pos.take() {
@@ -2080,6 +2447,8 @@ impl Widget for NeuroNetNavMap {
                 self.zoom_to_click(ui, u, v);
             }
         }
+        self.open_pending_system(ui);
+        self.build_entered_system(ui);
         let camera = ui.camera;
         self.map.update_camera(&camera);
         let mut rebuild = false;
@@ -2101,6 +2470,9 @@ impl Widget for NeuroNetNavMap {
                 rebuild = true;
             }
             self.follow_objectives(ui);
+        } else {
+            self.map.animate_items(ui.frame_time);
+            rebuild = true;
         }
         self.map.advance_blink(ui.frame_time);
         if self.transition && self.advance_transition(ui, ui.frame_time) {
@@ -2175,6 +2547,10 @@ impl Widget for NeuroNetNavMap {
             self.drawn_once,
             self.input.target_id,
         );
+        // A view switch fades the zoomed map in by the ease.
+        if self.view_switch {
+            self.map.draw_switch_fade(host, self.map.transition_ease);
+        }
         if self.view_mode != 0 && self.statics.show_labels {
             self.map.draw_labels(
                 ui,
@@ -2782,6 +3158,152 @@ mod tests {
         assert!((pan[0] - -0.117).abs() < 1e-6, "pan {pan:?}");
         assert!(pan[1].abs() < 1e-6 && pan[2] == 0.0, "pan {pan:?}");
         assert!((zoom - 8.6).abs() < 1e-5, "zoom {zoom}");
+    }
+
+    fn nav(ui: &Ui, id: NodeId) -> &NeuroNetNavMap {
+        ui.widget::<NeuroNetNavMap>(id).expect("the map")
+    }
+
+    fn nav_mut(ui: &mut Ui, id: NodeId) -> &mut NeuroNetNavMap {
+        ui.widget_mut::<NeuroNetNavMap>(id).expect("the map")
+    }
+
+    /// The universe of two visited systems joined both ways.
+    fn switch_input() -> NavMapInput {
+        let system = |id: u32, goto: u32| NavMapUniverseSystem {
+            id,
+            pos: [f32::from(u8::try_from(id).unwrap()) * 5.0, 7.5],
+            visit: 1,
+            ids_info: 0,
+            strid_name: 10,
+            hidden: false,
+            connections: vec![(goto, 0x100 + id, 1)],
+        };
+        NavMapInput {
+            player_system: 1,
+            player_system_name_ids: 10,
+            system: Some(std::rc::Rc::new(NavMapSystem {
+                system: 1,
+                nav_map_scale: 1.0,
+                objects: Vec::new(),
+            })),
+            universe: Some(std::rc::Rc::new(NavMapUniverse {
+                systems: vec![system(1, 2), system(2, 1)],
+            })),
+            universe_visits: vec![0; 4],
+            ..NavMapInput::default()
+        }
+    }
+
+    fn click(ui: &mut Ui, id: NodeId, button: Option<NodeId>) {
+        let _ = ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: button.expect("made"),
+                value: 0,
+            },
+        );
+    }
+
+    fn run(ui: &mut Ui, frames: usize) {
+        for _ in 0..frames {
+            ui.update_all(1.0 / 30.0);
+        }
+    }
+
+    /// The universe button fades the system's texts out over 0.4 s, then
+    /// the universe view comes with a star per system and their link, its
+    /// faction labels shown and the grid hidden, and fades back in; the
+    /// ship button switches back into the player's system the same way.
+    #[test]
+    fn the_universe_button_switches_to_the_universe_and_the_ship_button_back() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, switch_input());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let c = nav(&ui, id).c.clone();
+        assert_eq!(nav(&ui, id).view_mode, 1);
+        click(&mut ui, id, c.universe_button);
+        let m = nav(&ui, id);
+        assert!(m.transition && m.view_switch && m.map.transition_view == 0);
+        // Halfway the texts are half faded and nothing moved.
+        run(&mut ui, 6);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 1);
+        assert!(m.map.transition_ease > 0.4 && m.map.transition_ease < 1.0);
+        run(&mut ui, 7);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 0, "the universe after the fade out");
+        assert!(m.transition && m.view_switch, "and it fades back in");
+        let stars = m.map.items.iter().filter(|i| i.kind == 0).count();
+        assert_eq!(stars, 2);
+        assert_eq!(m.map.jump_links.len(), 1);
+        assert!(m.map.jump_links[0].both_ways);
+        assert!(shown(&ui, c.faction_labels[0]));
+        assert!(!shown(&ui, c.grid_letters[0]));
+        assert!(!shown(&ui, c.universe_button));
+        run(&mut ui, 13);
+        let m = nav(&ui, id);
+        assert!(!m.transition && !m.view_switch);
+        assert!(shown(&ui, c.ship_button), "the ship button out of the player's system");
+
+        // The ship button asks for the player's system: its star zooms in.
+        click(&mut ui, id, c.ship_button);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert!(m.transition && m.view_switch && m.map.transition_view == 1);
+        run(&mut ui, 12);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 1, "the system after the fade out");
+        assert!(m.map.jump_links.is_empty());
+        assert!(m.map.player_item.is_some(), "the system's items were built");
+        assert!(shown(&ui, c.universe_button));
+        assert!(!shown(&ui, c.faction_labels[0]));
+        assert!(shown(&ui, c.grid_letters[0]));
+        run(&mut ui, 14);
+        let m = nav(&ui, id);
+        assert!(!m.transition && m.pending_system.is_none());
+    }
+
+    /// From a system straight into another one: the items wait for the
+    /// client's objects of the new system.
+    #[test]
+    fn a_pending_system_waits_for_its_objects() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, switch_input());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let mut requests = Vec::new();
+        ui.drain_requests(&mut |_, r| requests.push(r));
+        nav_mut(&mut ui, id).pending_system = Some(2);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert_eq!((m.view_mode, m.current_system), (1, 2));
+        assert!(m.system_items_pending && m.map.player_item.is_none());
+        let mut shows = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::NavMapShows(s) = *r
+            {
+                shows.push(s);
+            }
+        });
+        assert_eq!(shows, [2]);
+        let mut input = switch_input();
+        input.system = Some(std::rc::Rc::new(NavMapSystem {
+            system: 2,
+            nav_map_scale: 1.0,
+            objects: Vec::new(),
+        }));
+        refresh_input(&mut ui, &input);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert!(!m.system_items_pending && m.map.player_item.is_some());
+        let player = m.map.player_item.unwrap();
+        assert!(!m.map.items[player].shown, "the player is elsewhere");
     }
 
     fn continues(ui: &mut Ui) -> usize {

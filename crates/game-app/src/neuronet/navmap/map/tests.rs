@@ -40,7 +40,7 @@ impl ControlMesh for TestMesh {
 }
 
 /// The loader's record of each load: the path and the material.
-type Loads = Rc<RefCell<Vec<(Vec<u8>, Vec<u8>)>>>;
+pub(in crate::neuronet::navmap) type Loads = Rc<RefCell<Vec<(Vec<u8>, Vec<u8>)>>>;
 
 /// Gives every path but the `missing` ones a mesh.
 struct Loader {
@@ -63,7 +63,7 @@ impl MeshLoader for Loader {
     }
 }
 
-fn ui_with(missing: &[&[u8]]) -> (Ui, Loads) {
+pub(in crate::neuronet::navmap) fn ui_with(missing: &[&[u8]]) -> (Ui, Loads) {
     let loads = Loads::default();
     let mut ui = Ui::new(Surface::new(1024, 768));
     ui.mesh_loader = Some(Box::new(Loader {
@@ -121,7 +121,7 @@ fn input() -> NavMapInput {
 fn the_system_view_makes_an_item_of_each_shown_solar() {
     let (mut ui, loads) = ui_with(&[]);
     let mut state = MapState::default();
-    state.build_system_items(&mut ui, &input());
+    state.build_system_items(&mut ui, &input(), false);
     let loaded: Vec<Vec<u8>> = loads.borrow().iter().map(|(p, _)| p.clone()).collect();
     let dir = SPACE_OBJECTS_DIR;
     assert_eq!(
@@ -152,11 +152,7 @@ fn the_system_view_makes_an_item_of_each_shown_solar() {
 fn a_hidden_system_has_no_items() {
     let (mut ui, _) = ui_with(&[]);
     let mut state = MapState::default();
-    let input = NavMapInput {
-        player_system_hidden: true,
-        ..input()
-    };
-    state.build_system_items(&mut ui, &input);
+    state.build_system_items(&mut ui, &input(), true);
     assert!(state.items.is_empty());
 }
 
@@ -166,8 +162,8 @@ fn a_hidden_system_has_no_items() {
 fn an_item_is_placed_in_the_frame_by_its_share_of_the_extents() {
     let (mut ui, _) = ui_with(&[]);
     let mut state = MapState::default();
-    state.build_system_items(&mut ui, &input());
-    state.place_items(&mut ui, &|_| 0);
+    state.build_system_items(&mut ui, &input(), false);
+    state.place_items(&mut ui, &|_| 0, false);
     let t = state.items[0].mesh.as_deref().unwrap().transform();
     // x: -0.234 + 0.75 * 0.468, y: -0.234 + 0.5 * 0.468.
     assert!((t.translation.x - 0.117).abs() < 1e-6, "{t:?}");
@@ -191,11 +187,11 @@ fn the_visit_map_shows_or_hides_an_object() {
     let mut state = MapState::default();
     let mut input = input();
     Rc::get_mut(input.system.as_mut().unwrap()).unwrap().objects[0].visit = 0;
-    state.build_system_items(&mut ui, &input);
+    state.build_system_items(&mut ui, &input, false);
     let planet = neuron_core::id::create_id(b"planet");
-    state.place_items(&mut ui, &|_| 0);
+    state.place_items(&mut ui, &|_| 0, false);
     assert!(!state.items[0].shown);
-    state.place_items(&mut ui, &|id| u8::from(id == planet));
+    state.place_items(&mut ui, &|id| u8::from(id == planet), false);
     assert!(state.items[0].shown);
     assert_eq!(state.items[0].visit, 1);
 }
@@ -212,7 +208,7 @@ fn the_players_marker_stands_at_the_base_and_is_pinned_at_the_edge() {
         base_position: Some(Vector::new(1000.0, 0.0, -2000.0)),
         ..PlayerPlace::default()
     };
-    state.add_player_marker(&mut ui, &input, &place, SYSTEM);
+    state.add_player_marker(&mut ui, &input, &place, 1, SYSTEM);
     let index = state.player_item.expect("the marker");
     assert_eq!(state.items[index].position, [1000.0, 0.0, -2000.0]);
     assert_eq!(state.items[index].heading, 0.0);
@@ -234,7 +230,7 @@ fn the_players_marker_stands_at_the_base_and_is_pinned_at_the_edge() {
     assert_eq!(digit.transform().rotation.m[0][0], 0.6);
 
     state.items[index].position[0] = 200_000.0;
-    state.place_items(&mut ui, &|_| 0);
+    state.place_items(&mut ui, &|_| 0, false);
     assert_eq!(state.items[index].position[0], EDGE);
     assert_eq!(state.items[index].heading, 0.0);
     assert_eq!(
@@ -415,10 +411,10 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
         system: SYSTEM,
         system_name_ids: None,
     }];
-    state.build_system_items(&mut ui, &input);
-    state.add_player_marker(&mut ui, &input, &PlayerPlace::default(), SYSTEM);
+    state.build_system_items(&mut ui, &input, false);
+    state.add_player_marker(&mut ui, &input, &PlayerPlace::default(), 1, SYSTEM);
     state.refresh_waypoint_items(&mut ui, &input, SYSTEM);
-    state.place_items(&mut ui, &|_| 0);
+    state.place_items(&mut ui, &|_| 0, false);
     state.update_camera(&ui.camera);
 
     let mut host = Host::default();
@@ -476,4 +472,124 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     let mut no = NoMarkers(std::mem::take(&mut host));
     state.draw(&mut ui, &mut no, 0, 1, false, true, 0);
     assert_eq!(no.0.meshes.len(), 1);
+}
+
+fn universe() -> crate::neuronet::navmap::NavMapUniverse {
+    use crate::neuronet::navmap::{NavMapUniverse, NavMapUniverseSystem};
+    let system = |id: u32, pos: [f32; 2], connections: Vec<(u32, u32, u8)>| NavMapUniverseSystem {
+        id,
+        pos,
+        visit: 1,
+        ids_info: 0,
+        strid_name: 100 + i32::try_from(id).unwrap(),
+        hidden: false,
+        connections,
+    };
+    NavMapUniverse {
+        systems: vec![
+            // 1 and 2 join both ways; 1's gate to 3 is unvisited.
+            system(1, [7.5, 7.5], vec![(2, 0x10, 1), (3, 0x11, 0)]),
+            system(2, [15.0, 7.5], vec![(1, 0x20, 1)]),
+            system(3, [0.0, 0.0], vec![(1, 0x30, 0)]),
+        ],
+    }
+}
+
+/// `BuildUniverseItems` makes a star per system at its position scaled to
+/// the map, its radius 3000 plus the first `rand()`'s share; the jump
+/// links join the stars a visited connection joins, once, both ways, of
+/// kind 2 with both ends on the best path.
+#[test]
+fn the_universe_has_a_star_per_system_and_links_its_visited_connections() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState::default();
+    let universe = universe();
+    // The visit map: each system, then each connection object.
+    let visits = [0u8; 7];
+    let on_path = |system: u32| (system == 1 || system == 2, system == 1);
+    state.build_universe_items(&mut ui, &universe, &visits, &on_path);
+    assert_eq!(state.items.len(), 3);
+    assert!(
+        loads
+            .borrow()
+            .iter()
+            .all(|(path, _)| path.ends_with(b"SpaceObjects\\NAV_star.3db"))
+    );
+    let star = &state.items[0];
+    assert_eq!((star.kind, star.item_type, star.system), (0, 4, 1));
+    // rand() from seed 1 is 41: 41 * 2000 / 32768 = 2.
+    assert_eq!(star.size, 3002.0);
+    assert_eq!(star.rest_size, 3002.0);
+    let scale = f64::from(f32::from_bits(0x3d88_8889));
+    let x = (7.5 * scale * 200_000.0 - 100_000.0) as f32;
+    let scaled_y = (7.5 * scale) as f32;
+    let z = (f64::from(scaled_y) * 200_000.0 - 100_000.0 + 5000.0) as f32;
+    assert_eq!(star.position, [x, 0.0, z]);
+    assert_eq!(
+        (state.map_extent_x, state.map_extent_z, state.system_scale),
+        (112_000.0, 112_000.0, 1.0)
+    );
+    assert_eq!(
+        state.jump_links,
+        [universe::JumpLink {
+            from: 0,
+            to: 1,
+            both_ways: true,
+            kind: 2,
+        }]
+    );
+}
+
+/// A link on the player's waypoints but not the best path is kind 1, and
+/// one on neither is kind 0.
+#[test]
+fn a_jump_link_off_the_best_path_is_a_waypoint_link_or_a_plain_one() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let universe = universe();
+    state.build_universe_items(&mut ui, &universe, &[0; 7], &|s| (s == 1, s == 1 || s == 2));
+    assert_eq!(state.jump_links[0].kind, 1);
+    let mut state = MapState::default();
+    state.build_universe_items(&mut ui, &universe, &[0; 7], &|_| (false, false));
+    assert_eq!(state.jump_links[0].kind, 0);
+}
+
+/// A star the visit map has not seen and whose own visit is 0 is hidden
+/// and links nowhere.
+#[test]
+fn an_unvisited_star_is_hidden() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let mut universe = universe();
+    universe.systems[1].visit = 0;
+    state.build_universe_items(&mut ui, &universe, &[0; 7], &|_| (false, false));
+    assert!(!state.items[1].shown);
+    assert!(state.jump_links.is_empty());
+    // The visit map's bit shows it again.
+    let mut state = MapState::default();
+    state.build_universe_items(&mut ui, &universe, &[0, 1, 0, 0, 0, 0, 0], &|_| (false, false));
+    assert!(state.items[1].shown);
+    assert_eq!(state.jump_links.len(), 1);
+}
+
+/// `AnimateItems` sizes a shown star by its phase's triangle wave and
+/// tints it by its variant.
+#[test]
+fn a_star_pulses_by_its_phase() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.build_universe_items(&mut ui, &universe(), &[0; 7], &|_| (false, false));
+    let star = &mut state.items[0];
+    star.pulse_phase = 0.25;
+    star.pulse_rate = 0.0;
+    star.variant = 0;
+    state.pulse_index = -1;
+    state.pulse_timer = 10.0;
+    state.animate_items(0.0);
+    let star = &state.items[0];
+    // The wave 0.5: 500 over the rest size; level 32, tint 223.
+    assert_eq!(star.size, star.rest_size + 500.0);
+    let f = star.mesh.as_deref().unwrap().user_floats().unwrap().get();
+    let tint = byte_to_unit(223);
+    assert_eq!([f[0], f[1], f[2], f[4]], [1.0, tint, tint, byte_to_unit(0xff)]);
 }
