@@ -150,9 +150,14 @@ pub struct PanelSources {
     history_generation: Option<u32>,
     /// The base's feeling's system object.
     feeling: Option<FeelingSource>,
-    /// The navigation map's system view of the player's system, read once
-    /// per system.
+    /// The navigation map's system view of the system it shows (or will
+    /// show), read once per system.
     navmap_system: Option<Rc<navmap::NavMapSystem>>,
+    /// `G_NavMapRequestedSystem`: the system a focus request asks the map
+    /// to open on, until the map shows it.
+    pub navmap_request: Option<u32>,
+    /// The system the open map shows, `None` with no map.
+    pub navmap_shown: Option<u32>,
     /// `G_MissionCreatedSolars`, read once (`G_bMissionCreatedSolarsLoaded`;
     /// empty without the file).
     mission_solars: Option<Vec<help::MissionCreatedSolar>>,
@@ -254,10 +259,32 @@ impl PanelSources {
         });
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
         inputs.navmap.route_generation = player.map_or(0, |p| p.best_paths.route_generation);
-        // The system view's objects (`BuildSystemItems`' reads), read once
-        // per system, with the player's visit-map flags of each.
-        if self.navmap_system.as_ref().map(|s| s.system) != Some(system) {
-            self.navmap_system = Self::navmap_system(frame, system).map(Rc::new);
+        // The focus request the map opens on (`G_NavMapRequestedSystem`),
+        // with its system's name and whether the map names it.
+        inputs.navmap.requested = self.navmap_request.map(|requested| {
+            (
+                requested,
+                navmap::NavMapSystemInfo {
+                    name_ids: data
+                        .and_then(|d| d.universe.systems.get(&requested))
+                        .map_or(0, |s| s.strid_name),
+                    hidden: navmap::HIDDEN_SYSTEMS
+                        .iter()
+                        .any(|n| create_id(n) == requested),
+                },
+            )
+        });
+        // The system view's objects (`BuildSystemItems`' reads) of the
+        // system the map shows, else the one it is asked to open on, else
+        // the player's: read once per system, with the player's visit-map
+        // flags of each.
+        let shown = self
+            .navmap_shown
+            .filter(|&s| s != 0)
+            .or(self.navmap_request)
+            .unwrap_or(system);
+        if self.navmap_system.as_ref().map(|s| s.system) != Some(shown) {
+            self.navmap_system = Self::navmap_system(frame, shown).map(Rc::new);
         }
         inputs.navmap.system.clone_from(&self.navmap_system);
         inputs.navmap.object_visits = self.navmap_system.as_ref().map_or_else(Vec::new, |s| {
