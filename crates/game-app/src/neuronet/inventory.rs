@@ -28,7 +28,7 @@
 
 use std::rc::Rc;
 
-use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
+use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup, load_ids};
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_edit_control,
     create_rich_text_win, create_static_control, create_text_control, create_toggle_button_control,
@@ -46,6 +46,7 @@ use neuron_core::num::trunc_to_i32;
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::cargo_bar::{self, CargoBarInit};
+use super::equip_stats;
 use super::market::{MarketView, StockedGood};
 use super::repair::format_grouped_number;
 use super::ship_hardpoints::ShipHardpoints;
@@ -74,6 +75,9 @@ pub const ROWS: usize = 5;
 
 /// The info card's text style.
 const CARD_STYLE: u16 = 0x9ca4;
+/// The stat pane's header style and text (`ShowInfoCard`'s second pane).
+const STATS_HEADER_STYLE: u16 = 0xf64;
+const STATS_HEADER_IDS: u32 = 0x6e1;
 const SELECT_SOUND: &[u8] = b"ui_select_item";
 const ITEM_SOUND: &[u8] = b"ui_item_select";
 const FILTER_SOUND: &[u8] = b"ui_filter_select";
@@ -597,7 +601,7 @@ impl InventoryInput {
 /// (`+0x4e0`) the ship's (`Archetype::GetShip`: `IdsName`, `IdsInfo1`,
 /// `IdsInfo2`, `IdsInfo3`, `IdsInfo`), otherwise the good's
 /// (`find_by_archetype`: `IdsName`, `IdsInfo`), else the equipment's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InfoCardTexts {
     pub ids_name: i32,
     pub ids_first: i32,
@@ -606,6 +610,9 @@ pub struct InfoCardTexts {
     pub ship_panes: [i32; 2],
     /// A ship archetype in ship mode.
     pub ship: bool,
+    /// An item's stat lines (`BuildDealerEquipmentStatText`), which the
+    /// item mode shows.
+    pub stats: super::equip_stats::EquipStats,
 }
 
 /// What `Slot45` makes with the player's ship and out of a base.
@@ -3646,7 +3653,36 @@ impl NnInventory {
         if self.info_card_info.is_none() {
             return;
         }
-        let list = Self::card_list(ui, &[texts.ids_first, texts.ids_second]);
+        let mut list = Self::card_list(ui, &[texts.ids_first, texts.ids_second]);
+        let catalogs = ui.catalogs.clone().unwrap_or_default();
+        if !self.field_4e0 && self.info_card_facts.is_some() && texts.stats.has_table() {
+            // The panes: the card in the first, the stat labels under the
+            // header (style 0xf64, IDS 0x6e1) in the second, the values in
+            // the third.
+            for pane in [
+                self.info_card_facts,
+                self.info_card_stats,
+                self.info_card_values,
+            ] {
+                flags_or(ui, pane, ACTIVE | VISIBLE);
+            }
+            flags_and(ui, self.info_card_info, 0xfc);
+            Self::set_card(ui, self.info_card_facts, &list);
+            let newline = [u16::from(b'\n')];
+            let mut labels = RenderDisplayList::new();
+            labels.push(RdlNode::Style(STATS_HEADER_STYLE));
+            let _ = load_ids(&mut labels, &catalogs, STATS_HEADER_IDS);
+            append_text_maybe_markup(&mut labels, &newline, false);
+            labels.push(RdlNode::Style(CARD_STYLE));
+            let mut values = RenderDisplayList::new();
+            values.push(RdlNode::Style(CARD_STYLE));
+            append_text_maybe_markup(&mut values, &newline, false);
+            equip_stats::append(&mut labels, &catalogs, &texts.stats, true, false);
+            equip_stats::append(&mut values, &catalogs, &texts.stats, false, true);
+            Self::set_card(ui, self.info_card_stats, &labels);
+            Self::set_card(ui, self.info_card_values, &values);
+            return;
+        }
         if self.info_card_facts.is_some() {
             for pane in [
                 self.info_card_facts,
@@ -3659,6 +3695,11 @@ impl NnInventory {
         } else {
             let title = if self.field_4e0 { 0x387 } else { 0x388 };
             prop(ui, self.info_card_title, Property::Other(0x1e, title, 0));
+        }
+        // The item mode's table under the card (a dealer's commodity trade
+        // report, `AppendCommodityTradeReport`, is D1148's).
+        if !self.field_4e0 {
+            equip_stats::append(&mut list, &catalogs, &texts.stats, true, true);
         }
         Self::set_card(ui, self.info_card_info, &list);
     }
@@ -5898,6 +5939,106 @@ mod tests {
         assert!(
             ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
             "the dealer hidden"
+        );
+    }
+
+    /// `ShowInfoCard`'s item mode: an archetype with a stat table fills the
+    /// three panes (the card, the labels under the header, the values);
+    /// one without a table gets the single card with a line break after
+    /// its texts (D2013).
+    #[test]
+    fn an_items_stats_fill_the_info_cards_panes() {
+        use super::super::equip_stats::{EquipStats, MAX_LINES, StatLine, StatValue};
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let _ = open_dealer(&mut ui, button, 3, 0, &InventoryInput::default());
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let mut lines = [None; MAX_LINES];
+        lines[0] = Some(StatLine {
+            label: 0x395,
+            value: StatValue::Int(3),
+        });
+        lines[1] = Some(StatLine {
+            label: 0x6d3,
+            value: StatValue::Float2(4.0),
+        });
+        let show = |ui: &mut Ui, arch: u32, stats: EquipStats| {
+            ui.with_widget(dealer, (), |w, ui| {
+                let d = w
+                    .as_any_mut()
+                    .downcast_mut::<NnInventory>()
+                    .expect("a window");
+                d.show_info_card(
+                    ui,
+                    arch,
+                    0,
+                    InfoCardTexts {
+                        stats,
+                        ..InfoCardTexts::default()
+                    },
+                );
+            });
+        };
+        let content = |ui: &Ui, pane: Option<NodeId>| {
+            ui.widget::<RichTextWin>(pane.expect("a pane"))
+                .expect("a rich text window")
+                .content
+                .nodes
+                .clone()
+        };
+        let visible = |ui: &Ui, pane: Option<NodeId>| {
+            ui.node(pane.expect("a pane"))
+                .is_some_and(|n| n.flags & VISIBLE != 0)
+        };
+        show(&mut ui, 0x100, EquipStats::Table { lines });
+        let d = ui.widget::<NnInventory>(dealer).expect("the dealer");
+        let (facts, stats, values, info) = (
+            d.info_card_facts,
+            d.info_card_stats,
+            d.info_card_values,
+            d.info_card_info,
+        );
+        assert!(visible(&ui, facts) && visible(&ui, stats) && visible(&ui, values));
+        assert!(!visible(&ui, info), "the single card gives way");
+        let text = |s: &str| RdlNode::Text(s.encode_utf16().collect());
+        assert_eq!(
+            content(&ui, values),
+            [
+                RdlNode::Style(CARD_STYLE),
+                text(" "),
+                RdlNode::Paragraph,
+                text("3"),
+                RdlNode::Paragraph,
+                text("4.00"),
+                RdlNode::Paragraph,
+            ]
+        );
+        assert_eq!(
+            content(&ui, stats),
+            [
+                RdlNode::Style(STATS_HEADER_STYLE),
+                text(" "),
+                RdlNode::Paragraph,
+                RdlNode::Style(CARD_STYLE),
+                text(" "),
+                RdlNode::Paragraph,
+                text(" "),
+                RdlNode::Paragraph,
+            ],
+            "the header, then a line per label (no catalogs: empty labels, \
+             which a blank line's space stands for)"
+        );
+
+        show(&mut ui, 0x101, EquipStats::Plain);
+        assert!(visible(&ui, info) && !visible(&ui, facts));
+        assert_eq!(
+            content(&ui, info),
+            [RdlNode::Style(CARD_STYLE), text(" "), RdlNode::Paragraph]
         );
     }
 
