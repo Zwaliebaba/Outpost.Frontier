@@ -3931,6 +3931,21 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 }
             });
         }
+        // `SetPlayerCreditsbaseline`'s `PlayOrRewindUiSoundSlot`: the UI
+        // sound slots the delivery played, with the windows' (D1306).
+        let slots = std::mem::take(&mut link.receiver.player.ui_sound_slots);
+        if !slots.is_empty() {
+            self.core
+                .services
+                .borrow_mut()
+                .sound_requests
+                .extend(slots.into_iter().map(|slot| {
+                    crate::ui_sounds::ClientSoundRequest::Ui(
+                        crate::ui_sounds::UiSoundCall::PlayOrRewind(slot),
+                    )
+                }));
+            apply_sound_pauses(self);
+        }
         self.apply_story_events();
         self.apply_vendor_acceptance();
         self.open_pop_ups();
