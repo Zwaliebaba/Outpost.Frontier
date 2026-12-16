@@ -659,6 +659,20 @@ pub fn ff_draw_line(frame: u32, d: &neuron_client::render::ff::oracle::DrawSumma
         .bool("pre", d.pretransformed)
         .float_array("z", &d.view_z)
         .uint("behind", d.behind);
+    // TEMP (PT47 white-out): the diffuse colour, stage 0's ops, the textures.
+    if let Some(diffuse) = d.diffuse {
+        j.begin_array("diffuse");
+        for v in diffuse {
+            j.item_uint(v);
+        }
+        j.end_array();
+    }
+    j.begin_array("stage0");
+    for v in d.stage0 {
+        j.item_uint(v);
+    }
+    j.end_array();
+    j.str("tex", &d.textures);
     match d.extent {
         Some(e) => {
             j.float_array("extent", &e);

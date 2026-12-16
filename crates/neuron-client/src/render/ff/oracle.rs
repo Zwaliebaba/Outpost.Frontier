@@ -43,6 +43,15 @@ pub struct DrawSummary {
     /// device coordinates, or in screen pixels for pretransformed ones;
     /// `None` when there is none.
     pub extent: Option<[f32; 4]>,
+    /// TEMP (PT47 white-out): the diffuse alpha's least, greatest and mean,
+    /// then the per-channel least and greatest colour (ARGB words); `None`
+    /// without a diffuse colour.
+    pub diffuse: Option<[u32; 5]>,
+    /// TEMP: stage 0's colour op and two arguments, then its alpha op and
+    /// two arguments.
+    pub stage0: [u32; 6],
+    /// TEMP: the two stages' textures, as their handles print.
+    pub textures: String,
 }
 
 /// `p * m` for a row vector, as Direct3D multiplies.
@@ -83,8 +92,50 @@ pub fn summarize(index: u32, packet: &DrawPacket, verts: &[u8]) -> DrawSummary {
         view_z: [0.0; 2],
         behind: 0,
         extent: None,
+        diffuse: None,
+        stage0: {
+            let s = &c.stages[0];
+            [
+                s.color_op.to_raw(),
+                s.color_args[0].to_raw(),
+                s.color_args[1].to_raw(),
+                s.alpha_op.to_raw(),
+                s.alpha_args[0].to_raw(),
+                s.alpha_args[1].to_raw(),
+            ]
+        },
+        textures: format!("{:?}", packet.textures),
     };
     let stride = packet.stride as usize;
+    let diffuse_at = packet
+        .fvf
+        .layout()
+        .into_iter()
+        .find(|(e, _)| matches!(e, super::fvf::Element::Diffuse))
+        .map(|(_, at)| at as usize);
+    if let Some(at) = diffuse_at.filter(|&at| stride >= at + 4) {
+        let mut lo = [255u32; 4];
+        let mut hi = [0u32; 4];
+        let mut sum = 0u64;
+        let mut n = 0u64;
+        for v in verts
+            .chunks_exact(stride)
+            .take(packet.vertex_count as usize)
+        {
+            let w = u32::from_le_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
+            for (k, shift) in [24u32, 16, 8, 0].into_iter().enumerate() {
+                let ch = (w >> shift) & 0xff;
+                lo[k] = lo[k].min(ch);
+                hi[k] = hi[k].max(ch);
+            }
+            sum += u64::from(w >> 24);
+            n += 1;
+        }
+        if n > 0 {
+            let pack = |c: [u32; 4]| (c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3];
+            out.diffuse = Some([lo[0], hi[0], (sum / n) as u32, pack(lo), pack(hi)]);
+        }
+    }
     if stride < 12 || matches!(packet.fvf.position(), Position::None) {
         return out;
     }
