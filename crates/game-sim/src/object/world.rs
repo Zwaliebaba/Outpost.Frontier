@@ -1409,6 +1409,33 @@ impl World {
         self.physics.ivp_seed()
     }
 
+    /// The oracle's `psiunit` notes (PT10): with `on`, every system's
+    /// physics records its units' PSIs, and the notes since the last call
+    /// come back with their bodies' object ids (0 for a key with no
+    /// object), system by system; off, none.
+    pub fn take_psi_notes(
+        &mut self,
+        on: bool,
+    ) -> Vec<(u32, Vec<u32>, neuron_core::physics::PsiUnitNote)> {
+        let mut out = Vec::new();
+        let mut notes = Vec::new();
+        for (system, w) in self.physics.worlds_mut() {
+            w.set_psi_notes(on);
+            for n in w.take_psi_notes() {
+                notes.push((system, n));
+            }
+        }
+        for (system, n) in notes {
+            let ids = n
+                .keys
+                .iter()
+                .map(|&k| self.get(ObjHandle::from_key(k)).map_or(0, |o| o.simple.id))
+                .collect();
+            out.push((system, ids, n));
+        }
+        out
+    }
+
     /// The physics body of an object.
     #[must_use]
     pub fn body(&self, h: ObjHandle) -> Option<(u32, BodyHandle)> {

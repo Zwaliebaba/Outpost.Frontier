@@ -3500,6 +3500,28 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             target,
         });
         core.oracle_hud_renders = 0;
+        // The simulation units' PSIs the previous frame ran (`psiunit`,
+        // PT10); the physics records them only while the script asks.
+        if let Some(session) = core.session.as_deref_mut() {
+            let on = run.script.watching_psi();
+            let notes = session.world().take_psi_notes(on);
+            if on {
+                run.script.set_psi_units(
+                    notes
+                        .into_iter()
+                        .map(|(system, ids, n)| crate::oracle::script::PsiUnit {
+                            system,
+                            ids,
+                            check: n.check,
+                            movement: n.movement,
+                            slept: n.slept,
+                            counter: n.counter,
+                            seed: n.seed,
+                        })
+                        .collect(),
+                );
+            }
+        }
         // The ships' behaviour managers as the earlier frames left them
         // (`OracleAi`, PT31).
         if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {

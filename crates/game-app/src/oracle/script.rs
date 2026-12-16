@@ -342,6 +342,27 @@ pub struct OracleScript {
     /// The kind-10 objects as the client left them before the coming frame
     /// ([`Self::set_debris_views`]).
     debris_views: Vec<DebrisView>,
+    /// The first and last frame whose physics the `psiunit` records cover
+    /// (PT10), `(0, 0)` for none.
+    psi_frames: (u32, u32),
+    /// The simulation units' PSIs the previous frame's physics ran
+    /// ([`Self::set_psi_units`]).
+    psi_units: Vec<PsiUnit>,
+}
+
+/// One simulation unit's PSI as a `psiunit` record reads it (PT10): its
+/// system, its bodies' object ids, whether the movement check came to it,
+/// its core's movement byte after the PSI and whether it went to sleep,
+/// then the environment's countdown and IVP's seed after it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PsiUnit {
+    pub system: u32,
+    pub ids: Vec<u32>,
+    pub check: bool,
+    pub movement: i8,
+    pub slept: bool,
+    pub counter: i16,
+    pub seed: u32,
 }
 
 /// A kind-10 object (debris, a plain object) as a `debrisview` record reads
@@ -525,6 +546,8 @@ impl OracleScript {
             ship_watch: std::collections::BTreeMap::new(),
             ship_views: Vec::new(),
             debris_until: 0,
+            psi_frames: (0, 0),
+            psi_units: Vec::new(),
             debris_views: Vec::new(),
             ai: Vec::new(),
         };
@@ -759,6 +782,46 @@ impl OracleScript {
 
     /// Whether the coming frame's start records the kind-10 objects.
     #[must_use]
+    pub fn watching_psi(&self) -> bool {
+        self.psi_frames.1 != 0 && self.frame <= self.psi_frames.1
+    }
+
+    /// The simulation units' PSIs the previous frame's physics ran, in
+    /// order.
+    pub fn set_psi_units(&mut self, units: Vec<PsiUnit>) {
+        self.psi_units = units;
+    }
+
+    /// `OracleSimUnitPsi` (PT10): one `psiunit` record per simulation
+    /// unit's PSI of the previous frame's physics, labelled with that
+    /// frame, in `ai.jsonl`.
+    fn note_psi_units(&mut self) {
+        let units = std::mem::take(&mut self.psi_units);
+        let frame = self.frame.wrapping_sub(1);
+        let (from, until) = self.psi_frames;
+        if until == 0 || frame < from || frame > until {
+            return;
+        }
+        for (n, u) in units.into_iter().enumerate() {
+            let mut j = OracleJson::new();
+            j.uint("frame", frame)
+                .str("rec", "psiunit")
+                .uint("n", u32::try_from(n).unwrap_or(u32::MAX))
+                .uint("system", u.system);
+            j.begin_array("ids");
+            for id in u.ids {
+                j.item_uint(id);
+            }
+            j.end_array();
+            j.bool("check", u.check)
+                .int("movement", i32::from(u.movement))
+                .bool("slept", u.slept)
+                .int("count", i32::from(u.counter))
+                .uint("seed", u.seed);
+            self.ai.push(j.finish());
+        }
+    }
+
     pub fn watching_debris(&self) -> bool {
         self.debris_until != 0 && self.frame < self.debris_until
     }
@@ -1088,6 +1151,11 @@ impl OracleScript {
                 };
                 self.debris_until = self.frame.wrapping_add(frames);
             }
+            // PT10: the simulation units' PSIs of the next `frames` frames.
+            "psitrace" => {
+                let frames = parse_unsigned(rest).ok_or("usage: psitrace <frames>")?;
+                self.psi_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
             "quit" => self.quit(host, "script"),
@@ -1200,6 +1268,7 @@ impl OracleScript {
         self.note_ai();
         self.note_ship_views();
         self.note_debris_views();
+        self.note_psi_units();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -1340,6 +1409,37 @@ mod tests {
         );
         assert!(!s.ai()[1].contains("ipos"), "no instance: {}", s.ai()[1]);
         assert!(!s.watching_debris());
+    }
+
+    /// PT10: `psitrace <frames>` records each simulation unit's PSI of the
+    /// next frames' physics, labelled with the frame that ran it.
+    #[test]
+    fn psitrace_records_the_units_of_its_frames() {
+        let mut s = OracleScript::start("psitrace 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let unit = |id| PsiUnit {
+            system: 5,
+            ids: vec![id],
+            check: id == 22,
+            movement: 2,
+            counter: 17,
+            seed: 285_702_609,
+            ..PsiUnit::default()
+        };
+        assert!(!s.watching_psi());
+        s.frame_tick(&mut host);
+        assert!(s.watching_psi());
+        for _ in 0..3 {
+            s.set_psi_units(vec![unit(17), unit(22)]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[1],
+            r#"{"frame":2,"rec":"psiunit","n":1,"system":5,"ids":[22],"check":true,"movement":2,"slept":false,"count":17,"seed":285702609}"#
+        );
+        assert!(s.ai()[3].starts_with(r#"{"frame":3,"#));
+        assert!(!s.watching_psi());
     }
 
     #[derive(Default)]

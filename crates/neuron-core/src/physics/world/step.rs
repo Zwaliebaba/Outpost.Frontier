@@ -165,13 +165,34 @@ impl PhysicsWorld {
                 continue;
             };
             simulated.push(index);
-            if unit_psi_end(
+            let slept = unit_psi_end(
                 &mut slot.core,
                 &mut slot.unit_state,
                 now,
                 motion_check,
                 MOTION_IDLE_TIME,
-            ) {
+            );
+            if self.psi_notes.is_some() {
+                let note = super::PsiUnitNote {
+                    keys: slot
+                        .objects
+                        .iter()
+                        .filter_map(|b| self.bodies.get(b.0).map(|b| b.user_key))
+                        .collect(),
+                    check: motion_check,
+                    movement: slot.core.movement_byte(),
+                    slept,
+                    counter: self.movement_check.counter,
+                    seed: random.seed,
+                };
+                if let Some(notes) = self.psi_notes.as_mut() {
+                    notes.push(note);
+                }
+            }
+            let Some(slot) = self.cores.get_mut(index) else {
+                continue;
+            };
+            if slept {
                 let objects = slot.objects.clone();
                 self.moving.retain(|m| !objects.contains(m));
                 self.active.retain(|c| *c != index);

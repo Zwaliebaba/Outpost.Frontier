@@ -48,6 +48,8 @@
 # follower moving from rest at f11154) and ship 0x11's throttle, read as shipview records (each
 # ship's flight every frame) from the space entry to f11178: armed at continue-0 (f11033), so
 # the C++'s slow core on ship 22 (movement 2, already at f11139) is found where it starts.
+# The simulation units' PSIs of f11119 to f11126 as psiunit records (psitrace, armed at
+# continue-85, f11118): the movement check's countdown first differs at f11123.
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -588,6 +590,7 @@ wait 5
 scene continue-80
 wait 5
 scene continue-85
+psitrace 8
 wait 5
 scene continue-90
 shot continue-90

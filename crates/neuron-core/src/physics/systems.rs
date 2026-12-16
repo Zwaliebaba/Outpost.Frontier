@@ -85,6 +85,11 @@ impl PhysicsSystems {
         self.systems.get_mut(&system_id).map(|(w, _)| w)
     }
 
+    /// Every system's world, mutably, in system order.
+    pub fn worlds_mut(&mut self) -> impl Iterator<Item = (u32, &mut PhysicsWorld)> {
+        self.systems.iter_mut().map(|(id, (w, _))| (*id, w))
+    }
+
     /// `PhySys::AnyActive`: whether any system is started.
     #[must_use]
     pub fn any_active(&self) -> bool {

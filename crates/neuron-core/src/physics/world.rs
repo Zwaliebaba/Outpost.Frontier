@@ -362,6 +362,23 @@ pub struct PhysicsWorld {
     /// For the first [`UNIT_CORE_PSIS`] PSIs of the trace, each unit's core
     /// at the start and at the end of its PSI.
     unit_core_trace: Vec<Vec<UnitCore>>,
+    /// The oracle's `psiunit` notes (PT10), while
+    /// [`PhysicsWorld::set_psi_notes`] has them on.
+    psi_notes: Option<Vec<PsiUnitNote>>,
+}
+
+/// One simulation unit's PSI as the oracle's `psiunit` record reads it
+/// (PT10): the keys of the unit's bodies, whether the movement check came
+/// to it, its core's movement byte afterwards and whether it went to
+/// sleep, then the environment's countdown and IVP's seed after the unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PsiUnitNote {
+    pub keys: Vec<u64>,
+    pub check: bool,
+    pub movement: i8,
+    pub slept: bool,
+    pub counter: i16,
+    pub seed: u32,
 }
 
 /// A unit's core at the start and at the end of its PSI, and for a
@@ -425,7 +442,26 @@ impl PhysicsWorld {
             wake_queue: Vec::new(),
             unit_trace: None,
             unit_core_trace: Vec::new(),
+            psi_notes: None,
         }
+    }
+
+    /// Turns the oracle's `psiunit` notes on (keeping those not yet taken)
+    /// or off.
+    pub fn set_psi_notes(&mut self, on: bool) {
+        match (on, self.psi_notes.is_some()) {
+            (true, false) => self.psi_notes = Some(Vec::new()),
+            (false, _) => self.psi_notes = None,
+            _ => {}
+        }
+    }
+
+    /// The `psiunit` notes since the last call, in the order the units ran.
+    pub fn take_psi_notes(&mut self) -> Vec<PsiUnitNote> {
+        self.psi_notes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Starts (or stops) recording the simulation units of every PSI

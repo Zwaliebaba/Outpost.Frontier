@@ -252,6 +252,12 @@ namespace
         // Oracle instrumentation (PT48, debrisview): the last frame whose start records the
         // kind-10 objects, 0 for none.
         unsigned DebrisViewUntil;
+        // Oracle instrumentation (PT10, psitrace): the first and last frame whose physics the
+        // psiunit records cover (0 for none), and the next record's number in its frame.
+        unsigned PsiFrom;
+        unsigned PsiUntil;
+        unsigned PsiN;
+        unsigned PsiNFrame;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -272,6 +278,10 @@ namespace
     };
 
     FOracleState G;
+
+    // The psitrace command's OnSimUnitPsi (defined with the other per-frame records).
+    void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
+                                  int Phase, bool bMovementCheck);
 
     // A node of a flattened Win3D tree: pre-order, roots in registry order.
     struct FNode
@@ -1314,6 +1324,20 @@ namespace
             G.ShipViews[Id] = G.Frame + Frames;
             return true;
         }
+        // Oracle instrumentation (PT10, psitrace): the next frames' simulation-unit PSIs.
+        if (Command == "psitrace")
+        {
+            unsigned Frames = 0;
+            if (!ParseUnsigned(Rest, &Frames))
+            {
+                *Note = "usage: psitrace <frames>";
+                return false;
+            }
+            G.PsiFrom = G.Frame + 1;
+            G.PsiUntil = G.Frame + Frames;
+            GOracleSimHooks.OnSimUnitPsi = OracleSimUnitPsi;
+            return true;
+        }
         // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
         if (Command == "debrisview")
         {
@@ -2153,6 +2177,59 @@ namespace
     // engine instance (get_index) and that instance's position, the object's get_position,
     // get_orientation (row order) and get_velocity, and its body's damping (the core's
     // SpeedDamp and RotSpeedDamp, -1 without a body).
+    // Oracle instrumentation (PT10, psitrace): IVP_Simulation_Unit_Process_One_Psi_Step's
+    // OnSimUnitPsi. Phase 0 keeps the unit's core objects (the unit is only an identity at
+    // phase 1); phase 1 writes one "psiunit" record into ai.jsonl: its number in the frame,
+    // the objects' ids, whether the movement check came to the unit, the first core's movement
+    // byte (signed) and whether it is asleep (8 and up), then the environment's countdown and
+    // IVP_FastRandomFloat's seed after the unit.
+    std::vector<CObject*> GPsiObjects;
+    void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
+                                  int Phase, bool bMovementCheck)
+    {
+        if (G.PsiUntil == 0 || G.Frame < G.PsiFrom || G.Frame > G.PsiUntil)
+            return;
+        if (Phase == 0)
+        {
+            GPsiObjects.clear();
+            int const Count = OracleSimUnitCoreCount(Unit);
+            for (int I = 0; I < Count; ++I)
+            {
+                CObject* const Obj = OracleSimUnitCoreObject(Unit, I);
+                if (Obj != nullptr)
+                    GPsiObjects.push_back(Obj);
+            }
+            return;
+        }
+        if (G.PsiNFrame != G.Frame)
+        {
+            G.PsiNFrame = G.Frame;
+            G.PsiN = 0;
+        }
+        FOracleSimEnv EnvIn = {};
+        OracleSimReadEnv(Environment, EnvIn);
+        int Movement = -1;
+        if (!GPsiObjects.empty())
+        {
+            FOracleSimCore CoreIn = {};
+            if (OracleSimReadCore(OracleSimCoreOf(GPsiObjects[0]), CoreIn))
+                Movement = static_cast<signed char>(CoreIn.MovementState & 0xffu);
+        }
+        FOracleJson J;
+        Head(J, "psiunit");
+        J.Uint("n", G.PsiN++);
+        J.BeginArray("ids");
+        for (CObject* const Obj : GPsiObjects)
+            J.Uint(nullptr, static_cast<CSimple*>(Obj)->Id);
+        J.EndArray();
+        J.Bool("check", bMovementCheck);
+        J.Int("movement", Movement);
+        J.Bool("slept", Movement >= 8);
+        J.Int("count", EnvIn.MovementCheck);
+        J.Uint("seed", EnvIn.IvpSeed);
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
     void OracleDebrisViews()
     {
         if (G.DebrisViewUntil == 0 || G.Frame > G.DebrisViewUntil)
