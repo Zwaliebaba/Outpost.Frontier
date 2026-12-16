@@ -567,7 +567,9 @@ fn an_unvisited_star_is_hidden() {
     assert!(state.jump_links.is_empty());
     // The visit map's bit shows it again.
     let mut state = MapState::default();
-    state.build_universe_items(&mut ui, &universe, &[0, 1, 0, 0, 0, 0, 0], &|_| (false, false));
+    state.build_universe_items(&mut ui, &universe, &[0, 1, 0, 0, 0, 0, 0], &|_| {
+        (false, false)
+    });
     assert!(state.items[1].shown);
     assert_eq!(state.jump_links.len(), 1);
 }
@@ -591,5 +593,8 @@ fn a_star_pulses_by_its_phase() {
     assert_eq!(star.size, star.rest_size + 500.0);
     let f = star.mesh.as_deref().unwrap().user_floats().unwrap().get();
     let tint = byte_to_unit(223);
-    assert_eq!([f[0], f[1], f[2], f[4]], [1.0, tint, tint, byte_to_unit(0xff)]);
+    assert_eq!(
+        [f[0], f[1], f[2], f[4]],
+        [1.0, tint, tint, byte_to_unit(0xff)]
+    );
 }

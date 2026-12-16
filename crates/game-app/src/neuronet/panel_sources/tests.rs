@@ -673,14 +673,19 @@ fn the_map_reads_the_universes_systems_and_their_visits() {
     let (mut data, files) = world();
     let home = create_id(SYSTEM);
     let gate = create_id(b"li01_to_li02");
-    data.universe.systems.get_mut(&home).unwrap().connections.push(Connection {
-        goto_system: 7,
-        object: gate,
-        object_id: gate,
-        pos: Vector::default(),
-        visit: 0,
-        gate_type: Default::default(),
-    });
+    data.universe
+        .systems
+        .get_mut(&home)
+        .unwrap()
+        .connections
+        .push(Connection {
+            goto_system: 7,
+            object: gate,
+            object_id: gate,
+            pos: Vector::default(),
+            visit: 0,
+            gate_type: Default::default(),
+        });
     data.universe.systems.get_mut(&home).unwrap().pos = Vector::new(3.0, 4.0, 0.0);
     let (mut player, market) = (player(), market());
     player.visited.insert(home, 1);

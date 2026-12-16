@@ -926,8 +926,8 @@ impl MapState {
                         / (f64::from(self.transition_delta[2]) + f64::from(self.zoom_distance))
                         * 0.5)
                         .max(1.0);
-                    size = (size / half_to - size_from) * f64::from(self.transition_ease)
-                        + size_from;
+                    size =
+                        (size / half_to - size_from) * f64::from(self.transition_ease) + size_from;
                 } else {
                     let half = (zoom * 0.5).max(1.0);
                     size /= half;

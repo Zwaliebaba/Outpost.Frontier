@@ -136,7 +136,8 @@ impl MapState {
             let random = scaled_rand(&mut self.rng, 0x7d0) + 0xbb8;
             let radius = random as f32;
             let scaled_y = (f64::from(system.pos[1]) * f64::from(POS_SCALE)) as f32;
-            let x = (f64::from(system.pos[0]) * f64::from(POS_SCALE) * 200_000.0 - 100_000.0) as f32;
+            let x =
+                (f64::from(system.pos[0]) * f64::from(POS_SCALE) * 200_000.0 - 100_000.0) as f32;
             let z = (f64::from(scaled_y) * 200_000.0 - 100_000.0 + 5000.0) as f32;
             let Some(item) = self.add_item(
                 ui,
@@ -263,18 +264,14 @@ impl MapState {
             let count = i32::try_from(self.items.len()).unwrap_or(i32::MAX);
             self.pulse_timer = (f64::from(delay.cast_unsigned()) * f64::from(MILLI)
                 + f64::from(self.pulse_timer)) as f32;
-            self.pulse_index = self
-                .rng
-                .rand()
-                .wrapping_mul(count)
-                .wrapping_mul(3)
-                / 0x8000;
+            self.pulse_index = self.rng.rand().wrapping_mul(count).wrapping_mul(3) / 0x8000;
         }
         for (index, item) in self.items.iter_mut().enumerate() {
             if !item.shown || item.kind != 0 {
                 continue;
             }
-            let mut phase = f64::from(dt) * f64::from(item.pulse_rate) + f64::from(item.pulse_phase);
+            let mut phase =
+                f64::from(dt) * f64::from(item.pulse_rate) + f64::from(item.pulse_phase);
             item.pulse_phase = phase as f32;
             if phase > 1.0 {
                 while phase > 1.0 {
@@ -360,13 +357,10 @@ impl MapState {
         let mut vertices = Vec::with_capacity(self.jump_links.len() * 12);
         for link in &self.jump_links {
             let position = |i: usize| {
-                self.items[i]
-                    .mesh
-                    .as_deref()
-                    .map_or([0.0; 3], |m| {
-                        let p = m.position();
-                        [p.x, p.y, p.z]
-                    })
+                self.items[i].mesh.as_deref().map_or([0.0; 3], |m| {
+                    let p = m.position();
+                    [p.x, p.y, p.z]
+                })
             };
             let (from, to) = (position(link.from), position(link.to));
             match link.kind {
@@ -389,7 +383,10 @@ impl MapState {
         let Some(imm) = host.immediate() else {
             return;
         };
-        imm.bind_modelview(&Transform::new(Matrix::IDENTITY, Vector::new(0.0, 0.0, 0.0)));
+        imm.bind_modelview(&Transform::new(
+            Matrix::IDENTITY,
+            Vector::new(0.0, 0.0, 0.0),
+        ));
         imm.disable(capability::LIGHTING);
         imm.disable(capability::DEPTH_TEST);
         imm.disable(capability::CULL_FACE);

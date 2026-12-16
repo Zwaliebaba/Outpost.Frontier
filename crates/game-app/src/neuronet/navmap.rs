@@ -1638,7 +1638,11 @@ impl NeuroNetNavMap {
         for label in c.grid_letters.into_iter().chain(c.grid_numbers) {
             hide(ui, label, true);
         }
-        prop(ui, c.system_name, Property::Other(0x1e, IDS_UNIVERSE as usize, 0));
+        prop(
+            ui,
+            c.system_name,
+            Property::Other(0x1e, IDS_UNIVERSE as usize, 0),
+        );
     }
 
     /// `NavMapTintTexts`: the palette's idle colour with `alpha` on the
@@ -1698,7 +1702,6 @@ impl NeuroNetNavMap {
             self.map.transition_view = self.view_mode;
         }
     }
-
 
     /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
     /// rows of the player's waypoints (`bBestPathObjectives` clear, the
@@ -3247,7 +3250,10 @@ mod tests {
         run(&mut ui, 13);
         let m = nav(&ui, id);
         assert!(!m.transition && !m.view_switch);
-        assert!(shown(&ui, c.ship_button), "the ship button out of the player's system");
+        assert!(
+            shown(&ui, c.ship_button),
+            "the ship button out of the player's system"
+        );
 
         // The ship button asks for the player's system: its star zooms in.
         click(&mut ui, id, c.ship_button);

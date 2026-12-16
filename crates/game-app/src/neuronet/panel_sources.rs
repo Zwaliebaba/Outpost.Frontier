@@ -299,17 +299,18 @@ impl PanelSources {
             self.navmap_universe = data.map(|d| (frame.server, Rc::new(Self::navmap_universe(d))));
         }
         inputs.navmap.universe = self.navmap_universe.as_ref().map(|(_, u)| Rc::clone(u));
-        inputs.navmap.universe_visits = inputs.navmap.universe.as_ref().map_or_else(Vec::new, |u| {
-            u.systems
-                .iter()
-                .map(|s| visit(s.id))
-                .chain(
-                    u.systems
-                        .iter()
-                        .flat_map(|s| s.connections.iter().map(|&(_, object, _)| visit(object))),
-                )
-                .collect()
-        });
+        inputs.navmap.universe_visits =
+            inputs.navmap.universe.as_ref().map_or_else(Vec::new, |u| {
+                u.systems
+                    .iter()
+                    .map(|s| visit(s.id))
+                    .chain(
+                        u.systems.iter().flat_map(|s| {
+                            s.connections.iter().map(|&(_, object, _)| visit(object))
+                        }),
+                    )
+                    .collect()
+            });
         inputs.navmap.object_visits = self.navmap_system.as_ref().map_or_else(Vec::new, |s| {
             s.objects.iter().map(|o| visit(o.id)).collect()
         });
@@ -550,9 +551,7 @@ impl PanelSources {
                     visit: s.visit,
                     ids_info: s.ids_info,
                     strid_name: s.strid_name,
-                    hidden: navmap::HIDDEN_SYSTEMS
-                        .iter()
-                        .any(|n| create_id(n) == id),
+                    hidden: navmap::HIDDEN_SYSTEMS.iter().any(|n| create_id(n) == id),
                     connections: s
                         .connections
                         .iter()
