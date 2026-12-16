@@ -673,6 +673,9 @@ pub fn ff_draw_line(frame: u32, d: &neuron_client::render::ff::oracle::DrawSumma
     }
     j.end_array();
     j.str("tex", &d.textures);
+    if let Some(uv) = d.uv {
+        j.float_array("uv", &uv);
+    }
     match d.extent {
         Some(e) => {
             j.float_array("extent", &e);

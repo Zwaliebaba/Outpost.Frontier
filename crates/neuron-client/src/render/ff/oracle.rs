@@ -52,6 +52,9 @@ pub struct DrawSummary {
     pub stage0: [u32; 6],
     /// TEMP: the two stages' textures, as their handles print.
     pub textures: String,
+    /// TEMP: the first texture coordinate set's least and greatest u and
+    /// v; `None` without one.
+    pub uv: Option<[f32; 4]>,
 }
 
 /// `p * m` for a row vector, as Direct3D multiplies.
@@ -105,8 +108,36 @@ pub fn summarize(index: u32, packet: &DrawPacket, verts: &[u8]) -> DrawSummary {
             ]
         },
         textures: format!("{:?}", packet.textures),
+        uv: None,
     };
     let stride = packet.stride as usize;
+    let uv_at = packet
+        .fvf
+        .layout()
+        .into_iter()
+        .find(
+            |(e, _)| matches!(e, super::fvf::Element::TexCoord { set: 0, floats } if *floats >= 2),
+        )
+        .map(|(_, at)| at as usize);
+    if let Some(at) = uv_at.filter(|&at| stride >= at + 8) {
+        let f = |v: &[u8], o: usize| f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+        let mut r = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for v in verts
+            .chunks_exact(stride)
+            .take(packet.vertex_count as usize)
+        {
+            let (u, w) = (f(v, at), f(v, at + 4));
+            r = [r[0].min(u), r[1].min(w), r[2].max(u), r[3].max(w)];
+        }
+        if r[0] <= r[2] {
+            out.uv = Some(r);
+        }
+    }
     let diffuse_at = packet
         .fvf
         .layout()
