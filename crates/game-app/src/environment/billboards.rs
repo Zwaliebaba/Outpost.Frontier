@@ -427,6 +427,8 @@ pub struct ClientAsteroidField {
     pub exclusion_timer: f32,
     /// Each `[DynamicAsteroids]`'s manager, in the file's order.
     pub dynamic: Vec<super::dynamic_asteroids::DynamicAsteroidManager>,
+    /// The field's own band (`[Band]`, `+0xfc`), built about its zone.
+    pub band: Option<super::band::BandRing>,
 }
 
 /// What the fields of one system entry share: the world's data source and
@@ -517,7 +519,19 @@ impl ClientAsteroidField {
                 )
             })
             .collect();
+        // The field's own band gets the zone and its rings.
+        let band = file.band.as_ref().and_then(|b| {
+            let zone = cx.universe.zones.get(&zone)?;
+            Some(super::band::BandRing::build(
+                b,
+                file.field.diffuse,
+                file.field.ambient,
+                file.field.ambient_increase,
+                zone,
+            ))
+        });
         Some(ClientAsteroidField {
+            band,
             path: path.to_vec(),
             zone,
             file,

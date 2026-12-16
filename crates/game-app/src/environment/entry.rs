@@ -268,6 +268,7 @@ mod tests {
             exclusion: None,
             exclusion_timer: 100.0,
             dynamic: Vec::new(),
+            band: None,
         }
     }
 
