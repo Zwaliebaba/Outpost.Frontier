@@ -284,18 +284,21 @@ fn the_waypoint_markers_follow_the_waypoints_and_the_best_path() {
             position: Vector::new(10.0, 0.0, 20.0),
             system: SYSTEM,
             system_name_ids: None,
+            object_id: 0,
         },
         NavMapWaypoint {
             auto_id: 5,
             position: Vector::new(10.0, 0.0, 20.0),
             system: SYSTEM,
             system_name_ids: None,
+            object_id: 0,
         },
         NavMapWaypoint {
             auto_id: 6,
             position: Vector::new(30.0, 0.0, 40.0),
             system: 99,
             system_name_ids: None,
+            object_id: 0,
         },
     ];
     input.route = Some(BestPath {
@@ -410,6 +413,7 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
         position: Vector::new(10.0, 0.0, 20.0),
         system: SYSTEM,
         system_name_ids: None,
+        object_id: 0,
     }];
     state.build_system_items(&mut ui, &input, false);
     state.add_player_marker(&mut ui, &input, &PlayerPlace::default(), 1, SYSTEM);
@@ -597,4 +601,21 @@ fn a_star_pulses_by_its_phase() {
         [f[0], f[1], f[2], f[4]],
         [1.0, tint, tint, byte_to_unit(0xff)]
     );
+}
+
+/// The drag moves the pan by twice the cursor's move over the frame's
+/// pixels times half the zoomed frame, and stops at half the map.
+#[test]
+fn the_drag_pans_within_half_the_map() {
+    let mut state = MapState {
+        screen_rect_size: [400.0, 400.0, 0.0],
+        zoom_scale: 2.0,
+        ..MapState::default()
+    };
+    state.drag(100, -100);
+    // 100 * 2 / 400 = 0.5 of 0.468 / 4.
+    let step = (0.5 * f64::from((0.468f64 / 4.0) as f32)) as f32;
+    assert_eq!(state.pan_offset, [step, -step, 0.0]);
+    state.drag(100_000, 100_000);
+    assert_eq!(state.pan_offset, [0.234, 0.234, 0.0]);
 }
