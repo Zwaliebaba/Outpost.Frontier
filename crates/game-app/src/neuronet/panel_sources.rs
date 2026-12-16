@@ -153,6 +153,8 @@ pub struct PanelSources {
     /// The navigation map's system view of the system it shows (or will
     /// show), read once per system.
     navmap_system: Option<Rc<navmap::NavMapSystem>>,
+    /// The zones of that system with its zone tree, read with it.
+    navmap_zones: Option<Rc<navmap::NavMapZones>>,
     /// The universe as the map reads it, with the server it was read for.
     navmap_universe: Option<(u64, Rc<navmap::NavMapUniverse>)>,
     /// `G_NavMapRequestedSystem`: the system a focus request asks the map
@@ -294,6 +296,22 @@ impl PanelSources {
             self.navmap_system = Self::navmap_system(frame, shown).map(Rc::new);
         }
         inputs.navmap.system.clone_from(&self.navmap_system);
+        // That system's zones (`GetZones`) and zone tree (`GetZoneTree`),
+        // built once per system, with the visit map's flags of each zone.
+        if self.navmap_zones.as_ref().map(|z| z.system) != Some(shown) {
+            self.navmap_zones = data.map(|d| {
+                let (tree, zones) = d.universe.zone_tree(shown);
+                Rc::new(navmap::NavMapZones {
+                    system: shown,
+                    zones: zones.into_iter().cloned().collect(),
+                    tree,
+                })
+            });
+        }
+        inputs.navmap.zones.clone_from(&self.navmap_zones);
+        inputs.navmap.zone_visits = self.navmap_zones.as_ref().map_or_else(Vec::new, |z| {
+            z.zones.iter().map(|zone| visit(zone.nickname)).collect()
+        });
         // The universe's systems (read once per server) with the visit-map
         // flags of each system, then of each connection's object.
         if self.navmap_universe.as_ref().map(|(s, _)| *s) != Some(frame.server) {
