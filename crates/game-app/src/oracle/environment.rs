@@ -502,6 +502,7 @@ pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> Strin
     j.end_array();
     j.float_array("side_a", &note.side_a)
         .float_array("side_b", &note.side_b)
+        .float_array("bake", &note.bake)
         .uint("quads", note.quads);
     j.finish()
 }
@@ -744,6 +745,7 @@ mod tests {
             facing: vec![true, false],
             side_a: [1.0; 3],
             side_b: [0.2; 3],
+            bake: Vec::new(),
             quads: 5,
         };
         let line = band_line(2, &note);
@@ -754,7 +756,7 @@ mod tests {
             "{line}"
         );
         assert!(line.contains(r#""facing":[1,0],"#), "{line}");
-        assert!(line.ends_with(r#""quads":5}"#), "{line}");
+        assert!(line.ends_with(r#""bake":[],"quads":5}"#), "{line}");
     }
 
     /// D1724, PT42: `bbdraw` keeps the block's state, its texture (-2 for

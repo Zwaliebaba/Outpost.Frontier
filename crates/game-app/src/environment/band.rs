@@ -134,6 +134,10 @@ pub struct BandRing {
     /// The shape's frame-0 texture once looked up: `Some(None)` for a
     /// shape not found.
     pub texture: Option<Option<u32>>,
+    /// What the last bake took, for the `band` record: the ambient bytes,
+    /// the ambient before and after the scale with the scale between, then
+    /// each light's direction and colour.
+    pub bake_inputs: Vec<f32>,
 }
 
 /// What the `band` record keeps of a field's band after its update (D1724,
@@ -151,6 +155,7 @@ pub struct BandNote {
     pub facing: Vec<bool>,
     pub side_a: [f32; 3],
     pub side_b: [f32; 3],
+    pub bake: Vec<f32>,
     pub quads: u32,
 }
 
@@ -168,6 +173,7 @@ impl BandRing {
             facing: self.points.iter().map(|p| p.facing).collect(),
             side_a: first.side_a,
             side_b: first.side_b,
+            bake: self.bake_inputs.clone(),
             quads: self.quads_drawn,
         };
         self.quads_drawn = 0;
@@ -205,6 +211,7 @@ impl BandRing {
             quads_drawn: 0,
             zone_pos: [zone.pos.x, zone.pos.y, zone.pos.z],
             texture: None,
+            bake_inputs: Vec::new(),
         };
         ring.build_rings(band, zone);
         ring
@@ -355,12 +362,25 @@ impl BandRing {
         let Some(lights) = lights else {
             return;
         };
+        // `(float(byte) * 0.003921569f + increase) * tint`, kept on the FPU
+        // and stored once (li01's red byte 30 with an increase of 20 gives
+        // 0x3e48c8c9, Jersey's band in run 49782612570, PT42). A band the
+        // reference bakes inside its draw does it in 24 bits (D11).
         let amb = [0, 1, 2].map(|i| {
             r((e(f32::from(lights.ambient[i])) * e(0.003_921_569_f32)
                 + e(self.ambient_increase[i]))
                 * e(self.tinted_ambient[i]))
         });
+        let before = amb;
         let amb = amb.map(|a| r(e(a) * e(self.ambient_intensity)));
+        self.bake_inputs = lights.ambient.map(f32::from).to_vec();
+        self.bake_inputs.extend(before);
+        self.bake_inputs.push(self.ambient_intensity);
+        self.bake_inputs.extend(amb);
+        for (dir, color) in lights.lights.iter().take(4) {
+            self.bake_inputs.extend(dir);
+            self.bake_inputs.extend(color);
+        }
         let diff = self.tinted_diffuse;
         let soft = e(LIGHT_SOFT);
         for p in &mut self.points {
@@ -679,6 +699,33 @@ mod tests {
                 .chain(&p.side_b)
                 .all(|c| (0.0..=1.0).contains(c))
         );
+    }
+
+    /// The ambient side of a point no light reaches: li01's red ambient
+    /// byte 30 over 255 plus the increase of 20 over 255, stored once, the
+    /// reference's 0x3e48c8c9 for Jersey's band (run 49782612570, PT42);
+    /// the bake's inputs are kept for the record.
+    #[test]
+    fn the_ambient_is_the_scaled_byte_and_the_increase_stored_once() {
+        let band = Band {
+            render_parts: 1,
+            ..Band::default()
+        };
+        let mut zone = Zone::new(0);
+        zone.size = Vector::new(1000.0, 1000.0, 1000.0);
+        let mut ring = BandRing::build(&band, [1.0; 3], [1.0; 3], [20, 20, 30], &zone);
+        ring.bake(Some(&BandLights {
+            ambient: [30, 50, 80],
+            lights: Vec::new(),
+        }));
+        let p = ring.points[0];
+        assert_eq!(
+            p.side_b.map(f32::to_bits),
+            [0x3e48_c8c9, 0x3e8c_8c8d, 0x3edc_dcde]
+        );
+        assert_eq!(p.side_a, p.side_b);
+        assert_eq!(ring.bake_inputs.len(), 10);
+        assert_eq!(&ring.bake_inputs[..3], &[30.0, 50.0, 80.0]);
     }
 
     /// The fans: each quad's corners up and down at the half height, the
