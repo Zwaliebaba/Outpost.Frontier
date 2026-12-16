@@ -68,6 +68,9 @@ const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
 /// `kNavMapHoverDrop`: the tip's drop below the mouse ray.
 const HOVER_DROP: f32 = 0.03;
+/// The hover key's bit of a zone (the reference keys by the zone's
+/// address, an item by the item's).
+const ZONE_KEY: u32 = 0x8000_0000;
 /// `ShowInfoCard`'s title style.
 const INFO_TITLE_STYLE: u16 = 0xf64;
 /// The universe view's title, "Universe".
@@ -355,6 +358,10 @@ pub struct NavMapInput {
     /// `G_InfocardMap`, `None` before `NnSystemInit` loads it.
     pub infocard_map:
         Option<std::rc::Rc<std::collections::BTreeMap<u32, super::help::InfocardMapEntry>>>,
+    /// The zones of the system [`NavMapInput::system`] is (`None` without
+    /// it), with the visit map's flags of each.
+    pub zones: Option<std::rc::Rc<NavMapZones>>,
+    pub zone_visits: Vec<u8>,
     /// The universe's systems (`None` without the data).
     pub universe: Option<std::rc::Rc<NavMapUniverse>>,
     /// The player's visit-map flags (`GetPlayerVisitFlags`) of each of
@@ -416,6 +423,77 @@ impl NavMapUniverse {
     #[must_use]
     pub fn system(&self, id: u32) -> Option<&NavMapUniverseSystem> {
         self.systems.iter().find(|s| s.id == id)
+    }
+}
+
+/// The open system's zones as `NavMapZoneAt` and `BuildMapZones` read
+/// them: the system's zone list (`GetZones`) and its zone tree
+/// (`GetZoneTree`, built once by the client).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavMapZones {
+    pub system: u32,
+    pub zones: Vec<game_sim::data::zone::Zone>,
+    pub tree: game_sim::data::spatial::SpatialPartition,
+}
+
+impl NavMapZones {
+    /// `NavMapZoneAt` (`nn_navmap_update.cpp:636`): of the zones the tree
+    /// finds for a 0.1 sphere at `pos` (system units), those (with
+    /// `named`) with a name, (with `info`) with an infocard, (unless
+    /// `show_all`) the player knows (the visit map's flags of the zone OR
+    /// its own `visit`, bit 0, and with `info` bit 3 too), that hold `pos`
+    /// across x and z: the index of the one of the smallest radius (a
+    /// strictly smaller one wins).
+    #[must_use]
+    pub fn zone_at(
+        &self,
+        pos: [f32; 3],
+        named: bool,
+        info: bool,
+        show_all: bool,
+        visits: &[u8],
+    ) -> Option<usize> {
+        let point = Vector::new(pos[0], pos[1], pos[2]);
+        let sphere = game_sim::data::zone::query::Sphere {
+            center: point,
+            radius: 0.1,
+        };
+        let mut found = game_sim::data::spatial::QueryResult::default();
+        if self.tree.query_sphere(&sphere, &mut found) == 0 {
+            return None;
+        }
+        let mut best = None;
+        let mut best_radius = 1.0e20_f32;
+        for index in found
+            .items
+            .iter()
+            .filter_map(|&h| usize::try_from(h).ok()?.checked_sub(1))
+        {
+            let Some(zone) = self.zones.get(index) else {
+                continue;
+            };
+            if named && zone.ids_name == 0 {
+                continue;
+            }
+            if info && zone.ids_info == 0 {
+                continue;
+            }
+            if !show_all {
+                let visit = visits.get(index).copied().unwrap_or(0) | zone.visit;
+                if visit & 1 == 0 || (info && visit & 8 == 0) {
+                    continue;
+                }
+            }
+            if !zone.in_zone_xz(point, 0.0) {
+                continue;
+            }
+            let radius = zone.radius();
+            if radius < best_radius {
+                best_radius = radius;
+                best = Some(index);
+            }
+        }
+        best
     }
 }
 
@@ -2133,16 +2211,25 @@ impl NeuroNetNavMap {
             self.drag_mouse = ui.cursor;
         }
         if field1 == 3 {
-            // The info card of the star or object under the cursor (the
-            // zone at the last click is D1170's).
+            // The info card of the star or object under the cursor, else of
+            // the zone at the last click (the reference reads the click's
+            // point here, not the cursor's).
             let camera = ui.camera;
-            if let Some(pos) = self
+            let Some(pos) = self
                 .map
                 .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
-                && let Some(index) = self.map.item_at(pos, false)
-                && self.map.items[index].kind == 0
-            {
-                self.show_item_info_card(ui, id, index);
+            else {
+                return true;
+            };
+            match self.map.item_at(pos, false) {
+                Some(index) => {
+                    if self.map.items[index].kind == 0 {
+                        self.show_item_info_card(ui, id, index);
+                    }
+                }
+                None => {
+                    let _ = self.show_zone_info_card(ui, id);
+                }
             }
             return true;
         }
@@ -2263,7 +2350,22 @@ impl NeuroNetNavMap {
         if self.view_mode == 0 && !info {
             return;
         }
-        let zone_hit = false;
+        let mut zone_hit = false;
+        if !info {
+            let inv = 1.0 / f64::from(self.map.system_scale);
+            let at = [
+                (f64::from(map_pos[0]) * inv) as f32,
+                (f64::from(map_pos[1]) * inv) as f32,
+                (inv * f64::from(map_pos[2])) as f32,
+            ];
+            if self.input.zones.as_deref().is_some_and(|z| {
+                z.zone_at(at, false, true, false, &self.input.zone_visits)
+                    .is_some()
+            }) {
+                info = true;
+                zone_hit = true;
+            }
+        }
         self.click_map_pos = map_pos;
         self.click_ray_pos = ray_pos;
         self.click_v = frac_v;
@@ -2640,15 +2742,42 @@ impl NeuroNetNavMap {
     fn info_button(&mut self, ui: &mut Ui, id: NodeId) {
         if let Some(index) = self.map.item_at(self.click_map_pos, true) {
             self.show_item_info_card(ui, id, index);
+            return;
         }
+        let _ = self.show_zone_info_card(ui, id);
+    }
+
+    /// `ShowZoneInfoCard`: the zone with an infocard the player knows at
+    /// the last click (in system units), its card (its name, its info,
+    /// the visit map's flags joined to its own, no base); false for none.
+    fn show_zone_info_card(&mut self, ui: &mut Ui, id: NodeId) -> bool {
+        let inv = 1.0 / f64::from(self.map.system_scale);
+        let c = self.click_map_pos;
+        let at = [
+            (inv * f64::from(c[0])) as f32,
+            (inv * f64::from(c[1])) as f32,
+            (inv * f64::from(c[2])) as f32,
+        ];
+        let Some(zones) = self.input.zones.clone() else {
+            return false;
+        };
+        let Some(index) = zones.zone_at(at, false, true, false, &self.input.zone_visits) else {
+            return false;
+        };
+        let zone = &zones.zones[index];
+        let visit = self.input.zone_visits.get(index).copied().unwrap_or(0) | zone.visit;
+        self.show_info_card(ui, id, zone.ids_name, zone.ids_info, visit, 0);
+        true
     }
 
     /// `Update`'s hover tip (`nn_navmap_update.cpp:1515`): unless the
     /// tooltip was fed this frame or the legend, info card or base list
     /// shows, the name of the item under the cursor, keyed by the item, at
     /// the mouse ray dropped by 0.03 (where the tip already is when it
-    /// shows the same name); none without a name. The group members'
-    /// names (multiplayer) and the zones' are D1170's.
+    /// shows the same name); none without a name. In a system without an
+    /// item there, the smallest named zone the player knows under the
+    /// cursor, keyed by the zone. The group members' names (multiplayer)
+    /// are D1170's.
     fn hover_tip(&mut self, ui: &mut Ui, id: NodeId) {
         use neuron_client::ui::controls::tooltip::ToolTip;
         use neuron_client::ui::services::{HoverKey, ToolTipHover};
@@ -2663,13 +2792,36 @@ impl NeuroNetNavMap {
         else {
             return;
         };
-        let Some(index) = self.map.item_at(pos, false) else {
+        let (ids, part) = if let Some(index) = self.map.item_at(pos, false) {
+            (
+                self.map.items[index].strid_name,
+                u32::try_from(index).unwrap_or(u32::MAX),
+            )
+        } else if self.view_mode != 0 {
+            // Map units back to system units (the inverse scale a float).
+            let inv = (1.0 / f64::from(self.map.system_scale)) as f32;
+            let at = [
+                (f64::from(pos[0]) * f64::from(inv)) as f32,
+                (f64::from(inv) * f64::from(pos[1])) as f32,
+                (f64::from(inv) * f64::from(pos[2])) as f32,
+            ];
+            let Some(zones) = self.input.zones.as_deref() else {
+                return;
+            };
+            let Some(zone) = zones.zone_at(at, true, false, false, &self.input.zone_visits) else {
+                return;
+            };
+            (
+                zones.zones[zone].ids_name,
+                ZONE_KEY | u32::try_from(zone).unwrap_or(0),
+            )
+        } else {
             return;
         };
         let mut record = ToolTipHover::default();
         record.reset();
-        record.ids_alt = self.map.items[index].strid_name;
-        record.key = HoverKey::Part(id, u32::try_from(index).unwrap_or(u32::MAX));
+        record.ids_alt = ids;
+        record.key = HoverKey::Part(id, part);
         let ray = ui.mouse_ray();
         record.world_pos = v(
             ray.x,
@@ -5044,6 +5196,120 @@ mod tests {
         ui.cursor.0 += (nav(&ui, id).map.screen_rect_size[0] * 0.3) as i32;
         run(&mut ui, 1);
         assert!(ui.widget::<Tip>(tip).unwrap().hovers.is_empty());
+    }
+
+    /// A sphere zone at `pos` of `radius`, with its names, properties and
+    /// visit byte.
+    fn zone(
+        nickname: u32,
+        pos: [f32; 3],
+        radius: f32,
+        names: (i32, i32),
+        props: u32,
+        visit: u8,
+    ) -> game_sim::data::zone::Zone {
+        let mut z = game_sim::data::zone::Zone::new(1);
+        z.nickname = nickname;
+        z.pos = Vector::new(pos[0], pos[1], pos[2]);
+        z.shape = game_sim::data::zone::ZoneShape::Sphere;
+        z.size = Vector::new(radius, radius, radius);
+        z.ids_name = names.0;
+        z.ids_info = names.1;
+        z.property_flags = props;
+        z.visit = visit;
+        z
+    }
+
+    /// The zones with their tree, as the client builds them.
+    fn zones_of(list: Vec<game_sim::data::zone::Zone>) -> NavMapZones {
+        use game_sim::data::spatial::{BspPartition, SpatialEntry, SpatialPartition};
+        let mut tree = SpatialPartition::Bsp(BspPartition::default());
+        for (index, z) in list.iter().enumerate() {
+            tree.add(SpatialEntry {
+                object: u32::try_from(index + 1).unwrap(),
+                position: z.pos,
+                radius: z.radius(),
+            });
+        }
+        NavMapZones {
+            system: 1,
+            zones: list,
+            tree,
+        }
+    }
+
+    /// `NavMapZoneAt` keeps the smallest known zone holding the point,
+    /// with a name or an infocard as asked; the info card's zones also need
+    /// visit bit 3.
+    #[test]
+    fn the_smallest_known_zone_holding_the_point_is_found() {
+        let zones = zones_of(vec![
+            zone(1, [0.0; 3], 20_000.0, (10, 11), 0, 1 | 8),
+            zone(2, [0.0; 3], 5_000.0, (12, 0), 0, 1),
+            zone(3, [0.0; 3], 1_000.0, (13, 14), 0, 0),
+            zone(4, [50_000.0, 0.0, 0.0], 1_000.0, (15, 16), 0, 1 | 8),
+        ]);
+        let none = [0u8; 4];
+        assert_eq!(zones.zone_at([0.0; 3], true, false, false, &none), Some(1));
+        assert_eq!(zones.zone_at([0.0; 3], false, true, false, &none), Some(0));
+        // The visit map's bit makes zone 3 known.
+        assert_eq!(
+            zones.zone_at([0.0; 3], true, false, false, &[0, 0, 1, 0]),
+            Some(2)
+        );
+        assert_eq!(zones.zone_at([0.0; 3], true, false, true, &none), Some(2));
+        assert_eq!(
+            zones.zone_at([30_000.0, 0.0, 0.0], true, false, false, &none),
+            None
+        );
+    }
+
+    /// `BuildMapZones`: the 0x8000 zones, then the classed ones by class,
+    /// then the 0x30000 ones.
+    #[test]
+    fn the_map_zones_come_in_three_passes() {
+        let zones = zones_of(vec![
+            zone(1, [0.0; 3], 1.0, (0, 0), 0x10000, 1),
+            zone(2, [0.0; 3], 1.0, (0, 0), 0x0100, 1),
+            zone(3, [0.0; 3], 1.0, (0, 0), 0x8000, 1),
+            zone(4, [0.0; 3], 1.0, (0, 0), 0x0040, 1),
+            zone(5, [0.0; 3], 1.0, (0, 0), 0, 1),
+        ]);
+        assert_eq!(super::map::build_map_zones(&zones), [2, 3, 1, 0]);
+    }
+
+    /// A zone under the cursor: its name for the tip, the info tool for its
+    /// infocard, and its card.
+    #[test]
+    fn a_zone_has_its_tip_tool_and_card() {
+        let mut input = switch_input();
+        input.place.last_position = Vector::new(50_000.0, 0.0, 50_000.0);
+        input.zones = Some(std::rc::Rc::new(zones_of(vec![zone(
+            0x77,
+            [0.0; 3],
+            20_000.0,
+            (10, 11),
+            0,
+            1 | 8,
+        )])));
+        input.zone_visits = vec![0];
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        let tip = ui.alloc(Some(Box::new(Tip::default())));
+        ui.tooltip = Some(tip);
+        run(&mut ui, 60);
+        let hovers = std::mem::take(&mut ui.widget_mut::<Tip>(tip).unwrap().hovers);
+        assert_eq!(hovers.last().map(|h| h.ids_alt), Some(10));
+        release(&mut ui, id);
+        assert!(shown(&ui, c.info), "the zone's info");
+        assert!(!shown(&ui, c.select_object) && !shown(&ui, c.jump_gate));
+        click(&mut ui, id, c.info);
+        assert_eq!(nav(&ui, id).statics.filter_mode, 6);
+        let text = card_text(&ui, &c);
+        assert!(
+            text.starts_with("MANHATTAN") && text.contains("convoy"),
+            "{text:?}"
+        );
     }
 
     fn continues(ui: &mut Ui) -> usize {

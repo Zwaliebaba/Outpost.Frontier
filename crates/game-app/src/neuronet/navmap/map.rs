@@ -165,6 +165,27 @@ fn space_object_path(name: &[u8]) -> Vec<u8> {
     [SPACE_OBJECTS_DIR, name, b".3db"].concat()
 }
 
+/// `BuildMapZones` (`nn_navmap_build.cpp:256`): three passes over the
+/// system's zones (0x8000 without 0x30000; none of 0x38000 but some of
+/// 0x7fc0; some of 0x30000), the second pass sorted by `properties &
+/// 0x7fc0` ascending (a bubble sort, which a stable sort repeats).
+pub fn build_map_zones(zones: &super::NavMapZones) -> Vec<usize> {
+    let props = |i: usize| zones.zones[i].property_flags;
+    let all = 0..zones.zones.len();
+    let mut out: Vec<usize> = all
+        .clone()
+        .filter(|&i| props(i) & 0x8000 != 0 && props(i) & 0x30000 == 0)
+        .collect();
+    let mut second: Vec<usize> = all
+        .clone()
+        .filter(|&i| props(i) & 0x38000 == 0 && props(i) & 0x7fc0 != 0)
+        .collect();
+    second.sort_by_key(|&i| props(i) & 0x7fc0);
+    out.extend(second);
+    out.extend(all.filter(|&i| props(i) & 0x30000 != 0));
+    out
+}
+
 /// What `PlayerMapPosition`'s system view reads of the client.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayerPlace {
@@ -249,6 +270,9 @@ pub(super) struct MapState {
     label_rects: Vec<labels::LabelRect>,
     /// `Field_0x3c8`'s z: the window's depth, the labels'.
     pub label_depth: f32,
+    /// `MapZones`: the open system's zones the map draws (indices into
+    /// [`NavMapInput::zones`]), in `BuildMapZones`' order.
+    pub map_zones: Vec<usize>,
     /// `JumpLinks`: the universe view's links between stars.
     pub jump_links: Vec<universe::JumpLink>,
     /// `PulseTimer`, `PulseIndex`: the star that pulses next.
@@ -304,6 +328,7 @@ impl Default for MapState {
             shapes: None,
             label_rects: Vec::new(),
             label_depth: 0.0,
+            map_zones: Vec::new(),
             jump_links: Vec::new(),
             pulse_timer: 0.0,
             pulse_index: 0,
@@ -597,16 +622,23 @@ impl MapState {
                 item.system = object.goto;
             }
         }
-        // `BuildLaneSegments`, then `HasVisitedContent`: no lanes until an
-        // object that is neither a ring nor a sun is visited (the visit
-        // map's flags or its own byte, bit 0). The zones' part of that test
-        // waits for the zones.
+        // `BuildLaneSegments`, `BuildMapZones`, then `HasVisitedContent`:
+        // no lanes until an object that is neither a ring nor a sun, or a
+        // map zone, is visited (the visit map's flags or its own byte,
+        // bit 0).
         self.lane_segments = lanes::lane_segments(&system, self.system_scale);
+        let zones = input.zones.as_deref().filter(|z| z.system == system.system);
+        self.map_zones = zones.map(build_map_zones).unwrap_or_default();
         let visited = system
             .objects
             .iter()
             .zip(input.object_visits.iter().chain(std::iter::repeat(&0)))
-            .any(|(o, &v)| o.object_type & 0x84 == 0 && (v | o.visit) & 1 != 0);
+            .any(|(o, &v)| o.object_type & 0x84 == 0 && (v | o.visit) & 1 != 0)
+            || zones.is_some_and(|z| {
+                self.map_zones.iter().any(|&i| {
+                    (input.zone_visits.get(i).copied().unwrap_or(0) | z.zones[i].visit) & 1 != 0
+                })
+            });
         if !visited {
             self.lane_segments.clear();
         }
