@@ -808,8 +808,9 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
 /// `BandUpdate` (with `ASTEROIDS`, `[EFFECTS]`, the common field and
 /// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
 /// `ASTEROID_EXT` not 0), then
-/// `CliAsteroidDrawFarPiece` for each of its pieces (`ASTEROID_EXT` in
-/// (0, 3) and `[EFFECTS]`) into the backdrop pass.
+/// `CliAsteroidDrawFarPiece` for each of its pieces the camera's sphere
+/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`) into the backdrop
+/// pass.
 fn band_frame(
     app: &mut SpaceApp,
     field: &mut crate::environment::billboards::ClientAsteroidField,
@@ -849,8 +850,21 @@ fn band_frame(
     if ext == 0 || !options.effects || ext >= 3 {
         return;
     }
+    // `EnqueueAsteroidFarHelpers`: each piece's middle in the view, its
+    // sphere (the part's radius, not its height) classified by the camera;
+    // a piece outside the frustum is not drawn.
+    let mut camera = app.cameras.active_camera().map(|c| c.camera);
     let mut fans = Vec::new();
     for piece in 0..ring.spokes.len() {
+        // A one-piece band is one node, not classified.
+        if let Some(cam) = camera.as_mut().filter(|_| ring.spokes.len() != 1) {
+            let spoke = ring.spokes[piece];
+            let world = neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
+            let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
+            if cam.classify_sphere([view.x, view.y, view.z], spoke.radius) < 3 {
+                continue;
+            }
+        }
         let quads = ring.draw_piece(piece, &lights);
         if let Some(Some(texture)) = ring.texture {
             fans.extend(band::fans(&quads, texture));
