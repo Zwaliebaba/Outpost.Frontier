@@ -3543,7 +3543,7 @@ impl NnInventory {
     /// jettison's pause (`+0x914`).
     fn jettison_enabled(&self, ui: &Ui) -> bool {
         self.selected_index != -1
-            && !(self.field_914 > 0.0)
+            && self.field_914.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
             && self.selected_loadout_item(ui).is_some_and(|item| {
                 !item.equipped
                     && !item.mission
