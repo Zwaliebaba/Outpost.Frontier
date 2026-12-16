@@ -90,6 +90,9 @@ pub struct Destruction {
     /// The blasts that reached the player's ship since the space frame
     /// last took them (`FlashTowardsPoint`'s points).
     pub damage_flashes: Vec<Vector>,
+    /// The shatters since the oracle last took them (port-only `shatter`
+    /// records).
+    pub shatter_notes: Vec<crate::explosion::ShatterNote>,
 }
 
 impl Destruction {
@@ -358,6 +361,31 @@ impl Destruction {
         self.explosions.push(running);
     }
 
+    /// An object the server's reap handed over (O64) is held under `new`
+    /// now: the explosions on it and the debris split from it, begun on
+    /// the server's handle `old`, follow it.
+    pub fn follow_hand_over(
+        &mut self,
+        old: game_sim::object::ObjHandle,
+        new: game_sim::object::ObjHandle,
+    ) {
+        for running in &mut self.explosions {
+            if running.action.owner == old {
+                running.action.owner = new;
+            }
+        }
+        for piece in &mut self.debris {
+            if piece.handle == old {
+                piece.handle = new;
+            }
+            if let Some((owner, _)) = piece.split.as_mut()
+                && *owner == old
+            {
+                *owner = new;
+            }
+        }
+    }
+
     /// The frame's update: the explosions, then the debris; a finished
     /// explosion leaves the list.
     pub fn update(&mut self, dt: f32, cx: &mut DestructionCx<'_>) {
@@ -427,6 +455,7 @@ impl Destruction {
         cx: &mut DestructionCx<'_>,
     ) {
         self.debris.extend(outcome.debris);
+        self.shatter_notes.extend(outcome.shatter_note);
         if outcome.finish_owner {
             let key = running.key.take();
             self.debris.retain(|p| Some(p.key) != key);
@@ -518,8 +547,10 @@ fn explode_cx<'b>(
     }
 }
 
-/// The `explosion_arch` of a ship's, a solar's or a container's
-/// archetype (`FClientGameobj::Slot170`); 0 for any other object.
+/// The `explosion_arch` of the object's archetype
+/// (`FClientGameobj::Slot170`, which reads any archetype's): a ship's, a
+/// solar's, or an equipment record's (a container's, a missile's, a
+/// mine's or a countermeasure's munition); 0 for any other object.
 #[must_use]
 pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
     let Some(o) = world.get(h) else {
@@ -535,8 +566,7 @@ pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
             .solars
             .get(&o.archetype)
             .map(|s| s.eq_obj.root.explosion_arch),
-        ObjectKind::Loot => a.equipment.get(&o.archetype).map(|e| e.root.explosion_arch),
-        _ => None,
+        _ => a.equipment.get(&o.archetype).map(|e| e.root.explosion_arch),
     }
     .unwrap_or(0)
 }
@@ -558,7 +588,12 @@ fn done(world: &mut World, objects: &mut ClientObjects, key: Option<GameobjKey>,
     if let Some(k) = key {
         let _ = objects.unregister(k);
     }
-    if !world.release_held(h) && world.get(h).is_some() {
-        world.destroy(h, 0);
+    if !world.release_held(h) {
+        // A death begun before the reap that was to hand the object over
+        // (O64): let go of it there, so the reap frees it.
+        world.cancel_hand_over(h);
+        if world.get(h).is_some() {
+            world.destroy(h, 0);
+        }
     }
 }

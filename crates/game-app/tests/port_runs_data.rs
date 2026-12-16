@@ -575,3 +575,128 @@ fn the_p511_screens_are_judged_by_a_compared_dump() {
         );
     }
 }
+
+/// One field of a JSON record line: an array in full, else up to the
+/// next comma or brace; empty when the line has no such field.
+fn json_field(line: &str, name: &str) -> String {
+    let key = format!("\"{name}\":");
+    line.split(&key)
+        .nth(1)
+        .map(|rest| {
+            let end = if rest.starts_with('[') {
+                rest.find(']').map_or(rest.len(), |i| i + 1)
+            } else {
+                rest.find([',', '}']).unwrap_or(rest.len())
+            };
+            rest[..end].to_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// The records of `layout.jsonl`'s `scenedump` labelled `label` (the
+/// `scene` command's head, then the records it counts); none when the
+/// run has no such dump.
+fn scene_records(dir: &Path, label: &str) -> Option<Vec<String>> {
+    let text = fs::read_to_string(dir.join("layout.jsonl")).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let named = format!(r#""label":"{label}","#);
+    let at = lines
+        .iter()
+        .position(|l| l.contains(r#""rec":"scenedump","#) && l.contains(&named))?;
+    let count: usize = json_field(lines[at], "records").parse().ok()?;
+    Some(
+        lines[at + 1..lines.len().min(at + 1 + count)]
+            .iter()
+            .map(|l| (*l).to_owned())
+            .collect(),
+    )
+}
+
+/// PT9 (reopened 2026-12-07): the owner's view after the briefing's
+/// Continue, at the owner's options (la1, `mission_launch.txt`, whose
+/// transition scripts play M01A's opening cutscene). For each sampled
+/// `scene` dump of both clients, the space camera's position and every
+/// object the draw looked at (id, kind, position, whether it was
+/// queued), so a player parked at `start_init`'s (5000, -5000, -25000)
+/// or a missing formation shows directly. A report, not judged; a run
+/// without the records prints that it has none.
+#[test]
+fn the_owners_opening_scenes_are_printed() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; no opening scenes are reported");
+        return;
+    };
+    if !selected("port-la1") {
+        return;
+    }
+    let mut labels = vec!["space-0".to_owned(), "space-90".to_owned()];
+    labels.extend((300..=2100).step_by(300).map(|f| format!("space-{f}")));
+    for label in &labels {
+        println!("PT9 {label} (port-la1 / la1):");
+        for (side, run) in [("C++ ", "la1"), ("port", "port-la1")] {
+            let Some(recs) = scene_records(&root.join(run), label) else {
+                println!("  {side}: no scene records");
+                continue;
+            };
+            for l in recs.iter().filter(|l| l.contains(r#""rec":"spacecam""#)) {
+                println!("  {side} camera pos {}", json_field(l, "pos"));
+            }
+            for l in recs.iter().filter(|l| l.contains(r#""rec":"spaceobj""#)) {
+                println!(
+                    "  {side} object {} kind {} pos {} dist {} queued {}",
+                    json_field(l, "id"),
+                    json_field(l, "kind"),
+                    json_field(l, "pos"),
+                    json_field(l, "dist"),
+                    json_field(l, "queued")
+                );
+            }
+        }
+    }
+}
+
+/// PT34: m01a_rev2_04.thn's shot in o1's opening (requested at f11966 on
+/// object 28, until _05 at f12136), where the C++ client's space camera
+/// goes about 7,500 units from the port's. For the `scene` dumps inside it,
+/// both clients' camera and object 28 (the shot's subject), so the
+/// difference shows as the ship's place or the script's offset from it. A
+/// report, not judged; a run without the records prints that it has none.
+#[test]
+fn the_opening_shot_on_object_28_is_printed() {
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; PT34's scenes are not reported");
+        return;
+    };
+    if !selected("port-o1") {
+        return;
+    }
+    for label in ["pt34-11970", "pt34-12100"] {
+        println!("PT34 {label} (port-o1 / o1):");
+        for (side, run) in [("C++ ", "o1"), ("port", "port-o1")] {
+            let Some(recs) = scene_records(&root.join(run), label) else {
+                println!("  {side}: no scene records");
+                continue;
+            };
+            for l in recs.iter().filter(|l| l.contains(r#""rec":"spacecam""#)) {
+                println!(
+                    "  {side} camera pos {} orient {}",
+                    json_field(l, "pos"),
+                    json_field(l, "orient")
+                );
+            }
+            let subject = recs
+                .iter()
+                .find(|l| l.contains(r#""rec":"spaceobj""#) && json_field(l, "id") == "28");
+            match subject {
+                Some(l) => println!(
+                    "  {side} object 28 pos {} orient {} dist {} queued {}",
+                    json_field(l, "pos"),
+                    json_field(l, "orient"),
+                    json_field(l, "dist"),
+                    json_field(l, "queued")
+                ),
+                None => println!("  {side} object 28 not looked at"),
+            }
+        }
+    }
+}

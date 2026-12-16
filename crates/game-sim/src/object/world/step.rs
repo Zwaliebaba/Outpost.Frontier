@@ -323,6 +323,10 @@ pub enum ServerRequest {
         /// What `get_tradelane_exit_ring` answers (the current leg's first
         /// ring, as the reference reads it).
         exit: u32,
+        /// From the `LaneAction`'s stop: its `set_throttle(1)` follows the
+        /// stop (`LaneAction::stop`, `common_laneaction.cpp:134-137`), so
+        /// the server sets it again once the notice's behaviours have run.
+        restore_throttle: bool,
     },
 }
 
@@ -1164,6 +1168,7 @@ impl World {
                 let answer = hooks.content_answer(self, h, handle);
                 self.content_answer = Some((h, answer));
             }
+            self.deferred_outbox = Some(Vec::new());
             hook.update_behavior_tick(self, h, dt);
             self.content_answer = None;
             self.put_behavior(Some(hook));
@@ -1173,6 +1178,23 @@ impl World {
         let requests = self.take_server_requests();
         if !requests.is_empty() {
             hooks.server_requests(self, requests);
+        }
+        // Then the notifications the tick queued for other ships. In the
+        // reference the server's part of an AI `go_tradelane` (its
+        // `notify_go_tradelane`, which gives the followers their lane
+        // order) runs inside the call, before the dock behaviour's
+        // `QueueNotification` runs the followers' formation update; here
+        // that part is one of the requests just served (D730), so the
+        // notifications follow it. What their deliveries ask of the server
+        // is served at once, as inside the reference's call (PT53).
+        if let Some(outbox) = self.deferred_outbox.take()
+            && !outbox.is_empty()
+        {
+            self.deliver_notifications(outbox);
+            let requests = self.take_server_requests();
+            if !requests.is_empty() {
+                hooks.server_requests(self, requests);
+            }
         }
         // The directive callbacks, which the tick's
         // `NotifyDirectiveCallbacks` calls at its end in the reference: the
@@ -1227,9 +1249,22 @@ impl World {
                 .objects
                 .get(t)
                 .is_some_and(|o| !o.dead && o.is_targetable());
-            if !keep && let Some(s) = self.objects.get_mut(h).and_then(|o| o.as_ship_mut()) {
-                s.target = None;
-                s.sub_target = 0;
+            if !keep {
+                // The lost target, when a ship, forgets this ship as a
+                // targeter (`notify_set_target(this, false)`).
+                let is_ship_type = self
+                    .objects
+                    .get(h)
+                    .is_some_and(|o| o.simple.type_bits & 0x3_0000 != 0);
+                if is_ship_type
+                    && let Some(ts) = self.objects.get_mut(t).and_then(|o| o.as_ship_mut())
+                {
+                    ts.targeters.retain(|&x| x != h);
+                }
+                if let Some(s) = self.objects.get_mut(h).and_then(|o| o.as_ship_mut()) {
+                    s.target = None;
+                    s.sub_target = 0;
+                }
             }
         }
         self.apply_wakeups(h);

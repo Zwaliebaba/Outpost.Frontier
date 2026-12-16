@@ -283,7 +283,7 @@ where
 /// P5.4's) and the answer is true.
 pub fn select_character<T, S>(
     link: &mut ClientLink<T>,
-    session: Option<&mut S>,
+    mut session: Option<&mut S>,
     record: Option<&CharacterRecord>,
     now: &mut dyn FnMut() -> f64,
 ) -> bool
@@ -300,7 +300,12 @@ where
             character_id: record.character_id.clone(),
         },
     )));
-    wait_for_server_response(link, session, |r| r.login.char_select_verified, now);
+    wait_for_server_response(
+        link,
+        session.as_deref_mut(),
+        |r| r.login.char_select_verified,
+        now,
+    );
     if !link.receiver.login.char_select_verified {
         return false;
     }
@@ -311,7 +316,15 @@ where
         .player
         .sync_equipment(record.equipment.clone());
     link.receiver.player.credits = record.money;
-    link.receiver.login.selected = Some(record.clone());
+    // The base or the system: a base (`SetPlayerStarSystemIdbaseline(0)`,
+    // then `SetPlayerBaseIdbaseline`) makes its system the player's.
+    let mut selected = record.clone();
+    if selected.base_id & 0x3fff_ffff != 0 {
+        selected.system_id = 0;
+        let world = session.as_deref().map(|s| s.world_ref());
+        crate::receiver::set_player_base(&mut selected, record.base_id, world);
+    }
+    link.receiver.login.selected = Some(selected);
     true
 }
 

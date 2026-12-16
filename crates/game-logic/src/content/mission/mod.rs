@@ -42,6 +42,7 @@ pub mod object;
 pub mod object_save;
 pub mod objective;
 pub mod objectives;
+pub mod oracle;
 pub mod rand_enc;
 pub mod runtime;
 pub mod save;

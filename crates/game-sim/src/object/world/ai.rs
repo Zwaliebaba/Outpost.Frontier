@@ -833,10 +833,33 @@ impl AiWorld for World {
         }
     }
 
+    /// `CShip::get_targeted_enemy_count`: the ship's targeters whose
+    /// objects still exist (the watchers a deleted object clears).
+    fn targeted_enemy_count(&self, h: ObjHandle) -> i32 {
+        self.get(h)
+            .and_then(crate::object::Object::as_ship)
+            .map_or(0, |s| {
+                let live = s
+                    .targeters
+                    .iter()
+                    .filter(|&&t| self.get(t).is_some())
+                    .count();
+                i32::try_from(live).unwrap_or(i32::MAX)
+            })
+    }
+
     fn manager_of(&self, h: ObjHandle) -> Option<(i32, [i32; 3])> {
         self.behavior_managers
             .get(&h)
             .map(|m| (m.state.behavior, m.state.directive))
+    }
+
+    fn manager_dock_target_of(&self, h: ObjHandle) -> Option<u32> {
+        let m = self.behavior_managers.get(&h)?;
+        if m.state.behavior != crate::ai::behavior::ids::DOCK {
+            return None;
+        }
+        m.behavior(crate::ai::behavior::ids::DOCK)?.dock_target()
     }
 
     /// `CShip::generate_follow_offset(follower, out)`: the follower's slot
@@ -1077,7 +1100,7 @@ impl AiWorld for World {
                 if self.ship_data(h).is_none() {
                     return -3;
                 }
-                self.traveller_stop_tradelane(h);
+                self.traveller_stop_tradelane(h, false);
                 return 0;
             }
             // `CShip::request_exit_tradelane`, called on the ship directly.
@@ -1573,7 +1596,13 @@ impl super::BehaviorHook for ManagerHook {
         manager.update_behavior_tick(world, object, dt);
         let outbox = std::mem::take(&mut manager.state.outbox);
         world.finish_manager_call(object, manager);
-        world.deliver_notifications(outbox);
+        // From an object's update the notifications wait for the tick's
+        // server requests (PT53, D730).
+        if let Some(deferred) = world.deferred_outbox.as_mut() {
+            deferred.extend(outbox);
+        } else {
+            world.deliver_notifications(outbox);
+        }
     }
 }
 

@@ -334,6 +334,12 @@ pub struct DockingPoint {
     /// +0x08 the playback's time at the last update
     /// (`update_docking_animations`).
     pub last_duration: f32,
+    /// The same `PlayScript` in the world's animation mixer, whose joint
+    /// channels move the parts (a station's bay door); the evaluations of
+    /// `update_docking_animations` go to both, and `AnimDB::Add` puts it
+    /// with the ambient playbacks, whose Phases D and E move the free
+    /// parts' golems. `None` without a script or an instance.
+    pub mixer: Option<u32>,
 }
 
 /// `CEqObj` (0xe4..0x1a4).
@@ -375,6 +381,9 @@ pub struct Equipped {
     pub cloak_percent: f32,
     /// The explosion bounding sphere cache.
     pub explosion_sphere: Option<(f32, Vector)>,
+    /// +0xbc the hardpoints a damage object has been attached to
+    /// (`is_damaged_obj_attached`, `attaching_damaged_obj`).
+    pub attached_damage_objs: std::collections::BTreeSet<crate::data::string_cache::CacheString>,
 }
 
 /// The per-kind data.

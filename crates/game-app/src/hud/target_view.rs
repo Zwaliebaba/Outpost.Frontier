@@ -220,7 +220,8 @@ pub fn read(
     let sub_target_name = eq.map_or(0, |e| sub_target_ids(e, sub_target));
     // `HudTarget::Update`'s clear: a ship cloaked to at least 1, else (no
     // object is watch-listed: the client keeps no watch list, D2003) one
-    // more than 10 km from the player's ship.
+    // more than 10 km from the player's ship. The caller keeps both for a
+    // target among the client's ships only (`hud::update_flight`, PT78).
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     let cloaked = o.is(class::SHIP) && eq.is_some_and(|e| !(e.cloak_percent < 1.0));
     let far = {

@@ -42,7 +42,9 @@ use super::room_data::{Frame, RoomData};
 use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{CameraWrite, MotionCommand, ScriptArch, SharedPool, SoundCommand};
+use super::scene_components::{
+    CameraWrite, DeformCommand, MotionCommand, PoseSource, ScriptArch, SharedPool, SoundCommand,
+};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
     runtime_player_ship, runtime_player_ship_summary,
@@ -54,8 +56,9 @@ use crate::gf_fog;
 use crate::neuronet::inventory::{self, InventoryInput};
 use crate::oracle::engine::engine_instance_line;
 use crate::oracle::room::{
-    char_object_line, room_animations_line, room_char_line, room_flashlights_line, room_pads_line,
-    room_prop_load_line, room_runtime_line, room_scenes_line, room_sequence_line, spawn_note_lines,
+    RoomLightNote, RoomName, char_object_line, prop_load_lines, room_animations_line,
+    room_char_line, room_flashlights_line, room_lines, room_object_light_line, room_pads_line,
+    room_runtime_line, room_scenes_line, room_sequence_line, spawn_note_lines,
 };
 use crate::oracle::script::OracleScript;
 use crate::receiver::location::LocationDb;
@@ -760,6 +763,14 @@ impl ClientLocationHost<'_> {
                     },
                 );
                 if let Some((lines, frame)) = self.layout.as_mut() {
+                    if let Some((list, pos)) = object.load_note {
+                        lines.push(crate::oracle::room::char_load_line(
+                            *frame,
+                            object.props.key,
+                            list,
+                            pos,
+                        ));
+                    }
                     let engine = self.engine.as_deref_mut();
                     let pose = engine.and_then(|e| {
                         let root = object.root(Some(&*e))?;
@@ -965,13 +976,80 @@ impl ClientLocationHost<'_> {
         }
         let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
+        // `FCharacterObject::Update` walks nothing with the OBJECTS or the
+        // CHARACTERS option off.
+        let walks = self.ui.as_deref_mut().is_none_or(|ui| {
+            ui.services.game_option(GAME_OPT_OBJECTS) != 0
+                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
+        });
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
         };
+        let layout = &mut self.layout;
+        let runtimes = &*self.runtimes;
+        // `OracleOnPlayerPose`: a DEFORMABLE's write or motion start when
+        // its character is its script room's player character
+        // (`RoomControlPlayerCharacter`, so not while `Load` runs, before
+        // the room holds it), and a sequence's restore.
+        let mut player_pose = |engine: &mut dyn InstanceEngine,
+                               c: &DeformCommand,
+                               call: &str,
+                               anim: Option<&[u8]>,
+                               value: &[f32]| {
+            let Some((lines, frame)) = layout.as_mut() else {
+                return;
+            };
+            let (script, actor, call, value): (&[u8], &[u8], &str, &[f32]) =
+                match c.source.as_deref() {
+                    Some(PoseSource::Deformable {
+                        room,
+                        script,
+                        actor,
+                        character,
+                    }) => {
+                        let player = room.and_then(|r| runtimes.get(&r)).and_then(|r| {
+                            r.find_character(
+                                CharacterFind::Player,
+                                &mut game_sim::data::Reports::default(),
+                            )
+                        });
+                        if !player.is_some_and(|p| Rc::ptr_eq(&p, character)) {
+                            return;
+                        }
+                        (script, actor, call, value)
+                    }
+                    Some(PoseSource::Restore { pos }) => (b"", b"", "restore", pos),
+                    None => return,
+                };
+            let root = engine
+                .character_root(c.body)
+                .zip(engine.scene_handle())
+                .map(|(r, s)| {
+                    let p = s.instance_position(Some(r));
+                    let o = s.instance_orientation(Some(r)).m;
+                    (
+                        [p.x, p.y, p.z],
+                        [
+                            o[0][0], o[0][1], o[0][2], o[1][0], o[1][1], o[1][2], o[2][0], o[2][1],
+                            o[2][2],
+                        ],
+                    )
+                });
+            lines.push(crate::oracle::room::player_pose_line(
+                *frame, script, actor, call, anim, value, root,
+            ));
+        };
         for c in commands {
-            match c.motion {
+            match c.motion.clone() {
                 None => {
                     engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
+                    match (c.pos, c.orient, c.height) {
+                        (Some(p), Some(_), _) => player_pose(engine, &c, "transform", None, &p),
+                        (Some(p), None, _) => player_pose(engine, &c, "pos", None, &p),
+                        (None, Some(o), _) => player_pose(engine, &c, "orient", None, &o),
+                        (None, None, Some(h)) => player_pose(engine, &c, "floor", None, &[h]),
+                        (None, None, None) => {}
+                    }
                 }
                 Some(MotionCommand::Start {
                     slot,
@@ -998,12 +1076,25 @@ impl ClientLocationHost<'_> {
                     };
                     let handle = engine.play_character_motion(c.body, animations, &name, &play);
                     self.motions.insert(slot, (c.body, handle));
+                    player_pose(
+                        engine,
+                        &c,
+                        "motion",
+                        Some(&animation),
+                        &[play.time, play.twist],
+                    );
                 }
                 Some(MotionCommand::Stop { slot, script }) => {
                     if let Some((body, Some(handle))) = self.motions.remove(&slot) {
                         engine.stop_character_motion(body, handle);
                     }
                     self.character_info.release(script);
+                }
+                Some(MotionCommand::Advance { seconds }) => {
+                    if walks {
+                        let _ = engine.walk_character(c.body, seconds);
+                    }
+                    player_pose(engine, &c, "advance", None, &[seconds]);
                 }
             }
         }
@@ -1241,6 +1332,11 @@ impl LocationHost for ClientLocationHost<'_> {
     fn read_room(&mut self, file: &[u8]) -> RoomData {
         RoomData::read(self.source, file, self.scripts, self.reports)
     }
+    fn room_loaded(&mut self, name: RoomName<'_>, data: &RoomData) {
+        if let Some((lines, frame)) = self.layout.as_mut() {
+            lines.extend(room_lines(data, name, *frame));
+        }
+    }
     fn location_audio_record(&mut self, location: u32, keep_audio: bool) {
         self.sound.oracle_location_audio(location, keep_audio);
     }
@@ -1292,25 +1388,24 @@ impl LocationHost for ClientLocationHost<'_> {
             &inputs,
             self.engine.as_deref_mut(),
             self.reports,
+            self.rand,
         );
         if let Some((lines, frame)) = self.layout.as_mut() {
             // A PetalDB prop's instance loads before its record, an
             // archetype's after it (`FObjectProp::Load`).
             for prop in &runtime.props {
-                let instance = prop.loaded.as_ref().map(|l| {
-                    let mesh = prop.mesh.as_deref().unwrap_or_default();
-                    engine_instance_line(*frame, mesh, l, Some(&prop.scripts), true)
-                });
-                let petal = matches!(prop.category, 0 | 5 | 6);
-                if petal && let Some(l) = &instance {
-                    lines.push(l.clone());
-                }
-                lines.push(room_prop_load_line(*frame, prop));
-                if !petal && let Some(l) = instance {
-                    lines.push(l);
-                }
+                lines.extend(prop_load_lines(*frame, prop));
             }
             lines.push(room_animations_line(*frame, &runtime, data));
+            // `FRoomShipPadTable::Build`'s ships: each one's model
+            // (`MiscUtilLoadEngineInstance`, no script set, its material
+            // entries kept).
+            for ship in &runtime.ships {
+                if let Some(l) = &ship.object.loaded {
+                    let mesh = ship.object.mesh.as_deref().unwrap_or_default();
+                    lines.push(engine_instance_line(*frame, mesh, l, None, true));
+                }
+            }
             lines.push(room_pads_line(*frame, &runtime));
             lines.push(room_runtime_line(*frame, &runtime));
             lines.push(room_flashlights_line(*frame, &runtime));
@@ -1360,6 +1455,12 @@ impl LocationHost for ClientLocationHost<'_> {
         let update = runtime.update_character(props, self.player_connection);
         if let Some(update) = update {
             self.character_object(room, &mut runtime, props, update, rooms);
+        }
+        // A new character's `Load` (`CreatePlacedCharacter`) runs its own
+        // script on before the room's slot holds it: its writes are made
+        // while it is not yet the room's player character.
+        if matches!(update, Some(CharacterUpdate::New { .. })) {
+            self.apply_deform_commands();
         }
         self.runtimes.insert(room, runtime);
         if let Some(update) = update
@@ -1756,8 +1857,25 @@ impl LocationHost for ClientLocationHost<'_> {
             && self
                 .game
                 .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        // `OracleRoomBegin` (PT49): `RoomControlDraw` starts the room
+        // pass's records, which the next dump writes, only for a current
+        // room with its runtime (`DrawClientLocation`); a frame without
+        // one keeps the last set.
+        let oracle_frame = if self.runtimes.contains_key(&room) {
+            self.oracle.as_deref_mut().map(|o| {
+                o.room_begin();
+                o.frame()
+            })
+        } else {
+            None
+        };
+        let mut room_notes: Vec<String> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            let oracle_view = oracle_frame.map(|_| {
+                use neuron_client::render::appearance::Camera as _;
+                neuron_core::math::Transform::from_words(runtime.camera.view_transform())
+            });
             let shadows = shadow_glare && runtime.shadow_light;
             // `FObjectProp::DrawOpaque`: a type-5 prop casts its shadow at
             // height 0; the ships on the pads at their shadow height
@@ -1794,6 +1912,22 @@ impl LocationHost for ClientLocationHost<'_> {
                     [t.x, t.y, t.z]
                 });
                 let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
+                if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
+                    room_notes.push(room_object_light_line(
+                        frame,
+                        &RoomLightNote {
+                            call: "draw",
+                            room,
+                            layer: prop.layer,
+                            pos,
+                            fog: lit.fog,
+                            lit: prop.lit,
+                            group: prop.light_group,
+                            lighting: &lit.lighting,
+                        },
+                        view,
+                    ));
+                }
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
                     root,
                     layer: prop.layer as i8,
@@ -1888,6 +2022,22 @@ impl LocationHost for ClientLocationHost<'_> {
                         lighting,
                         fog_active,
                     );
+                    if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
+                        room_notes.push(room_object_light_line(
+                            frame,
+                            &RoomLightNote {
+                                call: "light",
+                                room,
+                                layer: character.layer,
+                                pos: root_pos.unwrap_or([0.0; 3]),
+                                fog: lit.fog,
+                                lit: character.lit,
+                                group: character.light_group,
+                                lighting: &lit.lighting,
+                            },
+                            view,
+                        ));
+                    }
                     list.push(neuron_client::engine::RoomCharacterDraw {
                         body,
                         lods: Some(lods),
@@ -1895,6 +2045,11 @@ impl LocationHost for ClientLocationHost<'_> {
                         lighting: Some(lit.lighting),
                     });
                 }
+            }
+        }
+        if let Some(oracle) = self.oracle.as_deref_mut() {
+            for line in room_notes {
+                oracle.room_record(line);
             }
         }
         if let Some(engine) = self.engine.as_deref_mut() {
@@ -1933,6 +2088,9 @@ impl LocationHost for ClientLocationHost<'_> {
     }
     fn take_launch(&mut self) -> Option<super::location_controller::Launch> {
         self.launched.take()
+    }
+    fn hold_requested(&self) -> bool {
+        self.effects.hold
     }
     fn take_nav_click(&mut self) -> Option<super::nav_bar::NavBarClick> {
         let ui = self.ui.as_deref_mut()?;
@@ -2211,7 +2369,7 @@ impl LocationHost for ClientLocationHost<'_> {
             scene.update_instance(Some(instance), 2);
         }
     }
-    fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource) {
+    fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource, dt: f64) {
         let requested: Vec<u32> = self
             .runtimes
             .iter()
@@ -2322,6 +2480,18 @@ impl LocationHost for ClientLocationHost<'_> {
             for character in &characters {
                 let before = character.borrow().own_script;
                 update_character(character, options_on, self.sequences, &mut cx);
+                // Then its body walked by the frame's time, in order with
+                // what the restarted script asked of it.
+                if options_on && let Some(body) = character.borrow().lod.body {
+                    self.sequences.deforms.borrow_mut().push(DeformCommand {
+                        body,
+                        pos: None,
+                        orient: None,
+                        height: None,
+                        motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
+                        source: None,
+                    });
+                }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
                 // made spawned (a live one's `RestartCurrent` spawns
                 // nothing).
@@ -2474,6 +2644,7 @@ impl NavBarCalls for NavCalls<'_> {
                     orient: Some(setpoint.frame.orient),
                     height: None,
                     motion: None,
+                    source: None,
                 });
         }
         c.height = setpoint.frame.pos[1];
@@ -2705,6 +2876,9 @@ impl ClientLocationHost<'_> {
             s.callback = Some(CameraDone::NavBarScriptDone);
             s.play(&mut cx);
         }
+        // A take-over of the play destroyed the taken characters' own
+        // scripts inside the take, before the script's first writes.
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
@@ -2764,6 +2938,9 @@ impl ClientLocationHost<'_> {
             s.callback = Some(CameraDone::LaunchScriptStopped);
             s.play(&mut cx);
         }
+        // As after the navigation bar's play: the taken player's own
+        // script destroyed in the take (PT6b, f10312's launch).
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;
@@ -2830,6 +3007,7 @@ impl ClientLocationHost<'_> {
             self.sequences,
             &mut cx,
         );
+        self.sequences.reap(cx.host);
         for r in std::mem::take(&mut host.character_scripts) {
             if let Some(runtime) = self.runtimes.get_mut(&r) {
                 runtime.scene_flags[2] = true;

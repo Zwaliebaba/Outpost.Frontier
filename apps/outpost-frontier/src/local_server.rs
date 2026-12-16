@@ -135,6 +135,13 @@ impl Session for LocalSession {
         !self.host.logic.multiplayer_server
     }
 
+    fn serve_world_requests(&mut self) {
+        let requests = self.host.world.take_ai_lane_stops();
+        if !requests.is_empty() {
+            game_logic::dock::server_requests(&mut self.host.cx(), requests);
+        }
+    }
+
     fn set_single_precision(&mut self, single: bool) {
         self.single_precision = single;
     }
@@ -145,5 +152,9 @@ impl Session for LocalSession {
 
     fn take_mission_trace(&mut self, frame: u32) -> Vec<String> {
         game_logic::content::mission::trace::take_live(&mut self.host.logic, frame)
+    }
+
+    fn oracle_destroy_label(&mut self, label: &str) -> i32 {
+        game_logic::content::mission::oracle::destroy_label(&mut self.host.cx(), label.as_bytes())
     }
 }

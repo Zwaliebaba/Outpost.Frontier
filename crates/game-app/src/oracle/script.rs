@@ -8,6 +8,8 @@
 //! interface (the tree, the screenshot, the key-map command, the key, the
 //! click) goes through [`OracleHost`].
 
+use neuron_core::math::Vector;
+
 use super::json::OracleJson;
 use super::tree::{ButtonState, TreeDump};
 
@@ -170,6 +172,17 @@ pub trait OracleHost {
         let _ = arg;
         Err("not ported yet".into())
     }
+    /// `DoSelect(nickname)` (PT10, o1d): the select-target command 0x1c
+    /// for the object with the nickname's id, as the contact list's
+    /// `SelectEntry` sends a row's; the note gives the id.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn select(&mut self, nickname: &str) -> Result<String, String> {
+        let _ = nickname;
+        Err("not ported yet".into())
+    }
     /// The gates the last successful `command` left (`DoCommand`'s
     /// `cmdgates` record, written after its dispatches), taken once.
     fn take_cmd_gates(&mut self) -> Option<CmdGates> {
@@ -289,6 +302,10 @@ pub struct OracleScript {
     /// The last space scene's records and its frame ([`Self::scene_begin`]).
     scene: Vec<String>,
     scene_frame: u32,
+    /// The last room pass's records and its frame ([`Self::room_begin`],
+    /// PT49).
+    room: Vec<String>,
+    room_frame: u32,
     /// The `scenedump` heads and their records the dumps wrote, for
     /// `layout.jsonl`.
     scene_dumps: Vec<String>,
@@ -303,6 +320,54 @@ pub struct OracleScript {
     /// The last `hudgate` record's values (`OracleHudGate`'s statics), the
     /// letterbox by its bits.
     last_hud_gate: Option<(&'static str, u32, bool, bool, i32)>,
+    /// The `destroy` lines' labels, in order, for the server after the
+    /// frame's lines (PT10, [`Self::take_destroys`]).
+    destroys: Vec<String>,
+    /// The ships' behaviour managers as the client left them before the
+    /// coming frame ([`Self::set_ai`]).
+    ai_rows: Vec<AiRow>,
+    /// Each ship's last `ai` record's key.
+    last_ai: std::collections::BTreeMap<u32, AiKey>,
+    /// `ai.jsonl`.
+    ai: Vec<String>,
+}
+
+/// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
+/// PT31).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AiRow {
+    /// The ship's id.
+    pub id: u32,
+    /// What a change is judged on.
+    pub key: AiKey,
+    /// `BehaviorTimerA`, `BehaviorTimerB`, `BehaviorTimerC`.
+    pub timers: [f32; 3],
+    /// The ship's throttle.
+    pub throttle: f32,
+    /// `get_position`.
+    pub position: Vector,
+    /// `get_velocity`.
+    pub velocity: Vector,
+    /// `get_target`'s id, 0 for none.
+    pub target: u32,
+}
+
+/// The fields of an `ai` record whose change writes one between the
+/// periodic records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiKey {
+    /// `CurrentBehaviorIndex`, -1 for none.
+    pub behavior: i32,
+    /// The state graph's id, -1 for none.
+    pub state_graph: i32,
+    /// `DirectiveStorage`'s three words.
+    pub directive: [u32; 3],
+    /// `InSightsTargetId`.
+    pub in_sights: u32,
+    /// The thrust manager's flags (`ai_in`'s `thrust`).
+    pub thrust: u32,
+    /// Whether any thruster is active.
+    pub thrusters: bool,
 }
 
 /// The HUD's draw gate as the earlier frames left it (P5.7, PT17): what
@@ -334,6 +399,18 @@ impl OracleScript {
     /// `OracleSceneRecord`: a record of the current scene.
     pub fn scene_record(&mut self, line: String) {
         self.scene.push(line);
+    }
+
+    /// `OracleRoomBegin` (`RoomControlDraw`, PT49): a new set of the room
+    /// pass's records, which the next dump writes under a `roomdump` head.
+    pub fn room_begin(&mut self) {
+        self.room.clear();
+        self.room_frame = self.frame;
+    }
+
+    /// `OracleRoomRecord`: a record of the current room pass.
+    pub fn room_record(&mut self, line: String) {
+        self.room.push(line);
     }
 
     /// The `scenedump` heads and records the dumps wrote.
@@ -372,11 +449,17 @@ impl OracleScript {
             tree: Vec::new(),
             scene: Vec::new(),
             scene_frame: 0,
+            room: Vec::new(),
+            room_frame: 0,
             scene_dumps: Vec::new(),
             fade: None,
             last_fade: None,
             hud_gate: None,
             last_hud_gate: None,
+            destroys: Vec::new(),
+            ai_rows: Vec::new(),
+            last_ai: std::collections::BTreeMap::new(),
+            ai: Vec::new(),
         };
         let mut j = s.head("start");
         j.uint("version", 1)
@@ -412,6 +495,37 @@ impl OracleScript {
     #[must_use]
     pub fn tree(&self) -> &[String] {
         &self.tree
+    }
+
+    /// The labels of the `destroy` lines run since the last call, in order
+    /// (`OracleDestroyPending`'s queue): the client hands each to the
+    /// server's [`crate::session::Session::oracle_destroy_label`] after the
+    /// frame's lines, before the local server's tick, and writes its
+    /// answer with [`Self::note_destroy`].
+    pub fn take_destroys(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.destroys)
+    }
+
+    /// `OracleDestroyPending`'s `destroy` record: the label and the number
+    /// of objects the server destroyed (-1 without a story mission, -2
+    /// without the server's command).
+    pub fn note_destroy(&mut self, label: &str, count: i32) {
+        let mut j = self.head("destroy");
+        j.str("label", label).int("count", count);
+        self.session.push(j.finish());
+    }
+
+    /// `StarSysUpdate`'s `musicscan` record (PT10, oracle
+    /// instrumentation): one danger scan, its scanner list's length, the
+    /// first hostile's id (0 without one), the danger after it and the
+    /// music state before the frame's change.
+    pub fn note_music_scan(&mut self, scans: usize, hostile: u32, danger: bool, state: i32) {
+        let mut j = self.head("musicscan");
+        j.int("scans", i32::try_from(scans).unwrap_or(i32::MAX))
+            .uint("hostile", hostile)
+            .bool("danger", danger)
+            .int("state", state);
+        self.session.push(j.finish());
     }
 
     /// The `session.jsonl` lines so far.
@@ -481,6 +595,52 @@ impl OracleScript {
             .float("target", now[1])
             .float_array("colour", &now[2..]);
         self.session.push(j.finish());
+    }
+
+    /// The ships' behaviour managers as the client left them before the
+    /// coming frame, in any order.
+    pub fn set_ai(&mut self, rows: Vec<AiRow>) {
+        self.ai_rows = rows;
+    }
+
+    /// `ai.jsonl`'s lines.
+    #[must_use]
+    pub fn ai(&self) -> &[String] {
+        &self.ai
+    }
+
+    /// `OracleAi`: as a frame begins, before the fade, an `ai` record per
+    /// ship with a behaviour manager, in id order: every 15 frames, and in
+    /// between when its [`AiKey`] changed.
+    fn note_ai(&mut self) {
+        let mut rows = std::mem::take(&mut self.ai_rows);
+        rows.sort_by_key(|r| r.id);
+        let periodic = self.frame.is_multiple_of(15);
+        for row in rows {
+            if !periodic && self.last_ai.get(&row.id) == Some(&row.key) {
+                continue;
+            }
+            self.last_ai.insert(row.id, row.key);
+            let k = row.key;
+            let mut j = self.head("ai");
+            j.uint("id", row.id)
+                .int("behavior", k.behavior)
+                .int("state_graph", k.state_graph);
+            j.begin_array("directive");
+            for word in k.directive {
+                j.item_uint(word);
+            }
+            j.end_array();
+            j.uint("in_sights", k.in_sights)
+                .int("thrust", k.thrust.cast_signed())
+                .bool("thrusters", k.thrusters)
+                .float("throttle", row.throttle)
+                .float_array("timers", &row.timers)
+                .float_array("pos", &[row.position.x, row.position.y, row.position.z])
+                .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
+                .uint("target", row.target);
+            self.ai.push(j.finish());
+        }
     }
 
     /// The HUD's draw gate as the client left it before the coming frame.
@@ -558,6 +718,20 @@ impl OracleScript {
                 );
             self.scene_dumps.push(j.finish());
             self.scene_dumps.extend(self.scene.iter().cloned());
+        }
+        // The room the screenshot shows: the last room pass's records
+        // (PT49).
+        if !self.room.is_empty() {
+            let mut j = self.head("roomdump");
+            j.uint("dump", dump)
+                .str("label", label)
+                .uint("drawn", self.room_frame)
+                .uint(
+                    "records",
+                    u32::try_from(self.room.len()).unwrap_or(u32::MAX),
+                );
+            self.scene_dumps.push(j.finish());
+            self.scene_dumps.extend(self.room.iter().cloned());
         }
         let mut j = self.head("dump");
         j.uint("dump", dump)
@@ -730,6 +904,20 @@ impl OracleScript {
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
+            "select" => {
+                if rest.is_empty() {
+                    return Err("usage: select <nickname>".into());
+                }
+                return host.select(rest);
+            }
+            // PT10: the label waits for the end of `OracleFrameTick`, where
+            // the client hands it to the server.
+            "destroy" => {
+                if rest.is_empty() {
+                    return Err("usage: destroy <label>".into());
+                }
+                self.destroys.push(rest.to_string());
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
             "quit" => self.quit(host, "script"),
@@ -839,6 +1027,7 @@ impl OracleScript {
 
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
+        self.note_ai();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -869,6 +1058,52 @@ pub fn parse_command_line<S: AsRef<str>>(tokens: &[S]) -> Option<Result<(String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(id: u32, behavior: i32, throttle: f32) -> AiRow {
+        AiRow {
+            id,
+            key: AiKey {
+                behavior,
+                state_graph: 2,
+                directive: [0, 0, 15],
+                in_sights: 0,
+                thrust: 4,
+                thrusters: false,
+            },
+            timers: [1.0, 0.0, 0.0],
+            throttle,
+            position: Vector::new(1.0, 0.0, 0.0),
+            velocity: Vector::ZERO,
+            target: 0,
+        }
+    }
+
+    /// Every ship at the first frame, in id order; then only a ship whose
+    /// key changed (a throttle alone does not count) until the 15th frame,
+    /// which writes every ship again.
+    #[test]
+    fn ai_records_come_on_change_and_every_15_frames() {
+        let mut s = OracleScript::start("wait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        s.set_ai(vec![row(16, 6, 1.0), row(15, 6, 1.0)]);
+        s.frame_tick(&mut host);
+        assert_eq!(s.ai().len(), 2);
+        assert!(s.ai()[0].contains("\"id\":15"), "{}", s.ai()[0]);
+        assert_eq!(
+            s.ai()[1],
+            r#"{"frame":1,"rec":"ai","id":16,"behavior":6,"state_graph":2,"directive":[0,0,15],"in_sights":0,"thrust":4,"thrusters":false,"throttle":"3f800000","timers":["3f800000","00000000","00000000"],"pos":["3f800000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"target":0}"#
+        );
+        for frame in 2..15 {
+            let behavior = if frame == 5 { 7 } else { 6 };
+            s.set_ai(vec![row(15, 6, 0.5), row(16, behavior, 1.0)]);
+            s.frame_tick(&mut host);
+        }
+        // Frame 5's new behaviour of 16, then frame 6's return to 6.
+        assert_eq!(s.ai().len(), 4);
+        s.set_ai(vec![row(15, 6, 0.5), row(16, 6, 1.0)]);
+        s.frame_tick(&mut host);
+        assert_eq!(s.ai().len(), 6, "frame 15 writes every ship");
+    }
 
     #[derive(Default)]
     struct Host {
@@ -911,6 +1146,13 @@ mod tests {
         fn click(&mut self, spec: &str) -> Result<String, String> {
             self.calls.push(format!("click {spec}"));
             Ok("press=1 release=0".into())
+        }
+        fn select(&mut self, nickname: &str) -> Result<String, String> {
+            self.calls.push(format!("select {nickname}"));
+            Ok(format!(
+                "id={}",
+                neuron_core::id::create_id(nickname.as_bytes())
+            ))
         }
         fn set_pending_state(&mut self, id: u32) {
             self.pending = Some(id);
@@ -1229,6 +1471,31 @@ mod tests {
         );
     }
 
+    /// PT49: a dump writes the last room pass's records under a
+    /// `roomdump` head after the space scene's.
+    #[test]
+    fn a_dump_writes_the_last_room_passs_records() {
+        let script = "wait 2\ndump in-room\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h); // frame 1: wait 2
+        s.frame_tick(&mut h); // frame 2
+        s.scene_begin();
+        s.scene_record("{\"rec\":\"spacecam\"}".into());
+        s.room_begin();
+        s.room_record("{\"rec\":\"roomobjlight\"}".into());
+        s.frame_tick(&mut h); // frame 3: the dump
+        assert_eq!(
+            s.scene_dumps(),
+            [
+                r#"{"frame":3,"rec":"scenedump","dump":1,"label":"in-room","drawn":2,"records":1}"#,
+                r#"{"rec":"spacecam"}"#,
+                r#"{"frame":3,"rec":"roomdump","dump":1,"label":"in-room","drawn":2,"records":1}"#,
+                r#"{"rec":"roomobjlight"}"#,
+            ]
+        );
+    }
+
     /// `scene` writes the last space scene's records under its dump head
     /// with neither tree nor screenshot, and makes the port draw before it
     /// as a screenshot does (PT4).
@@ -1256,6 +1523,79 @@ mod tests {
                 .any(|l| l.contains(r#""rec":"dump""#) && l.contains(r#""tree":false,"shot":null"#)),
             "{:?}",
             s.session()
+        );
+    }
+
+    #[test]
+    fn a_destroy_line_queues_its_label_for_the_server() {
+        let script = "destroy\ndestroy pirates\ndestroy lbl two\nwait 1\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        // The labels in order; the queue empties when taken.
+        assert_eq!(s.take_destroys(), ["pirates", "lbl two"]);
+        assert!(s.take_destroys().is_empty());
+        s.note_destroy("pirates", 6);
+        s.note_destroy("lbl two", -1);
+        assert_eq!(
+            s.session()[1..],
+            [
+                r#"{"frame":1,"rec":"script","line":1,"text":"destroy","ok":false,"note":"usage: destroy <label>"}"#,
+                r#"{"frame":1,"rec":"script","line":2,"text":"destroy pirates","ok":true}"#,
+                r#"{"frame":1,"rec":"script","line":3,"text":"destroy lbl two","ok":true}"#,
+                r#"{"frame":1,"rec":"script","line":4,"text":"wait 1","ok":true}"#,
+                r#"{"frame":1,"rec":"destroy","label":"pirates","count":6}"#,
+                r#"{"frame":1,"rec":"destroy","label":"lbl two","count":-1}"#,
+            ]
+        );
+        // The destroy records are compared with the C++ ones.
+        let compared = super::super::compare::session_records(s.session());
+        assert_eq!(
+            compared
+                .lines
+                .iter()
+                .filter(|l| l.contains(r#""rec":"destroy""#))
+                .count(),
+            2
+        );
+    }
+
+    /// PT10: the danger scan's `musicscan` record, data only (the session
+    /// comparison leaves it out).
+    #[test]
+    fn a_music_scan_writes_its_record() {
+        let mut s = OracleScript::start("wait 1\n", "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        s.note_music_scan(12, 0x24, true, 3);
+        assert_eq!(
+            s.session().last().map(String::as_str),
+            Some(
+                r#"{"frame":1,"rec":"musicscan","scans":12,"hostile":36,"danger":true,"state":3}"#
+            )
+        );
+        let compared = super::super::compare::session_records(s.session());
+        assert!(!compared.lines.iter().any(|l| l.contains("musicscan")));
+    }
+
+    /// `DoSelect`: a nickname goes to the host, whose note gives the id;
+    /// none is a usage error the host never sees.
+    #[test]
+    fn a_select_line_hands_its_nickname_to_the_host() {
+        let script = "select\nselect he01_Trade_Lane_Ring_34\nwait 1\n";
+        let mut s = OracleScript::start(script, "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        assert_eq!(h.calls, ["select he01_Trade_Lane_Ring_34"]);
+        let id = neuron_core::id::create_id(b"he01_Trade_Lane_Ring_34");
+        assert_eq!(
+            s.session()[1..3],
+            [
+                r#"{"frame":1,"rec":"script","line":1,"text":"select","ok":false,"note":"usage: select <nickname>"}"#.to_string(),
+                format!(
+                    r#"{{"frame":1,"rec":"script","line":2,"text":"select he01_Trade_Lane_Ring_34","ok":true,"note":"id={id}"}}"#
+                ),
+            ]
         );
     }
 

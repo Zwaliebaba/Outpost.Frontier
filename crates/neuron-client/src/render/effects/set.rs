@@ -219,8 +219,10 @@ impl EffectBase {
         }
         assert!(
             self.watching(host),
-            "EffectFreezeToWorld on instance {} without its object: the reference recurses without end",
-            self.instance
+            "EffectFreezeToWorld on instance {} without its object (watch {:?}, type {}): the reference recurses without end",
+            self.instance,
+            self.watch,
+            self.type_id
         );
         self.bake_instance(host);
     }

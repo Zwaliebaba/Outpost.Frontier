@@ -504,6 +504,24 @@ pub fn machine_graphics_level(transform: u32, video_memory: u32, machine_speed: 
 mod tests {
     use super::*;
 
+    /// PT43: the client-oracle job's file (version 5, no options) is
+    /// current, and its load applies every option at 0, `high_detail_textures`
+    /// among them, which the start-up hands the renderer (the 128-texel cap).
+    #[test]
+    fn the_oracle_jobs_file_applies_high_detail_textures_at_0() {
+        let mut perf = PerfOptions::default();
+        let applied = perf
+            .load(
+                Some(b"[PerfVersion]\nversion=5\nSkipMachineWarnings=TRUE\n".to_vec()),
+                None,
+            )
+            .expect("the file is current");
+        let index = PerfOptions::find(b"high_detail_textures").expect("the option");
+        assert!(applied.contains(&index));
+        assert_eq!(perf.options[index].applied, 0.0);
+        assert!(perf.skip_machine_warnings);
+    }
+
     #[test]
     fn generic_effect_perf_is_one_minus_the_option() {
         assert_eq!(generic_effect_perf(0.0), 1.0);

@@ -911,8 +911,9 @@ fn the_smokers_cigarette_follows_his_hand() {
 /// Its GCS conversation plays the character's lines through his voice
 /// profile: each line's profile exists (no `Voice profile … does not
 /// exist`), and a line of his gets a source while it plays. The player's
-/// replies (`rellan_voice`) have no archive in the data and stay silent,
-/// as in the reference.
+/// replies (`rellan_voice`) play from their archive too (PT58, decision
+/// O74: before it the archive kept its old name and the replies were
+/// silent in both clients).
 #[test]
 fn the_trader_rooms_conversation_is_heard() {
     if !outdir().join("data").join("SHIPS").is_dir() {
@@ -987,8 +988,8 @@ fn the_trader_rooms_conversation_is_heard() {
         "a line of the character's is heard: {heard:?} of {lines:?}"
     );
     assert!(
-        !heard.iter().any(|l| l.starts_with("GCS_Rellan_")),
-        "the player's replies have no archive: {heard:?}"
+        heard.iter().any(|l| l.starts_with("GCS_Rellan_")),
+        "the player's replies are heard: {heard:?} of {lines:?}"
     );
 }
 

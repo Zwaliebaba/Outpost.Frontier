@@ -601,6 +601,28 @@ pub struct DeformCommand {
     pub height: Option<f32>,
     /// A motion of the body's script (`StartMotion`, `StopMotion`).
     pub motion: Option<MotionCommand>,
+    /// What the oracle's `playerpose` record of it names; none for the
+    /// writes the reference does not record.
+    pub source: Option<Rc<PoseSource>>,
+}
+
+/// What an oracle `playerpose` record of a pose write or motion start
+/// names: a DEFORMABLE's (the owning script's room, `Owner->Room`, and
+/// file, the entity's name, and its character, which the record needs to
+/// be its room's player character, `RoomControlPlayerCharacter`), or a
+/// sequence's restore of the player (`StopPlayback`, the saved position),
+/// recorded after its last write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoseSource {
+    Deformable {
+        room: Option<u32>,
+        script: Vec<u8>,
+        actor: Vec<u8>,
+        character: SharedCharacter,
+    },
+    Restore {
+        pos: [f32; 3],
+    },
 }
 
 /// A script's character motion (`FSceneScriptDeformable::StartMotion`,
@@ -619,6 +641,10 @@ pub enum MotionCommand {
     /// `IDeformable::DestroyHandle` of the slot's playback, then
     /// `CharacterInfoDb::ReleaseScript`.
     Stop { slot: (u32, usize), script: u32 },
+    /// `AdvanceTime(delta)`: the character's `Update` by the script time
+    /// since the last one, which walks its body (with the OBJECTS and
+    /// CHARACTERS options on).
+    Advance { seconds: f32 },
 }
 
 /// `kMotionSlots` of `FSceneScriptDeformable`.
@@ -657,11 +683,13 @@ pub struct Deformable {
     serial: u32,
     /// `Motions`.
     motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
+    /// Its commands' oracle source.
+    source: Rc<PoseSource>,
 }
 
 impl Deformable {
     /// The constructor: the character, the entity's name, the script's
-    /// release flag.
+    /// release flag; the owning script's room and file name its commands.
     #[must_use]
     pub fn new(
         character: SharedCharacter,
@@ -669,7 +697,14 @@ impl Deformable {
         release: bool,
         scene: Option<SceneHandle>,
         deforms: SharedDeforms,
+        owner: (Option<u32>, &[u8]),
     ) -> Deformable {
+        let source = Rc::new(PoseSource::Deformable {
+            room: owner.0,
+            script: owner.1.to_vec(),
+            actor: actor_name.clone().unwrap_or_default(),
+            character: character.clone(),
+        });
         Deformable {
             character,
             actor_name,
@@ -679,6 +714,7 @@ impl Deformable {
             deforms,
             serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
+            source,
         }
     }
 
@@ -719,6 +755,30 @@ impl Deformable {
                     twist: motion.heading,
                 },
             }),
+            source: Some(self.source.clone()),
+        });
+    }
+
+    /// `AdvanceTime(delta)` (`gf_scenescript_deformable.cpp:251`): the
+    /// character's `Update` with `delta * 0.001` seconds, a double the
+    /// update stores to a `float` for the walk. The scripts call it at each
+    /// event's start time and at the end of each update
+    /// (`FrameUpdateEntities`), so a window that starts several motions
+    /// walks the body between them. A character the script let go
+    /// (`ScriptState` 2) is no longer the script's: the room's update
+    /// restarts its own script.
+    pub fn advance_time(&mut self, delta_ms: i32) {
+        let Some(body) = self.character.borrow().lod.body else {
+            return;
+        };
+        let seconds = (f64::from(delta_ms) * 0.001) as f32;
+        self.deforms.borrow_mut().push(DeformCommand {
+            body,
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Advance { seconds }),
+            source: Some(self.source.clone()),
         });
     }
 
@@ -748,6 +808,7 @@ impl Deformable {
                     slot: (self.serial, slot),
                     script: m.script,
                 }),
+                source: Some(self.source.clone()),
             });
         }
     }
@@ -772,6 +833,7 @@ impl Deformable {
                 orient,
                 height,
                 motion: None,
+                source: Some(self.source.clone()),
             });
         }
     }
@@ -785,14 +847,14 @@ impl Deformable {
         self.pose(None, None, Some(y));
     }
 
-    /// `GetHardpointXform(type, name)`: the world pose of the root (0) or
-    /// of the named hardpoint of the body (1), into the script frame; a
-    /// part (2) is not found (D1713), any other type is the identity.
+    /// `GetHardpointXform(type, name)`: the world pose of the root (0), of
+    /// the named hardpoint of the body (1) or of the named part (2,
+    /// `FindPart`), into the script frame; any other type is the identity.
     fn hardpoint_xform(&self, frame: &Frame, target_type: i32, name: &[u8], xform: &mut [f32; 12]) {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let c = self.character.borrow();
+        let mut c = self.character.borrow_mut();
         let (pos, orient) = match target_type {
             0 => {
                 let Some(root) = c.root else {
@@ -828,14 +890,21 @@ impl Deformable {
                 )
             }
             2 => {
-                neuron_core::diag::dump(
-                    neuron_core::diag::DumpFlags::WARNING,
-                    &format!(
-                        "{SCRIPT_DEFORMABLE}(597) : *** WARNING: Invalid part name {} in get_sub_part_transform()",
-                        String::from_utf8_lossy(name)
-                    ),
-                );
-                return;
+                let Some(part) = scene.with_scene(|e| c.find_part(e, name)) else {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::WARNING,
+                        &format!(
+                            "{SCRIPT_DEFORMABLE}(597) : *** WARNING: Invalid part name {} in get_sub_part_transform()",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
+                    return;
+                };
+                let p = scene.instance_position(Some(part));
+                (
+                    [p.x, p.y, p.z],
+                    words(&scene.instance_orientation(Some(part))),
+                )
             }
             _ => ([0.0; 3], Frame::IDENTITY.orient),
         };
@@ -2336,6 +2405,15 @@ impl EntityControls for Controls {
             self.disconnect_entities(primary, &hp, secondary, &parent_hp);
         }
         self.set_detached(primary, false);
+    }
+    /// `AdvanceTime(delta)`: a DEFORMABLE's character updated by the
+    /// script time; the other components' do nothing.
+    fn advance_time(&mut self, delta_ms: i32) {
+        self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.advance_time(delta_ms);
+            }
+        });
     }
     fn start_motion(&mut self, event: EventRef<'_>) -> i32 {
         if let EventPayload::Motion {

@@ -36,6 +36,7 @@ mod cargo;
 mod combat;
 mod debris;
 mod descs;
+mod dynamic_asteroid;
 mod fields;
 mod guided;
 mod jump;
@@ -397,6 +398,11 @@ pub struct World {
     /// `GAvoidIndexTableShuffled`: the first obstacle probe of the process
     /// has drawn its 50 `rand()` values.
     pub(crate) avoid_table_shuffled: bool,
+    /// While an object's behaviour tick runs from its update
+    /// ([`World::update_object_hooked`]): the notifications its manager
+    /// queued for other ships, delivered after the tick's server requests
+    /// (PT53, D730).
+    pub(crate) deferred_outbox: Option<Vec<crate::ai::manager::NotificationOut>>,
     /// Each loaded system's solar partition (`StarSystem::Spatial`), by
     /// system.
     solar_partitions: BTreeMap<u32, SolarPartition>,
@@ -415,6 +421,8 @@ pub struct World {
     /// The destroyed objects the server announced to the single-player
     /// client this tick, which the reap hands over (O64).
     hand_over: std::collections::BTreeSet<ObjHandle>,
+    /// The reaps' hand-overs not yet taken ([`World::take_handed_over`]).
+    handed_over: Vec<(ObjHandle, ObjHandle)>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
     /// The requests the AI made of the server since they were last handed
@@ -547,12 +555,14 @@ impl World {
             content_answer: None,
             behavior_managers: BTreeMap::new(),
             avoid_table_shuffled: false,
+            deferred_outbox: None,
             solar_partitions: BTreeMap::new(),
             vibes,
             strings,
             reputation,
             always_update: Vec::new(),
             hand_over: std::collections::BTreeSet::new(),
+            handed_over: Vec::new(),
             held: BTreeMap::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -859,6 +869,39 @@ impl World {
         changed
     }
 
+    /// The lane stops of ships no player owns (a `LaneAction`'s end on an
+    /// AI traveller, [`ServerRequest::StopTradeLane`]) not handed to the
+    /// server yet, oldest first; the world forgets them and keeps every
+    /// other request in its order. In single player the client's frame
+    /// runs the lanes' controllers, and the reference's traveller is then
+    /// the server's own wrapper (`Ship::stop_tradelane`), which notifies
+    /// inside the call (PT64); a player's ship is the client's and keeps
+    /// the server's next tick.
+    pub fn take_ai_lane_stops(&mut self) -> Vec<ServerRequest> {
+        let mut stops = Vec::new();
+        let owners: Vec<bool> = self
+            .server_requests
+            .iter()
+            .map(|r| match r {
+                ServerRequest::StopTradeLane { ship, .. } => self
+                    .objects
+                    .get(*ship)
+                    .is_some_and(|o| o.simple.owner_player == 0),
+                _ => false,
+            })
+            .collect();
+        let mut i = 0;
+        self.server_requests.retain(|r| {
+            let ai = owners[i];
+            i += 1;
+            if ai {
+                stops.push(r.clone());
+            }
+            !ai
+        });
+        stops
+    }
+
     pub(crate) fn push_server_request(&mut self, request: ServerRequest) {
         self.server_requests.push(request);
     }
@@ -1012,6 +1055,21 @@ impl World {
         self.find(id).is_some_and(|h| self.hand_over.contains(&h))
     }
 
+    /// The client let go of `h` before the reap that was to hand it over
+    /// (O64): it is no longer marked, so the reap frees it as any other.
+    pub fn cancel_hand_over(&mut self, h: ObjHandle) {
+        self.hand_over.remove(&h);
+    }
+
+    /// The hand-overs the reaps made since the last call, each object's
+    /// old handle and the new one it is held under (O64), in order: a
+    /// client that began an object's death on the server's handle (its
+    /// destroy reached the client's pump before the reap) points what it
+    /// keeps at the new one.
+    pub fn take_handed_over(&mut self) -> Vec<(ObjHandle, ObjHandle)> {
+        std::mem::take(&mut self.handed_over)
+    }
+
     /// The new handle of the object held for the client with id `id`
     /// (O64); none for an object not held.
     #[must_use]
@@ -1086,6 +1144,7 @@ impl World {
             }
         }
         self.held.insert(id, new);
+        self.handed_over.push((h, new));
     }
 
     /// Removes an object at once, as the reap does.

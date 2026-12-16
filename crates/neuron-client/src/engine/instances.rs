@@ -326,6 +326,7 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         apply_extents(self.scene, self.links);
         let instance = made.map_err(|_| EngineError::Deformable(String::new()))?;
         self.deformables.borrow_mut().push(Some(instance));
+        self.deform_host.characters.insert(index);
         let mut body = CharacterBody {
             id: DeformableId::new(index),
             counts: [0; 4],
@@ -380,6 +381,40 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         pull_bones(instance, &scene);
     }
 
+    /// A character body's walk ([`Engine::walk_character`]) while a base's
+    /// location changes; what the body's sinks forward goes nowhere (no
+    /// character body is listened to). False when nothing was walked.
+    pub fn walk_character(&mut self, id: DeformableId, dt: f32) -> bool {
+        let listed = self
+            .deformables
+            .borrow()
+            .get(id.index())
+            .and_then(Option::as_ref)
+            .is_some_and(|i| !i.list.is_empty());
+        if !listed {
+            return false;
+        }
+        let mut events = Vec::new();
+        super::scene_host::walk_deformable(
+            self.scene,
+            self.animation,
+            self.deformables,
+            &mut self.deform_host.names,
+            &mut events,
+            id.index(),
+            dt,
+        );
+        let mut models = self.deformables.borrow_mut();
+        if let Some(Some(instance)) = models.get_mut(id.index()) {
+            let mut side = self.render.borrow_mut();
+            self.deform_host.set_current(Some(id.index()));
+            let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+            let _ = instance.list_count(&mut services);
+            self.deform_host.set_current(None);
+        }
+        true
+    }
+
     /// `IDeformable::Destroy` ([`Engine::destroy_deformable`]).
     pub fn destroy_deformable(&mut self, id: DeformableId) {
         let taken = self
@@ -387,6 +422,7 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             .borrow_mut()
             .get_mut(id.index())
             .and_then(Option::take);
+        self.deform_host.characters.remove(&id.index());
         let Some(instance) = taken else {
             return;
         };
@@ -473,6 +509,22 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             )));
         }
         Ok(handle.cast_unsigned())
+    }
+
+    /// `IDeformable::GetListCount` (slot 26): the model's list after a
+    /// sweep, `None` without the model.
+    pub fn deformable_list_count(&mut self, id: DeformableId) -> Option<usize> {
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return None;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        let count = instance.list_count(&mut services);
+        drop(services);
+        self.deform_host.set_current(None);
+        Some(count)
     }
 
     /// `IDeformable::DestroyHandle` (slot 10): the model's animation with

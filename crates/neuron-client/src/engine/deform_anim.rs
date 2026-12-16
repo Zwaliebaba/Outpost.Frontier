@@ -297,8 +297,38 @@ impl<B: Backend + 'static> Engine<B> {
         std::mem::take(&mut self.deformable_events)
     }
 
+    /// `FCharacterObject::Update`'s walk of a character's body: with
+    /// something on its list (its motions and aims), the mixer walked under
+    /// its root bone by `dt` seconds, its tree updated and its bound bones
+    /// handed their world transforms, then the list's sweep. The engine's
+    /// frame does not walk character bodies (D1712): their owners call this,
+    /// from their scripts' `AdvanceTime` with the script time and from the
+    /// room's update with the frame's. False when nothing was walked.
+    pub fn walk_character(&mut self, id: DeformableId, dt: f32) -> bool {
+        let listed = self
+            .deformables
+            .borrow()
+            .get(id.0)
+            .and_then(Option::as_ref)
+            .is_some_and(|i| !i.list.is_empty());
+        if !listed {
+            return false;
+        }
+        walk_deformable(
+            &self.scene,
+            &self.animation,
+            &self.deformables,
+            &mut self.deform_host.names,
+            &mut self.deformable_events,
+            id.0,
+            dt,
+        );
+        let _ = self.with_model(id, |instance, services| instance.list_count(services));
+        true
+    }
+
     /// `FEngineCharacterBody::Advance(dt)` for every model with something on
-    /// its list: the mixer walked under its root bone (the instance's
+    /// its list, but the character bodies (their owners walk them): the mixer walked under its root bone (the instance's
     /// sinks and the aim events' owners called as the channels tick), its
     /// tree updated and its bound bones handed their world transforms,
     /// then `GetListCount`'s sweep. The models advanced.
@@ -312,7 +342,7 @@ impl<B: Backend + 'static> Engine<B> {
                 .get(index)
                 .and_then(Option::as_ref)
                 .is_some_and(|i| !i.list.is_empty());
-            if !listed {
+            if !listed || self.deform_host.characters.contains(&index) {
                 continue;
             }
             walk_deformable(

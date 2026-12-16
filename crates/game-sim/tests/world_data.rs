@@ -32,6 +32,38 @@ fn fighter(
 }
 
 #[test]
+fn a_ship_counts_the_ships_that_target_it() {
+    // PT75: `CShip::set_target` tells the old and new target ships
+    // (`notify_set_target`), and `get_targeted_enemy_count` counts the
+    // live targeters; the target manager weighs it against a mission's
+    // player enemy clamp.
+    use game_sim::ai::world::AiWorld;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no ships");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let a = fighter(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let b = fighter(&mut world, system, Vector::new(500.0, 0.0, 0.0));
+    let c = fighter(&mut world, system, Vector::new(-500.0, 0.0, 0.0));
+    let d = fighter(&mut world, system, Vector::new(0.0, 500.0, 0.0));
+    assert_eq!(world.targeted_enemy_count(a), 0);
+    let _ = world.command(b, Command::SetTarget(Some(a), 0));
+    let _ = world.command(c, Command::SetTarget(Some(a), 0));
+    assert_eq!(world.targeted_enemy_count(a), 2);
+    // The same target again changes nothing.
+    let _ = world.command(b, Command::SetTarget(Some(a), 0));
+    assert_eq!(world.targeted_enemy_count(a), 2);
+    // A retarget moves the count.
+    let _ = world.command(c, Command::SetTarget(Some(d), 0));
+    assert_eq!(world.targeted_enemy_count(a), 1);
+    assert_eq!(world.targeted_enemy_count(d), 1);
+    let _ = world.command(b, Command::SetTarget(None, 0));
+    assert_eq!(world.targeted_enemy_count(a), 0);
+}
+
+#[test]
 fn fighter_has_its_loadout_and_flies() {
     let Some(mut world) = support::world::world(WorldConfig {
         step_mode: StepMode::SinglePlayer,
@@ -282,6 +314,99 @@ fn a_fighter_shatters_into_pieces_with_bodies() {
     // At most `max`: the rest is released.
     let other = fighter(&mut world, system, Vector::new(16000.0, 3000.0, -25000.0));
     assert_eq!(world.collect_shatter_pieces(other, 1).len(), 1);
+}
+
+/// `CollectChildPieces` asks for the first child again after each one
+/// it collects, so a gun's turret, whose barrel it took first, is then
+/// a leaf and collected too: a `dm_elite` with its turrets reaches
+/// `explosion_dm_elite`'s `num_child_pieces` of 20, each turret after its
+/// barrel.
+#[test]
+fn a_turret_is_collected_after_its_barrel() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"rh01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"rh_n_dm_elite_loadout01"),
+        Vector::new(1000.0, 0.0, 1000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    let names: Vec<Vec<u8>> = pieces
+        .iter()
+        .map(|&p| {
+            let instance = world.get(p).and_then(|o| o.engine.instance);
+            world
+                .scene()
+                .instance_name(instance)
+                .0
+                .unwrap_or_default()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(names.len(), 20, "the cap");
+    let barrel = names
+        .iter()
+        .position(|n| n.as_slice() == b"li_smlturret_barrel_lod1")
+        .expect("the barrel");
+    assert_eq!(names[barrel + 1], b"li_smlturret_turret_lod1");
+}
+
+/// `CArchGroup::Destroy`'s `AttachDamageObjs(Owner, ParentDamageObjs())`
+/// on the client's explosion of an equipped object
+/// (`FClientEquippedObj::Slot1b0`): every separable group destroyed
+/// attaches its `dmg_obj` caps at their `dmg_hp`, each an object of its
+/// own, so the shatter after it collects them whole after the hull's parts.
+/// o1's `dm_elite` escorts (`MSN01a_Donau_Escort`) shatter into 11 pieces
+/// in the C++ client: the hull's 8 and its three caps.
+#[test]
+fn an_exploded_ships_damage_caps_shatter_with_its_hull() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"rh01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::new(1000.0, 0.0, 1000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let _ = world.client_explode_equipped(ship);
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    let archetypes: Vec<u32> = pieces
+        .iter()
+        .map(|&p| world.get(p).map_or(0, |o| o.archetype))
+        .collect();
+    assert_eq!(pieces.len(), 11, "{archetypes:?}");
+    let hull = create_id(b"dm_elite");
+    assert!(
+        archetypes[..8].iter().all(|&a| a == hull),
+        "the hull's parts first"
+    );
+    // In the C++ client's order (run 48040545443's `shatter` records).
+    assert_eq!(
+        archetypes[8..],
+        [
+            create_id(b"dm_elite_dmg_port_wing_cap"),
+            create_id(b"dm_elite_dmg_starboard_wing_cap"),
+            create_id(b"dm_elite_dmg_tail_cap"),
+        ],
+        "then the three caps"
+    );
+    for &p in &pieces[8..] {
+        assert!(world.object_radius_r(p).0 > 0.0, "a cap has a radius");
+    }
 }
 
 #[test]
@@ -881,6 +1006,51 @@ fn rocks(world: &game_sim::object::World, system: u32) -> Vec<game_sim::object::
                 .is_some_and(|o| o.kind == ObjectKind::Asteroid && !o.dead)
         })
         .collect()
+}
+
+#[test]
+fn a_fields_empty_cube_frequency_leaves_cubes_without_rocks() {
+    // PT57: the server's load truncates `empty_cube_frequency` to an integer
+    // (`FSrvAsteroidField::load`), so its fields fill every cube; in single
+    // player the walked field is the client's, whose float frequency
+    // (`CliAsteroidCreateAndLoad`'s `set_empty_freq`) the world takes
+    // through `set_asteroid_field_fill` and leaves some cubes empty.
+    let placed_ids = |freq: Option<f32>| {
+        let mut world = support::world::world(WorldConfig::default())?;
+        let system = create_id(b"ve03");
+        world.load_asteroid_fields(system);
+        if let Some(freq) = freq {
+            for (zone, fill, _) in world.asteroid_field_fills(system) {
+                assert!(world.set_asteroid_field_fill(system, zone, fill, freq));
+                assert!(
+                    world
+                        .asteroid_field_fills(system)
+                        .iter()
+                        .any(|&(z, f, e)| z == zone && f == fill && e == freq)
+                );
+            }
+        }
+        let _ship = fighter(&mut world, system, Vector::new(53637.0, 0.0, -25391.0));
+        world.step(system, 1.0 / 30.0);
+        let mut ids: Vec<u32> = rocks(&world, system)
+            .into_iter()
+            .filter_map(|h| world.get(h).map(|o| o.simple.id))
+            .collect();
+        ids.sort_unstable();
+        Some(ids)
+    };
+    let Some(server) = placed_ids(None) else {
+        println!("outdir/ is missing: no asteroid fields");
+        return;
+    };
+    let client = placed_ids(Some(0.6)).expect("the same world");
+    println!(
+        "server's frequency: {} rocks, 0.6: {}",
+        server.len(),
+        client.len()
+    );
+    assert!(client.len() < server.len(), "some cubes are left empty");
+    assert!(client.iter().all(|id| server.binary_search(id).is_ok()));
 }
 
 #[test]
@@ -2026,4 +2196,177 @@ fn the_turn_sensitivity_option_reaches_the_ships_manager() {
         (1.0 - f64::from(0.9f32)) as f32,
         "clamped to 0.9"
     );
+}
+
+#[test]
+fn a_docking_leaders_target_is_seen_through_its_manager() {
+    use game_sim::ai::behavior::{DirectiveOp, DockOp, ids};
+    use game_sim::ai::world::AiWorld;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to dock with");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    world.load_system_solars(system);
+    let ring_id = create_id(b"he01_Trade_Lane_Ring_30");
+    let ring = world.find(ring_id).expect("Ring_30 is loaded");
+    let at = world.inspect(ring).unwrap().position;
+    let leader = fighter(&mut world, system, Vector::new(at.x + 600.0, at.y, at.z));
+    let idle = fighter(&mut world, system, Vector::new(at.x - 600.0, at.y, at.z));
+    let graph = world
+        .data()
+        .state_graphs
+        .find(b"FIGHTER", game_sim::ai::state_graph::GraphType::Leader);
+    world.submit_state(leader, graph, None);
+    world.submit_state(idle, graph, None);
+    let dock = DockOp {
+        dock_object: ring_id,
+        ..DockOp::default()
+    };
+    assert_eq!(world.submit_directive(leader, &DirectiveOp::Dock(dock)), 1);
+    for _ in 0..3 {
+        world.step(system, 1.0 / 30.0);
+    }
+    // The player's docking probe in formation asks the leader's manager
+    // (common_behaviormanager.cpp, the single-player branch of index 0xa).
+    assert_eq!(
+        world.behavior_manager(leader).unwrap().state.behavior,
+        ids::DOCK
+    );
+    assert_eq!(world.manager_dock_target_of(leader), Some(ring_id));
+    assert_eq!(world.manager_dock_target_of(idle), None);
+}
+
+/// A station's bay door is a free part whose golem the dock animation moves
+/// (`CEqObj::update_docking_animations`' `EvalPlayback` and `AnimDB::Add`,
+/// D182): opening he01_08's (largestation1) first berth slides the
+/// `dock1_door_lod1` body out of the bay, and closing it brings the body
+/// back. Its contact shape goes with it, so a ship leaving the bay does not
+/// meet a closed door (o1b's pirate wave).
+#[test]
+fn a_bay_door_moves_with_its_dock_animation() {
+    use game_sim::object::world::ActivateResult;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no bay doors");
+        return;
+    };
+    let system = create_id(b"he01");
+    let station = create_id(b"he01_08");
+    let made = world.load_system_solars_where(system, |s| s.nickname == station);
+    let h = *made.first().expect("he01_08 spawns");
+    world.set_always_update(h, true);
+    let door = neuron_core::hash::name_crc32(b"dock1_door_lod1");
+    let index = world
+        .get(h)
+        .and_then(|o| o.as_equipped())
+        .and_then(|eq| {
+            eq.docking_points
+                .iter()
+                .position(|p| p.anim.eq_ignore_ascii_case(b"Sc_open dock1"))
+        })
+        .expect("the first berth");
+    let body = world
+        .get(h)
+        .and_then(|o| {
+            o.physical
+                .free_parts
+                .iter()
+                .find(|p| p.part_map.first().is_some_and(|e| e.part_id == door))
+                .map(|p| p.body)
+        })
+        .expect("the door is a free part");
+    let at = |w: &game_sim::object::World| {
+        w.physics(system)
+            .and_then(|p| p.transform(body))
+            .map(|(pos, _)| pos)
+            .expect("the door's body")
+    };
+    let dt = 1.0 / 30.0;
+    for _ in 0..5 {
+        world.step(system, dt);
+    }
+    let closed = at(&world);
+    assert_eq!(
+        world.activate_docking_point(h, true, index),
+        ActivateResult::Changed
+    );
+    for _ in 0..300 {
+        world.step(system, dt);
+    }
+    let open = at(&world);
+    let moved = |a: Vector, b: Vector| {
+        let d = [
+            f64::from(a.x) - f64::from(b.x),
+            f64::from(a.y) - f64::from(b.y),
+            f64::from(a.z) - f64::from(b.z),
+        ];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    println!("door closed at {closed:?}, open at {open:?}");
+    assert!(moved(closed, open) > 1.0, "the door slides open");
+    assert_eq!(
+        world.activate_docking_point(h, false, index),
+        ActivateResult::Changed
+    );
+    for _ in 0..300 {
+        world.step(system, dt);
+    }
+    assert!(moved(closed, at(&world)) < 0.01, "and back");
+}
+
+/// A single-player world's instances carry their meshes' spheres
+/// (`MeshSpheres::client`), and a part the shatter cuts off keeps its own
+/// as its extent, as the reference's `GetInstanceExtent` reads the render
+/// component's: the `.sur` box stands in only without one (D1411).
+#[test]
+fn a_shatter_piece_keeps_its_mesh_sphere() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        server_physics: false,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    // Each part instance's own extent before the shatter, by name.
+    let root = world
+        .get(ship)
+        .and_then(|o| o.engine.instance)
+        .expect("root");
+    let scene = world.scene();
+    let mut own = Vec::new();
+    let mut child = scene.related_instance(Some(root), 1, None);
+    while let Some(c) = child {
+        let name = scene.instance_name(Some(c)).0.map(<[u8]>::to_vec);
+        own.push((name, scene.instance_own_extent(Some(c))));
+        child = scene.related_instance(Some(root), 1, Some(c));
+    }
+    assert!(
+        own.iter().any(|(_, e)| e.is_some_and(|(r, _)| r > 0.0)),
+        "the parts have mesh spheres: {own:?}"
+    );
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    let mut kept = 0;
+    for p in pieces {
+        let instance = world.get(p).and_then(|o| o.engine.instance);
+        let name = world.scene().instance_name(instance).0.map(<[u8]>::to_vec);
+        // A name more than one instance carries (an attached item's
+        // `Root`) is a split piece's, not a part's.
+        if name.is_none() || own.iter().filter(|(n, _)| *n == name).count() != 1 {
+            continue;
+        }
+        let Some((_, Some((mesh, _)))) = own.iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
+        if *mesh > 0.0 {
+            let piece = world.scene().instance_own_extent(instance).map(|(r, _)| r);
+            assert_eq!(piece, Some(*mesh), "{name:?}");
+            kept += 1;
+        }
+    }
+    assert!(kept > 0, "a piece kept its mesh sphere");
 }

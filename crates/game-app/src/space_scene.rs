@@ -134,6 +134,14 @@ pub trait SceneModels {
     fn star_shape(&mut self, _name: &[u8]) -> Option<neuron_client::engine::StarShape> {
         None
     }
+    /// A nebula file's `[TexturePanels]` shapes (`NebulaShapes`).
+    fn load_nebula_shapes(&mut self, _path: &[u8]) -> bool {
+        false
+    }
+    /// A shape of the nebulae's shapes.
+    fn nebula_shape(&mut self, _name: &[u8]) -> Option<neuron_client::engine::StarShape> {
+        None
+    }
 }
 
 impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
@@ -249,6 +257,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     fn star_shape(&mut self, name: &[u8]) -> Option<neuron_client::engine::StarShape> {
         neuron_client::engine::Engine::star_shape(self, name)
     }
+    fn load_nebula_shapes(&mut self, path: &[u8]) -> bool {
+        neuron_client::engine::Engine::load_nebula_shapes(self, path)
+    }
+    fn nebula_shape(&mut self, name: &[u8]) -> Option<neuron_client::engine::StarShape> {
+        neuron_client::engine::Engine::nebula_shape(self, name)
+    }
 }
 
 /// The game options the scene reads.
@@ -351,6 +365,10 @@ struct ObjectModel {
     lod_pick: f32,
     /// Drawn this frame.
     visible: bool,
+    /// Its effect list swept this frame (`GameobjSubmitDraw` with a LOD
+    /// whose low word is 3 or above and whose high word is 0): its running
+    /// lights tick and draw.
+    swept: bool,
     /// `FClientEquippedObj` +0xe0 with the value: the opacity's bits the
     /// cloak stored as the root's instance value.
     cloaked: Option<u32>,
@@ -398,6 +416,10 @@ pub struct SceneNote {
     pub ival: Option<u32>,
 }
 
+/// `kDefaultZFar`: the far plane `EnqueueObject` picks a far solar's LOD
+/// against.
+const FAR_SOLAR_Z_FAR: f32 = 250_000.0;
+
 /// The scene's models, kept from frame to frame.
 #[derive(Debug)]
 pub struct SpaceScene {
@@ -412,6 +434,9 @@ pub struct SpaceScene {
     pub envmap_slot: f32,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
+    /// The last update drew the jump arm (`SpaceObjDrawPass` returns
+    /// before its scene's oracle records).
+    pub jump_arm: bool,
     /// The last update's lighting of each drawn object, with
     /// [`SpaceScene::record`] on: its id, the radius the lights were
     /// collected with and the lighting (the oracle's `objlight`, PT15).
@@ -475,6 +500,7 @@ impl Default for SpaceScene {
             debris_out_of_view: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
+            jump_arm: false,
             light_notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
@@ -606,6 +632,7 @@ impl SpaceScene {
     /// The frame's scene: the star sphere's layers, then each object's
     /// model posed and shown or hidden.
     pub fn update(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        self.jump_arm = frame.jump_tunnel;
         // `LightGridRebuild`, each frame with `LIGHTING` on.
         if frame.lighting.lighting {
             self.lights.rebuild_grid();
@@ -787,6 +814,7 @@ impl SpaceScene {
                         extent,
                         lod_pick: -1.0,
                         visible: true,
+                        swept: false,
                         cloaked: None,
                         envmap: frame.view.envmap(object),
                         equipment: Vec::new(),
@@ -836,6 +864,7 @@ impl SpaceScene {
                     extent,
                     lod_pick,
                     visible: true,
+                    swept: false,
                     cloaked: None,
                     envmap: frame.view.envmap(object),
                     equipment: Vec::new(),
@@ -855,19 +884,18 @@ impl SpaceScene {
                 model,
                 ival,
             };
-            let Some(model) = entry.model else {
-                if self.record {
-                    self.notes.push(note(false, -1.0, false));
-                }
-                continue;
-            };
             let radius = pose.radius;
             let type_bits = pose.type_bits.unwrap_or(0);
             let large = frame.objects.is_large_solar(key);
-            let drawn = frame.camera.is_some_and(|camera| {
+            // The objects `SpaceObjDrawPass` hands `EnqueueObject` (and so
+            // the oracle's `spaceobj` records): a small solar from the
+            // object DB's spatial fill around the camera, the large solars,
+            // and the ship, projectile and debris walks, each behind its
+            // options.
+            let visited = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
-                        options.ships && !(frame.first_person && frame.player == Some(key))
+                        options.ships
                     } else if projectile {
                         options.projectiles
                     } else if debris || loot {
@@ -879,6 +907,24 @@ impl SpaceScene {
                             && distance(camera, pose.position) <= SPATIAL_UPDATE_RADIUS + radius
                     }
             });
+            let Some(model) = entry.model else {
+                if self.record && visited && !frame.jump_tunnel {
+                    self.notes.push(note(false, -1.0, false));
+                }
+                continue;
+            };
+            // `Slot178`'s sphere, which `GameobjPickLod` classifies against
+            // the view: the physical sphere (radius and world centre), a
+            // planet, star or moon solar's instance extent
+            // (`FClientSolarGameobj::Slot178`, type `& 7`); without the
+            // world's answer the model's extent about the position.
+            let physical = frame.view.physical_sphere(object);
+            let (pick_radius, pick_centre) = if solar && type_bits & 7 != 0 {
+                (entry.extent, pose.position)
+            } else {
+                physical.unwrap_or((radius, pose.position))
+            };
+            let drawn = visited && !(ship && frame.first_person && frame.player == Some(key));
             // `EnqueueObject`: at or past the draw range only a solar is
             // enqueued (in the far bucket).
             let drawn = drawn
@@ -933,8 +979,41 @@ impl SpaceScene {
             } else {
                 drawn
             };
-            if self.record {
-                self.notes.push(note(drawn, entry.lod_pick, true));
+            // `EnqueueObject` queues a node only when the object's LOD pick
+            // finds it in the view (`ClassifySphere` at 3 or above), a far
+            // solar's against the 250000 far plane; the port's draw leaves
+            // that cull to the engine.
+            let queued = drawn
+                && frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                    let far = frame.camera.is_some_and(|c| {
+                        distance_sq(c, pose.position)
+                            >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
+                    });
+                    let mut camera = **camera;
+                    if far {
+                        camera.z_far = FAR_SOLAR_Z_FAR;
+                    }
+                    let centre = transform_xform(view, pick_centre);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
+                });
+            // `GameobjSubmitDraw` sweeps the object's effect list
+            // (`GameobjSweepEffectList`, which links its running lights for
+            // the effect walk's tick and draw) only for a LOD whose high
+            // word is below 1: `GameobjPickLod` sets it to 1 at or past
+            // the companion's `distance_render` (when above 0). The jump
+            // arm draws the player's ship without `GameobjSubmitDraw`.
+            let distance_render = frame.view.distance_render(object);
+            entry.swept = queued
+                && !frame.jump_tunnel
+                && (distance_render <= 0.0
+                    || frame.camera.is_none_or(|camera| {
+                        let d = f64::from(narrow_f32(distance_sq(camera, pick_centre)));
+                        d < f64::from(distance_render) * f64::from(distance_render)
+                    }));
+            // The jump arm draws the player's ship without the walk: no
+            // object is recorded.
+            if self.record && visited && !frame.jump_tunnel {
+                self.notes.push(note(queued, entry.lod_pick, true));
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
@@ -1043,11 +1122,20 @@ impl SpaceScene {
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
+                // `GameobjUpdateDrawLighting`'s radius is `Slot178`'s: the
+                // physical radius, else the model's extent; a planet, star
+                // or moon solar's (`FClientSolarGameobj::Slot178`, type
+                // `& 7`) is its instance's extent (`GetInstanceExtent`).
+                let light_radius = if solar && type_bits & 7 != 0 {
+                    entry.extent
+                } else {
+                    physical.map_or(entry.extent, |(r, _)| r)
+                };
                 let pos = pose.position.to_words();
                 let nebula = object_nebula(frame, pos);
                 let lighting = self.lights.object_lighting_in(
                     pos,
-                    entry.extent,
+                    light_radius,
                     false,
                     self.base_ambient,
                     frame.lighting,
@@ -1067,9 +1155,16 @@ impl SpaceScene {
                     &self.lods,
                     self.lod_globals,
                 );
-                if self.record {
+                // `GameobjSubmitDraw` lights (and the oracle's `objlight`
+                // records) only an object its LOD pick finds in the view
+                // (`ClassifySphere` at 3 or above).
+                let in_view = frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                    let centre = transform_xform(view, pick_centre);
+                    camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
+                });
+                if self.record && in_view {
                     self.light_notes
-                        .push((object.id, entry.extent, lighting.clone()));
+                        .push((object.id, light_radius, lighting.clone()));
                 }
                 models.set_model_lighting(model, Some(lighting));
             }
@@ -1126,6 +1221,14 @@ impl SpaceScene {
         self.objects
             .get(&key)
             .is_some_and(|e| e.model.is_some() && e.visible)
+    }
+
+    /// Whether the frame swept the object's effect list
+    /// (`GameobjSubmitDraw`'s `GameobjSweepEffectList`): its running
+    /// lights tick their blink and draw their flares.
+    #[must_use]
+    pub fn object_swept(&self, key: GameobjKey) -> bool {
+        self.objects.get(&key).is_some_and(|e| e.swept)
     }
 
     /// How many of the object's mounted items' models the frame draws
@@ -1807,6 +1910,7 @@ mod tests {
         let (fields, _) = select_field_controllers(&nebulae, options, [0.0; 3], 20_000.0);
         assert_eq!(fields.enclosure, 2, "the camera is in the core");
         let field_frame = crate::space_effects::FieldFrame {
+            queue: Vec::new(),
             nebulae,
             fields,
             options,
@@ -1879,6 +1983,39 @@ mod tests {
         scene.update(&mut models, &frame(&objects, &view, ALL));
         assert_eq!(scene.missing, [b"missing.cmp".to_vec()]);
         assert!(models.starspheres.is_empty());
+    }
+
+    /// The `spaceobj` records are the objects `SpaceObjDrawPass` hands
+    /// `EnqueueObject`: a small solar only from the spatial fill around the
+    /// camera, a large solar and a ship always; none in the jump arm.
+    #[test]
+    fn the_records_are_the_objects_the_walk_looks_at() {
+        let view = View(vec![
+            (1, pose(100.0, 20.0, 0), b"ships/a.cmp"),
+            (2, pose(9_000.0, 50.0, 0), b"solar/near_station.cmp"),
+            (3, pose(50_000.0, 50.0, 0), b"solar/far_station.cmp"),
+            (4, pose(80_000.0, 5000.0, 1), b"solar/planet.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(2, ClientObjectKind::Solar), &view);
+        objects.register(object(3, ClientObjectKind::Solar), &view);
+        let planet = objects.register(object(4, ClientObjectKind::Solar), &view);
+        assert!(objects.is_large_solar(planet));
+        let mut scene = SpaceScene {
+            record: true,
+            ..SpaceScene::default()
+        };
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let mut ids: Vec<u32> = scene.notes.iter().map(|n| n.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2, 4], "the far small solar is not looked at");
+        let mut f = frame(&objects, &view, ALL);
+        f.jump_tunnel = true;
+        scene.update(&mut models, &f);
+        assert!(scene.notes.is_empty(), "the jump arm walks nothing");
+        assert!(scene.jump_arm);
     }
 
     #[test]
@@ -2238,6 +2375,117 @@ mod tests {
         }
     }
 
+    /// PT48: `GameobjSubmitDraw` sweeps an object's effect list (its
+    /// running lights tick and draw) only for a LOD pick in the view whose
+    /// high word is 0: inside the archetype's `distance_render`, or with
+    /// none. A drawn ship out of the view, or past that distance, is not
+    /// swept.
+    #[test]
+    fn only_a_near_ship_in_view_sweeps_its_lights() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        struct Ranged {
+            inner: View,
+            distance_render: f32,
+        }
+        impl ObjectView for Ranged {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn distance_render(&self, _: &ClientObject) -> f32 {
+                self.distance_render
+            }
+        }
+        let ahead = ObjectPose {
+            position: Vector {
+                x: 0.0,
+                y: 0.0,
+                z: -100.0,
+            },
+            ..pose(0.0, 5.0, 0)
+        };
+        // The ahead ship is 100 from the camera; the other is beside it.
+        for (distance_render, want) in [(-1.0, true), (200.0, true), (50.0, false)] {
+            let view = Ranged {
+                inner: View(vec![
+                    (1, ahead, b"ship.cmp"),
+                    (2, pose(500.0, 5.0, 0), b"ship.cmp"),
+                ]),
+                distance_render,
+            };
+            let mut objects = ClientObjects::default();
+            let near = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let aside = objects.register(object(2, ClientObjectKind::Ship), &view);
+            let mut camera = Camera::new(Surface::new(1024, 768));
+            let transform = camera.view_transform();
+            let mut models = Models::default();
+            let mut scene = SpaceScene::default();
+            let mut f = frame(&objects, &view, ALL);
+            f.frustum = Some((transform, &camera));
+            scene.update(&mut models, &f);
+            assert!(scene.object_drawn(near) && scene.object_drawn(aside));
+            assert_eq!(
+                scene.object_swept(near),
+                want,
+                "distance_render {distance_render}"
+            );
+            assert!(!scene.object_swept(aside), "out of the view");
+        }
+    }
+
+    /// PT48: `GameobjPickLod` classifies `Slot178`'s sphere, the physical
+    /// radius about its world centre, against the view. A ship just
+    /// outside the view by its model's extent but inside it by its physical
+    /// sphere is queued and swept (ng1's lifeboat at opening-2040).
+    #[test]
+    fn the_pick_classifies_the_physical_sphere() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        struct Physical {
+            inner: View,
+            sphere: Option<(f32, Vector)>,
+        }
+        impl ObjectView for Physical {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.inner.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.inner.model_file(o)
+            }
+            fn physical_sphere(&self, _: &ClientObject) -> Option<(f32, Vector)> {
+                self.sphere
+            }
+        }
+        let at = Vector {
+            x: 150.0,
+            y: 0.0,
+            z: -100.0,
+        };
+        let edge = ObjectPose {
+            position: at,
+            ..pose(0.0, 5.0, 0)
+        };
+        for (sphere, want) in [(None, false), (Some((100.0, at)), true)] {
+            let view = Physical {
+                inner: View(vec![(1, edge, b"ship.cmp")]),
+                sphere,
+            };
+            let mut objects = ClientObjects::default();
+            let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+            let mut camera = Camera::new(Surface::new(1024, 768));
+            let transform = camera.view_transform();
+            let mut models = Models::default();
+            let mut scene = SpaceScene::default();
+            let mut f = frame(&objects, &view, ALL);
+            f.frustum = Some((transform, &camera));
+            scene.update(&mut models, &f);
+            assert_eq!(scene.object_swept(ship), want, "{sphere:?}");
+        }
+    }
+
     /// D1427: in a field the suns' billboards take the controller's
     /// factors: alpha the fog amount times `sun_burnthrough_intensity`,
     /// scale `sun_burnthrough_scaler`; outside, 1 and 1.
@@ -2249,6 +2497,7 @@ mod tests {
         n.fog_amount = 0.5;
         n.sun_burnthrough = [0.5, 1.75];
         let mut frame = crate::space_effects::FieldFrame {
+            queue: Vec::new(),
             nebulae: vec![n],
             fields: SpaceFields::default(),
             options: FieldOptions {

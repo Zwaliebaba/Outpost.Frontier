@@ -65,6 +65,24 @@ pub struct EquipVisuals {
     pub arch_ids: Vec<u32>,
     /// `MaterialEntries`: the models' companion materials.
     pub entries: Vec<Option<MaterialEntry>>,
+    /// `FlashLights`: the always-on lights `AddFlashLights` added, each
+    /// with its hardpoint and the two draws of its constructor (the blink
+    /// period's jitter, then its phase). Not drawn yet (D1727).
+    pub flash_lights: Vec<FlashSeed>,
+}
+
+/// One light of the set (`FFlashLightSet::Add`): its hardpoint index, its
+/// archetype and the `rand()` values `FFlashLight`'s constructor drew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlashSeed {
+    /// The hardpoint index (`HpIndex`).
+    pub hardpoint: usize,
+    /// The light's equipment archetype.
+    pub arch_id: u32,
+    /// The period's jitter draw.
+    pub period_rand: i32,
+    /// The phase draw.
+    pub phase_rand: i32,
 }
 
 impl EquipVisuals {
@@ -99,6 +117,50 @@ impl EquipVisuals {
                 continue;
             }
             self.attach(index, item.arch_id, game, engine, reports);
+        }
+    }
+
+    /// `AddFlashLights(list)`: each external item in the list's order whose
+    /// hardpoint is there and whose archetype is an always-on light
+    /// (`AClassLight`, `always_on`) is added to the set
+    /// (`FFlashLightSet::Add`), whose `FFlashLight` draws `rand()` for the
+    /// blink period's jitter, then for its phase (`flash_light.cpp:147`,
+    /// `:162`). The draws come from the shared CRT state in single player
+    /// (D1421).
+    pub fn add_flash_lights(
+        &mut self,
+        items: &[LoadoutItem],
+        game: &GameData,
+        rand: &mut neuron_core::rng::CrtRand,
+    ) {
+        use game_sim::data::archetype::equipment::EquipmentKind;
+        for item in items {
+            let Some(hardpoint) = &item.hardpoint else {
+                continue;
+            };
+            let Some(index) = self.summary.find_name(hardpoint) else {
+                continue;
+            };
+            let Some(arch) = game.archetypes.equipment.get(&item.arch_id) else {
+                continue;
+            };
+            if !matches!(
+                arch.kind,
+                EquipmentKind::Light {
+                    always_on: true,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            let period_rand = rand.rand();
+            let phase_rand = rand.rand();
+            self.flash_lights.push(FlashSeed {
+                hardpoint: index,
+                arch_id: item.arch_id,
+                period_rand,
+                phase_rand,
+            });
         }
     }
 
