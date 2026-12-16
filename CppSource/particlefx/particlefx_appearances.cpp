@@ -1302,6 +1302,7 @@ namespace ParticleFxImpl
         void* FrameTexture = nullptr;
         std::memcpy(&FrameTexture, &Texture_.Frame[0], sizeof(FrameTexture));
         G_RenderPipeline->SetTextureStageTexture(0, FrameTexture);
+        G_OracleTexCrc = Descriptor_->TextureCrc; // TEMP (PT47)
 
         const float IdentityXform12[12] = {
             1.0f, 0.0f, 0.0f,
@@ -1952,6 +1953,7 @@ namespace ParticleFxImpl
         unsigned long FrameTexture = 0;
         std::memcpy(&FrameTexture, &Texture_.Frame[0], sizeof(FrameTexture));
         CallRenderPipelineSetTexture(G_RenderPipeline, 0, static_cast<int>(FrameTexture));
+        G_OracleTexCrc = Descriptor_->TextureCrc; // TEMP (PT47)
 
         float ViewWorld[12];
         ComposeTransform(ViewWorld, GetDrawCameraTransform(), NodeWorldXform_);
@@ -2484,6 +2486,7 @@ namespace ParticleFxImpl
         void* FrameTexture = nullptr;
         std::memcpy(&FrameTexture, &Texture_.Frame[0], sizeof(FrameTexture));
         G_RenderPipeline->SetTextureStageTexture(0, FrameTexture);
+        G_OracleTexCrc = Descriptor_->TextureCrc; // TEMP (PT47)
 
         ICamera* const Camera = reinterpret_cast<ICamera*>(static_cast<std::uintptr_t>(G_DrawCookie));
         const float* const View = Camera->GetViewTransform();
@@ -3256,6 +3259,7 @@ namespace ParticleFxImpl
         void* FrameTexture;
         std::memcpy(&FrameTexture, Texture_.Frame, sizeof(FrameTexture));
         G_RenderPipeline->SetTextureStageTexture(0, FrameTexture);
+        G_OracleTexCrc = Descriptor_->TextureCrc; // TEMP (PT47)
         ICamera* const Camera = reinterpret_cast<ICamera*>(static_cast<std::uintptr_t>(G_DrawCookie));
         float ViewWorld[12];
         ComposeTransform(ViewWorld, Camera->GetViewTransform(), NodeWorldXform_);
@@ -3743,6 +3747,7 @@ namespace ParticleFxImpl
                 unsigned long FrameTexture = 0;
                 std::memcpy(&FrameTexture, &Texture_.Frame[0], sizeof(FrameTexture));
                 CallRenderPipelineSetTexture(G_RenderPipeline, 0, static_cast<int>(FrameTexture));
+                G_OracleTexCrc = Descriptor_->TextureCrc; // TEMP (PT47)
                 float Identity[12];
                 FillIdentity3x3(Identity);
                 Identity[9] = 0.0f;

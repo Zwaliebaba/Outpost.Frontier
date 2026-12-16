@@ -2451,6 +2451,21 @@ namespace
         for (unsigned Index = 0; Index < 3; ++Index)
             J.Int(nullptr, D->States[Index]);
         J.EndArray();
+        // TEMP (PT47): the appearance's TextureCrc, the stage textures, stages 0 and 1's ops
+        // and arguments, TEXTUREFACTOR.
+        J.Uint("texcrc", D->TexCrc);
+        J.BeginArray("tex");
+        for (unsigned Index = 0; Index < 2; ++Index)
+            J.Uint(nullptr, static_cast<unsigned>(reinterpret_cast<uintptr_t>(D->Tex[Index])));
+        J.EndArray();
+        for (unsigned Stage = 0; Stage < 2; ++Stage)
+        {
+            J.BeginArray(Stage == 0 ? "stage0" : "stage1");
+            for (unsigned Index = 0; Index < 6; ++Index)
+                J.Int(nullptr, D->Stage[Stage][Index]);
+            J.EndArray();
+        }
+        J.Int("tfactor", D->TextureFactor);
         OracleSceneRecord(J.Finish());
     }
 

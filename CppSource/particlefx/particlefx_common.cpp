@@ -328,6 +328,7 @@ namespace ParticleFxImpl
     INeuronComponent* G_PipelineOuter = nullptr;   // desc+8
     IRenderPipeline* G_RenderPipeline = nullptr;  
     FParticleFxOracleDrawHook G_OracleDrawHook = nullptr;
+    unsigned long G_OracleTexCrc = 0;
     INeuronComponent* G_TextureLibrary = nullptr;  
     INeuronComponent* G_RpVertexBuffer = nullptr;  
     INeuronComponent* G_RpIndexBuffer = nullptr;   
@@ -1698,6 +1699,21 @@ namespace ParticleFxImpl
             int const States[3] = {19, 20, 27}; // SRCBLEND, DESTBLEND, ALPHABLENDENABLE
             for (unsigned Index = 0; Index < 3; ++Index)
                 CallGetRenderState(G_RenderPipeline, States[Index], &D.States[Index]);
+            // TEMP (PT47): the texture and stages the draw ran with.
+            D.TexCrc = static_cast<unsigned>(G_OracleTexCrc);
+            int const StageStates[6] = {1, 2, 3, 4, 5, 6}; // COLOROP..ALPHAARG2
+            for (int Stage = 0; Stage < 2; ++Stage)
+            {
+                D.Tex[Stage] = nullptr;
+                if (G_RenderPipeline != nullptr)
+                {
+                    G_RenderPipeline->GetTextureStageTexture(Stage, &D.Tex[Stage]);
+                    for (unsigned Index = 0; Index < 6; ++Index)
+                        G_RenderPipeline->GetTextureStageState(Stage, StageStates[Index],
+                                                               &D.Stage[Stage][Index]);
+                }
+            }
+            CallGetRenderState(G_RenderPipeline, 60, &D.TextureFactor); // TEXTUREFACTOR
             G_OracleDrawHook(&D);
         }
         return GR_OK;

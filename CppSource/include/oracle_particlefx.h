@@ -19,6 +19,13 @@ struct FParticleFxOracleDraw
     float Min[3];
     float Max[3];
     int States[3];
+    // TEMP (PT47, never merge): the drawing appearance's TextureCrc, the stage 0 and 1
+    // textures (GetTextureStageTexture), stages 0 and 1's COLOROP, COLORARG1, COLORARG2,
+    // ALPHAOP, ALPHAARG1 and ALPHAARG2, and TEXTUREFACTOR, at the draw.
+    unsigned TexCrc;
+    void* Tex[2];
+    int Stage[2][6];
+    int TextureFactor;
 };
 
 typedef void(__cdecl* FParticleFxOracleDrawHook)(FParticleFxOracleDraw const* Draw);
