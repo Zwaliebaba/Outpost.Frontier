@@ -1007,6 +1007,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             if let Some(effects) = states.scene_effects() {
                 let notes = effects.particles.notes.take();
                 let exteriors = effects.exterior_notes.take();
+                let billboards = effects.billboard_notes.take();
                 let flares = effects.flare_notes.take();
                 if let Some(run) = cx.core.oracle.as_mut() {
                     let at = run.script.frame();
@@ -1032,6 +1033,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::nebula_exterior_line(at, note));
                     }
                     effects.exterior_notes = Some(Vec::new());
+                    // D1724, PT42: the asteroid billboards (`bbdraw`, the
+                    // port's own record).
+                    for note in billboards.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::billboard_draw_line(at, note));
+                    }
+                    effects.billboard_notes = Some(Vec::new());
                 }
             }
             // The audio device's failed calls, the first of each (the console

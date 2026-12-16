@@ -804,6 +804,92 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
     }
 }
 
+/// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
+/// placement): each field's `[TexturePanels]` loaded into the shared shape
+/// database once and its `shape` looked up (its frame-0 texture); then for
+/// each block placed this frame, with a texture, the rocks' colours (with
+/// `LIGHTING` the system's ambient plus the `AMBIENT` option and the
+/// directional lights near the camera, else the tinted diffuse), its
+/// triangles and their fans for the backdrop pass.
+pub fn billboard_fans(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
+) {
+    use crate::environment::billboard_draw;
+    app.effects.billboard_fans.clear();
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let cam_pos = camera.camera.world_pos.to_words();
+    let o = camera.camera.world.to_words();
+    let forward = [-o[2], -o[5], -o[8]];
+    for field in &mut fields.fields {
+        let Some(block) = field.billboards.as_mut() else {
+            continue;
+        };
+        if block.texture.is_none() {
+            for file in &field.file.texture_panels {
+                if app.nebula_shape_files.insert(file.clone()) {
+                    models.load_nebula_shapes(file);
+                }
+            }
+            block.texture = Some(
+                block
+                    .params
+                    .shape
+                    .as_ref()
+                    .and_then(|name| models.nebula_shape(name))
+                    .map(|s| s.texture),
+            );
+        }
+        let mut note = billboard_draw::BillboardNote {
+            zone: field.zone,
+            placed: block.placed,
+            gate: block.gate,
+            distance: block.zone_distance,
+            texture: block.texture,
+            rocks: block.rocks.len(),
+            visible: block.rocks.iter().filter(|r| r.visible).count(),
+            opaque: 0,
+            blended: 0,
+            lit: lighting.lighting,
+            lights: 0,
+            center: [0.0; 3],
+            corner: [0.0; 3],
+        };
+        let texture = match block.texture {
+            Some(Some(texture)) if block.placed => Some(texture),
+            _ => None,
+        };
+        if let Some(texture) = texture {
+            let colors = if lighting.lighting {
+                let ambient = app.scene.base_ambient().map(|c| {
+                    u8::try_from((i32::from(c) + lighting.ambient).clamp(0, 0xff)).unwrap_or(0xff)
+                });
+                let lights = app.scene.lights.billboard_lights(cam_pos, now);
+                note.lights = lights.len();
+                billboard_draw::lit_colors(block, forward, block.right, ambient, &lights)
+            } else {
+                billboard_draw::unlit_colors(block)
+            };
+            let list = billboard_draw::emit(block, block.right, &colors);
+            note.opaque = list.opaque.len();
+            note.blended = list.blended.len();
+            note.center = colors.center;
+            note.corner = colors.corners[0];
+            app.effects
+                .billboard_fans
+                .extend(billboard_draw::fans(&list, texture));
+        }
+        if let Some(notes) = app.effects.billboard_notes.as_mut() {
+            notes.push(note);
+        }
+    }
+}
+
 /// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
 /// `[Background]` read at the first frame (`StarSysLoadIni`), then the star
 /// sphere and the client objects' models updated for the active camera.

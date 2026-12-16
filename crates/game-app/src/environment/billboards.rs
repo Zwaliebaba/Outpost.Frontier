@@ -7,8 +7,10 @@
 //! its billboard block's rock array once the file is read: each rock draws
 //! five `rand()` from the client's shared sequence (its size, then four
 //! flips), so the rocks keep that sequence in step with the reference's
-//! (D1421). The billboards' draw, the field's cubes, bands and dynamic
-//! asteroids are not made here (D1724).
+//! (D1421). The rocks' placement and fade are made here
+//! ([`BillboardBlock::place_and_fade`]), their triangles in
+//! [`super::billboard_draw`]; the field's cubes and bands are not made
+//! (D1724), its dynamic asteroids are [`super::dynamic_asteroids`]'.
 
 use game_sim::data::asteroid_field::{AsteroidField, FieldCx};
 use game_sim::data::universe::Universe;
@@ -72,7 +74,44 @@ pub struct BillboardBlock {
     pub start: [f32; 3],
     /// The fade planes, the far one first (`Float40`, `Float44`).
     pub fade_planes: [f32; 2],
+    /// `Up`: (0, 1, 0) from the constructor, then each draw's frame.
+    pub up: [f32; 3],
+    /// `BillboardApplyTints`: `color_shift` times the field's diffuse,
+    /// capped at 1 (`TintedDiffuse`); 1 before the tints.
+    pub tinted_diffuse: [f32; 3],
+    /// The field's ambient capped at 1 (`TintedAmbient`); 1 before.
+    pub tinted_ambient: [f32; 3],
+    /// `MaxLights`: 4.
+    pub max_lights: i32,
+    /// The last draw's `Right` (`normalise(Forward x Up)`).
+    pub right: [f32; 3],
+    /// The shape's frame-0 texture (`TexShapeGetGpuHandle(Shape, 0)`),
+    /// once the field's shapes are loaded: `Some(None)` for a shape not
+    /// found.
+    pub texture: Option<Option<u32>>,
+    /// The rocks were placed this frame (`BillboardDraw` ran past its
+    /// gates).
+    pub placed: bool,
+    /// Which of `BillboardDraw`'s gates the last placement stopped at, for
+    /// the port-only `bbdraw` record: [`GATE_PLACED`] when it ran.
+    pub gate: u8,
+    /// The camera's distance from the zone's centre at the last
+    /// placement (-1 without the zone), for the same record.
+    pub zone_distance: f32,
 }
+
+/// The rocks were placed.
+pub const GATE_PLACED: u8 = 0;
+/// `ASTEROIDS` is off.
+pub const GATE_ASTEROIDS_OFF: u8 = 1;
+/// `ASTEROID_EXT` is 1 or less.
+pub const GATE_ASTEROID_EXT: u8 = 2;
+/// `[EFFECTS]` is off.
+pub const GATE_EFFECTS_OFF: u8 = 3;
+/// The camera is not near the field's zone (`BillboardNearCamera`).
+pub const GATE_FAR: u8 = 4;
+/// No placement ran (no camera, no world, or the jump tunnel).
+pub const GATE_NOT_RUN: u8 = 5;
 
 /// `BillboardSetQuality`'s scalars for the asteroid detail `detail`.
 #[must_use]
@@ -95,6 +134,27 @@ impl BillboardBlock {
             rocks: Vec::new(),
             start: [2500.0, 4000.0, 700.0],
             fade_planes: [2000.0, 1500.0],
+            up: [0.0, 1.0, 0.0],
+            tinted_diffuse: [1.0; 3],
+            tinted_ambient: [1.0; 3],
+            max_lights: 4,
+            right: [1.0, 0.0, 0.0],
+            texture: None,
+            placed: false,
+            gate: GATE_NOT_RUN,
+            zone_distance: -1.0,
+        }
+    }
+
+    /// `BillboardApplyTints(diffuse, ambient)`: the field's tints as the
+    /// `[AsteroidBillboards]` section is read, each capped at 1, the
+    /// diffuse times `color_shift`.
+    pub fn apply_tints(&mut self, diffuse: [f32; 3], ambient: [f32; 3]) {
+        let cap = |v: f32| if v < 1.0 { v } else { 1.0 };
+        for i in 0..3 {
+            self.tinted_diffuse[i] =
+                cap((f64::from(self.params.color_shift[i]) * f64::from(diffuse[i])) as f32);
+            self.tinted_ambient[i] = cap(ambient[i]);
         }
     }
 
@@ -174,9 +234,9 @@ impl BillboardBlock {
     /// anywhere inside the sphere of radius `start[0]`
     /// (`random_inside_sphere`, three draws); otherwise a rock beyond the
     /// radius squared plus 10 put back on the sphere's surface
-    /// (`random_on_unit_sphere`, two draws). Its visibility, fade and
-    /// triangles draw nothing and are not made here (D1724). No rocks (or
-    /// a block without a shape, `has_shape`) place nothing.
+    /// (`random_on_unit_sphere`, two draws), without a zone or exclusion
+    /// manager ([`Self::place_and_fade`]). No rocks (or a block without a
+    /// shape, `has_shape`) place nothing.
     pub fn place_rocks(
         &mut self,
         camera_pos: [f32; 3],
@@ -185,6 +245,38 @@ impl BillboardBlock {
         has_shape: bool,
         rand: &mut CrtRand,
     ) {
+        self.place_and_fade(camera_pos, orientation, cut, has_shape, None, None, rand);
+    }
+
+    /// `BillboardDraw`'s opaque-pass loop (`asteroid_billboard.cpp`): the
+    /// placement above, then each rock's visibility and fade.
+    ///
+    /// - On a cut, a rock outside the zone (immersion exactly 0) is
+    ///   hidden; otherwise it is shown, and with an exclusion manager
+    ///   hidden when excluded (`is_excluded`, type 2, the billboards) or
+    ///   when its phase passes the exclusion's depth (above 0) or else the
+    ///   block's density scale.
+    /// - A rock put back on the sphere is shown at alpha 0 for the frame,
+    ///   then hidden the same ways, and goes no further this frame.
+    /// - A visible rock's alpha: beyond the sphere's centre along the view
+    ///   the fade band narrows with depth (`fade_dist_percent`), before it
+    ///   the band is `start[2]`; then before the near fade plane it fades
+    ///   to 0 at the far one.
+    ///
+    /// The rocks' visibility and alpha are what [`super::billboard_draw::emit`]
+    /// draws. The rand draws are [`Self::place_rocks`]'s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_and_fade(
+        &mut self,
+        camera_pos: [f32; 3],
+        orientation: &[f32; 9],
+        cut: bool,
+        has_shape: bool,
+        zone: Option<&game_sim::data::zone::Zone>,
+        exclusion: Option<&game_sim::data::zone::exclusion::AsteroidExclusionZoneMgr>,
+        rand: &mut CrtRand,
+    ) {
+        use game_sim::data::zone::exclusion::ExcludeObjectType;
         if !has_shape || self.rocks.is_empty() {
             return;
         }
@@ -194,7 +286,38 @@ impl BillboardBlock {
             [0, 1, 2].map(|i| (f64::from(forward[i]) * far + f64::from(camera_pos[i])) as f32);
         let radius = self.start[0];
         let radius_sq = f64::from(radius) * f64::from(radius);
+        let fade_sq = f64::from(self.start[2]) * f64::from(self.start[2]);
+        let inv_fade_sq = 1.0 / fade_sq;
+        let inner_sq = radius_sq - fade_sq;
+        let density = self.density_scale;
+        let [plane_far, plane_near] = self.fade_planes;
+        let fade_pct = f64::from(self.params.fade_dist_percent);
+        let outside = |pos: [f32; 3]| {
+            zone.is_some_and(|z| {
+                z.immersion(neuron_core::math::Vector::new(pos[0], pos[1], pos[2])) as f32 == 0.0
+            })
+        };
+        // `is_excluded` (slot 1) with a -1 depth, then the phase against
+        // the depth (above 0) or the density scale: whether it hides.
+        let excluded = |pos: [f32; 3], phase: f32| -> Option<bool> {
+            let x = exclusion?;
+            let mut depth = -1.0_f32;
+            let p = neuron_core::math::Vector::new(pos[0], pos[1], pos[2]);
+            if x.is_excluded(p, ExcludeObjectType::Billboard, &mut depth) {
+                return Some(true);
+            }
+            Some(if depth > 0.0 {
+                phase > depth
+            } else {
+                phase > density
+            })
+        };
+        let dist_sq_of = |pos: [f32; 3]| {
+            let d = [0, 1, 2].map(|i| f64::from(pos[i]) - f64::from(centre[i]));
+            (d[0] * d[0] + d[2] * d[2]) + d[1] * d[1]
+        };
         for rock in &mut self.rocks {
+            let dist_sq;
             if cut {
                 let offset = game_sim::object::csys::random_inside_sphere(radius, rand);
                 rock.pos = [
@@ -202,19 +325,79 @@ impl BillboardBlock {
                     (f64::from(centre[1]) + f64::from(offset.y)) as f32,
                     (f64::from(centre[2]) + f64::from(offset.z)) as f32,
                 ];
+                if outside(rock.pos) {
+                    rock.visible = false;
+                    continue;
+                }
+                rock.visible = true;
+                // An excluded rock, or one whose phase passes the depth or
+                // the density, is hidden (and skipped below either way).
+                if excluded(rock.pos, rock.phase) == Some(true) {
+                    rock.visible = false;
+                    continue;
+                }
+                dist_sq = dist_sq_of(rock.pos);
+            } else {
+                dist_sq = dist_sq_of(rock.pos);
+                if dist_sq > radius_sq + 10.0 {
+                    rock.visible = true;
+                    let dir = crate::explosion::random_on_unit_sphere(rand);
+                    let r = f64::from(radius);
+                    let offset_z = (r * f64::from(dir.z)) as f32;
+                    rock.pos = [
+                        (r * f64::from(dir.x) + f64::from(centre[0])) as f32,
+                        (r * f64::from(dir.y) + f64::from(centre[1])) as f32,
+                        (f64::from(offset_z) + f64::from(centre[2])) as f32,
+                    ];
+                    rock.alpha = 0.0;
+                    if outside(rock.pos) {
+                        rock.visible = false;
+                        continue;
+                    }
+                    if excluded(rock.pos, rock.phase) == Some(true) {
+                        rock.visible = false;
+                    }
+                    continue;
+                }
+            }
+            if !rock.visible {
                 continue;
             }
-            let d = [0, 1, 2].map(|i| f64::from(rock.pos[i]) - f64::from(centre[i]));
-            let dist_sq = (d[0] * d[0] + d[2] * d[2]) + d[1] * d[1];
-            if dist_sq > radius_sq + 10.0 {
-                let dir = crate::explosion::random_on_unit_sphere(rand);
-                let r = f64::from(radius);
-                let offset_z = (r * f64::from(dir.z)) as f32;
-                rock.pos = [
-                    (r * f64::from(dir.x) + f64::from(centre[0])) as f32,
-                    (r * f64::from(dir.y) + f64::from(centre[1])) as f32,
-                    (f64::from(offset_z) + f64::from(centre[2])) as f32,
-                ];
+            let depth_d = (f64::from(rock.pos[0] - camera_pos[0]) * f64::from(forward[0])
+                + f64::from(rock.pos[2] - camera_pos[2]) * f64::from(forward[2]))
+                + f64::from(rock.pos[1] - camera_pos[1]) * f64::from(forward[1]);
+            let depth = depth_d as f32;
+            if depth_d > far {
+                let rr = f64::from(radius);
+                let mut t = 1.0 - (rr - (f64::from(depth) - far)) / rr;
+                if t > 1.0 {
+                    t = 1.0;
+                }
+                let band = ((1.0 - fade_pct) * t * 0.5 + fade_pct) * rr;
+                let band_sq = band * band;
+                rock.alpha = if dist_sq > radius_sq - band_sq {
+                    ((radius_sq - dist_sq) / band_sq) as f32
+                } else {
+                    1.0
+                };
+            } else {
+                rock.alpha = if dist_sq > inner_sq {
+                    ((radius_sq - dist_sq) * inv_fade_sq) as f32
+                } else {
+                    1.0
+                };
+            }
+            if rock.alpha < 0.02 {
+                continue;
+            }
+            if depth < plane_far {
+                rock.alpha = if depth < plane_near {
+                    0.0
+                } else {
+                    ((f64::from(depth) - f64::from(plane_near))
+                        / (f64::from(plane_far) - f64::from(plane_near))
+                        * f64::from(rock.alpha)) as f32
+                };
             }
         }
     }
@@ -278,10 +461,13 @@ impl ClientAsteroidField {
         // `CliAsteroidApplyDetail` before the load: `Scale230`.
         let scale = ((1.0 - d) * f64::from(0.65_f32) + d) as f32;
         let file = AsteroidFieldFile::load(source, path);
-        let mut billboards = file
-            .billboards
-            .clone()
-            .map(|b| BillboardBlock::new(b, detail));
+        let mut billboards = file.billboards.clone().map(|b| {
+            let mut block = BillboardBlock::new(b, detail);
+            // `BillboardApplyTints` with the field's tints as read
+            // before the section (the `[Field]` section comes first).
+            block.apply_tints(file.field.diffuse, file.field.ambient);
+            block
+        });
         // The common field (`CAsteroidField::load` from the file's start):
         // its exclusion manager.
         let mut common = AsteroidField::default();
@@ -354,6 +540,48 @@ mod tests {
             ..Billboards::default()
         };
         BillboardBlock::new(params, 1.0)
+    }
+
+    /// `BillboardDraw`'s opaque-pass loop (D1724, PT42): a cut scatters
+    /// every rock inside the sphere; one beyond the near fade plane and
+    /// inside the inner band is opaque, one in the band at the sphere's
+    /// edge fades; the emit draws the opaque rocks first, then the faded
+    /// ones above 0.02 blended; a rock put back on the sphere next frame is
+    /// at alpha 0 and drawn by neither.
+    #[test]
+    fn the_rocks_fade_at_the_sphere_edge_and_draw_in_two_passes() {
+        use super::super::billboard_draw::{emit, face_camera, unlit_colors};
+        let mut b = block(200, [10.0, 20.0]);
+        let mut rand = CrtRand::with_seed(11);
+        b.ensure_rocks(&mut rand);
+        let ident = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        b.right = face_camera(&mut b.up, [0.0, 0.0, -1.0]);
+        b.place_and_fade([0.0; 3], &ident, true, true, None, None, &mut rand);
+        assert!(b.rocks.iter().all(|r| r.visible), "no zone, no exclusion");
+        let opaque = b
+            .rocks
+            .iter()
+            .filter(|r| r.alpha.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less))
+            .count();
+        let faded = b
+            .rocks
+            .iter()
+            .filter(|r| r.alpha < 1.0 && r.alpha > 0.02)
+            .count();
+        assert!(opaque > 0 && faded > 0, "{opaque} opaque, {faded} faded");
+        let list = emit(&b, b.right, &unlit_colors(&b));
+        assert_eq!(list.opaque.len(), opaque);
+        assert_eq!(list.blended.len(), faded);
+        // A rock moved past the sphere comes back on it at alpha 0.
+        b.rocks[0].pos = [1.0e6, 0.0, 0.0];
+        b.place_and_fade([0.0; 3], &ident, false, true, None, None, &mut rand);
+        assert_eq!(b.rocks[0].alpha, 0.0);
+        assert!(b.rocks[0].visible);
+        let list = emit(&b, b.right, &unlit_colors(&b));
+        let drawn = |list: &super::super::billboard_draw::BillboardDrawList| {
+            list.opaque.len() + list.blended.len()
+        };
+        assert!(drawn(&list) < b.rocks.len());
     }
 
     #[test]
