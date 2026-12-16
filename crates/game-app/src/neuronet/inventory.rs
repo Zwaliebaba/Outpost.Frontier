@@ -3308,6 +3308,20 @@ impl NnInventory {
             ui.lend(id, self, super::main_button::on_modal_open);
             return 1;
         }
+        // The jettison panel's cancel and accept (`QuantityControl[4]`,
+        // `[6]`): the panel hidden, and on accept the chosen quantity of
+        // the selected unmounted item jettisoned.
+        if !self.dealer_mode && self.quantity_controls[0].is_some() {
+            if self.quantity_controls[4] == Some(from) {
+                self.show_quantity_controls(ui, false);
+                return 1;
+            }
+            if self.quantity_controls[6] == Some(from) {
+                self.show_quantity_controls(ui, false);
+                self.jettison_item(ui, self.field_93c);
+                return 1;
+            }
+        }
         // The ship dealer's continue: without a ship of the player's the
         // panel closes; with the restore pending nothing; else `BuyShip`.
         if self.dealer_mode
@@ -3405,6 +3419,10 @@ impl NnInventory {
                     });
                 }
             }
+        }
+        if !self.dealer_mode && self.jettison_button == Some(from) {
+            self.jettison_selected(ui);
+            return 1;
         }
         let mode = [
             (self.filter_cargo_bay, 3),
@@ -3612,6 +3630,81 @@ impl NnInventory {
             prop(ui, self.info_card_title, Property::Other(0x1e, title, 0));
         }
         Self::set_card(ui, self.info_card_info, &list);
+    }
+
+    /// The jettison button's state at the list refresh: a selected item
+    /// that is not mounted, not a mission item and lootable, and no
+    /// jettison's pause (`+0x914`).
+    fn jettison_enabled(&self, ui: &Ui) -> bool {
+        self.selected_index != -1
+            && self.field_914.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+            && self.selected_loadout_item(ui).is_some_and(|item| {
+                !item.equipped
+                    && !item.mission
+                    && item.view.equipment.as_ref().is_some_and(|e| e.lootable)
+            })
+    }
+
+    /// `JettisonSelected`: with a selected item that is not mounted, the
+    /// quantity starts at 1 of its count; more than one asks for the
+    /// quantity (the panel shown, the slider over 1..count at 1, the edit
+    /// at 1), a single one goes at once.
+    fn jettison_selected(&mut self, ui: &mut Ui) {
+        if self.selected_index == -1 {
+            return;
+        }
+        let Some(item) = self.selected_loadout_item(ui) else {
+            return;
+        };
+        if item.equipped {
+            return;
+        }
+        self.field_93c = 1;
+        self.field_940 = item.count;
+        if self.field_940 != 1 {
+            self.show_quantity_controls(ui, true);
+            prop(
+                ui,
+                self.quantity_controls[1],
+                Property::ScrollRange(1, self.field_940),
+            );
+            prop(
+                ui,
+                self.quantity_controls[1],
+                Property::ScrollValue(self.field_93c),
+            );
+            let digits: Vec<u16> = self.field_93c.to_string().encode_utf16().collect();
+            prop(
+                ui,
+                self.quantity_controls[3],
+                Property::SetText(Some(&digits)),
+            );
+            return;
+        }
+        self.show_quantity_controls(ui, false);
+        self.jettison_item(ui, self.field_93c);
+    }
+
+    /// The jettison itself (`IObjAffect` slot 14 on the player's ship,
+    /// `JettisonCargo(item, count, connection)`): with the selected item not
+    /// mounted, asked of the client ([`crate::client::ClientRequest::Jettison`],
+    /// which needs the player's ship), the jettison's pause (`+0x914`) at
+    /// 1 s and the "cargo_jettisoned" voice.
+    fn jettison_item(&mut self, ui: &mut Ui, count: i32) {
+        if self.selected_index == -1 {
+            return;
+        }
+        let Some(item) = self.selected_loadout_item(ui) else {
+            return;
+        };
+        if item.equipped {
+            return;
+        }
+        ui.request(crate::client::ClientRequest::Jettison {
+            item_id: item.id,
+            count,
+        });
+        self.field_914 = 1.0;
     }
 
     /// `ShowQuantityControls(show)`: the jettison panel shown or hidden,
@@ -3935,7 +4028,16 @@ impl NnInventory {
         self.field_4e6 = false;
         self.field_910 = 0;
         self.update_row_visibility(ui, counter);
-        // No jettison button docked; the ship's damage bar comes with it.
+        // The jettison button (out of a base) needs a selected item that is
+        // not mounted, not a mission item and lootable, and no jettison's
+        // pause (`+0x914`); the ammo stand-in of an empty ammo row is no
+        // item of the list, so it disables the button as the reference's
+        // `&+0x94c` test does.
+        if self.jettison_button.is_some() {
+            let enabled = self.jettison_enabled(ui);
+            prop(ui, self.jettison_button, Property::Inactive(!enabled));
+        }
+        // The ship's damage bar comes with the jettison button.
         if counter != self.row_count {
             self.selected_index = -1;
             prop(
@@ -5271,6 +5373,54 @@ impl Widget for NnInventory {
                 prop(
                     ui,
                     self.dealer_controls.quantity_edit,
+                    Property::SetText(Some(&digits)),
+                );
+                0
+            }
+            // The jettison quantity's edit (`QuantityControl[3]`): no text
+            // puts the slider at 1; otherwise its number clamped to 1 and
+            // the item's count, written back when the text differs, and the
+            // slider at it.
+            Property::EditText { from, text, .. }
+                if !self.dealer_mode && self.quantity_controls[3] == Some(from) =>
+            {
+                let Some(text) = text else {
+                    prop(ui, self.quantity_controls[1], Property::ScrollValue(1));
+                    return 0;
+                };
+                let value = scan_int(&text).unwrap_or(0);
+                self.field_93c = if value < 1 {
+                    1
+                } else if value > self.field_940 {
+                    self.field_940
+                } else {
+                    value
+                };
+                let digits: Vec<u16> = self.field_93c.to_string().encode_utf16().collect();
+                if !wide_eq_ignore_ascii_case(&text, &digits) {
+                    prop(
+                        ui,
+                        self.quantity_controls[3],
+                        Property::SetText(Some(&digits)),
+                    );
+                }
+                prop(
+                    ui,
+                    self.quantity_controls[1],
+                    Property::ScrollValue(self.field_93c),
+                );
+                0
+            }
+            // The jettison quantity's slider (`QuantityControl[1]`): the
+            // quantity (not below 0) and its edit box.
+            Property::ScrollChanged(from, value)
+                if !self.dealer_mode && self.quantity_controls[1] == Some(from) =>
+            {
+                self.field_93c = value.max(0);
+                let digits: Vec<u16> = self.field_93c.to_string().encode_utf16().collect();
+                prop(
+                    ui,
+                    self.quantity_controls[3],
                     Property::SetText(Some(&digits)),
                 );
                 0
@@ -6749,6 +6899,96 @@ mod tests {
         assert_eq!((removed.equip_id, removed.count), (4, 2));
         let off = DealerSell { good_id: 8, ..sell };
         assert!(sell_messages(&mut market, 7, &off).is_empty());
+    }
+
+    /// Out of a base the own window jettisons its selected item: the button
+    /// needs a lootable, unmounted, non-mission item and no pause; several
+    /// ask for the quantity (the edit clamped to the count), and the accept
+    /// asks the client for the jettison and starts the pause.
+    #[test]
+    fn the_selected_cargo_is_jettisoned_in_the_chosen_quantity() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut window = NnInventory::new_inventory();
+        let mut lootable = cargo(1, 30, 3, 7);
+        lootable.view.equipment.as_mut().unwrap().lootable = true;
+        lootable.count = 5;
+        window.input.ship_arch_id = 5;
+        window.input.loadout = vec![lootable];
+        window.mode = 3;
+        window.selected_index = 0;
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
+        let controls: [Option<NodeId>; 8] = std::array::from_fn(|_| Some(ui.alloc(None)));
+        window.quantity_controls = controls;
+        let id = ui.alloc(None);
+        assert!(window.jettison_enabled(&ui));
+
+        // Five of them: the quantity is asked for, starting at 1.
+        window.jettison_selected(&mut ui);
+        assert_eq!((window.field_93c, window.field_940), (1, 5));
+        let mut asked = Vec::new();
+        let mut drain = |ui: &mut Ui| {
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::Jettison { item_id, count } = *r
+                {
+                    asked.push((item_id, count));
+                }
+            });
+        };
+        drain(&mut ui);
+        // The edit's number is clamped to the count.
+        let seven: Vec<u16> = "7".encode_utf16().collect();
+        window.property(
+            &mut ui,
+            id,
+            Property::EditText {
+                from: controls[3].unwrap(),
+                text: Some(seven),
+                enter: false,
+            },
+        );
+        assert_eq!(window.field_93c, 5);
+        let two: Vec<u16> = "2".encode_utf16().collect();
+        window.property(
+            &mut ui,
+            id,
+            Property::EditText {
+                from: controls[3].unwrap(),
+                text: Some(two),
+                enter: false,
+            },
+        );
+        assert_eq!(window.field_93c, 2);
+        // The accept: two of the item asked of the client, the pause on.
+        window.property(
+            &mut ui,
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: controls[6].unwrap(),
+                value: 0,
+            },
+        );
+        drain(&mut ui);
+        assert_eq!(asked, [(1, 2)]);
+        assert_eq!(window.field_914, 1.0);
+        assert!(!window.jettison_enabled(&ui), "paused");
+
+        // Mounted, mission or not lootable: no jettison.
+        window.field_914 = 0.0;
+        for change in [
+            |r: &mut LoadoutRow| r.equipped = true,
+            |r: &mut LoadoutRow| r.mission = true,
+            |r: &mut LoadoutRow| r.view.equipment.as_mut().unwrap().lootable = false,
+        ] {
+            let mut row = window.input.loadout[0].clone();
+            row.equipped = false;
+            change(&mut row);
+            window.input.loadout = vec![row];
+            window.load_ship(&mut ui);
+            assert!(!window.jettison_enabled(&ui));
+        }
     }
 
     /// The inventory's selected row is the filter's item at that position;
