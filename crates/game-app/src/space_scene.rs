@@ -1258,6 +1258,12 @@ impl SpaceScene {
         })
     }
 
+    /// The system's `[Ambient]` colour (`StarSysLoadIni`), 0 before it.
+    #[must_use]
+    pub fn base_ambient(&self) -> [u8; 3] {
+        self.base_ambient
+    }
+
     /// The models of the objects (for tests and reports).
     #[must_use]
     pub fn object_model(&self, key: GameobjKey) -> Option<usize> {

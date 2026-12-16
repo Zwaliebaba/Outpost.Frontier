@@ -478,6 +478,40 @@ pub(crate) fn device_lights(
     j.end_array();
 }
 
+/// The port-only `bbdraw` record (D1724, PT42): one field's asteroid
+/// billboards in the frame ([`crate::environment::billboard_draw::BillboardNote`]):
+/// its zone, whether the block was placed, its texture (-1 before the
+/// lookup, -2 for a shape not found), the rocks and the visible ones, the
+/// triangles of each pass, `LIGHTING`, the lights taken and two colours.
+#[must_use]
+pub fn billboard_draw_line(
+    frame: u32,
+    note: &crate::environment::billboard_draw::BillboardNote,
+) -> String {
+    let mut j = OracleJson::new();
+    let texture = match note.texture {
+        None => -1,
+        Some(None) => -2,
+        Some(Some(t)) => i32::try_from(t).unwrap_or(i32::MAX),
+    };
+    j.uint("frame", frame)
+        .str("rec", "bbdraw")
+        .uint("zone", note.zone)
+        .bool("placed", note.placed)
+        .uint("gate", u32::from(note.gate))
+        .float("distance", note.distance)
+        .int("texture", texture)
+        .uint("rocks", u32::try_from(note.rocks).unwrap_or(u32::MAX))
+        .uint("visible", u32::try_from(note.visible).unwrap_or(u32::MAX))
+        .uint("opaque", u32::try_from(note.opaque).unwrap_or(u32::MAX))
+        .uint("blended", u32::try_from(note.blended).unwrap_or(u32::MAX))
+        .bool("lit", note.lit)
+        .uint("lights", u32::try_from(note.lights).unwrap_or(u32::MAX))
+        .float_array("center", &note.center)
+        .float_array("corner", &note.corner);
+    j.finish()
+}
+
 /// The `nebext` record (D1724) `OracleOnNebulaExterior` writes at the end
 /// of each `FNebulaEffect::DrawBoltsPass`: the nebula's zone, its fade
 /// (`+0x294`), the fill sheets' alphas (`null` when `DrawFogShell` drew
@@ -664,6 +698,34 @@ mod tests {
         );
         assert!(
             line.contains(r#""sheets":null,"in_view":true,"bolts":[{"pos":["#),
+            "{line}"
+        );
+    }
+
+    /// D1724, PT42: `bbdraw` keeps the block's state, its texture (-2 for
+    /// a shape not found) and the triangles of each pass.
+    #[test]
+    fn a_billboard_draw_line_writes_the_note() {
+        let note = crate::environment::billboard_draw::BillboardNote {
+            zone: 7,
+            placed: true,
+            gate: 0,
+            distance: 10.0,
+            texture: Some(None),
+            rocks: 30,
+            visible: 12,
+            opaque: 0,
+            blended: 0,
+            lit: true,
+            lights: 1,
+            center: [0.5, 0.25, 1.0],
+            corner: [0.0; 3],
+        };
+        let line = billboard_draw_line(3, &note);
+        assert!(
+            line.starts_with(
+                r#"{"frame":3,"rec":"bbdraw","zone":7,"placed":true,"gate":0,"distance":"41200000","texture":-2,"rocks":30,"visible":12,"opaque":0,"blended":0,"lit":true,"lights":1,"center":["#
+            ),
             "{line}"
         );
     }

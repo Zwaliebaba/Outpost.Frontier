@@ -258,6 +258,13 @@ impl SceneLights {
     /// `flag`), at most four, then those that affect the point.
     #[must_use]
     pub fn nearby(&self, pos: [f32; 3], radius: f32, flag: bool) -> Vec<usize> {
+        self.nearby_max(pos, radius, flag, MAX_OBJECT_LIGHTS)
+    }
+
+    /// `CollectNearbyLights(max, pos, radius, flag)`: [`Self::nearby`] with
+    /// `max` slots (`SpaceCollectNearbyLights`' 16 for the billboards).
+    #[must_use]
+    pub fn nearby_max(&self, pos: [f32; 3], radius: f32, flag: bool, max: usize) -> Vec<usize> {
         let Some(root) = self.grid.nodes.first() else {
             return Vec::new();
         };
@@ -293,7 +300,7 @@ impl SceneLights {
         }
         let mut kept = Vec::new();
         for pay in sorted {
-            if kept.len() >= MAX_OBJECT_LIGHTS {
+            if kept.len() >= max {
                 break;
             }
             let light = self.light(pay.light);
@@ -381,6 +388,37 @@ impl SceneLights {
             lights,
             fog: nebula.and_then(|n| n.fog),
         }
+    }
+
+    /// `BillboardComputeLighting`'s lights (D1724): the directional ones of
+    /// `SpaceCollectNearbyLights(16, pos, 100, 0)`, in its order, each as
+    /// `EngineLightSample` gives it; a disabled light repeats the previous
+    /// one's direction and colour (zero before the first), as the
+    /// reference's uninitialised locals do.
+    #[must_use]
+    pub fn billboard_lights(
+        &self,
+        pos: [f32; 3],
+        now: f32,
+    ) -> Vec<crate::environment::billboard_draw::LightSample> {
+        let mut out = Vec::new();
+        let (mut dir, mut color) = ([0.0; 3], [0.0; 3]);
+        for index in self.nearby_max(pos, 100.0, false, 16) {
+            let light = self.light(index);
+            if light.kind != neuron_client::engine::light::LIGHT_DIRECTIONAL {
+                continue;
+            }
+            let mut ambient = [0.0; 3];
+            if let Some((d, c)) = light.sample(pos, &mut ambient, now) {
+                (dir, color) = (d, c);
+            }
+            out.push(crate::environment::billboard_draw::LightSample {
+                direction: dir,
+                ambient,
+                color,
+            });
+        }
+        out
     }
 
     /// A light of the list by its index: the system's, then the game
