@@ -66,6 +66,8 @@ const INFO_STYLE: u16 = 0x9ca4;
 const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x1, 0x3c8];
 /// The name ids of the hidden systems' name (`SetProperty(0x1e, 0x62a)`).
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
+/// `ShowInfoCard`'s title style.
+const INFO_TITLE_STYLE: u16 = 0xf64;
 /// The universe view's title, "Universe".
 const IDS_UNIVERSE: u32 = 0x505;
 /// `kNavMapToolSpacing`: the object tools' distance from the click.
@@ -348,6 +350,9 @@ pub struct NavMapInput {
     pub route_systems: Vec<u32>,
     /// `IsPlayerDockedbaseline()`.
     pub docked: bool,
+    /// `G_InfocardMap`, `None` before `NnSystemInit` loads it.
+    pub infocard_map:
+        Option<std::rc::Rc<std::collections::BTreeMap<u32, super::help::InfocardMapEntry>>>,
     /// The universe's systems (`None` without the data).
     pub universe: Option<std::rc::Rc<NavMapUniverse>>,
     /// The player's visit-map flags (`GetPlayerVisitFlags`) of each of
@@ -417,6 +422,8 @@ impl NavMapUniverse {
 pub struct NavMapObject {
     /// `CreateID(nickname)`.
     pub id: u32,
+    /// `base`: the base it is, 0 for none (`ObjectBaseId`).
+    pub base: u32,
     pub nickname: Vec<u8>,
     pub pos: Vector,
     pub archetype: u32,
@@ -1421,6 +1428,9 @@ pub struct NeuroNetNavMap {
     pub system_items_pending: bool,
     /// `FilterModeBeforeInfoCard`.
     pub filter_mode_before_info_card: i32,
+    /// The info card waiting for its base's goods (`ShowInfoCard`'s
+    /// arguments: the name, the info, the visit bits and the base).
+    pub info_pending: Option<(i32, i32, u8, u32)>,
     /// `bMouseDown`, `bDragging`, `DragMouseX` / `DragMouseY`: the drag.
     pub mouse_down: bool,
     pub dragging: bool,
@@ -2009,6 +2019,20 @@ impl NeuroNetNavMap {
             self.dragging = false;
             self.drag_mouse = ui.cursor;
         }
+        if field1 == 3 {
+            // The info card of the star or object under the cursor (the
+            // zone at the last click is D1170's).
+            let camera = ui.camera;
+            if let Some(pos) = self
+                .map
+                .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
+                && let Some(index) = self.map.item_at(pos, false)
+                && self.map.items[index].kind == 0
+            {
+                self.show_item_info_card(ui, id, index);
+            }
+            return true;
+        }
         if field1 != 1 || self.dragging {
             return true;
         }
@@ -2340,6 +2364,169 @@ impl NeuroNetNavMap {
             .and_then(|i| self.input.waypoints.get(i))
         {
             self.pending_system = Some(waypoint.system);
+        }
+    }
+
+    /// The visit map's flags of an item's id: a system object's or a
+    /// system's (`GetPlayerVisitFlags`).
+    fn visit_flags(&self, id: u32) -> u8 {
+        let objects = self
+            .input
+            .system
+            .as_ref()
+            .and_then(|s| s.objects.iter().position(|o| o.id == id))
+            .and_then(|i| self.input.object_visits.get(i).copied());
+        let systems = || {
+            self.input
+                .universe
+                .as_ref()
+                .and_then(|u| u.systems.iter().position(|s| s.id == id))
+                .and_then(|i| self.input.universe_visits.get(i).copied())
+        };
+        objects.or_else(systems).unwrap_or(0)
+    }
+
+    /// `ObjectBaseId`: the base of the open system's object `id`, 0 for
+    /// none.
+    fn object_base_id(&self, id: u32) -> u32 {
+        self.input
+            .system
+            .as_ref()
+            .and_then(|s| s.objects.iter().find(|o| o.id == id))
+            .map_or(0, |o| o.base)
+    }
+
+    /// `ShowItemInfoCard`: the item's visit bits and shown flag from the
+    /// visit map, then its card (its name, its info, the visit bits and
+    /// its base).
+    fn show_item_info_card(&mut self, ui: &mut Ui, id: NodeId, index: usize) {
+        let flags = self.visit_flags(self.map.items[index].id);
+        let item = &mut self.map.items[index];
+        if item.id != 0 {
+            item.visit |= flags;
+            item.shown = item.visit & 1 != 0;
+        }
+        let (name, info, visit, object) =
+            (item.strid_name, item.ids_info, flags | item.visit, item.id);
+        let base = self.object_base_id(object);
+        self.show_info_card(ui, id, name, info, visit, base);
+    }
+
+    /// `ShowInfoCard` (`nn_navmap_input.cpp`): nothing without a name and
+    /// an info. The card shows with its close button in filter mode 6
+    /// (the mode before kept), the faction labels and the object tools
+    /// hidden; its text is built at once, or once the client has drawn
+    /// the base's goods the infocard map asks for.
+    fn show_info_card(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        ids_name: i32,
+        ids_info: i32,
+        visit: u8,
+        base_id: u32,
+    ) {
+        if ids_name == 0 && ids_info == 0 {
+            return;
+        }
+        let wanted = self
+            .input
+            .infocard_map
+            .as_ref()
+            .and_then(|m| m.get(&ids_info.cast_unsigned()))
+            .filter(|_| ids_info != 0 && base_id != 0)
+            .map(|e| super::help::GoodsWanted::of(e, visit))
+            .unwrap_or_default();
+        if wanted.any() {
+            self.info_pending = Some((ids_name, ids_info, visit, base_id));
+            ui.request(crate::client::ClientRequest::NavMapInfoGoods {
+                window: id,
+                base_id,
+                wanted,
+            });
+        } else {
+            self.info_pending = None;
+            self.fill_info_card(ui, ids_name, ids_info, visit, &[]);
+        }
+        let c = self.c.clone();
+        for control in [c.info_card, c.close_infocard_button, c.close_infocard_text] {
+            if let Some(n) = control.and_then(|i| ui.node_mut(i)) {
+                n.flags |= 3;
+            }
+        }
+        self.filter_mode_before_info_card = self.statics.filter_mode;
+        self.set_filter_mode(ui, 6);
+        for label in c.faction_labels {
+            hide(ui, label, true);
+        }
+        self.hide_object_tools(ui);
+    }
+
+    /// `ShowInfoCard`'s text: the name in capitals and a line break in
+    /// style 0xf64, then style 0x9ca4, the info and, from the infocard
+    /// map, the base's goods and the extra infocard (visit bit 1).
+    fn fill_info_card(
+        &self,
+        ui: &mut Ui,
+        ids_name: i32,
+        ids_info: i32,
+        visit: u8,
+        goods: &[super::help::GoodsSection],
+    ) {
+        let mut card = RenderDisplayList::new();
+        card.push(RdlNode::Style(INFO_TITLE_STYLE));
+        let catalogs = ui.catalogs.clone();
+        if ids_name != 0 {
+            let mut name = char_upper(&ids_text(
+                catalogs.as_deref(),
+                ids_name.cast_unsigned(),
+                SCRATCH_CAPACITY,
+            ));
+            name.push(u16::from(b'\n'));
+            append_text_maybe_markup(&mut card, &name, false);
+        }
+        card.push(RdlNode::Style(super::help::CARD_STYLE));
+        if ids_info != 0 {
+            if let Some(c) = catalogs.as_deref() {
+                let _ = neuron_client::text::rdl::load_ids(&mut card, c, ids_info.cast_unsigned());
+            }
+            let entry = self
+                .input
+                .infocard_map
+                .as_ref()
+                .and_then(|m| m.get(&ids_info.cast_unsigned()))
+                .copied();
+            if let Some(entry) = entry {
+                super::help::NnHelp::append_goods(ui, &mut card, goods);
+                if visit & super::help::VISIT_EXTRA != 0 && entry.extra_ids != 0 {
+                    let paragraph: Vec<u16> = super::help::EMPTY_PARAGRAPH.encode_utf16().collect();
+                    append_text_maybe_markup(&mut card, &paragraph, false);
+                    if let Some(c) = catalogs.as_deref() {
+                        let _ = neuron_client::text::rdl::load_ids(
+                            &mut card,
+                            c,
+                            entry.extra_ids.cast_unsigned(),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(info) = self.c.info_card {
+            ui.with_widget(info, (), |w, ui| {
+                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+                    r.clear_content();
+                    r.append_content(&card);
+                    r.base.set_scroll_origin(ui, 0, 0);
+                }
+            });
+        }
+    }
+
+    /// `SetProperty`'s info tool: the item at the click (markers left
+    /// out), else the zone there (the zones are D1170's).
+    fn info_button(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(index) = self.map.item_at(self.click_map_pos, true) {
+            self.show_item_info_card(ui, id, index);
         }
     }
 
@@ -2993,6 +3180,18 @@ impl Widget for NeuroNetNavMap {
             }
             Property::FromChild {
                 msg: 0x26, from, ..
+            } if self.c.info == Some(from) => {
+                self.info_button(ui, id);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.close_infocard_button == Some(from) => {
+                self.set_filter_mode(ui, self.filter_mode_before_info_card);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
             } if self.c.set_waypoint == Some(from) => {
                 self.set_waypoint_button(ui);
                 1
@@ -3335,6 +3534,18 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
 /// The client's state for the open navigation maps, each frame, as the
 /// reference's map reads its globals: the input, each map keeping its
 /// briefing mode.
+/// The client's goods for the map `id`'s pending info card
+/// (`NnHelpAppendBaseGoods`): its text built with them.
+pub fn set_info_goods(ui: &mut Ui, id: NodeId, sections: Vec<super::help::GoodsSection>) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(m) = w.as_any_mut().downcast_mut::<NeuroNetNavMap>()
+            && let Some((name, info, visit, _)) = m.info_pending.take()
+        {
+            m.fill_info_card(ui, name, info, visit, &sections);
+        }
+    });
+}
+
 pub fn refresh_input(ui: &mut Ui, input: &NavMapInput) {
     let maps: Vec<NodeId> = ui
         .registered()
@@ -4188,6 +4399,108 @@ mod tests {
         let m = nav(&ui, id);
         assert!(m.input.waypoints.is_empty() && m.best_path_objectives);
         assert!(!shown(&ui, c.clear_all_button));
+    }
+
+    fn card_text(ui: &Ui, c: &Controls) -> String {
+        let r = ui
+            .widget::<RichTextWin>(c.info_card.expect("made"))
+            .expect("the card");
+        r.content
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                RdlNode::Text(t) | RdlNode::TextPtr(t) => Some(String::from_utf16_lossy(t)),
+                RdlNode::Paragraph => Some("\n".to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The info tool shows the clicked object's card (its name in capitals
+    /// over its info) in filter mode 6 with the tools hidden; its close
+    /// button gives the filter mode back.
+    #[test]
+    fn the_info_tool_shows_the_objects_card_and_its_close_button_closes_it() {
+        let mut input = gate_input();
+        let mut system = (**input.system.as_ref().unwrap()).clone();
+        system.objects[0].ids_name = 10;
+        system.objects[0].ids_info = 11;
+        input.system = Some(std::rc::Rc::new(system));
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.info));
+        click(&mut ui, id, c.info);
+        let m = nav(&ui, id);
+        assert_eq!(m.statics.filter_mode, 6);
+        assert_eq!(m.filter_mode_before_info_card, 0);
+        assert!(!m.object_tools_shown);
+        assert!(shown(&ui, c.info_card) && shown(&ui, c.close_infocard_button));
+        let text = card_text(&ui, &c);
+        assert!(text.starts_with("MANHATTAN"), "{text:?}");
+        assert!(text.contains("convoy"), "{text:?}");
+        click(&mut ui, id, c.close_infocard_button);
+        assert_eq!(nav(&ui, id).statics.filter_mode, 0);
+        assert!(!shown(&ui, c.info_card));
+    }
+
+    /// A base's card asks the client for the goods its infocard map entry
+    /// and visit bits want, and is built once they come.
+    #[test]
+    fn a_bases_card_waits_for_its_goods() {
+        let mut input = gate_input();
+        let mut system = (**input.system.as_ref().unwrap()).clone();
+        system.objects[0].ids_name = 10;
+        system.objects[0].ids_info = 11;
+        system.objects[0].base = 0x5555;
+        system.objects[0].visit = 1 | 4;
+        input.system = Some(std::rc::Rc::new(system));
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            11,
+            super::super::help::InfocardMapEntry {
+                extra_ids: 0,
+                equipment: 1,
+                commodities: 1,
+                ships: 1,
+            },
+        );
+        input.infocard_map = Some(std::rc::Rc::new(map));
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.info);
+        let requests = nav_requests(&mut ui);
+        assert_eq!(
+            requests,
+            [crate::client::ClientRequest::NavMapInfoGoods {
+                window: id,
+                base_id: 0x5555,
+                wanted: super::super::help::GoodsWanted {
+                    commodities: true,
+                    equipment: false,
+                    ships: false,
+                },
+            }]
+        );
+        assert!(nav(&ui, id).info_pending.is_some());
+        set_info_goods(
+            &mut ui,
+            id,
+            vec![super::super::help::GoodsSection {
+                title: 10,
+                lines: Vec::new(),
+            }],
+        );
+        assert!(nav(&ui, id).info_pending.is_none());
+        let text = card_text(&ui, &c);
+        assert!(
+            text.contains("convoy") && text.matches("Manhattan").count() == 1,
+            "{text:?}"
+        );
     }
 
     fn continues(ui: &mut Ui) -> usize {

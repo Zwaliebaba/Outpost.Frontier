@@ -103,6 +103,8 @@ pub(super) struct Item {
     /// `Id`, `Visit`.
     pub id: u32,
     pub visit: u8,
+    /// `IdsInfo`: the infocard.
+    pub ids_info: i32,
     /// `RestSize`, `PulsePhase`, `PulseRate`: a star's pulse.
     pub rest_size: f32,
     pub pulse_phase: f32,
@@ -512,6 +514,7 @@ impl MapState {
             system: 0,
             id,
             visit,
+            ids_info: 0,
             rest_size: size,
             pulse_phase: 0.0,
             pulse_rate: 0.0,
@@ -582,6 +585,7 @@ impl MapState {
                 continue;
             };
             let item = &mut self.items[index];
+            item.ids_info = object.ids_info;
             if item_type & 4 != 0
                 && let Some(floats) = item.mesh.as_deref().and_then(|m| m.user_floats())
             {

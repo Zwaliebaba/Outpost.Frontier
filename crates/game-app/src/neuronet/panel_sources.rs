@@ -323,6 +323,7 @@ impl PanelSources {
         }
         let docked_base = frame.player_base & 0x3fff_ffff != 0;
         inputs.navmap.docked = docked_base;
+        inputs.navmap.infocard_map.clone_from(&self.infocard_map);
         inputs.navmap.place = navmap::PlayerPlace {
             last_position: self.last_pose.0,
             last_orientation: self.last_pose.1,
@@ -514,6 +515,7 @@ impl PanelSources {
                 let solar = data.archetypes.solars.get(&o.archetype)?;
                 Some(navmap::NavMapObject {
                     id: create_id(&o.nickname),
+                    base: o.base,
                     pos: o.pos,
                     archetype: o.archetype,
                     object_type: solar.eq_obj.root.object_type,

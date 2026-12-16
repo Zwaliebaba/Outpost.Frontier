@@ -1619,6 +1619,14 @@ pub enum ClientRequest {
     /// The navigation map's `InitialShow` opened on this system (0: the map
     /// closed), which consumes a request for it.
     NavMapShows(u32),
+    /// The navigation map's info card's goods (`NnHelpAppendBaseGoods`):
+    /// the base's market drawn and the sections handed to the map
+    /// ([`crate::neuronet::navmap::set_info_goods`]).
+    NavMapInfoGoods {
+        window: NodeId,
+        base_id: u32,
+        wanted: crate::neuronet::help::GoodsWanted,
+    },
     /// The navigation map's set-waypoint tool:
     /// `AddPlayerWaypointbaseline(pos, system, 0)`.
     NavMapAddWaypoint {
@@ -2237,6 +2245,24 @@ impl RequestParts<'_> {
                 };
                 let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
                 crate::neuronet::help::set_goods(ui, window, sections);
+            }
+            ClientRequest::NavMapInfoGoods {
+                window,
+                base_id,
+                wanted,
+            } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let rand = &mut *self.rand;
+                let market =
+                    crate::neuronet::market::client_market(data, base_id, &mut || rand.rand());
+                let catalogs = ui.catalogs.clone();
+                let name = |ids: u32| {
+                    crate::neuronet::arrival_text::ids_text(catalogs.as_deref(), ids, 0x40)
+                };
+                let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
+                crate::neuronet::navmap::set_info_goods(ui, window, sections);
             }
             ClientRequest::LoadSaveSave {
                 character_id,
