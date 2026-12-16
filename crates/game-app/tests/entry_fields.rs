@@ -172,12 +172,18 @@ fn he01s_rocks_and_clouds_draw_as_the_oracle_draws() {
         .find(|f| f.zone == create_id(b"Zone_he01_Pittsburgh_debris_001"))
         .expect("Pittsburgh's debris field");
     assert!(pittsburgh.band.is_some(), "its own band");
-    let ex = pittsburgh.exclusion_bands.first().expect("its exclusion band");
+    let ex = pittsburgh
+        .exclusion_bands
+        .first()
+        .expect("its exclusion band");
     assert_eq!(
         (ex.points.len(), ex.spokes.len(), ex.points[0].half_height),
         (30, 12, 1500.0)
     );
-    assert!(pittsburgh.band_zone.is_some(), "the field's zone for the fraction");
+    assert!(
+        pittsburgh.band_zone.is_some(),
+        "the field's zone for the fraction"
+    );
     let rock_draws: usize = port.iter().filter(|r| r.0 == Kind::Rock).map(|r| r.1).sum();
     assert_eq!(rock_draws, fields.rock_count() * 5, "five draws a rock");
     assert!(
