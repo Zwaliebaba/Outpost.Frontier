@@ -675,7 +675,9 @@ const GROUP_NAME_DROP: f64 = 0.004;
 /// renders them before `Win3DDrawAll` draws the list, so `Render`'s
 /// change of the target panel's mode marks the list dirty before this
 /// frame's rebuild test; the port's render comes after this, so the change
-/// is taken here ([`HudContactList::follow_panel_mode`], PT82).
+/// is taken here ([`HudContactList::follow_panel_mode`], PT82). A list
+/// `Win3DDrawAll` does not draw (hidden, or hidden by this frame's
+/// `Render`) steps no timer and does not rebuild.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare<S: rebuild::ContactSource>(
     ui: &mut Ui,
@@ -700,6 +702,15 @@ pub fn prepare<S: rebuild::ContactSource>(
         .find_by_name(super::target::NAME)
         .and_then(|t| ui.widget::<super::target::HudTarget>(t))
         .map_or(3, |t| t.get_mode(false));
+    // `Win3DDrawAll` draws only a visible root window: the list draws when
+    // this frame's `Render` shows it (the panel's mode 0 or 2) or, on a
+    // frame without the HUD's render, when it is shown already.
+    let shown = if hud_renders {
+        panel_mode == 0 || panel_mode == 2
+    } else {
+        ui.node(window)
+            .is_some_and(|n| n.parent().is_none() && n.flags & VISIBLE != 0)
+    };
     let Some(list) = ui.widget_mut::<HudContactList>(window) else {
         return;
     };
@@ -707,8 +718,8 @@ pub fn prepare<S: rebuild::ContactSource>(
         list.panel_mode_taken = true;
     }
     (list.player_id, list.target_id) = player;
-    list.drawn = gate;
-    if !gate {
+    list.drawn = gate && shown;
+    if !list.drawn {
         return;
     }
     // `G_bHudContactListRefreshRequested`, which `BestPathObjectivesChanged`
@@ -1526,7 +1537,10 @@ mod tests {
     /// before `Win3DDrawAll` draws the list, so on the first frame the list
     /// draws, `Render`'s change of the target panel's mode joins the
     /// timer's rebuild: one rebuild, and one `GetCachedAttitude` call per
-    /// listed ship, not a second one on the next frame.
+    /// listed ship, not a second one on the next frame. While `Render`
+    /// hides the list (the panel's mode reads 3 while it is collapsed or
+    /// sliding) `Win3DDrawAll` does not draw it: no timer steps and no
+    /// rebuild comes.
     #[test]
     fn a_change_of_the_panels_mode_joins_the_frames_rebuild() {
         struct InFlight;
@@ -1542,10 +1556,7 @@ mod tests {
         let mut item = create(&mut reader, &mut ui).expect("an element");
         let id = item.window().unwrap();
         let filters = ui.widget::<HudContactList>(id).unwrap().c.filters;
-        let panel = ui.alloc(Some(Box::new(crate::hud::target::HudTarget {
-            expanded: true,
-            ..crate::hud::target::HudTarget::default()
-        })));
+        let panel = ui.alloc(Some(Box::new(crate::hud::target::HudTarget::default())));
         ui.node_mut(panel)
             .unwrap()
             .set_name(Some(crate::hud::target::NAME));
@@ -1557,9 +1568,9 @@ mod tests {
             steer: Default::default(),
         };
         let mut rebuilds = 0;
-        for _ in 0..2 {
+        let frame = |ui: &mut Ui, item: &mut Box<dyn HudItem>, rebuilds: &mut u32| {
             prepare(
-                &mut ui,
+                ui,
                 id,
                 1.0 / 30.0,
                 true,
@@ -1568,11 +1579,24 @@ mod tests {
                 rebuild::WaypointTargets::default(),
                 None,
                 || {
-                    rebuilds += 1;
+                    *rebuilds += 1;
                     source::WorldContacts::default()
                 },
             );
-            item.render(&mut ui, &cx);
+            item.render(ui, &cx);
+        };
+        // The panel collapsed: its mode reads 3, the list is hidden.
+        for _ in 0..5 {
+            frame(&mut ui, &mut item, &mut rebuilds);
+        }
+        assert_eq!(rebuilds, 0);
+        assert_eq!(ui.widget::<HudContactList>(id).unwrap().rebuild_timer, 3.0);
+        assert!(!ui.node(id).unwrap().is(VISIBLE));
+        ui.widget_mut::<crate::hud::target::HudTarget>(panel)
+            .unwrap()
+            .expanded = true;
+        for _ in 0..2 {
+            frame(&mut ui, &mut item, &mut rebuilds);
         }
         assert_eq!(rebuilds, 1);
         let list = ui.widget::<HudContactList>(id).unwrap();
