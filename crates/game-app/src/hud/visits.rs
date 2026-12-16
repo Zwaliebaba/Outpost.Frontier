@@ -5,8 +5,10 @@
 //! within their visit range, and the factions of the ships within radar
 //! range are marked met, each told to the server
 //! (`SetPlayerVisitFlagsbaseline` with the notice,
-//! `FLPACKET_COMMON_SET_VISITED_STATE`). The zones' pass (the system's
-//! zone tree) is not run: the client has no zone tree yet (D2003).
+//! `FLPACKET_COMMON_SET_VISITED_STATE`). Between them the zones of the
+//! system's zone tree within 7500 that are neither visited nor
+//! never-to-be are marked visited when the player is inside the zone
+//! grown by 7500.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +26,8 @@ const MIN_RANGE: f32 = 10_000.0;
 const FLAG10_RANGE: f32 = 7_000.0;
 /// The solars' query radius.
 const SOLAR_QUERY_RADIUS: f32 = 20_000.0;
+/// The zones' query radius and their margin.
+const ZONE_QUERY_RADIUS: f32 = 7_500.0;
 /// The radar range without a scanner.
 const DEFAULT_RADAR_RANGE: f32 = 2_500.0;
 
@@ -130,6 +134,35 @@ impl VisitScan {
                 }
             }
         }
+        // Pass 2: the system's zone tree (`GetZoneTree`) filled with the
+        // zones within 7500; one neither visited nor never-to-be (visit
+        // bits 0 and 7) with the player inside it grown by 7500
+        // (`InZone`) is marked with its visit byte | 0x29. The system is
+        // the player's ship's, the player's system in space.
+        if let Some(system) = world.get(ship).map(|o| o.physical.system) {
+            let marks: Vec<(u32, u8)> = {
+                let universe = &world.data().universe;
+                let tree = universe.zone_tree(system);
+                let mut found = game_sim::data::spatial::QueryResult::default();
+                tree.0.query_sphere(
+                    &game_sim::data::zone::query::Sphere {
+                        center: me,
+                        radius: ZONE_QUERY_RADIUS,
+                    },
+                    &mut found,
+                );
+                found
+                    .items
+                    .iter()
+                    .filter_map(|&h| tree.1.get(usize::try_from(h).ok()?.checked_sub(1)?))
+                    .filter(|zone| zone.visit & 0x81 == 0 && zone.in_zone(me, ZONE_QUERY_RADIUS))
+                    .map(|zone| (zone.nickname, zone.visit | 0x29))
+                    .collect()
+            };
+            for (id, flags) in marks {
+                set_visit_flags(visited, id, flags, &mut notices);
+            }
+        }
         // Pass 3: the factions of the ships within radar range.
         let radar = world
             .get(ship)
@@ -212,5 +245,87 @@ mod tests {
         // A plain store, not an OR.
         set_visit_flags(&mut visited, 7, 0x40, &mut notices);
         assert_eq!(visited.get(&7), Some(&0x40));
+    }
+
+    /// The scan's zone pass (`HudCameraScanVisits`' pass 2): of the
+    /// system's zones within 7500, one neither visited nor never-to-be
+    /// with the player inside it grown by 7500 is marked with its visit
+    /// byte | 0x29; a zone visited (bit 0), never-to-be (bit 7) or too far
+    /// is not.
+    #[test]
+    fn the_scan_marks_the_zones_the_player_is_in() {
+        use std::sync::Arc;
+
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::data::universe::System;
+        use game_sim::data::zone::{Zone, ZoneShape};
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        use neuron_core::math::Matrix;
+
+        const SYSTEM: u32 = 7;
+        const ARCH: u32 = 0x1234;
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(ARCH, ship);
+        let mut system = System {
+            nickname_id: SYSTEM,
+            nickname: game_sim::data::string_cache::CacheString::EMPTY,
+            msg_id_prefix: Vec::new(),
+            file: game_sim::data::string_cache::CacheString::EMPTY,
+            strid_name: 0,
+            ids_info: 0,
+            visit: 0,
+            nav_map_scale: 1.0,
+            pos: Vector::ZERO,
+            connections: Vec::new(),
+            zones: Vec::new(),
+            space_music: 0,
+        };
+        // (nickname, x, visit)
+        for (nickname, x, visit) in [
+            (0x101, 0.0, 0x20),
+            (0x102, 0.0, 0x21),
+            (0x103, 0.0, 0xa0),
+            (0x104, 20_000.0, 0x20),
+        ] {
+            let mut zone = Zone::new(SYSTEM);
+            zone.nickname = nickname;
+            zone.shape = ZoneShape::Sphere;
+            zone.size = Vector {
+                x: 1000.0,
+                y: 1000.0,
+                z: 1000.0,
+            };
+            zone.pos.x = x;
+            zone.visit = visit;
+            data.universe.zones.insert(nickname, zone);
+            system.zones.push(nickname);
+        }
+        data.universe.systems.insert(SYSTEM, system);
+        let mut world = World::new(Arc::new(data), WorldConfig::default());
+        world.load_system(SYSTEM);
+        let ship = world
+            .spawn_ship(
+                SYSTEM,
+                &ShipSpawn {
+                    id: Some(11),
+                    ..ShipSpawn::new(ARCH, 0, Vector::ZERO, Matrix::IDENTITY)
+                },
+            )
+            .expect("the ship");
+        let mut scan = VisitScan::default();
+        let mut visited = BTreeMap::new();
+        let objects = ClientObjects::default();
+        let notices = scan.update(1.0, false, &mut world, &objects, Some(ship), &mut visited);
+        assert_eq!(visited.get(&0x101), Some(&0x29));
+        assert_eq!(notices, [vec![1, 0, 0, 0, 0x01, 0x01, 0, 0, 0x29]]);
+        for zone in [0x102, 0x103, 0x104] {
+            assert!(!visited.contains_key(&zone), "zone {zone:#x}");
+        }
+        // Under the letterbox, nothing.
+        let mut visited = BTreeMap::new();
+        let notices = scan.update(1.0, true, &mut world, &objects, Some(ship), &mut visited);
+        assert!(notices.is_empty() && visited.is_empty());
     }
 }

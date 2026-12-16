@@ -429,6 +429,10 @@ pub struct SpaceScene {
     /// frame ([`SceneFrame::frustum`]), which the caller hands to the
     /// pieces.
     pub debris_out_of_view: Vec<GameobjKey>,
+    /// The objects whose effect lists the frame swept (each one's
+    /// [`SpaceScene::object_swept`]), in the walk's order: the effects
+    /// flag their live particles (`GameobjSweepEffectList`).
+    pub effect_swept: Vec<GameobjKey>,
     /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
     /// the caller sets each frame (0: no environment maps).
     pub envmap_slot: f32,
@@ -498,6 +502,7 @@ impl Default for SpaceScene {
         Self {
             record: false,
             debris_out_of_view: Vec::new(),
+            effect_swept: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
             jump_arm: false,
@@ -767,6 +772,7 @@ impl SpaceScene {
         self.notes.clear();
         self.light_notes.clear();
         self.debris_out_of_view.clear();
+        self.effect_swept.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             // The projectiles (manager kinds 4 to 6: missiles, mines and
@@ -799,12 +805,16 @@ impl SpaceScene {
                 && !self.objects.contains_key(&key)
                 && let Some(&(_, owner, part)) = frame.pieces.iter().find(|p| p.0 == key)
             {
-                let owner_model = frame
+                let owner_entry = frame
                     .objects
                     .iter()
                     .find(|(_, o)| o.handle == Some(owner))
-                    .and_then(|(k, _)| self.objects.get(&k))
-                    .and_then(|e| e.model);
+                    .and_then(|(k, _)| self.objects.get(&k));
+                let owner_model = owner_entry.and_then(|e| e.model);
+                // The piece keeps its owner's archetype, whose companion
+                // holds the LOD pick (`FCliObj::LodPick`, PT48): the
+                // owner's, -1 without one.
+                let lod_pick = owner_entry.map_or(-1.0, |e| e.lod_pick);
                 let model = owner_model.and_then(|m| models.detach_part(m, part));
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
                 self.objects.insert(
@@ -812,7 +822,7 @@ impl SpaceScene {
                     ObjectModel {
                         model,
                         extent,
-                        lod_pick: -1.0,
+                        lod_pick,
                         visible: true,
                         swept: false,
                         cloaked: None,
@@ -1014,6 +1024,11 @@ impl SpaceScene {
             // object is recorded.
             if self.record && visited && !frame.jump_tunnel {
                 self.notes.push(note(queued, entry.lod_pick, true));
+            }
+            // The swept list's live particle effects take the head flag
+            // (`GameobjSweepEffectList`).
+            if entry.swept {
+                self.effect_swept.push(key);
             }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
@@ -2182,6 +2197,44 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// PT48: a piece split off an object keeps its owner's archetype, whose
+    /// companion holds the LOD pick (`FCliObj::LodPick`): the piece's entry
+    /// takes the owner's pick (freeport7's 20000 in ng1's debris), not -1.
+    #[test]
+    fn a_split_piece_takes_its_owners_lod_pick() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![
+            (1, pose(100.0, 50.0, 0), b"station.cmp"),
+            (2, pose(140.0, 5.0, 0), b""),
+        ]);
+        let mut objects = ClientObjects::default();
+        let owner_handle = ObjHandle::from_key(7);
+        let station = objects.register(
+            ClientObject {
+                handle: Some(owner_handle),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        scene
+            .objects
+            .get_mut(&station)
+            .expect("the station")
+            .lod_pick = 20000.0;
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, owner_handle, 0x42)];
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert_eq!(
+            scene.objects.get(&piece).expect("the piece").lod_pick,
+            20000.0
+        );
     }
 
     /// D1432: loot (manager kind 7) is drawn as debris is, behind

@@ -2370,3 +2370,39 @@ fn a_shatter_piece_keeps_its_mesh_sphere() {
     }
     assert!(kept > 0, "a piece kept its mesh sphere");
 }
+
+/// PT48: an explosion's innards debris (`CreateDebrisGameobjFromArch`, a
+/// `[Simple]` archetype's model as a plain object) gets its body from the
+/// model's surface, as the reference's does, not the physics default part
+/// (`PhyArch::GetDefaultPart`, radius 0.75), which the port took when the
+/// object's archetype was looked up among the equipment only.
+#[test]
+fn an_innards_debris_object_takes_its_models_surface() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no debris");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    for name in [
+        b"simple_space_module_dmgC".as_slice(),
+        b"simple_space_module_dmgD",
+        b"simple_space_module_dmgE",
+    ] {
+        let h = world
+            .create_simple_object(system, create_id(name), Vector::new(0.0, 0.0, 0.0))
+            .expect("the simple's object");
+        assert!(world.get(h).unwrap().physical.body.is_some());
+        let (radius, _) = world.physical_radius_r(h);
+        assert_ne!(
+            radius,
+            0.75,
+            "{}: the default part",
+            String::from_utf8_lossy(name)
+        );
+        assert!(radius > 1.0, "{}: {radius}", String::from_utf8_lossy(name));
+    }
+}
