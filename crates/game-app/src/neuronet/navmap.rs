@@ -417,6 +417,88 @@ impl NavMapUniverse {
     }
 }
 
+/// `FNavMapBaseEntry`: a base row's system, position and names (indices
+/// into [`NavMapBaseList`]'s name lists).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavMapBaseEntry {
+    pub system: u32,
+    pub pos: [f32; 3],
+    pub base_index: usize,
+    pub system_index: usize,
+}
+
+/// `BuildBaseList`'s lists: the rows and the base and system names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapBaseList {
+    pub entries: Vec<NavMapBaseEntry>,
+    pub base_names: Vec<Vec<u16>>,
+    pub system_names: Vec<Vec<u16>>,
+}
+
+/// One visited system as `BuildBaseList` reads it: its id and name, and
+/// its `[Object]`s that are bases (their position, name ids and the
+/// visit map's flags joined to their own `visit`).
+pub struct BaseListSystem {
+    pub id: u32,
+    pub name: Vec<u16>,
+    pub bases: Vec<([f32; 3], i32, u8)>,
+}
+
+/// `BuildBaseList` (`nn_navmap_input.cpp:1141`): each system (whose
+/// visit bit 0 is set: the caller passes only those) named, then each of
+/// its visited bases with a listed name (`IsCommodityByBaseListedName`)
+/// as a row; sorted by base name.
+pub fn build_base_list(
+    systems: &[BaseListSystem],
+    name: &dyn Fn(i32) -> Vec<u16>,
+) -> NavMapBaseList {
+    let mut list = NavMapBaseList::default();
+    for system in systems {
+        list.system_names.push(system.name.clone());
+        let system_index = list.system_names.len() - 1;
+        for &(pos, ids_name, visit) in &system.bases {
+            if visit & 1 == 0 || !super::commodity_by_base::is_listed_name(ids_name) {
+                continue;
+            }
+            list.entries.push(NavMapBaseEntry {
+                system: system.id,
+                pos,
+                base_index: list.base_names.len(),
+                system_index,
+            });
+            list.base_names.push(name(ids_name));
+        }
+    }
+    sort_base_list(&mut list, true);
+    list
+}
+
+/// `_wcsicmp`: A-Z folded to a-z.
+fn wcsicmp(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    a.iter().map(|&c| fold(c)).cmp(b.iter().map(|&c| fold(c)))
+}
+
+/// `SortBaseList`: a bubble sort (which a stable sort repeats) by the
+/// base names, or by the system names and then the base names.
+pub fn sort_base_list(list: &mut NavMapBaseList, by_base: bool) {
+    let (bases, systems) = (&list.base_names, &list.system_names);
+    list.entries.sort_by(|a, b| {
+        let by_name = || wcsicmp(&bases[a.base_index], &bases[b.base_index]);
+        if by_base {
+            by_name()
+        } else {
+            wcsicmp(&systems[a.system_index], &systems[b.system_index]).then_with(by_name)
+        }
+    });
+}
+
 /// One `[Object]` of a system file with a solar archetype.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavMapObject {
@@ -1428,6 +1510,12 @@ pub struct NeuroNetNavMap {
     pub system_items_pending: bool,
     /// `FilterModeBeforeInfoCard`.
     pub filter_mode_before_info_card: i32,
+    /// `bBaseListBuilt` (the list asked of the client), the list once it
+    /// came, `BaseListFirstRow` and `bBaseListByBase`.
+    pub base_list_asked: bool,
+    pub base_list: Option<NavMapBaseList>,
+    pub base_list_first_row: i32,
+    pub base_list_by_base: bool,
     /// The info card waiting for its base's goods (`ShowInfoCard`'s
     /// arguments: the name, the info, the visit bits and the base).
     pub info_pending: Option<(i32, i32, u8, u32)>,
@@ -1610,6 +1698,10 @@ impl NeuroNetNavMap {
             self.current_system,
         );
         self.place_items(ui);
+        // A base row's zoom on its base.
+        if let Some(pos) = self.requested_pos.take() {
+            self.zoom_on(ui, pos);
+        }
     }
 
     /// `EnterUniverseView` (`nn_navmap_view.cpp:374`): view 0, the base
@@ -1822,6 +1914,19 @@ impl NeuroNetNavMap {
             hide(ui, self.c.clear_all_text, hide_all);
             self.refresh_objectives(ui);
         }
+    }
+
+    /// A system point scaled into the map, as map-frame fractions, zoomed
+    /// on (`ZoomToClick`).
+    fn zoom_on(&mut self, ui: &mut Ui, pos: [f32; 3]) {
+        let scale = f64::from(self.map.system_scale);
+        let x = (f64::from(pos[0]) * scale) as f32;
+        let z = (scale * f64::from(pos[2])) as f32;
+        let ext_x = f64::from(self.map.map_extent_x);
+        let ext_z = f64::from(self.map.map_extent_z);
+        let u = ((f64::from(x) + ext_x) / (ext_x + ext_x)) as f32;
+        let v = ((f64::from(z) + ext_z) / (ext_z + ext_z)) as f32;
+        self.zoom_to_click(ui, u, v);
     }
 
     /// `ZoomToClick`: the object tools hidden, the zoom's run to the click
@@ -2530,6 +2635,95 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `RefreshBaseList`: the fifteen rows from the first row, shown with
+    /// their base and system names or hidden past the end; the scroll bar
+    /// only past fifteen rows (its range the extra rows plus 2).
+    fn refresh_base_list(&mut self, ui: &mut Ui) {
+        let c = self.c.clone();
+        let empty = NavMapBaseList::default();
+        let list = self.base_list.as_ref().unwrap_or(&empty);
+        let count = i32::try_from(list.entries.len()).unwrap_or(i32::MAX);
+        for row in 0..15 {
+            let index = self.base_list_first_row + i32::try_from(row).unwrap_or(0);
+            let (base, system) = (c.base_texts[row], c.base_system_texts[row]);
+            let Some(entry) = usize::try_from(index)
+                .ok()
+                .filter(|_| index < count)
+                .and_then(|i| list.entries.get(i))
+            else {
+                for control in [base, system] {
+                    if let Some(n) = control.and_then(|i| ui.node_mut(i)) {
+                        n.flags &= 0xfc;
+                    }
+                }
+                continue;
+            };
+            for control in [base, system] {
+                if let Some(n) = control.and_then(|i| ui.node_mut(i)) {
+                    n.flags |= 3;
+                }
+            }
+            prop(
+                ui,
+                base,
+                Property::SetText(Some(&list.base_names[entry.base_index])),
+            );
+            prop(
+                ui,
+                system,
+                Property::SetText(Some(&list.system_names[entry.system_index])),
+            );
+        }
+        let extra = count - 15;
+        if extra <= 0 {
+            prop(ui, c.base_list_scroll, Property::Inactive(true));
+            if let Some(n) = c.base_list_scroll.and_then(|i| ui.node_mut(i)) {
+                n.flags &= 0xfd;
+            }
+            return;
+        }
+        prop(ui, c.base_list_scroll, Property::Inactive(false));
+        if let Some(n) = c.base_list_scroll.and_then(|i| ui.node_mut(i)) {
+            n.flags |= 2;
+        }
+        prop(ui, c.base_list_scroll, Property::ScrollRange(0, extra + 2));
+    }
+
+    /// `SetProperty`'s base list filter: the list built (asked of the
+    /// client once; its rows show when it comes), shown, filter mode 7.
+    fn base_list_filter(&mut self, ui: &mut Ui, id: NodeId) {
+        if !self.base_list_asked {
+            self.base_list_asked = true;
+            ui.request(crate::client::ClientRequest::NavMapBaseList(id));
+        }
+        self.refresh_base_list(ui);
+        self.set_filter_mode(ui, 7);
+    }
+
+    /// `SetProperty`'s base row (`nn_navmap_input.cpp:558`): the physical
+    /// filter, the row's system open with its name, and a zoom on the base
+    /// once its items are built (the reference zooms at once; here the
+    /// system's objects may come from the client a frame later).
+    fn base_row(&mut self, ui: &mut Ui, row: usize) {
+        let index = self.base_list_first_row + i32::try_from(row).unwrap_or(0);
+        let Some(entry) = self
+            .base_list
+            .as_ref()
+            .and_then(|l| usize::try_from(index).ok().and_then(|i| l.entries.get(i)))
+            .copied()
+        else {
+            return;
+        };
+        self.set_filter_mode(ui, 0);
+        self.current_system = entry.system;
+        self.show_system_name(ui, entry.system);
+        self.map.zoom_scale = 1.0;
+        self.view_switch = false;
+        self.transition = false;
+        self.requested_pos = Some(entry.pos);
+        self.enter_system_view(ui);
+    }
+
     /// `RefreshWaypointButtons`: "clear all" hidden without a waypoint or
     /// while the objectives follow the best path, then the objectives
     /// again (the jump links are the universe view's, and the tools work
@@ -3178,6 +3372,40 @@ impl Widget for NeuroNetNavMap {
                 self.jump_gate_button(ui);
                 1
             }
+            Property::ScrollChanged(from, value) if self.c.base_list_scroll == Some(from) => {
+                self.base_list_first_row = value;
+                self.refresh_base_list(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.base_list_filter == Some(from) => {
+                self.base_list_filter(ui, id);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.base_title == Some(from) || self.c.system_title == Some(from) => {
+                let by_base = self.c.base_title == Some(from);
+                self.base_list_by_base = by_base;
+                if let Some(list) = self.base_list.as_mut() {
+                    sort_base_list(list, by_base);
+                }
+                self.refresh_base_list(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.base_texts.contains(&Some(from))
+                || self.c.base_system_texts.contains(&Some(from)) =>
+            {
+                if let Some(row) = (0..15).find(|&r| {
+                    self.c.base_texts[r] == Some(from) || self.c.base_system_texts[r] == Some(from)
+                }) {
+                    self.base_row(ui, row);
+                }
+                1
+            }
             Property::FromChild {
                 msg: 0x26, from, ..
             } if self.c.info == Some(from) => {
@@ -3259,14 +3487,7 @@ impl Widget for NeuroNetNavMap {
             self.place_items(ui);
             // A requested point, scaled into the map, is zoomed on.
             if let Some(pos) = self.requested_pos.take() {
-                let scale = f64::from(self.map.system_scale);
-                let x = (f64::from(pos[0]) * scale) as f32;
-                let z = (scale * f64::from(pos[2])) as f32;
-                let ext_x = f64::from(self.map.map_extent_x);
-                let ext_z = f64::from(self.map.map_extent_z);
-                let u = ((f64::from(x) + ext_x) / (ext_x + ext_x)) as f32;
-                let v = ((f64::from(z) + ext_z) / (ext_z + ext_z)) as f32;
-                self.zoom_to_click(ui, u, v);
+                self.zoom_on(ui, pos);
             }
         }
         self.open_pending_system(ui);
@@ -3534,6 +3755,18 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
 /// The client's state for the open navigation maps, each frame, as the
 /// reference's map reads its globals: the input, each map keeping its
 /// briefing mode.
+/// The client's base list for the map `id` (`BuildBaseList`): kept, and
+/// its rows shown.
+pub fn set_base_list(ui: &mut Ui, id: NodeId, list: NavMapBaseList) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(m) = w.as_any_mut().downcast_mut::<NeuroNetNavMap>() {
+            m.base_list = Some(list);
+            m.base_list_by_base = true;
+            m.refresh_base_list(ui);
+        }
+    });
+}
+
 /// The client's goods for the map `id`'s pending info card
 /// (`NnHelpAppendBaseGoods`): its text built with them.
 pub fn set_info_goods(ui: &mut Ui, id: NodeId, sections: Vec<super::help::GoodsSection>) {
@@ -4500,6 +4733,118 @@ mod tests {
         assert!(
             text.contains("convoy") && text.matches("Manhattan").count() == 1,
             "{text:?}"
+        );
+    }
+
+    fn w16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// `BuildBaseList` names every system it is given and lists their
+    /// visited bases with a listed name, sorted by base name; by system,
+    /// the system names first.
+    #[test]
+    fn the_base_list_lists_the_visited_bases_by_name() {
+        let systems = [
+            BaseListSystem {
+                id: 1,
+                name: w16("Zeta"),
+                bases: vec![
+                    ([1.0, 0.0, 2.0], 100, 1),
+                    ([0.0; 3], 101, 0),
+                    ([0.0; 3], 0, 1),
+                ],
+            },
+            BaseListSystem {
+                id: 2,
+                name: w16("Alpha"),
+                bases: vec![([0.0; 3], 102, 1)],
+            },
+        ];
+        let names = |ids: i32| {
+            w16(if ids == 100 {
+                "beta base"
+            } else {
+                "Gamma Base"
+            })
+        };
+        let mut list = build_base_list(&systems, &names);
+        assert_eq!(list.system_names, [w16("Zeta"), w16("Alpha")]);
+        let rows = |list: &NavMapBaseList| -> Vec<(u32, String)> {
+            list.entries
+                .iter()
+                .map(|e| {
+                    (
+                        e.system,
+                        String::from_utf16_lossy(&list.base_names[e.base_index]),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(&list),
+            [(1, "beta base".to_owned()), (2, "Gamma Base".to_owned())]
+        );
+        assert_eq!(list.entries[0].pos, [1.0, 0.0, 2.0]);
+        sort_base_list(&mut list, false);
+        assert_eq!(
+            rows(&list),
+            [(2, "Gamma Base".to_owned()), (1, "beta base".to_owned())]
+        );
+    }
+
+    /// The base list filter asks the client for the list once and shows
+    /// it in filter mode 7; a row opens its system and zooms on its base.
+    #[test]
+    fn a_base_row_opens_its_system_and_zooms_on_the_base() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.base_list_filter);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapBaseList(id)]
+        );
+        assert_eq!(nav(&ui, id).statics.filter_mode, 7);
+        assert!(!shown(&ui, c.base_texts[0]), "no rows before the list");
+        let list = NavMapBaseList {
+            entries: vec![NavMapBaseEntry {
+                system: 1,
+                pos: [28_000.0, 0.0, 0.0],
+                base_index: 0,
+                system_index: 0,
+            }],
+            base_names: vec![w16("Manhattan")],
+            system_names: vec![w16("New York")],
+        };
+        set_base_list(&mut ui, id, list);
+        assert!(shown(&ui, c.base_texts[0]) && shown(&ui, c.base_system_texts[0]));
+        assert!(!shown(&ui, c.base_texts[1]));
+        assert_eq!(
+            node_text(&ui, c.base_texts[0].unwrap())
+                .map(String::from_utf16_lossy)
+                .as_deref(),
+            Some("Manhattan")
+        );
+        // A second filter click asks nothing more.
+        click(&mut ui, id, c.base_list_filter);
+        assert!(nav_requests(&mut ui).is_empty());
+        click(&mut ui, id, c.base_texts[0]);
+        let m = nav(&ui, id);
+        assert_eq!(m.statics.filter_mode, 0);
+        assert_eq!((m.current_system, m.view_mode), (1, 1));
+        assert!(
+            m.transition && m.requested_pos.is_none(),
+            "the zoom on the base runs"
+        );
+        run(&mut ui, 50);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 2);
+        // The base a quarter of the extent right of the centre.
+        assert!(
+            (m.map.pan_offset[0] - -0.0585).abs() < 1e-5,
+            "{:?}",
+            m.map.pan_offset
         );
     }
 
