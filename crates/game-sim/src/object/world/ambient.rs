@@ -222,6 +222,17 @@ impl World {
         }
     }
 
+    /// `AnimDB::Update` Phase G for the ambient playbacks: an entry whose
+    /// playback `FilterObjects` answers true (no channel but event
+    /// channels still a leaf of the mixer) leaves the map, the playback
+    /// itself kept. Its free parts' golems are then no longer given
+    /// targets, so their cores can come to rest and sleep.
+    pub(crate) fn filter_ambient(&mut self) {
+        let animation = &self.animation;
+        self.ambient
+            .retain(|&key, _| !animation.filter_objects(u32::from_ne_bytes(key.to_ne_bytes())));
+    }
+
     /// `CollectInstanceChildren`: the free parts below an instance, depth
     /// first, each once.
     fn collect_part_children(

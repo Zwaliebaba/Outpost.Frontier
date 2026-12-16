@@ -716,6 +716,8 @@ impl World {
         // animations move.
         self.push_ambient_targets();
         self.filter_playbacks();
+        // Phase G: the finished ambient playbacks leave the map.
+        self.filter_ambient();
     }
 
     /// Puts a gun's turret joints at `yaw` and `pitch` as a settled
