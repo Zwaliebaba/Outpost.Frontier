@@ -19,24 +19,24 @@ const SHAPES_INI: &[u8] = b"Interface\\NeuroNet\\NavMap\\NewNavMap\\NavMapTextur
 const FRAME_TIME: f32 = 0.066_666_67;
 /// `kNavMapLaneWidthPerZoom`, `kNavMapLaneWidthScale`,
 /// `kNavMapLaneWidthBase`: the band's half width from the zoom.
-const WIDTH_PER_ZOOM: f32 = 0.131_578_95;
+pub(super) const WIDTH_PER_ZOOM: f32 = 0.131_578_95;
 const WIDTH_SCALE: f32 = 0.002;
 const WIDTH_BASE: f32 = 0.003;
 /// `kNavMapQuarterTurn`.
 const QUARTER_TURN: f64 = 1.570_796_326_75;
 /// `kNavMapZoneDepth`: the lines' plane.
-const ZONE_DEPTH: f32 = -0.549_999_95;
+pub(super) const ZONE_DEPTH: f32 = -0.549_999_95;
 /// A band's corner indices (two quads, six triangles' corners each side).
 const BAND_INDICES: [usize; 12] = [0, 1, 2, 2, 3, 1, 4, 5, 6, 6, 7, 5];
 /// The render states `kNavMapRsOn` sets: `D3DRS_COLORVERTEX` and
 /// `D3DRS_DIFFUSEMATERIALSOURCE` (the vertex colour).
-const RS_COLOR_VERTEX: u32 = 0x8d;
-const RS_DIFFUSE_SOURCE: u32 = 0x91;
+pub(super) const RS_COLOR_VERTEX: u32 = 0x8d;
+pub(super) const RS_DIFFUSE_SOURCE: u32 = 0x91;
 /// `D3DRS_LIGHTING`.
-const RS_LIGHTING: u32 = 0x89;
+pub(super) const RS_LIGHTING: u32 = 0x89;
 /// `kWin3DBlendSrcAlpha`, `kWin3DBlendInvSrcAlpha`.
-const BLEND_SRC_ALPHA: u32 = 5;
-const BLEND_INV_SRC_ALPHA: u32 = 6;
+pub(super) const BLEND_SRC_ALPHA: u32 = 5;
+pub(super) const BLEND_INV_SRC_ALPHA: u32 = 6;
 
 /// One band vertex (`FNavMapTexVertex`): the place, the colour bytes R, G,
 /// B, A and the texture coordinates.
@@ -102,7 +102,7 @@ pub(super) fn lane_segments(system: &NavMapSystem, scale: f32) -> Vec<([f32; 3],
 impl MapState {
     /// The zone builders' frame (`MakeZoneFrame`): the map's origin at the
     /// pan and zoom, and `MapSize` times the zoom.
-    fn zone_frame(&self) -> ([f32; 3], [f32; 3]) {
+    pub(super) fn zone_frame(&self) -> ([f32; 3], [f32; 3]) {
         let zoom = f64::from(self.zoom_scale);
         let size = self.map_size;
         let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
@@ -127,7 +127,11 @@ impl MapState {
     }
 
     /// `ProjectToFrame`: a point in map units to the frame.
-    fn project_to_frame(&self, frame: &([f32; 3], [f32; 3]), point: [f32; 3]) -> [f32; 3] {
+    pub(super) fn project_to_frame(
+        &self,
+        frame: &([f32; 3], [f32; 3]),
+        point: [f32; 3],
+    ) -> [f32; 3] {
         let (origin, size) = frame;
         let ext_x = self.map_extent_x;
         let ext_z = self.map_extent_z;

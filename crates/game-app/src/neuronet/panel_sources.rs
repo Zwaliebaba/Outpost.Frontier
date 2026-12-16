@@ -312,6 +312,13 @@ impl PanelSources {
         inputs.navmap.zone_visits = self.navmap_zones.as_ref().map_or_else(Vec::new, |z| {
             z.zones.iter().map(|zone| visit(zone.nickname)).collect()
         });
+        // Each zone's population's feeling towards the player.
+        inputs.navmap.zone_feels = self.navmap_zones.as_ref().map_or_else(Vec::new, |z| {
+            z.zones
+                .iter()
+                .map(|zone| Self::zone_feel(frame, zone))
+                .collect()
+        });
         // The universe's systems (read once per server) with the visit-map
         // flags of each system, then of each connection's object.
         if self.navmap_universe.as_ref().map(|(s, _)| *s) != Some(frame.server) {
@@ -500,6 +507,35 @@ impl PanelSources {
             (0, feeling) => feeling,
             _ => 1.0,
         }
+    }
+
+    /// `BuildZoneShading`'s feeling of a zone's population towards the
+    /// player: each entry's feeling (`GetGroupFeelingsTowards`; an entry
+    /// that answers none is left out) by its weight, over the weights (1
+    /// when they sum to 0 or there is no population).
+    fn zone_feel(frame: &PanelFrame<'_>, zone: &game_sim::data::zone::Zone) -> f32 {
+        let mut weighted = 0.0f32;
+        let mut total = 0.0f32;
+        if zone.population.is_empty() {
+            total = 1.0;
+        } else {
+            for &(group, weight) in &zone.population {
+                let Some((vibes, reputation)) = frame.vibes else {
+                    continue;
+                };
+                let (status, feel) =
+                    vibes.group_feelings_towards(frame.player_vibe, group, reputation);
+                if status != 0 {
+                    continue;
+                }
+                weighted = (f64::from(feel) * f64::from(weight) + f64::from(weighted)) as f32;
+                total = (f64::from(weight) + f64::from(total)) as f32;
+            }
+            if total == 0.0 {
+                total = 1.0;
+            }
+        }
+        (f64::from(weighted) / f64::from(total)) as f32
     }
 
     /// The `reputation` of the first object of `system` whose `dock_with`
