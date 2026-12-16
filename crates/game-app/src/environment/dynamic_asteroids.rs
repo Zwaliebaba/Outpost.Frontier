@@ -455,6 +455,11 @@ pub fn place_billboards(
     zone_of: &dyn Fn(u32) -> Option<Zone>,
     rand: &mut CrtRand,
 ) {
+    for field in fields.iter_mut() {
+        if let Some(block) = field.billboards.as_mut() {
+            block.placed = false;
+        }
+    }
     if !options.asteroids {
         return;
     }
@@ -470,12 +475,20 @@ pub fn place_billboards(
             continue;
         }
         let has_shape = block.params.shape.is_some();
-        block.place_rocks(
+        // `BillboardDraw`: the frame faces the camera first, then the
+        // rocks are placed, hidden and faded (the zone, the field's
+        // exclusion manager).
+        let o = &frame.camera_orientation;
+        block.right = super::billboard_draw::face_camera(&mut block.up, [-o[2], -o[5], -o[8]]);
+        block.place_and_fade(
             frame.camera_pos,
             &frame.camera_orientation,
             frame.cut,
             has_shape,
+            zone.as_ref(),
+            field.exclusion.as_ref(),
             rand,
         );
+        block.placed = true;
     }
 }

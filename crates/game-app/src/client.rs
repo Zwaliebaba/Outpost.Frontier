@@ -5385,8 +5385,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
             app.scene.record = core.oracle.is_some();
             app.scene.envmap_slot = core.preferences.perf.envmap_slot();
+            let fields = &mut core.entry_fields;
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
+                if in_tunnel {
+                    app.effects.billboard_fans.clear();
+                } else {
+                    space_state::billboard_fans(app, fields, models, lighting, now);
+                }
             });
             // The port-only `playership` record of the space entry's
             // player ship creation.

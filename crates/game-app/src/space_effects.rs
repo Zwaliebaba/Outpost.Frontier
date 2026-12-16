@@ -86,6 +86,10 @@ pub struct SpaceEffects {
     /// The nebulae's exteriors drawn this frame, for the oracle's
     /// `nebext` records; `None` outside an oracle run.
     pub exterior_notes: Option<Vec<crate::environment::exterior::ExteriorNote>>,
+    /// The asteroid billboards' rocks this frame (D1724,
+    /// [`crate::environment::billboard_draw`]), drawn in the backdrop pass
+    /// after the nebulae's exteriors.
+    pub billboard_fans: Vec<SceneFan>,
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -424,6 +428,7 @@ impl Default for SpaceEffects {
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
             exterior_notes: None,
+            billboard_fans: Vec::new(),
             star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),
@@ -836,6 +841,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     ) -> Vec<SceneFan> {
         let mut fans = self.star_fans(camera);
         fans.extend(self.exterior_fans(camera));
+        fans.extend(self.billboard_fans.iter().cloned());
         fans
     }
 }
@@ -865,6 +871,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     ) -> Vec<SceneFan> {
         let mut fans = self.effects.star_fans(camera);
         fans.extend(self.effects.exterior_fans(camera));
+        fans.extend(self.effects.billboard_fans.iter().cloned());
         fans
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
@@ -1000,6 +1007,7 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         };
         let mut fans = effects.star_fans(camera);
         fans.extend(effects.exterior_fans(camera));
+        fans.extend(effects.billboard_fans.iter().cloned());
         fans
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
