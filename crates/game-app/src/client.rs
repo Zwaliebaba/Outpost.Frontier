@@ -1610,6 +1610,11 @@ pub enum ClientRequest {
     /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
     /// which the client makes before its next interface update.
     DealerSell(crate::neuronet::inventory::DealerSell),
+    /// The own inventory window's jettison (`JettisonSelected`, the
+    /// panel's accept): `JettisonCargo(item, count)` from the player's ship
+    /// when the client has it, and the "cargo_jettisoned" voice
+    /// (`NnVoiceEnqueue(id, 0)`).
+    Jettison { item_id: u16, count: i32 },
     /// `NN_Inventory::ToggleEquip`'s change of the player's list
     /// ([`ClientCore::apply_equip_changes`]).
     EquipChange(crate::neuronet::inventory::EquipChange),
@@ -1864,6 +1869,21 @@ impl RequestParts<'_> {
             }
             ClientRequest::DealerSell(sell) => {
                 self.services.borrow_mut().dealer_sells.push(sell);
+            }
+            ClientRequest::Jettison { item_id, count } => {
+                if let Some(link) = self.link.as_mut() {
+                    let character = link.receiver.player.character_id;
+                    if link.receiver.objects.find(character, 1).is_some() {
+                        let message = game_sim::protocol::common::JettisonCargo {
+                            object_id: character,
+                            item_id,
+                            count: count.cast_unsigned(),
+                        };
+                        link.send(ToServer::Common(CommonMessage::JettisonCargo(message)));
+                        self.nn_voice_requests
+                            .push((neuron_core::id::create_id(b"cargo_jettisoned"), false));
+                    }
+                }
             }
             ClientRequest::EquipChange(change) => {
                 self.services.borrow_mut().equip_changes.push(change);
