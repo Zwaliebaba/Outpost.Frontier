@@ -550,6 +550,13 @@ impl AttitudeCache {
         fresh
     }
 
+    /// The object's countdown and cached class as they stand, without the
+    /// call (oracle instrumentation, PT82); none before the first call.
+    #[must_use]
+    pub fn peek(&self, key: GameobjKey) -> Option<(i32, i32)> {
+        self.0.borrow().get(&key).copied()
+    }
+
     fn forget(&self, key: GameobjKey) {
         self.0.borrow_mut().remove(&key);
     }
