@@ -156,6 +156,9 @@ pub struct PanelSources {
     /// `G_NavMapRequestedSystem`: the system a focus request asks the map
     /// to open on, until the map shows it.
     pub navmap_request: Option<u32>,
+    /// `G_NavMapRequestedPos`: the requested object's position, with the
+    /// request.
+    pub navmap_request_pos: Option<[f32; 3]>,
     /// The system the open map shows, `None` with no map.
     pub navmap_shown: Option<u32>,
     /// `G_MissionCreatedSolars`, read once (`G_bMissionCreatedSolarsLoaded`;
@@ -274,6 +277,7 @@ impl PanelSources {
                 },
             )
         });
+        inputs.navmap.requested_pos = self.navmap_request.and(self.navmap_request_pos);
         // The system view's objects (`BuildSystemItems`' reads) of the
         // system the map shows, else the one it is asked to open on, else
         // the player's: read once per system, with the player's visit-map

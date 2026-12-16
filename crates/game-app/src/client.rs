@@ -1792,14 +1792,14 @@ impl RequestParts<'_> {
     /// The player's ship (`GetPlayerObjRW`) in the session's world.
     /// `NavMapRequestFocus(id, 0)`'s search: a system with the id, else the
     /// first system (in the universe's order) with an `[Object]` whose
-    /// nickname hashes to it; `None` for neither or without the data. The
-    /// object's position, which the reference keeps for the map's zoom
-    /// (`G_NavMapRequestedPos`), waits for the map's zoom (D1170).
-    fn navmap_focus_system(&self, id: u32) -> Option<u32> {
+    /// nickname hashes to it, with the object's position for the map's
+    /// zoom (`G_NavMapRequestedPos`; a system has none); `None` for neither
+    /// or without the data.
+    fn navmap_focus_system(&self, id: u32) -> Option<(u32, Option<[f32; 3]>)> {
         let world = self.session.as_deref()?.world_ref();
         let data = world.data();
         if data.universe.systems.contains_key(&id) {
-            return Some(id);
+            return Some((id, None));
         }
         let source = world.data_source()?;
         data.universe.systems.iter().find_map(|(&system, sys)| {
@@ -1811,8 +1811,8 @@ impl RequestParts<'_> {
                     &mut game_sim::data::Reports::default(),
                 )
                 .iter()
-                .any(|o| neuron_core::id::create_id(&o.nickname) == id)
-                .then_some(system)
+                .find(|o| neuron_core::id::create_id(&o.nickname) == id)
+                .map(|o| (system, Some([o.pos.x, o.pos.y, o.pos.z])))
         })
     }
 
@@ -1948,14 +1948,16 @@ impl RequestParts<'_> {
                 self.services.borrow_mut().dealer_sells.push(sell);
             }
             ClientRequest::NavMapRequestFocus(id) => {
-                if let Some(system) = self.navmap_focus_system(id) {
+                if let Some((system, pos)) = self.navmap_focus_system(id) {
                     self.panel_sources.navmap_request = Some(system);
+                    self.panel_sources.navmap_request_pos = pos;
                 }
             }
             ClientRequest::NavMapShows(system) => {
                 self.panel_sources.navmap_shown = (system != 0).then_some(system);
                 if system != 0 && self.panel_sources.navmap_request == Some(system) {
                     self.panel_sources.navmap_request = None;
+                    self.panel_sources.navmap_request_pos = None;
                 }
             }
             ClientRequest::Jettison { item_id, count } => {
