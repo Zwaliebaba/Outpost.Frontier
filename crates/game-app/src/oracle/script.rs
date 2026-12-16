@@ -336,6 +336,31 @@ pub struct OracleScript {
     /// The watched ships as the client left them before the coming frame
     /// ([`Self::set_ship_views`]).
     ship_views: Vec<ShipView>,
+    /// The last frame whose start records the kind-10 objects (PT48), 0
+    /// for none.
+    debris_until: u32,
+    /// The kind-10 objects as the client left them before the coming frame
+    /// ([`Self::set_debris_views`]).
+    debris_views: Vec<DebrisView>,
+}
+
+/// A kind-10 object (debris, a plain object) as a `debrisview` record reads
+/// it (PT48): where its instance is drawn, where its object is, how it
+/// moves, and its body's damping.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DebrisView {
+    /// Its engine instance (`get_index`), -1 for none.
+    pub inst: i32,
+    /// That instance's world position, none without an instance.
+    pub ipos: Option<[f32; 3]>,
+    /// `get_position`.
+    pub pos: [f32; 3],
+    /// `get_orientation`, in row order.
+    pub orient: [f32; 9],
+    /// `get_velocity`.
+    pub vel: [f32; 3],
+    /// The core's `SpeedDamp` and `RotSpeedDamp`, all -1 without a body.
+    pub damp: [f32; 4],
 }
 
 /// A watched ship's flight as a `shipview` record reads it (PT10): where it
@@ -499,6 +524,8 @@ impl OracleScript {
             last_ai: std::collections::BTreeMap::new(),
             ship_watch: std::collections::BTreeMap::new(),
             ship_views: Vec::new(),
+            debris_until: 0,
+            debris_views: Vec::new(),
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -726,6 +753,39 @@ impl OracleScript {
                 .int("movement", v.movement)
                 .int("movement_check", v.movement_check)
                 .uint("ivp_seed", v.ivp_seed);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// Whether the coming frame's start records the kind-10 objects.
+    #[must_use]
+    pub fn watching_debris(&self) -> bool {
+        self.debris_until != 0 && self.frame < self.debris_until
+    }
+
+    /// The kind-10 objects as the client left them before the coming
+    /// frame, in link order.
+    pub fn set_debris_views(&mut self, views: Vec<DebrisView>) {
+        self.debris_views = views;
+    }
+
+    /// `OracleDebrisViews` (PT48): as a frame begins, after the
+    /// `shipview` records, a `debrisview` record per kind-10 object.
+    fn note_debris_views(&mut self) {
+        let views = std::mem::take(&mut self.debris_views);
+        if self.debris_until == 0 || self.frame > self.debris_until {
+            return;
+        }
+        for v in views {
+            let mut j = self.head("debrisview");
+            j.int("inst", v.inst);
+            if let Some(ipos) = v.ipos {
+                j.float_array("ipos", &ipos);
+            }
+            j.float_array("pos", &v.pos)
+                .float_array("orient", &v.orient)
+                .float_array("vel", &v.vel)
+                .float_array("damp", &v.damp);
             self.ai.push(j.finish());
         }
     }
@@ -1019,6 +1079,15 @@ impl OracleScript {
                 };
                 self.ship_watch.insert(id, self.frame.wrapping_add(frames));
             }
+            // PT48: recorded from the next frame on.
+            "debrisview" => {
+                let frames = if rest.is_empty() {
+                    1
+                } else {
+                    parse_unsigned(rest).ok_or("usage: debrisview [frames]")?
+                };
+                self.debris_until = self.frame.wrapping_add(frames);
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
             "quit" => self.quit(host, "script"),
@@ -1130,6 +1199,7 @@ impl OracleScript {
         self.frame += 1;
         self.note_ai();
         self.note_ship_views();
+        self.note_debris_views();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -1242,6 +1312,34 @@ mod tests {
             "{:?}",
             s.session()
         );
+    }
+
+    /// PT48: `debrisview <frames>` records every kind-10 object the client
+    /// hands over as each of the next frames begins, then stops.
+    #[test]
+    fn debrisview_records_the_kind_10_objects_for_its_frames() {
+        let mut s = OracleScript::start("debrisview 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let view = |inst| DebrisView {
+            inst,
+            ipos: (inst >= 0).then_some([1.0, 0.0, 0.0]),
+            damp: [-1.0; 4],
+            ..DebrisView::default()
+        };
+        assert!(!s.watching_debris());
+        s.frame_tick(&mut host);
+        assert!(s.watching_debris());
+        for _ in 0..3 {
+            s.set_debris_views(vec![view(7), view(-1)]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[0],
+            r#"{"frame":2,"rec":"debrisview","inst":7,"ipos":["3f800000","00000000","00000000"],"pos":["00000000","00000000","00000000"],"orient":["00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"damp":["bf800000","bf800000","bf800000","bf800000"]}"#
+        );
+        assert!(!s.ai()[1].contains("ipos"), "no instance: {}", s.ai()[1]);
+        assert!(!s.watching_debris());
     }
 
     #[derive(Default)]

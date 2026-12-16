@@ -6,7 +6,7 @@
 use game_sim::equip::types;
 use game_sim::object::World;
 
-use super::script::{AiKey, AiRow, ShipView};
+use super::script::{AiKey, AiRow, DebrisView, ShipView};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// The client's ships (`ClientObjDb`'s ship bucket, 1) that have a
@@ -120,6 +120,43 @@ pub fn ship_views(world: &World, objects: &ClientObjects, ids: &[u32]) -> Vec<Sh
             movement: core.map_or(-1, |(m, _, _)| m),
             movement_check: core.map_or(-1, |(_, c, _)| c),
             ivp_seed: core.map_or(0, |(_, _, s)| s),
+        });
+    }
+    views
+}
+
+/// The client's kind-10 objects (debris, the plain objects) in link order,
+/// as `OracleDebrisViews` reads them (PT48): the engine instance and its
+/// world position, the object's position, orientation and velocity, and
+/// the body's damping.
+#[must_use]
+pub fn debris_views(world: &World, objects: &ClientObjects) -> Vec<DebrisView> {
+    let mut views = Vec::new();
+    for (_, o) in objects.bucket(ClientObjectKind::Object) {
+        let Some(h) = o.handle else {
+            continue;
+        };
+        let Some(object) = world.get(h) else {
+            continue;
+        };
+        let instance = object.engine.instance;
+        let v = |v: neuron_core::math::Vector| [v.x, v.y, v.z];
+        let m = &object.engine.orientation.m;
+        let damp = world
+            .body(h)
+            .and_then(|(system, body)| world.physics(system)?.damping(body))
+            .map_or([-1.0; 4], |(linear, angular)| {
+                [linear, angular.x, angular.y, angular.z]
+            });
+        views.push(DebrisView {
+            inst: instance.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1)),
+            ipos: instance.map(|i| v(world.scene().instance_position(Some(i)))),
+            pos: v(object.engine.position),
+            orient: [
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+            vel: v(world.velocity(h)),
+            damp,
         });
     }
     views

@@ -69,6 +69,12 @@
 //                                      <id> (decimal or 0x hex) as each of the next <frames>
 //                                      frames (default 1) begins: its position, orientation,
 //                                      velocities and the last steering and thrust it was given
+//   debrisview [frames]                (PT48) one "debrisview" record in ai.jsonl per object of
+//                                      the client's ObjDB kind 10 (debris, the plain objects),
+//                                      in link order, as each of the next <frames> frames
+//                                      (default 1) begins: its engine instance's position, the
+//                                      object's position, orientation and velocity, and its
+//                                      body's damping
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -243,6 +249,9 @@ namespace
         // Oracle instrumentation (PT10, shipview): each watched ship's id and the last frame
         // whose start records it.
         std::map<unsigned, unsigned> ShipViews;
+        // Oracle instrumentation (PT48, debrisview): the last frame whose start records the
+        // kind-10 objects, 0 for none.
+        unsigned DebrisViewUntil;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -1305,6 +1314,18 @@ namespace
             G.ShipViews[Id] = G.Frame + Frames;
             return true;
         }
+        // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
+        if (Command == "debrisview")
+        {
+            unsigned Frames = 1;
+            if (!Rest.empty() && !ParseUnsigned(Rest, &Frames))
+            {
+                *Note = "usage: debrisview [frames]";
+                return false;
+            }
+            G.DebrisViewUntil = G.Frame + Frames;
+            return true;
+        }
         if (Command == "click")
             return DoClick(Rest, Note);
         if (Command == "clickat")
@@ -2127,6 +2148,43 @@ namespace
         }
     }
 
+    // Oracle instrumentation (PT48, debrisview): as a frame begins, after the shipview records,
+    // one "debrisview" record per object of ObjDB kind 10 in link order, into ai.jsonl: its
+    // engine instance (get_index) and that instance's position, the object's get_position,
+    // get_orientation (row order) and get_velocity, and its body's damping (the core's
+    // SpeedDamp and RotSpeedDamp, -1 without a body).
+    void OracleDebrisViews()
+    {
+        if (G.DebrisViewUntil == 0 || G.Frame > G.DebrisViewUntil)
+            return;
+        int const Kind = 10;
+        for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+        {
+            CObject* const Obj = Go->GetObject();
+            if (Obj == nullptr)
+                continue;
+            long const Inst = Go->get_index();
+            Vector const Velocity = Obj->get_velocity();
+            FOracleSimCore CoreIn = {};
+            bool const bCore = OracleSimReadCore(OracleSimCoreOf(Obj), CoreIn);
+            float const Damp[4] = {bCore ? CoreIn.SpeedDamp : -1.0f, bCore ? CoreIn.RotSpeedDamp[0] : -1.0f,
+                                   bCore ? CoreIn.RotSpeedDamp[1] : -1.0f, bCore ? CoreIn.RotSpeedDamp[2] : -1.0f};
+            FOracleJson J;
+            Head(J, "debrisview");
+            J.Int("inst", static_cast<int>(Inst));
+            if (Inst != -1)
+                J.FloatArray("ipos",
+                             NeuronRuntime::Engine->GetInstancePosition(
+                                 reinterpret_cast<void*>(static_cast<intptr_t>(Inst))),
+                             3);
+            J.FloatArray("pos", &Obj->get_position().x, 3);
+            J.FloatArray("orient", &Obj->get_orientation().E[0][0], 9);
+            J.FloatArray("vel", &Velocity.x, 3);
+            J.FloatArray("damp", Damp, 4);
+            OracleWriteRecord(kOracleAi, J.Finish());
+        }
+    }
+
     // The fade to black as a frame begins, when it changed (the owner's black screen after
     // the launch, #443): the level, the target and the colour, as the previous frames left
     // them, into session.jsonl.
@@ -2221,6 +2279,7 @@ void OracleFrameTick()
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
     OracleAi();          // every ship's behaviour manager (PT31)
     OracleShipViews();   // the watched ships' flight (PT10)
+    OracleDebrisViews(); // the kind-10 objects (PT48)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;

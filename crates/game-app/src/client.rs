@@ -3507,6 +3507,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 session.world_ref(),
                 &link.receiver.objects,
             ));
+            if run.script.watching_debris() {
+                run.script.set_debris_views(crate::oracle::ai::debris_views(
+                    session.world_ref(),
+                    &link.receiver.objects,
+                ));
+            }
             let watched = run.script.watched_ships();
             run.script.set_ship_views(crate::oracle::ai::ship_views(
                 session.world_ref(),
