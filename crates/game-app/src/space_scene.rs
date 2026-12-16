@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 
 use neuron_client::engine::light::ModelLighting;
+use neuron_client::render::mesh::manager::{DRAW_KEEP_CURRENT, DRAW_PICK_SWITCH};
 use neuron_core::graph::GraphLibrary;
 use neuron_core::math::{Transform, Vector, transform_xform};
 
@@ -82,6 +83,11 @@ pub trait SceneModels {
     /// it without.
     fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
         let _ = (model, name);
+    }
+    /// `GameobjSubmitDraw`'s `RenderInstance` flags for the model, after
+    /// `BindRendererLods(root, level, nullptr)` when `bind` holds a level.
+    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+        let _ = (model, flags, bind);
     }
     /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
     /// it as a model of its own (a debris piece); `None` without the part.
@@ -193,6 +199,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             neuron_client::engine::ModelId::from_index(model),
             name,
         );
+    }
+    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+        let id = neuron_client::engine::ModelId::from_index(model);
+        if let Some(level) = bind {
+            self.bind_model_lods(id, level);
+        }
+        self.set_model_draw_flags(id, flags);
     }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
@@ -429,6 +442,10 @@ pub struct SpaceScene {
     /// frame ([`SceneFrame::frustum`]), which the caller hands to the
     /// pieces.
     pub debris_out_of_view: Vec<GameobjKey>,
+    /// The objects whose effect lists the frame swept (each one's
+    /// [`SpaceScene::object_swept`]), in the walk's order: the effects
+    /// flag their live particles (`GameobjSweepEffectList`).
+    pub effect_swept: Vec<GameobjKey>,
     /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
     /// the caller sets each frame (0: no environment maps).
     pub envmap_slot: f32,
@@ -498,6 +515,7 @@ impl Default for SpaceScene {
         Self {
             record: false,
             debris_out_of_view: Vec::new(),
+            effect_swept: Vec::new(),
             envmap_slot: 0.0,
             notes: Vec::new(),
             jump_arm: false,
@@ -767,6 +785,7 @@ impl SpaceScene {
         self.notes.clear();
         self.light_notes.clear();
         self.debris_out_of_view.clear();
+        self.effect_swept.clear();
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             // The projectiles (manager kinds 4 to 6: missiles, mines and
@@ -799,12 +818,16 @@ impl SpaceScene {
                 && !self.objects.contains_key(&key)
                 && let Some(&(_, owner, part)) = frame.pieces.iter().find(|p| p.0 == key)
             {
-                let owner_model = frame
+                let owner_entry = frame
                     .objects
                     .iter()
                     .find(|(_, o)| o.handle == Some(owner))
-                    .and_then(|(k, _)| self.objects.get(&k))
-                    .and_then(|e| e.model);
+                    .and_then(|(k, _)| self.objects.get(&k));
+                let owner_model = owner_entry.and_then(|e| e.model);
+                // The piece keeps its owner's archetype, whose companion
+                // holds the LOD pick (`FCliObj::LodPick`, PT48): the
+                // owner's, -1 without one.
+                let lod_pick = owner_entry.map_or(-1.0, |e| e.lod_pick);
                 let model = owner_model.and_then(|m| models.detach_part(m, part));
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
                 self.objects.insert(
@@ -812,7 +835,7 @@ impl SpaceScene {
                     ObjectModel {
                         model,
                         extent,
-                        lod_pick: -1.0,
+                        lod_pick,
                         visible: true,
                         swept: false,
                         cloaked: None,
@@ -1015,6 +1038,11 @@ impl SpaceScene {
             if self.record && visited && !frame.jump_tunnel {
                 self.notes.push(note(queued, entry.lod_pick, true));
             }
+            // The swept list's live particle effects take the head flag
+            // (`GameobjSweepEffectList`).
+            if entry.swept {
+                self.effect_swept.push(key);
+            }
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
             if solar && let Some(star) = self.stars.get(&object.id).cloned() {
@@ -1119,6 +1147,22 @@ impl SpaceScene {
                     let envmap = self.envmap_slot > 0.0 && near && !cloak_override;
                     models.set_model_envmap(model, envmap.then_some(name.as_slice()));
                 }
+                // `GameobjSubmitDraw`'s flags: every object but the
+                // player's ship picks its level by the switch distances
+                // (8); the player's ship draws its first level above the
+                // 0.75 scale (0), else the second, bound (`BindRendererLods`
+                // with 1) and kept (0x80).
+                let (draw_flags, bind) = if frame.player != Some(key) {
+                    (DRAW_PICK_SWITCH, None)
+                } else if f64::from(self.lod_globals.1)
+                    .partial_cmp(&0.75)
+                    .is_none_or(|o| o == std::cmp::Ordering::Greater)
+                {
+                    (0, None)
+                } else {
+                    (DRAW_KEEP_CURRENT, Some(1))
+                };
+                models.set_model_draw(model, draw_flags, bind);
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
@@ -1473,6 +1517,7 @@ mod tests {
         envmaps: Vec<(usize, Option<Vec<u8>>)>,
         joints: BTreeMap<usize, Vec<Vec<f32>>>,
         lod_flags: Vec<(i32, u32)>,
+        draws: BTreeMap<usize, (u32, Option<i32>)>,
     }
 
     impl SceneModels for Models {
@@ -1508,6 +1553,9 @@ mod tests {
         }
         fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
             self.envmaps.push((model, name.map(<[u8]>::to_vec)));
+        }
+        fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+            self.draws.insert(model, (flags, bind));
         }
         fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
             if part == 0 || !self.live.contains_key(&model) {
@@ -1940,6 +1988,38 @@ mod tests {
         );
     }
 
+    /// PT47: `GameobjSubmitDraw`'s `RenderInstance` flags. Every object
+    /// but the player's ship picks its level by the switch distances (8);
+    /// the player's ship, at the low setting's scale (0.75 and below), is
+    /// bound to its second level and kept (0x80), above it drawn at its
+    /// first (0).
+    #[test]
+    fn only_the_players_ship_skips_the_switch_distances() {
+        let view = View(vec![
+            (1, pose(100.0, 20.0, 0), b"ships/other.cmp"),
+            (2, pose(200.0, 20.0, 0), b"ships/player.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let other = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let player = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.player = Some(player);
+        scene.lod_globals = (true, 0.5);
+        scene.update(&mut models, &f);
+        let (o, p) = (
+            scene.object_model(other).expect("other model"),
+            scene.object_model(player).expect("player model"),
+        );
+        assert_eq!(models.draws[&o], (DRAW_PICK_SWITCH, None));
+        assert_eq!(models.draws[&p], (DRAW_KEEP_CURRENT, Some(1)));
+        scene.lod_globals = (false, 2.0);
+        scene.update(&mut models, &f);
+        assert_eq!(models.draws[&o], (DRAW_PICK_SWITCH, None));
+        assert_eq!(models.draws[&p], (0, None));
+    }
+
     /// D1425: `SpaceObjDrawPass`'s jump arm. With the player's jump in the
     /// tunnel only the player's ship is drawn: no other ship, no star
     /// sphere. Out of the tunnel the scene comes back.
@@ -2182,6 +2262,44 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// PT48: a piece split off an object keeps its owner's archetype, whose
+    /// companion holds the LOD pick (`FCliObj::LodPick`): the piece's entry
+    /// takes the owner's pick (freeport7's 20000 in ng1's debris), not -1.
+    #[test]
+    fn a_split_piece_takes_its_owners_lod_pick() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![
+            (1, pose(100.0, 50.0, 0), b"station.cmp"),
+            (2, pose(140.0, 5.0, 0), b""),
+        ]);
+        let mut objects = ClientObjects::default();
+        let owner_handle = ObjHandle::from_key(7);
+        let station = objects.register(
+            ClientObject {
+                handle: Some(owner_handle),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        scene
+            .objects
+            .get_mut(&station)
+            .expect("the station")
+            .lod_pick = 20000.0;
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, owner_handle, 0x42)];
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert_eq!(
+            scene.objects.get(&piece).expect("the piece").lod_pick,
+            20000.0
+        );
     }
 
     /// D1432: loot (manager kind 7) is drawn as debris is, behind

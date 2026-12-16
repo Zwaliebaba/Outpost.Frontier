@@ -53,6 +53,8 @@ pub struct EquipmentView {
     /// A gun whose projectile (`GetEquipmentByName(ProjectileArchetype)`)
     /// does not require ammunition.
     pub ammo_free_gun: bool,
+    /// `Equipment::bLootable` (`+0x6c`): it can be jettisoned.
+    pub lootable: bool,
 }
 
 /// The good an archetype's rows show (`GoodList::find_by_archetype`).
@@ -303,6 +305,7 @@ pub fn item_view(data: &GameData, arch_id: u32, market: Option<&ClientMarket>) -
             class_number: hp_type_class_number(highest_hp_type(e, all)),
             volume: e.volume,
             ammo_free_gun: ammo_free_gun(e, all),
+            lootable: e.lootable,
         }),
         arch_good,
         filter_mode,
@@ -382,6 +385,7 @@ impl MarketView {
                     class_number: hp_type_class_number(highest_hp_type(e, all)),
                     volume: e.volume,
                     ammo_free_gun: ammo_free_gun(e, all),
+                    lootable: e.lootable,
                 }),
                 arch_good,
                 filter_mode,

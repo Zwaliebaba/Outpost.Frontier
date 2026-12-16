@@ -231,11 +231,13 @@ fn the_items_effects_follow_the_equipment() {
         .iter()
         .map(|n| usize::from(n.flame.is_some()) + usize::from(n.cruise.is_some()))
         .sum();
-    let attached = attached + exhaust_effects;
+    assert!(exhaust_effects > 0);
+    // The nozzles' flame and cruise effects are kept in their slots alone,
+    // in no list (`FCliEngineEquipFx`'s `ParticleEffectCreate`).
     assert_eq!(
         effects.object_lists.get(&host).map(|l| l.nodes.len()),
         Some(attached),
-        "the fighter's list holds each effect"
+        "the fighter's list holds each attached effect, not the nozzles'"
     );
     // The particle-system effect is made at the effect's first walk
     // (`ParticleEffectCreateParticleFxNodes`), so the first update's

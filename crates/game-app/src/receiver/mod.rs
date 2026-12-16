@@ -85,6 +85,10 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::json::OracleJson;
 
+/// `SetPlayerCreditsbaseline`'s UI sound slot (`PlayOrRewindUiSoundSlot(0x26)`),
+/// played when the credits grow.
+pub const CASH_SOUND_SLOT: u32 = 0x26;
+
 /// `IClient` slot 0.
 pub const SLOT_FIRE_WEAPON: i32 = 0;
 /// `IClient` slot 1.
@@ -325,6 +329,11 @@ pub struct PlayerState {
     /// the client plays right after the delivery
     /// (`ClientContext::tick_local_server`).
     pub sound_effects: Vec<u32>,
+    /// The UI sound slots the delivery played (`PlayOrRewindUiSoundSlot`:
+    /// `SetPlayerCreditsbaseline`'s 0x26 when the credits grow), in order,
+    /// which the client plays right after it as it plays the windows'
+    /// (D1306).
+    pub ui_sound_slots: Vec<u32>,
     /// The space camera's requests (`SetupSpaceScriptCamera`, and
     /// `RequestSpaceCameraMode` from `SendServerRevertCamera`), in order,
     /// for the in-flight controller to take.
@@ -1815,7 +1824,7 @@ impl ClientReceiver {
             a.uint("ClientId", client_id).int("Cash", cash as i32);
         });
         if (cash as i32) > (self.player.credits as i32) {
-            self.unported_effect("PlayOrRewindUiSoundSlot");
+            self.player.ui_sound_slots.push(CASH_SOUND_SLOT);
         }
         self.player.credits = cash;
     }
@@ -3416,8 +3425,9 @@ mod tests {
         );
         assert_eq!(r.player.equip_generation, 2);
         assert_eq!(r.player.credits, 900);
-        // Only the rise plays the UI sound.
-        assert_eq!(r.unported_effects.get("PlayOrRewindUiSoundSlot"), Some(&1));
+        // Only the rise plays the UI sound (`PlayOrRewindUiSoundSlot(0x26)`).
+        assert_eq!(r.player.ui_sound_slots, [CASH_SOUND_SLOT]);
+        assert!(!r.unported_effects.contains_key("PlayOrRewindUiSoundSlot"));
         let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
         assert_eq!(
             lines[0],

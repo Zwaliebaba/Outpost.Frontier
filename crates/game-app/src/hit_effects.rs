@@ -399,7 +399,7 @@ impl HitEffects {
                 ..arch.clone()
             };
             let normal = neuron_core::math::inverse_rotate(&object_frame(o), hit.normal);
-            if let Some(effect) = attach_at(key, hit, &visual, normal, true, cx) {
+            if let Some(effect) = attach_at(key, hit, &visual, normal, true, false, cx) {
                 self.keep_surface(key, effect, cx);
             }
         }
@@ -600,7 +600,7 @@ fn spawn_splash_hit(
         r(e(n.y) * e(scale) - e(incoming.y)),
         r(e(n.z) * e(scale) - e(incoming.z)),
     );
-    let _ = attach_at(key, &hit.surface(), arch, direction, false, cx);
+    let _ = attach_at(key, &hit.surface(), arch, direction, false, true, cx);
 }
 
 /// The struck object's transform (`CObject::get_transform`).
@@ -611,13 +611,15 @@ fn object_frame(o: &game_sim::object::Object) -> Transform {
 /// A one-shot of `arch` attached to the struck object at the hit point
 /// in its frame, turned by `BuildHitEffectTransform` along the
 /// object-space `direction`; with `keep`, the started effect is returned
-/// with its references for the object's slots.
+/// with its references for the object's slots; with `in_list`, it goes
+/// into the object's effect list (the splash) as well.
 fn attach_at(
     key: GameobjKey,
     hit: &SurfaceHit,
     arch: &EffectArch,
     direction: Vector,
     keep: bool,
+    in_list: bool,
     cx: &mut HitCx<'_>,
 ) -> Option<Companion> {
     let o = cx.world.get(hit.target)?;
@@ -634,22 +636,38 @@ fn attach_at(
         lod: None,
         fields: None,
     };
-    create_one_shot(
-        cx.effects,
-        cx.db,
-        arch,
-        Placement::Attached {
-            owner: Some(key.watch()),
-            engine_index,
-            local,
-        },
-        None,
-        cx.options,
-        keep,
-        &host,
-        cx.fx,
-    )
-    .flatten()
+    let placement = Placement::Attached {
+        owner: Some(key.watch()),
+        engine_index,
+        local,
+    };
+    let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
+    // The surface hit's effect is attached on its own and kept in the
+    // object's hit slots (`SpawnSurfaceHitEffect`'s `ParticleEffectAttach`).
+    if !in_list {
+        return create_one_shot(
+            cx.effects, db, arch, placement, None, options, keep, &host, fx,
+        )
+        .flatten();
+    }
+    // The splash: `CliCreateEffectOneShot(arch, this, ...)`, into the
+    // struck object's effect list, which its draw sweeps
+    // (`GameobjSweepEffectList`).
+    cx.effects
+        .with_object_list(key.watch(), |effects, list| {
+            create_one_shot(
+                effects,
+                db,
+                arch,
+                placement,
+                Some(list),
+                options,
+                keep,
+                &host,
+                fx,
+            )
+        })
+        .flatten()
 }
 
 /// `BuildHitEffectTransform`: `GetDirectionMatrix` on the object's world

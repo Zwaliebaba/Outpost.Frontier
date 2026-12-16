@@ -1089,6 +1089,32 @@ impl<C: Clock> ClientCore<'_, C> {
         };
         self.panel_sources
             .fill(&frame, &mut self.panel_inputs.borrow_mut());
+        // `NnShipResaleValue(player ship, true)`: the player's ship's
+        // trade-in at the docked base.
+        let trade_in = (|| {
+            let link = self.link.as_ref()?;
+            let data = self.session.as_deref()?.world_ref().data();
+            let market = self.location.market(base_id)?;
+            let good = data
+                .goods
+                .find_by_ship_arch(link.receiver.player.ship_arch)?;
+            let selected = link.receiver.login.selected.as_ref()?;
+            let groups: Vec<f32> = selected.collision_groups.iter().map(|g| g.health).collect();
+            Some(crate::neuronet::inventory::ship_resale_value(
+                crate::base::market::price(market, good.id),
+                selected.hull_status,
+                &groups,
+            ))
+        })()
+        .filter(|_| {
+            base_id != 0
+                && self
+                    .link
+                    .as_ref()
+                    .is_some_and(|l| l.receiver.player.ship_arch != 0)
+        })
+        .unwrap_or(0);
+        self.panel_inputs.borrow_mut().inventory.ship_trade_in = trade_in;
         // In space, the ship's target for the information window's text
         // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
         // without its client object.
@@ -1584,9 +1610,21 @@ pub enum ClientRequest {
     /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
     /// which the client makes before its next interface update.
     DealerSell(crate::neuronet::inventory::DealerSell),
+    /// The own inventory window's jettison (`JettisonSelected`, the
+    /// panel's accept): `JettisonCargo(item, count)` from the player's ship
+    /// when the client has it, and the "cargo_jettisoned" voice
+    /// (`NnVoiceEnqueue(id, 0)`).
+    Jettison { item_id: u16, count: i32 },
     /// `NN_Inventory::ToggleEquip`'s change of the player's list
     /// ([`ClientCore::apply_equip_changes`]).
     EquipChange(crate::neuronet::inventory::EquipChange),
+    /// The ship dealer's purchase (`NnDealer::BuyShip`): its server calls
+    /// ([`crate::neuronet::inventory::ship_purchase_messages`]) at the
+    /// location's base, the weapon groups cleared and sent, then the
+    /// "ship_purchase_complete" voice.
+    BuyShip(crate::neuronet::inventory::ShipPurchase),
+    /// A window's `NnVoiceEnqueue(id, 0)`.
+    NnVoice(u32),
     /// `HudMessageQueueRequestRankRefresh`: the rank level pending (-1)
     /// and `IServer::RequestRankLevel` with a zeroed block.
     RequestRankRefresh,
@@ -1839,9 +1877,54 @@ impl RequestParts<'_> {
             ClientRequest::DealerSell(sell) => {
                 self.services.borrow_mut().dealer_sells.push(sell);
             }
+            ClientRequest::Jettison { item_id, count } => {
+                if let Some(link) = self.link.as_mut() {
+                    let character = link.receiver.player.character_id;
+                    if link.receiver.objects.find(character, 1).is_some() {
+                        let message = game_sim::protocol::common::JettisonCargo {
+                            object_id: character,
+                            item_id,
+                            count: count.cast_unsigned(),
+                        };
+                        link.send(ToServer::Common(CommonMessage::JettisonCargo(message)));
+                        self.nn_voice_requests
+                            .push((neuron_core::id::create_id(b"cargo_jettisoned"), false));
+                    }
+                }
+            }
             ClientRequest::EquipChange(change) => {
                 self.services.borrow_mut().equip_changes.push(change);
             }
+            ClientRequest::BuyShip(purchase) => {
+                if let Some(link) = self.link.as_mut() {
+                    let player = &link.receiver.player;
+                    let groups = link
+                        .receiver
+                        .login
+                        .selected
+                        .as_ref()
+                        .map(|r| r.collision_groups.clone())
+                        .unwrap_or_default();
+                    let messages = crate::neuronet::inventory::ship_purchase_messages(
+                        &purchase,
+                        self.location.0,
+                        player.credits.cast_signed(),
+                        &groups,
+                    );
+                    for message in messages {
+                        link.send(ToServer::Client(message));
+                    }
+                    let text = link.receiver.player.weapon_groups.clear();
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetWeaponGroup(
+                            game_sim::protocol::common::SetWeaponGroup { data: text },
+                        ),
+                    ));
+                }
+                self.nn_voice_requests
+                    .push((neuron_core::id::create_id(b"ship_purchase_complete"), false));
+            }
+            ClientRequest::NnVoice(voice) => self.nn_voice_requests.push((voice, false)),
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
                     let request = link.receiver.player.request_rank_refresh();
@@ -2761,13 +2844,19 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 let addons =
                     crate::neuronet::panel_sources::addon_rows(data, &package.addon_low, market);
                 let price = market.map_or(0.0, |m| crate::base::market::price(m, hull.id));
+                let ship = data.archetypes.ships.get(&hull.ship_arch_id);
                 Some((
                     hull.ship_arch_id,
                     addons,
                     neuron_core::num::trunc_to_i32(f64::from(price)),
+                    ship.map_or((0.0, -1, -1), |s| {
+                        (s.hold_size, s.nanobot_limit, s.shield_battery_limit)
+                    }),
                 ))
             });
-            let Some((arch, addons, hull_price)) = resolved else {
+            let Some((arch, addons, hull_price, (hold_size, nanobot_limit, battery_limit))) =
+                resolved
+            else {
                 continue;
             };
             let model = match self.core.ship_models.get(&arch) {
@@ -2790,6 +2879,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     model,
                     addons,
                     hull_price,
+                    hold_size,
+                    nanobot_limit,
+                    battery_limit,
                 },
             );
         }
@@ -3930,6 +4022,21 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                     fx.play_2d(id);
                 }
             });
+        }
+        // `SetPlayerCreditsbaseline`'s `PlayOrRewindUiSoundSlot`: the UI
+        // sound slots the delivery played, with the windows' (D1306).
+        let slots = std::mem::take(&mut link.receiver.player.ui_sound_slots);
+        if !slots.is_empty() {
+            self.core
+                .services
+                .borrow_mut()
+                .sound_requests
+                .extend(slots.into_iter().map(|slot| {
+                    crate::ui_sounds::ClientSoundRequest::Ui(
+                        crate::ui_sounds::UiSoundCall::PlayOrRewind(slot),
+                    )
+                }));
+            apply_sound_pauses(self);
         }
         self.apply_story_events();
         self.apply_vendor_acceptance();
