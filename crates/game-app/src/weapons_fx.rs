@@ -1196,10 +1196,18 @@ pub fn oracle_fire(
     let messages = weapons.fire_weapons(cx, ship, &[], Some(aim), player_id);
     let made = std::mem::replace(&mut weapons.records, kept).unwrap_or_default();
     lines.extend(made.iter().map(|b| bolt_line(frame, b)));
-    if let Some(records) = weapons.records.as_mut() {
-        records.extend(made);
-    }
     (lines, messages)
+}
+
+/// The `bolt` lines of the bolts made since the last call, stamped with
+/// `frame`, the frame they were made in (`OracleOnBoltFired` writes each
+/// as `CliLauncherFireProjectiles` makes it, the NPCs' and the server's
+/// relayed fire included). The first call starts the keeping.
+pub fn take_bolt_lines(weapons: &mut WeaponsFx, frame: u32) -> Vec<String> {
+    let made = weapons.records.replace(Vec::new()).unwrap_or_default();
+    made.iter()
+        .map(|b| crate::oracle::effects::bolt_line(frame, b))
+        .collect()
 }
 
 /// `CObject::get_angular_velocity`: with a body, its object-space angular
@@ -1246,4 +1254,47 @@ fn pos_and_velocity_one_barrel(
 /// An engine instance as the effects' `i32` index.
 fn engine_index(instance: neuron_core::scene::InstanceId) -> i32 {
     i32::try_from(instance.index()).unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use neuron_core::math::{Matrix, Vector};
+
+    use super::{BoltRecord, WeaponsFx, take_bolt_lines};
+
+    fn bolt(owner: u32) -> BoltRecord {
+        BoltRecord {
+            barrel: 1,
+            owner,
+            look: false,
+            position: Vector::new(1.0, 2.0, 3.0),
+            orientation: Matrix::IDENTITY,
+            velocity: Vector::ZERO,
+            denom: -1.0,
+        }
+    }
+
+    /// Every bolt is kept once the oracle has asked, and each comes out
+    /// once, at the frame it is taken with, in the order it was made.
+    #[test]
+    fn the_kept_bolts_come_out_once_at_their_frame() {
+        let mut weapons = WeaponsFx::default();
+        assert!(take_bolt_lines(&mut weapons, 1).is_empty());
+        assert!(
+            weapons.records.is_some(),
+            "the first call starts the keeping"
+        );
+        let records = weapons.records.as_mut().unwrap_or_else(|| unreachable!());
+        records.push(bolt(7));
+        records.push(bolt(9));
+        let lines = take_bolt_lines(&mut weapons, 12);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].starts_with(r#"{"frame":12,"rec":"bolt","barrel":1,"owner":7,"#),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[1].contains(r#""owner":9,"#), "{}", lines[1]);
+        assert!(take_bolt_lines(&mut weapons, 13).is_empty(), "taken once");
+    }
 }
