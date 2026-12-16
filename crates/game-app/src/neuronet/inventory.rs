@@ -1096,7 +1096,8 @@ impl NnInventory {
     /// `NN_Dealer::NN_Dealer`: the inventory's constructor, then the
     /// dealer's fields (trade mode 1). The base's feeling comes with the
     /// input; the single player's rank refresh and the multiplayer's
-    /// player-stats request are D1148's.
+    /// player-stats request are asked once the window has its input
+    /// ([`open_dealer`]).
     #[must_use]
     pub fn new_dealer() -> Self {
         Self {
@@ -5637,6 +5638,14 @@ pub fn open_dealer(
     let parent = ui.node(inventory).and_then(|n| n.parent());
     if let Some(dealer) = ui.create_by_class(Some(DEALER), DEALER, parent, &mut Payload::None) {
         set_input(ui, dealer, input);
+        // `NN_Dealer::NN_Dealer`'s tail: in single player the rank refresh
+        // (`HudMessageQueueRequestRankRefresh`), else the player-stats
+        // request (`IServer::RequestPlayerStats` with a zeroed block).
+        ui.request(if input.single_player {
+            crate::client::ClientRequest::RequestRankRefresh
+        } else {
+            crate::client::ClientRequest::RequestPlayerStats
+        });
         flags_and(ui, Some(dealer), 0xfc);
         if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
             i.dealer = Some(dealer);
@@ -5875,6 +5884,37 @@ mod tests {
             ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
             "the dealer hidden"
         );
+    }
+
+    /// `NN_Dealer::NN_Dealer`'s tail: opening a dealer asks for the rank
+    /// refresh in single player and for the player's statistics otherwise.
+    #[test]
+    fn opening_a_dealer_asks_for_the_rank_or_the_statistics() {
+        for single_player in [true, false] {
+            let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+            crate::neuronet::register(&mut ui.factory);
+            let mut bar = None;
+            super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+            let button = ui
+                .find_by_name(b"NNInventoryButton")
+                .expect("the bar's inventory button");
+            let input = InventoryInput {
+                single_player,
+                ..InventoryInput::default()
+            };
+            open_dealer(&mut ui, button, 1, 0, &input).expect("NN_Inventory");
+            let mut asked = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                    match *r {
+                        crate::client::ClientRequest::RequestRankRefresh => asked.push("rank"),
+                        crate::client::ClientRequest::RequestPlayerStats => asked.push("stats"),
+                        _ => {}
+                    }
+                }
+            });
+            assert_eq!(asked, [if single_player { "rank" } else { "stats" }]);
+        }
     }
 
     /// A commodity dealer's row click selects the row at the first row's
