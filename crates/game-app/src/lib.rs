@@ -713,6 +713,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         rand: &mut cx.core.location_parts.rand,
                         ship_packages: &mut cx.core.ship_packages,
                         panel_inputs: &cx.core.panel_inputs,
+                        panel_sources: &mut cx.core.panel_sources,
                     };
                     let mut serve =
                         |ui: &mut neuron_client::ui::tree::Ui,
