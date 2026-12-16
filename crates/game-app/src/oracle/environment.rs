@@ -507,6 +507,30 @@ pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> Strin
     j.finish()
 }
 
+/// The `clouds` record (D1724): one `[Clouds]` of the field controller as
+/// its draw leaves it ([`crate::environment::clouds::CloudsNote`]), as both
+/// clients write it.
+#[must_use]
+pub fn clouds_line(frame: u32, note: &crate::environment::clouds::CloudsNote) -> String {
+    let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "clouds")
+        .uint("zone", note.zone)
+        .int("index", count(note.index))
+        .bool("built", true)
+        .int("puffs", count(note.puffs))
+        .int("budget", note.budget)
+        .int("active", note.active)
+        .float("fade", note.fade)
+        .float("ahead", note.ahead)
+        .float_array("centre", &note.centre)
+        .float_array("pos", &note.pos)
+        .float_array("keys", &note.keys)
+        .int("hidden", count(note.hidden));
+    j.finish()
+}
+
 /// The port-only `bbdraw` record (D1724, PT42): one field's asteroid
 /// billboards in the frame ([`crate::environment::billboard_draw::BillboardNote`]):
 /// its zone, whether the block was placed, its texture (-1 before the

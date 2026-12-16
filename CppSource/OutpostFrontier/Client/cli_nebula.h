@@ -44,6 +44,9 @@ void NebulaCloudsRegenExcluded(FNebulaClouds* Clouds, void* ExclusionCtx);
 void NebulaCloudsUpdate(FNebulaClouds* Clouds, void* Camera, float Dt, float Visibility,
                         Exclusion::NebulaExclusionZoneMgr* ExclusionMgr);
 void NebulaCloudsDestroy(FNebulaClouds* Clouds, unsigned char Flags);
+// Oracle instrumentation (D1724): the "clouds" record of one [Clouds] of the
+// field controller as its draw leaves it.
+void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clouds, int Index);
 
 struct FNebulaCloudsListNode
 {

@@ -622,7 +622,12 @@ fn star_sys_asteroids<T>(
 /// system's far clip), each nebula's fog updated around the active camera
 /// with both options on. The frame's field controller is the draw's
 /// ([`select_draw_fields`]).
-fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
+fn star_sys_nebulae(
+    app: &mut SpaceApp,
+    world: &World,
+    rand: &mut neuron_core::rng::CrtRand,
+    dt: f32,
+) {
     let system = app.system;
     if app.nebulae.is_none() {
         let file = crate::star_system::system_file_path(world, system)
@@ -644,9 +649,12 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
         // The exteriors the system entry made (D1724), by zone.
         let exteriors = std::mem::take(&mut app.entry_exteriors);
         for n in app.nebulae.iter_mut().flatten() {
-            if let Some((_, x, files)) = exteriors.iter().find(|(z, _, _)| *z == n.zone.nickname) {
+            if let Some((_, x, files, clouds)) =
+                exteriors.iter().find(|(z, ..)| *z == n.zone.nickname)
+            {
                 n.exterior = Some(x.clone());
                 n.shape_files.clone_from(files);
+                n.clouds.clone_from(clouds);
             }
         }
     }
@@ -655,6 +663,10 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     };
     let p = camera.camera.world_pos;
     let (pos, cut) = ([p.x, p.y, p.z], camera.cut);
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: p,
+    };
     let options = app.field_options;
     let nebulae = app.nebulae.get_or_insert_with(Vec::new);
     if options.effects && options.nebula {
@@ -663,6 +675,7 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
         }
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
+            n.update_clouds(&transform, pos, rand);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).
@@ -711,6 +724,57 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
     });
 }
 
+/// `DrawScene`'s in-field `DrawCloudsPanels` (D1724) up to the puffs'
+/// geometry: with a field controller and the camera in its field
+/// (enclosure 1 or 2), each of its `[Clouds]`' `TexturePanelDrawClouds`
+/// head: placed afresh on the camera's cut (`RegenExcluded`, from the
+/// shared `rand`), then the shown puffs' depth keys, which the next update
+/// sorts by. The puffs are not drawn (D1724); the oracle's `clouds` record
+/// follows each. `cut` is the camera's cut as the draw began.
+pub fn draw_clouds(
+    app: &mut SpaceApp,
+    models: &mut dyn crate::space_scene::SceneModels,
+    cut: bool,
+    rand: &mut neuron_core::rng::CrtRand,
+) {
+    if app.fields.enclosure == 0 {
+        return;
+    }
+    let Some(index) = app.fields.controller else {
+        return;
+    };
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    let Some(n) = app.nebulae.as_mut().and_then(|v| v.get_mut(index)) else {
+        return;
+    };
+    let zone_id = n.zone.nickname;
+    for (i, c) in n.clouds.iter_mut().enumerate() {
+        // `+0x28`, the first `puff_shape` the shape database found.
+        let has_shape = c
+            .params
+            .puff_shapes
+            .iter()
+            .any(|s| models.nebula_shape(s).is_some());
+        c.draw_keys(
+            &transform,
+            cut,
+            has_shape,
+            &n.zone,
+            n.exclusions.as_ref(),
+            rand,
+        );
+        if let Some(notes) = app.effects.cloud_notes.as_mut() {
+            notes.push(c.note(zone_id, i));
+        }
+    }
+}
+
 /// `G_SpaceColor`'s initial value.
 pub const SPACE_COLOR: [u8; 3] = [0, 0, 0x40];
 
@@ -735,16 +799,10 @@ pub fn next_clear_color(app: &mut SpaceApp) -> [u8; 3] {
 
 /// The exteriors of the nebulae the system entry made (D1724): by zone,
 /// each nebula's placed bolt anchors, `[Exterior]` and base alpha, with its
-/// shape files; the space state attaches them to its nebulae as it makes
-/// them.
+/// shape files and its clouds; the space state attaches them to its
+/// nebulae as it makes them.
 #[must_use]
-pub fn entry_exteriors(
-    fields: &crate::environment::entry::EntryFields,
-) -> Vec<(
-    u32,
-    crate::environment::exterior::NebulaExterior,
-    Vec<Vec<u8>>,
-)> {
+pub fn entry_exteriors(fields: &crate::environment::entry::EntryFields) -> Vec<EntryExterior> {
     fields
         .nebulae
         .iter()
@@ -757,10 +815,20 @@ pub fn entry_exteriors(
                     n.base_alpha,
                 ),
                 n.shape_files.clone(),
+                n.clouds.clone(),
             )
         })
         .collect()
 }
+
+/// A nebula's exterior, shape files and clouds as the system entry made
+/// them, by zone id ([`entry_exteriors`]).
+pub type EntryExterior = (
+    u32,
+    crate::environment::exterior::NebulaExterior,
+    Vec<Vec<u8>>,
+    Vec<crate::environment::clouds::NebulaClouds>,
+);
 
 /// The nebulae's exterior shapes (D1724): each nebula file's
 /// `[TexturePanels]` shapes loaded once (`FNebulaEffect::Load`'s shape
@@ -1373,11 +1441,7 @@ pub struct SpaceApp {
     pub nebulae: Option<Vec<SpaceNebula>>,
     /// The nebulae's exteriors the system entry made (zone id, exterior,
     /// shape files), attached to [`SpaceApp::nebulae`] when they are made.
-    pub entry_exteriors: Vec<(
-        u32,
-        crate::environment::exterior::NebulaExterior,
-        Vec<Vec<u8>>,
-    )>,
+    pub entry_exteriors: Vec<EntryExterior>,
     /// The nebula shape files the engine has loaded.
     pub nebula_shape_files: std::collections::BTreeSet<Vec<u8>>,
     /// The space dust around the camera (`space_dust.cpp`), its system
@@ -2044,7 +2108,7 @@ where
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
-        star_sys_nebulae(app, world, dt);
+        star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {

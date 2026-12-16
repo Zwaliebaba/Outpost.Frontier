@@ -5735,14 +5735,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             app.scene.record = core.oracle.is_some();
             app.scene.envmap_slot = core.preferences.perf.envmap_slot();
             let fields = &mut core.entry_fields;
+            // The clouds' cut draws from the shared `rand` after the
+            // billboards', as `DrawCloudsPanels` follows `CliAsteroidTickFields`.
+            // The camera's cut as the draw begins (`update_scene` ends
+            // the draw pass, which lowers it).
+            let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+            let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
                     app.effects.billboard_fans.clear();
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });
+            link.receiver.objects.rand = rng;
             // The port-only `playership` record of the space entry's
             // player ship creation.
             if let Some(note) = link.receiver.player.ship_note.take()
