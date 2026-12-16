@@ -4697,6 +4697,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut *core.now,
             &mut |now| loading_screen.refresh(interface, now),
         );
+        // PT81 (owner, 2026-12-16; D1442): the player's saved Turn
+        // Sensitivity on the launched ship's behaviour manager. The
+        // reference applies the option only when it changes, so each launch
+        // flies at the manager's default 0.75 until then.
+        if let (Some(value), Some(session)) = (
+            core.preferences.perf.saved_turn_sensitivity(),
+            core.session.as_deref_mut(),
+        ) && let Some(ship) = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+        {
+            session.world().set_turn_sensitivity(ship, value);
+        }
         // The entry's file records: `GateTunnelIniLoad`'s `gatetunnel` (each
         // entry loads the tunnels), then each asteroid field's and nebula's
         // file in the system file's order.

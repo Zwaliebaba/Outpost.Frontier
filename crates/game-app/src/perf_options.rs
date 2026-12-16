@@ -29,7 +29,7 @@
 //! | `gamma_ramp` | `G_RenderGamma`, `RenderMgrApplyGamma` | applied at start-up and on change |
 //! | `DitherControl` | `G_bRenderDither`, read for a 16-bit back buffer only | not applicable: the port's back buffer is 32-bit (dithering off, D455) |
 //! | `MipFilterControlCallback` | `G_RenderMipFilter = 1` whatever the value | equivalent: the frame sets stage 0's mip filter to 1 |
-//! | `TurnSensitivity` | the player's ship's manager (`set_turn_sensitivity`), when there is one | applied on change, to the player's ship's manager |
+//! | `TurnSensitivity` | the player's ship's manager (`set_turn_sensitivity`), when there is one | applied on change, to the player's ship's manager; a saved value also at each launch (PT81, D1442) |
 //! | `generic_effect_perf` | `G_GenericEffectPerf = 1 - value` | applied at entry and on change (the effects' walk) |
 //! | `Nebula`, `Asteroids` | the fields' detail | applied at entry and on change (the fields' next build) |
 //! | `SunEffect` | the suns' effect quality | applied at entry and on change |
@@ -127,6 +127,9 @@ pub const OPTIONS: [(&[u8], u32); OPTION_COUNT] = [
 pub struct PerfOption {
     pub value: f32,
     pub applied: f32,
+    /// The value is the player's: read from a current PerfOptions.ini, or
+    /// set since (the port's own field, for PT81's Turn Sensitivity).
+    pub saved: bool,
 }
 
 impl Default for PerfOption {
@@ -134,6 +137,7 @@ impl Default for PerfOption {
         PerfOption {
             value: 0.0,
             applied: -1.0,
+            saved: false,
         }
     }
 }
@@ -257,6 +261,7 @@ impl PerfOptions {
     pub fn set_value(&mut self, index: usize, value: f32) -> bool {
         let option = &mut self.options[index];
         option.value = value;
+        option.saved = true;
         #[allow(clippy::float_cmp)]
         if option.applied == option.value {
             return false;
@@ -316,6 +321,7 @@ impl PerfOptions {
         let mut version_ok = false;
         let mut expected = 0;
         let mut parsed = 0;
+        let mut read: Vec<usize> = Vec::new();
         if reader.read_header() {
             loop {
                 if reader.is_header(b"PerfVersion") {
@@ -361,6 +367,7 @@ impl PerfOptions {
                                 parsed += 1;
                                 if value >= 0.0 {
                                     self.options[index].value = value;
+                                    read.push(index);
                                     ok = version_ok;
                                 } else {
                                     ok = false;
@@ -401,7 +408,23 @@ impl PerfOptions {
             }
         }
         reader.close();
+        if ok {
+            for index in read {
+                self.options[index].saved = true;
+            }
+        }
         ok.then(|| self.apply_changed())
+    }
+
+    /// PT81 (owner, 2026-12-16; a deliberate divergence): the player's
+    /// saved Turn Sensitivity, which the port applies to the player's ship
+    /// at its launch; none when the option is not the player's (a
+    /// PerfOptions.ini without it, as the oracle's stub, keeps the
+    /// reference's default factor).
+    #[must_use]
+    pub fn saved_turn_sensitivity(&self) -> Option<f32> {
+        let option = &self.options[Self::find(b"TurnSensitivity")?];
+        (option.saved && option.applied >= 0.0).then_some(option.applied)
     }
 
     /// `SavePerfOptions`: the file's text, with the C++'s text-mode line
@@ -520,6 +543,35 @@ mod tests {
         assert!(applied.contains(&index));
         assert_eq!(perf.options[index].applied, 0.0);
         assert!(perf.skip_machine_warnings);
+    }
+
+    /// PT81 (D1442): only a Turn Sensitivity the player saved is applied at
+    /// the launch. The oracle's stub has none, so its runs keep the
+    /// reference's default; a file that lists it, or an Options change,
+    /// makes it the player's.
+    #[test]
+    fn only_a_saved_turn_sensitivity_is_the_players() {
+        let mut stub = PerfOptions::default();
+        stub.load(
+            Some(b"[PerfVersion]\nversion=5\nSkipMachineWarnings=TRUE\n".to_vec()),
+            None,
+        )
+        .expect("the stub is current");
+        assert_eq!(stub.saved_turn_sensitivity(), None);
+        let index = PerfOptions::find(b"TurnSensitivity").expect("the option");
+        assert!(stub.set_value(index, 0.25));
+        assert_eq!(stub.saved_turn_sensitivity(), Some(0.25));
+
+        let mut saved = PerfOptions::default();
+        let mut text = format!(
+            "[PerfVersion]\nversion={VERSION}\n[PerfCount]\ncount={}\n[PerfOptions]\n",
+            OPTIONS.len()
+        );
+        for (name, _) in OPTIONS {
+            text.push_str(&format!("{} = 0.00\n", String::from_utf8_lossy(name)));
+        }
+        saved.load(Some(text.into_bytes()), None).expect("current");
+        assert_eq!(saved.saved_turn_sensitivity(), Some(0.0));
     }
 
     #[test]
