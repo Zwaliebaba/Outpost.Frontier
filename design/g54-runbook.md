@@ -72,7 +72,7 @@ The script:
    the port's and the difference side by side. In the difference, grey is the
    error times 8 and red marks a pixel that does not match. The report names
    the options both clients ran with. Under its table it gives the main
-   menu's button strips (D2033) and, for each scene that fails by less than
+   menu's button strips and, for each scene that fails by less than
    5 % of its pixels, its ten worst 64-pixel tiles: the pixels off in each
    and the mean difference per colour, port minus C++.
 

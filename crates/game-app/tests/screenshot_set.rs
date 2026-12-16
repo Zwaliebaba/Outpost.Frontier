@@ -348,7 +348,7 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                 }
                 if s.name == "main-menu" {
                     let lines = main_menu_regions(&c, &p);
-                    report.push_str("\nmain-menu's regions (D2033):\n\n");
+                    report.push_str("\nmain-menu's regions:\n\n");
                     for line in &lines {
                         println!("{line}");
                         let _ = writeln!(report, "- {line}");
