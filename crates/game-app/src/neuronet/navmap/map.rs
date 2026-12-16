@@ -126,7 +126,7 @@ pub const ZOOM_SECONDS: f32 = 1.5;
 /// `kNavMapZoomedDistance`: the zoomed distance per unit of `MapExtentX`.
 const ZOOMED_DISTANCE: f64 = 0.116_279_069_767_441_86;
 /// `kNavMapZoomedMeshScale` (5/43 as a float) and `kNavMapFlatMeshScale`.
-const ZOOMED_MESH_SCALE: f32 = 0.116_279_065_608_978_27;
+const ZOOMED_MESH_SCALE: f32 = 0.116_279_066;
 const FLAT_MESH_SCALE: f32 = 1.5;
 
 /// `ClientMeshHolderSetColor` (and `NavMapTintFromPalette`): the bytes
