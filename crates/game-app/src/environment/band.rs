@@ -364,7 +364,8 @@ impl BandRing {
         };
         // `(float(byte) * 0.003921569f + increase) * tint`, kept on the FPU
         // and stored once (li01's red byte 30 with an increase of 20 gives
-        // 0x3e48c8c9, Jersey's band in run 49782612570, PT42).
+        // 0x3e48c8c9, Jersey's band in run 49782612570, PT42). A band the
+        // reference bakes inside its draw does it in 24 bits (D11).
         let amb = [0, 1, 2].map(|i| {
             r((e(f32::from(lights.ambient[i])) * e(0.003_921_569_f32)
                 + e(self.ambient_increase[i]))
