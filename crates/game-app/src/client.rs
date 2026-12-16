@@ -1619,6 +1619,10 @@ pub enum ClientRequest {
     /// The navigation map's `InitialShow` opened on this system (0: the map
     /// closed), which consumes a request for it.
     NavMapShows(u32),
+    /// The navigation map's base list (`BuildBaseList`): every visited
+    /// system's visited bases with a listed name, read from the system
+    /// files and handed to the map ([`crate::neuronet::navmap::set_base_list`]).
+    NavMapBaseList(NodeId),
     /// The navigation map's info card's goods (`NnHelpAppendBaseGoods`):
     /// the base's market drawn and the sections handed to the map
     /// ([`crate::neuronet::navmap::set_info_goods`]).
@@ -1843,6 +1847,55 @@ impl RequestParts<'_> {
                 .find(|o| neuron_core::id::create_id(&o.nickname) == id)
                 .map(|o| (system, Some([o.pos.x, o.pos.y, o.pos.z])))
         })
+    }
+
+    /// `BuildBaseList`'s reads: each system in id order whose visit bit 0
+    /// is set (the visit map's flags joined to its own), its name, and its
+    /// `[Object]`s with a base, their visit map's flags joined to their
+    /// own; empty without the data.
+    fn navmap_base_list(&self, ui: &Ui) -> crate::neuronet::navmap::NavMapBaseList {
+        let Some(world) = self.session.as_deref().map(|s| s.world_ref()) else {
+            return crate::neuronet::navmap::NavMapBaseList::default();
+        };
+        let data = world.data();
+        let source = world.data_source();
+        let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+        let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+        let catalogs = ui.catalogs.clone();
+        let name = |ids: i32| {
+            crate::neuronet::arrival_text::ids_text(
+                catalogs.as_deref(),
+                ids.cast_unsigned(),
+                0x1000,
+            )
+        };
+        let systems: Vec<crate::neuronet::navmap::BaseListSystem> = data
+            .universe
+            .systems
+            .iter()
+            .filter(|(id, sys)| (flags(**id) | sys.visit) & 1 != 0)
+            .map(|(&id, sys)| crate::neuronet::navmap::BaseListSystem {
+                id,
+                name: name(sys.strid_name),
+                bases: source.map_or_else(Vec::new, |source| {
+                    data.universe
+                        .system_objects(
+                            source,
+                            sys,
+                            &data.strings,
+                            &mut game_sim::data::Reports::default(),
+                        )
+                        .into_iter()
+                        .filter(|o| o.base != 0)
+                        .map(|o| {
+                            let visit = flags(neuron_core::id::create_id(&o.nickname)) | o.visit;
+                            ([o.pos.x, o.pos.y, o.pos.z], o.ids_name, visit)
+                        })
+                        .collect()
+                }),
+            })
+            .collect();
+        crate::neuronet::navmap::build_base_list(&systems, &name)
     }
 
     /// `NN_CommodityByBase::Create(arch_id)`: the commodity's name ids and
@@ -2245,6 +2298,10 @@ impl RequestParts<'_> {
                 };
                 let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
                 crate::neuronet::help::set_goods(ui, window, sections);
+            }
+            ClientRequest::NavMapBaseList(window) => {
+                let list = self.navmap_base_list(ui);
+                crate::neuronet::navmap::set_base_list(ui, window, list);
             }
             ClientRequest::NavMapInfoGoods {
                 window,
