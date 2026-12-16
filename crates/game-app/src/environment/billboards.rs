@@ -537,7 +537,11 @@ mod tests {
         b.right = face_camera(&mut b.up, [0.0, 0.0, -1.0]);
         b.place_and_fade([0.0; 3], &ident, true, true, None, None, &mut rand);
         assert!(b.rocks.iter().all(|r| r.visible), "no zone, no exclusion");
-        let opaque = b.rocks.iter().filter(|r| !(r.alpha < 1.0)).count();
+        let opaque = b
+            .rocks
+            .iter()
+            .filter(|r| r.alpha.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less))
+            .count();
         let faded = b
             .rocks
             .iter()

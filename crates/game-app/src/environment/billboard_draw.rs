@@ -17,7 +17,7 @@ const LIGHT_SIDE_OFFSET: f32 = 1.0;
 /// `kLightWrap`.
 const LIGHT_WRAP: f32 = 0.5;
 /// 1/255 as the reference stores it.
-const INV_255: f32 = 0.003_921_568_859_368_563;
+const INV_255: f32 = 0.003_921_569;
 /// A rock below this alpha is not drawn.
 const MIN_ALPHA: f32 = 0.02;
 
@@ -146,7 +146,8 @@ fn accumulate(out: &mut [f32; 3], forward: [f32; 3], side: [f32; 3], light: &Lig
 
 fn clamp_one(v: &mut [f32; 3]) {
     for c in v.iter_mut() {
-        if !(*c < 1.0) {
+        // Not below 1 (NaN included) is 1.
+        if (*c).partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) {
             *c = 1.0;
         }
     }
@@ -282,7 +283,7 @@ pub fn emit_rock(
         (up_scaled, right_scaled)
     };
     if rock.negate_apex {
-        b = b.map(|c| r(e(c) * -1.0));
+        b = b.map(|c| -c);
     }
     let p = rock.pos;
     let low = [0, 1, 2].map(|i| r(e(p[i]) - e(a[i])));
@@ -326,7 +327,7 @@ pub fn emit(
         colors.corners[pick_corner(i32::from(flip_u0) + i32::from(rock.flip_v) * 2)]
     };
     for rock in block.rocks.iter().filter(|r| r.visible) {
-        if !(rock.alpha < 1.0) {
+        if rock.alpha.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) {
             list.opaque.push(emit_rock(
                 rock,
                 right,
