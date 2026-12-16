@@ -110,7 +110,10 @@ port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-
 # transition scripts play), Juni clicked by her bar fidget after the entry scene with its pop-up
 # closed; every dump's tree is compared, the last ends the session comparison.
 port-o3    juni_after_entry.txt   o3   click-900  base,bar-scene,popup-closed,click-30,click-120,click-900  fade
-port-sn1   scan_notice.txt        sn1  space  -  fade
+# port-sn1 is D2023's comparison (P5.11): a police patrol's cargo scan opens the scan notice at
+# f543 in the C++ run (scan-552 to scan-1092) and its scanner's turning hostile at f1124 closes it
+# (gone by scan-1392), the window's own scanner test; the four scan dumps' trees are judged.
+port-sn1   scan_notice.txt        sn1  space  space,scan-552,scan-792,scan-1092,scan-1392  fade
 #
 # port-ng1 is NEW GAME's opening scene to the first base (new_game_opening.txt, PT9), a shot every
 # 120 frames: judged to the main menu, as port-bp1 is; its opening dumps are printed by
