@@ -466,8 +466,14 @@ pub enum PsysCommand {
     Bind { serial: u32, nickname: Vec<u8> },
     /// `Start`: with a visual effect, its particle effect made.
     Start { serial: u32 },
-    /// `Tick`'s transform (`IFxEffect::Slot3(1, xform)`).
-    Place { serial: u32, xform: [f32; 12] },
+    /// `Tick(ms)`: the effect placed at the kept transform
+    /// (`IFxEffect::Slot3(1, xform)`), then composed and updated by `dt`,
+    /// the tick's milliseconds over 1000 (`Slot7(dt)`, `Slot8(dt)`).
+    Tick {
+        serial: u32,
+        xform: [f32; 12],
+        dt: f32,
+    },
     /// `SetSparam`'s outer time (`Slot6`).
     Sparam { serial: u32, value: f32 },
     /// `StopEffect`: the particle effect destroyed.
@@ -2056,15 +2062,19 @@ impl EntityControls for Controls {
             }
         });
     }
-    /// `Tick(ms)`: the effect placed through slot 1 at the kept transform
-    /// (its update, slots 7 and 8 with the tick's time, is the client
-    /// frame's, D1705).
-    fn psys_tick(&mut self, _delta_ms: i32) {
+    /// `Tick(ms)`: the effect placed through slot 1 at the kept transform,
+    /// then composed and updated with the tick's time
+    /// (`FSceneScriptPsys::Tick`: `Dt = DeltaMs * 0.001`). The scene ticks
+    /// its entities before its events move and attach them, so an effect
+    /// emits from the transform its last attach left.
+    fn psys_tick(&mut self, delta_ms: i32) {
+        let dt = (f64::from(delta_ms) * 0.001) as f32;
         self.with(|c, _| {
             if let ComponentKind::Psys(p) = &c.kind {
-                p.push(PsysCommand::Place {
+                p.push(PsysCommand::Tick {
                     serial: p.serial,
                     xform: p.local,
+                    dt,
                 });
             }
         });
@@ -2901,6 +2911,62 @@ mod tests {
         let mut plain = ScriptSound::new(b"amb_bar", false, sounds);
         plain.resolve_voice(9, None, &mut bgcs, &mut || 0);
         assert_eq!(plain.voice_line, None);
+    }
+
+    /// `FSceneScriptPsys::Tick`: each entity update places the effect at
+    /// the transform kept when it ran and steps it by that update's time,
+    /// so a tick before the events moves it emits from where the last
+    /// attach left it, and the closing zero step only places it at the new
+    /// one. The commands keep that order.
+    #[test]
+    fn a_script_particle_system_ticks_at_its_kept_transform_in_order() {
+        let queue: SharedPsys = Rc::default();
+        let psys = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"FX_engine_fire_1".to_vec()),
+            entity_type: entity::PSYS,
+            reference: false,
+            kind: ComponentKind::Psys(Box::new(ScriptPsys::bind(
+                b"gf_li_smallengine02_fire",
+                queue.clone(),
+            ))),
+        }));
+        let serial = match &psys.borrow().kind {
+            ComponentKind::Psys(p) => p.serial,
+            _ => unreachable!(),
+        };
+        let mut controls = Controls {
+            component: psys,
+            pool: Rc::default(),
+            spawned: None,
+        };
+        queue.borrow_mut().clear();
+        // The entity update with the frame's 33 ms, then the attach event
+        // moving it, then the closing update with no time.
+        controls.psys_tick(33);
+        controls.set_position([4.0, 5.0, 6.0]);
+        controls.psys_tick(0);
+        let mut before = [0.0; 12];
+        before[0] = 1.0;
+        before[4] = 1.0;
+        before[8] = 1.0;
+        let mut after = before;
+        after[9..].copy_from_slice(&[4.0, 5.0, 6.0]);
+        assert_eq!(
+            *queue.borrow(),
+            [
+                PsysCommand::Tick {
+                    serial,
+                    xform: before,
+                    dt: (33.0f64 * 0.001) as f32,
+                },
+                PsysCommand::Tick {
+                    serial,
+                    xform: after,
+                    dt: 0.0,
+                },
+            ]
+        );
     }
 
     #[test]
