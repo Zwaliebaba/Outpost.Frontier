@@ -92,7 +92,26 @@ pub struct BillboardBlock {
     /// The rocks were placed this frame (`BillboardDraw` ran past its
     /// gates).
     pub placed: bool,
+    /// Which of `BillboardDraw`'s gates the last placement stopped at, for
+    /// the port-only `bbdraw` record: [`GATE_PLACED`] when it ran.
+    pub gate: u8,
+    /// The camera's distance from the zone's centre at the last
+    /// placement (-1 without the zone), for the same record.
+    pub zone_distance: f32,
 }
+
+/// The rocks were placed.
+pub const GATE_PLACED: u8 = 0;
+/// `ASTEROIDS` is off.
+pub const GATE_ASTEROIDS_OFF: u8 = 1;
+/// `ASTEROID_EXT` is 1 or less.
+pub const GATE_ASTEROID_EXT: u8 = 2;
+/// `[EFFECTS]` is off.
+pub const GATE_EFFECTS_OFF: u8 = 3;
+/// The camera is not near the field's zone (`BillboardNearCamera`).
+pub const GATE_FAR: u8 = 4;
+/// No placement ran (no camera, no world, or the jump tunnel).
+pub const GATE_NOT_RUN: u8 = 5;
 
 /// `BillboardSetQuality`'s scalars for the asteroid detail `detail`.
 #[must_use]
@@ -122,6 +141,8 @@ impl BillboardBlock {
             right: [1.0, 0.0, 0.0],
             texture: None,
             placed: false,
+            gate: GATE_NOT_RUN,
+            zone_distance: -1.0,
         }
     }
 

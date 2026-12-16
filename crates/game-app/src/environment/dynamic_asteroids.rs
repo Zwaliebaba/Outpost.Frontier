@@ -458,6 +458,11 @@ pub fn place_billboards(
     for field in fields.iter_mut() {
         if let Some(block) = field.billboards.as_mut() {
             block.placed = false;
+            block.gate = if options.asteroids {
+                super::billboards::GATE_NOT_RUN
+            } else {
+                super::billboards::GATE_ASTEROIDS_OFF
+            };
         }
     }
     if !options.asteroids {
@@ -468,10 +473,25 @@ pub fn place_billboards(
         let Some(block) = field.billboards.as_mut() else {
             continue;
         };
-        if options.asteroid_ext <= 1
-            || !options.effects
-            || !block.near_camera(zone.as_ref(), frame.camera_pos)
-        {
+        block.zone_distance = zone.as_ref().map_or(-1.0, |z| {
+            let d = [z.pos.x, z.pos.y, z.pos.z]
+                .iter()
+                .zip(frame.camera_pos)
+                .map(|(c, p)| f64::from(p) - f64::from(*c))
+                .map(|d| d * d)
+                .sum::<f64>();
+            d.sqrt() as f32
+        });
+        if options.asteroid_ext <= 1 {
+            block.gate = super::billboards::GATE_ASTEROID_EXT;
+            continue;
+        }
+        if !options.effects {
+            block.gate = super::billboards::GATE_EFFECTS_OFF;
+            continue;
+        }
+        if !block.near_camera(zone.as_ref(), frame.camera_pos) {
+            block.gate = super::billboards::GATE_FAR;
             continue;
         }
         let has_shape = block.params.shape.is_some();
@@ -490,5 +510,6 @@ pub fn place_billboards(
             rand,
         );
         block.placed = true;
+        block.gate = super::billboards::GATE_PLACED;
     }
 }

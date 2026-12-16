@@ -498,6 +498,8 @@ pub fn billboard_draw_line(
         .str("rec", "bbdraw")
         .uint("zone", note.zone)
         .bool("placed", note.placed)
+        .uint("gate", u32::from(note.gate))
+        .float("distance", note.distance)
         .int("texture", texture)
         .uint("rocks", u32::try_from(note.rocks).unwrap_or(u32::MAX))
         .uint("visible", u32::try_from(note.visible).unwrap_or(u32::MAX))
@@ -707,6 +709,8 @@ mod tests {
         let note = crate::environment::billboard_draw::BillboardNote {
             zone: 7,
             placed: true,
+            gate: 0,
+            distance: 10.0,
             texture: Some(None),
             rocks: 30,
             visible: 12,
@@ -720,7 +724,7 @@ mod tests {
         let line = billboard_draw_line(3, &note);
         assert!(
             line.starts_with(
-                r#"{"frame":3,"rec":"bbdraw","zone":7,"placed":true,"texture":-2,"rocks":30,"visible":12,"opaque":0,"blended":0,"lit":true,"lights":1,"center":["#
+                r#"{"frame":3,"rec":"bbdraw","zone":7,"placed":true,"gate":0,"distance":"41200000","texture":-2,"rocks":30,"visible":12,"opaque":0,"blended":0,"lit":true,"lights":1,"center":["#
             ),
             "{line}"
         );

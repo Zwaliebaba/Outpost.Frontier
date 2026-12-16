@@ -361,6 +361,10 @@ pub fn emit(
 pub struct BillboardNote {
     pub zone: u32,
     pub placed: bool,
+    /// The placement's gate ([`super::billboards::GATE_PLACED`] and on).
+    pub gate: u8,
+    /// The camera's distance from the zone's centre.
+    pub distance: f32,
     pub texture: Option<Option<u32>>,
     pub rocks: usize,
     pub visible: usize,

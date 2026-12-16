@@ -848,6 +848,8 @@ pub fn billboard_fans(
         let mut note = billboard_draw::BillboardNote {
             zone: field.zone,
             placed: block.placed,
+            gate: block.gate,
+            distance: block.zone_distance,
             texture: block.texture,
             rocks: block.rocks.len(),
             visible: block.rocks.iter().filter(|r| r.visible).count(),
