@@ -664,6 +664,49 @@ fn a_focus_request_gives_the_map_the_requested_systems_objects() {
     );
 }
 
+/// The map's universe: every system in id order with its position, names
+/// and connections, and the visit map's flags of each system and then of
+/// each connection's object.
+#[test]
+fn the_map_reads_the_universes_systems_and_their_visits() {
+    use game_sim::data::universe::Connection;
+    let (mut data, files) = world();
+    let home = create_id(SYSTEM);
+    let gate = create_id(b"li01_to_li02");
+    data.universe
+        .systems
+        .get_mut(&home)
+        .unwrap()
+        .connections
+        .push(Connection {
+            goto_system: 7,
+            object: gate,
+            object_id: gate,
+            pos: Vector::default(),
+            visit: 0,
+            gate_type: Default::default(),
+        });
+    data.universe.systems.get_mut(&home).unwrap().pos = Vector::new(3.0, 4.0, 0.0);
+    let (mut player, market) = (player(), market());
+    player.visited.insert(home, 1);
+    player.visited.insert(gate, 1);
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    let universe = inputs.navmap.universe.clone().expect("the universe");
+    let ids: Vec<u32> = universe.systems.iter().map(|s| s.id).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted, "in id order");
+    let system = universe.system(home).unwrap();
+    assert_eq!(system.pos, [3.0, 4.0]);
+    assert_eq!(system.connections, [(7, gate, 0)]);
+    let index = ids.iter().position(|&id| id == home).unwrap();
+    assert_eq!(inputs.navmap.universe_visits[index], 1);
+    assert_eq!(*inputs.navmap.universe_visits.last().unwrap(), 1);
+    assert_eq!(inputs.navmap.universe_visits.len(), ids.len() + 1);
+}
+
 /// A ship package's addons as rows: the count, health and equipped bit as
 /// the list gives them, an internal item in the cargo bay (no hardpoint)
 /// and a mounted one on its hardpoint.

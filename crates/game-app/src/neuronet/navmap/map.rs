@@ -103,6 +103,10 @@ pub(super) struct Item {
     /// `Id`, `Visit`.
     pub id: u32,
     pub visit: u8,
+    /// `RestSize`, `PulsePhase`, `PulseRate`: a star's pulse.
+    pub rest_size: f32,
+    pub pulse_phase: f32,
+    pub pulse_rate: f32,
 }
 
 /// A palette word's bytes R, G, B, A.
@@ -243,6 +247,13 @@ pub(super) struct MapState {
     label_rects: Vec<labels::LabelRect>,
     /// `Field_0x3c8`'s z: the window's depth, the labels'.
     pub label_depth: f32,
+    /// `JumpLinks`: the universe view's links between stars.
+    pub jump_links: Vec<universe::JumpLink>,
+    /// `PulseTimer`, `PulseIndex`: the star that pulses next.
+    pulse_timer: f32,
+    pulse_index: i32,
+    /// The map's `rand()` (the reference's is the client's).
+    rng: neuron_core::rng::CrtRand,
 }
 
 impl Default for MapState {
@@ -291,6 +302,10 @@ impl Default for MapState {
             shapes: None,
             label_rects: Vec::new(),
             label_depth: 0.0,
+            jump_links: Vec::new(),
+            pulse_timer: 0.0,
+            pulse_index: 0,
+            rng: neuron_core::rng::CrtRand::default(),
         }
     }
 }
@@ -497,6 +512,9 @@ impl MapState {
             system: 0,
             id,
             visit,
+            rest_size: size,
+            pulse_phase: 0.0,
+            pulse_rate: 0.0,
         });
         Some(self.items.len() - 1)
     }
@@ -507,15 +525,16 @@ impl MapState {
     /// at its scaled position, with its radius, its companion's shape, its
     /// names, its heading (moons and planets face the system's centre), its
     /// id and its visit byte; a sun's alpha is 0.99. None for no system or
-    /// a hidden one. The rings' lanes and the zones are the follow-ups'.
-    pub fn build_system_items(&mut self, ui: &mut Ui, input: &NavMapInput) {
+    /// a hidden one (`hidden`: the open system is one of the four the map
+    /// never names). The rings' lanes and the zones are the follow-ups'.
+    pub fn build_system_items(&mut self, ui: &mut Ui, input: &NavMapInput, hidden: bool) {
         self.map_extent_x = SYSTEM_EXTENT;
         self.map_extent_z = SYSTEM_EXTENT;
         let Some(system) = input.system.clone() else {
             return;
         };
         self.system_scale = system.nav_map_scale;
-        if input.player_system_hidden {
+        if hidden {
             return;
         }
         for object in &system.objects {
@@ -633,13 +652,14 @@ impl MapState {
     }
 
     /// `AddPlayerMarker`: the player's marker at `PlayerMapPosition`
-    /// (hidden when another system is open), then the ten digit meshes,
-    /// tinted with the pulse amber and scaled to 0.6.
+    /// (its pulse phase -1; hidden when another system is open), then the
+    /// ten digit meshes, tinted with the pulse amber and scaled to 0.6.
     pub fn add_player_marker(
         &mut self,
         ui: &mut Ui,
         input: &NavMapInput,
         place: &PlayerPlace,
+        view_mode: i32,
         current_system: u32,
     ) {
         let (pos, heading) = self.player_map_position(place);
@@ -655,10 +675,11 @@ impl MapState {
             0,
             0,
         );
-        if let Some(index) = self.player_item
-            && current_system != input.player_system
-        {
-            self.items[index].shown = false;
+        if let Some(index) = self.player_item {
+            self.items[index].pulse_phase = -1.0;
+            if view_mode != 0 && current_system != input.player_system {
+                self.items[index].shown = false;
+            }
         }
         self.digits = (0..10)
             .map(|index| {
@@ -809,8 +830,10 @@ impl MapState {
     /// within the extents; its size (the markers' shrinking with the zoom,
     /// the rest by `SystemScale`, a sun's by 1.2 more), its heading about z,
     /// and the visit map's flags joined to an object's visit byte, whose bit
-    /// 0 shows it. The transitions' size blend is theirs (D1170).
-    pub fn place_items(&mut self, ui: &mut Ui, visits: &dyn Fn(u32) -> u8) {
+    /// 0 shows it. During a zoom (`zooming`: a transition that is not a
+    /// view switch) the markers' size runs from the start distance's to
+    /// the end one's by the ease.
+    pub fn place_items(&mut self, ui: &mut Ui, visits: &dyn Fn(u32) -> u8, zooming: bool) {
         let zoom = f64::from(self.zoom_scale);
         let size = self.map_size;
         let zoom_less_1 = (zoom - 1.0) as f32;
@@ -893,8 +916,22 @@ impl MapState {
             let place_y = (f64::from(origin_y) + (1.0 - v) * f64::from(frame_y)) as f32;
             let mut size = f64::from(item.size);
             if matches!(kind, 2..=4) {
-                let half = (zoom * 0.5).max(1.0);
-                size /= half;
+                if zooming {
+                    // During a zoom, from the start distance's size to the
+                    // end one's.
+                    let ext = f64::from(self.map_extent_x);
+                    let half_from = (ext / f64::from(self.zoom_distance) * 0.5).max(1.0);
+                    let size_from = size / half_from;
+                    let half_to = (ext
+                        / (f64::from(self.transition_delta[2]) + f64::from(self.zoom_distance))
+                        * 0.5)
+                        .max(1.0);
+                    size =
+                        (size / half_to - size_from) * f64::from(self.transition_ease) + size_from;
+                } else {
+                    let half = (zoom * 0.5).max(1.0);
+                    size /= half;
+                }
             } else {
                 size *= f64::from(self.system_scale);
             }
@@ -1034,7 +1071,9 @@ impl MapState {
             for mesh in meshes.into_iter().flatten().flatten() {
                 host.submit_mesh(mesh, MeshPass::Render { flags: MAP_FLAGS });
             }
-            if view_mode != 0 {
+            if view_mode == 0 {
+                self.draw_jump_links(host);
+            } else {
                 self.draw_lanes(ui, host);
             }
             if host.game_option(OPT_MAP_MARKERS) != 0 {
@@ -1152,6 +1191,7 @@ impl MapState {
 
 mod labels;
 mod lanes;
+mod universe;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
