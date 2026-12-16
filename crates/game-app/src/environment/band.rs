@@ -25,9 +25,10 @@ fn ftrunc(v: f64) -> i32 {
     trunc_to_i32(e(r(v)))
 }
 
-/// `1.0f / sqrtf(x)`: the root of the stored sum, its reciprocal stored.
+/// `1.0f / sqrtf(x)`: the root of the stored sum, stored as `sqrtf`
+/// returns it, then its reciprocal stored.
 fn inv_sqrtf(sum: f64) -> f32 {
-    r(1.0 / e(r(sum)).sqrt())
+    r(1.0 / e(r(e(r(sum)).sqrt())))
 }
 
 /// `a < b`, false when unordered (the reference's x87 tests).

@@ -453,7 +453,9 @@ impl SceneLights {
                 + f64::from(dir[1]) * f64::from(dir[1])
                 + f64::from(dir[2]) * f64::from(dir[2])) as f32;
             if len_sq > 0.0 {
-                let inv = (1.0 / f64::from(len_sq).sqrt()) as f32;
+                // `1.0f / sqrtf(LenSq)`: the root returned as a float.
+                let root = f64::from(len_sq).sqrt() as f32;
+                let inv = (1.0 / f64::from(root)) as f32;
                 dir = dir.map(|c| (f64::from(c) * f64::from(inv)) as f32);
             }
             lights.push((dir, color));
