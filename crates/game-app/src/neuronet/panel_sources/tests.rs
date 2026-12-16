@@ -629,6 +629,7 @@ fn a_focus_request_gives_the_map_the_requested_systems_objects() {
     let (player, market) = (player(), market());
     let mut sources = PanelSources {
         navmap_request: Some(other),
+        navmap_request_pos: Some([1.0, 2.0, 3.0]),
         ..PanelSources::default()
     };
     let mut inputs = PanelInputs::default();
@@ -643,6 +644,7 @@ fn a_focus_request_gives_the_map_the_requested_systems_objects() {
             }
         ))
     );
+    assert_eq!(inputs.navmap.requested_pos, Some([1.0, 2.0, 3.0]));
     let system = inputs.navmap.system.clone().expect("the requested system");
     assert_eq!(system.system, other);
     assert_eq!(system.objects[0].id, create_id(b"Li02_planet"));
@@ -651,6 +653,7 @@ fn a_focus_request_gives_the_map_the_requested_systems_objects() {
     sources.navmap_shown = Some(other);
     sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
     assert_eq!(inputs.navmap.requested, None);
+    assert_eq!(inputs.navmap.requested_pos, None);
     assert_eq!(inputs.navmap.system.as_ref().unwrap().system, other);
     // The map closed: the player's system again.
     sources.navmap_shown = None;

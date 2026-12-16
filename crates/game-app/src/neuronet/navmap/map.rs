@@ -115,6 +115,20 @@ fn byte_to_unit(value: u8) -> f32 {
     (f64::from(value) * f64::from(INV_255)) as f32
 }
 
+/// `NavMapAlphaByte`: `ftol(alpha * 255)`'s low byte, back to a float.
+fn alpha_byte(alpha: f32) -> f32 {
+    let whole = neuron_core::num::trunc_to_i32(f64::from(alpha) * 255.0);
+    byte_to_unit(whole.to_le_bytes()[0])
+}
+
+/// `kNavMapZoomSeconds`: the zoom's length.
+pub const ZOOM_SECONDS: f32 = 1.5;
+/// `kNavMapZoomedDistance`: the zoomed distance per unit of `MapExtentX`.
+const ZOOMED_DISTANCE: f64 = 0.116_279_069_767_441_86;
+/// `kNavMapZoomedMeshScale` (5/43 as a float) and `kNavMapFlatMeshScale`.
+const ZOOMED_MESH_SCALE: f32 = 0.116_279_066;
+const FLAT_MESH_SCALE: f32 = 1.5;
+
 /// `ClientMeshHolderSetColor` (and `NavMapTintFromPalette`): the bytes
 /// over 255 into the holder's floats 0, 1, 2 and 4.
 fn set_colour(mesh: &dyn ControlMesh, rgba: [u8; 4]) {
@@ -185,6 +199,18 @@ pub(super) struct MapState {
     pub pan_offset: [f32; 3],
     /// `MeshPosition`.
     mesh_position: [f32; 3],
+    /// `Field_0x828`: where the zoomed view's mesh sits before the pan.
+    zoomed_position: [f32; 3],
+    /// `TransitionView`, `TransitionTime`, `TransitionDuration`,
+    /// `TransitionStart`, `TransitionDelta`, `TransitionEase` and
+    /// `ZoomDistance`: the zoom's run.
+    pub transition_view: i32,
+    pub transition_time: f32,
+    pub transition_duration: f32,
+    pub transition_start: [f32; 3],
+    pub transition_delta: [f32; 3],
+    pub transition_ease: f32,
+    pub zoom_distance: f32,
     /// `MapOrigin`, `MapSize` and the corners `Update` derives.
     map_origin: [f32; 3],
     map_size: [f32; 3],
@@ -238,6 +264,14 @@ impl Default for MapState {
             zoom_scale: 1.0,
             pan_offset: [0.0; 3],
             mesh_position: [0.0, 0.0, -0.71],
+            zoomed_position: [0.0, 0.0, -0.55],
+            transition_view: 0,
+            transition_time: 0.0,
+            transition_duration: 0.0,
+            transition_start: [0.0; 3],
+            transition_delta: [0.0; 3],
+            transition_ease: 0.0,
+            zoom_distance: 0.0,
             map_origin: [-0.234, -0.234, 0.0],
             map_size: [0.468, 0.468, 0.0],
             map_corner0: [0.0; 3],
@@ -278,6 +312,116 @@ fn add(a: f32, b: f32) -> f32 {
 }
 
 impl MapState {
+    /// `ZoomToClick`'s run (`nn_navmap_view.cpp:237`, without the object
+    /// tools and the sound, which are the window's): the pan that puts the
+    /// click (`ClickU`, `ClickV`, fractions of the map) at the centre less
+    /// the current pan, a 1.5 s run to view 2 from the current pan, the
+    /// distance from `MapExtentX / ZoomScale` to `MapExtentX` times 5/43.
+    pub fn zoom_to_click(&mut self, click_u: f32, click_v: f32) {
+        let half_x = f64::from(self.map_size[0]) * 0.5;
+        let half_y = f64::from(self.map_size[1]) * 0.5;
+        let mut delta = [0.0f32; 3];
+        delta[0] = (half_x - f64::from(click_u) * f64::from(self.map_size[0])) as f32;
+        delta[1] = (half_y - (1.0 - f64::from(click_v)) * f64::from(self.map_size[1])) as f32;
+        for (d, p) in delta.iter_mut().zip(self.pan_offset) {
+            *d = (f64::from(*d) - f64::from(p)) as f32;
+        }
+        self.transition_time = 0.0;
+        self.transition_start = self.pan_offset;
+        self.transition_view = 2;
+        self.transition_duration = ZOOM_SECONDS;
+        let distance = f64::from(self.map_extent_x) / f64::from(self.zoom_scale);
+        delta[2] = (f64::from(self.map_extent_x) * ZOOMED_DISTANCE - distance) as f32;
+        self.transition_delta = delta;
+        self.zoom_distance = distance as f32;
+    }
+
+    /// The zoom's step at the ease (`Update`'s zoom branch,
+    /// `nn_navmap_update.cpp:1832-1864`): the pan the eased delta from the
+    /// start, the zoom `MapExtentX` over the eased distance, and the two
+    /// meshes of the views it runs between placed and faded.
+    pub fn zoom_step(&mut self, ease: f32, view_mode: i32) {
+        let mut pan = self
+            .transition_delta
+            .map(|d| (f64::from(ease) * f64::from(d)) as f32);
+        let distance = f64::from(self.zoom_distance) + f64::from(pan[2]);
+        pan[2] = 0.0;
+        self.zoom_scale = (f64::from(self.map_extent_x) / distance) as f32;
+        for (p, s) in pan.iter_mut().zip(self.transition_start) {
+            *p = (f64::from(*p) + f64::from(s)) as f32;
+        }
+        self.pan_offset = pan;
+        if self.transition_view != 0 {
+            if view_mode == 2 {
+                self.set_map_mesh_transform(view_mode, (1.0 - f64::from(ease)) as f32);
+                self.set_map_mesh_transform(self.transition_view, ease);
+            } else if view_mode == 1 {
+                self.set_map_mesh_transform(self.transition_view, ease);
+                self.set_map_mesh_transform(view_mode, 1.0);
+            }
+        }
+    }
+
+    /// The end of a zoom: both zoomed map meshes opaque white.
+    pub fn zoom_meshes_opaque(&mut self) {
+        for mesh in [self.zoomed.as_deref(), self.zoomed2.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(floats) = mesh.user_floats() {
+                let mut f = floats.get();
+                f[0] = 1.0;
+                f[1] = 1.0;
+                f[2] = 1.0;
+                f[4] = 1.0;
+                floats.set(f);
+            }
+        }
+    }
+
+    /// `SetMapMeshTransform(view, alpha)`: view 2's zoomed mesh at
+    /// `Field_0x828` plus the pan times the zoom, scaled by the zoom times
+    /// 5/43; any other view's flat mesh at `MeshPosition` plus the scaled
+    /// pan, scaled by the zoom times 1.5; white, the alpha through a byte.
+    pub fn set_map_mesh_transform(&mut self, view: i32, alpha: f32) {
+        let zoom = f64::from(self.zoom_scale);
+        let pan_x = f64::from(self.pan_offset[0]) * zoom;
+        let pan_y = f64::from(self.pan_offset[1]) * zoom;
+        let (mesh, base, scale) = if view == 2 {
+            (
+                self.zoomed2.as_deref_mut(),
+                self.zoomed_position,
+                (zoom * f64::from(ZOOMED_MESH_SCALE)) as f32,
+            )
+        } else {
+            (
+                self.zoomed.as_deref_mut(),
+                self.mesh_position,
+                (zoom * f64::from(FLAT_MESH_SCALE)) as f32,
+            )
+        };
+        let Some(mesh) = mesh else {
+            return;
+        };
+        let mut t = mesh.transform();
+        t.rotation.m[0][0] = scale;
+        t.rotation.m[1][1] = scale;
+        t.translation = Vector::new(
+            (f64::from(base[0]) + pan_x) as f32,
+            (f64::from(base[1]) + pan_y) as f32,
+            base[2],
+        );
+        mesh.set_transform(t);
+        if let Some(floats) = mesh.user_floats() {
+            let mut f = floats.get();
+            f[0] = 1.0;
+            f[1] = 1.0;
+            f[2] = 1.0;
+            f[4] = alpha_byte(alpha);
+            floats.set(f);
+        }
+    }
+
     /// `LoadMapResources`: the zoomed map twice and the universe's map,
     /// placed at `MeshPosition`, the first with its rotation times 1.5,
     /// the universe's with [0] times 1.175 and [4] times 1.5. The shapes
@@ -879,12 +1023,15 @@ impl MapState {
         };
         host.window_view(Some(view));
         if !matches!(filter_mode, 4 | 6 | 7) {
-            let map = match view_mode {
-                1 => self.zoomed.as_deref(),
-                2 => self.zoomed2.as_deref(),
-                _ => self.pretty.as_deref(),
-            };
-            if let Some(mesh) = map {
+            // The flat map on the universe view, the zoomed ones in a
+            // system and while a zoom heads for them.
+            let tv = self.transition_view;
+            let meshes = [
+                (view_mode == 0).then_some(self.pretty.as_deref()),
+                (view_mode == 1 || (tv == 1 && view_mode != 0)).then_some(self.zoomed.as_deref()),
+                (view_mode == 2 || tv == 2).then_some(self.zoomed2.as_deref()),
+            ];
+            for mesh in meshes.into_iter().flatten().flatten() {
                 host.submit_mesh(mesh, MeshPass::Render { flags: MAP_FLAGS });
             }
             if view_mode != 0 {

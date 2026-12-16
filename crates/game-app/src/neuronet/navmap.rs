@@ -260,6 +260,23 @@ pub fn objective_rows(
     rows
 }
 
+/// `kNavMapPi`.
+const NAVMAP_PI: f32 = std::f32::consts::PI;
+/// `PlaceGridLabels`' constants (`nn_navmap_view.cpp:45-60`).
+const GRID_OFFSET_X: f32 = 0.027;
+const GRID_OFFSET_Y: f32 = 0.0115;
+const GRID_OFFSET_NEG_Y: f32 = -0.0115;
+const GRID_STEP: f32 = 0.07;
+const GRID_FIRST_LETTER: f32 = 0.279;
+const GRID_FIRST_NUMBER: f32 = 0.252;
+const GRID_LETTER_MAX: f32 = 0.23;
+const GRID_LETTER_MIN: f32 = -0.31;
+const GRID_NUMBER_MAX: f32 = 0.274;
+const GRID_NUMBER_MIN: f32 = -0.257;
+const GRID_LETTER_ROW: f32 = -0.294;
+const GRID_NUMBER_COLUMN: f32 = -0.309;
+const GRID_ZOOMED_SCALE: f32 = 8.6;
+
 /// What the window reads of the client; given by its owner when it makes
 /// it.
 #[derive(Clone, Debug, Default)]
@@ -305,6 +322,9 @@ pub struct NavMapInput {
     /// (`NavMapRequestFocus`) asks the map to open on, with what the map
     /// reads of it; `None` without a request.
     pub requested: Option<(u32, NavMapSystemInfo)>,
+    /// `G_NavMapRequestedPos` with the request (`G_bNavMapRequestedPos`):
+    /// the requested system object's position, `None` for none.
+    pub requested_pos: Option<[f32; 3]>,
 }
 
 /// What the map reads of a system it opens on (`ISystem` slots 3 and 20,
@@ -1329,6 +1349,9 @@ pub struct NeuroNetNavMap {
     pub field_0x818: bool,
     /// `bTransition`.
     pub transition: bool,
+    /// `G_NavMapRequestedPos` as the first show took it with the requested
+    /// system: zoomed on once the system view is built.
+    pub requested_pos: Option<[f32; 3]>,
     /// `bBestPathObjectives`.
     pub best_path_objectives: bool,
     /// `ObjectiveFirstRow`.
@@ -1459,6 +1482,102 @@ impl NeuroNetNavMap {
             hide(ui, self.c.clear_all_button, hide_all);
             hide(ui, self.c.clear_all_text, hide_all);
             self.refresh_objectives(ui);
+        }
+    }
+
+    /// `ZoomToClick`: the object tools hidden, the zoom's run to the click
+    /// (fractions of the map) and the zoom sound (6).
+    fn zoom_to_click(&mut self, ui: &mut Ui, click_u: f32, click_v: f32) {
+        self.hide_object_tools(ui);
+        self.map.zoom_to_click(click_u, click_v);
+        self.transition = true;
+        ui.services.play_or_rewind_ui_sound_slot(6);
+    }
+
+    /// `Update`'s transition step (`nn_navmap_update.cpp:1752-1866`) for a
+    /// zoom: the clock runs by the frame; at its end the view becomes the
+    /// target one and both zoomed meshes are opaque; then the eased pan and
+    /// zoom, the meshes and the grid labels. True when the items need
+    /// placing again. The view switches between the universe and a system
+    /// (`bViewSwitch`) are D1170's.
+    fn advance_transition(&mut self, ui: &mut Ui, frame_time: f64) -> bool {
+        let time = frame_time + f64::from(self.map.transition_time);
+        self.map.transition_time = time as f32;
+        if time >= f64::from(self.map.transition_duration) {
+            self.map.transition_time = self.map.transition_duration;
+            self.transition = false;
+            self.view_mode = self.map.transition_view;
+            self.map.zoom_meshes_opaque();
+        }
+        let ease = (1.0
+            - ((f64::from(self.map.transition_time) / f64::from(self.map.transition_duration)
+                * f64::from(NAVMAP_PI))
+            .cos()
+                + 1.0)
+                * 0.5) as f32;
+        self.map.transition_ease = ease;
+        self.map.zoom_step(ease, self.view_mode);
+        self.place_grid_labels(ui);
+        true
+    }
+
+    /// `PlaceGridLabels`: the grid letters along the bottom and numbers down
+    /// the side, each at `From + (To - From) * Ease`, an end at (the grid's
+    /// offset plus the label's step) times the end's scale (8.6 zoomed in);
+    /// a label past the frame's edge hidden.
+    fn place_grid_labels(&mut self, ui: &mut Ui) {
+        let (mut scale_from, mut scale_to, mut ease) = (1.0f32, 1.0f32, 0.0f32);
+        let (mut from_x, mut from_y, mut to_x, mut to_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let delta = self.map.transition_delta;
+        let sub = |a: f32, b: f32| (f64::from(a) - f64::from(b)) as f32;
+        let add = |a: f32, b: f32| (f64::from(a) + f64::from(b)) as f32;
+        if self.transition {
+            ease = self.map.transition_ease;
+            if self.view_mode == 2 {
+                from_x = sub(GRID_OFFSET_X, delta[0]);
+                scale_to = 1.0;
+                from_y = sub(GRID_OFFSET_NEG_Y, delta[1]);
+                scale_from = GRID_ZOOMED_SCALE;
+            } else {
+                scale_from = 1.0;
+                scale_to = GRID_ZOOMED_SCALE;
+                to_x = add(delta[0], GRID_OFFSET_X);
+                from_x = GRID_OFFSET_X;
+                from_y = GRID_OFFSET_NEG_Y;
+                to_y = sub(delta[1], GRID_OFFSET_Y);
+            }
+        } else if self.view_mode == 2 {
+            scale_to = GRID_ZOOMED_SCALE;
+            from_x = add(self.map.pan_offset[0], GRID_OFFSET_X);
+            from_y = sub(self.map.pan_offset[1], GRID_OFFSET_Y);
+            scale_from = GRID_ZOOMED_SCALE;
+        }
+        let blend = |a: f64, b: f64| ((b - a) * f64::from(ease) + a) as f32;
+        let c = self.c.clone();
+        for (index, label) in c.grid_letters.into_iter().enumerate() {
+            let step = index as f64 * f64::from(GRID_STEP);
+            let a =
+                ((f64::from(from_x) + step) - f64::from(GRID_FIRST_LETTER)) * f64::from(scale_from);
+            let b = ((step + f64::from(to_x)) - f64::from(GRID_FIRST_LETTER)) * f64::from(scale_to);
+            let x = blend(a, b);
+            if x > GRID_LETTER_MAX || x < GRID_LETTER_MIN {
+                hide(ui, label, true);
+                continue;
+            }
+            hide(ui, label, false);
+            prop(ui, label, Property::Offset(v(x, GRID_LETTER_ROW, 0.0)));
+        }
+        for (index, label) in c.grid_numbers.into_iter().enumerate() {
+            let step = f64::from(GRID_FIRST_NUMBER) - index as f64 * f64::from(GRID_STEP);
+            let a = (f64::from(from_y) + step) * f64::from(scale_from);
+            let b = (step + f64::from(to_y)) * f64::from(scale_to);
+            let y = blend(a, b);
+            if y > GRID_NUMBER_MAX || y < GRID_NUMBER_MIN {
+                hide(ui, label, true);
+                continue;
+            }
+            hide(ui, label, false);
+            prop(ui, label, Property::Offset(v(GRID_NUMBER_COLUMN, y, 0.0)));
         }
     }
 
@@ -1599,6 +1718,7 @@ impl NeuroNetNavMap {
             // the map shows), else the player's.
             let (name_ids, hidden) = if let Some((system, info)) = self.input.requested {
                 self.current_system = system;
+                self.requested_pos = self.input.requested_pos;
                 (info.name_ids, info.hidden)
             } else {
                 self.current_system = self.input.player_system;
@@ -1948,6 +2068,17 @@ impl Widget for NeuroNetNavMap {
             self.map
                 .add_player_marker(ui, &self.input, &self.input.place, self.current_system);
             self.place_items(ui);
+            // A requested point, scaled into the map, is zoomed on.
+            if let Some(pos) = self.requested_pos.take() {
+                let scale = f64::from(self.map.system_scale);
+                let x = (f64::from(pos[0]) * scale) as f32;
+                let z = (scale * f64::from(pos[2])) as f32;
+                let ext_x = f64::from(self.map.map_extent_x);
+                let ext_z = f64::from(self.map.map_extent_z);
+                let u = ((f64::from(x) + ext_x) / (ext_x + ext_x)) as f32;
+                let v = ((f64::from(z) + ext_z) / (ext_z + ext_z)) as f32;
+                self.zoom_to_click(ui, u, v);
+            }
         }
         let camera = ui.camera;
         self.map.update_camera(&camera);
@@ -1972,6 +2103,9 @@ impl Widget for NeuroNetNavMap {
             self.follow_objectives(ui);
         }
         self.map.advance_blink(ui.frame_time);
+        if self.transition && self.advance_transition(ui, ui.frame_time) {
+            rebuild = true;
+        }
         if rebuild {
             self.place_items(ui);
         }
@@ -2586,6 +2720,68 @@ mod tests {
         );
         let _ = ui.send_broadcast(player, 0xef01, 0, 0);
         assert_eq!(shows(&mut ui), [7]);
+    }
+
+    /// A requested point (`G_NavMapRequestedPos`) is zoomed on once the
+    /// system view is built: a 1.5 s run that ends in view 2 with the
+    /// point at the centre and the zoom 43/5 of the system view's.
+    #[test]
+    fn a_requested_point_is_zoomed_on() {
+        let mut ui = strings_ui();
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                player_system: 7,
+                requested: Some((9, NavMapSystemInfo::default())),
+                requested_pos: Some([0.0; 3]),
+                ..NavMapInput::default()
+            },
+        );
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        // The requested point a quarter of the map right of the centre.
+        let extent = {
+            let m = ui
+                .node(id)
+                .and_then(|n| n.widget())
+                .and_then(|w| w.as_any().downcast_ref::<NeuroNetNavMap>())
+                .unwrap();
+            m.map.map_extent_x
+        };
+        {
+            let m = ui
+                .node_mut(id)
+                .and_then(|n| n.widget_mut())
+                .and_then(|w| w.as_any_mut().downcast_mut::<NeuroNetNavMap>())
+                .unwrap();
+            m.requested_pos = Some([extent * 0.5, 0.0, 0.0]);
+            m.drawn_once = true;
+        }
+        ui.update_all(1.0 / 30.0);
+        let state = |ui: &Ui| {
+            let m = ui
+                .node(id)
+                .and_then(|n| n.widget())
+                .and_then(|w| w.as_any().downcast_ref::<NeuroNetNavMap>())
+                .unwrap();
+            (
+                m.transition,
+                m.view_mode,
+                m.map.pan_offset,
+                m.map.zoom_scale,
+            )
+        };
+        let (running, view, _, _) = state(&ui);
+        assert!(running && view == 1, "the zoom runs from the system view");
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        let (running, view, pan, zoom) = state(&ui);
+        assert!(!running && view == 2, "the zoom ended in view 2");
+        // u = 0.75: the pan moves the point to the centre, a quarter of
+        // the map's 0.468 to the left.
+        assert!((pan[0] - -0.117).abs() < 1e-6, "pan {pan:?}");
+        assert!(pan[1].abs() < 1e-6 && pan[2] == 0.0, "pan {pan:?}");
+        assert!((zoom - 8.6).abs() < 1e-5, "zoom {zoom}");
     }
 
     fn continues(ui: &mut Ui) -> usize {
