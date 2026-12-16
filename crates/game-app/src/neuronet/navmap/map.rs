@@ -1189,6 +1189,7 @@ impl MapState {
     }
 }
 
+mod cursor;
 mod labels;
 mod lanes;
 mod universe;

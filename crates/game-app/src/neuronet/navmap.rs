@@ -68,6 +68,19 @@ const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
 /// The universe view's title, "Universe".
 const IDS_UNIVERSE: u32 = 0x505;
+/// `kNavMapToolSpacing`: the object tools' distance from the click.
+const TOOL_SPACING: f32 = 0.038;
+/// `kNavMapToolsLegendU`, `kNavMapToolsLegendV`: the political legend's
+/// corner, where no tools open.
+const TOOLS_LEGEND_U: f32 = 0.81;
+const TOOLS_LEGEND_V: f32 = -0.0133;
+/// `kNavMapSelectMinSize`.
+const SELECT_MIN_SIZE: f32 = 700.0;
+/// `kNavMapToolsCloseDist2`.
+const TOOLS_CLOSE_DIST2: f32 = 0.005;
+/// `kNavMapRayOffsetX`, `kNavMapRayOffsetY`.
+const RAY_OFFSET_X: f32 = 0.0025;
+const RAY_OFFSET_Y: f32 = 0.001;
 /// `kNavMapSwitchSeconds`, `kNavMapViewSwitchSeconds`: a view switch's
 /// fade.
 const SWITCH_SECONDS: f32 = 0.4;
@@ -333,6 +346,8 @@ pub struct NavMapInput {
     /// `BestPathWaypointSystem` of each of [`NavMapInput::route`]'s
     /// records (0 for none).
     pub route_systems: Vec<u32>,
+    /// `IsPlayerDockedbaseline()`.
+    pub docked: bool,
     /// The universe's systems (`None` without the data).
     pub universe: Option<std::rc::Rc<NavMapUniverse>>,
     /// The player's visit-map flags (`GetPlayerVisitFlags`) of each of
@@ -462,6 +477,8 @@ pub struct NavMapWaypoint {
     /// (`Universe::get_system(SystemId)`), `None` when there is no such
     /// system.
     pub system_name_ids: Option<i32>,
+    /// `ObjectId`: the waypoint's target object, 0 for none.
+    pub object_id: u32,
 }
 
 /// The state the reference keeps in file statics (`G_NavMapFilterMode`,
@@ -1404,6 +1421,16 @@ pub struct NeuroNetNavMap {
     pub system_items_pending: bool,
     /// `FilterModeBeforeInfoCard`.
     pub filter_mode_before_info_card: i32,
+    /// `bMouseDown`, `bDragging`, `DragMouseX` / `DragMouseY`: the drag.
+    pub mouse_down: bool,
+    pub dragging: bool,
+    pub drag_mouse: (i32, i32),
+    /// `ClickMapPos`, `ClickRayPos`, `ClickU`, `ClickV`: where the object
+    /// tools opened.
+    pub click_map_pos: [f32; 3],
+    pub click_ray_pos: [f32; 3],
+    pub click_u: f32,
+    pub click_v: f32,
     /// `G_NavMapRequestedPos` as the first show took it with the requested
     /// system: zoomed on once the system view is built.
     pub requested_pos: Option<[f32; 3]>,
@@ -1924,6 +1951,398 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `CursorRayPoint` (`nn_navmap_update.cpp:768`): the cursor on the
+    /// Win3D camera's near plane, turned by the camera, scaled onto the
+    /// window's depth, moved by (0.0025, -0.001) and made relative to the
+    /// window in x and y (z 0); `None` outside `ScreenRect`.
+    fn cursor_ray_point(&self, ui: &Ui, id: NodeId) -> Option<[f32; 3]> {
+        if !self.map.cursor_inside(ui.cursor) {
+            return None;
+        }
+        let cam = &ui.camera;
+        let (sx, sy) = (ui.cursor.0 as f32, ui.cursor.1 as f32);
+        let local = Vector::new(
+            ((f64::from(sx) - f64::from(cam.screen_center_x)) / f64::from(cam.x_scale)
+                * f64::from(cam.z_near)) as f32,
+            ((f64::from(sy) - f64::from(cam.screen_center_y)) / f64::from(cam.y_scale)
+                * f64::from(cam.z_near)) as f32,
+            -cam.z_near,
+        );
+        let turned = neuron_core::math::transform_matrix(&cam.world, local);
+        let offset = self.control.offset;
+        let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
+        let k = (f64::from(offset.z) + f64::from(position.z)) / f64::from(turned.z);
+        let x = (f64::from(turned.x) * k) as f32;
+        let y = (f64::from(turned.y) * k) as f32;
+        let origin_x = f64::from(position.x) + f64::from(offset.x);
+        let origin_y = (f64::from(offset.y) + f64::from(position.y)) as f32;
+        let px = (f64::from(x) + f64::from(RAY_OFFSET_X)) as f32;
+        let py = (f64::from(y) - f64::from(RAY_OFFSET_Y)) as f32;
+        Some([
+            (f64::from(px) - origin_x) as f32,
+            (f64::from(py) - f64::from(origin_y)) as f32,
+            0.0,
+        ])
+    }
+
+    /// `MouseEvent` (`nn_navmap_input.cpp:608`): the left and right
+    /// buttons only, the tip hidden; nothing in the legend, info card and
+    /// base list modes or outside `ScreenRect`. A press zoomed in arms the
+    /// drag; a release that ended no drag opens the object tools. The
+    /// double click's info card and the debug beam (`Field_0x818`) are
+    /// D1170's.
+    fn map_mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        let field0 = event.field0();
+        if field0 != -1 && field0 != -2 {
+            return false;
+        }
+        ui.hide_tooltip();
+        if matches!(self.statics.filter_mode, 4 | 6 | 7) {
+            return true;
+        }
+        if !self.map.cursor_inside(ui.cursor) {
+            return true;
+        }
+        let field1 = event.field1();
+        if field1 == 2 && self.view_mode == 2 {
+            self.mouse_down = true;
+            self.dragging = false;
+            self.drag_mouse = ui.cursor;
+        }
+        if field1 != 1 || self.dragging {
+            return true;
+        }
+        if !self.field_0x818 || !matches!(self.view_mode, 1 | 2) {
+            self.show_object_tools(ui, id);
+        }
+        true
+    }
+
+    /// `ShowObjectTools` (`nn_navmap_input.cpp:739`): not during a
+    /// transition; none in the political legend's corner. The tools around
+    /// the cursor's ray point (zoom and jump left, waypoint and select
+    /// right, info above, clear and best path below), the click
+    /// remembered, the option bridge at the point, and each tool shown by
+    /// what is under the cursor: a waypoint marker (an end of the route,
+    /// its target a star), a best-path stop over a star, a star or
+    /// object; then sound 9. A zone under the cursor gives no info yet
+    /// (the zones are D1170's).
+    fn show_object_tools(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.transition {
+            return;
+        }
+        let camera = ui.camera;
+        let Some(map_pos) = self
+            .map
+            .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
+        else {
+            return;
+        };
+        let Some(ray_pos) = self.cursor_ray_point(ui, id) else {
+            return;
+        };
+        let Some((u, frac_v)) = self.map.cursor_map_fraction(&camera, ui.cursor) else {
+            return;
+        };
+        let mode = self.statics.filter_mode;
+        if (mode == 1 || mode == 2) && u > TOOLS_LEGEND_U && frac_v < TOOLS_LEGEND_V {
+            return;
+        }
+        let c = self.c.clone();
+        let at = |dx: f32, dy: f32| {
+            v(
+                (f64::from(ray_pos[0]) + f64::from(dx)) as f32,
+                (f64::from(ray_pos[1]) + f64::from(dy)) as f32,
+                ray_pos[2],
+            )
+        };
+        let left = at(-TOOL_SPACING, 0.0);
+        for control in [c.in_zoom, c.out_zoom, c.jump_gate] {
+            prop(ui, control, Property::Offset(left));
+        }
+        let right = at(TOOL_SPACING, 0.0);
+        for control in [c.set_waypoint, c.select_object] {
+            prop(ui, control, Property::Offset(right));
+        }
+        prop(ui, c.info, Property::Offset(at(0.0, TOOL_SPACING)));
+        let below = at(0.0, -TOOL_SPACING);
+        for control in [c.clear_waypoint, c.best_path] {
+            prop(ui, control, Property::Offset(below));
+        }
+
+        let (mut info, mut jump, mut waypoint_end, mut waypoint_marker) =
+            (false, false, false, false);
+        let item = self.map.item_at(map_pos, false);
+        if let Some(index) = item {
+            let it = &self.map.items[index];
+            match it.kind {
+                3 => {
+                    waypoint_marker = true;
+                    let ids = self.input.waypoints.iter().map(|w| w.auto_id);
+                    let max = ids.clone().fold(-1, i32::max);
+                    let min = ids.fold(0x7fff_ffff, i32::min);
+                    if it.variant == max || it.variant == min {
+                        waypoint_end = true;
+                    }
+                    let record = usize::try_from(it.ordinal - 1)
+                        .ok()
+                        .and_then(|i| self.input.waypoints.get(i));
+                    if let Some(record) = record
+                        && record.object_id != 0
+                        && let Some(target) = self
+                            .map
+                            .items
+                            .iter()
+                            .find(|t| t.shown && t.id == record.object_id)
+                        && target.system != 0
+                    {
+                        jump = true;
+                    }
+                }
+                4 => {
+                    if let Some(under) = self.map.item_at(map_pos, true)
+                        && self.view_mode != 0
+                        && self.map.items[under].system != 0
+                    {
+                        info = true;
+                        jump = true;
+                    }
+                }
+                0 | 1 => {
+                    info = true;
+                    if self.view_mode != 0 && it.system != 0 {
+                        jump = true;
+                    }
+                }
+                _ => {}
+            }
+            if matches!(it.kind, 3 | 4)
+                && let Some(under) = self.map.item_at(map_pos, true)
+                && self.map.items[under].kind == 0
+            {
+                info = true;
+            }
+        }
+        if self.view_mode == 0 && !info {
+            return;
+        }
+        let zone_hit = false;
+        self.click_map_pos = map_pos;
+        self.click_ray_pos = ray_pos;
+        self.click_v = frac_v;
+        self.click_u = u;
+        self.object_tools_shown = true;
+        hide(ui, c.option_bridge, false);
+        let attach = c
+            .option_bridge
+            .and_then(|b| ui.win_control(b))
+            .map_or(Vector::ZERO, |w| w.attach_position);
+        let bridge = v(
+            (f64::from(ray_pos[0]) + f64::from(attach.x)) as f32,
+            (f64::from(ray_pos[1]) + f64::from(attach.y)) as f32,
+            (f64::from(ray_pos[2]) + f64::from(attach.z)) as f32,
+        );
+        prop(ui, c.option_bridge, Property::Offset(bridge));
+        let zoom = if self.view_mode == 2 {
+            c.out_zoom
+        } else {
+            c.in_zoom
+        };
+        hide(ui, zoom, jump);
+        let max_id = self
+            .input
+            .waypoints
+            .iter()
+            .map(|w| w.auto_id)
+            .fold(0, i32::max);
+        let waypoints_full = max_id >= 0x63;
+        let mut select = false;
+        let mut hide_clear = true;
+        if info || waypoint_end {
+            select = !(self.view_mode == 0 || self.input.docked)
+                && self.current_system == self.input.player_system;
+            let it = item.map(|i| &self.map.items[i]);
+            if waypoint_end {
+                if it.is_some_and(|it| it.variant != 1) {
+                    select = false;
+                }
+                if self.view_mode != 0 {
+                    hide_clear = false;
+                }
+            } else if self.view_mode == 1
+                && let Some(it) = it
+                && f64::from(self.map.system_scale) * f64::from(it.size)
+                    < f64::from(SELECT_MIN_SIZE)
+            {
+                select = false;
+            }
+        }
+        hide(ui, c.clear_waypoint, hide_clear);
+        hide(ui, c.info, !info);
+        let best_path_locked = self.input.best_path_count() > 0 && self.input.best_path_has_text();
+        if zone_hit {
+            select = false;
+            info = false;
+        }
+        let (mut hide_set, mut hide_best) = (false, false);
+        if waypoints_full
+            || waypoint_end
+            || self.view_mode == 0
+            || waypoint_marker
+            || best_path_locked
+        {
+            hide_set = true;
+            hide_best = true;
+        } else if info {
+            hide_set = true;
+        }
+        hide(ui, c.set_waypoint, hide_set);
+        hide(ui, c.best_path, hide_best);
+        hide(ui, c.jump_gate, !jump);
+        hide(ui, c.select_object, !select);
+        ui.services.play_or_rewind_ui_sound_slot(9);
+    }
+
+    /// `Update`'s tools close (squared distance of the ray point from the
+    /// click over 0.005) and drag (a press arms it; with the left button
+    /// held and no transition it starts past 4 pixels and pans the map).
+    /// True when the items need placing again.
+    fn follow_cursor(&mut self, ui: &mut Ui, id: NodeId) -> bool {
+        if self.object_tools_shown
+            && let Some(ray) = self.cursor_ray_point(ui, id)
+        {
+            let dx = (f64::from(ray[0]) - f64::from(self.click_ray_pos[0])) as f32;
+            let dy = (f64::from(ray[1]) - f64::from(self.click_ray_pos[1])) as f32;
+            if f64::from(dy) * f64::from(dy) + f64::from(dx) * f64::from(dx)
+                > f64::from(TOOLS_CLOSE_DIST2)
+            {
+                self.hide_object_tools(ui);
+            }
+        }
+        if !self.mouse_down {
+            return false;
+        }
+        let (mx, my) = ui.cursor;
+        if !self.transition && ui.services.mouse_buttons() & 1 != 0 {
+            if !self.dragging && (self.drag_mouse.1 - my).abs() + (self.drag_mouse.0 - mx).abs() > 4
+            {
+                self.dragging = true;
+            }
+        } else {
+            self.mouse_down = false;
+            self.dragging = false;
+        }
+        if !self.dragging {
+            return false;
+        }
+        self.map
+            .drag(mx - self.drag_mouse.0, self.drag_mouse.1 - my);
+        self.map.set_map_mesh_transform(self.view_mode, 1.0);
+        self.drag_mouse = (mx, my);
+        self.place_grid_labels(ui);
+        true
+    }
+
+    /// `SetProperty`'s zoom buttons (`nn_navmap_input.cpp:500`), the tools
+    /// hidden: from the universe into the clicked star's system (sound 8);
+    /// in a system a zoom on the click; zoomed in (and not dragging) back
+    /// out to the whole system over 1.5 s (sound 7).
+    fn zoom_button(&mut self, ui: &mut Ui) {
+        self.hide_object_tools(ui);
+        if self.view_mode == 0 {
+            let Some(index) = self.map.item_at(self.click_map_pos, false) else {
+                return;
+            };
+            let item = &self.map.items[index];
+            if item.kind != 0 && item.kind != 1 {
+                return;
+            }
+            self.current_system = item.system;
+            self.start_view_switch(ui, 1);
+            return;
+        }
+        if self.view_mode == 1 {
+            self.zoom_to_click(ui, self.click_u, self.click_v);
+            return;
+        }
+        if self.view_mode != 2 || self.dragging {
+            return;
+        }
+        self.hide_object_tools(ui);
+        self.map.zoom_out();
+        self.transition = true;
+        ui.hide_tooltip();
+        ui.services.play_or_rewind_ui_sound_slot(7);
+    }
+
+    /// `SetProperty`'s jump gate button (`nn_navmap_input.cpp:442`), the
+    /// tools hidden, in a system: the system the clicked item leads to (a
+    /// star's own, a waypoint's target object's, the star under a
+    /// best-path stop) becomes the pending one.
+    fn jump_gate_button(&mut self, ui: &mut Ui) {
+        self.hide_object_tools(ui);
+        if !matches!(self.view_mode, 1 | 2) {
+            return;
+        }
+        let Some(index) = self.map.item_at(self.click_map_pos, false) else {
+            return;
+        };
+        let item = &self.map.items[index];
+        if item.kind == 0 && item.system != 0 {
+            self.pending_system = Some(item.system);
+            return;
+        }
+        if item.kind == 3 {
+            let record = usize::try_from(item.ordinal - 1)
+                .ok()
+                .and_then(|i| self.input.waypoints.get(i));
+            if let Some(record) = record
+                && record.object_id != 0
+                && let Some(target) = self
+                    .map
+                    .items
+                    .iter()
+                    .find(|t| t.shown && t.id == record.object_id)
+            {
+                if target.system != 0 {
+                    self.pending_system = Some(target.system);
+                }
+                return;
+            }
+        }
+        if item.kind != 4 {
+            return;
+        }
+        if let Some(under) = self.map.item_at(self.click_map_pos, true) {
+            let under = &self.map.items[under];
+            if under.kind == 0 && under.system != 0 {
+                self.pending_system = Some(under.system);
+            }
+        }
+    }
+
+    /// `SetProperty`'s objective rows (`nn_navmap_input.cpp:541`): the
+    /// system of the clicked row's best-path stop or waypoint becomes the
+    /// pending one.
+    fn objective_row(&mut self, row: usize) {
+        let index = self.objective_first_row + i32::try_from(row).unwrap_or(0);
+        if self.best_path_objectives {
+            let system = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.input.route_systems.get(i))
+                .copied()
+                .unwrap_or(0);
+            self.pending_system = (system != 0).then_some(system);
+            return;
+        }
+        if let Some(waypoint) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.input.waypoints.get(i))
+        {
+            self.pending_system = Some(waypoint.system);
+        }
+    }
+
     /// `HideObjectTools`.
     fn hide_object_tools(&mut self, ui: &mut Ui) {
         let c = &self.c;
@@ -2403,6 +2822,32 @@ impl Widget for NeuroNetNavMap {
                 self.pending_system = Some(self.input.player_system);
                 0
             }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.mover.is_active() => {
+                let _ = from;
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.in_zoom == Some(from) || self.c.out_zoom == Some(from) => {
+                self.zoom_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.jump_gate == Some(from) => {
+                self.jump_gate_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.objectives.contains(&Some(from)) => {
+                if let Some(row) = self.c.objectives.iter().position(|&o| o == Some(from)) {
+                    self.objective_row(row);
+                }
+                1
+            }
             _ => 0,
         }
     }
@@ -2452,9 +2897,9 @@ impl Widget for NeuroNetNavMap {
         }
         self.open_pending_system(ui);
         self.build_entered_system(ui);
+        let mut rebuild = self.follow_cursor(ui, id);
         let camera = ui.camera;
         self.map.update_camera(&camera);
-        let mut rebuild = false;
         if self.view_mode != 0 {
             // The player's marker follows the player.
             if let Some(index) = self.map.player_item {
@@ -2632,7 +3077,7 @@ impl Widget for NeuroNetNavMap {
         }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        base::mouse_event(ui, id, self, event)
+        self.map_mouse_event(ui, id, event)
     }
     /// `NeuroNetNavMap::Slot23`: 0xEF01 follows the parent, makes the first
     /// show and the filter row of the system view; 0xEF02 unlinks and
@@ -2867,24 +3312,28 @@ mod tests {
                 position: v(0.0, 0.0, 0.0),
                 system: 0,
                 system_name_ids: Some(NEW_YORK),
+                object_id: 0,
             },
             NavMapWaypoint {
                 auto_id: 2,
                 position: v(-70_000.0, 5.0, -50_000.0),
                 system: 0,
                 system_name_ids: None,
+                object_id: 0,
             },
             NavMapWaypoint {
                 auto_id: 5,
                 position: v(150_000.0, 0.0, -200_000.0),
                 system: 0,
                 system_name_ids: Some(NEW_YORK),
+                object_id: 0,
             },
             NavMapWaypoint {
                 auto_id: 6,
                 position: v(-33_333.0, 0.0, -2700.0),
                 system: 0,
                 system_name_ids: None,
+                object_id: 0,
             },
         ]
     }
@@ -3310,6 +3759,155 @@ mod tests {
         assert!(!m.system_items_pending && m.map.player_item.is_some());
         let player = m.map.player_item.unwrap();
         assert!(!m.map.items[player].shown, "the player is elsewhere");
+    }
+
+    /// The player's system with a jump gate to system 2 at its centre.
+    fn gate_input() -> NavMapInput {
+        let mut input = switch_input();
+        input.system = Some(std::rc::Rc::new(NavMapSystem {
+            system: 1,
+            nav_map_scale: 1.0,
+            objects: vec![NavMapObject {
+                id: 0x4444,
+                object_type: 0x40,
+                solar_radius: 2000.0,
+                shape_name: b"NAV_jumpgate".to_vec(),
+                visit: 1,
+                goto: 2,
+                ..NavMapObject::default()
+            }],
+        }));
+        input
+    }
+
+    /// A shown system map with the cursor on the centre of its frame.
+    fn centred_map(input: NavMapInput) -> (Ui, NodeId, Controls) {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, input);
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        let (min, size) = (m.map.screen_rect_min, m.map.screen_rect_size);
+        let c = m.c.clone();
+        assert!(size[0] > 0.0 && size[1] > 0.0, "the map has its frame");
+        ui.cursor = (
+            (min[0] + size[0] * 0.5) as i32,
+            (min[1] + size[1] * 0.5) as i32,
+        );
+        (ui, id, c)
+    }
+
+    fn release(ui: &mut Ui, id: NodeId) {
+        let event = MouseButton {
+            index: 0,
+            action: neuron_client::ui::message::ButtonAction::Up,
+        };
+        let _ = ui.mouse_event(id, event);
+    }
+
+    /// A click on the jump gate opens the tools there with the jump (and
+    /// no zoom); the jump makes the gate's system the pending one, which
+    /// the next update opens.
+    #[test]
+    fn a_click_on_a_jump_gate_offers_the_jump_to_its_system() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        release(&mut ui, id);
+        let m = nav(&ui, id);
+        assert!(m.object_tools_shown, "the tools opened");
+        assert!(m.click_map_pos[0].abs() < 2000.0 && m.click_map_pos[2].abs() < 2000.0);
+        assert!(shown(&ui, c.option_bridge));
+        assert!(shown(&ui, c.jump_gate));
+        assert!(!shown(&ui, c.in_zoom), "the jump replaces the zoom");
+        assert!(shown(&ui, c.info));
+        assert!(
+            shown(&ui, c.select_object),
+            "in the player's system, in space"
+        );
+        assert!(
+            !shown(&ui, c.set_waypoint),
+            "an object has its info instead"
+        );
+        click(&mut ui, id, c.jump_gate);
+        let m = nav(&ui, id);
+        assert_eq!(m.pending_system, Some(2));
+        assert!(!m.object_tools_shown && !shown(&ui, c.jump_gate));
+        run(&mut ui, 1);
+        assert_eq!(nav(&ui, id).current_system, 2);
+    }
+
+    /// A click on empty map offers the zoom; it zooms in on the click, and
+    /// zoomed in the zoom button zooms back out to the system view.
+    #[test]
+    fn the_zoom_buttons_zoom_in_on_the_click_and_back_out() {
+        let (mut ui, id, c) = centred_map(switch_input());
+        release(&mut ui, id);
+        assert!(shown(&ui, c.in_zoom) && !shown(&ui, c.jump_gate));
+        assert!(!shown(&ui, c.info) && shown(&ui, c.set_waypoint));
+        click(&mut ui, id, c.in_zoom);
+        assert!(nav(&ui, id).transition);
+        run(&mut ui, 50);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 2);
+        assert!((m.map.zoom_scale - 8.6).abs() < 1e-4);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.out_zoom), "zoomed in, the out zoom");
+        click(&mut ui, id, c.out_zoom);
+        let m = nav(&ui, id);
+        assert!(m.transition && m.map.transition_view == 1);
+        run(&mut ui, 50);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 1);
+        assert!(
+            (m.map.zoom_scale - 1.0).abs() < 1e-5,
+            "zoom {}",
+            m.map.zoom_scale
+        );
+        assert!(m.map.pan_offset.iter().all(|p| p.abs() < 1e-6));
+    }
+
+    /// The tools close once the cursor moves away from where they opened.
+    #[test]
+    fn the_tools_close_when_the_cursor_moves_away() {
+        let (mut ui, id, c) = centred_map(switch_input());
+        release(&mut ui, id);
+        run(&mut ui, 1);
+        assert!(nav(&ui, id).object_tools_shown, "a still cursor keeps them");
+        // Off the frame the ray point is unknown: they stay.
+        let size = nav(&ui, id).map.screen_rect_size;
+        let centre = ui.cursor;
+        ui.cursor.0 += size[0] as i32;
+        run(&mut ui, 1);
+        assert!(nav(&ui, id).object_tools_shown);
+        // Back on the frame, away from where they opened (the squared
+        // distance over 0.005).
+        ui.cursor = centre;
+        let ray = nav(&ui, id)
+            .cursor_ray_point(&ui, id)
+            .expect("on the frame");
+        nav_mut(&mut ui, id).click_ray_pos = [ray[0] - 0.08, ray[1], 0.0];
+        run(&mut ui, 1);
+        assert!(!nav(&ui, id).object_tools_shown);
+        assert!(!shown(&ui, c.in_zoom));
+    }
+
+    /// An objective row's click opens the system of its waypoint.
+    #[test]
+    fn an_objective_row_opens_its_waypoints_system() {
+        let mut input = switch_input();
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 2,
+            ..NavMapWaypoint::default()
+        }];
+        let (mut ui, id, c) = centred_map(input);
+        nav_mut(&mut ui, id).best_path_objectives = false;
+        // Not while the side panels slide.
+        click(&mut ui, id, c.objectives[0]);
+        assert_eq!(nav(&ui, id).pending_system, None);
+        run(&mut ui, 60);
+        click(&mut ui, id, c.objectives[0]);
+        assert_eq!(nav(&ui, id).pending_system, Some(2));
     }
 
     fn continues(ui: &mut Ui) -> usize {

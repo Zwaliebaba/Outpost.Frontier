@@ -259,6 +259,7 @@ impl PanelSources {
                     system_name_ids: data
                         .and_then(|d| d.universe.systems.get(&w.system_id))
                         .map(|s| s.strid_name),
+                    object_id: w.object_id,
                 })
                 .collect()
         });
@@ -321,6 +322,7 @@ impl PanelSources {
             self.last_pose = pose;
         }
         let docked_base = frame.player_base & 0x3fff_ffff != 0;
+        inputs.navmap.docked = docked_base;
         inputs.navmap.place = navmap::PlayerPlace {
             last_position: self.last_pose.0,
             last_orientation: self.last_pose.1,
