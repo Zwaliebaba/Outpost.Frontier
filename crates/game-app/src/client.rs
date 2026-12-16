@@ -3682,7 +3682,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
-    fn oracle_frame_tick(&mut self, space: Option<&mut space_state::SpaceApp>) {
+    fn oracle_frame_tick(&mut self, mut space: Option<&mut space_state::SpaceApp>) {
         if let Some(ui) = self.interface.ui() {
             self.core.sync_bar(ui);
         }
@@ -3701,6 +3701,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(session) = core.session.as_deref_mut() {
             run.mission
                 .extend(session.take_mission_trace(run.script.frame()));
+        }
+        // The bolts the last frame made, at that frame (`OracleOnBoltFired`
+        // writes each as it is made); the first tick in space starts the
+        // keeping.
+        if let Some(app) = space.as_deref_mut() {
+            run.effects.extend(crate::weapons_fx::take_bolt_lines(
+                &mut app.weapons,
+                run.script.frame(),
+            ));
         }
         // The fade as the earlier frames left it (`OracleFade`).
         let fade = &core.cinema.fade;
@@ -5147,16 +5156,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             && let Some(session) = core.session.as_deref_mut()
         {
             let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
-            let mut lines = Vec::new();
+            // The bolts made earlier in this frame come before the command's.
+            let mut lines = crate::weapons_fx::take_bolt_lines(&mut app.weapons, at);
             interface.with_fx(&mut |fx| {
-                lines = space_state::oracle_fire(
+                lines.extend(space_state::oracle_fire(
                     app,
                     link,
                     session,
                     space_state::WeaponsFrame { options, fx },
                     distance,
                     at,
-                );
+                ));
             });
             if let Some(run) = core.oracle.as_mut() {
                 run.effects.extend(lines);
