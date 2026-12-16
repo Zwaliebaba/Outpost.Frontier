@@ -66,6 +66,8 @@ const INFO_STYLE: u16 = 0x9ca4;
 const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x1, 0x3c8];
 /// The name ids of the hidden systems' name (`SetProperty(0x1e, 0x62a)`).
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
+/// `kNavMapHoverDrop`: the tip's drop below the mouse ray.
+const HOVER_DROP: f32 = 0.03;
 /// `ShowInfoCard`'s title style.
 const INFO_TITLE_STYLE: u16 = 0xf64;
 /// The universe view's title, "Universe".
@@ -2641,6 +2643,55 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `Update`'s hover tip (`nn_navmap_update.cpp:1515`): unless the
+    /// tooltip was fed this frame or the legend, info card or base list
+    /// shows, the name of the item under the cursor, keyed by the item, at
+    /// the mouse ray dropped by 0.03 (where the tip already is when it
+    /// shows the same name); none without a name. The group members'
+    /// names (multiplayer) and the zones' are D1170's.
+    fn hover_tip(&mut self, ui: &mut Ui, id: NodeId) {
+        use neuron_client::ui::controls::tooltip::ToolTip;
+        use neuron_client::ui::services::{HoverKey, ToolTipHover};
+        let tip = ui.tooltip.and_then(|t| ui.widget::<ToolTip>(t));
+        if tip.is_some_and(|t| t.fed_this_frame) || matches!(self.statics.filter_mode, 4 | 6 | 7) {
+            return;
+        }
+        let camera = ui.camera;
+        let Some(pos) = self
+            .map
+            .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
+        else {
+            return;
+        };
+        let Some(index) = self.map.item_at(pos, false) else {
+            return;
+        };
+        let mut record = ToolTipHover::default();
+        record.reset();
+        record.ids_alt = self.map.items[index].strid_name;
+        record.key = HoverKey::Part(id, u32::try_from(index).unwrap_or(u32::MAX));
+        let ray = ui.mouse_ray();
+        record.world_pos = v(
+            ray.x,
+            (f64::from(ray.y) - f64::from(HOVER_DROP)) as f32,
+            ray.z,
+        );
+        record.half_extents = Vector::ZERO;
+        record.live = true;
+        if record.ids_alt == 0 {
+            return;
+        }
+        if let Some(current) = ui
+            .tooltip
+            .and_then(|t| ui.widget::<ToolTip>(t))
+            .map(ToolTip::read_hover)
+            && current.ids_alt == record.ids_alt
+        {
+            record.world_pos = current.world_pos;
+        }
+        ui.feed_tooltip_hover(&record);
+    }
+
     /// `SetProperty`'s select tool (`nn_navmap_input.cpp:411`), the tools
     /// hidden, in a system: the first waypoint's or best-path stop's
     /// marker selects it on the HUD's waypoint (another marker nothing);
@@ -3527,6 +3578,7 @@ impl Widget for NeuroNetNavMap {
         }
         self.open_pending_system(ui);
         self.build_entered_system(ui);
+        self.hover_tip(ui, id);
         let mut rebuild = self.follow_cursor(ui, id);
         let camera = ui.camera;
         self.map.update_camera(&camera);
@@ -4940,6 +4992,58 @@ mod tests {
         click(&mut ui, id, c.select_object);
         assert_eq!(take_waypoint_selections(&mut ui), [(true, 0)]);
         assert_eq!(take_selection(&mut ui), None);
+    }
+
+    /// A tooltip that keeps what it is fed.
+    #[derive(Default)]
+    struct Tip {
+        hovers: Vec<neuron_client::ui::services::ToolTipHover>,
+    }
+
+    impl Widget for Tip {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn tooltip_hover(
+            &mut self,
+            _ui: &mut Ui,
+            _id: NodeId,
+            hover: &neuron_client::ui::services::ToolTipHover,
+        ) {
+            self.hovers.push(hover.clone());
+        }
+    }
+
+    /// Over an object the map feeds the tooltip its name, keyed by the
+    /// item, below the mouse ray; none over empty map or in the base list.
+    #[test]
+    fn the_hover_tip_names_the_object_under_the_cursor() {
+        let mut input = gate_input();
+        let mut system = (**input.system.as_ref().unwrap()).clone();
+        system.objects[0].ids_name = 10;
+        input.system = Some(std::rc::Rc::new(system));
+        let (mut ui, id, _) = centred_map(input);
+        let tip = ui.alloc(Some(Box::new(Tip::default())));
+        ui.tooltip = Some(tip);
+        let ray = ui.camera.mouse_ray(ui.cursor.0, ui.cursor.1);
+        ui.set_mouse_ray(ray);
+        run(&mut ui, 1);
+        let hovers = std::mem::take(&mut ui.widget_mut::<Tip>(tip).unwrap().hovers);
+        let last = hovers.last().expect("a tip fed");
+        assert_eq!(last.ids_alt, 10);
+        assert!(last.live);
+        assert!(matches!(
+            last.key,
+            neuron_client::ui::services::HoverKey::Part(n, _) if n == id
+        ));
+        assert!((last.world_pos.y - (ray.y - 0.03)).abs() < 1e-6);
+        // Off the gate: nothing.
+        ui.cursor.0 += (nav(&ui, id).map.screen_rect_size[0] * 0.3) as i32;
+        run(&mut ui, 1);
+        assert!(ui.widget::<Tip>(tip).unwrap().hovers.is_empty());
     }
 
     fn continues(ui: &mut Ui) -> usize {
