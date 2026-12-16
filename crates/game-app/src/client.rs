@@ -5347,6 +5347,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 mouse_flight_unlocked: app.flight.is_unlocked(&frame),
                 mouse_flight_hold_reached: app.flight.hold_reached(),
                 camera_ship,
+                // The render below (`if watching && options`).
+                hud_renders: watching && options,
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,

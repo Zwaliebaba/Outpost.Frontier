@@ -141,6 +141,10 @@ pub struct HudContactList {
     pub route_seen: Option<u32>,
     /// `LastPanelMode`: the target panel's mode the list last followed.
     pub last_panel_mode: i32,
+    /// A change of the target panel's mode that [`prepare`] took for
+    /// `Render` this frame, whose filter buttons and title `Render` still
+    /// sets ([`HudContactList::follow_panel_mode`]).
+    pub panel_mode_taken: bool,
     /// `NameRefreshTimer`.
     pub name_refresh_timer: f32,
     /// `Contacts`: the rows the last rebuild made.
@@ -665,12 +669,20 @@ const GROUP_NAME_DROP: f64 = 0.004;
 /// three seconds or when dirty, the rows rebuilt from `source` (made only
 /// then). `player` is the player's object id and its ship's target's,
 /// which the list's commands read.
+///
+/// `hud_renders`: the HUD's elements render this frame
+/// (`HudElementListRender`, in the HUD camera's `DrawScene`). The reference
+/// renders them before `Win3DDrawAll` draws the list, so `Render`'s
+/// change of the target panel's mode marks the list dirty before this
+/// frame's rebuild test; the port's render comes after this, so the change
+/// is taken here ([`HudContactList::follow_panel_mode`], PT82).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare<S: rebuild::ContactSource>(
     ui: &mut Ui,
     window: NodeId,
     frame_time: f64,
     single_player: bool,
+    hud_renders: bool,
     player: (u32, Option<u32>),
     targets: rebuild::WaypointTargets,
     route_generation: Option<u32>,
@@ -691,6 +703,9 @@ pub fn prepare<S: rebuild::ContactSource>(
     let Some(list) = ui.widget_mut::<HudContactList>(window) else {
         return;
     };
+    if hud_renders && list.follow_panel_mode(panel_mode) {
+        list.panel_mode_taken = true;
+    }
     (list.player_id, list.target_id) = player;
     list.drawn = gate;
     if !gate {
@@ -745,6 +760,18 @@ fn set_flags(ui: &mut Ui, node: Option<NodeId>, on: bool) {
 }
 
 impl HudContactList {
+    /// `Render`'s test of the target panel's mode `mode`: in mode 0 or 2,
+    /// a mode other than the one last followed is followed and marks the
+    /// list dirty. Whether it changed.
+    fn follow_panel_mode(&mut self, mode: i32) -> bool {
+        if (mode != 0 && mode != 2) || mode == self.last_panel_mode {
+            return false;
+        }
+        self.last_panel_mode = mode;
+        self.dirty = true;
+        true
+    }
+
     /// `Draw`'s rows: after a rebuild or a scroll the layout pass, else the
     /// refresh pass; then the rows' labels lent to their name texts for
     /// the children's draw (`SwapRowLabels` around `WinControl::Draw`).
@@ -1134,14 +1161,11 @@ impl HudItem for HudContactListItem {
         };
         if mode != 0 && mode != 2 {
             list.last_panel_mode = -1;
+            list.panel_mode_taken = false;
             set(ui, Some(id), false);
             return;
         }
-        let changed = mode != list.last_panel_mode;
-        if changed {
-            list.last_panel_mode = mode;
-            list.dirty = true;
-        }
+        let changed = list.follow_panel_mode(mode) | std::mem::take(&mut list.panel_mode_taken);
         let (filters, title) = (list.c.filters, list.c.formation_title);
         set(ui, Some(id), true);
         if !changed {
@@ -1234,6 +1258,7 @@ mod tests {
                 id,
                 1.0 / 30.0,
                 true,
+                false,
                 (7, None),
                 targets(auto_id, at),
                 Some(4),
@@ -1251,6 +1276,7 @@ mod tests {
             id,
             1.0 / 30.0,
             true,
+            false,
             (7, None),
             targets(1, 10.0),
             Some(5),
@@ -1494,6 +1520,71 @@ mod tests {
         );
         // Anything else is not taken.
         assert_eq!(click(&mut ui, 0x27, c.scroll), 0);
+    }
+
+    /// PT82: the reference renders the HUD's elements (`HudElementListRender`)
+    /// before `Win3DDrawAll` draws the list, so on the first frame the list
+    /// draws, `Render`'s change of the target panel's mode joins the
+    /// timer's rebuild: one rebuild, and one `GetCachedAttitude` call per
+    /// listed ship, not a second one on the next frame.
+    #[test]
+    fn a_change_of_the_panels_mode_joins_the_frames_rebuild() {
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.services = Box::new(InFlight);
+        ui.cursor_drawn = true;
+        let mut reader = IniReader::new();
+        let mut item = create(&mut reader, &mut ui).expect("an element");
+        let id = item.window().unwrap();
+        let filters = ui.widget::<HudContactList>(id).unwrap().c.filters;
+        let panel = ui.alloc(Some(Box::new(crate::hud::target::HudTarget {
+            expanded: true,
+            ..crate::hud::target::HudTarget::default()
+        })));
+        ui.node_mut(panel)
+            .unwrap()
+            .set_name(Some(crate::hud::target::NAME));
+        ui.register(panel);
+        let cx = crate::hud::RenderCx {
+            dt: 0.0,
+            target_panel: Some(panel),
+            targeting: None,
+            steer: Default::default(),
+        };
+        let mut rebuilds = 0;
+        for _ in 0..2 {
+            prepare(
+                &mut ui,
+                id,
+                1.0 / 30.0,
+                true,
+                true,
+                (7, None),
+                rebuild::WaypointTargets::default(),
+                None,
+                || {
+                    rebuilds += 1;
+                    source::WorldContacts::default()
+                },
+            );
+            item.render(&mut ui, &cx);
+        }
+        assert_eq!(rebuilds, 1);
+        let list = ui.widget::<HudContactList>(id).unwrap();
+        assert_eq!(list.last_panel_mode, 0);
+        assert!(!list.dirty);
+        assert!(!list.panel_mode_taken);
+        // `Render` still showed the filter buttons for the change.
+        assert!(
+            filters
+                .iter()
+                .all(|&f| ui.node(f.unwrap()).unwrap().is(ACTIVE | VISIBLE))
+        );
     }
 
     #[test]
