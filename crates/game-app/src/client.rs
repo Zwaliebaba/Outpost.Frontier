@@ -3646,10 +3646,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         } else {
             Vec::new()
         };
-        let contact_views = if run.script.upcoming("contactview") {
-            oracle_contact_views(core.link.as_ref(), core.session.as_deref())
+        let (contact_views, contact_entries) = if run.script.upcoming("contactview") {
+            (
+                oracle_contact_views(core.link.as_ref(), core.session.as_deref()),
+                self.interface
+                    .ui()
+                    .map_or_else(Vec::new, |ui| oracle_contact_entries(ui)),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
@@ -3701,6 +3706,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 room_view: room_view.clone(),
                 obj_views: obj_views.clone(),
                 contact_views: contact_views.clone(),
+                contact_entries: contact_entries.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
             });
@@ -6660,6 +6666,26 @@ fn oracle_room_view(
 /// its order, each with its attitude cache's class and countdown as they
 /// stand (read without the call, which would count down) and its attitude
 /// towards the player's ship from the shared world.
+/// The `contactview` command's list entries (PT82): the HUD contact list's
+/// entries in its order, none without a list.
+fn oracle_contact_entries(ui: &Ui) -> Vec<crate::oracle::script::ContactEntryView> {
+    let list = ui
+        .find_by_name(crate::hud::contact_list::NAME)
+        .and_then(|id| ui.widget::<crate::hud::contact_list::HudContactList>(id));
+    list.map_or_else(Vec::new, |list| {
+        list.entries
+            .iter()
+            .zip(0..)
+            .map(|(e, row)| crate::oracle::script::ContactEntryView {
+                row,
+                kind: e.kind,
+                id: e.id,
+                distance: e.distance,
+            })
+            .collect()
+    })
+}
+
 fn oracle_contact_views(
     link: Option<&ClientLink<LocalClientEnd>>,
     session: Option<&dyn Session>,
