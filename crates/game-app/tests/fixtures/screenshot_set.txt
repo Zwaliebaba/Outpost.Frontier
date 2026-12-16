@@ -21,9 +21,10 @@
 #
 # Every scene was reported at first (run 47171408104's numbers, 2026-12-03): each row names its
 # scene's causes and their owners, and a scene goes back to judged once it passes. The base room
-# and space pass since #561 (run 47428828370: 0.333 % and 0.491 %) and are judged.
+# and space pass since #561 (run 47428828370: 0.333 % and 0.491 %) and are judged; the main menu
+# since #821 (run 49796465679: 0.366 %, D2033 removed).
 # scene       port       cpp   label       verdict
-main-menu     port-bp1   bp1   main-menu   D2033
+main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  D2036
