@@ -1536,6 +1536,20 @@ jobs:
           $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           $summary | Write-Host
 
+      - name: Print the view records
+        # The shipview and debrisview records (reference-build.md) of every run, C++ and port,
+        # in the log, so they can be read without the run's artifacts.
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:RUNNER_TEMP\oracle-out" -Directory | ForEach-Object {
+            $ai = Join-Path $_.FullName 'ai.jsonl'
+            if (Test-Path $ai) {
+              $name = $_.Name
+              Select-String -Path $ai -Pattern '"rec":"(shipview|debrisview)"' | ForEach-Object { Write-Host "[$name] $($_.Line)" }
+            }
+          }
+
       - name: Keep the outputs
         # Made from the game data, so kept as a short-lived artifact and never committed
         # (AGENTS.md); the owner can compare them with a local run.
