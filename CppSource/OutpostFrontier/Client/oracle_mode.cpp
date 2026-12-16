@@ -127,6 +127,7 @@
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
 #include "common_cobject.h"        // CEqObj (the fire command)
 #include "common_physys.h"         // PhySys::GetAngularVelocityOS (the shipview records)
+#include "oracle_sim_hooks.h"       // OracleSimCoreOf, OracleSimReadCore, OracleSimReadEnv (shipview)
 #include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
 #include "player_behavior.h"       // GetPlayerObjRW (the fire command)
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
@@ -2109,6 +2110,17 @@ namespace
                 J.FloatArray("nudge", &Nudge.x, 3);
                 J.Int("strafe", static_cast<int>(Ship->get_strafe_dir()));
                 J.Float("thrust_power", Ship->get_thrust_power());
+                // The body's core: the low byte of its movement state (2 and up damps 0.1
+                // harder, IVP_Core::damp_velocities), and its environment's movement-check
+                // countdown and IVP_FastRandomFloat's seed (-1 and 0 without a core).
+                IVP_Core* const Core = OracleSimCoreOf(Ship);
+                FOracleSimCore CoreIn = {};
+                FOracleSimEnv EnvIn = {};
+                bool const bCore = OracleSimReadCore(Core, CoreIn);
+                OracleSimReadEnv(OracleSimEnvOfCore(Core), EnvIn);
+                J.Int("movement", bCore ? static_cast<int>(static_cast<signed char>(CoreIn.MovementState & 0xffu)) : -1);
+                J.Int("movement_check", bCore ? EnvIn.MovementCheck : -1);
+                J.Uint("ivp_seed", bCore ? EnvIn.IvpSeed : 0u);
                 OracleWriteRecord(kOracleAi, J.Finish());
                 break;
             }

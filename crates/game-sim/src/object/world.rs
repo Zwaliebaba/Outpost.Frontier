@@ -1403,6 +1403,12 @@ impl World {
             .unwrap_or_default()
     }
 
+    /// IVP's process-wide random seed (`IVP_FastRandomFloat`).
+    #[must_use]
+    pub fn ivp_seed(&self) -> u32 {
+        self.physics.ivp_seed()
+    }
+
     /// The physics body of an object.
     #[must_use]
     pub fn body(&self, h: ObjHandle) -> Option<(u32, BodyHandle)> {

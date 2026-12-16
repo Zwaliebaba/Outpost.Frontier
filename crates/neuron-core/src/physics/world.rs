@@ -536,6 +536,13 @@ impl PhysicsWorld {
         self.bodies.get(h.0)
     }
 
+    /// The low byte of a body's core's movement state (signed): 1 moving,
+    /// 2 recently moving (damped 0.1 harder), 3 idle, 8 and up asleep.
+    #[must_use]
+    pub fn movement_byte(&self, h: BodyHandle) -> Option<i8> {
+        self.core_of(h).map(Core::movement_byte)
+    }
+
     fn core_of(&self, h: BodyHandle) -> Option<&Core> {
         let body = self.bodies.get(h.0)?;
         self.cores.get(body.core).map(|s| &s.core)

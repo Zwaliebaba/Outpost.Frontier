@@ -224,6 +224,8 @@ COMMON_API float __cdecl OracleSimEnvDeltaTime(IVP_Environment const* Environmen
 COMMON_API void __cdecl OracleSimReadEnv(IVP_Environment const* Environment, FOracleSimEnv& Out);
 // The IVP core of Object's body, null when it has none.
 COMMON_API IVP_Core* __cdecl OracleSimCoreOf(CObject const* Object);
+// The core's environment (Environment), null for a null core (PT10, the shipview records).
+COMMON_API IVP_Environment const* __cdecl OracleSimEnvOfCore(IVP_Core const* Core);
 // The core's simulation unit (OwningSimUnit), null for a null core.
 COMMON_API IVP_Simulation_Unit* __cdecl OracleSimUnitOf(IVP_Core const* Core);
 // The number of cores in a unit, 0 for a null unit.

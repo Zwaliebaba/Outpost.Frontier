@@ -362,6 +362,12 @@ pub struct ShipView {
     pub strafe: i32,
     /// `get_thrust_power`.
     pub thrust_power: f32,
+    /// The body's core's movement byte, -1 without a core.
+    pub movement: i32,
+    /// Its environment's movement-check countdown, -1 without a core.
+    pub movement_check: i32,
+    /// `IVP_FastRandomFloat`'s seed, 0 without a core.
+    pub ivp_seed: u32,
 }
 
 /// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
@@ -716,7 +722,10 @@ impl OracleScript {
                 .float_array("axis_throttle", &v.axis_throttle)
                 .float_array("nudge", &v.nudge)
                 .int("strafe", v.strafe)
-                .float("thrust_power", v.thrust_power);
+                .float("thrust_power", v.thrust_power)
+                .int("movement", v.movement)
+                .int("movement_check", v.movement_check)
+                .uint("ivp_seed", v.ivp_seed);
             self.ai.push(j.finish());
         }
     }
@@ -1224,7 +1233,7 @@ mod tests {
         assert_eq!(s.ai().len(), 2, "{:?}", s.ai());
         assert_eq!(
             s.ai()[0],
-            r#"{"frame":2,"rec":"shipview","id":22,"pos":["3f800000","00000000","00000000"],"orient":["3f800000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","3f800000"],"vel":["00000000","00000000","00000000"],"angvel_os":["00000000","00000000","00000000"],"throttle":"3f800000","axis_throttle":["00000000","00000000","00000000"],"nudge":["00000000","00000000","00000000"],"strafe":2,"thrust_power":"00000000"}"#
+            r#"{"frame":2,"rec":"shipview","id":22,"pos":["3f800000","00000000","00000000"],"orient":["3f800000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","3f800000"],"vel":["00000000","00000000","00000000"],"angvel_os":["00000000","00000000","00000000"],"throttle":"3f800000","axis_throttle":["00000000","00000000","00000000"],"nudge":["00000000","00000000","00000000"],"strafe":2,"thrust_power":"00000000","movement":0,"movement_check":0,"ivp_seed":0}"#
         );
         assert!(s.ai()[1].starts_with(r#"{"frame":3,"rec":"shipview","id":22,"#));
         assert!(s.watched_ships().is_empty());

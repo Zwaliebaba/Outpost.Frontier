@@ -90,6 +90,11 @@ IVP_Core* __cdecl OracleSimCoreOf(CObject const* Object)
     return Object->BodyPtr->core;
 }
 
+IVP_Environment const* __cdecl OracleSimEnvOfCore(IVP_Core const* Core)
+{
+    return Core != nullptr ? Core->Environment : nullptr;
+}
+
 IVP_Simulation_Unit* __cdecl OracleSimUnitOf(IVP_Core const* Core)
 {
     return Core != nullptr ? Core->OwningSimUnit : nullptr;

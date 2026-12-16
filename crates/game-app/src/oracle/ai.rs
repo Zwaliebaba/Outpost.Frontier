@@ -93,6 +93,15 @@ pub fn ship_views(world: &World, objects: &ClientObjects, ids: &[u32]) -> Vec<Sh
             continue;
         };
         let v = |v: neuron_core::math::Vector| [v.x, v.y, v.z];
+        let core = world.body(h).and_then(|(system, body)| {
+            let physics = world.physics(system)?;
+            let movement = physics.movement_byte(body)?;
+            Some((
+                i32::from(movement),
+                i32::from(physics.movement_check()),
+                world.ivp_seed(),
+            ))
+        });
         let m = &object.engine.orientation.m;
         let flight = &ship.flight;
         views.push(ShipView {
@@ -108,6 +117,9 @@ pub fn ship_views(world: &World, objects: &ClientObjects, ids: &[u32]) -> Vec<Sh
             nudge: v(flight.nudge.current),
             strafe: flight.strafe.current.value(),
             thrust_power: flight.thrust_power,
+            movement: core.map_or(-1, |(m, _, _)| m),
+            movement_check: core.map_or(-1, |(_, c, _)| c),
+            ivp_seed: core.map_or(0, |(_, _, s)| s),
         });
     }
     views
