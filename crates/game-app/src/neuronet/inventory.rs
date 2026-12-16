@@ -801,6 +801,10 @@ pub struct NnInventory {
     pub field_3b9: bool,
     pub field_3c0: bool,
     pub field_3c1: bool,
+    /// `+0x3bc`: the good the last purchase from the dealer bought, which
+    /// the next list refresh checks (`+0x3b9`) or hands to the dealer's
+    /// refit check (`+0x3c0`, then `+0x3c1`).
+    pub field_3bc: u32,
     /// `NN_Dealer +0x980`, `+0x984`, `+0x988`, `+0x98c`, `+0x9f4`.
     pub field_980: i32,
     pub field_984: bool,
@@ -2816,8 +2820,10 @@ impl NnInventory {
     /// single cargo-bay item with nothing of its class equipped, "mounted")
     /// or into the hold ("loaded_into_cargo_hold"); the other dealers' into
     /// the hold with no voice. The good's ammunition package follows.
-    /// The pending good (`+0x3bc`, `+0x3b9`, `+0x3c0`) the next list
-    /// refresh reads is not kept (D1148).
+    /// Outside the ship dealer the partner remembers the good (`+0x3bc`)
+    /// for its next list refresh: under the weapons or equipment filter as
+    /// a good whose hardpoint the refresh checks (`+0x3b9`), else as one the
+    /// dealer's update checks (`+0x3c0`).
     fn buy_from_dealer(&mut self, ui: &mut Ui, id: NodeId, count: i32) {
         if count == 0 {
             return;
@@ -2904,11 +2910,20 @@ impl NnInventory {
             weapon_group,
             ammo,
         }));
+        let ship_dealer = self.trade_mode == 2;
         if let Some(partner) = self.inventory {
             ui.lend(id, self, |ui| {
                 let _ = with_window(ui, Some(partner), |w, _, _| {
                     w.result_4e5 = false;
                     w.field_3b8 = true;
+                    if !ship_dealer {
+                        w.field_3bc = good_id;
+                        if w.mode == 0 || w.mode == 2 {
+                            w.field_3b9 = true;
+                        } else {
+                            w.field_3c0 = true;
+                        }
+                    }
                 });
             });
         }
@@ -5008,15 +5023,19 @@ impl NnInventory {
             );
             prop(ui, c.quantity_total_text, Property::SetText(Some(&total)));
         }
-        let _ = max_count;
         if self.trade_mode == 2 {
             self.ship_dealer_lines(ui);
         }
-        let (traded, pending, refit) = self
+        let (traded, pending, refit, pending_good) = self
             .inventory
             .and_then(|i| ui.widget::<NnInventory>(i))
-            .map_or((false, false, false), |i| {
-                (i.field_3b8, i.field_3c0 || i.field_3b9, i.field_3c1)
+            .map_or((false, false, false, 0), |i| {
+                (
+                    i.field_3b8,
+                    i.field_3c0 || i.field_3b9,
+                    i.field_3c1,
+                    i.field_3bc,
+                )
             });
         if traded {
             for control in [
@@ -5032,8 +5051,20 @@ impl NnInventory {
         if pending {
             prop(ui, c.error_help, Property::Other(0x1e, 0, 0));
         }
+        // The partner's pending good no longer fits: the selection drops
+        // when it is the good selected here and none can be bought.
         if refit {
-            // The pending good's refit: needs a trade (D1148).
+            if let Some(partner) = self.inventory.and_then(|i| ui.widget_mut::<NnInventory>(i)) {
+                partner.field_3c1 = false;
+            }
+            if self.selected_index != -1
+                && self.trade_mode != 2
+                && max_count == 0
+                && self.selected_market_good(ui) == pending_good
+            {
+                self.clear_selection(ui, id);
+                prop(ui, c.error_help, Property::Other(0x1e, 0, 0));
+            }
         }
     }
 
@@ -5523,6 +5554,39 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
         let _ = with_window(ui, Some(dealer), |d, ui, _| {
             if d.trade_mode == 3 && d.inventory.is_some() {
                 d.set_partner_hint(ui);
+            }
+        });
+    }
+    // Then the player's window's pending good (`+0x3bc`): one bought under
+    // the weapons or equipment filter (`+0x3b9`) whose hardpoint the ship
+    // view no longer finds drops the dealer's selection; any other
+    // (`+0x3c0`) is handed to the dealer's update (`+0x3c1`). The trade
+    // flag (`+0x3b8`) drops with the new list.
+    if loadout_changed && let Some(id) = ui.find_by_name(INVENTORY) {
+        let _ = with_window(ui, Some(id), |w, ui, _| {
+            w.field_3b8 = false;
+            if w.field_3b9 {
+                w.field_3b9 = false;
+                let fits = w
+                    .ship_view
+                    .and_then(|v| ui.widget::<ShipViewControl>(v))
+                    .is_some_and(|view| {
+                        let mount = w
+                            .dealer
+                            .and_then(|d| ui.widget::<NnInventory>(d))
+                            .and_then(|d| d.input.market.as_deref())
+                            .and_then(|m| m.stocked.iter().find(|g| g.good_id == w.field_3bc))
+                            .map(|g| g.mount.clone())
+                            .unwrap_or_default();
+                        view.hardpoints.find_for_good(&mount, false).is_some()
+                    });
+                if !fits && let Some(dealer) = w.dealer {
+                    let _ = with_window(ui, Some(dealer), |d, ui, did| d.clear_selection(ui, did));
+                }
+            }
+            if w.field_3c0 {
+                w.field_3c0 = false;
+                w.field_3c1 = true;
             }
         });
     }
