@@ -478,6 +478,34 @@ pub(crate) fn device_lights(
     j.end_array();
 }
 
+/// The `band` record (D1724, PT42): one field's band after its update
+/// ([`crate::environment::band::BandNote`]), as both clients write it.
+#[must_use]
+pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "band")
+        .uint("zone", note.zone)
+        .uint(
+            "points",
+            u32::try_from(note.fades.len()).unwrap_or(u32::MAX),
+        )
+        .uint("parts", u32::try_from(note.parts).unwrap_or(u32::MAX))
+        .bool("baked", note.baked)
+        .float("half_height", note.half_height)
+        .float_array("fade", &note.fade)
+        .float_array("fades", &note.fades);
+    j.begin_array("facing");
+    for f in &note.facing {
+        j.item_int(i32::from(*f));
+    }
+    j.end_array();
+    j.float_array("side_a", &note.side_a)
+        .float_array("side_b", &note.side_b)
+        .uint("quads", note.quads);
+    j.finish()
+}
+
 /// The port-only `bbdraw` record (D1724, PT42): one field's asteroid
 /// billboards in the frame ([`crate::environment::billboard_draw::BillboardNote`]):
 /// its zone, whether the block was placed, its texture (-1 before the
@@ -700,6 +728,33 @@ mod tests {
             line.contains(r#""sheets":null,"in_view":true,"bolts":[{"pos":["#),
             "{line}"
         );
+    }
+
+    /// D1724, PT42: `band` keeps the ring's state after its update, the
+    /// facing flags as 0 and 1.
+    #[test]
+    fn a_band_line_writes_the_note() {
+        let note = crate::environment::band::BandNote {
+            zone: 4,
+            parts: 2,
+            baked: false,
+            half_height: 3000.0,
+            fade: [1.0, 2.0, 3.0, 4.0],
+            fades: vec![1.0, 0.0],
+            facing: vec![true, false],
+            side_a: [1.0; 3],
+            side_b: [0.2; 3],
+            quads: 5,
+        };
+        let line = band_line(2, &note);
+        assert!(
+            line.starts_with(
+                r#"{"frame":2,"rec":"band","zone":4,"points":2,"parts":2,"baked":false,"half_height":"453b8000","#
+            ),
+            "{line}"
+        );
+        assert!(line.contains(r#""facing":[1,0],"#), "{line}");
+        assert!(line.ends_with(r#""quads":5}"#), "{line}");
     }
 
     /// D1724, PT42: `bbdraw` keeps the block's state, its texture (-2 for

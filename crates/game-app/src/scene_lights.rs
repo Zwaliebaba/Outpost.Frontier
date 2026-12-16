@@ -421,6 +421,48 @@ impl SceneLights {
         out
     }
 
+    /// `BandBakeLighting`'s lights (D1724): `None` when
+    /// `SpaceCollectNearbyLights(16, pos, 100, 0)` finds none; otherwise
+    /// `ambient` with the directional ones that `EngineLightSample` takes,
+    /// at most four, each direction made unit length.
+    #[must_use]
+    pub fn band_lights(
+        &self,
+        pos: [f32; 3],
+        ambient: [u8; 3],
+        now: f32,
+    ) -> Option<crate::environment::band::BandLights> {
+        let near = self.nearby_max(pos, 100.0, false, 16);
+        if near.is_empty() {
+            return None;
+        }
+        let mut lights = Vec::new();
+        for index in near {
+            if lights.len() >= 4 {
+                break;
+            }
+            let light = self.light(index);
+            if light.kind != neuron_client::engine::light::LIGHT_DIRECTIONAL {
+                continue;
+            }
+            let mut amb = [0.0; 3];
+            let Some((mut dir, color)) = light.sample(pos, &mut amb, now) else {
+                continue;
+            };
+            let len_sq = (f64::from(dir[0]) * f64::from(dir[0])
+                + f64::from(dir[1]) * f64::from(dir[1])
+                + f64::from(dir[2]) * f64::from(dir[2])) as f32;
+            if len_sq > 0.0 {
+                // `1.0f / sqrtf(LenSq)`: the root returned as a float.
+                let root = f64::from(len_sq).sqrt() as f32;
+                let inv = (1.0 / f64::from(root)) as f32;
+                dir = dir.map(|c| (f64::from(c) * f64::from(inv)) as f32);
+            }
+            lights.push((dir, color));
+        }
+        Some(crate::environment::band::BandLights { ambient, lights })
+    }
+
     /// A light of the list by its index: the system's, then the game
     /// lights.
     fn light(&self, index: usize) -> &EngineLight {

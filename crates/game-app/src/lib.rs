@@ -1009,6 +1009,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 let notes = effects.particles.notes.take();
                 let exteriors = effects.exterior_notes.take();
                 let billboards = effects.billboard_notes.take();
+                let bands = effects.band_notes.take();
                 let flares = effects.flare_notes.take();
                 if let Some(run) = cx.core.oracle.as_mut() {
                     let at = run.script.frame();
@@ -1041,6 +1042,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::billboard_draw_line(at, note));
                     }
                     effects.billboard_notes = Some(Vec::new());
+                    // D1724, PT42: the fields' bands (`band`).
+                    for note in bands.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::band_line(at, note));
+                    }
+                    effects.band_notes = Some(Vec::new());
                 }
             }
             // The audio device's failed calls, the first of each (the console

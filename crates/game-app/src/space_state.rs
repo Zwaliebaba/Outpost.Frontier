@@ -804,6 +804,75 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
     }
 }
 
+/// A field's band in the space draw (D1724, PT42): `CliAsteroidUpdate`'s
+/// `BandUpdate` (with `ASTEROIDS`, `[EFFECTS]`, the common field and
+/// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
+/// `ASTEROID_EXT` not 0), then
+/// `CliAsteroidDrawFarPiece` for each of its pieces the camera's sphere
+/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`) into the backdrop
+/// pass.
+fn band_frame(
+    app: &mut SpaceApp,
+    field: &mut crate::environment::billboards::ClientAsteroidField,
+    models: &mut dyn crate::space_scene::SceneModels,
+    cam_pos: [f32; 3],
+    now: f32,
+) {
+    use crate::environment::band;
+    let Some(ring) = field.band.as_mut() else {
+        return;
+    };
+    if ring.texture.is_none() {
+        ring.texture = Some(
+            ring.shape
+                .as_ref()
+                .and_then(|name| models.nebula_shape(name))
+                .map(|s| s.texture),
+        );
+    }
+    let options = app.asteroid_options;
+    let ext = options.asteroid_ext;
+    let ambient = app.scene.base_ambient();
+    let zone_pos = ring.zone_pos;
+    let scene = &app.scene;
+    let lights = || scene.lights.band_lights(zone_pos, ambient, now);
+    if options.asteroids && options.effects && field.file.opened && ext > 0 && ext < 3 {
+        ring.update(cam_pos, &lights);
+    }
+    // The `band` record as the reference's draw writes it, in its far-piece
+    // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`).
+    if options.effects
+        && ext != 0
+        && let Some(notes) = app.effects.band_notes.as_mut()
+    {
+        notes.push(ring.note(field.zone));
+    }
+    if ext == 0 || !options.effects || ext >= 3 {
+        return;
+    }
+    // `EnqueueAsteroidFarHelpers`: each piece's middle in the view, its
+    // sphere (the part's radius, not its height) classified by the camera;
+    // a piece outside the frustum is not drawn.
+    let mut camera = app.cameras.active_camera().map(|c| c.camera);
+    let mut fans = Vec::new();
+    for piece in 0..ring.spokes.len() {
+        // A one-piece band is one node, not classified.
+        if let Some(cam) = camera.as_mut().filter(|_| ring.spokes.len() != 1) {
+            let spoke = ring.spokes[piece];
+            let world = neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
+            let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
+            if cam.classify_sphere([view.x, view.y, view.z], spoke.radius) < 3 {
+                continue;
+            }
+        }
+        let quads = ring.draw_piece(piece, &lights);
+        if let Some(Some(texture)) = ring.texture {
+            fans.extend(band::fans(&quads, texture));
+        }
+    }
+    app.effects.billboard_fans.extend(fans);
+}
+
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
 /// placement): each field's `[TexturePanels]` loaded into the shared shape
 /// database once and its `shape` looked up (its frame-0 texture); then for
@@ -827,15 +896,16 @@ pub fn billboard_fans(
     let o = camera.camera.world.to_words();
     let forward = [-o[2], -o[5], -o[8]];
     for field in &mut fields.fields {
+        for file in &field.file.texture_panels {
+            if app.nebula_shape_files.insert(file.clone()) {
+                models.load_nebula_shapes(file);
+            }
+        }
+        band_frame(app, field, models, cam_pos, now);
         let Some(block) = field.billboards.as_mut() else {
             continue;
         };
         if block.texture.is_none() {
-            for file in &field.file.texture_panels {
-                if app.nebula_shape_files.insert(file.clone()) {
-                    models.load_nebula_shapes(file);
-                }
-            }
             block.texture = Some(
                 block
                     .params
