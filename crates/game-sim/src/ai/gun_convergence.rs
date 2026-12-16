@@ -17,8 +17,6 @@ use super::world::{AiCommand, AiWorld};
 /// The `IObjAffect` slot `SyncFormationLeader` leaves formation with
 /// (`slot_6c(5, 0)`).
 pub const LEAVE_FORMATION_SLOT: u8 = 27;
-/// The `IObjAffect` slot `RequestRelease` calls (`slot_60(1, &id, -1)`).
-pub const REQUEST_RELEASE_SLOT: u8 = 24;
 
 /// A notification `Update` asks the manager to queue for the leader
 /// (`QueueNotification(leader, extra, duration)`).
@@ -389,16 +387,17 @@ impl FormationState {
             .is_some_and(|v| v.formation_followers.iter().take(0x20).any(|&f| f == id))
     }
 
-    /// `RequestRelease`: `slot_60(1, &own id, -1)`.
+    /// `RequestRelease`: `slot_60(1, &own id, -1)`, the request cancel
+    /// that the server hears as `FormationLeave` from the ship itself.
     pub fn request_release<W: AiWorld + ?Sized>(&mut self, world: &mut W, ship: W::Handle) -> i32 {
         self.release_requested = true;
         let id = world.inspect(ship).map_or(0, |v| v.id);
         world.command(
             ship,
-            AiCommand::Slot {
-                slot: REQUEST_RELEASE_SLOT,
-                ints: vec![1, i64::from(id)],
-                floats: Vec::new(),
+            AiCommand::CancelRequest {
+                kind: 1,
+                target: id,
+                arg: -1,
             },
         )
     }
