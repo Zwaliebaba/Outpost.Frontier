@@ -212,6 +212,9 @@ pub struct BarGates {
     pub nn_screen_up: bool,
     pub in_transition: bool,
     pub docked: bool,
+    /// `G_NavMapRequestedSystem != 0`: the navigation map has a pending
+    /// focus, which `NavMapPostPendingOpen` opens the map for.
+    pub navmap_requested: bool,
 }
 
 /// The owner's make of a panel's window (`WinFactoryCreate(name, name,
@@ -883,8 +886,8 @@ impl Widget for NnMainButton {
     /// letterbox, or with a NeuroNet screen up and no panel open; then the
     /// children in list order, the closing button skipped while the
     /// background shrinks and the arrived open button drawing only its
-    /// children. `NavMapPostPendingOpen` comes with the map's focus request
-    /// (D1240, D1170).
+    /// children; then `NavMapPostPendingOpen`, which posts 0x63 while the
+    /// map has a pending focus.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if self.mouse_pick_blocked(ui) && !self.gates.nn_screen_up {
             if self.open_button.is_some() && !self.mover.is_active() && !self.keep_panel_open {
@@ -907,6 +910,10 @@ impl Widget for NnMainButton {
             } else if shown(ui, Some(child)) {
                 ui.draw_node(child, host);
             }
+        }
+        // `NavMapPostPendingOpen`: a pending focus opens the map (0x63).
+        if self.gates.navmap_requested {
+            ui.post_command(0x63);
         }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

@@ -1014,6 +1014,7 @@ impl<C: Clock> ClientCore<'_, C> {
                 nn_screen_up: self.nn_screen_up,
                 in_transition: self.location.in_transition,
                 docked,
+                navmap_requested: self.panel_sources.navmap_request.is_some(),
             },
         );
         let base_id = self.location.current_base;
@@ -1480,6 +1481,7 @@ impl<C: Clock> ClientCore<'_, C> {
             rand: &mut self.location_parts.rand,
             ship_packages: &mut self.ship_packages,
             panel_inputs: &self.panel_inputs,
+            panel_sources: &mut self.panel_sources,
         }
     }
 }
@@ -1610,6 +1612,13 @@ pub enum ClientRequest {
     /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
     /// which the client makes before its next interface update.
     DealerSell(crate::neuronet::inventory::DealerSell),
+    /// `NavMapRequestFocus(id, 0)`: the system named `id`, or the system of
+    /// the system object whose nickname hashes to `id`, becomes the
+    /// navigation map's pending focus (`G_NavMapRequestedSystem`).
+    NavMapRequestFocus(u32),
+    /// The navigation map's `InitialShow` opened on this system (0: the map
+    /// closed), which consumes a request for it.
+    NavMapShows(u32),
     /// The inventory's trade-route button: `NN_CommodityByBase` made with
     /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
     /// the universe's bases, their markets and the player's visit map).
@@ -1698,6 +1707,9 @@ pub struct RequestParts<'p> {
     pub ship_packages: &'p mut Vec<(NodeId, u32)>,
     /// The panels' inputs (the ship dealer's open reads the inventory's).
     pub panel_inputs: &'p RefCell<crate::neuronet::PanelInputs>,
+    /// The panels' sources: the navigation map's focus request and the
+    /// system it shows.
+    pub panel_sources: &'p mut crate::neuronet::panel_sources::PanelSources,
 }
 
 impl RequestParts<'_> {
@@ -1778,6 +1790,32 @@ impl RequestParts<'_> {
     }
 
     /// The player's ship (`GetPlayerObjRW`) in the session's world.
+    /// `NavMapRequestFocus(id, 0)`'s search: a system with the id, else the
+    /// first system (in the universe's order) with an `[Object]` whose
+    /// nickname hashes to it; `None` for neither or without the data. The
+    /// object's position, which the reference keeps for the map's zoom
+    /// (`G_NavMapRequestedPos`), waits for the map's zoom (D1170).
+    fn navmap_focus_system(&self, id: u32) -> Option<u32> {
+        let world = self.session.as_deref()?.world_ref();
+        let data = world.data();
+        if data.universe.systems.contains_key(&id) {
+            return Some(id);
+        }
+        let source = world.data_source()?;
+        data.universe.systems.iter().find_map(|(&system, sys)| {
+            data.universe
+                .system_objects(
+                    source,
+                    sys,
+                    &data.strings,
+                    &mut game_sim::data::Reports::default(),
+                )
+                .iter()
+                .any(|o| neuron_core::id::create_id(&o.nickname) == id)
+                .then_some(system)
+        })
+    }
+
     /// `NN_CommodityByBase::Create(arch_id)`: the commodity's name ids and
     /// rows over the universe's bases ([`crate::neuronet::commodity_by_base::build_rows`],
     /// the base's known by the player's visit map), docked when the player
@@ -1908,6 +1946,17 @@ impl RequestParts<'_> {
             }
             ClientRequest::DealerSell(sell) => {
                 self.services.borrow_mut().dealer_sells.push(sell);
+            }
+            ClientRequest::NavMapRequestFocus(id) => {
+                if let Some(system) = self.navmap_focus_system(id) {
+                    self.panel_sources.navmap_request = Some(system);
+                }
+            }
+            ClientRequest::NavMapShows(system) => {
+                self.panel_sources.navmap_shown = (system != 0).then_some(system);
+                if system != 0 && self.panel_sources.navmap_request == Some(system) {
+                    self.panel_sources.navmap_request = None;
+                }
             }
             ClientRequest::Jettison { item_id, count } => {
                 if let Some(link) = self.link.as_mut() {
@@ -3710,6 +3759,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             rand: &mut core.location_parts.rand,
             ship_packages: &mut core.ship_packages,
             panel_inputs: &core.panel_inputs,
+            panel_sources: &mut core.panel_sources,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,

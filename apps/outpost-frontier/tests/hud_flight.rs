@@ -2492,6 +2492,7 @@ fn fly_probe_with(
                 rand: &mut cx.core.location_parts.rand,
                 ship_packages: &mut cx.core.ship_packages,
                 panel_inputs: &cx.core.panel_inputs,
+                panel_sources: &mut cx.core.panel_sources,
             };
             let mut serve = |ui: &mut Ui,
                              fx: Option<&mut dyn game_app::fx_host::FxHost>,

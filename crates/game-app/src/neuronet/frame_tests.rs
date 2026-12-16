@@ -611,3 +611,34 @@ fn the_mission_vendor_swaps_its_offers_texture_into_the_video_screen() {
     ui.delete_tree(id);
     assert!(log.borrow().is_empty());
 }
+
+/// `NavMapPostPendingOpen` at the bar's draw: with the map's focus pending
+/// it posts 0x63 (the map's open), without it nothing.
+#[test]
+fn a_pending_map_focus_posts_the_maps_open() {
+    for requested in [false, true] {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut bar = None;
+        main_button::system_init(&mut ui, &mut bar, true, true);
+        ui.cursor_drawn = true;
+        let bar = bar.expect("the bar");
+        main_button::set_gates(
+            &mut ui,
+            Some(bar),
+            main_button::BarGates {
+                navmap_requested: requested,
+                docked: true,
+                ..main_button::BarGates::default()
+            },
+        );
+        ui.draw_node(bar, &mut neuron_client::ui::tree::QuadHost::default());
+        let mut posted = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(p) = r.downcast::<neuron_client::ui::tree::PostedCommand>() {
+                posted.push(p.command);
+            }
+        });
+        assert_eq!(posted.contains(&0x63), requested, "requested: {requested}");
+    }
+}

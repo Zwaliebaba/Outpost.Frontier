@@ -301,6 +301,20 @@ pub struct NavMapInput {
     /// In space, the id of the player's ship's target (`get_target`), 0
     /// docked or without one: the blink hides its item.
     pub target_id: u32,
+    /// `G_NavMapRequestedSystem`: the system a focus request
+    /// (`NavMapRequestFocus`) asks the map to open on, with what the map
+    /// reads of it; `None` without a request.
+    pub requested: Option<(u32, NavMapSystemInfo)>,
+}
+
+/// What the map reads of a system it opens on (`ISystem` slots 3 and 20,
+/// and `SkipSystemIds`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavMapSystemInfo {
+    /// `strid_name`, 0 for none.
+    pub name_ids: i32,
+    /// One of the four systems the map never names.
+    pub hidden: bool,
 }
 
 /// A system's objects for the map's system view (`BuildSystemItems`'
@@ -1569,9 +1583,10 @@ impl NeuroNetNavMap {
         prop(ui, c.filter_title, Property::Other(0x1e, title as usize, 0));
     }
 
-    /// `InitialShow`: the map's resources, the system view of the player's
-    /// system and its name (the requested system and the universe view are
-    /// D1170's), the filter row hidden, then the update.
+    /// `InitialShow`: the map's resources, the system view of the requested
+    /// system (`G_NavMapRequestedSystem`, consumed) or else the player's,
+    /// and its name (the universe view is D1170's), the filter row hidden,
+    /// then the update.
     fn initial_show(&mut self, ui: &mut Ui, id: NodeId) {
         if self.initial_show_done {
             return;
@@ -1580,10 +1595,24 @@ impl NeuroNetNavMap {
         self.map.load_resources(ui);
         let c = self.c.clone();
         if self.view_mode != 0 {
-            self.current_system = self.input.player_system;
+            // The requested system (consumed: the client hears which system
+            // the map shows), else the player's.
+            let (name_ids, hidden) = if let Some((system, info)) = self.input.requested {
+                self.current_system = system;
+                (info.name_ids, info.hidden)
+            } else {
+                self.current_system = self.input.player_system;
+                (
+                    self.input.player_system_name_ids,
+                    self.input.player_system_hidden,
+                )
+            };
+            ui.request(crate::client::ClientRequest::NavMapShows(
+                self.current_system,
+            ));
             self.drawn_once = false;
             self.system_view_pending = true;
-            if self.current_system == 0 || self.input.player_system_hidden {
+            if self.current_system == 0 || hidden {
                 prop(
                     ui,
                     c.system_name,
@@ -1591,11 +1620,7 @@ impl NeuroNetNavMap {
                 );
             } else {
                 let catalogs = ui.catalogs.clone();
-                let name = ids_text(
-                    catalogs.as_deref(),
-                    self.input.player_system_name_ids.cast_unsigned(),
-                    0x1000,
-                );
+                let name = ids_text(catalogs.as_deref(), name_ids.cast_unsigned(), 0x1000);
                 let upper = char_upper(&name);
                 prop(ui, c.system_name, Property::SetText(Some(&upper)));
             }
@@ -1867,6 +1892,11 @@ impl Widget for NeuroNetNavMap {
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
+        // The map no longer shows a system: the client's objects go back to
+        // the player's system.
+        if self.initial_show_done && self.view_mode != 0 {
+            ui.request(crate::client::ClientRequest::NavMapShows(0));
+        }
         base::destroy(ui, id, &mut self.control);
     }
     /// The destructors: `Event::Handler`'s (the briefing's event) and
@@ -2495,6 +2525,67 @@ mod tests {
         let w = ui.node(id).and_then(|n| n.widget()).unwrap();
         let m = w.as_any().downcast_ref::<NeuroNetNavMap>().unwrap();
         assert_eq!(m.statics.filter_mode, 3);
+    }
+
+    /// `InitialShow` opens on the requested system (`G_NavMapRequestedSystem`)
+    /// with its name, and tells the client which system it shows; without
+    /// a request it opens on the player's.
+    #[test]
+    fn the_first_show_opens_on_the_requested_system() {
+        let shows = |ui: &mut Ui| {
+            let mut shown = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::NavMapShows(system) = *r
+                {
+                    shown.push(system);
+                }
+            });
+            shown
+        };
+        let name = |ui: &Ui, id: NodeId| {
+            let (c, _) = map(ui, id);
+            c.system_name
+                .and_then(|t| node_text(ui, t))
+                .map(String::from_utf16_lossy)
+        };
+        let mut ui = strings_ui();
+        let requested = window(
+            &mut ui,
+            NavMapInput {
+                player_system: 7,
+                player_system_name_ids: 0,
+                requested: Some((
+                    9,
+                    NavMapSystemInfo {
+                        name_ids: NEW_YORK,
+                        hidden: false,
+                    },
+                )),
+                ..NavMapInput::default()
+            },
+        );
+        let _ = ui.send_broadcast(requested, 0xef01, 0, 0);
+        let m = ui
+            .node(requested)
+            .and_then(|n| n.widget())
+            .and_then(|w| w.as_any().downcast_ref::<NeuroNetNavMap>())
+            .unwrap();
+        assert_eq!(m.current_system, 9);
+        assert_eq!(name(&ui, requested).as_deref(), Some("NEW YORK"));
+        assert_eq!(shows(&mut ui), [9]);
+
+        let mut ui = strings_ui();
+        let player = window(
+            &mut ui,
+            NavMapInput {
+                player_system: 7,
+                player_system_name_ids: NEW_YORK,
+                ..NavMapInput::default()
+            },
+        );
+        let _ = ui.send_broadcast(player, 0xef01, 0, 0);
+        assert_eq!(shows(&mut ui), [7]);
     }
 
     fn continues(ui: &mut Ui) -> usize {

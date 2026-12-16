@@ -599,6 +599,68 @@ fn the_navmap_reads_the_systems_solar_objects() {
     ));
 }
 
+/// A focus request (`G_NavMapRequestedSystem`) gives the map the requested
+/// system with its name and the objects of that system; once the map shows
+/// a system its objects stay those of the shown one, and with no map back
+/// to the player's.
+#[test]
+fn a_focus_request_gives_the_map_the_requested_systems_objects() {
+    let (mut data, mut files) = world();
+    let other = create_id(b"li02");
+    let file = data.strings.alloc(b"li02.ini", false);
+    data.universe.systems.insert(
+        other,
+        System {
+            nickname_id: other,
+            file,
+            strid_name: 0x2002,
+            ..data.universe.systems[&create_id(SYSTEM)].clone()
+        },
+    );
+    let mut planet = game_sim::data::archetype::eq_obj::Solar::default();
+    planet.eq_obj.root.object_type = 2;
+    data.archetypes
+        .solars
+        .insert(create_id(b"planet_a"), planet);
+    files.0.insert(
+        b"universe\\li02.ini".to_vec(),
+        b"[Object]\nnickname = Li02_planet\narchetype = planet_a\n".to_vec(),
+    );
+    let (player, market) = (player(), market());
+    let mut sources = PanelSources {
+        navmap_request: Some(other),
+        ..PanelSources::default()
+    };
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(
+        inputs.navmap.requested,
+        Some((
+            other,
+            navmap::NavMapSystemInfo {
+                name_ids: 0x2002,
+                hidden: false,
+            }
+        ))
+    );
+    let system = inputs.navmap.system.clone().expect("the requested system");
+    assert_eq!(system.system, other);
+    assert_eq!(system.objects[0].id, create_id(b"Li02_planet"));
+    // The map showed it: the request is gone, the objects stay.
+    sources.navmap_request = None;
+    sources.navmap_shown = Some(other);
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(inputs.navmap.requested, None);
+    assert_eq!(inputs.navmap.system.as_ref().unwrap().system, other);
+    // The map closed: the player's system again.
+    sources.navmap_shown = None;
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert_eq!(
+        inputs.navmap.system.as_ref().unwrap().system,
+        create_id(SYSTEM)
+    );
+}
+
 /// A ship package's addons as rows: the count, health and equipped bit as
 /// the list gives them, an internal item in the cargo bay (no hardpoint)
 /// and a mounted one on its hardpoint.

@@ -738,8 +738,9 @@ impl Widget for NnCommodityByBase {
     /// `NN_CommodityByBase::SetProperty`: the scroll bar's 0x3e moves the
     /// first row; a click (0x26, or 0x3e from another control) on the
     /// close button closes and posts 0x66, on a column title sorts by it
-    /// (answering 0), on a line's control closes (its
-    /// `NavMapRequestFocus`: D1240). Anything else answers 0.
+    /// (answering 0), on a line's control closes and makes the row's space
+    /// object the navigation map's pending focus (`NavMapRequestFocus`).
+    /// Anything else answers 0.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         let from = match property {
             Property::ScrollChanged(from, value) => {
@@ -772,12 +773,22 @@ impl Widget for NnCommodityByBase {
             self.refresh_rows(ui);
             return 0;
         }
-        if self
+        if let Some(line) = self
             .lines
             .iter()
-            .any(|controls| controls.all().contains(&Some(from)))
+            .position(|controls| controls.all().contains(&Some(from)))
         {
+            // The row's space object, read before the close; then it becomes
+            // the navigation map's pending focus (`NavMapRequestFocus(id, 0)`,
+            // which the client resolves).
+            let object = usize::try_from(self.first_row + line as i32)
+                .ok()
+                .and_then(|row| self.table.rows.get(row))
+                .map(|row| row.space_object);
             ui.lend(id, self, |ui| delete_self(ui, id));
+            if let Some(object) = object {
+                ui.request(crate::client::ClientRequest::NavMapRequestFocus(object));
+            }
             return 1;
         }
         0
@@ -851,6 +862,51 @@ mod tests {
 
     fn order(t: &Table) -> Vec<u32> {
         t.rows.iter().map(|r| r.space_object).collect()
+    }
+
+    /// A line's click closes the window and makes the row's space object
+    /// the navigation map's pending focus (`NavMapRequestFocus(id, 0)`).
+    #[test]
+    fn a_line_click_asks_for_the_rows_focus() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut table = Table::default();
+        for space_object in [0x11, 0x22] {
+            table.rows.push(Row {
+                space_object,
+                ..Row::default()
+            });
+        }
+        let id = open(
+            &mut ui,
+            CommodityByBaseInput {
+                table,
+                docked: true,
+                ..CommodityByBaseInput::default()
+            },
+        )
+        .expect("the window");
+        let line = ui
+            .widget::<NnCommodityByBase>(id)
+            .and_then(|w| w.lines[1].base)
+            .expect("line 1");
+        ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: line,
+                value: 0,
+            },
+        );
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::NavMapRequestFocus(object) = *r
+            {
+                asked.push(object);
+            }
+        });
+        assert_eq!(asked, [0x22]);
     }
 
     #[test]
