@@ -158,6 +158,7 @@ impl MapState {
             let pulse = scaled_rand(&mut self.rng, 0x64) + 1;
             let item = &mut self.items[item];
             item.system = system.id;
+            item.ids_info = system.ids_info;
             item.variant = variant;
             item.pulse_phase = (f64::from(twinkle) * f64::from(MILLI)) as f32;
             item.rest_size = radius;
