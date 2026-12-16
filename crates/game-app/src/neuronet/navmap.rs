@@ -1510,6 +1510,12 @@ pub struct NeuroNetNavMap {
     pub system_items_pending: bool,
     /// `FilterModeBeforeInfoCard`.
     pub filter_mode_before_info_card: i32,
+    /// The select tool's select-target command 0x1c (`SpaceSendCommand`)
+    /// and waypoint selections (`HudWaypointSelectPlayerWaypoint` true,
+    /// `HudWaypointSelectBestPath` false, with the index), for the HUD's
+    /// passes to take ([`take_selection`], [`take_waypoint_selections`]).
+    pub pending_select: Option<u32>,
+    pub pending_waypoints: Vec<(bool, i32)>,
     /// `bBaseListBuilt` (the list asked of the client), the list once it
     /// came, `BaseListFirstRow` and `bBaseListByBase`.
     pub base_list_asked: bool,
@@ -2635,6 +2641,29 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `SetProperty`'s select tool (`nn_navmap_input.cpp:411`), the tools
+    /// hidden, in a system: the first waypoint's or best-path stop's
+    /// marker selects it on the HUD's waypoint (another marker nothing);
+    /// any other item is targeted (the select-target command 0x1c).
+    fn select_object_button(&mut self, ui: &mut Ui) {
+        self.hide_object_tools(ui);
+        if !matches!(self.view_mode, 1 | 2) {
+            return;
+        }
+        let Some(index) = self.map.item_at(self.click_map_pos, false) else {
+            return;
+        };
+        let item = &self.map.items[index];
+        match item.kind {
+            3 | 4 => {
+                if item.variant == 1 {
+                    self.pending_waypoints.push((item.kind == 3, 0));
+                }
+            }
+            _ => self.pending_select = Some(item.id),
+        }
+    }
+
     /// `RefreshBaseList`: the fifteen rows from the first row, shown with
     /// their base and system names or hidden past the end; the scroll bar
     /// only past fifteen rows (its range the extra rows plus 2).
@@ -3408,6 +3437,12 @@ impl Widget for NeuroNetNavMap {
             }
             Property::FromChild {
                 msg: 0x26, from, ..
+            } if self.c.select_object == Some(from) => {
+                self.select_object_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
             } if self.c.info == Some(from) => {
                 self.info_button(ui, id);
                 1
@@ -3755,6 +3790,33 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
 /// The client's state for the open navigation maps, each frame, as the
 /// reference's map reads its globals: the input, each map keeping its
 /// briefing mode.
+/// The open map's select-target command since the last call: the object
+/// its select tool targets.
+pub fn take_selection(ui: &mut Ui) -> Option<u32> {
+    let maps: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NeuroNetNavMap>(id).is_some())
+        .collect();
+    maps.into_iter()
+        .find_map(|id| ui.widget_mut::<NeuroNetNavMap>(id)?.pending_select.take())
+}
+
+/// The open map's waypoint selections since the last call, in order:
+/// (a player waypoint, the index).
+pub fn take_waypoint_selections(ui: &mut Ui) -> Vec<(bool, i32)> {
+    let maps: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NeuroNetNavMap>(id).is_some())
+        .collect();
+    maps.into_iter()
+        .flat_map(|id| {
+            ui.widget_mut::<NeuroNetNavMap>(id)
+                .map(|m| std::mem::take(&mut m.pending_waypoints))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 /// The client's base list for the map `id` (`BuildBaseList`): kept, and
 /// its rows shown.
 pub fn set_base_list(ui: &mut Ui, id: NodeId, list: NavMapBaseList) {
@@ -4846,6 +4908,38 @@ mod tests {
             "{:?}",
             m.map.pan_offset
         );
+    }
+
+    /// The select tool on an object queues the select-target command for
+    /// it; on the route's first waypoint marker, the HUD waypoint's
+    /// selection of waypoint 0.
+    #[test]
+    fn the_select_tool_targets_the_object_or_selects_the_first_waypoint() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.select_object));
+        click(&mut ui, id, c.select_object);
+        assert!(!nav(&ui, id).object_tools_shown);
+        assert_eq!(take_selection(&mut ui), Some(0x4444));
+        assert_eq!(take_selection(&mut ui), None, "taken once");
+        assert!(take_waypoint_selections(&mut ui).is_empty());
+
+        // A waypoint at the centre: its marker (number 1) is found first.
+        let mut input = switch_input();
+        input.place.last_position = Vector::new(50_000.0, 0.0, 50_000.0);
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 1,
+            ..NavMapWaypoint::default()
+        }];
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.select_object), "waypoint 1 is selectable");
+        click(&mut ui, id, c.select_object);
+        assert_eq!(take_waypoint_selections(&mut ui), [(true, 0)]);
+        assert_eq!(take_selection(&mut ui), None);
     }
 
     fn continues(ui: &mut Ui) -> usize {
