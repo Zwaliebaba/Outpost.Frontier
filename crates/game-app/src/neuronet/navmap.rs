@@ -2343,6 +2343,157 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `RefreshWaypointButtons`: "clear all" hidden without a waypoint or
+    /// while the objectives follow the best path, then the objectives
+    /// again (the jump links are the universe view's, and the tools work
+    /// in a system).
+    fn refresh_waypoint_buttons(&mut self, ui: &mut Ui) {
+        let hide_all = self.input.waypoints.is_empty() || self.best_path_objectives;
+        hide(ui, self.c.clear_all_button, hide_all);
+        hide(ui, self.c.clear_all_text, hide_all);
+        self.refresh_objectives(ui);
+    }
+
+    /// The clicked item's place for a waypoint or a route (an item that is
+    /// not a marker moves the click onto it), with its id.
+    fn click_target(&mut self) -> u32 {
+        if let Some(index) = self.map.item_at(self.click_map_pos, false) {
+            let item = &self.map.items[index];
+            if item.kind != 3 && item.kind != 4 {
+                self.click_map_pos = item.position;
+                return item.id;
+            }
+        }
+        0
+    }
+
+    /// `SetProperty`'s set-waypoint tool (`nn_navmap_input.cpp:230`):
+    /// nothing while the best path shows its text; else a waypoint at the
+    /// clicked item or point of the open system (the client's list, and
+    /// the map's copy at once, as the reference's list is the map's),
+    /// sound 10, the tools hidden, the objectives on the waypoints.
+    fn set_waypoint_button(&mut self, ui: &mut Ui) {
+        if self.input.best_path_has_text() {
+            return;
+        }
+        let _ = self.click_target();
+        let inv = 1.0 / f64::from(self.map.system_scale);
+        let c = self.click_map_pos;
+        let pos = Vector::new(
+            (f64::from(c[0]) * inv) as f32,
+            (f64::from(c[1]) * inv) as f32,
+            (f64::from(c[2]) * inv) as f32,
+        );
+        let system = self.current_system;
+        ui.request(crate::client::ClientRequest::NavMapAddWaypoint { pos, system });
+        let max_id = self
+            .input
+            .waypoints
+            .iter()
+            .map(|w| w.auto_id)
+            .fold(0, i32::max);
+        if self.input.waypoints.len() < crate::best_path::MAX_PLAYER_WAYPOINTS
+            && usize::try_from(max_id).is_ok_and(|m| m < crate::best_path::MAX_PLAYER_WAYPOINTS)
+        {
+            let system_name_ids = if system == self.input.player_system {
+                Some(self.input.player_system_name_ids)
+            } else {
+                self.input
+                    .universe
+                    .as_ref()
+                    .and_then(|u| u.system(system))
+                    .map(|s| s.strid_name)
+            };
+            self.input.waypoints.push(NavMapWaypoint {
+                auto_id: max_id + 1,
+                position: pos,
+                system,
+                system_name_ids,
+                object_id: 0,
+            });
+        }
+        ui.services.play_or_rewind_ui_sound_slot(10);
+        self.hide_object_tools(ui);
+        if self.best_path_objectives {
+            self.best_path_objectives = false;
+            self.objective_first_row = 0;
+        }
+        self.refresh_waypoint_buttons(ui);
+    }
+
+    /// `SetProperty`'s best-path tool (`nn_navmap_input.cpp:259`): a route
+    /// asked of the server from the player (at the player's system's
+    /// scale) to the clicked item (its id the tag) or point; sound 10, the
+    /// tools hidden.
+    fn best_path_button(&mut self, ui: &mut Ui) {
+        let tag = self.click_target();
+        let saved = self.map.system_scale;
+        let player_scale = self.input.player_system_nav_map_scale.unwrap_or(1.0);
+        self.map.system_scale = player_scale;
+        let (player_pos, _) = self.map.player_map_position(&self.input.place);
+        self.map.system_scale = saved;
+        let inv_saved = 1.0 / f64::from(saved);
+        let c = self.click_map_pos;
+        let to = Vector::new(
+            (inv_saved * f64::from(c[0])) as f32,
+            (inv_saved * f64::from(c[1])) as f32,
+            (inv_saved * f64::from(c[2])) as f32,
+        );
+        let inv_player = 1.0 / f64::from(player_scale);
+        let from = Vector::new(
+            (f64::from(player_pos[0]) * inv_player) as f32,
+            (f64::from(player_pos[1]) * inv_player) as f32,
+            (f64::from(player_pos[2]) * inv_player) as f32,
+        );
+        ui.request(crate::client::ClientRequest::NavMapRequestBestPath {
+            from,
+            to,
+            tag,
+            system: self.current_system,
+            player_system: self.input.player_system,
+        });
+        ui.services.play_or_rewind_ui_sound_slot(10);
+        self.hide_object_tools(ui);
+        self.refresh_waypoint_buttons(ui);
+    }
+
+    /// `SetProperty`'s clear-waypoint tool (`nn_navmap_input.cpp:299`):
+    /// the clicked waypoint marker's waypoint removed (the first row back
+    /// to 0 when it was at or above it) with sound 10; the tools hidden,
+    /// the objectives on the best path once no waypoint is left.
+    fn clear_waypoint_button(&mut self, ui: &mut Ui) {
+        if let Some(item) = self.map.item_at(self.click_map_pos, false)
+            && self.map.items[item].kind == 3
+        {
+            let count = self.input.waypoints.len();
+            if let Some(slot) = (0..count)
+                .find(|&i| self.map.waypoint_items.get(i).copied().flatten() == Some(item))
+            {
+                let index = i32::try_from(slot).unwrap_or(i32::MAX);
+                if index <= self.objective_first_row {
+                    self.objective_first_row = 0;
+                }
+                ui.request(crate::client::ClientRequest::NavMapRemoveWaypoint(index));
+                self.input.waypoints.remove(slot);
+                ui.services.play_or_rewind_ui_sound_slot(10);
+            }
+        }
+        self.hide_object_tools(ui);
+        if self.input.waypoints.is_empty() {
+            self.best_path_objectives = true;
+        }
+        self.refresh_waypoint_buttons(ui);
+    }
+
+    /// `SetProperty`'s "clear all" button: the objectives on the best
+    /// path, every waypoint removed.
+    fn clear_all_waypoints(&mut self, ui: &mut Ui) {
+        self.best_path_objectives = true;
+        ui.request(crate::client::ClientRequest::NavMapResetWaypoints);
+        self.input.waypoints.clear();
+        self.refresh_waypoint_buttons(ui);
+    }
+
     /// `HideObjectTools`.
     fn hide_object_tools(&mut self, ui: &mut Ui) {
         let c = &self.c;
@@ -2839,6 +2990,30 @@ impl Widget for NeuroNetNavMap {
             } if self.c.jump_gate == Some(from) => {
                 self.jump_gate_button(ui);
                 1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.set_waypoint == Some(from) => {
+                self.set_waypoint_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.best_path == Some(from) => {
+                self.best_path_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.clear_waypoint == Some(from) => {
+                self.clear_waypoint_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.clear_all_button == Some(from) => {
+                self.clear_all_waypoints(ui);
+                0
             }
             Property::FromChild {
                 msg: 0x26, from, ..
@@ -3908,6 +4083,111 @@ mod tests {
         run(&mut ui, 60);
         click(&mut ui, id, c.objectives[0]);
         assert_eq!(nav(&ui, id).pending_system, Some(2));
+    }
+
+    fn nav_requests(ui: &mut Ui) -> Vec<crate::client::ClientRequest> {
+        let mut out = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                out.push(*r);
+            }
+        });
+        out
+    }
+
+    /// The set-waypoint tool asks the client for a waypoint at the click
+    /// in the open system and shows it at once: the objectives follow the
+    /// waypoints and "clear all" shows. Its marker's clear tool removes it,
+    /// and the objectives go back to the best path.
+    #[test]
+    fn a_waypoint_is_set_at_the_click_and_cleared_on_its_marker() {
+        // The player away from the centre (its marker is found first).
+        let mut input = switch_input();
+        input.place.last_position = Vector::new(50_000.0, 0.0, 50_000.0);
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.set_waypoint);
+        let requests = nav_requests(&mut ui);
+        let Some(crate::client::ClientRequest::NavMapAddWaypoint { pos, system }) =
+            requests.first()
+        else {
+            panic!("no waypoint asked: {requests:?}");
+        };
+        assert_eq!(*system, 1);
+        assert!(
+            pos.x.abs() < 2000.0 && pos.z.abs() < 2000.0,
+            "at the click {pos:?}"
+        );
+        let m = nav(&ui, id);
+        assert_eq!(m.input.waypoints.len(), 1);
+        assert_eq!(m.input.waypoints[0].auto_id, 1);
+        assert!(!m.best_path_objectives && !m.object_tools_shown);
+        assert!(shown(&ui, c.clear_all_button));
+
+        // Its marker under the cursor (once the side panels have slid
+        // open): the clear tool removes it.
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(
+            shown(&ui, c.clear_waypoint),
+            "the route's end offers its clear"
+        );
+        assert!(!shown(&ui, c.set_waypoint), "not on a marker");
+        click(&mut ui, id, c.clear_waypoint);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapRemoveWaypoint(0)]
+        );
+        let m = nav(&ui, id);
+        assert!(m.input.waypoints.is_empty() && m.best_path_objectives);
+        assert!(!shown(&ui, c.clear_all_button));
+    }
+
+    /// The best-path tool asks the server for a route from the player to
+    /// the clicked object, tagged with its id.
+    #[test]
+    fn the_best_path_tool_asks_for_a_route_to_the_clicked_object() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        release(&mut ui, id);
+        assert!(shown(&ui, c.best_path));
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.best_path);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapRequestBestPath {
+                from: Vector::ZERO,
+                to: Vector::ZERO,
+                tag: 0x4444,
+                system: 1,
+                player_system: 1,
+            }]
+        );
+        assert!(!nav(&ui, id).object_tools_shown);
+    }
+
+    /// "Clear all" removes every waypoint and puts the objectives back on
+    /// the best path.
+    #[test]
+    fn clear_all_removes_every_waypoint() {
+        let mut input = switch_input();
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 1,
+            ..NavMapWaypoint::default()
+        }];
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.clear_all_button);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapResetWaypoints]
+        );
+        let m = nav(&ui, id);
+        assert!(m.input.waypoints.is_empty() && m.best_path_objectives);
+        assert!(!shown(&ui, c.clear_all_button));
     }
 
     fn continues(ui: &mut Ui) -> usize {

@@ -1491,7 +1491,7 @@ impl<C: Clock> ClientCore<'_, C> {
 /// [`RequestParts::serve`] when the call that ran the window returns (the
 /// input router's dispatch, the oracle's line, a top-level window's
 /// update). The rows the channel serves add their requests here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ClientRequest {
     /// `NN_LoadSave`'s save (`IServer::SaveGame(id, name, connection)`,
     /// an empty id for a new save), then its `RefreshSaveList`.
@@ -1619,6 +1619,27 @@ pub enum ClientRequest {
     /// The navigation map's `InitialShow` opened on this system (0: the map
     /// closed), which consumes a request for it.
     NavMapShows(u32),
+    /// The navigation map's set-waypoint tool:
+    /// `AddPlayerWaypointbaseline(pos, system, 0)`.
+    NavMapAddWaypoint {
+        pos: neuron_core::math::Vector,
+        system: u32,
+    },
+    /// The clear-waypoint tool: `RemovePlayerWaypointbaseline(index)`.
+    NavMapRemoveWaypoint(i32),
+    /// The "clear all" button: `ResetPlayerWaypointsbaseline`.
+    NavMapResetWaypoints,
+    /// The best-path tool: `RequestBestPathbaseline(from, to, tag,
+    /// system)`, the tail tag set and the 0x34-byte request (the spawn
+    /// system, 2, `from`, the player's system, `to`, `system`) sent as
+    /// `RequestBestPath`.
+    NavMapRequestBestPath {
+        from: neuron_core::math::Vector,
+        to: neuron_core::math::Vector,
+        tag: u32,
+        system: u32,
+        player_system: u32,
+    },
     /// The inventory's trade-route button: `NN_CommodityByBase` made with
     /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
     /// the universe's bases, their markets and the player's visit map).
@@ -2017,6 +2038,43 @@ impl RequestParts<'_> {
             ClientRequest::RequestPlayerStats => {
                 if let Some(link) = self.link.as_mut() {
                     link.send(crate::neuronet::player_info::stats_request());
+                }
+            }
+            ClientRequest::NavMapAddWaypoint { pos, system } => {
+                if let Some(link) = self.link.as_mut() {
+                    let _ = link.receiver.player.waypoints.add(pos, system, 0);
+                }
+            }
+            ClientRequest::NavMapRemoveWaypoint(index) => {
+                if let Some(link) = self.link.as_mut() {
+                    link.receiver.player.waypoints.remove(index);
+                }
+            }
+            ClientRequest::NavMapResetWaypoints => {
+                if let Some(link) = self.link.as_mut() {
+                    let _ = link.receiver.player.waypoints.reset();
+                }
+            }
+            ClientRequest::NavMapRequestBestPath {
+                from,
+                to,
+                tag,
+                system,
+                player_system,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.receiver.player.waypoints.tail_tag = tag;
+                    let spawn = link
+                        .receiver
+                        .login
+                        .char_select
+                        .as_ref()
+                        .map_or(u32::MAX, |c| c.rep_instance);
+                    let data =
+                        crate::best_path::best_path_request(spawn, from, player_system, to, system);
+                    link.send(ToServer::Common(CommonMessage::RequestBestPath(
+                        game_sim::protocol::common::RequestBestPath { data },
+                    )));
                 }
             }
             ClientRequest::SetPlayerVisitFlags(id, flags) => {

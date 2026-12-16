@@ -252,3 +252,33 @@ fn a_replaced_objective_takes_the_text_and_type_and_a_state_change_only_the_stat
     paths.replace_objective(12, 0, &replaced.flatten().unwrap(), 0x01);
     assert_eq!(paths.first().map(|p| p.waypoints.len()), Some(2));
 }
+
+/// `RequestBestPathbaseline`'s request: its words at their offsets, the
+/// rest zero.
+#[test]
+fn the_best_path_request_lays_out_its_words() {
+    let data = super::best_path_request(
+        7,
+        Vector::new(1.0, 2.0, 3.0),
+        0x1111,
+        Vector::new(4.0, 5.0, 6.0),
+        0x2222,
+    );
+    assert_eq!(data.len(), 0x34);
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    assert_eq!(word(0), 7);
+    assert_eq!(word(4), 2);
+    assert_eq!(word(8), 0);
+    assert_eq!(
+        [word(0xc), word(0x10), word(0x14)].map(f32::from_bits),
+        [1.0, 2.0, 3.0]
+    );
+    assert_eq!(word(0x18), 0);
+    assert_eq!(word(0x1c), 0x1111);
+    assert_eq!(
+        [word(0x20), word(0x24), word(0x28)].map(f32::from_bits),
+        [4.0, 5.0, 6.0]
+    );
+    assert_eq!(word(0x2c), 0);
+    assert_eq!(word(0x30), 0x2222);
+}

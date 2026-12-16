@@ -27,6 +27,33 @@ use game_sim::protocol::fmtstr::{FmtStr, FmtValue, TAG_BASE, TAG_NAV_MARKER, TAG
 use game_sim::protocol::to_client::SetMissionObjectives;
 use neuron_core::math::Vector;
 
+/// `RequestBestPathbaseline`'s 0x34-byte request: the spawn system
+/// (`GetPlayerSpawnSystemIdbaseline`), 2, a zero byte, `from`, 0, the
+/// player's system, `to`, 0 and `system` (the reference leaves bytes 9 to
+/// 11 as stack garbage; they are zero here, as in the reference build).
+#[must_use]
+pub fn best_path_request(
+    spawn: u32,
+    from: Vector,
+    player_system: u32,
+    to: Vector,
+    system: u32,
+) -> Vec<u8> {
+    let mut data = vec![0u8; 0x34];
+    let mut put = |at: usize, word: u32| data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    put(0x00, spawn);
+    put(0x04, 2);
+    put(0x0c, from.x.to_bits());
+    put(0x10, from.y.to_bits());
+    put(0x14, from.z.to_bits());
+    put(0x1c, player_system);
+    put(0x20, to.x.to_bits());
+    put(0x24, to.y.to_bits());
+    put(0x28, to.z.to_bits());
+    put(0x30, system);
+    data
+}
+
 /// `kMaxPlayerWaypoints`.
 pub const MAX_PLAYER_WAYPOINTS: usize = 0x63;
 
