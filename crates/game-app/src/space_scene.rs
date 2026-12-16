@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 
 use neuron_client::engine::light::ModelLighting;
+use neuron_client::render::mesh::manager::{DRAW_KEEP_CURRENT, DRAW_PICK_SWITCH};
 use neuron_core::graph::GraphLibrary;
 use neuron_core::math::{Transform, Vector, transform_xform};
 
@@ -82,6 +83,11 @@ pub trait SceneModels {
     /// it without.
     fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
         let _ = (model, name);
+    }
+    /// `GameobjSubmitDraw`'s `RenderInstance` flags for the model, after
+    /// `BindRendererLods(root, level, nullptr)` when `bind` holds a level.
+    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+        let _ = (model, flags, bind);
     }
     /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
     /// it as a model of its own (a debris piece); `None` without the part.
@@ -193,6 +199,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             neuron_client::engine::ModelId::from_index(model),
             name,
         );
+    }
+    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+        let id = neuron_client::engine::ModelId::from_index(model);
+        if let Some(level) = bind {
+            self.bind_model_lods(id, level);
+        }
+        self.set_model_draw_flags(id, flags);
     }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
@@ -1134,6 +1147,22 @@ impl SpaceScene {
                     let envmap = self.envmap_slot > 0.0 && near && !cloak_override;
                     models.set_model_envmap(model, envmap.then_some(name.as_slice()));
                 }
+                // `GameobjSubmitDraw`'s flags: every object but the
+                // player's ship picks its level by the switch distances
+                // (8); the player's ship draws its first level above the
+                // 0.75 scale (0), else the second, bound (`BindRendererLods`
+                // with 1) and kept (0x80).
+                let (draw_flags, bind) = if frame.player != Some(key) {
+                    (DRAW_PICK_SWITCH, None)
+                } else if f64::from(self.lod_globals.1)
+                    .partial_cmp(&0.75)
+                    .is_none_or(|o| o == std::cmp::Ordering::Greater)
+                {
+                    (0, None)
+                } else {
+                    (DRAW_KEEP_CURRENT, Some(1))
+                };
+                models.set_model_draw(model, draw_flags, bind);
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
@@ -1494,6 +1523,7 @@ mod tests {
         envmaps: Vec<(usize, Option<Vec<u8>>)>,
         joints: BTreeMap<usize, Vec<Vec<f32>>>,
         lod_flags: Vec<(i32, u32)>,
+        draws: BTreeMap<usize, (u32, Option<i32>)>,
     }
 
     impl SceneModels for Models {
@@ -1529,6 +1559,9 @@ mod tests {
         }
         fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
             self.envmaps.push((model, name.map(<[u8]>::to_vec)));
+        }
+        fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+            self.draws.insert(model, (flags, bind));
         }
         fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
             if part == 0 || !self.live.contains_key(&model) {
@@ -1959,6 +1992,38 @@ mod tests {
             models.starspheres.is_empty(),
             "no star sphere from the core"
         );
+    }
+
+    /// PT47: `GameobjSubmitDraw`'s `RenderInstance` flags. Every object
+    /// but the player's ship picks its level by the switch distances (8);
+    /// the player's ship, at the low setting's scale (0.75 and below), is
+    /// bound to its second level and kept (0x80), above it drawn at its
+    /// first (0).
+    #[test]
+    fn only_the_players_ship_skips_the_switch_distances() {
+        let view = View(vec![
+            (1, pose(100.0, 20.0, 0), b"ships/other.cmp"),
+            (2, pose(200.0, 20.0, 0), b"ships/player.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let other = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let player = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut scene = SpaceScene::default();
+        let mut models = Models::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.player = Some(player);
+        scene.lod_globals = (true, 0.5);
+        scene.update(&mut models, &f);
+        let (o, p) = (
+            scene.object_model(other).expect("other model"),
+            scene.object_model(player).expect("player model"),
+        );
+        assert_eq!(models.draws[&o], (DRAW_PICK_SWITCH, None));
+        assert_eq!(models.draws[&p], (DRAW_KEEP_CURRENT, Some(1)));
+        scene.lod_globals = (false, 2.0);
+        scene.update(&mut models, &f);
+        assert_eq!(models.draws[&o], (DRAW_PICK_SWITCH, None));
+        assert_eq!(models.draws[&p], (0, None));
     }
 
     /// D1425: `SpaceObjDrawPass`'s jump arm. With the player's jump in the
