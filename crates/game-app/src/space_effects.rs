@@ -90,6 +90,9 @@ pub struct SpaceEffects {
     /// [`crate::environment::billboard_draw`]), drawn in the backdrop pass
     /// after the nebulae's exteriors.
     pub billboard_fans: Vec<SceneFan>,
+    /// The fields' billboards this frame, for the port-only `bbdraw`
+    /// records; `None` outside an oracle run.
+    pub billboard_notes: Option<Vec<crate::environment::billboard_draw::BillboardNote>>,
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -429,6 +432,7 @@ impl Default for SpaceEffects {
             star_billboards: Vec::new(),
             exterior_notes: None,
             billboard_fans: Vec::new(),
+            billboard_notes: None,
             star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),

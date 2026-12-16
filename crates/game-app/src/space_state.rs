@@ -845,25 +845,46 @@ pub fn billboard_fans(
                     .map(|s| s.texture),
             );
         }
-        let Some(Some(texture)) = block.texture else {
-            continue;
+        let mut note = billboard_draw::BillboardNote {
+            zone: field.zone,
+            placed: block.placed,
+            texture: block.texture,
+            rocks: block.rocks.len(),
+            visible: block.rocks.iter().filter(|r| r.visible).count(),
+            opaque: 0,
+            blended: 0,
+            lit: lighting.lighting,
+            lights: 0,
+            center: [0.0; 3],
+            corner: [0.0; 3],
         };
-        if !block.placed {
-            continue;
+        let texture = match block.texture {
+            Some(Some(texture)) if block.placed => Some(texture),
+            _ => None,
+        };
+        if let Some(texture) = texture {
+            let colors = if lighting.lighting {
+                let ambient = app.scene.base_ambient().map(|c| {
+                    u8::try_from((i32::from(c) + lighting.ambient).clamp(0, 0xff)).unwrap_or(0xff)
+                });
+                let lights = app.scene.lights.billboard_lights(cam_pos, now);
+                note.lights = lights.len();
+                billboard_draw::lit_colors(block, forward, block.right, ambient, &lights)
+            } else {
+                billboard_draw::unlit_colors(block)
+            };
+            let list = billboard_draw::emit(block, block.right, &colors);
+            note.opaque = list.opaque.len();
+            note.blended = list.blended.len();
+            note.center = colors.center;
+            note.corner = colors.corners[0];
+            app.effects
+                .billboard_fans
+                .extend(billboard_draw::fans(&list, texture));
         }
-        let colors = if lighting.lighting {
-            let ambient = app.scene.base_ambient().map(|c| {
-                u8::try_from((i32::from(c) + lighting.ambient).clamp(0, 0xff)).unwrap_or(0xff)
-            });
-            let lights = app.scene.lights.billboard_lights(cam_pos, now);
-            billboard_draw::lit_colors(block, forward, block.right, ambient, &lights)
-        } else {
-            billboard_draw::unlit_colors(block)
-        };
-        let list = billboard_draw::emit(block, block.right, &colors);
-        app.effects
-            .billboard_fans
-            .extend(billboard_draw::fans(&list, texture));
+        if let Some(notes) = app.effects.billboard_notes.as_mut() {
+            notes.push(note);
+        }
     }
 }
 

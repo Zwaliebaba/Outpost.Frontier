@@ -351,6 +351,27 @@ pub fn emit(
     list
 }
 
+/// What the port-only `bbdraw` record keeps of one field's billboards in
+/// a frame (D1724, PT42): its zone, whether the block was placed, its
+/// texture (`None` before the lookup, `Some(None)` for a shape not found),
+/// the rocks and how many are visible, the triangles drawn in each pass,
+/// whether `LIGHTING` coloured them, the directional lights it took and
+/// the centre and first corner colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BillboardNote {
+    pub zone: u32,
+    pub placed: bool,
+    pub texture: Option<Option<u32>>,
+    pub rocks: usize,
+    pub visible: usize,
+    pub opaque: usize,
+    pub blended: usize,
+    pub lit: bool,
+    pub lights: usize,
+    pub center: [f32; 3],
+    pub corner: [f32; 3],
+}
+
 /// `D3DBLEND_SRCALPHA` and `D3DBLEND_INVSRCALPHA`.
 const BLEND: (u32, u32) = (5, 6);
 
