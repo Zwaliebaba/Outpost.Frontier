@@ -3589,6 +3589,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         } else {
             Vec::new()
         };
+        let contact_views = if run.script.upcoming("contactview") {
+            oracle_contact_views(core.link.as_ref(), core.session.as_deref())
+        } else {
+            Vec::new()
+        };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         let oracle_frame = core.frame;
@@ -3638,6 +3643,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 serve: Some(&mut serve),
                 room_view: room_view.clone(),
                 obj_views: obj_views.clone(),
+                contact_views: contact_views.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
             });
@@ -6568,6 +6574,42 @@ fn oracle_room_view(
         ship,
         clocks,
     })
+}
+
+/// The oracle's `contactview` ships (PT82): the client's ship bucket in
+/// its order, each with its attitude cache's class and countdown as they
+/// stand (read without the call, which would count down) and its attitude
+/// towards the player's ship from the shared world.
+fn oracle_contact_views(
+    link: Option<&ClientLink<LocalClientEnd>>,
+    session: Option<&dyn Session>,
+) -> Vec<crate::oracle::script::ContactView> {
+    use crate::objects::ClientObjectKind;
+    use game_sim::ai::world::AiWorld as _;
+    let (Some(link), Some(session)) = (link, session) else {
+        return Vec::new();
+    };
+    let world = session.world_ref();
+    let objects = &link.receiver.objects;
+    let player = objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    objects
+        .bucket(ClientObjectKind::Ship)
+        .map(|(key, o)| {
+            let (countdown, cached) = objects.attitude_cache.peek(key).unwrap_or((-1, 0));
+            let attitude = match (o.handle, player) {
+                (Some(h), Some(p)) => world.attitude(h, p),
+                _ => None,
+            };
+            crate::oracle::script::ContactView {
+                id: o.id,
+                cached,
+                countdown,
+                attitude,
+            }
+        })
+        .collect()
 }
 
 /// The oracle's `objview` objects (PT5): the client objects of buckets 7
