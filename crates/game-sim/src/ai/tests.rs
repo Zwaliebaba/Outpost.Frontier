@@ -522,3 +522,21 @@ fn a_peer_reaches_the_other_peers() {
     assert_eq!(cx.with_peer(9, |b, cx| b.update(cx)), None);
     assert_eq!(cx.with_peer(2, |b, cx| b.update(cx)), Some(7));
 }
+
+/// `RequestRelease` is `slot_60(1, &own id, -1)`: a request cancel that the
+/// world hands the server (its `FormationLeave`), not an unnamed slot the
+/// world refuses (o1c's formation trace, 2026-12-16).
+#[test]
+fn request_release_cancels_the_formation_request_with_the_own_id() {
+    let mut world = OneShip::new();
+    let mut formation = super::gun_convergence::FormationState::default();
+    assert_eq!(formation.request_release(&mut world, 7), 0);
+    assert_eq!(
+        world.commands,
+        vec![AiCommand::CancelRequest {
+            kind: 1,
+            target: 7,
+            arg: -1,
+        }]
+    );
+}

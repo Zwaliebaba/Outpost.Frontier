@@ -1042,10 +1042,10 @@ impl<W: AiEnv + ?Sized> Behavior<W> for FormationBehavior {
         let id = cx.own().map_or(0, |v| v.id);
         cx.world.command(
             cx.ship,
-            AiCommand::Slot {
-                slot: super::gun_convergence::REQUEST_RELEASE_SLOT,
-                ints: vec![1, i64::from(id)],
-                floats: Vec::new(),
+            AiCommand::CancelRequest {
+                kind: 1,
+                target: id,
+                arg: -1,
             },
         );
     }
