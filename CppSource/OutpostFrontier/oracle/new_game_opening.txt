@@ -12,7 +12,7 @@
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\new_game_opening.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
-# PT48 (stream B): every kind-10 object (the station's separated pieces and the debris) as a debrisview record from opening-960 (the hit) and from opening-1440, 120 frames each, to see whether the port's runaway pieces are bodies or only drawn instances.
+# PT48 (stream B): every kind-10 object (the station's separated pieces and the debris) as a debrisview record from opening-1080 for 360 frames (none exist from the hit at opening-960 to opening-1080) and from opening-1440 for 120, to see whether the port's runaway pieces are bodies or only drawn instances.
 waitscreen menu 1 900
 wait 90
 dump main-menu
@@ -36,9 +36,9 @@ wait 120
 dump opening-840
 wait 120
 dump opening-960
-debrisview 120
 wait 120
 dump opening-1080
+debrisview 360
 wait 120
 dump opening-1200
 wait 120
