@@ -1,6 +1,8 @@
 // Author: Giperion.
 
 #include "cli_asteroid_dynamic.h"
+#include "oracle_json.h" // Oracle instrumentation (neb1 f364)
+#include "oracle_mode.h" // Oracle instrumentation (neb1 f364)
 
 #include "NeuronRuntime.h"
 #include "cli_asteroid_med.h"       // CliAsteroidSlot1bcBody (the branch)
@@ -678,6 +680,47 @@ void CliDynamicAsteroidUpdate(FCliDynamicAsteroid* This, FSpaceCamera* Cam, floa
     {
         This->bSpawnAllowed =
             ExclusionMgr->is_excluded(Centre, Exclusion::EOT_DynamicAsteroid, nullptr) ? 0 : 1;
+    }
+
+    // Oracle instrumentation (neb1 f364): the "dynast" record -- the manager's zone, the
+    // centre, whether spawning is allowed and, slot by slot, each rock as the update finds it
+    // (placed, active, position, velocity; null slots as -1).
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "dynast");
+        J.Uint("zone", This->Zone != nullptr ? This->Zone->GetId() : 0u);
+        float const CentreOut[3] = {Centre.x, Centre.y, Centre.z};
+        J.FloatArray("centre", CentreOut, 3);
+        J.Bool("spawn", This->bSpawnAllowed != 0);
+        J.Float("dt", Dt);
+        J.BeginArray("rocks");
+        for (int Index = 0; This->SlotPtrs != nullptr && Index < This->SlotCount; ++Index)
+        {
+            FCliDynamicAsteroidGameobj* const Go = This->SlotPtrs[Index];
+            if (Go == nullptr)
+            {
+                J.Int(nullptr, -1);
+                continue;
+            }
+            J.Int(nullptr, (Go->bPlaced != 0 ? 1 : 0) | (Go->bActive != 0 ? 2 : 0));
+            Vector const& Pos = Go->get_position();
+            J.Float(nullptr, Pos.x);
+            J.Float(nullptr, Pos.y);
+            J.Float(nullptr, Pos.z);
+            Vector Vel;
+            Vel.x = 0.0f;
+            Vel.y = 0.0f;
+            Vel.z = 0.0f;
+            if (Go->GetObject() != nullptr)
+                Vel = PhySys::GetVelocity(Go->GetObject());
+            J.Float(nullptr, Vel.x);
+            J.Float(nullptr, Vel.y);
+            J.Float(nullptr, Vel.z);
+        }
+        J.EndArray();
+        OracleWriteRecord(kOracleLayout, J.Finish());
     }
 
     // r^2, the recycle distance r^2 * 1.05 and the fade band r^2 * 0.35

@@ -52,6 +52,7 @@ fn frame(at: [f32; 3], in_lane: bool) -> DynamicFrame<'static> {
         player_in_lane: in_lane,
         system: create_id(LI01),
         exclusion: None,
+        dt: 0.0,
     }
 }
 

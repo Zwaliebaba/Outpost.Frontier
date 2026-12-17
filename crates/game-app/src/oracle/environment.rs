@@ -507,6 +507,37 @@ pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> Strin
     j.finish()
 }
 
+/// The `dynast` record (neb1 f364): one dynamic asteroid manager as its
+/// update finds it ([`crate::environment::dynamic_asteroids::DynastNote`]),
+/// as both clients write it; each rock is its flags, position and velocity,
+/// an empty slot -1.
+#[must_use]
+pub fn dynast_line(frame: u32, note: &crate::environment::dynamic_asteroids::DynastNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "dynast")
+        .uint("zone", note.zone)
+        .float_array("centre", &note.centre)
+        .bool("spawn", note.spawn)
+        .float("dt", note.dt);
+    j.begin_array("rocks");
+    for rock in &note.rocks {
+        match rock {
+            None => {
+                j.item_int(-1);
+            }
+            Some((flags, pos, vel)) => {
+                j.item_int(i32::from(*flags));
+                for v in pos.iter().chain(vel) {
+                    j.item_float(*v);
+                }
+            }
+        }
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `clouds` record (D1724): one `[Clouds]` of the field controller as
 /// its draw leaves it ([`crate::environment::clouds::CloudsNote`]), as both
 /// clients write it.
@@ -928,5 +959,25 @@ mod tests {
             nebula_update_line(11040, [1.0, -2.0, 0.5], true, 1.0 / 30.0),
             r#"{"frame":11040,"rec":"nebulaupdate","camera":["3f800000","c0000000","3f000000"],"cut":true,"dt":"3d088889"}"#
         );
+    }
+
+    /// `dynast`: the centre, the spawn flag and the frame time, then each
+    /// slot as -1 or its flags, position and velocity.
+    #[test]
+    fn the_dynast_record_lists_each_slot() {
+        let note = crate::environment::dynamic_asteroids::DynastNote {
+            zone: 9,
+            centre: [1.0, 2.0, 3.0],
+            spawn: true,
+            dt: 0.5,
+            rocks: vec![None, Some((3, [4.0, 5.0, 6.0], [0.0, -1.0, 0.25]))],
+        };
+        let line = dynast_line(7, &note);
+        assert!(
+            line.starts_with(r#"{"frame":7,"rec":"dynast","zone":9,"centre":["#),
+            "{line}"
+        );
+        assert!(line.contains(r#""spawn":true"#), "{line}");
+        assert!(line.contains(r#""rocks":[-1,3,"#), "{line}");
     }
 }

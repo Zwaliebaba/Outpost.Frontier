@@ -1524,6 +1524,15 @@ pub enum ClientRequest {
     /// ([`crate::neuronet::inventory::set_ship_package`]) in the frame's
     /// model step.
     ShipPackage { window: NodeId, good_id: u32 },
+    /// An inventory window's card texts for an archetype in ship or item
+    /// mode (`ShowInfoCard`'s reads of the archetype, the good, its stats
+    /// and a commodity's trade report over the visit map), handed back
+    /// ([`crate::neuronet::inventory::set_card_texts`]).
+    InfoCardTexts {
+        window: NodeId,
+        arch: u32,
+        ship: bool,
+    },
     /// The ship trader's buy (`NavBarOpenDealer(index)`): the ship dealer
     /// opened with the base market's `index`-th ship package
     /// ([`crate::base::nav_services::open_ship_dealer`]) over the
@@ -2277,6 +2286,21 @@ impl RequestParts<'_> {
                 self.ship_packages.push((window, good_id));
             }
             ClientRequest::OpenCommodityByBase(arch_id) => self.open_commodity_by_base(ui, arch_id),
+            ClientRequest::InfoCardTexts { window, arch, ship } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+                let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+                let texts = crate::neuronet::inventory::card_texts_of(
+                    data,
+                    ui.catalogs.as_deref(),
+                    &flags,
+                    arch,
+                    ship,
+                );
+                crate::neuronet::inventory::set_card_texts(ui, window, arch, ship, texts);
+            }
             ClientRequest::OpenShipDealer(index) => {
                 let input = self.panel_inputs.borrow().inventory.clone();
                 crate::base::nav_services::open_ship_dealer(ui, index, &input);
@@ -5789,6 +5813,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                             frame, camera, cut, dt,
                         ));
                 }
+                // `CliDynamicAsteroidUpdate`'s `dynast` (neb1 f364).
+                for note in std::mem::take(&mut app.dynast_notes) {
+                    run.layout
+                        .push(crate::oracle::environment::dynast_line(frame, &note));
+                }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout
                         .push(crate::oracle::environment::space_fields_line(
@@ -5800,6 +5829,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             } else {
                 app.nebula_update_note = None;
+                app.dynast_notes.clear();
                 app.fields_note = None;
             }
             // PT10: the danger scan's `musicscan` session record.
