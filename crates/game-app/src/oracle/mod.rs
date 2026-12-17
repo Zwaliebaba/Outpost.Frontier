@@ -433,8 +433,14 @@ impl script::OracleHost for ClientHost<'_> {
     fn cursor(&mut self) -> Option<(i32, i32)> {
         self.device.software_cursor()
     }
-    /// The window's software cursor, as `clickat` sets it.
+    /// The interface's cursor and the window's software cursor, as
+    /// `clickat` sets them: the interface's is the one mouse flight reads
+    /// (`FlightFrame::cursor`), which only a move event would otherwise
+    /// update.
     fn set_cursor(&mut self, x: i32, y: i32) -> Result<String, String> {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.cursor = (x, y);
+        }
         if self.device.set_software_cursor(x, y) {
             Ok(format!("cursor={x},{y}"))
         } else {
@@ -709,6 +715,19 @@ mod tests {
         assert_eq!(contact_list::take_selection(&mut ui, window), Some(13));
         let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#x"));
         assert_eq!(answer, Err("bad id".to_string()));
+    }
+
+    /// PT81: `cursor` moves the interface's cursor, which mouse flight
+    /// reads, even when no window takes the software cursor.
+    #[test]
+    fn the_cursor_command_moves_the_interfaces_cursor() {
+        let out = std::env::temp_dir();
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| {
+            h.set_cursor(358, 307)
+        });
+        assert_eq!(answer, Err("no window".to_string()));
+        assert_eq!(ui.cursor, (358, 307));
     }
 
     #[test]
