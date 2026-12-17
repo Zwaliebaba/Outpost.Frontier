@@ -1576,6 +1576,12 @@ pub struct SpaceApp {
     /// The jump's fades and arrival caption for the client's frame
     /// ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
+    /// +0xbaa `bDockingPending`: the approach to a docking port is under
+    /// way ([`update_space_docking_approach`]).
+    pub docking_pending: bool,
+    /// +0xbab `bDockingActive`: the ship's jump state left 0 while docking
+    /// ([`track_docking_jump`]).
+    pub docking_active: bool,
     /// `HudCameraUpdate`'s cursor and letterbox latch this frame, with the
     /// number of camera switches' cursor changes made before it
     /// (`cameras.cursor_changes`), for the client to apply in that order.
@@ -1688,6 +1694,8 @@ impl SpaceApp {
             script_effects: Vec::new(),
             jump_presentation: Vec::new(),
             hud_latch: None,
+            docking_pending: false,
+            docking_active: false,
         }
     }
 
@@ -2089,8 +2097,15 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
-        // `UpdateSpaceDocking`'s launch arm, before the camera's update.
+        // `UpdateSpaceDocking`, before the camera's update: the launch
+        // arm, else the approach to a docking port, then the docking
+        // flags' jump tracking.
+        let was_ready = app.space_ready;
         update_space_docking(app, world, ship);
+        if !was_ready {
+            update_space_docking_approach(app, link, world, ship);
+        }
+        track_docking_jump(app, &link.receiver, ship);
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
         // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
@@ -2342,8 +2357,8 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
 /// `space_ready` is up, the first frame the player's ship (`ship`) is an
 /// equipped object free of control exclusion 4 drops it and, unless the
 /// script latch holds the view, switches to `player` with nothing
-/// attached. The second arm (the approach to a docking port) is not
-/// changed here.
+/// attached. The second arm, the approach to a docking port, is
+/// [`update_space_docking_approach`].
 pub fn update_space_docking(
     app: &mut SpaceApp,
     world: &World,
@@ -2362,6 +2377,100 @@ pub fn update_space_docking(
             let _ = app.cameras.switch_mode(b"player");
             app.apply_camera_installs(world);
         }
+    }
+}
+
+/// `INVINCIBILITY_REASON_2`, the docking approach's reason.
+pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
+
+/// `UpdateSpaceDocking`'s second arm (`space_state.cpp:134-195`): with no
+/// docking under way (`bDockingPending`), when the active camera watches
+/// the player's ship (`ship`) and its behaviour manager answers a docking
+/// port (`get_docking_port`), the docking is under way. The ship asks the
+/// server for invincibility with reason 2 (`SPRequestInvincibility`); for
+/// a port whose type has 0x20 or 0x100 the docking camera takes its
+/// `HPDockCam` hardpoint of the port's letter, when it has one
+/// (`GetDockCameraCsys`, `SetDockingCameraTransform`); the bars come in
+/// and the cursor goes, unless the bars show already
+/// ([`ScriptEffect::DockingBars`]); and the ship is held under control
+/// exclusion 4. The rear and turret views' close is the HUD's (D1290).
+pub fn update_space_docking_approach<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    ship: Option<game_sim::object::ObjHandle>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.docking_pending {
+        return;
+    }
+    let Some(ship) = ship.filter(|h| world.get(*h).and_then(|o| o.as_equipped()).is_some()) else {
+        return;
+    };
+    let watched = app.cameras.active_camera().and_then(|c| c.watched);
+    if watched != Some(ship) {
+        return;
+    }
+    let Some((port, index)) = world.behavior_manager(ship).and_then(|m| m.docking_port()) else {
+        return;
+    };
+    app.docking_pending = true;
+    if let Some(ship_id) = world.get(ship).map(|o| o.simple.id) {
+        link.send(ToServer::Client(
+            game_sim::protocol::ClientMessage::ReqInvincibility(
+                game_sim::protocol::to_server::ReqInvincibility {
+                    ship_id,
+                    reason: INVINCIBILITY_REASON_DOCKING,
+                    invincible: 1,
+                },
+            ),
+        ));
+    }
+    let port = port.and_then(|id| world.find(id));
+    let port_type = port
+        .and_then(|h| world.inspect(h))
+        .map_or(0, |i| i.type_bits);
+    if port_type & 0x120 != 0
+        && let Some(h) = port
+    {
+        // "HPDockCam" and the letter 'A' + index (`sprintf "%s%c"`).
+        let letter = (0x41_i32.wrapping_add(index) & 0xff) as u8;
+        let mut name = b"HPDockCam".to_vec();
+        name.push(letter);
+        if let Some(frame) = world.hardpoint_world(h, &name) {
+            app.set_docking_camera_transform(world, frame, true);
+        }
+    }
+    app.script_effects
+        .push(crate::space_camera_script::ScriptEffect::DockingBars);
+    world.set_control_exclusion(ship, 4);
+}
+
+/// `UpdateSpaceDocking`'s tail (`space_state.cpp:200-218`): while docking
+/// with the player's ship, its game object's jump state (+0x158, the
+/// receiver's jumps) raises `bDockingActive` once it leaves 0, and back at
+/// 0 with it raised both flags drop.
+pub fn track_docking_jump(
+    app: &mut SpaceApp,
+    receiver: &crate::receiver::ClientReceiver,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    if !app.docking_pending || ship.is_none() {
+        return;
+    }
+    let state = receiver
+        .jumps
+        .ships
+        .get(&receiver.player.character_id)
+        .map_or(0, |j| j.state);
+    if app.docking_active {
+        if state == 0 {
+            app.docking_active = false;
+            app.docking_pending = false;
+        }
+    } else if state != 0 {
+        app.docking_active = true;
     }
 }
 
@@ -2410,7 +2519,9 @@ where
                     ));
                 }
             }
-            kept_effect @ (ScriptEffect::Letterbox { .. } | ScriptEffect::FadeOut) => {
+            kept_effect @ (ScriptEffect::Letterbox { .. }
+            | ScriptEffect::FadeOut
+            | ScriptEffect::DockingBars) => {
                 kept.push(kept_effect);
             }
         }

@@ -887,6 +887,16 @@ impl PhysicsWorld {
             .map_or(Vector::ZERO, |c| Vector::from_words(c.speed))
     }
 
+    /// The core's pending `speed_change` and `rot_speed_change`, for the
+    /// oracle's `dynast` record (`PhySys::OracleGetCoreChanges`); zero
+    /// without a body.
+    #[must_use]
+    pub fn core_changes(&self, h: BodyHandle) -> ([f32; 3], [f32; 3]) {
+        self.core_of(h).map_or(([0.0; 3], [0.0; 3]), |c| {
+            (c.speed_change, c.rot_speed_change)
+        })
+    }
+
     /// `PhySys::AddToVelocity`.
     pub fn add_to_velocity(&mut self, h: BodyHandle, delta: Vector) {
         self.wakeup(h);

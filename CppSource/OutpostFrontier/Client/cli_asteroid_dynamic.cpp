@@ -317,6 +317,26 @@ void FCliDynamicAsteroidGameobj::Place(Vector const* Pos, float MaxVelocity,
     // GetAngularVelocityOS once more; the result is dropped.
     (void)PhySys::GetAngularVelocityOS(Object);
 
+    // Oracle instrumentation (neb1 f296): the "dynplace" record -- the place, the target
+    // velocity, the GetVelocity read, the angular read and the angular target.
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "dynplace");
+        float const At[3] = {Pos->x, Pos->y, Pos->z};
+        float const TargetOut[3] = {Target.x, Target.y, Target.z};
+        float const CurrentOut[3] = {Current.x, Current.y, Current.z};
+        float const AngCurrentOut[3] = {AngCurrent.x, AngCurrent.y, AngCurrent.z};
+        float const AngTargetOut[3] = {AngX, AngY, AngZ};
+        J.FloatArray("at", At, 3);
+        J.FloatArray("target", TargetOut, 3);
+        J.FloatArray("current", CurrentOut, 3);
+        J.FloatArray("ang_current", AngCurrentOut, 3);
+        J.FloatArray("ang_target", AngTargetOut, 3);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+
     // the particle (+0xc0) starts at intensity 0 (vt+0xc).
     if (Companion[2] != nullptr)
         ParticleSetIntensity(static_cast<FParticleEffect*>(Companion[2]), 0.0f);
@@ -684,7 +704,8 @@ void CliDynamicAsteroidUpdate(FCliDynamicAsteroid* This, FSpaceCamera* Cam, floa
 
     // Oracle instrumentation (neb1 f364): the "dynast" record -- the manager's zone, the
     // centre, whether spawning is allowed and, slot by slot, each rock as the update finds it
-    // (placed, active, position, velocity; null slots as -1).
+    // (placed, active, position, velocity, then its core's pending SpeedChange, RotSpeed and
+    // pending RotSpeedChange; null slots as -1).
     if (OracleModeActive())
     {
         FOracleJson J;
@@ -718,6 +739,16 @@ void CliDynamicAsteroidUpdate(FCliDynamicAsteroid* This, FSpaceCamera* Cam, floa
             J.Float(nullptr, Vel.x);
             J.Float(nullptr, Vel.y);
             J.Float(nullptr, Vel.z);
+            // the core's pending SpeedChange, RotSpeed and pending RotSpeedChange (neb1 f296).
+            Vector SpeedChange;
+            Vector Rot;
+            Vector RotSpeedChange;
+            PhySys::OracleGetCoreChanges(Go->GetObject(), &SpeedChange, &Rot, &RotSpeedChange);
+            float const Core9[9] = {SpeedChange.x, SpeedChange.y, SpeedChange.z,
+                                    Rot.x, Rot.y, Rot.z,
+                                    RotSpeedChange.x, RotSpeedChange.y, RotSpeedChange.z};
+            for (float V : Core9)
+                J.Float(nullptr, V);
         }
         J.EndArray();
         OracleWriteRecord(kOracleLayout, J.Finish());

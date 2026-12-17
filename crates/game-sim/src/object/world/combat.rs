@@ -146,6 +146,19 @@ impl World {
         })
     }
 
+    /// The body core's pending speed and rotation speed changes, for the
+    /// oracle (`PhySys::OracleGetCoreChanges`); zero without a body.
+    #[must_use]
+    pub fn oracle_core_changes(&self, h: ObjHandle) -> ([f32; 3], [f32; 3]) {
+        let Some(o) = self.objects.get(h) else {
+            return ([0.0; 3], [0.0; 3]);
+        };
+        match (o.physical.body, self.physics.world(o.physical.system)) {
+            (Some(body), Some(w)) => w.core_changes(body),
+            _ => ([0.0; 3], [0.0; 3]),
+        }
+    }
+
     /// `get_velocity` of an object: its body's (outside single player a
     /// remotely corrected body reports its dead reckoning), a bullet's own,
     /// zero for solars and asteroids.

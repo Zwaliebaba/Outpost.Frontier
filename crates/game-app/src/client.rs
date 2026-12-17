@@ -70,7 +70,7 @@ use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
 use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
-use crate::loading_screen::LoadingScreen;
+use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
 use crate::login::{self, LoginSettings};
 use crate::neuronet::mission_message;
 use crate::nn_preferences::PreferencesContext;
@@ -191,6 +191,30 @@ pub trait Interface {
     fn draw_logo(&mut self) {}
     /// `Image::Release` of the logo.
     fn release_logo(&mut self) {}
+    /// `f` on the UI manager beside the engine's loading frame for an
+    /// interface held out of the engine (the intro menu's update, whose
+    /// loading screen draws from inside it); without an engine the frame
+    /// presents nothing. Nothing without a UI manager.
+    fn with_ui_for_loading(&mut self, f: &mut dyn FnMut(&mut Ui, &mut PresentLoading<'_>)) {
+        if let Some(ui) = self.ui() {
+            f(ui, &mut |_, _| false);
+        }
+    }
+    /// `LoadingScreenSetImage`'s load: the loading screen's picture `name`
+    /// under the data root's directory `dir`; whether it loaded. None
+    /// without an engine.
+    fn load_loading_image(&mut self, _dir: &[u8], _name: &[u8]) -> bool {
+        false
+    }
+    /// `LoadingScreenReleaseImage`'s release of the loading screen's
+    /// picture.
+    fn release_loading_image(&mut self) {}
+    /// `InitializeEngine`'s startup picture: `frames` frames of the picture
+    /// `name` under the data root's directory `dir`, when it loads; the
+    /// frames presented. None without an engine.
+    fn present_startup_picture(&mut self, _dir: &[u8], _name: &[u8], _frames: usize) -> usize {
+        0
+    }
     /// `LoadingScreen::Update`'s frame, begun, drawn and presented now,
     /// inside a load ([`neuron_client::engine::loading_frame`]). Nothing
     /// without an engine.
@@ -358,6 +382,22 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn release_logo(&mut self) {
         self.release_screen_image();
     }
+    fn with_ui_for_loading(&mut self, f: &mut dyn FnMut(&mut Ui, &mut PresentLoading<'_>)) {
+        let _ = self.with_ui_taken(|ui, engine| {
+            f(ui, &mut |ui, frame| {
+                engine.present_loading_frame_in(Some(ui), frame).presented
+            });
+        });
+    }
+    fn load_loading_image(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        Engine::load_loading_image(self, dir, name)
+    }
+    fn release_loading_image(&mut self) {
+        Engine::release_loading_image(self);
+    }
+    fn present_startup_picture(&mut self, dir: &[u8], name: &[u8], frames: usize) -> usize {
+        Engine::present_startup_picture(self, dir, name, frames)
+    }
     fn present_loading_frame(
         &mut self,
         frame: neuron_client::engine::loading_frame::LoadingFrame<'_>,
@@ -404,6 +444,14 @@ pub type UiSoundInstances<'f> =
 
 /// `kGameOptInverseMouse`.
 const OPT_INVERSE_MOUSE: u32 = 0x17;
+
+/// A failed connect's or login's error box (`NnErrorRunModal`'s ids) and
+/// whether a frame has opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingError {
+    pub ids: u32,
+    pub opened: bool,
+}
 
 /// Everything of the client but its interface.
 pub struct ClientCore<'a, C: Clock> {
@@ -532,6 +580,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
     pub skip_frame_draw: bool,
+    /// A failed connect's or login's error box (`NnErrorRunModal(ids, true,
+    /// nullptr)`), whose modal frames run in place of the client's frame
+    /// until it closes; then the connection is shut down
+    /// ([`ClientContext::modal_frame`]).
+    pub pending_error: Option<PendingError>,
     /// The state's update ran the client's sound tick this frame
     /// (`TickClientSoundMixer` in `MenuStateDriverUpdate`): the engine's
     /// frame after it leaves the sounds ([`Interface::tick_sound_mixer`]).
@@ -606,7 +659,6 @@ pub struct ClientCore<'a, C: Clock> {
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
     /// the menu's driver.
-    loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
     /// The server whose CRT state the client's generators share
@@ -728,6 +780,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ui_sound_table: crate::ui_sounds::UiSoundTable::default(),
                 space_perf_due: false,
                 skip_frame_draw: false,
+                pending_error: None,
                 sounds_ticked: false,
                 hud_ini: None,
                 intro_config: crate::intro::config::IntroConfigState::default(),
@@ -752,7 +805,6 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 menu_column: None,
                 load_game_page: None,
                 options_page: None,
-                loading_requested: false,
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
@@ -1246,8 +1298,8 @@ impl<C: Clock> ClientCore<'_, C> {
     /// `ConnectToServer` in single player: `StartServer` (the connection
     /// shut down, the in-process server started, whose start-up calls the
     /// client's `Startup`), then `CLoginMgr::Connect(true)`; the connection
-    /// shut down again when either fails. The error boxes of a failed
-    /// connect are not shown (D1109).
+    /// shut down again when either fails, after the failed connect's error
+    /// box ([`login::connect_error_ids`], [`Self::fail_with_box`]).
     fn connect_to_server(&mut self) -> bool {
         self.shutdown_server_connection();
         self.multiplayer = false;
@@ -1276,15 +1328,31 @@ impl<C: Clock> ClientCore<'_, C> {
         receiver.startup(STARTUP.0, STARTUP.1);
         self.session = Some(session);
         let link = self.link.insert(ClientLink::new(client, receiver));
-        if login::connect(link, self.session.as_deref_mut(), &mut *self.now) == 1 {
+        let result = login::connect(link, self.session.as_deref_mut(), &mut *self.now);
+        if result == 1 {
             return true;
         }
-        self.shutdown_server_connection();
+        let dropped = link.receiver.login.server_disconnected;
+        self.fail_with_box(login::connect_error_ids(result, dropped));
         false
     }
 
-    /// `LoginToServer` in single player; the connection shut down when it
-    /// fails (its error boxes are not shown, D1109). The difficulty it asks
+    /// The failure's end (`NnErrorRunModal(ids, true, nullptr)`, then
+    /// `ShutdownServerConnection`): with a box, the box is opened by the
+    /// next frame and the connection shut down once it has closed; without
+    /// one, the connection is shut down now.
+    fn fail_with_box(&mut self, ids: Option<u32>) {
+        match ids {
+            Some(ids) => {
+                self.pending_error = Some(PendingError { ids, opened: false });
+            }
+            None => self.shutdown_server_connection(),
+        }
+    }
+
+    /// `LoginToServer` in single player: nothing without a server; the
+    /// connection shut down when it fails, after the login's error box
+    /// ([`login::login_error_ids`]). The difficulty it asks
     /// of the server (`ReqDifficultyScale`) is the applied
     /// `DIFFICULTY_SCALE` (`GetPerfOptionSlot(6)`, 0 before it was ever
     /// applied); the C++'s `+G`, which asks 0, has no port.
@@ -1293,11 +1361,21 @@ impl<C: Clock> ClientCore<'_, C> {
         let Some(link) = self.link.as_mut() else {
             return false;
         };
+        if self.session.is_none() {
+            return false;
+        }
         let settings = LoginSettings::single_player(difficulty);
-        if login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now) {
+        let result =
+            login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now);
+        if result == 1 {
             return true;
         }
-        self.shutdown_server_connection();
+        let ids = login::login_error_ids(
+            result,
+            link.receiver.login.login_status,
+            link.receiver.login.server_disconnected,
+        );
+        self.fail_with_box(ids);
         false
     }
 
@@ -1454,20 +1532,16 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// The Load Game page's call into the client after the interface
-    /// update its `Update` ran in: the started loading screen
-    /// (`G_LoadingScreenStarted`). (Delete Game's is a request,
+    /// update its `Update` ran in: whether it started the loading screen
+    /// (`LoadingScreenSetClear(1)`, `LoadingScreenStart`), whose start the
+    /// caller then runs with its frame. (Delete Game's is a request,
     /// [`ClientRequest::FinishDelete`].)
-    fn serve_load_game_page(&mut self, ui: &mut Ui) {
+    fn serve_load_game_page(&mut self, ui: &mut Ui) -> bool {
         let Some(page) = self.load_game_page else {
-            return;
+            return false;
         };
-        let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
-            return;
-        };
-        if std::mem::take(&mut p.loading_screen_started) {
-            self.loading_screen.clear = true;
-            self.loading_screen.started = true;
-        }
+        ui.widget_mut::<PageCharacterSelectSingle>(page)
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started))
     }
 
     /// The windows' requests a step of the client's own queued (the base's
@@ -2766,15 +2840,6 @@ impl<C: Clock> ClientCore<'_, C> {
             self.nn_arrival_text = events.gf_script.arrival_text;
         }
     }
-
-    /// The loading screen's start, which the menu asked for, handed to the
-    /// interface.
-    fn sync_loading_screen(&mut self, ui: &mut Ui) {
-        if std::mem::take(&mut self.loading_requested) {
-            let started = self.loading_screen.started;
-            self.loading_screen.set_started(ui, started);
-        }
-    }
 }
 
 impl<C: Clock> MenuHost for ClientCore<'_, C> {
@@ -2783,8 +2848,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             run.script.note_screen("menu", state.cast_unsigned());
         }
     }
-    /// The loading screen's progress has nothing to show between loads.
-    fn refresh_loading_progress(&mut self) {}
+    /// `RefreshLoadingProgress` from inside the menu's update: the loading
+    /// screen's `Refresh`, its frame drawn there.
+    fn refresh_loading_progress(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>) {
+        let now = (self.now)();
+        self.loading_screen
+            .refresh(&mut LoadingCx { ui, present }, now);
+    }
     fn single_player(&self) -> bool {
         !self.multiplayer
     }
@@ -2911,12 +2981,12 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             r.location_id = 0;
         }
     }
-    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`; the
-    /// start's frame is not drawn from inside the menu's update (D1105).
-    fn start_loading_screen(&mut self) {
-        self.loading_screen.clear = true;
-        self.loading_screen.started = true;
-        self.loading_requested = true;
+    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`: the
+    /// start's frame drawn at once, from inside the menu's update.
+    fn start_loading_screen(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>) {
+        let now = (self.now)();
+        self.loading_screen
+            .start(&mut LoadingCx { ui, present }, now);
     }
     fn intro_mode_latch(&self) -> i32 {
         self.intro_mode_latch
@@ -2957,10 +3027,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.base_id)
     }
-    /// `LoadingScreenCreateProgressBar` and `LoadingScreenSetClear(0)`
-    /// (the port sets no startup image to release).
+    /// `LoadingScreenCreateProgressBar`, `LoadingScreenReleaseImage` (the
+    /// engine's picture released after the menu's update,
+    /// [`LoadingScreen::finish_image_release`]) and
+    /// `LoadingScreenSetClear(0)`.
     fn first_settled_frame(&mut self, ui: &mut Ui) {
         self.loading_screen.create_progress_bar(ui);
+        self.loading_screen.release_image();
         self.loading_screen.clear = false;
     }
 }
@@ -4161,6 +4234,47 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     /// Multiplayer only (P6.1): the box is not shown.
     fn run_error_modal(&mut self, _ids: u32, _update_server: bool) {}
+    /// `NnErrorRunModal(ids, true, nullptr)`'s loop for a failed connect or
+    /// login (record 0009 point 5): the first frame opens the box; while it
+    /// is up each frame pumps the server ([`session::tick_modal_server`],
+    /// no elapsed time), updates the interface and draws it, with no state
+    /// update; once it has closed the connection is shut down
+    /// (`ShutdownServerConnection`) and the frame goes on.
+    fn modal_frame(&mut self, dt: f64) -> bool {
+        let Some(pending) = self.core.pending_error else {
+            return false;
+        };
+        if !pending.opened {
+            let opened = self
+                .interface
+                .ui()
+                .and_then(|ui| crate::neuronet::error::open(ui, pending.ids, None))
+                .is_some();
+            self.core.pending_error = opened.then_some(PendingError {
+                opened: true,
+                ..pending
+            });
+        }
+        let up = self.core.pending_error.is_some()
+            && self
+                .interface
+                .ui()
+                .is_some_and(|ui| crate::neuronet::error::find(ui).is_some());
+        if !up {
+            self.core.pending_error = None;
+            self.core.shutdown_server_connection();
+            return false;
+        }
+        let core = &mut self.core;
+        if let Some(link) = core.link.as_mut() {
+            session::tick_modal_server(core.session.as_deref_mut(), true, |s| {
+                link.deliver_all(Some(s.world()));
+            });
+        }
+        self.update_interface(dt);
+        self.core.skip_frame_draw = false;
+        true
+    }
     /// The server list (state 5) comes with multiplayer.
     fn server_select_active(&self) -> bool {
         false
@@ -4276,9 +4390,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
-        self.core.serve_load_game_page(ui);
+        let load_started = self.core.serve_load_game_page(ui);
         self.core.serve_in_game_preferences(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The page's `LoadingScreenStart`: its frame drawn as the update
+        // returns.
+        if load_started {
+            let now = (self.core.now)();
+            self.core.loading_screen.start(&mut self.interface, now);
+        }
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -4627,13 +4747,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// viewport, the frame's `FadeOverlay`).
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
-        let Some(ui) = interface.ui() else {
+        // The driver's loading screen draws its frames from inside it, in
+        // the interface it holds.
+        let mut code = None;
+        let nav = &mut self.nav;
+        interface.with_ui_for_loading(&mut |ui, present| {
+            code = Some(nav.driver_update(ui, &mut *core, present));
+        });
+        let Some(code) = code else {
             return 0;
         };
-        let code = self.nav.driver_update(ui, core);
         core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
-        core.sync_loading_screen(ui);
+        cx.core
+            .loading_screen
+            .finish_image_release(&mut cx.interface);
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }
@@ -5915,6 +6043,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 for note in std::mem::take(&mut app.dynast_notes) {
                     run.layout
                         .push(crate::oracle::environment::dynast_line(frame, &note));
+                    for place in &note.places {
+                        run.layout
+                            .push(crate::oracle::environment::dynplace_line(frame, place));
+                    }
                 }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout
@@ -6830,6 +6962,21 @@ fn apply_camera_effects(
             }
             // The docking camera's `FadeOut`.
             crate::space_camera_script::ScriptEffect::FadeOut => cinema.fade.fade_out(),
+            // The docking approach's bars and cursor, unless the bars show.
+            crate::space_camera_script::ScriptEffect::DockingBars => {
+                if !cinema.letterbox.visible() {
+                    let opaque = cinema.fade.opaque();
+                    cinema.letterbox.set_target(
+                        1.0,
+                        crate::space_camera_script::LETTERBOX_SPEED,
+                        opaque,
+                    );
+                    *cursor_drawn = false;
+                    if let Some(ui) = ui.as_deref_mut() {
+                        ui.cursor_drawn = false;
+                    }
+                }
+            }
             crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
         }
     }
