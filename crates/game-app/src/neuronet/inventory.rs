@@ -2605,6 +2605,12 @@ impl NnInventory {
     ) {
         let ship = self.ship_arch_id;
         self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
+        if let Some(view) = self
+            .ship_view
+            .and_then(|v| ui.widget_mut::<ShipViewControl>(v))
+        {
+            view.reset_instance();
+        }
         if ship == 0 {
             return;
         }
@@ -2616,6 +2622,15 @@ impl NnInventory {
                 *view = model.view();
                 view.load_equipment(attached_hardpoints(loadout));
             });
+            // `ShipView->LoadShip(ship, true, flag)` and `LoadEquipment(source)`.
+            if let Some(id) = self.ship_view {
+                ui.with_widget(id, (), |w, ui| {
+                    if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
+                        view.load_ship(ui, ship, &model.mesh, &model.materials, true);
+                        view.equipment_shown = true;
+                    }
+                });
+            }
         }
         self.sort_from(ui, loadout);
     }
@@ -6617,6 +6632,7 @@ mod tests {
                     ship_arch_id: 9,
                     legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
                     names: vec![b"HpWeapon01".to_vec()],
+                    ..Default::default()
                 }),
                 addons: vec![gun, bay],
                 hull_price: 12_000,
@@ -7054,6 +7070,7 @@ mod tests {
                     ship_arch_id: 9,
                     legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
                     names: vec![b"HpWeapon01".to_vec()],
+                    ..Default::default()
                 }),
                 addons: Vec::new(),
                 hull_price: 12_000,
@@ -7146,6 +7163,7 @@ mod tests {
             ship_arch_id: 5,
             legal: vec![(0x0f, vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()])],
             names: vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()],
+            ..Default::default()
         });
         window.load_ship(&mut ui);
         let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);
@@ -7418,6 +7436,7 @@ mod tests {
                 b"HpWeapon01".to_vec(),
                 b"HpMount".to_vec(),
             ],
+            ..Default::default()
         });
         window.load_ship(&mut ui);
         let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);

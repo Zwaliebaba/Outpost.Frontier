@@ -1070,6 +1070,7 @@ impl MapState {
             z_near: camera.z_near,
             z_far: camera.z_far,
             fov: WindowFov::HalfX(camera.half_fov_x_deg),
+            eye: None,
         });
     }
 

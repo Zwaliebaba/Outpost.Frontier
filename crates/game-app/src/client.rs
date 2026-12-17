@@ -3377,6 +3377,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .map(|&(p, _)| data.strings.get(p).to_vec())
                 .collect();
         }
+        model.mesh.clone_from(mesh.as_ref().unwrap_or(&Vec::new()));
+        model.materials.clone_from(&materials);
         if let Some(mesh) = mesh {
             let names = &mut model.names;
             self.interface

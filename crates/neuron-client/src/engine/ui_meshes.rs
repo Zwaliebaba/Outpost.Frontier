@@ -248,6 +248,19 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
     /// again; otherwise the file's libraries (and the material path's)
     /// load and the scene engine makes the archetype. `None` when the file
     /// gives no instance.
+    fn load_with_libraries(
+        &mut self,
+        path: &[u8],
+        libraries: &[Vec<u8>],
+    ) -> Option<Box<dyn ControlMesh>> {
+        for library in libraries {
+            if !library.is_empty() {
+                self.libraries(library);
+            }
+        }
+        self.load(path, b"")
+    }
+
     fn load(&mut self, path: &[u8], material_path: &[u8]) -> Option<Box<dyn ControlMesh>> {
         if path.is_empty() {
             return None;
@@ -394,6 +407,30 @@ impl ControlMesh for EngineMesh {
         self.scene
             .try_borrow_mut()
             .map_or(0.0, |mut s| s.instance_extent(Some(self.root), flags).0)
+    }
+
+    fn extent(&self, flags: u32) -> (f32, Vector) {
+        self.scene
+            .try_borrow_mut()
+            .map_or((0.0, Vector::ZERO), |mut s| {
+                s.instance_extent(Some(self.root), flags)
+            })
+    }
+
+    fn part_spheres(&self) -> Vec<(f32, Vector)> {
+        let Ok(mut scene) = self.scene.try_borrow_mut() else {
+            return Vec::new();
+        };
+        let parts = tree_instances(&scene, self.root);
+        parts
+            .into_iter()
+            .skip(1)
+            .map(|part| {
+                let (radius, centre) = scene.instance_extent(Some(part), 0);
+                let xform = scene.instance_transform(Some(part));
+                (radius, neuron_core::math::transform_xform(&xform, centre))
+            })
+            .collect()
     }
 
     fn aabb(&self) -> Option<[f32; 6]> {
