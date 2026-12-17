@@ -11,6 +11,9 @@ pub const VEILBORN: u32 = 1;
 pub const PARTICLES: u32 = 2;
 /// The sun effect's draw: the suns' glows, spikes and flares.
 pub const LENS_GLOW: u32 = 4;
+/// One particle draw context's draws (`AlDrawContextDraw`), context `n`
+/// at bit `8 + n` (0 basic, 1 rect, 2 perp, 4 dust, 5 beam).
+pub const PARTICLE_CONTEXT0: u32 = 1 << 8;
 
 static FLAGS: AtomicU32 = AtomicU32::new(0);
 
@@ -33,6 +36,11 @@ pub fn class(name: &str) -> Option<u32> {
         "particles" => Some(PARTICLES),
         "lensglow" => Some(LENS_GLOW),
         "none" => Some(0),
+        _ if name.starts_with("pctx") => name[4..]
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n < 16)
+            .map(|n| PARTICLE_CONTEXT0 << n),
         _ => None,
     }
 }

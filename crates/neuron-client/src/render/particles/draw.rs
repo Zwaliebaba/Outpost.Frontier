@@ -446,13 +446,21 @@ impl ParticleFx {
         if svc.select_ib(context.vb_offset) < 0 {
             return GR_OK;
         }
-        svc.draw_indexed(
-            context.prim,
-            0,
-            u32::from(context.vert_count),
-            context.ib_offset,
-            u32::from(context.index_count),
-        );
+        let suppressed = u32::try_from(index).is_ok_and(|n| {
+            n < 16
+                && crate::render::oracle_suppress::on(
+                    crate::render::oracle_suppress::PARTICLE_CONTEXT0 << n,
+                )
+        });
+        if !suppressed {
+            svc.draw_indexed(
+                context.prim,
+                0,
+                u32::from(context.vert_count),
+                context.ib_offset,
+                u32::from(context.index_count),
+            );
+        }
         if self.draw.oracle.is_some()
             && let Some(mut note) = self.draw.oracle_pending.take()
         {

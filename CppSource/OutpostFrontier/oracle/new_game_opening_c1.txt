@@ -1,5 +1,5 @@
-# TEMP (PT47 split, never merged): new_game_opening.txt with the lensglow draws suppressed (port only).
-suppress lensglow
+# TEMP (PT47 split, never merged): new_game_opening.txt with particle draw context 1 suppressed (port only).
+suppress pctx1
 # Oracle script (P5, PT9: the owner's screenshots of the port's NEW GAME opening): NEW GAME and
 # the in-engine opening scene up to the first base, with a screenshot every 120 frames. Run ng1
 # (the C++ client) and port-ng1 (crates/game-app/tests/fixtures/port_runs.txt; its trees and shots
