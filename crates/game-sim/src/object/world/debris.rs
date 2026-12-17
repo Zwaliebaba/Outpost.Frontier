@@ -227,13 +227,20 @@ impl World {
         if let Some(o) = self.objects.get_mut(owner) {
             o.physical.part_map.retain(|p| p.instance != Some(instance));
         }
-        // The part's own extent: the reference's render component gives it
-        // the mesh's bounding sphere; the headless scene has no meshes, so
-        // the sphere around the part's `.sur` extents stands in (D1411).
+        // The part's own extent: the reference's render component gave it
+        // the mesh's bounding sphere when it was made, which a single-player
+        // world's mesh spheres set too (`MeshSpheres::client`). Only an
+        // instance without one (a world without the client's plugins) takes
+        // the sphere around the part's `.sur` extents instead (D1411).
+        let has_extent = self
+            .scene
+            .instance_own_extent(Some(instance))
+            .is_some_and(|(radius, _)| radius > 0.0);
         let path = self.archetype_path(kind, archetype);
-        if let Some(x) = self
-            .surface_parts(archetype, &path)
-            .and_then(|parts| parts.get(&crc).and_then(|p| p.extents))
+        if !has_extent
+            && let Some(x) = self
+                .surface_parts(archetype, &path)
+                .and_then(|parts| parts.get(&crc).and_then(|p| p.extents))
         {
             let center = Vector::new(
                 r((e(x.min.x) + e(x.max.x)) * 0.5),

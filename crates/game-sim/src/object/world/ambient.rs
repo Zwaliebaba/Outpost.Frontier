@@ -222,6 +222,17 @@ impl World {
         }
     }
 
+    /// `AnimDB::Update` Phase G for the ambient playbacks: an entry whose
+    /// playback `FilterObjects` answers true (no channel but event
+    /// channels still a leaf of the mixer) leaves the map, the playback
+    /// itself kept. Its free parts' golems are then no longer given
+    /// targets, so their cores can come to rest and sleep.
+    pub(crate) fn filter_ambient(&mut self) {
+        let animation = &self.animation;
+        self.ambient
+            .retain(|&key, _| !animation.filter_objects(u32::from_ne_bytes(key.to_ne_bytes())));
+    }
+
     /// `CollectInstanceChildren`: the free parts below an instance, depth
     /// first, each once.
     fn collect_part_children(
@@ -243,5 +254,76 @@ impl World {
             }
             self.collect_part_children(owner, child, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use neuron_core::anim::AnimScript;
+    use neuron_core::scene::typed::MixerKey;
+    use neuron_core::vfs::UtfFileSystem;
+
+    use super::AmbientSub;
+    use crate::data::config::GameData;
+    use crate::object::ObjHandle;
+    use crate::object::world::{World, WorldConfig};
+
+    /// `AnimDB::Update` Phase G: an ambient entry stays while its playback
+    /// plays and leaves the map once `FilterObjects` finds it finished.
+    #[test]
+    fn a_finished_ambient_playback_leaves_the_map() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../neuron-core/tests/fixtures/oracle/scene/anim.cmp"
+        );
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+        let mut fs = UtfFileSystem::from_bytes(bytes.clone(), b"anim.cmp")
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let top = world
+            .scene
+            .create_archetype_handle(b"anim.cmp", Some(&mut fs))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("no archetype"));
+        let mut fs =
+            UtfFileSystem::from_bytes(bytes, b"anim.cmp").unwrap_or_else(|e| panic!("{e:?}"));
+        let script = Arc::new(
+            AnimScript::open(&mut fs)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_else(|| panic!("no script")),
+        );
+        let root = world
+            .scene
+            .create_instance(top)
+            .unwrap_or_else(|| panic!("no root"));
+        let id = world
+            .animation
+            .play_script(&world.scene, &script, Some(root), b"Swing", 0, 0)
+            .unwrap_or_else(|| panic!("no playback"));
+        world
+            .animation
+            .eval_playback(&world.scene, id, 0, 0.0, 1.0, 0.0, 1.0, 1.0, None);
+        let key = i32::from_ne_bytes(id.to_ne_bytes());
+        world.ambient.insert(
+            key,
+            AmbientSub {
+                root: ObjHandle::from_key(0),
+                members: Vec::new(),
+            },
+        );
+        world.filter_ambient();
+        assert!(world.ambient.contains_key(&key), "kept while it plays");
+        for _ in 0..600 {
+            world
+                .animation
+                .mixer_walk(&mut world.scene, MixerKey::of(Some(root)), 0.1);
+            world.filter_ambient();
+            if !world.ambient.contains_key(&key) {
+                return;
+            }
+        }
+        panic!("the finished playback stayed in the map");
     }
 }

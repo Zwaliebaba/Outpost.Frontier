@@ -228,6 +228,16 @@ impl HitEffects {
             _ => {}
         }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
+            // A field's rock: the reference's client makes a `MedAsteroid`
+            // gameobj for each live rock of its active cubes, whose hit is
+            // `FClientGameobj::Slot1a4`'s; the port has no client record
+            // for them, so the hit makes its picks and shows nothing (D1423).
+            if o.kind == ObjectKind::Asteroid {
+                let hull_damage = munition_hull_damage(cx.world, hit.munition);
+                let records = surface_records(cx.world, hit.target);
+                let _ = pick_record(&records, hull_damage, cx.db, cx.rng);
+                let _ = munition_splash_pick(hit, cx);
+            }
             return;
         };
         // `FClientShipGameobj::Slot1a4`, after the equipped object's: a
@@ -389,7 +399,7 @@ impl HitEffects {
                 ..arch.clone()
             };
             let normal = neuron_core::math::inverse_rotate(&object_frame(o), hit.normal);
-            if let Some(effect) = attach_at(key, hit, &visual, normal, true, cx) {
+            if let Some(effect) = attach_at(key, hit, &visual, normal, true, false, cx) {
                 self.keep_surface(key, effect, cx);
             }
         }
@@ -590,7 +600,7 @@ fn spawn_splash_hit(
         r(e(n.y) * e(scale) - e(incoming.y)),
         r(e(n.z) * e(scale) - e(incoming.z)),
     );
-    let _ = attach_at(key, &hit.surface(), arch, direction, false, cx);
+    let _ = attach_at(key, &hit.surface(), arch, direction, false, true, cx);
 }
 
 /// The struck object's transform (`CObject::get_transform`).
@@ -601,13 +611,15 @@ fn object_frame(o: &game_sim::object::Object) -> Transform {
 /// A one-shot of `arch` attached to the struck object at the hit point
 /// in its frame, turned by `BuildHitEffectTransform` along the
 /// object-space `direction`; with `keep`, the started effect is returned
-/// with its references for the object's slots.
+/// with its references for the object's slots; with `in_list`, it goes
+/// into the object's effect list (the splash) as well.
 fn attach_at(
     key: GameobjKey,
     hit: &SurfaceHit,
     arch: &EffectArch,
     direction: Vector,
     keep: bool,
+    in_list: bool,
     cx: &mut HitCx<'_>,
 ) -> Option<Companion> {
     let o = cx.world.get(hit.target)?;
@@ -624,22 +636,38 @@ fn attach_at(
         lod: None,
         fields: None,
     };
-    create_one_shot(
-        cx.effects,
-        cx.db,
-        arch,
-        Placement::Attached {
-            owner: Some(key.watch()),
-            engine_index,
-            local,
-        },
-        None,
-        cx.options,
-        keep,
-        &host,
-        cx.fx,
-    )
-    .flatten()
+    let placement = Placement::Attached {
+        owner: Some(key.watch()),
+        engine_index,
+        local,
+    };
+    let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
+    // The surface hit's effect is attached on its own and kept in the
+    // object's hit slots (`SpawnSurfaceHitEffect`'s `ParticleEffectAttach`).
+    if !in_list {
+        return create_one_shot(
+            cx.effects, db, arch, placement, None, options, keep, &host, fx,
+        )
+        .flatten();
+    }
+    // The splash: `CliCreateEffectOneShot(arch, this, ...)`, into the
+    // struck object's effect list, which its draw sweeps
+    // (`GameobjSweepEffectList`).
+    cx.effects
+        .with_object_list(key.watch(), |effects, list| {
+            create_one_shot(
+                effects,
+                db,
+                arch,
+                placement,
+                Some(list),
+                options,
+                keep,
+                &host,
+                fx,
+            )
+        })
+        .flatten()
 }
 
 /// `BuildHitEffectTransform`: `GetDirectionMatrix` on the object's world
@@ -674,11 +702,14 @@ fn munition_hull_damage(world: &World, munition: u32) -> f32 {
 /// `EquippedObjFindEquipFx` and the shield test of `FClientEquippedObj`'s
 /// slots: for a shield item at `sub`, its dominant generator (`None` for
 /// none); `None` for no shield item there, which takes the hull's path.
+/// A destroyed item has none either: `FClientEquip::notify`'s
+/// `EquipDestroying` cleared its wrapper's equipment, so the lookup finds
+/// no wrapper (as after `FClientEquippedObj::Slot1b0`, the explosion).
 fn dominant_generator(o: &game_sim::object::Object, sub: SubObjId) -> Option<Option<u32>> {
     o.equipped
         .as_deref()
         .and_then(|eq| eq.equipment.by_id(sub))
-        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD)
+        .filter(|e| e.type_bits == game_sim::equip::types::SHIELD && !e.destroyed)
         .map(|e| match &e.kind {
             game_sim::equip::EquipKind::Shield(s) => s.dominant.map(|(id, _)| id),
             _ => None,
@@ -719,14 +750,20 @@ fn calc_collision_damage(
 /// `CliMunitionPickLiveEffect` on the munition's companion (one `rand()`
 /// for a companion with live hit effects), then `SpawnSplashHitEffect`.
 fn munition_splash(key: GameobjKey, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+    let splash = munition_splash_pick(hit, cx);
+    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+}
+
+/// `CliMunitionPickLiveEffect`: one of the munition's live hit effects,
+/// one `rand()` when it has any.
+fn munition_splash_pick(hit: &MunitionHit, cx: &mut HitCx<'_>) -> Option<EffectArch> {
     let ids = cx
         .cli
         .projectile(hit.munition)
         .and_then(|c| c.hit_effects.clone())
         .unwrap_or_default();
     let lives = live(cx.db, &ids);
-    let splash = (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone());
-    spawn_splash_hit(key, hit, splash.as_ref(), cx);
+    (!lives.is_empty()).then(|| lives[pick_index(cx.rng, lives.len())].clone())
 }
 
 /// A munition archetype's `hull_damage` and `energy_damage`, 0 for none.
@@ -745,18 +782,34 @@ fn munition_damages(world: &World, munition: u32) -> (f32, f32) {
     }
 }
 
-/// The struck object's archetype's `surface_hit_effects` records.
-fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
+/// The struck object's archetype's `surface_hit_effects` records
+/// (`CompanionOfObjectArchetype`: the companion of whatever archetype the
+/// object holds). A plain object, such as a part a shatter cut off (opened
+/// on its owner's archetype), takes them from the table that archetype is
+/// in: the C++ reads the archetype, not the object's class.
+#[must_use]
+pub fn surface_records(world: &World, h: ObjHandle) -> Vec<(f32, Vec<u32>)> {
     let Some(o) = world.get(h) else {
         return Vec::new();
     };
     let a = &world.data().archetypes;
+    let id = &o.archetype;
+    let ship = || a.ships.get(id).map(|s| &s.eq_obj.root);
+    let solar = || a.solars.get(id).map(|s| &s.eq_obj.root);
+    let asteroid = || a.asteroids.get(id).map(|s| &s.root);
+    let dynamic = || a.dynamic_asteroids.get(id);
+    let equipment = || a.equipment.get(id).map(|e| &e.root);
     let root = match o.kind {
-        ObjectKind::Ship => a.ships.get(&o.archetype).map(|s| &s.eq_obj.root),
-        ObjectKind::Solar => a.solars.get(&o.archetype).map(|s| &s.eq_obj.root),
-        ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| &s.root),
-        ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&o.archetype),
-        _ => a.equipment.get(&o.archetype).map(|e| &e.root),
+        ObjectKind::Ship => ship(),
+        ObjectKind::Solar => solar(),
+        ObjectKind::Asteroid => asteroid(),
+        ObjectKind::DynamicAsteroid => dynamic(),
+        ObjectKind::Object => ship()
+            .or_else(solar)
+            .or_else(asteroid)
+            .or_else(dynamic)
+            .or_else(equipment),
+        _ => equipment(),
     };
     root.map(|r| r.surface_hit_effects.clone())
         .unwrap_or_default()

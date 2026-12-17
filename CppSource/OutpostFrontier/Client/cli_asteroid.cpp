@@ -2,6 +2,8 @@
 
 #include "cli_asteroid.h"
 #include "oracle_mode.h" // Oracle instrumentation (P0.5)
+#include <map>            // Oracle instrumentation (D1724)
+#include "oracle_json.h" // Oracle instrumentation (D1724)
 
 #include "asteroid_billboard.h"
 #include "cli_asteroid_dynamic.h"
@@ -1430,6 +1432,15 @@ namespace
         return EngineLightSample(Light, ZonePos, OutDir3, InOutAmbient3, OutColor3) ? 1 : 0;
     }
 
+    // Oracle instrumentation (D1724, PT42): what each band's last bake took -- the ambient
+    // bytes, the three ambient values before the lights, the ambient scale, the three after
+    // it, then each directional light's direction and colour -- for its "band" record.
+    std::map<unsigned char const*, std::vector<float>>& OracleBandBake()
+    {
+        static std::map<unsigned char const*, std::vector<float>> Bakes;
+        return Bakes;
+    }
+
     // — bake per-particle lit RGB into +0x1c / +0x28 from nearby lights.
     void BandBakeLighting(unsigned char* Blob)
     {
@@ -1491,6 +1502,23 @@ namespace
         AmbR = AmbWork[0] * AmbScale;
         AmbG = AmbWork[1] * AmbScale;
         AmbB = AmbWork[2] * AmbScale;
+        if (OracleModeActive()) // Oracle instrumentation (D1724)
+        {
+            std::vector<float>& Bake = OracleBandBake()[Blob];
+            Bake.clear();
+            Bake.push_back(static_cast<float>(AmbientBytes[0]));
+            Bake.push_back(static_cast<float>(AmbientBytes[1]));
+            Bake.push_back(static_cast<float>(AmbientBytes[2]));
+            Bake.push_back(AmbWork[0]);
+            Bake.push_back(AmbWork[1]);
+            Bake.push_back(AmbWork[2]);
+            Bake.push_back(AmbScale);
+            Bake.push_back(AmbR);
+            Bake.push_back(AmbG);
+            Bake.push_back(AmbB);
+            for (int L = 0; L < DirCount * 6; ++L)
+                Bake.push_back(LightPack[L]);
+        }
 
         int const PointCount = static_cast<int>(*reinterpret_cast<unsigned*>(Blob + 0x44));
         float* Particles = *reinterpret_cast<float**>(Blob + 0x3c);
@@ -1647,6 +1675,65 @@ namespace
             BandUpdateSpokeFade(Spokes + Index * 0x3c, CamPos, ASq, BSq, CSq, DSq);
     }
 
+    // Oracle instrumentation (D1724, PT42): the quads each band's draws emitted since its
+    // last "band" record, which CliAsteroidUpdate writes after the band's update.
+    std::map<unsigned char const*, unsigned>& OracleBandQuads()
+    {
+        static std::map<unsigned char const*, unsigned> Quads;
+        return Quads;
+    }
+
+    void OracleCountBandQuad(unsigned char const* Blob)
+    {
+        if (OracleModeActive())
+            ++OracleBandQuads()[Blob];
+    }
+
+    // The "band" record: the field's own band as the draw finds it (after the frame's
+    // BandUpdate; the scene's records start at its draw) -- its points (+0x44) and
+    // parts (+0x58), the bake (+0x7c), the first point's half height, the fade distances
+    // (+0x64..+0x70), each point's fade (+0x34) and facing (+0x38), the first point's two
+    // colours (+0x1c, +0x28; the constructor's when there is none) and the quads drawn.
+    void OracleWriteAsteroidBand(FCliAsteroid const* Field)
+    {
+        if (!OracleModeActive())
+            return;
+        unsigned char* const Blob = const_cast<unsigned char*>(Field->BandBlob);
+        int const Points = static_cast<int>(*BandU(Blob, 0x11));
+        float const* const Particles = *reinterpret_cast<float const**>(Blob + 0x3c);
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "band");
+        J.Uint("zone", Field->Zone != nullptr ? Field->Zone->GetId() : 0u);
+        J.Uint("points", static_cast<unsigned>(Points));
+        J.Uint("parts", *BandU(Blob, 0x16));
+        J.Bool("baked", Blob[0x7c] != 0);
+        bool const bFirst = Particles != nullptr && Points > 0;
+        J.Float("half_height", bFirst ? Particles[3] : 1000.0f);
+        J.FloatArray("fade", BandF(Blob, 0x19), 4);
+        J.BeginArray("fades");
+        for (int I = 0; bFirst && I < Points; ++I)
+            J.Float(nullptr, Particles[I * 15 + 13]);
+        J.EndArray();
+        J.BeginArray("facing");
+        for (int I = 0; bFirst && I < Points; ++I)
+            J.Int(nullptr, reinterpret_cast<unsigned char const*>(Particles + I * 15 + 14)[0] != 0 ? 1 : 0);
+        J.EndArray();
+        float const SideA[3] = {1.0f, 1.0f, 1.0f};
+        float const SideB[3] = {0.2f, 0.2f, 0.2f};
+        J.FloatArray("side_a", bFirst ? Particles + 7 : SideA, 3);
+        J.FloatArray("side_b", bFirst ? Particles + 10 : SideB, 3);
+        std::vector<float> const& Bake = OracleBandBake()[Blob];
+        J.BeginArray("bake");
+        for (float V : Bake)
+            J.Float(nullptr, V);
+        J.EndArray();
+        unsigned& Quads = OracleBandQuads()[Blob];
+        J.Uint("quads", Quads);
+        Quads = 0;
+        OracleSceneRecord(J.Finish());
+    }
+
     // (thiscall on the band, RET 8) — Win3D triangle-pair quads for one spoke
     // piece index. baseline's first stack argument (the camera position the routine passes) is
     // never read, so the port drops it. Nothing is tested for null.
@@ -1783,6 +1870,7 @@ namespace
                         float const By = PartB[1];
                         float const Bz = PartB[2];
 
+                        OracleCountBandQuad(Blob); // Oracle instrumentation (D1724)
                         Win3DColor4f(ColorA[0], ColorA[1], ColorA[2], AlphaA);
                         Win3DTexCoord2f(U0, 1.0f);
                         Win3DVertex3f(Ax, Ay + HalfH, Az);
@@ -2000,6 +2088,14 @@ void CliAsteroidForEach(FCliAsteroidVisitFn Fn, void* Ctx)
     std::list<FCliAsteroid*>& List = Registry();
     for (std::list<FCliAsteroid*>::iterator It = List.begin(); It != List.end(); ++It)
         Fn(*It, Ctx);
+}
+
+// Oracle instrumentation (D1724, PT42): the "band" record of a field with a [Band], written
+// from the scene draw's far-piece walk (EnqueueAsteroidFarHelpers).
+void OracleOnAsteroidBand(FCliAsteroid const* Field)
+{
+    if (Field->FlagF8 != 0)
+        OracleWriteAsteroidBand(Field);
 }
 
 void CliAsteroidDrawFarPiece(FCliAsteroid* Field, FSpaceCamera* Cam, int PieceIndex)

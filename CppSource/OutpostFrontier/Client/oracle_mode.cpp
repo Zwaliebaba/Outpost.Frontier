@@ -102,6 +102,7 @@
 #include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand,
                                    // FSpaceCommand, SpaceSendCommand (select)
 #include "hud_element_list.h"      // HUDItem
+#include "hud_contact_list.h"      // HudContactListOracleEntries (the contactview command)
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
 #include "hud_target.h"           // HudIsMousePickBlocked (the command note)
 #include "menu_universe_base.h"   // IsClientLocationInTransition (the command note)
@@ -643,6 +644,50 @@ namespace
                 OracleWriteRecord(kOracleLayout, J.Finish());
             }
         }
+    }
+
+    // Oracle instrumentation (PT82, sn1's contact list): the `contactview` command's records, one
+    // per client game object of the ship bucket (ManagerKind 1) in link order: its id, its cached
+    // attitude class towards the player and the cache's countdown (+0x9c and +0xa0, read without
+    // GetCachedAttitude, which would count down), and its attitude towards the player now
+    // (get_attitude_towards, as GetAttitudeClass reads it; null when it fails or there is no
+    // player).
+    void WriteContactView(std::string const& Label)
+    {
+        int const Kind = 1;
+        IObjInspect const* const Player =
+            static_cast<IObjInspect const*>(static_cast<IObjRW*>(GetPlayerObjRW()));
+        for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+        {
+            FOracleJson J;
+            Head(J, "contactview");
+            J.Str("label", Label.c_str());
+            J.Uint("id", Go->get_id());
+            J.Int("cached", Go->CachedAttitude);
+            J.Int("countdown", Go->AttitudeCountdown);
+            float Attitude = 0.0f;
+            IObjInspect const* const Viewer = Go;
+            if (Player != nullptr && Viewer->get_attitude_towards(Attitude, Player) == 0)
+                J.Float("attitude", Attitude);
+            else
+                J.Null("attitude");
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
+
+        // the contact list's entries in its order (PT82): row, kind, id and distance.
+        HudContactListOracleEntries(
+            [](void* Ctx, int Row, int EntryKind, unsigned Id, float Distance)
+            {
+                FOracleJson J;
+                Head(J, "contactentry");
+                J.Str("label", static_cast<std::string const*>(Ctx)->c_str());
+                J.Int("row", Row);
+                J.Int("kind", EntryKind);
+                J.Uint("id", Id);
+                J.Float("distance", Distance);
+                OracleWriteRecord(kOracleLayout, J.Finish());
+            },
+            const_cast<std::string*>(&Label));
     }
 
     void Dump(std::string const& Label, bool bTree, bool bShot, char const* Cause)
@@ -1254,6 +1299,11 @@ namespace
         if (Command == "objview")
         {
             WriteObjView(Rest);
+            return true;
+        }
+        if (Command == "contactview")
+        {
+            WriteContactView(Rest);
             return true;
         }
         if (Command == "command")

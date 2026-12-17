@@ -103,6 +103,12 @@ pub(super) struct Item {
     /// `Id`, `Visit`.
     pub id: u32,
     pub visit: u8,
+    /// `IdsInfo`: the infocard.
+    pub ids_info: i32,
+    /// `RestSize`, `PulsePhase`, `PulseRate`: a star's pulse.
+    pub rest_size: f32,
+    pub pulse_phase: f32,
+    pub pulse_rate: f32,
 }
 
 /// A palette word's bytes R, G, B, A.
@@ -114,6 +120,20 @@ fn palette_bytes(word: u32) -> [u8; 4] {
 fn byte_to_unit(value: u8) -> f32 {
     (f64::from(value) * f64::from(INV_255)) as f32
 }
+
+/// `NavMapAlphaByte`: `ftol(alpha * 255)`'s low byte, back to a float.
+fn alpha_byte(alpha: f32) -> f32 {
+    let whole = neuron_core::num::trunc_to_i32(f64::from(alpha) * 255.0);
+    byte_to_unit(whole.to_le_bytes()[0])
+}
+
+/// `kNavMapZoomSeconds`: the zoom's length.
+pub const ZOOM_SECONDS: f32 = 1.5;
+/// `kNavMapZoomedDistance`: the zoomed distance per unit of `MapExtentX`.
+const ZOOMED_DISTANCE: f64 = 0.116_279_069_767_441_86;
+/// `kNavMapZoomedMeshScale` (5/43 as a float) and `kNavMapFlatMeshScale`.
+const ZOOMED_MESH_SCALE: f32 = 0.116_279_066;
+const FLAT_MESH_SCALE: f32 = 1.5;
 
 /// `ClientMeshHolderSetColor` (and `NavMapTintFromPalette`): the bytes
 /// over 255 into the holder's floats 0, 1, 2 and 4.
@@ -143,6 +163,27 @@ fn load(ui: &mut Ui, path: &[u8], material: &[u8]) -> Option<Box<dyn ControlMesh
 /// An item's mesh path: `"...\SpaceObjects\" name ".3db"`.
 fn space_object_path(name: &[u8]) -> Vec<u8> {
     [SPACE_OBJECTS_DIR, name, b".3db"].concat()
+}
+
+/// `BuildMapZones` (`nn_navmap_build.cpp:256`): three passes over the
+/// system's zones (0x8000 without 0x30000; none of 0x38000 but some of
+/// 0x7fc0; some of 0x30000), the second pass sorted by `properties &
+/// 0x7fc0` ascending (a bubble sort, which a stable sort repeats).
+pub fn build_map_zones(zones: &super::NavMapZones) -> Vec<usize> {
+    let props = |i: usize| zones.zones[i].property_flags;
+    let all = 0..zones.zones.len();
+    let mut out: Vec<usize> = all
+        .clone()
+        .filter(|&i| props(i) & 0x8000 != 0 && props(i) & 0x30000 == 0)
+        .collect();
+    let mut second: Vec<usize> = all
+        .clone()
+        .filter(|&i| props(i) & 0x38000 == 0 && props(i) & 0x7fc0 != 0)
+        .collect();
+    second.sort_by_key(|&i| props(i) & 0x7fc0);
+    out.extend(second);
+    out.extend(all.filter(|&i| props(i) & 0x30000 != 0));
+    out
 }
 
 /// What `PlayerMapPosition`'s system view reads of the client.
@@ -185,6 +226,18 @@ pub(super) struct MapState {
     pub pan_offset: [f32; 3],
     /// `MeshPosition`.
     mesh_position: [f32; 3],
+    /// `Field_0x828`: where the zoomed view's mesh sits before the pan.
+    zoomed_position: [f32; 3],
+    /// `TransitionView`, `TransitionTime`, `TransitionDuration`,
+    /// `TransitionStart`, `TransitionDelta`, `TransitionEase` and
+    /// `ZoomDistance`: the zoom's run.
+    pub transition_view: i32,
+    pub transition_time: f32,
+    pub transition_duration: f32,
+    pub transition_start: [f32; 3],
+    pub transition_delta: [f32; 3],
+    pub transition_ease: f32,
+    pub zoom_distance: f32,
     /// `MapOrigin`, `MapSize` and the corners `Update` derives.
     map_origin: [f32; 3],
     map_size: [f32; 3],
@@ -217,6 +270,27 @@ pub(super) struct MapState {
     label_rects: Vec<labels::LabelRect>,
     /// `Field_0x3c8`'s z: the window's depth, the labels'.
     pub label_depth: f32,
+    /// What the zones' shading reads this frame (set by the window), and
+    /// its cache.
+    pub zone_shade: Option<shading::ShadeInput>,
+    /// What the route lines read this frame (set by the window).
+    pub route_input: routes::RouteInput,
+    shade: shading::ShadeCache,
+    /// The terrain patches' cache (`TerrainVertices` and the rest).
+    terrain: terrain::TerrainCache,
+    /// `bPathChanged`: a best-path marker was made or moved since the
+    /// window last looked (`RefreshMissionZones` follows).
+    pub path_changed: bool,
+    /// `MapZones`: the open system's zones the map draws (indices into
+    /// [`NavMapInput::zones`]), in `BuildMapZones`' order.
+    pub map_zones: Vec<usize>,
+    /// `JumpLinks`: the universe view's links between stars.
+    pub jump_links: Vec<universe::JumpLink>,
+    /// `PulseTimer`, `PulseIndex`: the star that pulses next.
+    pulse_timer: f32,
+    pulse_index: i32,
+    /// The map's `rand()` (the reference's is the client's).
+    rng: neuron_core::rng::CrtRand,
 }
 
 impl Default for MapState {
@@ -238,6 +312,14 @@ impl Default for MapState {
             zoom_scale: 1.0,
             pan_offset: [0.0; 3],
             mesh_position: [0.0, 0.0, -0.71],
+            zoomed_position: [0.0, 0.0, -0.55],
+            transition_view: 0,
+            transition_time: 0.0,
+            transition_duration: 0.0,
+            transition_start: [0.0; 3],
+            transition_delta: [0.0; 3],
+            transition_ease: 0.0,
+            zoom_distance: 0.0,
             map_origin: [-0.234, -0.234, 0.0],
             map_size: [0.468, 0.468, 0.0],
             map_corner0: [0.0; 3],
@@ -257,6 +339,16 @@ impl Default for MapState {
             shapes: None,
             label_rects: Vec::new(),
             label_depth: 0.0,
+            zone_shade: None,
+            route_input: routes::RouteInput::default(),
+            path_changed: false,
+            shade: shading::ShadeCache::default(),
+            terrain: terrain::TerrainCache::default(),
+            map_zones: Vec::new(),
+            jump_links: Vec::new(),
+            pulse_timer: 0.0,
+            pulse_index: 0,
+            rng: neuron_core::rng::CrtRand::default(),
         }
     }
 }
@@ -278,6 +370,116 @@ fn add(a: f32, b: f32) -> f32 {
 }
 
 impl MapState {
+    /// `ZoomToClick`'s run (`nn_navmap_view.cpp:237`, without the object
+    /// tools and the sound, which are the window's): the pan that puts the
+    /// click (`ClickU`, `ClickV`, fractions of the map) at the centre less
+    /// the current pan, a 1.5 s run to view 2 from the current pan, the
+    /// distance from `MapExtentX / ZoomScale` to `MapExtentX` times 5/43.
+    pub fn zoom_to_click(&mut self, click_u: f32, click_v: f32) {
+        let half_x = f64::from(self.map_size[0]) * 0.5;
+        let half_y = f64::from(self.map_size[1]) * 0.5;
+        let mut delta = [0.0f32; 3];
+        delta[0] = (half_x - f64::from(click_u) * f64::from(self.map_size[0])) as f32;
+        delta[1] = (half_y - (1.0 - f64::from(click_v)) * f64::from(self.map_size[1])) as f32;
+        for (d, p) in delta.iter_mut().zip(self.pan_offset) {
+            *d = (f64::from(*d) - f64::from(p)) as f32;
+        }
+        self.transition_time = 0.0;
+        self.transition_start = self.pan_offset;
+        self.transition_view = 2;
+        self.transition_duration = ZOOM_SECONDS;
+        let distance = f64::from(self.map_extent_x) / f64::from(self.zoom_scale);
+        delta[2] = (f64::from(self.map_extent_x) * ZOOMED_DISTANCE - distance) as f32;
+        self.transition_delta = delta;
+        self.zoom_distance = distance as f32;
+    }
+
+    /// The zoom's step at the ease (`Update`'s zoom branch,
+    /// `nn_navmap_update.cpp:1832-1864`): the pan the eased delta from the
+    /// start, the zoom `MapExtentX` over the eased distance, and the two
+    /// meshes of the views it runs between placed and faded.
+    pub fn zoom_step(&mut self, ease: f32, view_mode: i32) {
+        let mut pan = self
+            .transition_delta
+            .map(|d| (f64::from(ease) * f64::from(d)) as f32);
+        let distance = f64::from(self.zoom_distance) + f64::from(pan[2]);
+        pan[2] = 0.0;
+        self.zoom_scale = (f64::from(self.map_extent_x) / distance) as f32;
+        for (p, s) in pan.iter_mut().zip(self.transition_start) {
+            *p = (f64::from(*p) + f64::from(s)) as f32;
+        }
+        self.pan_offset = pan;
+        if self.transition_view != 0 {
+            if view_mode == 2 {
+                self.set_map_mesh_transform(view_mode, (1.0 - f64::from(ease)) as f32);
+                self.set_map_mesh_transform(self.transition_view, ease);
+            } else if view_mode == 1 {
+                self.set_map_mesh_transform(self.transition_view, ease);
+                self.set_map_mesh_transform(view_mode, 1.0);
+            }
+        }
+    }
+
+    /// The end of a zoom: both zoomed map meshes opaque white.
+    pub fn zoom_meshes_opaque(&mut self) {
+        for mesh in [self.zoomed.as_deref(), self.zoomed2.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(floats) = mesh.user_floats() {
+                let mut f = floats.get();
+                f[0] = 1.0;
+                f[1] = 1.0;
+                f[2] = 1.0;
+                f[4] = 1.0;
+                floats.set(f);
+            }
+        }
+    }
+
+    /// `SetMapMeshTransform(view, alpha)`: view 2's zoomed mesh at
+    /// `Field_0x828` plus the pan times the zoom, scaled by the zoom times
+    /// 5/43; any other view's flat mesh at `MeshPosition` plus the scaled
+    /// pan, scaled by the zoom times 1.5; white, the alpha through a byte.
+    pub fn set_map_mesh_transform(&mut self, view: i32, alpha: f32) {
+        let zoom = f64::from(self.zoom_scale);
+        let pan_x = f64::from(self.pan_offset[0]) * zoom;
+        let pan_y = f64::from(self.pan_offset[1]) * zoom;
+        let (mesh, base, scale) = if view == 2 {
+            (
+                self.zoomed2.as_deref_mut(),
+                self.zoomed_position,
+                (zoom * f64::from(ZOOMED_MESH_SCALE)) as f32,
+            )
+        } else {
+            (
+                self.zoomed.as_deref_mut(),
+                self.mesh_position,
+                (zoom * f64::from(FLAT_MESH_SCALE)) as f32,
+            )
+        };
+        let Some(mesh) = mesh else {
+            return;
+        };
+        let mut t = mesh.transform();
+        t.rotation.m[0][0] = scale;
+        t.rotation.m[1][1] = scale;
+        t.translation = Vector::new(
+            (f64::from(base[0]) + pan_x) as f32,
+            (f64::from(base[1]) + pan_y) as f32,
+            base[2],
+        );
+        mesh.set_transform(t);
+        if let Some(floats) = mesh.user_floats() {
+            let mut f = floats.get();
+            f[0] = 1.0;
+            f[1] = 1.0;
+            f[2] = 1.0;
+            f[4] = alpha_byte(alpha);
+            floats.set(f);
+        }
+    }
+
     /// `LoadMapResources`: the zoomed map twice and the universe's map,
     /// placed at `MeshPosition`, the first with its rotation times 1.5,
     /// the universe's with [0] times 1.175 and [4] times 1.5. The shapes
@@ -353,6 +555,10 @@ impl MapState {
             system: 0,
             id,
             visit,
+            ids_info: 0,
+            rest_size: size,
+            pulse_phase: 0.0,
+            pulse_rate: 0.0,
         });
         Some(self.items.len() - 1)
     }
@@ -363,15 +569,16 @@ impl MapState {
     /// at its scaled position, with its radius, its companion's shape, its
     /// names, its heading (moons and planets face the system's centre), its
     /// id and its visit byte; a sun's alpha is 0.99. None for no system or
-    /// a hidden one. The rings' lanes and the zones are the follow-ups'.
-    pub fn build_system_items(&mut self, ui: &mut Ui, input: &NavMapInput) {
+    /// a hidden one (`hidden`: the open system is one of the four the map
+    /// never names). The rings' lanes and the zones are the follow-ups'.
+    pub fn build_system_items(&mut self, ui: &mut Ui, input: &NavMapInput, hidden: bool) {
         self.map_extent_x = SYSTEM_EXTENT;
         self.map_extent_z = SYSTEM_EXTENT;
         let Some(system) = input.system.clone() else {
             return;
         };
         self.system_scale = system.nav_map_scale;
-        if input.player_system_hidden {
+        if hidden {
             return;
         }
         for object in &system.objects {
@@ -419,6 +626,7 @@ impl MapState {
                 continue;
             };
             let item = &mut self.items[index];
+            item.ids_info = object.ids_info;
             if item_type & 4 != 0
                 && let Some(floats) = item.mesh.as_deref().and_then(|m| m.user_floats())
             {
@@ -430,16 +638,23 @@ impl MapState {
                 item.system = object.goto;
             }
         }
-        // `BuildLaneSegments`, then `HasVisitedContent`: no lanes until an
-        // object that is neither a ring nor a sun is visited (the visit
-        // map's flags or its own byte, bit 0). The zones' part of that test
-        // waits for the zones.
+        // `BuildLaneSegments`, `BuildMapZones`, then `HasVisitedContent`:
+        // no lanes until an object that is neither a ring nor a sun, or a
+        // map zone, is visited (the visit map's flags or its own byte,
+        // bit 0).
         self.lane_segments = lanes::lane_segments(&system, self.system_scale);
+        let zones = input.zones.as_deref().filter(|z| z.system == system.system);
+        self.map_zones = zones.map(build_map_zones).unwrap_or_default();
         let visited = system
             .objects
             .iter()
             .zip(input.object_visits.iter().chain(std::iter::repeat(&0)))
-            .any(|(o, &v)| o.object_type & 0x84 == 0 && (v | o.visit) & 1 != 0);
+            .any(|(o, &v)| o.object_type & 0x84 == 0 && (v | o.visit) & 1 != 0)
+            || zones.is_some_and(|z| {
+                self.map_zones.iter().any(|&i| {
+                    (input.zone_visits.get(i).copied().unwrap_or(0) | z.zones[i].visit) & 1 != 0
+                })
+            });
         if !visited {
             self.lane_segments.clear();
         }
@@ -489,13 +704,14 @@ impl MapState {
     }
 
     /// `AddPlayerMarker`: the player's marker at `PlayerMapPosition`
-    /// (hidden when another system is open), then the ten digit meshes,
-    /// tinted with the pulse amber and scaled to 0.6.
+    /// (its pulse phase -1; hidden when another system is open), then the
+    /// ten digit meshes, tinted with the pulse amber and scaled to 0.6.
     pub fn add_player_marker(
         &mut self,
         ui: &mut Ui,
         input: &NavMapInput,
         place: &PlayerPlace,
+        view_mode: i32,
         current_system: u32,
     ) {
         let (pos, heading) = self.player_map_position(place);
@@ -511,10 +727,11 @@ impl MapState {
             0,
             0,
         );
-        if let Some(index) = self.player_item
-            && current_system != input.player_system
-        {
-            self.items[index].shown = false;
+        if let Some(index) = self.player_item {
+            self.items[index].pulse_phase = -1.0;
+            if view_mode != 0 && current_system != input.player_system {
+                self.items[index].shown = false;
+            }
         }
         self.digits = (0..10)
             .map(|index| {
@@ -620,6 +837,7 @@ impl MapState {
                 };
                 self.items[item].shown = false;
                 self.best_path_items[index] = Some(item);
+                self.path_changed = true;
             }
             let Some(item) = self.best_path_items[index] else {
                 continue;
@@ -649,6 +867,7 @@ impl MapState {
             if i.position != scaled {
                 i.position = scaled;
                 moved = true;
+                self.path_changed = true;
             }
         }
         for slot in &self.best_path_items[path_count..] {
@@ -665,8 +884,10 @@ impl MapState {
     /// within the extents; its size (the markers' shrinking with the zoom,
     /// the rest by `SystemScale`, a sun's by 1.2 more), its heading about z,
     /// and the visit map's flags joined to an object's visit byte, whose bit
-    /// 0 shows it. The transitions' size blend is theirs (D1170).
-    pub fn place_items(&mut self, ui: &mut Ui, visits: &dyn Fn(u32) -> u8) {
+    /// 0 shows it. During a zoom (`zooming`: a transition that is not a
+    /// view switch) the markers' size runs from the start distance's to
+    /// the end one's by the ease.
+    pub fn place_items(&mut self, ui: &mut Ui, visits: &dyn Fn(u32) -> u8, zooming: bool) {
         let zoom = f64::from(self.zoom_scale);
         let size = self.map_size;
         let zoom_less_1 = (zoom - 1.0) as f32;
@@ -749,8 +970,22 @@ impl MapState {
             let place_y = (f64::from(origin_y) + (1.0 - v) * f64::from(frame_y)) as f32;
             let mut size = f64::from(item.size);
             if matches!(kind, 2..=4) {
-                let half = (zoom * 0.5).max(1.0);
-                size /= half;
+                if zooming {
+                    // During a zoom, from the start distance's size to the
+                    // end one's.
+                    let ext = f64::from(self.map_extent_x);
+                    let half_from = (ext / f64::from(self.zoom_distance) * 0.5).max(1.0);
+                    let size_from = size / half_from;
+                    let half_to = (ext
+                        / (f64::from(self.transition_delta[2]) + f64::from(self.zoom_distance))
+                        * 0.5)
+                        .max(1.0);
+                    size =
+                        (size / half_to - size_from) * f64::from(self.transition_ease) + size_from;
+                } else {
+                    let half = (zoom * 0.5).max(1.0);
+                    size /= half;
+                }
             } else {
                 size *= f64::from(self.system_scale);
             }
@@ -860,9 +1095,10 @@ impl MapState {
     /// player's marker and the targeted object, the waypoint markers with
     /// their numbers from the digit meshes (a marker without one at 0.4 of
     /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. In a
-    /// system the trade lanes come between the map and the markers. The
-    /// other lines (zones, terrain, routes), the legend and the group
-    /// markers are the follow-ups'.
+    /// system the zones' shading, the terrain patches and the trade lanes
+    /// come between the map and the markers, and the route lines after
+    /// them in both views. The legend and the group markers are the
+    /// follow-ups'.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -879,17 +1115,25 @@ impl MapState {
         };
         host.window_view(Some(view));
         if !matches!(filter_mode, 4 | 6 | 7) {
-            let map = match view_mode {
-                1 => self.zoomed.as_deref(),
-                2 => self.zoomed2.as_deref(),
-                _ => self.pretty.as_deref(),
-            };
-            if let Some(mesh) = map {
+            // The flat map on the universe view, the zoomed ones in a
+            // system and while a zoom heads for them.
+            let tv = self.transition_view;
+            let meshes = [
+                (view_mode == 0).then_some(self.pretty.as_deref()),
+                (view_mode == 1 || (tv == 1 && view_mode != 0)).then_some(self.zoomed.as_deref()),
+                (view_mode == 2 || tv == 2).then_some(self.zoomed2.as_deref()),
+            ];
+            for mesh in meshes.into_iter().flatten().flatten() {
                 host.submit_mesh(mesh, MeshPass::Render { flags: MAP_FLAGS });
             }
-            if view_mode != 0 {
+            if view_mode == 0 {
+                self.draw_jump_links(host);
+            } else {
+                self.draw_zone_shading(host, view_mode, transition);
+                self.draw_terrain_patches(ui, host, view_mode, transition);
                 self.draw_lanes(ui, host);
             }
+            self.draw_route_lines(ui, host, view_mode, drawn_once);
             if host.game_option(OPT_MAP_MARKERS) != 0 {
                 self.draw_items(host, view_mode, transition, drawn_once, target_id);
             }
@@ -1003,8 +1247,13 @@ impl MapState {
     }
 }
 
+mod cursor;
 mod labels;
 mod lanes;
+pub mod routes;
+pub mod shading;
+mod terrain;
+mod universe;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

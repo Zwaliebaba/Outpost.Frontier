@@ -939,6 +939,32 @@ impl Engine {
         }
     }
 
+    /// `CompoundInstanceFindFirstName(instance, name)` (Common): the first
+    /// of the instance and its descendants, parents first, whose part name
+    /// equals `name` ignoring ASCII case (an instance that is not a part
+    /// matches only the empty name); `None` (-1) for none or a missing
+    /// instance.
+    #[must_use]
+    pub fn find_first_name(&self, id: Option<InstanceId>, name: &[u8]) -> Option<InstanceId> {
+        let root = id.filter(|&id| self.instance(id).is_some())?;
+        let matches = |id: InstanceId| {
+            self.instance_name(Some(id))
+                .0
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(name)
+        };
+        if matches(root) {
+            return Some(root);
+        }
+        let mut node = None;
+        loop {
+            node = Some(self.related_instance(Some(root), 0, node)?);
+            if node.is_some_and(matches) {
+                return node;
+            }
+        }
+    }
+
     /// `GetInstanceParent`.
     #[must_use]
     pub fn instance_parent(&self, id: Option<InstanceId>) -> Option<InstanceId> {

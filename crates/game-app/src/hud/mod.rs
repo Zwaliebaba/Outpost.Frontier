@@ -575,6 +575,10 @@ pub struct PlayerView<'a> {
     /// element (`HudElementListSetTarget`): the elements' `Target` and the
     /// status panel's view object.
     pub camera_ship: bool,
+    /// The HUD's elements render this frame (`HudElementListRender`: the
+    /// HUD camera watching an object, the interface and HUD options on),
+    /// which in the reference comes before the elements' draw.
+    pub hud_renders: bool,
     /// The client's objects (`ClientObjDb`).
     pub objects: Option<&'a crate::objects::ClientObjects>,
     /// The visit flags (`SetPlayerVisitFlags`).
@@ -804,6 +808,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             window,
             player.frame_time,
             single_player,
+            player.hud_renders,
             ids,
             targets,
             route_generation,
@@ -1276,9 +1281,11 @@ pub fn apply_commands(
     // before the maneuver bar's commands act, as the reference's click
     // sends `SendSelectTarget` at once: a formation the same frame forms
     // on the row just clicked.
+    // The navigation map's select tool sends the same command.
     let selection = ui
         .find_by_name(contact_list::NAME)
-        .and_then(|list| contact_list::take_selection(ui, list));
+        .and_then(|list| contact_list::take_selection(ui, list))
+        .or_else(|| crate::neuronet::navmap::take_selection(ui));
     if let (Some(id), Some(ship)) = (selection, ship)
         && !paused
         && let Some(target) = world.find(id)

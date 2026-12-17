@@ -85,6 +85,10 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::json::OracleJson;
 
+/// `SetPlayerCreditsbaseline`'s UI sound slot (`PlayOrRewindUiSoundSlot(0x26)`),
+/// played when the credits grow.
+pub const CASH_SOUND_SLOT: u32 = 0x26;
+
 /// `IClient` slot 0.
 pub const SLOT_FIRE_WEAPON: i32 = 0;
 /// `IClient` slot 1.
@@ -325,6 +329,11 @@ pub struct PlayerState {
     /// the client plays right after the delivery
     /// (`ClientContext::tick_local_server`).
     pub sound_effects: Vec<u32>,
+    /// The UI sound slots the delivery played (`PlayOrRewindUiSoundSlot`:
+    /// `SetPlayerCreditsbaseline`'s 0x26 when the credits grow), in order,
+    /// which the client plays right after it as it plays the windows'
+    /// (D1306).
+    pub ui_sound_slots: Vec<u32>,
     /// The space camera's requests (`SetupSpaceScriptCamera`, and
     /// `RequestSpaceCameraMode` from `SendServerRevertCamera`), in order,
     /// for the in-flight controller to take.
@@ -1815,7 +1824,7 @@ impl ClientReceiver {
             a.uint("ClientId", client_id).int("Cash", cash as i32);
         });
         if (cash as i32) > (self.player.credits as i32) {
-            self.unported_effect("PlayOrRewindUiSoundSlot");
+            self.player.ui_sound_slots.push(CASH_SOUND_SLOT);
         }
         self.player.credits = cash;
     }
@@ -2501,25 +2510,30 @@ impl ClientReceiver {
         }
     }
 
-    /// The pending deaths whose object the world now holds (the server's
-    /// reap handed it over) go to [`Self::deaths`] with the held handle;
-    /// one whose object is neither held nor waiting any more is dropped
-    /// (D2040).
+    /// The pending deaths go to [`Self::deaths`]: with the handle the world
+    /// holds the object under once the server's reap handed it over, or,
+    /// when its destroy reached the client before that reap (O64), with the
+    /// server's handle, as the reference's client takes the object at the
+    /// packet's receipt while the server's own object runs to the end of
+    /// its tick (D2040); the client points what it keeps at the held handle
+    /// after the reap ([`crate::space_state::follow_hand_overs`]). One whose
+    /// object is neither held nor waiting any more is dropped.
     pub fn resolve_pending_deaths(&mut self, world: &World) {
         let pending = std::mem::take(&mut self.pending_deaths);
         for (id, destroy_type, key) in pending {
-            if let Some(held) = world.held_handle(id) {
-                if let Some(o) = self.objects.get_mut(key) {
-                    o.handle = Some(held);
-                    self.deaths.push(crate::destruction::Death {
-                        id,
-                        destroy_type,
-                        key,
-                        handle: held,
-                    });
-                }
-            } else if world.handing_over(id) {
-                self.pending_deaths.push((id, destroy_type, key));
+            let handle = world
+                .held_handle(id)
+                .or_else(|| world.handing_over(id).then(|| world.find(id)).flatten());
+            if let Some(handle) = handle
+                && let Some(o) = self.objects.get_mut(key)
+            {
+                o.handle = Some(handle);
+                self.deaths.push(crate::destruction::Death {
+                    id,
+                    destroy_type,
+                    key,
+                    handle,
+                });
             }
         }
     }
@@ -3411,8 +3425,9 @@ mod tests {
         );
         assert_eq!(r.player.equip_generation, 2);
         assert_eq!(r.player.credits, 900);
-        // Only the rise plays the UI sound.
-        assert_eq!(r.unported_effects.get("PlayOrRewindUiSoundSlot"), Some(&1));
+        // Only the rise plays the UI sound (`PlayOrRewindUiSoundSlot(0x26)`).
+        assert_eq!(r.player.ui_sound_slots, [CASH_SOUND_SLOT]);
+        assert!(!r.unported_effects.contains_key("PlayOrRewindUiSoundSlot"));
         let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
         assert_eq!(
             lines[0],

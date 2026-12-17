@@ -72,6 +72,19 @@ pub struct StarSphere {
     pub center: Option<StarGlowDesc>,
 }
 
+impl StarSphere {
+    /// `StarSphereMaxGlowScale`: the larger of the glow's and the
+    /// centre's scale (the glow's unless the centre's is strictly greater),
+    /// times the radius: the sun's radius for `FClientSolarGameobj::Slot178`.
+    #[must_use]
+    pub fn max_glow_scale(&self) -> f32 {
+        let glow = self.glow.scale;
+        let center = self.center.as_ref().map_or(0.0, |c| c.scale);
+        let scale = if center > glow { center } else { glow };
+        r(e(scale) * e(self.radius))
+    }
+}
+
 impl Default for StarSphere {
     fn default() -> Self {
         Self {
@@ -357,6 +370,23 @@ pub fn system_stars(contents: &[u8], path: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `StarSphereMaxGlowScale`: the larger scale times the radius, the
+    /// glow's on a tie.
+    #[test]
+    fn the_largest_glow_scale_times_the_radius() {
+        let mut star = StarSphere {
+            radius: 2000.0,
+            ..StarSphere::default()
+        };
+        star.glow.scale = 3.0;
+        assert_eq!(star.max_glow_scale(), 6000.0);
+        star.center = Some(StarGlowDesc {
+            scale: 4.5,
+            ..StarGlowDesc::default()
+        });
+        assert_eq!(star.max_glow_scale(), 9000.0);
+    }
 
     const ARCH: &[u8] = b"[star]\nnickname = edge_sun\nstar_glow = edge_starglow\nstar_center = yellow_starcenter\nlens_flare = x\nradius = 2000\n\
 [star_glow]\nnickname = edge_starglow\nshape = glow2_ring\nscale = 5\ninner_color = 0.8, 1, 0.3\nouter_color = 0, 1, 0.2\n\

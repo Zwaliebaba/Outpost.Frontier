@@ -47,7 +47,7 @@ const INFO_WINDOW_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\CHAR_infowindo
 const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
 const SELECT_SOUND: &[u8] = b"ui_select_item";
 /// The card's style.
-const CARD_STYLE: u16 = 0x9ca4;
+pub(crate) const CARD_STYLE: u16 = 0x9ca4;
 /// The docked card's first line: the base's and the system's names.
 const IDS_BASE_FORMAT: u32 = 0x55c;
 /// The space card's text between the system's name and the sector.
@@ -56,10 +56,10 @@ const IDS_SPACE_LINE: u32 = 0x561;
 const SCRATCH_CHARS: usize = 0x1000;
 /// `kDoubleLineBreak` and `kEmptyParagraph`.
 const DOUBLE_LINE_BREAK: &str = "\n\n";
-const EMPTY_PARAGRAPH: &str = "<RDL><TEXT><PARA/></TEXT></RDL>";
+pub(crate) const EMPTY_PARAGRAPH: &str = "<RDL><TEXT><PARA/></TEXT></RDL>";
 /// The visit bits of the card's sections: the extra infocard, the
 /// commodities, the equipment and the ships for sale.
-const VISIT_EXTRA: u8 = 0x02;
+pub(crate) const VISIT_EXTRA: u8 = 0x02;
 const VISIT_COMMODITIES: u8 = 0x04;
 const VISIT_EQUIPMENT: u8 = 0x08;
 const VISIT_SHIPS: u8 = 0x10;
@@ -334,6 +334,17 @@ pub struct GoodsWanted {
 }
 
 impl GoodsWanted {
+    /// The sections a card of `visit` asks of its infocard map entry:
+    /// each when its visit bit and the entry's value are set.
+    #[must_use]
+    pub fn of(entry: &InfocardMapEntry, visit: u8) -> GoodsWanted {
+        GoodsWanted {
+            commodities: visit & VISIT_COMMODITIES != 0 && entry.commodities != 0,
+            equipment: visit & VISIT_EQUIPMENT != 0 && entry.equipment != 0,
+            ships: visit & VISIT_SHIPS != 0 && entry.ships != 0,
+        }
+    }
+
     /// Any section.
     #[must_use]
     pub fn any(self) -> bool {
@@ -568,7 +579,7 @@ impl NnHelp {
     /// `NnHelpAppendBaseGoods`'s text: the card's style, then each section
     /// (`AppendSectionTitle`: style 0xf64, a line break, the title, the
     /// title tail, style 0x9ca4) with its lines or "none" (ids 0x67b).
-    fn append_goods(ui: &Ui, card: &mut RenderDisplayList, sections: &[GoodsSection]) {
+    pub(crate) fn append_goods(ui: &Ui, card: &mut RenderDisplayList, sections: &[GoodsSection]) {
         if sections.is_empty() {
             return;
         }

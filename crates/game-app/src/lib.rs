@@ -713,6 +713,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         rand: &mut cx.core.location_parts.rand,
                         ship_packages: &mut cx.core.ship_packages,
                         panel_inputs: &cx.core.panel_inputs,
+                        panel_sources: &mut cx.core.panel_sources,
                     };
                     let mut serve =
                         |ui: &mut neuron_client::ui::tree::Ui,
@@ -1007,6 +1008,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             if let Some(effects) = states.scene_effects() {
                 let notes = effects.particles.notes.take();
                 let exteriors = effects.exterior_notes.take();
+                let billboards = effects.billboard_notes.take();
+                let bands = effects.band_notes.take();
+                let clouds = effects.cloud_notes.take();
                 let flares = effects.flare_notes.take();
                 if let Some(run) = cx.core.oracle.as_mut() {
                     let at = run.script.frame();
@@ -1032,6 +1036,25 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::nebula_exterior_line(at, note));
                     }
                     effects.exterior_notes = Some(Vec::new());
+                    // D1724, PT42: the asteroid billboards (`bbdraw`, the
+                    // port's own record).
+                    for note in billboards.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::billboard_draw_line(at, note));
+                    }
+                    effects.billboard_notes = Some(Vec::new());
+                    // D1724, PT42: the fields' bands (`band`).
+                    for note in bands.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::band_line(at, note));
+                    }
+                    effects.band_notes = Some(Vec::new());
+                    // D1724: the field controller's clouds (`clouds`).
+                    for note in clouds.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::clouds_line(at, note));
+                    }
+                    effects.cloud_notes = Some(Vec::new());
                 }
             }
             // The audio device's failed calls, the first of each (the console

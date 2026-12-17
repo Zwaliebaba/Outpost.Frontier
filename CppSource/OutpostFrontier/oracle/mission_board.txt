@@ -1,0 +1,45 @@
+# Oracle script (P5.10, D1211): the first base's bar mission board, an offer accepted.
+# Run after BaseFreeSave (client-oracle.yml): the first base's save as v1 left it with no story
+# mission and the new player's ship, so the base's mission vendor has offers.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_board.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# The board's accept sends IServer::MissionResponse; the server's GFMISSIONVENDORACCEPTANCE
+# reaches NN_MissionVendor::OnAcceptResult inside its delivery, whose close the next Update
+# makes (D1211). The dumps around the accept time the board's answer and close against the
+# port's.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The bar (ButtonControl2, bar.3db), then the mission vendor (RoomControl2,
+# mission_vendor.3db), as bar_screens.txt.
+clickat ButtonControl2
+wait 300
+dump bar-entry
+clickat RoomControl2
+wait 180
+dump board
+
+# The first offer selected, then accepted.
+clickat MissionVendorSummaryBox0
+wait 30
+dump board-selected
+clickat MissionVendorAcceptButton
+dump accept-0
+wait 1
+dump accept-1
+wait 4
+dump accept-5
+wait 55
+dump accept-60

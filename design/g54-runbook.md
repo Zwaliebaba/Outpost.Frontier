@@ -71,7 +71,16 @@ The script:
    `C:\g54\screenshot-set\report.md` and one image per scene: the C++ shot,
    the port's and the difference side by side. In the difference, grey is the
    error times 8 and red marks a pixel that does not match. The report names
-   the options both clients ran with.
+   the options both clients ran with. Under its table it gives the main
+   menu's button strips and, for each scene that fails by less than
+   5 % of its pixels, its ten worst 64-pixel tiles: the pixels off in each
+   and the mean difference per colour, port minus C++.
+
+The four `approach-o` scenes are listed as not run (`port-bp1o not run on
+this branch`). In CI they take the opening's approach at a new install's
+options (`owner_perf_options.ini`) as a stand-in for default detail. Here
+`bp1` already runs at this machine's default detail, so its `approach-1` to
+`approach-4` are the scenes to look at.
 
 The jump tunnel's scene is pending (stream B's jump stack). The report lists
 it as such.
@@ -88,7 +97,8 @@ conversation either way.
 ## 4. What to send
 
 - `C:\g54\screenshot-set\report.md`, and the scene images you want to
-  discuss.
+  discuss. The report's tile lines are text, so they can go in the
+  conversation as they are.
 - For any scene that looks wrong in the port, a sentence on what you see. A
   scene outside the metric that CI's set passes points at a detail option
   CI never turns on. Its fix or divergence row goes to the stream that owns
