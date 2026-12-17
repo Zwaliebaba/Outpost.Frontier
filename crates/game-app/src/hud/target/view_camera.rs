@@ -53,6 +53,14 @@ pub struct ViewGeometry {
     /// `get_sub_obj_center_of_mass` of the player ship's sub-target
     /// (`None`: the bracket falls back to the object's position).
     pub sub_target_center: Option<Vector>,
+    /// The wireframes of the object's models, which the client reads from
+    /// the engine when the view object changes (`None` until then, or
+    /// without a model).
+    pub wires: Option<std::sync::Arc<super::part_cache::ViewWires>>,
+    /// The collision groups with a root instance, for the part colours.
+    pub groups: Vec<super::part_cache::GroupColour>,
+    /// The mounted items with a root instance, for the part colours.
+    pub equipment: Vec<super::part_cache::EquipColour>,
 }
 
 /// `1 / tan(35 degrees)`, the reference's static (`FPTAN` of

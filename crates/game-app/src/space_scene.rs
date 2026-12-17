@@ -95,6 +95,12 @@ pub trait SceneModels {
         let _ = (model, part);
         None
     }
+    /// The part cache's records of the model
+    /// ([`neuron_client::engine::Engine::model_wire_parts`]).
+    fn model_wire_parts(&mut self, model: usize) -> Vec<neuron_client::engine::WirePart> {
+        let _ = model;
+        Vec::new()
+    }
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
     /// The model's pass and sort key (`DrawScene`'s buckets).
@@ -171,6 +177,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     }
     fn place_model(&mut self, model: usize, transform: &Transform) {
         self.set_model_transform(neuron_client::engine::ModelId::from_index(model), transform);
+    }
+    fn model_wire_parts(&mut self, model: usize) -> Vec<neuron_client::engine::WirePart> {
+        neuron_client::engine::Engine::model_wire_parts(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+        )
     }
     fn set_model_visible(&mut self, model: usize, visible: bool) {
         neuron_client::engine::Engine::set_model_visible(
@@ -1323,6 +1335,65 @@ impl SpaceScene {
     #[must_use]
     pub fn base_ambient(&self) -> [u8; 3] {
         self.base_ambient
+    }
+
+    /// The target view's wireframes of the object `key` (the object `id`,
+    /// its root instance `root` in the shared world's scene): its model's
+    /// parts, then each mounted item's model's, every vertex put in the
+    /// root's space (the items' through their instances' transforms in the
+    /// world's scene); `None` without the object's model.
+    pub fn view_wires(
+        &self,
+        key: GameobjKey,
+        id: u32,
+        root: Option<neuron_core::scene::InstanceId>,
+        scene: &neuron_core::scene::Engine,
+        models: &mut dyn SceneModels,
+    ) -> Option<crate::hud::target::part_cache::ViewWires> {
+        use crate::hud::target::part_cache::{PartKey, SourcePart, ViewWires};
+        let entry = self.objects.get(&key)?;
+        let model = entry.model?;
+        let mut parts: Vec<SourcePart> = models
+            .model_wire_parts(model)
+            .into_iter()
+            .map(|p| SourcePart {
+                key: PartKey::Part(p.name_crc),
+                parent: p.parent,
+                vertices: p.vertices,
+                indices: p.indices,
+            })
+            .collect();
+        let root_xform = scene.instance_transform(root);
+        for item in &entry.equipment {
+            let Some(m) = item.model else {
+                continue;
+            };
+            let xform = scene.instance_transform(Some(item.instance));
+            let base = parts.len();
+            for (i, p) in models.model_wire_parts(m).into_iter().enumerate() {
+                let vertices = p
+                    .vertices
+                    .iter()
+                    .map(|&v| {
+                        neuron_core::math::inverse_transform(
+                            &root_xform,
+                            neuron_core::math::transform_xform(&xform, v),
+                        )
+                    })
+                    .collect();
+                parts.push(SourcePart {
+                    key: if i == 0 {
+                        PartKey::Equip(item.id)
+                    } else {
+                        PartKey::EquipPart(item.id, p.name_crc)
+                    },
+                    parent: p.parent.map(|q| q + base),
+                    vertices,
+                    indices: p.indices,
+                });
+            }
+        }
+        Some(ViewWires { id, parts })
     }
 
     /// The models of the objects (for tests and reports).

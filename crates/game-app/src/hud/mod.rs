@@ -590,6 +590,9 @@ pub struct PlayerView<'a> {
     /// `KeyMapFormatBindingName`), each command without an active binding
     /// left out.
     pub key_bindings: Vec<(u32, Vec<u16>)>,
+    /// The target view's wireframes of the player's target, which the
+    /// client reads from the engine when the target changes.
+    pub view_wires: Option<std::sync::Arc<target::part_cache::ViewWires>>,
 }
 
 /// What the elements read of the player before an interface update:
@@ -719,6 +722,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         let target = target.map(|t| {
             t.map(|mut view| {
                 sync_target_objects(&mut view, player.objects);
+                view.geometry.wires = player.view_wires.clone().filter(|w| w.id == view.id);
                 view
             })
         });
