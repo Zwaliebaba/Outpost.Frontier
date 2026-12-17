@@ -1837,8 +1837,9 @@ void NebulaCloudsUpdate(FNebulaClouds* Clouds, void* Camera, float Dt, float Vis
 // records start at its draw): the nebula's zone, the section's index, the budget (+0x10),
 // the active count (+0x14), the fade (+0xe0), the distance ahead (+0xb8), the centre
 // (+0xf4) and, in the table's order, each active, shown puff's position and depth key
-// (+0x54), with the active, hidden ones counted.
-void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clouds, int Index)
+// (+0x54), with the active, hidden ones counted, and the puffs' quads drawn.
+void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clouds, int Index,
+                          int Quads)
 {
     if (!OracleModeActive())
         return;
@@ -1884,6 +1885,7 @@ void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clou
     }
     J.EndArray();
     J.Int("hidden", Hidden);
+    J.Int("quads", Quads);
     OracleSceneRecord(J.Finish());
 }
 

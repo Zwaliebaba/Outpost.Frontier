@@ -48,7 +48,9 @@
 # frames after its f12137 spawn (pos y at f12142, throttle at f12150, run 49770641125): ships 33
 # and 34 read as shipview records (each ship's flight every frame: orientation, angular velocity,
 # steering and thrust) from f12132 for 25 frames, armed by splitting the wait after pt34-12100
-# so space-1200 keeps its frame.
+# so space-1200 keeps its frame. The wave spawns with the IVP random seed already apart (run
+# 50003471632, with #812), so ship 0x11 is watched from continue-0 (f11033) for 1110 frames:
+# its records' ivp_seed gives the first frame the global seed splits.
 # The simulation units' PSIs of f11119 to f11126 as psiunit records (psitrace, armed at
 # continue-85, f11118): the movement check's countdown first differs at f11123.
 # Run after bar_juni.txt, from the user folder it leaves.
@@ -554,6 +556,7 @@ dump briefing
 clickat NavMapContinueButton
 waitscreen client 2 1800
 scene continue-0
+shipview 0x11 1110
 wait 5
 scene continue-5
 wait 5

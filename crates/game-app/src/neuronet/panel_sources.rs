@@ -465,6 +465,11 @@ impl PanelSources {
                     .groups()
                     .map(|(id, _)| (id, d.reputation.get_name(id)))
                     .collect();
+                info.group_infocards = d
+                    .reputation
+                    .groups()
+                    .map(|(id, _)| (id, d.reputation.get_info_card(id)))
+                    .collect();
                 info.ship_types = d
                     .archetypes
                     .ships

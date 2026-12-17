@@ -94,6 +94,17 @@ pub struct ContactView {
     pub attitude: Option<f32>,
 }
 
+/// One entry of the contact list as the `contactview` command writes it
+/// (oracle instrumentation, PT82): its place in the list, its row kind, its
+/// id and its distance (`FHudContactEntry`'s `Kind`, `Id` and `Distance`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactEntryView {
+    pub row: i32,
+    pub kind: i32,
+    pub id: u32,
+    pub distance: f32,
+}
+
 /// What the script's commands need from the client.
 pub trait OracleHost {
     /// The `roomview` command's state; none outside a base (the default).
@@ -108,6 +119,11 @@ pub trait OracleHost {
     /// The `contactview` command's ships, the client's ship bucket in its
     /// order; none without a space scene (the default).
     fn contact_views(&mut self) -> Vec<ContactView> {
+        Vec::new()
+    }
+    /// The `contactview` command's list entries, the HUD contact list's in
+    /// its order; none without a list (the default).
+    fn contact_entries(&mut self) -> Vec<ContactEntryView> {
         Vec::new()
     }
     /// `TakeShot(label)`: the screenshot `name` (`shot_NNNN_<label>.bmp`);
@@ -1108,6 +1124,16 @@ impl OracleScript {
                     };
                     self.scene_dumps.push(j.finish());
                 }
+                // the contact list's entries in its order (PT82).
+                for e in host.contact_entries() {
+                    let mut j = self.head("contactentry");
+                    j.str("label", rest)
+                        .int("row", e.row)
+                        .int("kind", e.kind)
+                        .uint("id", e.id)
+                        .float("distance", e.distance);
+                    self.scene_dumps.push(j.finish());
+                }
             }
             "roomview" => {
                 // `DoRoomView(label)` (PT4): the camera pool's active slot
@@ -1769,7 +1795,7 @@ mod tests {
 
     /// `contactview` writes one record per ship the host lists (PT82):
     /// its cached attitude class and countdown, and its attitude now, or
-    /// null when that failed.
+    /// null when that failed; then one per contact list entry, in order.
     #[test]
     fn a_contact_view_writes_each_ship() {
         struct Ships;
@@ -1789,6 +1815,14 @@ mod tests {
                         attitude: None,
                     },
                 ]
+            }
+            fn contact_entries(&mut self) -> Vec<ContactEntryView> {
+                vec![ContactEntryView {
+                    row: 0,
+                    kind: 2,
+                    id: 0x41,
+                    distance: 1.5,
+                }]
             }
             fn take_shot(&mut self, _: &str) -> bool {
                 false
@@ -1821,6 +1855,7 @@ wait 1
             [
                 r#"{"frame":1,"rec":"contactview","label":"scan","id":65,"cached":-1,"countdown":3,"attitude":"bf800000"}"#,
                 r#"{"frame":1,"rec":"contactview","label":"scan","id":66,"cached":0,"countdown":-1,"attitude":null}"#,
+                r#"{"frame":1,"rec":"contactentry","label":"scan","row":0,"kind":2,"id":65,"distance":"3fc00000"}"#,
             ]
         );
     }

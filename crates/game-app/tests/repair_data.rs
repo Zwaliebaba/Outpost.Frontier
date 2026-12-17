@@ -370,3 +370,84 @@ fn a_cancel_closes_the_window_as_the_cpp_client_does() {
     );
     println!("tree.jsonl dump {dump}: the repair window is closed in both clients");
 }
+
+/// The client's input for the window over the shipped game data: a
+/// damaged gun of the goods list gets its archetype's name, a hp class
+/// other than 1 and its good's icon; a group of the player's ship gets its
+/// type's name and hit points; the ship's hit points and the base's repair
+/// scale come from the archetype and the base.
+#[test]
+fn the_client_input_reads_the_game_data() {
+    use game_sim::data::config::{DataConfig, GameData};
+    use game_sim::protocol::records::{CollisionGroup, EquipRecord};
+    let Some(config) = DataConfig::read(&Host::new(exe_dir()), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir()), &config, None);
+    let gun = data
+        .goods
+        .goods()
+        .iter()
+        .find(|g| {
+            data.archetypes.equipment.get(&g.arch_id).is_some_and(|e| {
+                matches!(
+                    e.kind,
+                    game_sim::data::archetype::equipment::EquipmentKind::Gun(_)
+                )
+            }) && !data.strings.get(g.item_icon).is_empty()
+        })
+        .expect("a gun good with an icon");
+    let (&ship_arch, ship) = data
+        .archetypes
+        .ships
+        .iter()
+        .find(|(_, s)| !s.eq_obj.collision_groups.is_empty())
+        .expect("a ship with collision groups");
+    let group = &ship.eq_obj.collision_groups[0];
+    let base = data.bases.bases.first().expect("a base");
+    let records = vec![EquipRecord {
+        id: 5,
+        health: 0.5,
+        arch_id: gun.arch_id,
+        count: 1,
+        ..EquipRecord::default()
+    }];
+    let input = repair::repair_input(
+        &data,
+        None,
+        base.base_id,
+        ship_arch,
+        900,
+        0.75,
+        &[CollisionGroup {
+            id: group.id,
+            health: 0.5,
+        }],
+        &records,
+        (3, 4),
+    );
+    assert_eq!(input.credits, 900);
+    assert_eq!(input.ship_hit_points, Some(ship.eq_obj.root.hit_pts));
+    assert_eq!(input.repair_scale, base.ship_repair_cost);
+    assert!(input.docked);
+    assert_eq!((input.equip_revision, input.collision_revision), (3, 4));
+    let item = &input.equipment[0];
+    let arch = &data.archetypes.equipment[&gun.arch_id];
+    assert_eq!(item.ids_name, Some(arch.root.ids_name));
+    assert_ne!(item.hp_class, 1);
+    assert_eq!(
+        item.icon_mesh.as_deref(),
+        Some(data.strings.get(gun.item_icon))
+    );
+    assert_eq!(item.price, 0, "no market");
+    let g = &input.collision_groups[0];
+    #[allow(clippy::cast_precision_loss)]
+    let hit_points = group.hit_pts as f32;
+    assert_eq!(g.hit_points, hit_points);
+    assert_eq!(
+        g.name_ids,
+        game_app::hud::target_view::collision_group_type_ids(group.group_type).cast_signed()
+    );
+}
