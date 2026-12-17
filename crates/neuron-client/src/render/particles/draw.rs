@@ -808,9 +808,12 @@ impl ParticleFx {
                 _ => [0, 0],
             };
             let c = &self.draw.contexts[index];
+            let z = [7, 14, 23, 8, 22].map(|state| svc.render_state(state));
+            let pr = svc.pt47_projection();
             println!(
                 "pt47-small frame={} k={k} id={id:?} verts={} indices={} blend={blend:?} \
-                 crc={:08x} playback={} tex={} uv={:08x?} frames={} bounds={bounds:?}",
+                 crc={:08x} playback={} tex={} uv={:08x?} frames={} bounds={bounds:?} \
+                 zenable/zwrite/zfunc/fill/cull={z:?} proj={pr:?}",
                 crate::render::oracle_suppress::frame(),
                 c.vert_count,
                 c.index_count,

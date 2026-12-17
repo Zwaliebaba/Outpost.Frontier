@@ -245,6 +245,17 @@ impl ParticleFx {
             let inner = round(d(p.inv_duration) * d(p.age));
             let alpha = round(ev(b.size.as_ref(), n.outer, inner));
             let size = round(ev(b.primary_size.as_ref(), n.outer, inner) * d(scale));
+            if crate::render::oracle_suppress::on(crate::render::oracle_suppress::TRACE) {
+                println!(
+                    "pt47-small particle frame={} id={id:?} index={index:?} age={} inv_duration={} \
+                     world={:?} view={c:?} size={size} alpha={alpha} outer={}",
+                    crate::render::oracle_suppress::frame(),
+                    p.age,
+                    p.inv_duration,
+                    p.pos,
+                    n.outer,
+                );
+            }
             if alpha < f32::from_bits(0x3C23_D70A) {
                 continue;
             }
@@ -372,6 +383,17 @@ impl ParticleFx {
             let inner = round(d(p.inv_duration) * d(p.age));
             let alpha = round(ev(b.size.as_ref(), n.outer, inner));
             let size = round(ev(b.primary_size.as_ref(), n.outer, inner) * d(scale));
+            if crate::render::oracle_suppress::on(crate::render::oracle_suppress::TRACE) {
+                println!(
+                    "pt47-small particle frame={} id={id:?} index={index:?} age={} inv_duration={} \
+                     world={:?} size={size} alpha={alpha} outer={}",
+                    crate::render::oracle_suppress::frame(),
+                    p.age,
+                    p.inv_duration,
+                    p.pos,
+                    n.outer,
+                );
+            }
             if alpha < f32::from_bits(0x3C23_D70A) {
                 continue;
             }

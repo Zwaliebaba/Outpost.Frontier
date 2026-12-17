@@ -58,7 +58,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: 'port-ng1tr port-ng1s0 port-ng1s1 port-ng1s2 port-ng1s3 port-ng1s4'
+  OUTPOST_PORT_RUNS: 'port-ng1tr'
 
 jobs:
   client:

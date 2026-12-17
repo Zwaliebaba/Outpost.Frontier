@@ -1349,6 +1349,10 @@ impl<B: Backend + 'static> EffectDraw for RenderStack<B> {
 }
 
 impl<B: Backend + 'static> ParticleDraw for RenderStack<B> {
+    fn pt47_projection(&mut self) -> [f32; 16] {
+        self.shading.device.transforms.projection()
+    }
+
     fn render_state(&mut self, state: u32) -> u32 {
         MaterialServices::render_state(&mut self.shading, state)
     }

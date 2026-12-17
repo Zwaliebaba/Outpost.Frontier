@@ -333,6 +333,9 @@ impl<B: Backend + 'static> ParticleServices for EffectServices<'_, B> {
 }
 
 impl<B: Backend + 'static> ParticleDraw for EffectServices<'_, B> {
+    fn pt47_projection(&mut self) -> [f32; 16] {
+        ParticleDraw::pt47_projection(self.stack)
+    }
     fn render_state(&mut self, state: u32) -> u32 {
         ParticleDraw::render_state(self.stack, state)
     }

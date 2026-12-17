@@ -113,6 +113,12 @@ impl ParticleServices for NoTextures {
 /// the device model; the oracle suite answers with the recording contract
 /// of `CppSource/Oracle/oracle_particles.cpp`.
 pub trait ParticleDraw: ParticleServices {
+    /// TEMP (PT47): the device's projection matrix (row-major), zeros
+    /// without one.
+    fn pt47_projection(&mut self) -> [f32; 16] {
+        [0.0; 16]
+    }
+
     /// `GetRenderState(state, &value)`: the value written.
     fn render_state(&mut self, state: u32) -> u32;
     /// `SetRenderState(state, value)`.
