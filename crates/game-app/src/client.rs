@@ -5982,6 +5982,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 for note in std::mem::take(&mut app.dynast_notes) {
                     run.layout
                         .push(crate::oracle::environment::dynast_line(frame, &note));
+                    for place in &note.places {
+                        run.layout
+                            .push(crate::oracle::environment::dynplace_line(frame, place));
+                    }
                 }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout

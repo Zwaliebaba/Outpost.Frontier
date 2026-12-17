@@ -90,10 +90,34 @@ pub struct DynastNote {
     pub spawn: bool,
     pub dt: f32,
     pub rocks: Vec<Option<RockNote>>,
+    /// The `dynplace` records of the update's placements, in order.
+    pub places: Vec<DynplaceNote>,
 }
 
-/// One rock in a [`DynastNote`]: its flags, position and velocity.
-pub type RockNote = (u8, [f32; 3], [f32; 3]);
+/// One rock in a [`DynastNote`]: its flags (1 placed, 2 active), position
+/// and velocity, then its core's pending speed change, rotation speed and
+/// pending rotation speed change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RockNote {
+    pub flags: u8,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub speed_change: [f32; 3],
+    pub rot_speed: [f32; 3],
+    pub rot_speed_change: [f32; 3],
+}
+
+/// One `Place` for the `dynplace` record (neb1 f296): the place, the
+/// target velocity, the velocity read, the angular read and the angular
+/// target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynplaceNote {
+    pub at: [f32; 3],
+    pub target: [f32; 3],
+    pub current: [f32; 3],
+    pub ang_current: [f32; 3],
+    pub ang_target: [f32; 3],
+}
 
 /// What a frame's update reads of the client.
 pub struct DynamicFrame<'a> {
@@ -230,14 +254,21 @@ impl DynamicAsteroidManager {
                             .get(rock.handle)
                             .map_or(Vector::ZERO, |o| o.engine.position);
                         let vel = world.velocity(rock.handle);
-                        (
-                            u8::from(rock.placed) | (u8::from(rock.active) << 1),
-                            [pos.x, pos.y, pos.z],
-                            [vel.x, vel.y, vel.z],
-                        )
+                        let rot = world.angular_velocity_os(rock.handle);
+                        let (speed_change, rot_speed_change) =
+                            world.oracle_core_changes(rock.handle);
+                        RockNote {
+                            flags: u8::from(rock.placed) | (u8::from(rock.active) << 1),
+                            position: [pos.x, pos.y, pos.z],
+                            velocity: [vel.x, vel.y, vel.z],
+                            speed_change,
+                            rot_speed: [rot.x, rot.y, rot.z],
+                            rot_speed_change,
+                        }
                     })
                 })
                 .collect(),
+            places: Vec::new(),
         });
         let radius = f64::from(self.params.placement_radius);
         let radius_sq = radius * radius;
@@ -320,7 +351,7 @@ impl DynamicAsteroidManager {
                 r(place_radius * f64::from(unit.z) + f64::from(centre.z)),
             );
             world.set_collisions(rock.handle, false);
-            place(
+            let placed = place(
                 world,
                 rock.handle,
                 at,
@@ -328,6 +359,9 @@ impl DynamicAsteroidManager {
                 self.params.max_angular_velocity,
                 rand,
             );
+            if let Some(note) = self.note.as_mut() {
+                note.places.push(placed);
+            }
             world.set_collisions(rock.handle, true);
             if let Some(Some(rock)) = self.slot_mut(index) {
                 rock.placed = true;
@@ -346,7 +380,8 @@ impl DynamicAsteroidManager {
 /// max_angular_velocity)`: beamed to `at` at rest with no turn (its
 /// rotation since the last PSI kept for its rotation axis), then the
 /// velocity and the object-space spin made the random targets (three
-/// `rand()` each) through the differences from the current ones.
+/// `rand()` each) through the differences from the current ones. Returns
+/// what the `dynplace` record writes.
 pub fn place(
     world: &mut World,
     h: ObjHandle,
@@ -354,7 +389,7 @@ pub fn place(
     max_velocity: f32,
     max_angular_velocity: f32,
     rand: &mut CrtRand,
-) {
+) -> DynplaceNote {
     // `PhySys::BeamR(object, pos, identity, true)`.
     world.beam_object_r(h, at, Matrix::IDENTITY, true);
     let unit = |rand: &mut CrtRand| r(f64::from(rand.rand()) * f64::from(RAND_SCALE2) - 1.0);
@@ -393,6 +428,13 @@ pub fn place(
         r(f64::from(ang_z) - f64::from(ang_current.z)),
     );
     world.add_to_angular_velocity_os(h, ang_delta);
+    DynplaceNote {
+        at: [at.x, at.y, at.z],
+        target: [target.x, target.y, target.z],
+        current: [current.x, current.y, current.z],
+        ang_current: [ang_current.x, ang_current.y, ang_current.z],
+        ang_target: [ang_x, ang_y, ang_z],
+    }
 }
 
 /// `ASTEROIDS`.
