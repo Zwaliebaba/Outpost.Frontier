@@ -154,6 +154,24 @@ pub trait DrawHost {
     /// `EngineLightClearRegisteredList`: the engine's lights that the
     /// scene enabled switched off (a static control's draw).
     fn clear_engine_lights(&mut self) {}
+    /// `EngineLightClearRegisteredList`, `EngineLightSetAmbientRgbBytes(ambient)`
+    /// and `EngineLightApplyList(lights, camera)`: each light (its key on
+    /// the pipeline and its data in world space) set through the window
+    /// camera's view (the Win3D camera without one) and linked (the ship
+    /// view's light rig). With no lights and a white ambient it is the
+    /// rig's undoing.
+    fn apply_lights(
+        &mut self,
+        ambient: [u8; 3],
+        lights: &[(u64, crate::render::ff::lights::LightData)],
+    ) {
+        let _ = (ambient, lights);
+    }
+    /// `ClearBuffers(2, rect)` with the rectangle `{0, 0, width - 1,
+    /// height - 1}` of the window camera's viewport: the depth buffer
+    /// cleared where that rectangle, in target coordinates, meets the
+    /// viewport (the ship view's draw).
+    fn clear_view_depth(&mut self) {}
     /// `NnMontageDrawTileAt(tile, where, rgba, size, 0, 0)`: whether the
     /// montage icon was drawn.
     fn draw_montage_tile(
@@ -240,6 +258,10 @@ pub struct WindowView {
     pub z_near: f32,
     pub z_far: f32,
     pub fov: WindowFov,
+    /// The camera's world transform (`FSpaceCamera::World`), `None` for
+    /// the identity at the origin (a static control's and the navigation
+    /// map's cameras); the ship view places its camera before the ship.
+    pub eye: Option<Transform>,
 }
 
 /// How a [`WindowView`]'s camera takes its field of view.
@@ -252,6 +274,11 @@ pub enum WindowFov {
     /// fits the planes to the rectangle for that half angle (the
     /// navigation map's map camera with the scene camera's angle).
     HalfX(f32),
+    /// The ship view's camera, which keeps its state from frame to frame:
+    /// `SpaceCameraSetViewportEx` (its update's), `SpaceCameraSetFovY`,
+    /// then `SpaceCameraSetViewportEx` again (its draw's), all with the
+    /// same rectangle.
+    YBetweenViewports(f32),
 }
 
 /// `GetTextureFrame(shape, 0)` of a shape through the host's library: 0
