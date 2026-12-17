@@ -3360,6 +3360,13 @@ impl NnInventory {
                 return 1;
             }
         }
+        // The ship dealer's way back: the bar's panel closed and the
+        // NavBar's ship dealer tab opened (`NavBarOpenButton(7)`).
+        if self.dealer_mode && self.dealer_controls.back_to_ship_dealer == Some(from) {
+            ui.lend(id, self, super::main_button::on_modal_open);
+            crate::base::nav_services::request_open_button(ui, 7);
+            return 1;
+        }
         // The ship dealer's continue: without a ship of the player's the
         // panel closes; with the restore pending nothing; else `BuyShip`.
         if self.dealer_mode
@@ -6579,6 +6586,44 @@ mod tests {
         assert!(matches!(list, ClientMessage::ReqEquipment(l) if l.records == purchase.loadout));
         assert!(matches!(arch, ClientMessage::ReqShipArch(a) if a.value == 9));
         assert!(matches!(hull, ClientMessage::ReqHullStatus(h) if h.value == 1.0));
+    }
+
+    /// The ship dealer's way back closes the bar's panel and asks the
+    /// NavBar to open its ship dealer tab (`NavBarOpenButton(7)`), which
+    /// the base frame runs.
+    #[test]
+    fn the_back_button_returns_to_the_ship_dealer() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        crate::base::nav_bar::register(&mut ui.factory);
+        let bar_node = crate::base::nav_bar::ensure(&mut ui).expect("the NavBar");
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let input = InventoryInput {
+            ship_arch_id: 7,
+            ..InventoryInput::default()
+        };
+        let _ = open_dealer(&mut ui, button, 2, 0, &input).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let answer = with_window(&mut ui, Some(dealer), |d, ui, id| {
+            let from = d
+                .dealer_controls
+                .back_to_ship_dealer
+                .expect("the back button with a ship");
+            d.click(ui, id, from)
+        });
+        assert_eq!(answer, Some(1));
+        let mut due = None;
+        ui.with_widget(bar_node, (), |w, _| {
+            due = w
+                .as_any_mut()
+                .downcast_mut::<crate::base::nav_bar::NavBar>()
+                .and_then(|n| n.open_button_due);
+        });
+        assert_eq!(due, Some(7));
     }
 
     /// The ship dealer's continue: a cost above the credits asks only for
