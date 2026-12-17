@@ -170,6 +170,11 @@ fn a_destroyed_dome_shatters_into_debris() {
         &mut cx!(),
     );
     assert!(destruction.explosions.is_empty(), "type 0 explodes nothing");
+    assert!(
+        world.get(other_held).is_some(),
+        "type 0 keeps the held dome for the frame's physics"
+    );
+    world.release_queued_held(system);
     assert!(world.held_handle(other_id).is_none() && world.get(other_held).is_none());
     assert!(objects.find(other_id, 0).is_none());
     assert_eq!(rng, rng_before, "type 0 draws nothing");
