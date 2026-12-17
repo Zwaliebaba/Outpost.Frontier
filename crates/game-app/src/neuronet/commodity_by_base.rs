@@ -159,6 +159,44 @@ fn wcsicmp(a: &[u16], b: &[u16]) -> Ordering {
     }
 }
 
+/// `AppendCommodityTradeReport`'s lines over `table`, already sorted by
+/// price (`SortCommodityByBaseRows(1)`): each row as a line break, the
+/// price with the ids 0x2140 prefix, a space, the base's and the system's
+/// names (or "???") joined by ", ", ids 0x3e5 when the base sells the good
+/// and ids 0x3dd on the first row.
+#[must_use]
+pub fn trade_report_lines(table: &Table, catalogs: Option<&TextCatalogs>) -> Vec<Vec<u16>> {
+    let ids_text = |ids: u32| {
+        let mut buffer = vec![0u16; 0x1000];
+        let n = catalogs.map_or(0, |c| c.string_with_card_fallback_into(ids, &mut buffer));
+        buffer.truncate(n);
+        buffer
+    };
+    let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut line = units("\n");
+            line.extend(super::repair::format_grouped_number_in(
+                catalogs, row.price, -1,
+            ));
+            line.extend(units(" "));
+            line.extend(table.base_name(row.space_object));
+            line.extend(units(", "));
+            line.extend(table.system_name(row.space_object));
+            if row.base_sells {
+                line.extend(ids_text(0x3e5));
+            }
+            if index == 0 {
+                line.extend(ids_text(0x3dd));
+            }
+            line
+        })
+        .collect()
+}
+
 /// `BuildCommodityByBaseRows(arch_id)`: one row for every base of the
 /// universe (in id order) with a space object, a system and a listed name,
 /// whose space object the player knows (`visit_flags(space_object)` ORed
@@ -946,5 +984,32 @@ mod tests {
     fn a_missing_name_reads_unknown() {
         let t = Table::default();
         assert_eq!(t.base_name(7), "???".encode_utf16().collect::<Vec<_>>());
+    }
+
+    /// The trade report's lines: a line break, the price, the base's and
+    /// the system's names ("???" when unnamed), without catalogs no ids
+    /// texts.
+    #[test]
+    fn the_trade_report_lists_each_row() {
+        let mut table = Table {
+            rows: vec![
+                Row {
+                    space_object: 1,
+                    price: 1250,
+                    base_sells: true,
+                },
+                Row {
+                    space_object: 2,
+                    price: 7,
+                    base_sells: false,
+                },
+            ],
+            ..Table::default()
+        };
+        table.base_names.insert(1, "Base".encode_utf16().collect());
+        table.system_names.insert(1, "Sys".encode_utf16().collect());
+        let lines = trade_report_lines(&table, None);
+        let text: Vec<String> = lines.iter().map(|l| String::from_utf16_lossy(l)).collect();
+        assert_eq!(text, ["\n1,250 Base, Sys", "\n7 ???, ???"]);
     }
 }
