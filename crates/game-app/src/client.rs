@@ -405,6 +405,14 @@ pub type UiSoundInstances<'f> =
 /// `kGameOptInverseMouse`.
 const OPT_INVERSE_MOUSE: u32 = 0x17;
 
+/// A failed connect's or login's error box (`NnErrorRunModal`'s ids) and
+/// whether a frame has opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingError {
+    pub ids: u32,
+    pub opened: bool,
+}
+
 /// Everything of the client but its interface.
 pub struct ClientCore<'a, C: Clock> {
     /// The client clock (`client_timing.cpp`), with the global time.
@@ -532,6 +540,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
     pub skip_frame_draw: bool,
+    /// A failed connect's or login's error box (`NnErrorRunModal(ids, true,
+    /// nullptr)`), whose modal frames run in place of the client's frame
+    /// until it closes; then the connection is shut down
+    /// ([`ClientContext::modal_frame`]).
+    pub pending_error: Option<PendingError>,
     /// The state's update ran the client's sound tick this frame
     /// (`TickClientSoundMixer` in `MenuStateDriverUpdate`): the engine's
     /// frame after it leaves the sounds ([`Interface::tick_sound_mixer`]).
@@ -728,6 +741,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ui_sound_table: crate::ui_sounds::UiSoundTable::default(),
                 space_perf_due: false,
                 skip_frame_draw: false,
+                pending_error: None,
                 sounds_ticked: false,
                 hud_ini: None,
                 intro_config: crate::intro::config::IntroConfigState::default(),
@@ -1246,8 +1260,8 @@ impl<C: Clock> ClientCore<'_, C> {
     /// `ConnectToServer` in single player: `StartServer` (the connection
     /// shut down, the in-process server started, whose start-up calls the
     /// client's `Startup`), then `CLoginMgr::Connect(true)`; the connection
-    /// shut down again when either fails. The error boxes of a failed
-    /// connect are not shown (D1109).
+    /// shut down again when either fails, after the failed connect's error
+    /// box ([`login::connect_error_ids`], [`Self::fail_with_box`]).
     fn connect_to_server(&mut self) -> bool {
         self.shutdown_server_connection();
         self.multiplayer = false;
@@ -1276,15 +1290,31 @@ impl<C: Clock> ClientCore<'_, C> {
         receiver.startup(STARTUP.0, STARTUP.1);
         self.session = Some(session);
         let link = self.link.insert(ClientLink::new(client, receiver));
-        if login::connect(link, self.session.as_deref_mut(), &mut *self.now) == 1 {
+        let result = login::connect(link, self.session.as_deref_mut(), &mut *self.now);
+        if result == 1 {
             return true;
         }
-        self.shutdown_server_connection();
+        let dropped = link.receiver.login.server_disconnected;
+        self.fail_with_box(login::connect_error_ids(result, dropped));
         false
     }
 
-    /// `LoginToServer` in single player; the connection shut down when it
-    /// fails (its error boxes are not shown, D1109). The difficulty it asks
+    /// The failure's end (`NnErrorRunModal(ids, true, nullptr)`, then
+    /// `ShutdownServerConnection`): with a box, the box is opened by the
+    /// next frame and the connection shut down once it has closed; without
+    /// one, the connection is shut down now.
+    fn fail_with_box(&mut self, ids: Option<u32>) {
+        match ids {
+            Some(ids) => {
+                self.pending_error = Some(PendingError { ids, opened: false });
+            }
+            None => self.shutdown_server_connection(),
+        }
+    }
+
+    /// `LoginToServer` in single player: nothing without a server; the
+    /// connection shut down when it fails, after the login's error box
+    /// ([`login::login_error_ids`]). The difficulty it asks
     /// of the server (`ReqDifficultyScale`) is the applied
     /// `DIFFICULTY_SCALE` (`GetPerfOptionSlot(6)`, 0 before it was ever
     /// applied); the C++'s `+G`, which asks 0, has no port.
@@ -1293,11 +1323,21 @@ impl<C: Clock> ClientCore<'_, C> {
         let Some(link) = self.link.as_mut() else {
             return false;
         };
+        if self.session.is_none() {
+            return false;
+        }
         let settings = LoginSettings::single_player(difficulty);
-        if login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now) {
+        let result =
+            login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now);
+        if result == 1 {
             return true;
         }
-        self.shutdown_server_connection();
+        let ids = login::login_error_ids(
+            result,
+            link.receiver.login.login_status,
+            link.receiver.login.server_disconnected,
+        );
+        self.fail_with_box(ids);
         false
     }
 
@@ -4117,6 +4157,47 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     /// Multiplayer only (P6.1): the box is not shown.
     fn run_error_modal(&mut self, _ids: u32, _update_server: bool) {}
+    /// `NnErrorRunModal(ids, true, nullptr)`'s loop for a failed connect or
+    /// login (record 0009 point 5): the first frame opens the box; while it
+    /// is up each frame pumps the server ([`session::tick_modal_server`],
+    /// no elapsed time), updates the interface and draws it, with no state
+    /// update; once it has closed the connection is shut down
+    /// (`ShutdownServerConnection`) and the frame goes on.
+    fn modal_frame(&mut self, dt: f64) -> bool {
+        let Some(pending) = self.core.pending_error else {
+            return false;
+        };
+        if !pending.opened {
+            let opened = self
+                .interface
+                .ui()
+                .and_then(|ui| crate::neuronet::error::open(ui, pending.ids, None))
+                .is_some();
+            self.core.pending_error = opened.then_some(PendingError {
+                opened: true,
+                ..pending
+            });
+        }
+        let up = self.core.pending_error.is_some()
+            && self
+                .interface
+                .ui()
+                .is_some_and(|ui| crate::neuronet::error::find(ui).is_some());
+        if !up {
+            self.core.pending_error = None;
+            self.core.shutdown_server_connection();
+            return false;
+        }
+        let core = &mut self.core;
+        if let Some(link) = core.link.as_mut() {
+            session::tick_modal_server(core.session.as_deref_mut(), true, |s| {
+                link.deliver_all(Some(s.world()));
+            });
+        }
+        self.update_interface(dt);
+        self.core.skip_frame_draw = false;
+        true
+    }
     /// The server list (state 5) comes with multiplayer.
     fn server_select_active(&self) -> bool {
         false
