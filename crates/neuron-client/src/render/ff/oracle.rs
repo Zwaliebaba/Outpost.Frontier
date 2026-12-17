@@ -162,9 +162,9 @@ pub fn summarize(index: u32, packet: &DrawPacket, verts: &[u8]) -> DrawSummary {
             sum += u64::from(w >> 24);
             n += 1;
         }
-        if n > 0 {
+        if let Some(mean) = sum.checked_div(n) {
             let pack = |c: [u32; 4]| (c[0] << 24) | (c[1] << 16) | (c[2] << 8) | c[3];
-            out.diffuse = Some([lo[0], hi[0], (sum / n) as u32, pack(lo), pack(hi)]);
+            out.diffuse = Some([lo[0], hi[0], mean as u32, pack(lo), pack(hi)]);
         }
     }
     if stride < 12 || matches!(packet.fvf.position(), Position::None) {

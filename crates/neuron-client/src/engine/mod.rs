@@ -1188,8 +1188,12 @@ impl<B: Backend + 'static> Engine<B> {
             let info = shading.device.textures.get(h).map_or(String::new(), |t| {
                 let l = t.level(0).unwrap_or(&[]);
                 let alpha = if l.len() == (t.width * t.height * 4) as usize && !l.is_empty() {
-                    (l.chunks_exact(4).map(|p| u64::from(p[3])).sum::<u64>() / (l.len() as u64 / 4))
-                        as i64
+                    (l.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| u64::from(p[3]))
+                        .sum::<u64>()
+                        / (l.len() as u64 / 4)) as i64
                 } else {
                     -1
                 };

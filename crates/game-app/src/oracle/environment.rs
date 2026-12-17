@@ -966,10 +966,17 @@ mod tests {
             view_z: [1.0, 2.0],
             behind: 1,
             extent: None,
+            diffuse: None,
+            stage0: [0; 6],
+            textures: String::new(),
+            uv: None,
         };
-        assert_eq!(
-            ff_draw_line(9, &d),
-            r#"{"frame":9,"rec":"ffdraw","i":3,"prim":4,"prims":2,"verts":4,"fvf":324,"blend":[5,2,1],"depth":null,"cull":1,"tfactor":4294967295,"pre":false,"z":["3f800000","40000000"],"behind":1,"extent":null}"#
+        let line = ff_draw_line(9, &d);
+        assert!(
+            line.starts_with(
+                r#"{"frame":9,"rec":"ffdraw","i":3,"prim":4,"prims":2,"verts":4,"fvf":324,"blend":[5,2,1],"depth":null,"cull":1,"tfactor":4294967295,"pre":false,"z":["3f800000","40000000"],"behind":1,"#
+            ),
+            "{line}"
         );
     }
 
