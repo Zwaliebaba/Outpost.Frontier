@@ -17,6 +17,10 @@
 # 543: the notice, titled with the scanner's name, is up in scan-552 to scan-1092 and gone in
 # scan-1392; the scanner turns angry at 1124 (gcs_scan_angry) and engages at 1128.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# PT83 (stream B, owner 2026-12-17): shipview records of the police ship 19 from the space entry
+# for 25 frames (its pos y first differs at f193), and of ships 16, 17 and 19 from f997 for 25
+# frames (16 and 17 collide a frame early in the port, f1015/f1016), the wait before scan-1092
+# split so it keeps its frame.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\scan_notice.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
@@ -29,13 +33,18 @@ wait 60
 row CharSelDesc 0
 click LoadCharacter
 waitscreen client 2 900
+shipview 19 25
 wait 300
 dump space
 wait 60
 tree scan-552
 wait 240
 tree scan-792
-wait 300
+wait 205
+shipview 16 25
+shipview 17 25
+shipview 19 25
+wait 95
 tree scan-1092
 wait 300
 tree scan-1392
