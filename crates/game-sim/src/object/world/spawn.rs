@@ -575,7 +575,14 @@ impl World {
             ObjectKind::Solar => a.solars.get(&archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| &s.root),
             ObjectKind::DynamicAsteroid => a.dynamic_asteroids.get(&archetype),
-            _ => a.equipment.get(&archetype).map(|e| &e.root),
+            // A plain object is an item's piece (its equipment
+            // archetype) or a `[Simple]`'s (an explosion's innards debris,
+            // `CreateDebrisGameobjFromArch`; PT48).
+            _ => a
+                .equipment
+                .get(&archetype)
+                .map(|e| &e.root)
+                .or_else(|| a.simples.get(&archetype)),
         };
         root.map(|r| self.strings.get(r.da_archetype).to_vec())
             .unwrap_or_default()

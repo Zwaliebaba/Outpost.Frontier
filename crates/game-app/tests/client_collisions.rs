@@ -414,16 +414,21 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
             .iter()
             .filter_map(|(_, p)| p.vis.as_ref().map(|v| v.nickname.clone()))
             .collect();
-        (effects.live(), rng.rand(), visuals)
+        let listed: usize = effects.object_lists.values().map(|l| l.nodes.len()).sum();
+        (effects.live(), rng.rand(), visuals, listed)
     };
     let effects_of = |player: bool, surface: bool, splash: bool| {
-        let (live, next, _) = effects_of_hit(hit, player, surface, splash);
+        let (live, next, _, _) = effects_of_hit(hit, player, surface, splash);
         (live, next)
     };
     // Another ship's hit: the surface effect and the splash, whatever
     // the options.
     let (all, next) = effects_of(false, false, false);
     assert_eq!(all, 2, "another ship shows its hit");
+    // The splash goes into the struck ship's effect list
+    // (`CliCreateEffectOneShot(arch, this, ...)`), which its draw sweeps;
+    // the surface effect is kept in the ship's hit slots alone.
+    assert_eq!(effects_of_hit(hit, false, false, false).3, 1);
     // The player's own hit: the defaults (surface on, splash off) show
     // the surface effect only; both off nothing; both on everything.
     let (defaults, next_defaults) = effects_of(true, true, false);
@@ -489,7 +494,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         .map(|v| v.to_ascii_lowercase())
         .collect();
     assert!(!shield_visuals.is_empty(), "the generator has hit effects");
-    let (live, shield_next, visuals) = effects_of_hit(&shield_hit, false, true, false);
+    let (live, shield_next, visuals, _) = effects_of_hit(&shield_hit, false, true, false);
     assert_eq!(live, 2, "the shield's hit effect and the splash");
     assert!(
         visuals

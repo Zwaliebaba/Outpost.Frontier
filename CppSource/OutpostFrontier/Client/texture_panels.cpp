@@ -1734,8 +1734,12 @@ void NebulaDrawCloudsPanels(FNebulaEffect* Nebula, void* Camera)
     // every node of the list at +0xf8 -> the routine on node+8 with the
     // camera and +0x34.
     FNebulaCloudsListNode* const Sentinel = Nebula->Clouds.Sentinel;
+    int OracleIndex = 0; // Oracle instrumentation (D1724)
     for (FNebulaCloudsListNode* N = Sentinel->Next; N != Sentinel; N = N->Next)
+    {
         TexturePanelDrawClouds(N->Clouds, Camera, Nebula->ExclusionMgr);
+        OracleOnNebulaClouds(Nebula, N->Clouds, OracleIndex++); // Oracle instrumentation (D1724)
+    }
 
     // MaterialBatcher (1, 1); RS 0x16 = 2; RS 0x89 = 1; RS 0x8b restored;
     // (1); the routine(0xb60).

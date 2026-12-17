@@ -478,6 +478,93 @@ pub(crate) fn device_lights(
     j.end_array();
 }
 
+/// The `band` record (D1724, PT42): one field's band after its update
+/// ([`crate::environment::band::BandNote`]), as both clients write it.
+#[must_use]
+pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "band")
+        .uint("zone", note.zone)
+        .uint(
+            "points",
+            u32::try_from(note.fades.len()).unwrap_or(u32::MAX),
+        )
+        .uint("parts", u32::try_from(note.parts).unwrap_or(u32::MAX))
+        .bool("baked", note.baked)
+        .float("half_height", note.half_height)
+        .float_array("fade", &note.fade)
+        .float_array("fades", &note.fades);
+    j.begin_array("facing");
+    for f in &note.facing {
+        j.item_int(i32::from(*f));
+    }
+    j.end_array();
+    j.float_array("side_a", &note.side_a)
+        .float_array("side_b", &note.side_b)
+        .float_array("bake", &note.bake)
+        .uint("quads", note.quads);
+    j.finish()
+}
+
+/// The `clouds` record (D1724): one `[Clouds]` of the field controller as
+/// its draw leaves it ([`crate::environment::clouds::CloudsNote`]), as both
+/// clients write it.
+#[must_use]
+pub fn clouds_line(frame: u32, note: &crate::environment::clouds::CloudsNote) -> String {
+    let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "clouds")
+        .uint("zone", note.zone)
+        .int("index", count(note.index))
+        .bool("built", true)
+        .int("puffs", count(note.puffs))
+        .int("budget", note.budget)
+        .int("active", note.active)
+        .float("fade", note.fade)
+        .float("ahead", note.ahead)
+        .float_array("centre", &note.centre)
+        .float_array("pos", &note.pos)
+        .float_array("keys", &note.keys)
+        .int("hidden", count(note.hidden));
+    j.finish()
+}
+
+/// The port-only `bbdraw` record (D1724, PT42): one field's asteroid
+/// billboards in the frame ([`crate::environment::billboard_draw::BillboardNote`]):
+/// its zone, whether the block was placed, its texture (-1 before the
+/// lookup, -2 for a shape not found), the rocks and the visible ones, the
+/// triangles of each pass, `LIGHTING`, the lights taken and two colours.
+#[must_use]
+pub fn billboard_draw_line(
+    frame: u32,
+    note: &crate::environment::billboard_draw::BillboardNote,
+) -> String {
+    let mut j = OracleJson::new();
+    let texture = match note.texture {
+        None => -1,
+        Some(None) => -2,
+        Some(Some(t)) => i32::try_from(t).unwrap_or(i32::MAX),
+    };
+    j.uint("frame", frame)
+        .str("rec", "bbdraw")
+        .uint("zone", note.zone)
+        .bool("placed", note.placed)
+        .uint("gate", u32::from(note.gate))
+        .float("distance", note.distance)
+        .int("texture", texture)
+        .uint("rocks", u32::try_from(note.rocks).unwrap_or(u32::MAX))
+        .uint("visible", u32::try_from(note.visible).unwrap_or(u32::MAX))
+        .uint("opaque", u32::try_from(note.opaque).unwrap_or(u32::MAX))
+        .uint("blended", u32::try_from(note.blended).unwrap_or(u32::MAX))
+        .bool("lit", note.lit)
+        .uint("lights", u32::try_from(note.lights).unwrap_or(u32::MAX))
+        .float_array("center", &note.center)
+        .float_array("corner", &note.corner);
+    j.finish()
+}
+
 /// The `nebext` record (D1724) `OracleOnNebulaExterior` writes at the end
 /// of each `FNebulaEffect::DrawBoltsPass`: the nebula's zone, its fade
 /// (`+0x294`), the fill sheets' alphas (`null` when `DrawFogShell` drew
@@ -664,6 +751,62 @@ mod tests {
         );
         assert!(
             line.contains(r#""sheets":null,"in_view":true,"bolts":[{"pos":["#),
+            "{line}"
+        );
+    }
+
+    /// D1724, PT42: `band` keeps the ring's state after its update, the
+    /// facing flags as 0 and 1.
+    #[test]
+    fn a_band_line_writes_the_note() {
+        let note = crate::environment::band::BandNote {
+            zone: 4,
+            parts: 2,
+            baked: false,
+            half_height: 3000.0,
+            fade: [1.0, 2.0, 3.0, 4.0],
+            fades: vec![1.0, 0.0],
+            facing: vec![true, false],
+            side_a: [1.0; 3],
+            side_b: [0.2; 3],
+            bake: Vec::new(),
+            quads: 5,
+        };
+        let line = band_line(2, &note);
+        assert!(
+            line.starts_with(
+                r#"{"frame":2,"rec":"band","zone":4,"points":2,"parts":2,"baked":false,"half_height":"453b8000","#
+            ),
+            "{line}"
+        );
+        assert!(line.contains(r#""facing":[1,0],"#), "{line}");
+        assert!(line.ends_with(r#""bake":[],"quads":5}"#), "{line}");
+    }
+
+    /// D1724, PT42: `bbdraw` keeps the block's state, its texture (-2 for
+    /// a shape not found) and the triangles of each pass.
+    #[test]
+    fn a_billboard_draw_line_writes_the_note() {
+        let note = crate::environment::billboard_draw::BillboardNote {
+            zone: 7,
+            placed: true,
+            gate: 0,
+            distance: 10.0,
+            texture: Some(None),
+            rocks: 30,
+            visible: 12,
+            opaque: 0,
+            blended: 0,
+            lit: true,
+            lights: 1,
+            center: [0.5, 0.25, 1.0],
+            corner: [0.0; 3],
+        };
+        let line = billboard_draw_line(3, &note);
+        assert!(
+            line.starts_with(
+                r#"{"frame":3,"rec":"bbdraw","zone":7,"placed":true,"gate":0,"distance":"41200000","texture":-2,"rocks":30,"visible":12,"opaque":0,"blended":0,"lit":true,"lights":1,"center":["#
+            ),
             "{line}"
         );
     }

@@ -15,7 +15,9 @@
 # 47819316683) police 19 announces the scan at frame 314 (gcs_scan_announce), orders the drop at
 # 434 (gcs_scan_orderdrop), and slot 109 (SendServerScanNotify, commodity_cardamine) comes at
 # 543: the notice, titled with the scanner's name, is up in scan-552 to scan-1092 and gone in
-# scan-1392; the scanner turns angry at 1124 (gcs_scan_angry) and engages at 1128.
+# scan-1392; the scanner turns angry at 1124 (gcs_scan_angry) and engages at 1128. After each scan
+# dump a contactview record (PT82) gives every client ship's cached attitude class towards the
+# player and its attitude, which the contact list's default filter reads.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # PT83 (stream B, owner 2026-12-17): shipview records of the police ship 19 from the space entry
 # for 25 frames (its pos y first differs at f193), and of ships 16, 17 and 19 from f997 for 25
@@ -36,17 +38,22 @@ waitscreen client 2 900
 shipview 19 25
 wait 300
 dump space
+contactview space
 wait 60
 tree scan-552
+contactview scan-552
 wait 240
 tree scan-792
+contactview scan-792
 wait 205
 shipview 16 25
 shipview 17 25
 shipview 19 25
 wait 95
 tree scan-1092
+contactview scan-1092
 wait 300
 tree scan-1392
+contactview scan-1392
 
 quit

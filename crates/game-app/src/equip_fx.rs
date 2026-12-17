@@ -705,10 +705,10 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
         .collect();
     for (sub_obj_id, part, local) in found {
         let flame = (flame != 0)
-            .then(|| spawn_on_host(cx, flame, watch, part, local))
+            .then(|| spawn_on_host_in(cx, flame, watch, part, local, false))
             .flatten();
         let cruise = (cruise != 0)
-            .then(|| spawn_on_host(cx, cruise, watch, part, local))
+            .then(|| spawn_on_host_in(cx, cruise, watch, part, local, false))
             .flatten();
         // An NPC's `trail_effect` is the 0x90 cruise effect
         // (`ParticleEffectCreateCruise`, its intensity 1.0); the player's
@@ -747,19 +747,8 @@ fn engine_events(
     let Some(equip) = item(cx.world, h, id) else {
         return;
     };
-    let kill = |slot: EngineNozzleFx, cx: &mut EquipFxCx<'_>| {
-        for companion in [slot.flame, slot.cruise].into_iter().flatten() {
-            end(
-                EquipFxWrapper::Thruster {
-                    companion: Some(companion),
-                    host,
-                    active: false,
-                },
-                true,
-                cx,
-            );
-        }
-    };
+    let _ = host;
+    let kill = |slot: EngineNozzleFx, cx: &mut EquipFxCx<'_>| kill_nozzle(slot, cx);
     if equip.is_destroyed() {
         if *destroyed {
             return;
@@ -1014,6 +1003,22 @@ fn spawn_on_host(
     engine_index: i32,
     local: Transform,
 ) -> Option<Companion> {
+    spawn_on_host_in(cx, effect, watch, engine_index, local, true)
+}
+
+/// [`spawn_on_host`], into the host's effect list only `in_list`: an
+/// engine nozzle's flame and cruise effects are made, attached and
+/// started on their own (`ParticleEffectCreate`, `ParticleEffectAttach`,
+/// slot 0; `client_equip_fx.cpp:1765-1797`) and kept in the nozzle's
+/// slot alone, so `GameobjSweepEffectList` never reaches them.
+fn spawn_on_host_in(
+    cx: &mut EquipFxCx<'_>,
+    effect: u32,
+    watch: u32,
+    engine_index: i32,
+    local: Transform,
+    in_list: bool,
+) -> Option<Companion> {
     let arch = cx.db.find(effect)?;
     let host = ObjectEffects {
         objects: cx.objects,
@@ -1022,17 +1027,24 @@ fn spawn_on_host(
         fields: None,
     };
     let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
+    let placement = Placement::Attached {
+        owner: Some(watch),
+        engine_index,
+        local,
+    };
+    if !in_list {
+        return create_one_shot(
+            cx.effects, db, arch, placement, None, options, true, &host, fx,
+        )
+        .flatten();
+    }
     cx.effects
         .with_object_list(watch, |effects, list| {
             create_one_shot(
                 effects,
                 db,
                 arch,
-                Placement::Attached {
-                    owner: Some(watch),
-                    engine_index,
-                    local,
-                },
+                placement,
                 Some(list),
                 options,
                 true,
@@ -1102,6 +1114,34 @@ fn internal_fx(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> EquipFxWra
     EquipFxWrapper::InternalFx { voice }
 }
 
+/// A nozzle's flame, then its cruise effect, killed (`CliEngineKillParticle`,
+/// slot 1) and released; they are in no effect list. The reference's
+/// `~FCliEngineEquipFx` runs before its host's base destructor, with the
+/// host still there; when the port ends the wrapper after the host went,
+/// an effect still on its instance is first put in the world where the
+/// last walk saw it, as the host's list's effects are (D1416).
+fn kill_nozzle(slot: EngineNozzleFx, cx: &mut EquipFxCx<'_>) {
+    for mut companion in [slot.flame, slot.cruise].into_iter().flatten() {
+        let objects_host = ObjectEffects {
+            objects: cx.objects,
+            view: cx.world,
+            lod: None,
+            fields: None,
+        };
+        if let Some(p) = companion
+            .particle
+            .and_then(|id| cx.effects.particles.get_mut(id))
+            && p.base.instance != -1
+            && p.base.watch.is_some()
+            && !p.base.watching(&objects_host)
+        {
+            p.base.detach_at_last_world();
+        }
+        companion.arm_stop(cx.effects, &objects_host, cx.fx);
+        companion.clear(cx.effects, cx.fx);
+    }
+}
+
 /// A wrapper whose item is gone: `notify(EquipDestroying)` then the
 /// destructor (only the destructor when the host is gone too). The attached effect leaves the host's list
 /// (`CliEffectListRemove`, which stops it) and its companion is cleared;
@@ -1157,20 +1197,12 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         } => {
             // The destructor's `CliEngineReleaseSoundEmitters`.
             sounds.release(cx.fx);
-            // `notify(EquipDestroying)`: each nozzle's flame and cruise
-            // effect killed and released.
+            // `~FCliEngineEquipFx`: each nozzle's flame, then its cruise
+            // effect, killed (slot 1) and released. They are in no list
+            // (`spawn_on_host_in`).
+            let _ = (host, host_present);
             for slot in nozzles {
-                for companion in [slot.flame, slot.cruise].into_iter().flatten() {
-                    end(
-                        EquipFxWrapper::Thruster {
-                            companion: Some(companion),
-                            host,
-                            active: false,
-                        },
-                        host_present,
-                        cx,
-                    );
-                }
+                kill_nozzle(slot, cx);
             }
         }
         // `~FCliCloakEquipFx`'s `RemoveAppearanceInstanceValue` is the

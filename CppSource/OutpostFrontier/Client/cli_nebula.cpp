@@ -1832,6 +1832,61 @@ void NebulaCloudsUpdate(FNebulaClouds* Clouds, void* Camera, float Dt, float Vis
     LocalNebulaCloudsUpdate(Clouds, Camera, Dt, Visibility, ExclusionMgr);
 }
 
+// Oracle instrumentation (D1724): the "clouds" record, written from the field
+// controller's DrawCloudsPanels after each [Clouds]' TexturePanelDrawClouds (the scene's
+// records start at its draw): the nebula's zone, the section's index, the budget (+0x10),
+// the active count (+0x14), the fade (+0xe0), the distance ahead (+0xb8), the centre
+// (+0xf4) and, in the table's order, each active, shown puff's position and depth key
+// (+0x54), with the active, hidden ones counted.
+void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clouds, int Index)
+{
+    if (!OracleModeActive())
+        return;
+    unsigned char const* const C = Clouds->Raw;
+    unsigned char* const* const Table = *reinterpret_cast<unsigned char* const* const*>(C);
+    int const Count = *reinterpret_cast<int const*>(C + 0xc);
+    FOracleJson J;
+    J.Uint("frame", OracleFrameNumber());
+    J.Str("rec", "clouds");
+    J.Uint("zone", Nebula->Zone != nullptr ? Nebula->Zone->GetId() : 0u);
+    J.Int("index", Index);
+    J.Bool("built", C[0xec] != 0);
+    J.Int("puffs", Count);
+    J.Int("budget", *reinterpret_cast<int const*>(C + 0x10));
+    J.Int("active", *reinterpret_cast<int const*>(C + 0x14));
+    J.Float("fade", *reinterpret_cast<float const*>(C + 0xe0));
+    J.Float("ahead", *reinterpret_cast<float const*>(C + 0xb8));
+    J.FloatArray("centre", reinterpret_cast<float const*>(C + 0xf4), 3);
+    int Hidden = 0;
+    J.BeginArray("pos");
+    for (int I = 0; C[0xec] != 0 && I < Count; ++I)
+    {
+        unsigned char const* const Puff = Table[I];
+        if (Puff[0x50] == 0)
+            continue;
+        if (Puff[0x51] != 0)
+        {
+            ++Hidden;
+            continue;
+        }
+        float const* const Pos = reinterpret_cast<float const*>(Puff);
+        J.Float(nullptr, Pos[0]);
+        J.Float(nullptr, Pos[1]);
+        J.Float(nullptr, Pos[2]);
+    }
+    J.EndArray();
+    J.BeginArray("keys");
+    for (int I = 0; C[0xec] != 0 && I < Count; ++I)
+    {
+        unsigned char const* const Puff = Table[I];
+        if (Puff[0x50] != 0 && Puff[0x51] == 0)
+            J.Float(nullptr, *reinterpret_cast<float const*>(Puff + 0x54));
+    }
+    J.EndArray();
+    J.Int("hidden", Hidden);
+    OracleSceneRecord(J.Finish());
+}
+
 void NebulaCloudsDestroy(FNebulaClouds* Clouds, unsigned char Flags)
 {
     LocalNebulaCloudsDestroy(Clouds, Flags);

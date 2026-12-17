@@ -94,11 +94,14 @@ port-o1d   mission_pirates.txt    o1d  loaded      -
 # 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
 # select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and
 # 6000 frames of space, with the IClient calls and a scene record (the space camera and the
-# objects the draw looked at) every 5 frames from the launch click and from space (PT4). Compared
-# to the `briefing` dump: at the launch
-# (RoomControl2) both clients enter the mission briefing (client state 8, PT8: M01A's route on the
-# nav map in BriefingParentWindow), whose tree is compared; the script then clicks its Continue.
-port-o1    mission_offer.txt      o1   briefing   base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,briefing  iclient,fade
+# objects the draw looked at) every 5 frames from the launch click and from space (PT4). At the
+# launch (RoomControl2) both clients enter the mission briefing (client state 8, PT8: M01A's route
+# on the nav map in BriefingParentWindow), whose tree is compared; the script then clicks its
+# Continue. Compared to `space-1200` (f12263 on run 48848850797): the IClient calls split at f12533
+# (SendServerCreateGuided's pose, o1's parked drift, stream B), the session at f12779 (hudgate's
+# letterbox ulps). The trees are compared to banner-21830+123 (dump 293): the next one,
+# banner-21830+126, has the comm speaker's contact list icon (stream A).
+port-o1    mission_offer.txt      o1   space-1200 base,bar-entry,bar-scene,juni,equipment,offer-300,offer-600,offer-900,offer-1200,offer-1500,offer-1800,offer-2100,offer-2400,offer,accepted-300,accepted-600,accepted-900,accepted,popup-closed,cityscape,briefing,launched,space-300,space-600,space-900,space-1200,space-1500,banner-21830,save-32005,space-1800,banner-21830+123  iclient,fade
 # port-o2 is PT2's (the owner's play-test, 2026-12-06): from o1's start, Juni clicked by her bar
 # fidget during the bar's entry scene and again with its pop-up still up; every dump's tree is
 # compared, the last ends the session comparison.
@@ -107,7 +110,12 @@ port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-
 # transition scripts play), Juni clicked by her bar fidget after the entry scene with its pop-up
 # closed; every dump's tree is compared, the last ends the session comparison.
 port-o3    juni_after_entry.txt   o3   click-900  base,bar-scene,popup-closed,click-30,click-120,click-900  fade
-port-sn1   scan_notice.txt        sn1  space  -  fade
+# port-sn1 is D2023's comparison (P5.11): a police patrol's cargo scan opens the scan notice at
+# f543 in the C++ run (scan-552 to scan-1092, whose trees are judged) and its scanner's turning
+# hostile at f1124 closes it, the window's own scanner test. scan-1392 is not judged: the notice
+# is gone in both clients (151 records each on run 49686747761), but the port's contact list
+# hides its rows 3 to 6, which the C++'s shows (fewer contacts listed after the police engage).
+port-sn1   scan_notice.txt        sn1  space  space,scan-552,scan-792,scan-1092  fade
 #
 # port-ng1 is NEW GAME's opening scene to the first base (new_game_opening.txt, PT9), a shot every
 # 120 frames: judged to the main menu, as port-bp1 is; its opening dumps are printed by
@@ -132,3 +140,8 @@ port-m10   mission_start.txt      m10  started started,later,last
 port-m11   mission_start.txt      m11  started started,later,last
 port-m12   mission_start.txt      m12  started started,later,last
 port-m13   mission_start.txt      m13  started started,later,last
+# port-mv1 is the bar's mission board with its first offer accepted (mission_board.txt, D1211):
+# BaseFreeSave's base save with no story mission and the new player's ship, the board opened,
+# the first offer selected and accepted, then dumped at the accept and 1, 5 and 60 frames
+# after, with iclient.jsonl (the MissionResponse and the server's acceptance) judged to the last.
+port-mv1   mission_board.txt      mv1  accept-60  board,board-selected,accept-0,accept-1,accept-5,accept-60  iclient,fade

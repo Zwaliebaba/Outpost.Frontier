@@ -415,6 +415,41 @@ impl EngineLight {
         ([-self.orient[2], -self.orient[5], -self.orient[8]], dist)
     }
 
+    /// `EngineLightSample(point, &dir, &ambient, &color)`: for an enabled
+    /// light, its direction toward the point ([`Self::compute_direction`])
+    /// and its effective colour at the point's distance; an ambient light
+    /// also adds its colour, scaled by its ambient curve, to `ambient`.
+    /// `None` for a disabled light, whose outputs the reference leaves as
+    /// they were.
+    #[must_use]
+    pub fn sample(
+        &self,
+        point: [f32; 3],
+        ambient: &mut [f32; 3],
+        now: f32,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        if !self.enabled() {
+            return None;
+        }
+        let (dir, dist) = self.compute_direction(Some(point));
+        let dist = dist.unwrap_or(-1.0);
+        let (color, _) = self.effective_color(dist, now);
+        if self.kind == LIGHT_AMBIENT {
+            let scale = self.ambient_curve.as_ref().map_or(1.0, |curve| {
+                let reach = GraphRange {
+                    clamp: true,
+                    min: 0.0,
+                    max: self.d3d.range,
+                };
+                curve.evaluate(dist, Some(&reach))
+            });
+            for (a, c) in ambient.iter_mut().zip(color) {
+                *a = narrow(f64::from(narrow(scale * f64::from(c))) + f64::from(*a));
+            }
+        }
+        Some((dir, color))
+    }
+
     /// `EngineLightGetEffectiveColor(dist)`: the colour tinted by the colour
     /// curve at `now` (the client's elapsed time) and scaled by the zone
     /// curve at `dist`; whether a curve changed it.
@@ -689,6 +724,42 @@ mod tests {
         // At the range's end the colour is (almost) gone: unlit.
         let far = light.apply_nearby([0.0, 0.0, 100.0], &mut ambient, 0.0);
         assert!(!far.lit);
+    }
+
+    /// `EngineLightSample` (D1724's billboards): an enabled dynamic
+    /// directional light gives its direction toward the point and its
+    /// colour by the zone curve at the point's distance, without changing
+    /// the light; a disabled one gives nothing.
+    #[test]
+    fn a_sample_gives_the_direction_and_colour_at_the_point() {
+        let mut lib = graphs();
+        let mut light = EngineLight::new(-1);
+        read(
+            &mut light,
+            &[
+                ("pos", "0, 0, 0"),
+                ("color", "255, 255, 255"),
+                ("range", "100"),
+                ("type", "DIRECTIONAL"),
+                ("atten_curve", "DYNAMIC_DIRECTION"),
+            ],
+            &mut lib,
+        );
+        let mut ambient = [0.0; 3];
+        let read_flags = light.flags;
+        light.flags &= !FLAG_ENABLED;
+        assert_eq!(
+            light.sample([0.0, 0.0, 50.0], &mut ambient, 0.0),
+            None,
+            "not enabled"
+        );
+        light.flags = read_flags;
+        let (dir, color) = light
+            .sample([0.0, 0.0, 50.0], &mut ambient, 0.0)
+            .expect("enabled");
+        assert_eq!(dir, [0.0, 0.0, 1.0]);
+        assert!((color[0] - 0.5).abs() < 1e-3, "{color:?}");
+        assert_eq!(ambient, [0.0; 3], "not an ambient light");
     }
 
     #[test]

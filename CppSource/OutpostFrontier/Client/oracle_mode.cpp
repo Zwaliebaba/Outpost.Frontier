@@ -674,6 +674,35 @@ namespace
         }
     }
 
+    // Oracle instrumentation (PT82, sn1's contact list): the `contactview` command's records, one
+    // per client game object of the ship bucket (ManagerKind 1) in link order: its id, its cached
+    // attitude class towards the player and the cache's countdown (+0x9c and +0xa0, read without
+    // GetCachedAttitude, which would count down), and its attitude towards the player now
+    // (get_attitude_towards, as GetAttitudeClass reads it; null when it fails or there is no
+    // player).
+    void WriteContactView(std::string const& Label)
+    {
+        int const Kind = 1;
+        IObjInspect const* const Player =
+            static_cast<IObjInspect const*>(static_cast<IObjRW*>(GetPlayerObjRW()));
+        for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+        {
+            FOracleJson J;
+            Head(J, "contactview");
+            J.Str("label", Label.c_str());
+            J.Uint("id", Go->get_id());
+            J.Int("cached", Go->CachedAttitude);
+            J.Int("countdown", Go->AttitudeCountdown);
+            float Attitude = 0.0f;
+            IObjInspect const* const Viewer = Go;
+            if (Player != nullptr && Viewer->get_attitude_towards(Attitude, Player) == 0)
+                J.Float("attitude", Attitude);
+            else
+                J.Null("attitude");
+            OracleWriteRecord(kOracleLayout, J.Finish());
+        }
+    }
+
     void Dump(std::string const& Label, bool bTree, bool bShot, char const* Cause)
     {
         G.DumpCount += 1;
@@ -1283,6 +1312,11 @@ namespace
         if (Command == "objview")
         {
             WriteObjView(Rest);
+            return true;
+        }
+        if (Command == "contactview")
+        {
+            WriteContactView(Rest);
             return true;
         }
         if (Command == "command")
