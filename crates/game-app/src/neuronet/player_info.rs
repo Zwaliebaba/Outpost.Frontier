@@ -16,8 +16,8 @@
 //! its owner sets (the constructor's visit flags of "he_p_grp" stored in
 //! its visit map), `SetProperty`'s scroll, close button, faction frames'
 //! infocard (`ShowFactionInfocard`) and infocard close, the pulsed colour
-//! of the player's own faction, and slot 23's 0xEF02 (the close). Left
-//! (D1151): the reputation bars' darkening quads.
+//! of the player's own faction, the reputation bars' darkening quads, and
+//! slot 23's 0xEF02 (the close).
 
 use std::collections::BTreeMap;
 
@@ -685,6 +685,78 @@ impl NnPlayerInfo {
         }
     }
 
+    /// The bars' darkening (`Draw`, :489): for each shown row, the
+    /// unfriendly bar for an attitude below 0 (else the friendly one) gets
+    /// a quad of black at alpha 0x0a from the attitude's point to its far
+    /// end, at z 0.001 in the bar's frame (its orientation at its offset
+    /// plus position), drawn with the depth test always passing and the
+    /// depth written; then the bar's mesh again with the depth function
+    /// less-equal (`RenderInstance(camera, instance, 1.0, 0)`).
+    fn draw_bars(&self, ui: &Ui, host: &mut dyn DrawHost) {
+        use neuron_client::ui::immediate::{capability, primitive, render_state};
+        use neuron_client::ui::tree::MeshPass;
+        let count = self.factions.len() as i32;
+        for row in 0..ROWS {
+            let index = self.first_row.wrapping_add(row as i32);
+            if index >= count {
+                continue;
+            }
+            let Some(faction) = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.factions.get(i))
+            else {
+                continue;
+            };
+            let unfriendly = faction.attitude < 0.0;
+            let bar = if unfriendly {
+                self.unfriendly_bars[row]
+            } else {
+                self.friendly_bars[row]
+            };
+            let (Some(bar), Some(node)) = (bar, bar.and_then(|b| ui.node(b))) else {
+                continue;
+            };
+            let Some(control) = ui.win_control(bar) else {
+                continue;
+            };
+            let half_x = control.half_extents.x;
+            let half_y = control.half_extents.y;
+            let span = f64::from(half_x + half_x) * f64::from(faction.attitude);
+            let (left, right) = if unfriendly {
+                // X = HalfX + 2 HalfX * Attitude; the quad from X to the
+                // left end.
+                ((f64::from(half_x) + span) as f32, -half_x)
+            } else {
+                // X = HalfX - 2 HalfX * Attitude; the quad from -X to the
+                // right end.
+                (-((f64::from(half_x) - span) as f32), half_x)
+            };
+            let o = control.offset;
+            let p = node.position;
+            let at = Vector::new(o.x + p.x, o.y + p.y, o.z + p.z);
+            if let Some(imm) = host.immediate() {
+                imm.set_render_state(render_state::ZENABLE, 1);
+                imm.set_render_state(render_state::ZFUNC, 8);
+                imm.set_render_state(render_state::ZWRITEENABLE, 1);
+                imm.bind_modelview(&neuron_core::math::Transform::new(node.orientation, at));
+                imm.disable(capability::TEXTURE_2D);
+                imm.enable(capability::BLEND);
+                imm.set_blend_func(2, 4);
+                imm.color4ubv([0, 0, 0, 0x0a]);
+                imm.begin(primitive::QUADS);
+                imm.vertex(left, half_y, 0.001);
+                imm.vertex(left, -half_y, 0.001);
+                imm.vertex(right, -half_y, 0.001);
+                imm.vertex(right, half_y, 0.001);
+                imm.end();
+                imm.set_render_state(render_state::ZFUNC, 4);
+            }
+            if let Some(mesh) = control.mesh.as_deref() {
+                host.submit_mesh(mesh, MeshPass::Render { flags: 0 });
+            }
+        }
+    }
+
     /// `ShowFactionInfocard(row)`: nothing without factions, for a row past
     /// them (the reference reads it untested) or for a group without an
     /// infocard; else the title is the group's name, the statistics are
@@ -844,14 +916,15 @@ impl Widget for NnPlayerInfo {
     /// `NN_PlayerInfo::Draw` (`nn_player_info.cpp:429`): nothing with the
     /// HUD option off; else the rows, then `WinControl::Draw` (:486): the
     /// info window's frame mesh `Create` set (:182), then the children;
-    /// last the statistics' timer (:549). (The bars' quads after the
-    /// children: D1151.)
+    /// then each shown row's bar darkened past its attitude
+    /// ([`NnPlayerInfo::draw_bars`]); last the statistics' timer (:549).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 {
             return;
         }
         self.draw_rows(ui);
         base::draw(ui, id, &self.control, host);
+        self.draw_bars(ui, host);
         if self.step_stats_timer(ui.frame_time) {
             ui.request(crate::client::ClientRequest::RequestPlayerStats);
         }
@@ -1033,6 +1106,92 @@ mod tests {
             b.extend_from_slice(&f.to_bits().to_le_bytes());
         }
         b
+    }
+
+    /// A draw host that records the immediate calls.
+    #[derive(Default)]
+    struct LogHost {
+        quads: neuron_client::ui::quad_batch::QuadBatcher,
+        log: neuron_client::ui::immediate::ImmediateLog,
+    }
+
+    impl DrawHost for LogHost {
+        fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+            &mut self.quads
+        }
+        fn immediate(&mut self) -> Option<&mut dyn neuron_client::ui::immediate::Immediate> {
+            Some(&mut self.log)
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Each shown row darkens its bar past the attitude: below 0 the
+    /// unfriendly bar from the attitude's point to its left end, else the
+    /// friendly bar from the mirrored point to its right end, black at
+    /// alpha 0x0a, the depth test always passing; a row past the factions
+    /// draws nothing.
+    #[test]
+    fn the_bars_darken_past_the_attitude() {
+        use neuron_client::ui::immediate::{Call, primitive, render_state};
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let parent = ui.alloc(None);
+        let id = ui
+            .create_by_class(Some(CLASS), CLASS, Some(parent), &mut Payload::None)
+            .expect("NN_PlayerInfo");
+        let w = ui.widget_mut::<NnPlayerInfo>(id).unwrap();
+        w.factions = vec![
+            Faction {
+                group: 7,
+                attitude: -0.25,
+            },
+            Faction {
+                group: 8,
+                attitude: 0.5,
+            },
+        ];
+        let w = ui.widget::<NnPlayerInfo>(id).unwrap();
+        let half = |bar: Option<NodeId>| ui.win_control(bar.unwrap()).unwrap().half_extents;
+        let (h0, h1) = (half(w.unfriendly_bars[0]), half(w.friendly_bars[1]));
+        let mut host = LogHost::default();
+        w.draw_bars(&ui, &mut host);
+        let quads: Vec<Vec<(f32, f32, f32)>> = host
+            .log
+            .calls
+            .split(|c| *c == Call::Begin(primitive::QUADS))
+            .skip(1)
+            .map(|q| {
+                q.iter()
+                    .filter_map(|c| match *c {
+                        Call::Vertex(x, y, z) => Some((x, y, z)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(quads.len(), 2, "two rows");
+        // -0.25: X = hx - hx / 2.
+        let x0 = (f64::from(h0.x) + f64::from(h0.x + h0.x) * -0.25) as f32;
+        assert_eq!(
+            quads[0],
+            [
+                (x0, h0.y, 0.001),
+                (x0, -h0.y, 0.001),
+                (-h0.x, -h0.y, 0.001),
+                (-h0.x, h0.y, 0.001)
+            ]
+        );
+        let x1 = (f64::from(h1.x) - f64::from(h1.x + h1.x) * 0.5) as f32;
+        assert_eq!(quads[1][0], (-x1, h1.y, 0.001));
+        assert_eq!(quads[1][2], (h1.x, -h1.y, 0.001));
+        assert!(host.log.calls.contains(&Call::Color4ubv([0, 0, 0, 0x0a])));
+        assert!(
+            host.log
+                .calls
+                .contains(&Call::SetRenderState(render_state::ZFUNC, 8))
+        );
     }
 
     /// A faction frame's click shows its row's infocard (the statistics
