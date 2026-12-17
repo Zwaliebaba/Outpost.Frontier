@@ -1507,6 +1507,17 @@ impl<C: Clock> ClientCore<'_, C> {
         self.services.borrow_mut().rep_names = table;
     }
 
+    /// What the pause menu's `Create` reads (`NN_Pause`'s rows): single
+    /// player, docked (`GetClientLocationCurrentBase() != 0`) and
+    /// `G_GfScriptManager.CanSkipAll()` over the base's script manager.
+    pub(crate) fn pause_input(&self) -> crate::neuronet::pause::PauseInput {
+        crate::neuronet::pause::PauseInput {
+            single_player: !self.multiplayer,
+            docked: self.location.current_base != 0,
+            can_skip_scripts: self.location_parts.sequences.can_skip_all(),
+        }
+    }
+
     /// `ShouldSkipLocalServerTick` handed to the services the windows ask
     /// ([`ClientServiceState::skip_local_server_tick`]).
     pub(crate) fn sync_server_tick_pause(&mut self) {
@@ -3899,6 +3910,32 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
     }
 }
 
+/// What the main command handler reads when `USER_PAUSE` reaches it,
+/// from the keys or the oracle's script: `NnPauseOpen`'s gates (no
+/// NeuroNet screen up, the server tick not held, no location in
+/// transition, and with the cursor drawn a docked player or a player
+/// object) and the pause menu's input ([`ClientCore::pause_input`]),
+/// refreshed at the start of every frame, the oracle's or not.
+fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let (paused, cursor_drawn, player_ship) =
+        cx.interface.ui().map_or((false, false, false), |ui| {
+            (
+                ui.services.skip_local_server_tick(),
+                ui.cursor_drawn,
+                ui.services.player_ship(),
+            )
+        });
+    let core = &mut cx.core;
+    let docked = core.location.current_base != 0;
+    let pause = core.pause_input();
+    let mut events = core.events.borrow_mut();
+    events.main.pause_gates_open = !core.nn_screen_up
+        && !paused
+        && !core.location.in_transition
+        && (!cursor_drawn || docked || player_ship);
+    events.main.pause = pause;
+}
+
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
@@ -3906,6 +3943,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(ui) = self.interface.ui() {
             self.core.sync_bar(ui);
         }
+        refresh_pause_gates(self);
         let core = &mut self.core;
         core.frame += 1;
         // What the script manager's face reads when a command reaches it.
@@ -3974,29 +4012,6 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);
-        // What the main command handler reads when the script's commands
-        // reach it: `NnPauseOpen`'s gates and the pause menu's input.
-        {
-            let ui = self.interface.ui();
-            let (paused, cursor_drawn, player_ship) = ui.map_or((false, false, false), |ui| {
-                (
-                    ui.services.skip_local_server_tick(),
-                    ui.cursor_drawn,
-                    ui.services.player_ship(),
-                )
-            });
-            let docked = core.location.current_base != 0;
-            let mut events = core.events.borrow_mut();
-            events.main.pause_gates_open = !core.nn_screen_up
-                && !paused
-                && !core.location.in_transition
-                && (!cursor_drawn || docked || player_ship);
-            events.main.pause = crate::neuronet::pause::PauseInput {
-                single_player: !core.multiplayer,
-                docked,
-                ..crate::neuronet::pause::PauseInput::default()
-            };
-        }
         let (pending_state, keymap, events, fire) = (
             &mut core.pending_state,
             &core.keymap,
