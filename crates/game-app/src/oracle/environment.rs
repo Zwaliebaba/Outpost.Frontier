@@ -383,6 +383,28 @@ pub fn space_camera_line(
     j.finish()
 }
 
+/// The port-only `piecemodel` record (PT48): a piece split off an object
+/// as the scene makes its entry: the piece's registration, its owner's world
+/// object and part, whether the owner is still registered, its entry was
+/// found and has a model, whether the part detached, and the LOD pick
+/// (`arch`: the archetype's).
+#[must_use]
+pub fn piece_model_line(frame: u32, note: &crate::space_scene::PieceNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "piecemodel")
+        .uint("key", note.key)
+        .str("owner", &format!("{:x}", note.owner))
+        .uint("part", note.part)
+        .bool("registered", note.owner_registered)
+        .bool("entry", note.owner_entry)
+        .bool("owner_model", note.owner_model)
+        .bool("detached", note.detached)
+        .bool("arch", note.arch_pick)
+        .str("lod", &format!("{:08x}", note.lod));
+    j.finish()
+}
+
 /// The `spaceobj` record of an object the scene's object pass looked at
 /// (`OracleOnEnqueue`): its id and kind, position, distance from the
 /// camera, whether it is drawn, the render distance (-1: the port keeps
