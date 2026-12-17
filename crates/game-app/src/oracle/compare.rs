@@ -16,7 +16,7 @@
 //! - `tree.jsonl`: every line of every dump, `rtti` masked (the C++ type
 //!   names, O53 (4)); without a renderer, the dump heads' `shot`
 //!   ([`exe_tree_records`] keeps it);
-//!   for the port's own client, [`PORT_RUN`]'s nodes (none at present). The text
+//!   for the port's own client, [`PORT_RUN`]'s nodes (D1111). The text
 //!   windows' font-dependent heights (the `h` of `tw` and `tc`) are masked
 //!   only for a test run without the client's fonts, never in CI.
 
@@ -120,11 +120,20 @@ impl NodeMask {
 }
 
 /// The nodes the port's own client may show differently on
-/// `menu_walk.txt`: none. D1111's masks of the Options page (the controls
-/// tab's key names, the gamma row and the video mode's text, which the
-/// port's preferences window reads from its own machine) were dropped for
-/// CI's comparison to judge those nodes against the C++ client's.
-pub const PORT_RUN: &[NodeMask] = &[];
+/// `menu_walk.txt`: the video mode's text on the Options page's video tab
+/// (dumps 8 and 9), whose colour depth shows with 17 MB or more of video
+/// memory, which the port reads from the adapter's dedicated memory and the
+/// C++ client's renderer from DirectDraw (D1111; CI run 50023325103). The
+/// controls tab's key names and the gamma row are compared.
+pub const PORT_RUN: &[NodeMask] = &[
+    // D1111: the video mode's text, with the depth by the video memory.
+    NodeMask {
+        row: "D1111",
+        dumps: &[8, 9],
+        names: &["video_mode_text"],
+        fields: &["text"],
+    },
+];
 
 /// A bounded tolerance on an exact field (decision O53 (4)): a permanent
 /// divergence row may let `field` of the object `object` of the nodes
@@ -438,9 +447,12 @@ mod tests {
     }];
 
     #[test]
-    fn the_port_run_has_no_tolerance_and_no_mask() {
+    fn the_port_run_has_no_tolerance_and_only_the_video_mode_mask() {
         assert!(PORT_RUN_TOLERANCES.is_empty());
-        assert!(PORT_RUN.is_empty());
+        assert_eq!(PORT_RUN.len(), 1);
+        assert_eq!(PORT_RUN[0].row, "D1111");
+        assert_eq!(PORT_RUN[0].names, ["video_mode_text"]);
+        assert_eq!(PORT_RUN[0].fields, ["text"]);
     }
 
     #[test]

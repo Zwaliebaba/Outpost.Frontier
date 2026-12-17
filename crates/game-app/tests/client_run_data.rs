@@ -7,8 +7,8 @@
 //! What is compared is `game_app::oracle::compare`'s: in `session.jsonl`
 //! the screen changes, the dumps, the waits and the script lines' results,
 //! without the `start` record's paths; in `tree.jsonl` every line of every
-//! dump without `rtti` (and `compare::PORT_RUN`'s nodes, none at
-//! present: D1111's masks of the Options page were dropped). The
+//! dump without `rtti` and the Options page's video mode text, whose
+//! depth follows the machine's video memory (D1111, `compare::PORT_RUN`). The
 //! screenshots' names are compared: the port takes them. Each
 //! file's line gives the fields each mask hid, by divergence row. The text
 //! windows' heights are compared: the port's run has the client's fonts.
