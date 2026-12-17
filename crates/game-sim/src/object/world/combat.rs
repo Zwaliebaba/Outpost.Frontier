@@ -2362,10 +2362,15 @@ impl World {
             .objects_in(system)
             .into_iter()
             .filter(|h| Some(*h) != skip)
+            // A root that is no `CSimple` (`(ObjectClass & 3) != 3`: a
+            // plain object, a piece of debris, a dynamic asteroid or an
+            // equipment body) is not pushed (PT48).
             .filter(|h| {
-                self.objects
-                    .get(*h)
-                    .is_some_and(|o| o.simple.owner_player == 0 && o.physical.body.is_some())
+                self.objects.get(*h).is_some_and(|o| {
+                    o.kind.is(crate::object::class::SIMPLE)
+                        && o.simple.owner_player == 0
+                        && o.physical.body.is_some()
+                })
             })
             .collect();
         for h in pushed {

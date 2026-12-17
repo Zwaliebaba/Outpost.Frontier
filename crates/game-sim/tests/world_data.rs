@@ -2406,3 +2406,57 @@ fn an_innards_debris_object_takes_its_models_surface() {
         assert!(radius > 1.0, "{}: {radius}", String::from_utf8_lossy(name));
     }
 }
+
+/// PT48: `StarSystem::explode`'s impulse pass pushes only a `CSimple`
+/// root (`(ObjectClass & 3) == 3`). ng1's domes light `freeport7_dome_fuse2`,
+/// whose `[impulse]` (40000 at `HpDome`) the port's server set off on the
+/// dome's separated groups, plain objects of mass 10, flinging them to the
+/// 990 speed cap where the C++'s keep their 170 from `child_impulse`.
+#[test]
+fn a_blasts_impulse_skips_a_plain_object() {
+    use game_sim::object::damage::{Blast, CAUSE_GUN};
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to push");
+        return;
+    };
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let at = Vector::new(4118.0, 1000.0, -21000.0);
+    let dome = world
+        .spawn_solar(
+            system,
+            &SolarSpawn {
+                archetype: create_id(b"freeport7_space_dome"),
+                nickname: create_id(b"pt48_dome"),
+                position: at,
+                destructible: true,
+                hit_pts: -1.0,
+                ..SolarSpawn::default()
+            },
+        )
+        .expect("the dome");
+    let piece = world.collect_shatter_pieces(dome, 1)[0];
+    let group = world.collision_group(dome);
+    world.build_piece_sphere(piece, &group);
+    assert!(world.body(piece).is_some(), "the piece has a body");
+    let ship = fighter(&mut world, system, Vector::new(4118.0, 1000.0, -20800.0));
+    let centre = world.get(piece).unwrap().engine.position;
+    let blast = Blast {
+        position: Vector::new(centre.x, centre.y - 10.0, centre.z),
+        radius: 1000.0,
+        hull_damage: 0.0,
+        energy_damage: 0.0,
+    };
+    world.explode_caused(system, &blast, CAUSE_GUN, 0, None, 40000.0);
+    world.step(system, 1.0 / 30.0);
+    let speed = |v: Vector| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    assert!(
+        speed(world.velocity(piece)) < 1.0,
+        "the piece is not pushed"
+    );
+    assert!(speed(world.velocity(ship)) > 1.0, "the ship is");
+}
