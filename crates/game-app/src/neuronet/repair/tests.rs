@@ -148,7 +148,7 @@ fn the_cancel_button_and_property_0x4e_close_the_window() {
         .and_then(|w| w.cancel_button)
         .expect("the cancel button");
     let ok = ui.widget::<NnRepair>(id).and_then(|w| w.ok_button);
-    // The OK button repairs nothing yet (D1140) and leaves the window.
+    // The OK button leaves the window open.
     if let Some(ok) = ok {
         ui.property(
             id,
@@ -174,4 +174,126 @@ fn the_cancel_button_and_property_0x4e_close_the_window() {
     let id = open(&mut ui).expect("the window again");
     ui.property(id, Property::Other(0x4e, 0, 0));
     assert!(!ui.contains(id), "closed from outside");
+}
+
+/// The OK button pays for the checked rows and asks for their repair (the
+/// hull, the group and the item by id) with the "repair_complete" voice;
+/// more than the credits asks only for the voice.
+#[test]
+fn the_ok_button_orders_the_checked_repairs() {
+    let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+    register(&mut ui.factory);
+    let id = open(&mut ui).expect("the window");
+    let input = RepairInput {
+        credits: 10_000,
+        health: 0.5,
+        ship_hit_points: Some(1000.0),
+        repair_scale: 0.33,
+        collision_groups: vec![group(3, 0.5)],
+        equipment: vec![equipment(7, 0.5, 4)],
+        ..RepairInput::default()
+    };
+    set_input(&mut ui, id, input.clone());
+    ui.update_all(1.0 / 30.0);
+    let (ok, total) = {
+        let w = ui.widget::<NnRepair>(id).unwrap();
+        (w.ok_button.expect("the OK button"), w.selected_total())
+    };
+    let click = |ui: &mut Ui| {
+        ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: ok,
+                value: 0,
+            },
+        );
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                asked.push(*r);
+            }
+        });
+        asked
+    };
+    let voice =
+        crate::client::ClientRequest::NnVoice(neuron_core::id::create_id(b"repair_complete"));
+    assert_eq!(
+        click(&mut ui),
+        [
+            crate::client::ClientRequest::Repair(RepairOrder {
+                total,
+                hull: true,
+                groups: vec![3],
+                equipment: vec![7],
+            }),
+            voice.clone(),
+        ]
+    );
+    set_input(
+        &mut ui,
+        id,
+        RepairInput {
+            credits: total - 1,
+            ..input
+        },
+    );
+    ui.update_all(1.0 / 30.0);
+    assert_eq!(click(&mut ui), [voice]);
+}
+
+/// `DoRepair`'s calls: the total paid, the hull, then each list with the
+/// ordered ids at full health; an untouched list is not sent.
+#[test]
+fn the_repair_order_becomes_the_server_calls() {
+    use game_sim::protocol::ClientMessage;
+    use game_sim::protocol::to_server::{ReqChangeCash, ReqEquipment, ReqHullStatus};
+    let groups = vec![CollisionGroup { id: 3, health: 0.5 }];
+    let records = vec![
+        EquipRecord {
+            id: 7,
+            health: 0.25,
+            ..EquipRecord::default()
+        },
+        EquipRecord {
+            id: 8,
+            health: 0.5,
+            ..EquipRecord::default()
+        },
+    ];
+    let order = RepairOrder {
+        total: 120,
+        hull: true,
+        groups: Vec::new(),
+        equipment: vec![7],
+    };
+    let mut fixed = records.clone();
+    fixed[0].health = 1.0;
+    assert_eq!(
+        repair_messages(&order, &groups, &records),
+        [
+            ClientMessage::ReqChangeCash(ReqChangeCash { value: -120 }),
+            ClientMessage::ReqHullStatus(ReqHullStatus { value: 1.0 }),
+            ClientMessage::ReqEquipment(ReqEquipment { records: fixed }),
+        ]
+    );
+}
+
+/// Out of a base the window takes itself apart at its update.
+#[test]
+fn out_of_a_base_the_window_closes() {
+    let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+    register(&mut ui.factory);
+    let id = open(&mut ui).expect("the window");
+    ui.update_all(1.0 / 30.0);
+    assert!(ui.contains(id), "docked by default");
+    refresh_input(
+        &mut ui,
+        &RepairInput {
+            docked: false,
+            ..RepairInput::default()
+        },
+    );
+    ui.update_all(1.0 / 30.0);
+    assert!(!ui.contains(id));
 }

@@ -96,6 +96,9 @@ pub struct PanelInputs {
     pub story_star: story_star::StoryStarInput,
     pub player_info: player_info::PlayerInfoInput,
     pub help: help::HelpInput,
+    /// The repair window's (`NN_Repair`, opened by the navigation bar's
+    /// repair tab).
+    pub repair: repair::RepairInput,
 }
 
 /// The bar's [`main_button::PanelMaker`] over shared [`PanelInputs`], which

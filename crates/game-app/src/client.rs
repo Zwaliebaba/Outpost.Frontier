@@ -1129,6 +1129,30 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        // The repair window reads the player's state each frame.
+        let repair = match (self.link.as_ref(), self.session.as_deref()) {
+            (Some(link), Some(session)) => {
+                let player = &link.receiver.player;
+                let selected = link.receiver.login.selected.as_ref();
+                crate::neuronet::repair::repair_input(
+                    session.world_ref().data(),
+                    self.location.market(base_id),
+                    base_id,
+                    player.ship_arch,
+                    player.credits,
+                    selected.map_or(0.0, |r| r.hull_status),
+                    selected.map_or(&[][..], |r| &r.collision_groups),
+                    &player.equipment,
+                    (player.equip_generation, player.collision_generation),
+                )
+            }
+            _ => crate::neuronet::repair::RepairInput {
+                docked,
+                ..crate::neuronet::repair::RepairInput::default()
+            },
+        };
+        crate::neuronet::repair::refresh_input(ui, &repair);
+        self.panel_inputs.borrow_mut().repair = repair;
         // In space, the ship's target's id for the map's blink.
         self.panel_inputs.borrow_mut().navmap.target_id = if docked {
             0
@@ -1524,6 +1548,9 @@ pub enum ClientRequest {
     /// ([`crate::neuronet::inventory::set_ship_package`]) in the frame's
     /// model step.
     ShipPackage { window: NodeId, good_id: u32 },
+    /// The repair window's `DoRepair`: the order's server calls over the
+    /// player's lists ([`crate::neuronet::repair::repair_messages`]).
+    Repair(crate::neuronet::repair::RepairOrder),
     /// An inventory window's card texts for an archetype in ship or item
     /// mode (`ShowInfoCard`'s reads of the archetype, the good, its stats
     /// and a commodity's trade report over the visit map), handed back
@@ -2097,6 +2124,25 @@ impl RequestParts<'_> {
                 }
                 self.nn_voice_requests
                     .push((neuron_core::id::create_id(b"ship_purchase_complete"), false));
+            }
+            ClientRequest::Repair(order) => {
+                if let Some(link) = self.link.as_mut() {
+                    let groups = link
+                        .receiver
+                        .login
+                        .selected
+                        .as_ref()
+                        .map(|r| r.collision_groups.clone())
+                        .unwrap_or_default();
+                    let messages = crate::neuronet::repair::repair_messages(
+                        &order,
+                        &groups,
+                        &link.receiver.player.equipment,
+                    );
+                    for message in messages {
+                        link.send(ToServer::Client(message));
+                    }
+                }
             }
             ClientRequest::NnVoice(voice) => self.nn_voice_requests.push((voice, false)),
             ClientRequest::RequestRankRefresh => {
