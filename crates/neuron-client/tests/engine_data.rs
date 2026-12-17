@@ -2329,3 +2329,94 @@ fn a_character_bodys_parts_are_found_by_name() {
         );
     }
 }
+
+/// P6.8 (D1115): a body an interface control draws (the comm's talking
+/// head) is left out of the frame's deformable pass and drawn by the
+/// control through [`DrawHost::draw_deformable`] in the interface pass, its
+/// camera the control's.
+#[test]
+fn an_interface_body_draws_in_the_interface_pass() {
+    use neuron_client::engine::DeformableId;
+    use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Ui, VISIBLE, Widget};
+    let data = outdir().join("data");
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(outdir().join("NeuronComponents.ini")),
+        fs::read(outdir().join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir/ has no data: nothing to load");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let meshes = [
+        Some(b"CHARACTERS\\BODIES\\br_bartender_body.dfm".to_vec()),
+        None,
+        None,
+        None,
+    ];
+    let _ = engine.load_archive(b"CHARACTERS\\BODIES\\br_bartender_body.dfm");
+    let body = engine
+        .create_character_deformable(&meshes, false)
+        .expect("the character body")
+        .id;
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(report.deformables, 1, "the frame draws an owner's body");
+
+    /// Draws its body through its own camera, looking at it from 3 away.
+    struct Portrait {
+        body: DeformableId,
+        drawn: bool,
+    }
+    impl Widget for Portrait {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn draw(&mut self, ui: &mut Ui, _id: NodeId, host: &mut dyn DrawHost) {
+            let mut camera = neuron_client::ui::camera::Camera::new(ui.camera.surface);
+            camera.set_viewport([100, 100, 399, 399]);
+            camera.set_near_far(0.5, 50.0);
+            camera.set_half_fov_x(35.0);
+            camera.set_world(
+                neuron_core::math::Matrix::IDENTITY,
+                neuron_core::math::Vector::new(0.0, 1.0, 3.0),
+            );
+            host.draw_deformable(self.body, &camera);
+            self.drawn = true;
+        }
+    }
+    engine.instances().set_deformable_ui(body, true);
+    let ui = engine.ui_mut().expect("the UI manager");
+    let node = ui.alloc(Some(Box::new(Portrait { body, drawn: false })));
+    ui.base_create(node, None);
+    ui.register(node);
+    ui.node_mut(node).expect("the node").flags |= ACTIVE | VISIBLE;
+    let before = engine.device().backend.draws.len();
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    let draws = engine.device().backend.draws.len() - before;
+    assert_eq!(
+        report.deformables, 0,
+        "the frame leaves the interface's body"
+    );
+    let ui = engine.ui_mut().expect("the UI manager");
+    assert!(
+        ui.widget::<Portrait>(node).is_some_and(|p| p.drawn),
+        "the control drew"
+    );
+    assert!(draws > 0, "the body's parts draw in the interface pass");
+    // Unmarked, the frame draws it again.
+    engine.instances().set_deformable_ui(body, false);
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(report.deformables, 1);
+}
