@@ -90,6 +90,23 @@ pub struct DynastNote {
     pub spawn: bool,
     pub dt: f32,
     pub rocks: Vec<Option<RockNote>>,
+    /// The port-only `dyncontact` trace (neb1 f296): each slot's collision
+    /// radius (`upper_limit_radius`, -1 for an empty slot) and the contacts
+    /// the last physics step listed for the rocks.
+    pub radii: Vec<f32>,
+    pub contacts: Vec<ContactNote>,
+}
+
+/// One contact of a rock for the port-only `dyncontact` trace: the slot,
+/// the other object's key, the point, the normal (toward the first object)
+/// and the relative velocity at the contact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactNote {
+    pub slot: usize,
+    pub other: u64,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub relative: [f32; 3],
 }
 
 /// One rock in a [`DynastNote`]: its flags, position and velocity.
@@ -238,7 +255,10 @@ impl DynamicAsteroidManager {
                     })
                 })
                 .collect(),
+            radii: Vec::new(),
+            contacts: Vec::new(),
         });
+        self.trace_contacts(world);
         let radius = f64::from(self.params.placement_radius);
         let radius_sq = radius * radius;
         let far_sq = f64::from(FAR_FACTOR) * radius_sq;
@@ -334,6 +354,50 @@ impl DynamicAsteroidManager {
                 rock.active = true;
             }
             self.any_visible = true;
+        }
+    }
+
+    /// The port-only `dyncontact` trace: each slot's collision radius and
+    /// the contacts of the last physics step that name a rock.
+    fn trace_contacts(&mut self, world: &World) {
+        let Some(note) = self.note.as_mut() else {
+            return;
+        };
+        let slots = self.slots.as_deref().unwrap_or_default();
+        for (slot, rock) in slots.iter().enumerate() {
+            let Some(rock) = rock else {
+                note.radii.push(-1.0);
+                continue;
+            };
+            let Some((system, body)) = world.body(rock.handle) else {
+                note.radii.push(-1.0);
+                continue;
+            };
+            let Some(physics) = world.physics(system) else {
+                note.radii.push(-1.0);
+                continue;
+            };
+            note.radii
+                .push(physics.core(body).map_or(-1.0, |c| c.upper_limit_radius));
+            let key = rock.handle.to_key();
+            for ev in physics.collisions() {
+                let (other, sign) = if ev.object_a == key {
+                    (ev.object_b, 1.0)
+                } else if ev.object_b == key {
+                    (ev.object_a, -1.0)
+                } else {
+                    continue;
+                };
+                let n = ev.surface_normal;
+                let v = ev.relative_velocity;
+                note.contacts.push(ContactNote {
+                    slot,
+                    other,
+                    point: [ev.point.x, ev.point.y, ev.point.z],
+                    normal: [n.x * sign, n.y * sign, n.z * sign],
+                    relative: [v.x * sign, v.y * sign, v.z * sign],
+                });
+            }
         }
     }
 
