@@ -1737,8 +1737,10 @@ void NebulaDrawCloudsPanels(FNebulaEffect* Nebula, void* Camera)
     int OracleIndex = 0; // Oracle instrumentation (D1724)
     for (FNebulaCloudsListNode* N = Sentinel->Next; N != Sentinel; N = N->Next)
     {
+        int const OracleDrawnBefore = G_CloudsPuffsDrawn; // Oracle instrumentation (D1724)
         TexturePanelDrawClouds(N->Clouds, Camera, Nebula->ExclusionMgr);
-        OracleOnNebulaClouds(Nebula, N->Clouds, OracleIndex++); // Oracle instrumentation (D1724)
+        OracleOnNebulaClouds(Nebula, N->Clouds, OracleIndex++,
+                             G_CloudsPuffsDrawn - OracleDrawnBefore); // Oracle instrumentation (D1724)
     }
 
     // MaterialBatcher (1, 1); RS 0x16 = 2; RS 0x89 = 1; RS 0x8b restored;

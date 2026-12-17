@@ -738,8 +738,8 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
 /// (enclosure 1 or 2), each of its `[Clouds]`' `TexturePanelDrawClouds`
 /// head: placed afresh on the camera's cut (`RegenExcluded`, from the
 /// shared `rand`), then the shown puffs' depth keys, which the next update
-/// sorts by. The puffs are not drawn (D1724); the oracle's `clouds` record
-/// follows each. `cut` is the camera's cut as the draw began.
+/// sorts by, and the puffs' quads for the backdrop pass after the bands;
+/// the oracle's `clouds` record follows each. `cut` is the camera's cut as the draw began.
 pub fn draw_clouds(
     app: &mut SpaceApp,
     models: &mut dyn crate::space_scene::SceneModels,
@@ -763,25 +763,38 @@ pub fn draw_clouds(
         return;
     };
     let zone_id = n.zone.nickname;
+    let mut fans = Vec::new();
     for (i, c) in n.clouds.iter_mut().enumerate() {
-        // `+0x28`, the first `puff_shape` the shape database found.
-        let has_shape = c
+        // Each `puff_shape` as the shared shape database finds it (`+0x28`,
+        // a name not found keeping its slot).
+        let shapes: Vec<Option<crate::environment::clouds::PuffShape>> = c
             .params
             .puff_shapes
             .iter()
-            .any(|s| models.nebula_shape(s).is_some());
-        c.draw_keys(
+            .map(|s| {
+                models
+                    .nebula_shape(s)
+                    .map(|s| crate::environment::clouds::PuffShape {
+                        texture: s.texture,
+                        uv: s.uv,
+                        has_alpha: s.has_alpha,
+                    })
+            })
+            .collect();
+        let quads = c.draw(
             &transform,
             cut,
-            has_shape,
+            &shapes,
             &n.zone,
             n.exclusions.as_ref(),
             rand,
         );
+        fans.extend(crate::environment::clouds::fans(&quads, &transform));
         if let Some(notes) = app.effects.cloud_notes.as_mut() {
-            notes.push(c.note(zone_id, i));
+            notes.push(c.note(zone_id, i, quads.len()));
         }
     }
+    app.effects.billboard_fans.extend(fans);
 }
 
 /// `G_SpaceColor`'s initial value.
