@@ -1856,6 +1856,51 @@ fn deactivating_the_space_camera_drops_the_letterbox() {
     assert!(!cinema.letterbox.visible());
 }
 
+/// The pause menu's input: docked with no sequence the save row shows
+/// (rows 1 to 5); a letterboxed sequence that may not be skipped
+/// (`CanSkipAll` false) takes it off, as `NN_Pause::Create` reads
+/// `G_GfScriptManager.CanSkipAll()`; out of a base there is none either.
+#[test]
+fn the_pause_menu_reads_whether_the_bases_scripts_can_be_skipped() {
+    use crate::neuronet::pause::row_actions;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        let input = cx.core.pause_input();
+        assert!(input.docked && input.can_skip_scripts && input.single_player);
+        assert_eq!(row_actions(input), [1, 2, 3, 4, 5]);
+        let sequences = &mut cx.core.location_parts.sequences;
+        let id = sequences.create_sequence(None, false);
+        sequences.sequence_mut(id).expect("the sequence").field_15 = false;
+        let input = cx.core.pause_input();
+        assert!(!input.can_skip_scripts);
+        assert_eq!(row_actions(input), [1, 3, 4, 5, 0]);
+        cx.core.location.current_base = 0;
+        assert!(!cx.core.pause_input().docked);
+    });
+}
+
+/// Without the oracle mode the frame still refreshes `NnPauseOpen`'s gates
+/// and the menu's input, so `USER_PAUSE` from the keys opens the pause
+/// menu in the shipped client (they were refreshed only in the oracle's
+/// frame, after its early return).
+#[test]
+fn the_pause_gates_are_refreshed_without_the_oracle() {
+    use crate::frame::FrameHost;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        cx.core.oracle = None;
+        cx.core.events.borrow_mut().main.pause_gates_open = false;
+        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        cx.oracle_frame_tick(None);
+        let main = cx.core.events.borrow().main;
+        assert!(main.pause_gates_open, "the gates read this frame");
+        assert!(main.pause.docked);
+    });
+}
+
 /// `NavMapRequestFocus(id, 1)`: the zones are walked system by system in
 /// the universe's order; the first zone with the id gives its system and
 /// position, and an id no zone has gives nothing.
