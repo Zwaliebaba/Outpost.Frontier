@@ -107,7 +107,7 @@ pub fn vector_angle(x: f32, y: f32) -> f32 {
 }
 
 /// `HudMatrixRotateRows01(m, angle)`: rows 0 and 1 rotated by `angle`.
-pub(super) fn rotate_rows_01(m: &mut Matrix, angle: f32) {
+pub(crate) fn rotate_rows_01(m: &mut Matrix, angle: f32) {
     let (c, s) = (f64::from(angle).cos(), f64::from(angle).sin());
     for col in 0..3 {
         let (a, b) = (f64::from(m.m[0][col]), f64::from(m.m[1][col]));
@@ -117,7 +117,7 @@ pub(super) fn rotate_rows_01(m: &mut Matrix, angle: f32) {
 }
 
 /// `HudMatrixRotateRows12(m, angle)`: rows 1 and 2 rotated by `angle`.
-pub(super) fn rotate_rows_12(m: &mut Matrix, angle: f32) {
+pub(crate) fn rotate_rows_12(m: &mut Matrix, angle: f32) {
     let (c, s) = (f64::from(angle).cos(), f64::from(angle).sin());
     for col in 0..3 {
         let (a, b) = (f64::from(m.m[1][col]), f64::from(m.m[2][col]));
@@ -127,7 +127,7 @@ pub(super) fn rotate_rows_12(m: &mut Matrix, angle: f32) {
 }
 
 /// `HudMatrixRotationY(m, angle)`.
-fn rotation_y(angle: f32) -> Matrix {
+pub(crate) fn rotation_y(angle: f32) -> Matrix {
     let (c, s) = (f64::from(angle).cos(), f64::from(angle).sin());
     Matrix {
         m: [
