@@ -1563,6 +1563,11 @@ pub struct SpaceApp {
     /// What the cockpit cameras read of the player's cockpit file
     /// (`SpaceCameraLoadCockpit`).
     pub cockpit: crate::cockpit_load::Cockpit,
+    /// The turret camera's angles and rates, shared with its event face.
+    pub turret: crate::space_camera_turret::SharedTurret,
+    /// What the turret camera read of the client at the last update, for
+    /// its attach.
+    pub turret_input: crate::space_camera_turret::TurretInput,
     /// `GetFadeDuration`: the fade's duration as the client last had it,
     /// which the docking camera's sequence reads.
     pub fade_duration: f32,
@@ -1695,6 +1700,8 @@ impl SpaceApp {
             docking: crate::space_camera_docking::DockingCamera::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
             cockpit: crate::cockpit_load::Cockpit::default(),
+            turret: crate::space_camera_turret::SharedTurret::default(),
+            turret_input: crate::space_camera_turret::TurretInput::default(),
             fade_duration: 1.0,
             script_latch: false,
             space_ready: false,
@@ -1721,7 +1728,10 @@ impl SpaceApp {
         // which it clears (the chase and cockpit cameras' shake).
         let hits = if matches!(
             mode,
-            SpaceCameraMode::ThirdPerson | SpaceCameraMode::FirstPerson | SpaceCameraMode::Rearview
+            SpaceCameraMode::ThirdPerson
+                | SpaceCameraMode::FirstPerson
+                | SpaceCameraMode::Rearview
+                | SpaceCameraMode::Turret
         ) {
             self.cameras
                 .camera_mut(mode)
@@ -1752,6 +1762,23 @@ impl SpaceApp {
             let cam = self.cameras.camera_mut(mode);
             self.first_person
                 .update(cam, &mut cx, dt, self.cockpit_option);
+        } else if mode == SpaceCameraMode::Turret {
+            let mut cx = ChaseCx {
+                world,
+                ships: &self.ship_cameras,
+                shake: &mut self.shake,
+                rand: &mut self.rand,
+                hits,
+            };
+            let cam = self.cameras.camera_mut(mode);
+            crate::space_camera_turret::update(
+                &mut self.turret.borrow_mut(),
+                &self.cockpit.turret,
+                cam,
+                &mut cx,
+                dt,
+                self.turret_input,
+            );
         } else if mode == SpaceCameraMode::Rearview {
             let mut cx = ChaseCx {
                 world,
@@ -1949,6 +1976,23 @@ impl SpaceApp {
         } else if mode == SpaceCameraMode::FirstPerson {
             let cam = self.cameras.camera_mut(mode);
             self.first_person.attach(cam, world, object);
+        } else if mode == SpaceCameraMode::Turret {
+            let mut cx = ChaseCx {
+                world,
+                ships: &self.ship_cameras,
+                shake: &mut self.shake,
+                rand: &mut self.rand,
+                hits: ShakeHits::default(),
+            };
+            let cam = self.cameras.camera_mut(mode);
+            crate::space_camera_turret::attach(
+                &mut self.turret.borrow_mut(),
+                &self.cockpit.turret,
+                cam,
+                &mut cx,
+                object,
+                self.turret_input,
+            );
         } else {
             self.cameras.camera_mut(mode).attach(object);
         }
@@ -2114,6 +2158,14 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
+        // What the turret camera reads of the client (its mouse aim).
+        app.turret_input = crate::space_camera_turret::TurretInput {
+            left_button: flight_frame.mouse_buttons & 1 == 1,
+            mouse_flight_locked: app.flight.is_locked(flight_frame),
+            frame_time: flight_frame.frame_time,
+            surface: flight_frame.surface,
+            cursor: flight_frame.cursor,
+        };
         // `UpdateSpaceDocking`, before the camera's update: the launch
         // arm, else the approach to a docking port, then the docking
         // flags' jump tracking.
