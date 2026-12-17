@@ -2471,6 +2471,7 @@ fn fly_probe_with(
             let mut now = || 0.0;
             let mut parts = game_app::client::RequestParts {
                 link: &mut cx.core.link,
+                knowledge_map: cx.core.knowledge_map.as_ref(),
                 session: &mut cx.core.session,
                 now: &mut now,
                 nn_screen_up: &mut cx.core.nn_screen_up,
