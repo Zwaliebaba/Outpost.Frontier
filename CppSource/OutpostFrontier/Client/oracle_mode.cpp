@@ -26,13 +26,18 @@
 //   dump [label]                       interface tree and screenshot now
 //   tree [label]                       interface tree only
 //   shot [label]                       screenshot only
-//   command <USER_NICKNAME>            dispatch the key-map command as a matching key press
+//   command <USER_NICKNAME> [down|up]  dispatch the key-map command as a matching key press
 //                                      would: the event record is filled from the command's
 //                                      first active binding (else its first binding), then
 //                                      HudDispatchCommand(id, 1) for key down when the
 //                                      command's state mask has keydown, and again for key up
 //                                      when it has keyup. The raw-key dispatch that comes
-//                                      first for a real key and the held-key list are skipped
+//                                      first for a real key and the held-key list are skipped.
+//                                      (PT81) "down" or "up" dispatches only that half, so a
+//                                      held key can span frames
+//   cursor <x> <y>                     (PT81) SetClientSoftwareCursor(x, y): the software cursor
+//                                      at that surface pixel; it stays there while the mouse
+//                                      does not move (mouse flight reads it)
 //   key <virtual key>                  post WM_KEYDOWN and WM_KEYUP for the key (decimal or
 //                                      0x hex) to the game window; the message pump routes
 //                                      them like a real key. Shift, Ctrl and Alt are read from
@@ -65,6 +70,17 @@
 //                                      run after the frame's lines. session.jsonl gets a "destroy"
 //                                      record with the number destroyed (-1 without a story
 //                                      mission, -2 without Content.dll or its export)
+//   shipview <id> [frames]             (PT10) one "shipview" record in ai.jsonl for the ship
+//                                      <id> (decimal or 0x hex; (PT81) "player" for
+//                                      GetPlayerShipId() as the line runs) as each of the next <frames>
+//                                      frames (default 1) begins: its position, orientation,
+//                                      velocities and the last steering and thrust it was given
+//   debrisview [frames]                (PT48) one "debrisview" record in ai.jsonl per object of
+//                                      the client's ObjDB kind 10 (debris, the plain objects),
+//                                      in link order, as each of the next <frames> frames
+//                                      (default 1) begins: its engine instance's position, the
+//                                      object's position, orientation and velocity, and its
+//                                      body's damping
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -84,7 +100,8 @@
 //   iclient.jsonl  every IClient / IChatClient call (oracle_iclient_args.h)
 //   server.jsonl   the in-process server's clock (pub::GetRwTime) at the start of each frame
 //   effects.jsonl  the fire command's records and the bolts CliLauncherFireProjectiles makes
-//   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change
+//   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change;
+//                  the shipview command's records
 //   shot_NNNN_<label>.bmp  screenshots, NNNN counting from 0001
 //
 // design/reference-build.md section 8 has every record layout.
@@ -122,6 +139,8 @@
 #include "client_gameobj.h"        // FClientEquippedObj (the fire command)
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
 #include "common_cobject.h"        // CEqObj (the fire command)
+#include "common_physys.h"         // PhySys::GetAngularVelocityOS (the shipview records)
+#include "oracle_sim_hooks.h"       // OracleSimCoreOf, OracleSimReadCore, OracleSimReadEnv (shipview)
 #include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
 #include "player_behavior.h"       // GetPlayerObjRW (the fire command)
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
@@ -234,6 +253,18 @@ namespace
         // Oracle instrumentation (PT10, destroy): the `destroy` lines' labels, in order, for
         // OracleDestroyPending after the frame's lines.
         std::vector<std::string> PendingDestroys;
+        // Oracle instrumentation (PT10, shipview): each watched ship's id and the last frame
+        // whose start records it.
+        std::map<unsigned, unsigned> ShipViews;
+        // Oracle instrumentation (PT48, debrisview): the last frame whose start records the
+        // kind-10 objects, 0 for none.
+        unsigned DebrisViewUntil;
+        // Oracle instrumentation (PT10, psitrace): the first and last frame whose physics the
+        // psiunit records cover (0 for none), and the next record's number in its frame.
+        unsigned PsiFrom;
+        unsigned PsiUntil;
+        unsigned PsiN;
+        unsigned PsiNFrame;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -254,6 +285,10 @@ namespace
     };
 
     FOracleState G;
+
+    // The psitrace command's OnSimUnitPsi (defined with the other per-frame records).
+    void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
+                                  int Phase, bool bMovementCheck);
 
     // A node of a flattened Win3D tree: pre-order, roots in registry order.
     struct FNode
@@ -1029,8 +1064,19 @@ namespace
         return true;
     }
 
-    bool DoCommand(std::string const& Nickname, std::string* Note)
+    bool DoCommand(std::string const& Line, std::string* Note)
     {
+        // Oracle instrumentation (PT81): "down" or "up" after the nickname keeps only that
+        // half, so a held key (the throttle's 0x43) can span frames.
+        std::string Half;
+        std::string const Nickname = FirstWord(Line, &Half);
+        bool const bOnlyDown = Half == "down";
+        bool const bOnlyUp = Half == "up";
+        if (!Half.empty() && !bOnlyDown && !bOnlyUp)
+        {
+            *Note = "usage: command <USER_NICKNAME> [down|up]";
+            return false;
+        }
         unsigned const Id = KeyMapGetActionNicknameId(Nickname.c_str());
         if (Id == 0)
         {
@@ -1055,7 +1101,7 @@ namespace
         FHudCmdRecord* const Record = HudCommandRecord();
         int Down = -1;
         int Up = -1;
-        if ((Mask & kKeyCmdStateKeyDown) != 0)
+        if ((Mask & kKeyCmdStateKeyDown) != 0 && !bOnlyUp)
         {
             memset(Record, 0, sizeof(*Record));
             Record->Key = static_cast<unsigned>(Binding.VirtualKey);
@@ -1065,7 +1111,7 @@ namespace
             Record->Byte18 = 1;
             Down = HudDispatchCommand(Id, 1) != 0 ? 1 : 0;
         }
-        if ((Mask & kKeyCmdStateKeyUp) != 0)
+        if ((Mask & kKeyCmdStateKeyUp) != 0 && !bOnlyDown)
         {
             memset(Record, 0, sizeof(*Record));
             Record->Key = static_cast<unsigned>(Binding.VirtualKey);
@@ -1308,6 +1354,24 @@ namespace
         }
         if (Command == "command")
             return DoCommand(Rest, Note);
+        // Oracle instrumentation (PT81): the software cursor put at a surface pixel.
+        if (Command == "cursor")
+        {
+            std::string YText;
+            std::string const XText = FirstWord(Rest, &YText);
+            unsigned X = 0;
+            unsigned Y = 0;
+            if (!ParseUnsigned(XText, &X) || !ParseUnsigned(Trim(YText), &Y))
+            {
+                *Note = "usage: cursor <x> <y>";
+                return false;
+            }
+            SetClientSoftwareCursor(static_cast<int>(X), static_cast<int>(Y));
+            char Text[48];
+            sprintf(Text, "cursor=%u,%u", X, Y);
+            *Note = Text;
+            return true;
+        }
         if (Command == "key")
             return DoKey(Rest, Note);
         if (Command == "fire")
@@ -1323,6 +1387,63 @@ namespace
                 return false;
             }
             G.PendingDestroys.push_back(Rest);
+            return true;
+        }
+        // Oracle instrumentation (PT10, shipview): the ship is recorded from the next frame on.
+        if (Command == "shipview")
+        {
+            std::string::size_type const Gap = Rest.find(' ');
+            std::string const IdText = Rest.substr(0, Gap);
+            std::string FramesText;
+            if (Gap != std::string::npos)
+                FramesText = Rest.substr(Rest.find_first_not_of(' ', Gap) == std::string::npos
+                                             ? Rest.size()
+                                             : Rest.find_first_not_of(' ', Gap));
+            unsigned Id = 0;
+            unsigned Frames = 1;
+            // Oracle instrumentation (PT81): "player" is the player's ship as the line runs.
+            bool const bPlayer = IdText == "player";
+            if (bPlayer)
+                Id = GetPlayerShipId();
+            if ((!bPlayer && !ParseUnsigned(IdText, &Id)) ||
+                (!FramesText.empty() && !ParseUnsigned(FramesText, &Frames)))
+            {
+                *Note = "usage: shipview <id> [frames]";
+                return false;
+            }
+            G.ShipViews[Id] = G.Frame + Frames;
+            if (bPlayer)
+            {
+                char Text[32];
+                sprintf(Text, "id=%u", Id);
+                *Note = Text;
+            }
+            return true;
+        }
+        // Oracle instrumentation (PT10, psitrace): the next frames' simulation-unit PSIs.
+        if (Command == "psitrace")
+        {
+            unsigned Frames = 0;
+            if (!ParseUnsigned(Rest, &Frames))
+            {
+                *Note = "usage: psitrace <frames>";
+                return false;
+            }
+            G.PsiFrom = G.Frame + 1;
+            G.PsiUntil = G.Frame + Frames;
+            GOracleSimHooks.OnSimUnitPsi = OracleSimUnitPsi;
+            return true;
+        }
+        // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
+        if (Command == "debrisview")
+        {
+            unsigned Frames = 1;
+            if (!Rest.empty() && !ParseUnsigned(Rest, &Frames))
+            {
+                *Note = "usage: debrisview [frames]";
+                return false;
+            }
+            G.DebrisViewUntil = G.Frame + Frames;
             return true;
         }
         if (Command == "click")
@@ -2086,6 +2207,167 @@ namespace
         }
     }
 
+    // Oracle instrumentation (PT10, shipview): as a frame begins, after the ai records, one
+    // "shipview" record per watched ship of the client's ship bucket (1), in id order, into
+    // ai.jsonl: get_position, get_orientation (row order), get_velocity, the body's
+    // object-space angular velocity (PhySys::GetAngularVelocityOS, zero without a body), and
+    // what the ship was last told: get_throttle, get_axis_throttle, get_nudge_vec,
+    // get_strafe_dir and get_thrust_power. A watch past its last frame is dropped.
+    void OracleShipViews()
+    {
+        if (G.ShipViews.empty())
+            return;
+        int const Kind = 1;
+        for (std::map<unsigned, unsigned>::iterator It = G.ShipViews.begin(); It != G.ShipViews.end();)
+        {
+            if (G.Frame > It->second)
+            {
+                It = G.ShipViews.erase(It);
+                continue;
+            }
+            unsigned const Id = It->first;
+            ++It;
+            for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+            {
+                if (Go->get_id() != Id)
+                    continue;
+                CObject* const Object = Go->GetObject();
+                if (Object == nullptr || (static_cast<unsigned>(Object->ObjectClass) & 0x503u) != 0x503u)
+                    break;
+                CShip* const Ship = static_cast<CShip*>(Object);
+                Vector const Velocity = Ship->get_velocity();
+                Vector const Angular = Ship->BodyPtr != nullptr ? PhySys::GetAngularVelocityOS(Ship)
+                                                               : Vector{0.0f, 0.0f, 0.0f};
+                Vector const Nudge = Ship->get_nudge_vec();
+                FOracleJson J;
+                Head(J, "shipview");
+                J.Uint("id", Id);
+                J.FloatArray("pos", &Ship->get_position().x, 3);
+                J.FloatArray("orient", &Ship->get_orientation().E[0][0], 9);
+                J.FloatArray("vel", &Velocity.x, 3);
+                J.FloatArray("angvel_os", &Angular.x, 3);
+                J.Float("throttle", Ship->get_throttle());
+                J.FloatArray("axis_throttle", &Ship->get_axis_throttle().x, 3);
+                J.FloatArray("nudge", &Nudge.x, 3);
+                J.Int("strafe", static_cast<int>(Ship->get_strafe_dir()));
+                J.Float("thrust_power", Ship->get_thrust_power());
+                // The body's core: the low byte of its movement state (2 and up damps 0.1
+                // harder, IVP_Core::damp_velocities), and its environment's movement-check
+                // countdown and IVP_FastRandomFloat's seed (-1 and 0 without a core).
+                IVP_Core* const Core = OracleSimCoreOf(Ship);
+                FOracleSimCore CoreIn = {};
+                FOracleSimEnv EnvIn = {};
+                bool const bCore = OracleSimReadCore(Core, CoreIn);
+                OracleSimReadEnv(OracleSimEnvOfCore(Core), EnvIn);
+                J.Int("movement", bCore ? static_cast<int>(static_cast<signed char>(CoreIn.MovementState & 0xffu)) : -1);
+                J.Int("movement_check", bCore ? EnvIn.MovementCheck : -1);
+                J.Uint("ivp_seed", bCore ? EnvIn.IvpSeed : 0u);
+                OracleWriteRecord(kOracleAi, J.Finish());
+                break;
+            }
+        }
+    }
+
+    // Oracle instrumentation (PT48, debrisview): as a frame begins, after the shipview records,
+    // one "debrisview" record per object of ObjDB kind 10 in link order, into ai.jsonl: its
+    // engine instance (get_index) and that instance's position, the object's get_position,
+    // get_orientation (row order) and get_velocity, and its body's damping (the core's
+    // SpeedDamp and RotSpeedDamp, -1 without a body).
+    // Oracle instrumentation (PT10, psitrace): IVP_Simulation_Unit_Process_One_Psi_Step's
+    // OnSimUnitPsi. Phase 0 keeps the unit's core objects (the unit is only an identity at
+    // phase 1); phase 1 writes one "psiunit" record into ai.jsonl: its number in the frame,
+    // the objects' ids, whether the movement check came to the unit, the first core's movement
+    // byte (signed) and whether it is asleep (8 and up), then the environment's countdown and
+    // IVP_FastRandomFloat's seed after the unit.
+    std::vector<CObject*> GPsiObjects;
+    void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
+                                  int Phase, bool bMovementCheck)
+    {
+        if (G.PsiUntil == 0 || G.Frame < G.PsiFrom || G.Frame > G.PsiUntil)
+            return;
+        if (Phase == 0)
+        {
+            GPsiObjects.clear();
+            int const Count = OracleSimUnitCoreCount(Unit);
+            for (int I = 0; I < Count; ++I)
+            {
+                CObject* const Obj = OracleSimUnitCoreObject(Unit, I);
+                if (Obj != nullptr)
+                    GPsiObjects.push_back(Obj);
+            }
+            return;
+        }
+        if (G.PsiNFrame != G.Frame)
+        {
+            G.PsiNFrame = G.Frame;
+            G.PsiN = 0;
+        }
+        FOracleSimEnv EnvIn = {};
+        OracleSimReadEnv(Environment, EnvIn);
+        int Movement = -1;
+        FOracleSimCore CoreIn = {};
+        bool bCore = false;
+        if (!GPsiObjects.empty())
+        {
+            bCore = OracleSimReadCore(OracleSimCoreOf(GPsiObjects[0]), CoreIn);
+            if (bCore)
+                Movement = static_cast<signed char>(CoreIn.MovementState & 0xffu);
+        }
+        FOracleJson J;
+        Head(J, "psiunit");
+        J.Uint("n", G.PsiN++);
+        J.BeginArray("ids");
+        for (CObject* const Obj : GPsiObjects)
+            J.Uint(nullptr, static_cast<CSimple*>(Obj)->Id);
+        J.EndArray();
+        J.Bool("check", bMovementCheck);
+        J.Int("movement", Movement);
+        J.Bool("slept", Movement >= 8);
+        J.Int("count", EnvIn.MovementCheck);
+        J.Uint("seed", EnvIn.IvpSeed);
+        // The core's times of last motion and last long motion, the environment's time and
+        // the core's position, then the first object's class (a non-CSimple object's id above
+        // is not its id).
+        J.FloatArray("tlm", CoreIn.TimeOfLastMotion, 2);
+        J.FloatArray("tllm", CoreIn.TimeOfLastLongMotion, 2);
+        J.FloatArray("now", EnvIn.Time, 2);
+        J.FloatArray("pos", CoreIn.Pos, 3);
+        J.Int("class", GPsiObjects.empty() ? -1 : static_cast<int>(GPsiObjects[0]->ObjectClass));
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    void OracleDebrisViews()
+    {
+        if (G.DebrisViewUntil == 0 || G.Frame > G.DebrisViewUntil)
+            return;
+        int const Kind = 10;
+        for (FClientGameobj* Go = ClientObjDb_GetKindHead(&Kind); Go != nullptr; Go = Go->ListNext)
+        {
+            CObject* const Obj = Go->GetObject();
+            if (Obj == nullptr)
+                continue;
+            long const Inst = Go->get_index();
+            Vector const Velocity = Obj->get_velocity();
+            FOracleSimCore CoreIn = {};
+            bool const bCore = OracleSimReadCore(OracleSimCoreOf(Obj), CoreIn);
+            float const Damp[4] = {bCore ? CoreIn.SpeedDamp : -1.0f, bCore ? CoreIn.RotSpeedDamp[0] : -1.0f,
+                                   bCore ? CoreIn.RotSpeedDamp[1] : -1.0f, bCore ? CoreIn.RotSpeedDamp[2] : -1.0f};
+            FOracleJson J;
+            Head(J, "debrisview");
+            J.Int("inst", static_cast<int>(Inst));
+            if (Inst != -1)
+                J.FloatArray("ipos",
+                             NeuronRuntime::Engine->GetInstancePosition(
+                                 reinterpret_cast<void*>(static_cast<intptr_t>(Inst))),
+                             3);
+            J.FloatArray("pos", &Obj->get_position().x, 3);
+            J.FloatArray("orient", &Obj->get_orientation().E[0][0], 9);
+            J.FloatArray("vel", &Velocity.x, 3);
+            J.FloatArray("damp", Damp, 4);
+            OracleWriteRecord(kOracleAi, J.Finish());
+        }
+    }
+
     // The fade to black as a frame begins, when it changed (the owner's black screen after
     // the launch, #443): the level, the target and the colour, as the previous frames left
     // them, into session.jsonl.
@@ -2179,6 +2461,8 @@ void OracleFrameTick()
     OracleCruise();      // the player's cruise as the previous frames left it
     OracleBehavior();    // the player's behaviour manager as the previous frames left it
     OracleAi();          // every ship's behaviour manager (PT31)
+    OracleShipViews();   // the watched ships' flight (PT10)
+    OracleDebrisViews(); // the kind-10 objects (PT48)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;

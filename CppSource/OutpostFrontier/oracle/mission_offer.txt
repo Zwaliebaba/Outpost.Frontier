@@ -44,6 +44,15 @@
 # PT34: two scene records (the space camera and each object the draw looked at) at f11970 and
 # f12100, inside m01a_rev2_04.thn's shot on object 28 (requested at f11966, until _05 at f12136),
 # the waits split so space-1200 keeps its frame.
+# PT10 (stream B, owner 2026-12-15 and 2026-12-17): o1's spawn wave 33/34/37 splits in the first
+# frames after its f12137 spawn (pos y at f12142, throttle at f12150, run 49770641125): ships 33
+# and 34 read as shipview records (each ship's flight every frame: orientation, angular velocity,
+# steering and thrust) from f12132 for 25 frames, armed by splitting the wait after pt34-12100
+# so space-1200 keeps its frame. The wave spawns with the IVP random seed already apart (run
+# 50003471632, with #812), so ship 0x11 is watched from continue-0 (f11033) for 1110 frames:
+# its records' ivp_seed gives the first frame the global seed splits.
+# The simulation units' PSIs of f11119 to f11126 as psiunit records (psitrace, armed at
+# continue-85, f11118): the movement check's countdown first differs at f11123.
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -547,6 +556,7 @@ dump briefing
 clickat NavMapContinueButton
 waitscreen client 2 1800
 scene continue-0
+shipview 0x11 1110
 wait 5
 scene continue-5
 wait 5
@@ -582,6 +592,7 @@ wait 5
 scene continue-80
 wait 5
 scene continue-85
+psitrace 8
 wait 5
 scene continue-90
 shot continue-90
@@ -809,7 +820,10 @@ wait 7
 scene pt34-11970
 wait 130
 scene pt34-12100
-wait 163
+wait 32
+shipview 33 25
+shipview 34 25
+wait 131
 tree space-1200
 wait 300
 tree space-1500

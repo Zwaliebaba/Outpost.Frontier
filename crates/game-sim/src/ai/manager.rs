@@ -1492,8 +1492,11 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
     }
 
     /// `update_current_behavior_direction(Dir)`: the player's steering,
-    /// clamped, to the current behaviour (the level-camera frame is not
-    /// ported: it needs `BuildPerpendicularFrame` with the camera, D193).
+    /// clamped, to the current behaviour. With the camera level
+    /// (`CameraLevelStatus` 1 and `LevelCameraFlag`), the screen's x and y
+    /// are turned into the ship's frame through the perpendicular frame of
+    /// the ship's forward axis and the up hint, which is the camera's up
+    /// while the stick is deflected (PT81).
     pub fn update_current_behavior_direction(
         &mut self,
         world: &mut W,
@@ -1520,10 +1523,69 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         let current = self.state.behavior;
         if Self::slot(current).is_some() {
             self.state.dirty = true;
-            self.state.ship_up_flag = false;
-            self.with(world, ship, current, |b, cx| b.set_direction(cx, clamped));
+            if self.state.camera_level_status != 1 || !self.state.level_camera {
+                self.state.ship_up_flag = false;
+                self.with(world, ship, current, |b, cx| b.set_direction(cx, clamped));
+            } else {
+                let steer = self.level_camera_steer(world, ship, clamped, zero);
+                self.with(world, ship, current, |b, cx| b.set_direction(cx, steer));
+            }
         }
         self.state.last_direction = clamped;
+    }
+}
+
+impl<W: AiEnv + ?Sized> BehaviorManager<W> {
+    /// The level-camera arm of `update_current_behavior_direction`
+    /// (`common_behaviormanager.cpp`): without stick input and with the
+    /// ship's forward axis within 0.707 of level, the re-level of
+    /// `RelevelShipUpDirection`; with input, the camera's up as the up
+    /// hint; then the clamped x and y through the frame
+    /// (`BuildPerpendicularFrame(forward, 0.1 + 0.707, up)`) in the ship's
+    /// axes, z as given, or zero without a frame. The unguarded watched
+    /// ship is the handle's object; without it the steering is zero.
+    pub(super) fn level_camera_steer(
+        &mut self,
+        world: &mut W,
+        ship: W::Handle,
+        clamped: Vector,
+        zero: bool,
+    ) -> Vector {
+        let Some(view) = world.inspect(ship) else {
+            return Vector::ZERO;
+        };
+        let rotation = view.orientation;
+        let m = &rotation.m;
+        if zero {
+            let dot_up = (e(m[2][2]) * 0.0 + e(m[1][2]) * 1.0) + e(m[0][2]) * 0.0;
+            if e(f32::from_bits(0x3f34_fdf4)) > dot_up.abs() {
+                self.state.level_camera = false;
+                if self.state.steering_gate(view.is_player) {
+                    self.state.ship_up = Vector::new(0.0, 1.0, 0.0);
+                    self.state.ship_up_flag = false;
+                }
+                self.state.level_camera = true;
+            }
+        }
+        if !zero {
+            self.state.ship_up = self.state.camera_up;
+        }
+        let forward = Vector::new(-m[0][2], -m[1][2], -m[2][2]);
+        let threshold = r(e(f32::from_bits(0x3dcc_cccd)) + e(f32::from_bits(0x3f34_fdf4)));
+        let up = self.state.ship_up;
+        let Some(frame) = super::steer::build_perpendicular_frame(forward, threshold, Some(up))
+        else {
+            return Vector::ZERO;
+        };
+        let f = &frame.m;
+        let column = |c: usize| Vector::new(f[0][c], f[1][c], f[2][c]);
+        let local0 = neuron_core::math::transpose_transform(&rotation, column(0));
+        let local1 = neuron_core::math::transpose_transform(&rotation, column(1));
+        Vector::new(
+            r(e(local0.x) * e(clamped.x) - e(local1.x) * e(clamped.y)),
+            r(e(local1.y) * e(clamped.y) - e(local0.y) * e(clamped.x)),
+            clamped.z,
+        )
     }
 }
 

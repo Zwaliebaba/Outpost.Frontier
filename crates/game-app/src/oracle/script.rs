@@ -137,6 +137,22 @@ pub trait OracleHost {
     fn cursor(&mut self) -> Option<(i32, i32)> {
         None
     }
+    /// `SetClientSoftwareCursor(x, y)` (PT81, the `cursor` command): the
+    /// software cursor at a surface pixel, where it stays while the mouse
+    /// does not move.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn set_cursor(&mut self, x: i32, y: i32) -> Result<String, String> {
+        let _ = (x, y);
+        Err("not ported yet".into())
+    }
+    /// `GetPlayerShipId()` (PT81, `shipview player`); none without a
+    /// player's ship (the default).
+    fn player_ship_id(&mut self) -> Option<u32> {
+        None
+    }
     /// `DoCommand(nickname)`: the key-map command as a matching key press.
     /// The note either way (empty for none).
     ///
@@ -364,6 +380,96 @@ pub struct OracleScript {
     last_ai: std::collections::BTreeMap<u32, AiKey>,
     /// `ai.jsonl`.
     ai: Vec<String>,
+    /// The `shipview` lines' ships: each id and the last frame whose
+    /// start records it (PT10).
+    ship_watch: std::collections::BTreeMap<u32, u32>,
+    /// The watched ships as the client left them before the coming frame
+    /// ([`Self::set_ship_views`]).
+    ship_views: Vec<ShipView>,
+    /// The last frame whose start records the kind-10 objects (PT48), 0
+    /// for none.
+    debris_until: u32,
+    /// The kind-10 objects as the client left them before the coming frame
+    /// ([`Self::set_debris_views`]).
+    debris_views: Vec<DebrisView>,
+    /// The first and last frame whose physics the `psiunit` records cover
+    /// (PT10), `(0, 0)` for none.
+    psi_frames: (u32, u32),
+    /// The simulation units' PSIs the previous frame's physics ran
+    /// ([`Self::set_psi_units`]).
+    psi_units: Vec<PsiUnit>,
+}
+
+/// One simulation unit's PSI as a `psiunit` record reads it (PT10): its
+/// system, its bodies' object ids, whether the movement check came to it,
+/// its core's movement byte after the PSI and whether it went to sleep,
+/// then the environment's countdown and IVP's seed after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PsiUnit {
+    pub system: u32,
+    pub ids: Vec<u32>,
+    pub check: bool,
+    pub movement: i8,
+    pub slept: bool,
+    pub counter: i16,
+    pub seed: u32,
+    /// The core's times of last motion and last long motion, the PSI's
+    /// time (base, offset each) and the core's position.
+    pub last_motion: [f32; 2],
+    pub last_long_motion: [f32; 2],
+    pub now: [f32; 2],
+    pub pos: [f32; 3],
+}
+
+/// A kind-10 object (debris, a plain object) as a `debrisview` record reads
+/// it (PT48): where its instance is drawn, where its object is, how it
+/// moves, and its body's damping.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DebrisView {
+    /// Its engine instance (`get_index`), -1 for none.
+    pub inst: i32,
+    /// That instance's world position, none without an instance.
+    pub ipos: Option<[f32; 3]>,
+    /// `get_position`.
+    pub pos: [f32; 3],
+    /// `get_orientation`, in row order.
+    pub orient: [f32; 9],
+    /// `get_velocity`.
+    pub vel: [f32; 3],
+    /// The core's `SpeedDamp` and `RotSpeedDamp`, all -1 without a body.
+    pub damp: [f32; 4],
+}
+
+/// A watched ship's flight as a `shipview` record reads it (PT10): where it
+/// is, how it moves, and what it was last told.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShipView {
+    /// The ship's id.
+    pub id: u32,
+    /// `get_position`.
+    pub pos: [f32; 3],
+    /// `get_orientation`, in row order.
+    pub orient: [f32; 9],
+    /// `get_velocity`.
+    pub vel: [f32; 3],
+    /// `PhySys::GetAngularVelocityOS`, zero without a body.
+    pub angvel_os: [f32; 3],
+    /// `get_throttle`.
+    pub throttle: f32,
+    /// `get_axis_throttle`.
+    pub axis_throttle: [f32; 3],
+    /// `get_nudge_vec`.
+    pub nudge: [f32; 3],
+    /// `get_strafe_dir`.
+    pub strafe: i32,
+    /// `get_thrust_power`.
+    pub thrust_power: f32,
+    /// The body's core's movement byte, -1 without a core.
+    pub movement: i32,
+    /// Its environment's movement-check countdown, -1 without a core.
+    pub movement_check: i32,
+    /// `IVP_FastRandomFloat`'s seed, 0 without a core.
+    pub ivp_seed: u32,
 }
 
 /// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
@@ -493,6 +599,12 @@ impl OracleScript {
             destroys: Vec::new(),
             ai_rows: Vec::new(),
             last_ai: std::collections::BTreeMap::new(),
+            ship_watch: std::collections::BTreeMap::new(),
+            ship_views: Vec::new(),
+            debris_until: 0,
+            psi_frames: (0, 0),
+            psi_units: Vec::new(),
+            debris_views: Vec::new(),
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -673,6 +785,130 @@ impl OracleScript {
                 .float_array("pos", &[row.position.x, row.position.y, row.position.z])
                 .float_array("vel", &[row.velocity.x, row.velocity.y, row.velocity.z])
                 .uint("target", row.target);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// The ships the coming frame's `shipview` records watch, in id order.
+    #[must_use]
+    pub fn watched_ships(&self) -> Vec<u32> {
+        let next = self.frame + 1;
+        self.ship_watch
+            .iter()
+            .filter(|&(_, &last)| next <= last)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// The watched ships as the client left them before the coming frame,
+    /// in any order.
+    pub fn set_ship_views(&mut self, views: Vec<ShipView>) {
+        self.ship_views = views;
+    }
+
+    /// `OracleShipViews` (PT10): as a frame begins, after the `ai`
+    /// records, a `shipview` record per watched ship the client has, in id
+    /// order; a watch past its last frame is dropped.
+    fn note_ship_views(&mut self) {
+        let frame = self.frame;
+        self.ship_watch.retain(|_, &mut last| frame <= last);
+        let views = std::mem::take(&mut self.ship_views);
+        let ids: Vec<u32> = self.ship_watch.keys().copied().collect();
+        for id in ids {
+            let Some(v) = views.iter().find(|v| v.id == id) else {
+                continue;
+            };
+            let mut j = self.head("shipview");
+            j.uint("id", id)
+                .float_array("pos", &v.pos)
+                .float_array("orient", &v.orient)
+                .float_array("vel", &v.vel)
+                .float_array("angvel_os", &v.angvel_os)
+                .float("throttle", v.throttle)
+                .float_array("axis_throttle", &v.axis_throttle)
+                .float_array("nudge", &v.nudge)
+                .int("strafe", v.strafe)
+                .float("thrust_power", v.thrust_power)
+                .int("movement", v.movement)
+                .int("movement_check", v.movement_check)
+                .uint("ivp_seed", v.ivp_seed);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// Whether the coming frame's start records the kind-10 objects.
+    #[must_use]
+    pub fn watching_psi(&self) -> bool {
+        self.psi_frames.1 != 0 && self.frame <= self.psi_frames.1
+    }
+
+    /// The simulation units' PSIs the previous frame's physics ran, in
+    /// order.
+    pub fn set_psi_units(&mut self, units: Vec<PsiUnit>) {
+        self.psi_units = units;
+    }
+
+    /// `OracleSimUnitPsi` (PT10): one `psiunit` record per simulation
+    /// unit's PSI of the previous frame's physics, labelled with that
+    /// frame, in `ai.jsonl`.
+    fn note_psi_units(&mut self) {
+        let units = std::mem::take(&mut self.psi_units);
+        let frame = self.frame.wrapping_sub(1);
+        let (from, until) = self.psi_frames;
+        if until == 0 || frame < from || frame > until {
+            return;
+        }
+        for (n, u) in units.into_iter().enumerate() {
+            let mut j = OracleJson::new();
+            j.uint("frame", frame)
+                .str("rec", "psiunit")
+                .uint("n", u32::try_from(n).unwrap_or(u32::MAX))
+                .uint("system", u.system);
+            j.begin_array("ids");
+            for id in u.ids {
+                j.item_uint(id);
+            }
+            j.end_array();
+            j.bool("check", u.check)
+                .int("movement", i32::from(u.movement))
+                .bool("slept", u.slept)
+                .int("count", i32::from(u.counter))
+                .uint("seed", u.seed)
+                .float_array("tlm", &u.last_motion)
+                .float_array("tllm", &u.last_long_motion)
+                .float_array("now", &u.now)
+                .float_array("pos", &u.pos);
+            self.ai.push(j.finish());
+        }
+    }
+
+    pub fn watching_debris(&self) -> bool {
+        self.debris_until != 0 && self.frame < self.debris_until
+    }
+
+    /// The kind-10 objects as the client left them before the coming
+    /// frame, in link order.
+    pub fn set_debris_views(&mut self, views: Vec<DebrisView>) {
+        self.debris_views = views;
+    }
+
+    /// `OracleDebrisViews` (PT48): as a frame begins, after the
+    /// `shipview` records, a `debrisview` record per kind-10 object.
+    fn note_debris_views(&mut self) {
+        let views = std::mem::take(&mut self.debris_views);
+        if self.debris_until == 0 || self.frame > self.debris_until {
+            return;
+        }
+        for v in views {
+            let mut j = self.head("debrisview");
+            j.int("inst", v.inst);
+            if let Some(ipos) = v.ipos {
+                j.float_array("ipos", &ipos);
+            }
+            j.float_array("pos", &v.pos)
+                .float_array("orient", &v.orient)
+                .float_array("vel", &v.vel)
+                .float_array("damp", &v.damp);
             self.ai.push(j.finish());
         }
     }
@@ -939,6 +1175,14 @@ impl OracleScript {
                 j.end_array();
                 self.scene_dumps.push(j.finish());
             }
+            // PT81: the software cursor at a surface pixel.
+            "cursor" => {
+                const USAGE: &str = "usage: cursor <x> <y>";
+                let (x, y) = first_word(rest);
+                let x = parse_unsigned(x).ok_or(USAGE)?;
+                let y = parse_unsigned(y).ok_or(USAGE)?;
+                return host.set_cursor(x.cast_signed(), y.cast_signed());
+            }
             "command" => {
                 let result = host.command(rest);
                 // `DoCommand` writes its gates before the command's script
@@ -978,6 +1222,43 @@ impl OracleScript {
                     return Err("usage: destroy <label>".into());
                 }
                 self.destroys.push(rest.to_string());
+            }
+            // PT10: the ship is recorded from the next frame on.
+            "shipview" => {
+                const USAGE: &str = "usage: shipview <id> [frames]";
+                let (id, frames) = rest
+                    .split_once(' ')
+                    .map_or((rest, ""), |(a, b)| (a, b.trim_start()));
+                // PT81: `player` is the player's ship as the line runs.
+                let player = id == "player";
+                let id = if player {
+                    host.player_ship_id().unwrap_or(0)
+                } else {
+                    parse_unsigned(id).ok_or(USAGE)?
+                };
+                let frames = if frames.is_empty() {
+                    1
+                } else {
+                    parse_unsigned(frames).ok_or(USAGE)?
+                };
+                self.ship_watch.insert(id, self.frame.wrapping_add(frames));
+                if player {
+                    return Ok(format!("id={id}"));
+                }
+            }
+            // PT48: recorded from the next frame on.
+            "debrisview" => {
+                let frames = if rest.is_empty() {
+                    1
+                } else {
+                    parse_unsigned(rest).ok_or("usage: debrisview [frames]")?
+                };
+                self.debris_until = self.frame.wrapping_add(frames);
+            }
+            // PT10: the simulation units' PSIs of the next `frames` frames.
+            "psitrace" => {
+                let frames = parse_unsigned(rest).ok_or("usage: psitrace <frames>")?;
+                self.psi_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
             }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             "log" => {}
@@ -1089,6 +1370,9 @@ impl OracleScript {
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
         self.note_ai();
+        self.note_ship_views();
+        self.note_debris_views();
+        self.note_psi_units();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -1166,6 +1450,121 @@ mod tests {
         assert_eq!(s.ai().len(), 6, "frame 15 writes every ship");
     }
 
+    /// PT10: `shipview <id> <frames>` records the ship as each of the next
+    /// frames begins, after the `ai` records, and then stops; a bad line
+    /// is refused.
+    #[test]
+    fn shipview_records_the_watched_ship_for_its_frames() {
+        let mut s = OracleScript::start("shipview 0x16 2\nshipview x\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let view = |id| ShipView {
+            id,
+            pos: [1.0, 0.0, 0.0],
+            orient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            strafe: 2,
+            throttle: 1.0,
+            ..ShipView::default()
+        };
+        assert!(s.watched_ships().is_empty());
+        s.frame_tick(&mut host);
+        assert!(s.ai().is_empty(), "the line's own frame has begun");
+        assert_eq!(s.watched_ships(), [0x16]);
+        for _ in 0..3 {
+            s.set_ship_views(vec![view(5), view(0x16)]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 2, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[0],
+            r#"{"frame":2,"rec":"shipview","id":22,"pos":["3f800000","00000000","00000000"],"orient":["3f800000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","3f800000"],"vel":["00000000","00000000","00000000"],"angvel_os":["00000000","00000000","00000000"],"throttle":"3f800000","axis_throttle":["00000000","00000000","00000000"],"nudge":["00000000","00000000","00000000"],"strafe":2,"thrust_power":"00000000","movement":0,"movement_check":0,"ivp_seed":0}"#
+        );
+        assert!(s.ai()[1].starts_with(r#"{"frame":3,"rec":"shipview","id":22,"#));
+        assert!(s.watched_ships().is_empty());
+        assert!(
+            s.session().iter().any(|l| l.contains("usage: shipview")),
+            "{:?}",
+            s.session()
+        );
+    }
+
+    /// PT48: `debrisview <frames>` records every kind-10 object the client
+    /// hands over as each of the next frames begins, then stops.
+    #[test]
+    fn debrisview_records_the_kind_10_objects_for_its_frames() {
+        let mut s = OracleScript::start("debrisview 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let view = |inst| DebrisView {
+            inst,
+            ipos: (inst >= 0).then_some([1.0, 0.0, 0.0]),
+            damp: [-1.0; 4],
+            ..DebrisView::default()
+        };
+        assert!(!s.watching_debris());
+        s.frame_tick(&mut host);
+        assert!(s.watching_debris());
+        for _ in 0..3 {
+            s.set_debris_views(vec![view(7), view(-1)]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[0],
+            r#"{"frame":2,"rec":"debrisview","inst":7,"ipos":["3f800000","00000000","00000000"],"pos":["00000000","00000000","00000000"],"orient":["00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000","00000000"],"vel":["00000000","00000000","00000000"],"damp":["bf800000","bf800000","bf800000","bf800000"]}"#
+        );
+        assert!(!s.ai()[1].contains("ipos"), "no instance: {}", s.ai()[1]);
+        assert!(!s.watching_debris());
+    }
+
+    /// PT10: `psitrace <frames>` records each simulation unit's PSI of the
+    /// next frames' physics, labelled with the frame that ran it.
+    #[test]
+    fn psitrace_records_the_units_of_its_frames() {
+        let mut s = OracleScript::start("psitrace 2\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let unit = |id| PsiUnit {
+            system: 5,
+            ids: vec![id],
+            check: id == 22,
+            movement: 2,
+            counter: 17,
+            seed: 285_702_609,
+            ..PsiUnit::default()
+        };
+        assert!(!s.watching_psi());
+        s.frame_tick(&mut host);
+        assert!(s.watching_psi());
+        for _ in 0..3 {
+            s.set_psi_units(vec![unit(17), unit(22)]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[1],
+            r#"{"frame":2,"rec":"psiunit","n":1,"system":5,"ids":[22],"check":true,"movement":2,"slept":false,"count":17,"seed":285702609,"tlm":["00000000","00000000"],"tllm":["00000000","00000000"],"now":["00000000","00000000"],"pos":["00000000","00000000","00000000"]}"#
+        );
+        assert!(s.ai()[3].starts_with(r#"{"frame":3,"#));
+        assert!(!s.watching_psi());
+    }
+
+    /// PT81: `cursor <x> <y>` reaches the host; `shipview player` watches
+    /// the host's player ship and notes its id; bad lines are refused.
+    #[test]
+    fn cursor_and_shipview_player_reach_the_host() {
+        let mut s = OracleScript::start(
+            "cursor 358 0x133\ncursor 1\nshipview player 3\nwait 10\n",
+            "t.txt",
+            "out",
+        );
+        let mut host = Host::default();
+        s.frame_tick(&mut host);
+        assert_eq!(host.calls, ["cursor 358 307"]);
+        assert_eq!(s.watched_ships(), [0x2a]);
+        let session = s.session().join("\n");
+        assert!(session.contains("cursor=358,307"), "{session}");
+        assert!(session.contains("usage: cursor <x> <y>"), "{session}");
+        assert!(session.contains("id=42"), "{session}");
+    }
+
     #[derive(Default)]
     struct Host {
         calls: Vec<String>,
@@ -1217,6 +1616,13 @@ mod tests {
         }
         fn set_pending_state(&mut self, id: u32) {
             self.pending = Some(id);
+        }
+        fn set_cursor(&mut self, x: i32, y: i32) -> Result<String, String> {
+            self.calls.push(format!("cursor {x} {y}"));
+            Ok(format!("cursor={x},{y}"))
+        }
+        fn player_ship_id(&mut self) -> Option<u32> {
+            Some(0x2a)
         }
         fn take_cmd_gates(&mut self) -> Option<CmdGates> {
             Some(CmdGates {

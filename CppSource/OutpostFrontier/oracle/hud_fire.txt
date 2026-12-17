@@ -29,4 +29,20 @@ command USER_FIRE_FORWARD
 wait 60
 dump fired-forward
 
+# PT81 (owner's play-test, 2026-12-17): mouse flight at full throttle with the cursor held off
+# centre, after the judged dumps. The player's ship is recorded every frame (shipview). The
+# throttle key (USER_INC_THROTTLE, 0x43) is held for 45 frames; the space bar's
+# USER_TURN_SHIP (HUD command 0xc8) locks mouse flight (ToggleMouseFlightLock); the cursor
+# sits 30% of the half-width left of centre on the 1024x768 surface for 90 frames, then also
+# 20% of the half-height up for 90 frames.
+shipview player 230
+command USER_INC_THROTTLE down
+wait 45
+command USER_INC_THROTTLE up
+cursor 358 384
+command USER_TURN_SHIP
+wait 90
+cursor 358 307
+wait 90
+
 quit

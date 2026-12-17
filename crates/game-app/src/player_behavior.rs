@@ -320,23 +320,8 @@ impl PlayerFlight {
         let stored = sum as f32;
         self.hold_timer = stored;
         if sum >= f64::from(MOUSE_FLIGHT_HOLD) {
-            let half_w = f64::from(frame.surface.0) * 0.5;
-            #[allow(clippy::cast_possible_truncation)]
-            let nx = ((f64::from(x) - half_w) / half_w) as f32;
-            #[allow(clippy::cast_possible_truncation)]
-            let half_h = (f64::from(frame.surface.1) * 0.5) as f32;
             let ay = self.adjusted_y(frame, y);
-            #[allow(clippy::cast_possible_truncation)]
-            let ny = ((f64::from(ay) - f64::from(half_h)) / f64::from(half_h)) as f32;
-            Self::direction_gated(
-                ship,
-                frame,
-                Vector {
-                    x: nx,
-                    y: ny,
-                    z: 0.0,
-                },
-            );
+            Self::direction_gated(ship, frame, mouse_flight_offset((x, ay), frame.surface));
             self.engaged = true;
             return;
         }
@@ -348,6 +333,27 @@ impl PlayerFlight {
         if radius * radius < dist {
             self.hold_timer = MOUSE_FLIGHT_HOLD;
         }
+    }
+}
+
+/// The steering of `UpdateMouseFlightDirection`: the cursor's offset
+/// from the surface's centre over the half width and the half height
+/// (the height's half stored as a `float` first), z zero. The cursor and
+/// the surface are both in surface pixels (the back buffer's), whatever
+/// the window's client size (decision O27).
+#[must_use]
+pub fn mouse_flight_offset(cursor: (i32, i32), surface: (i32, i32)) -> Vector {
+    let half_w = f64::from(surface.0) * 0.5;
+    #[allow(clippy::cast_possible_truncation)]
+    let nx = ((f64::from(cursor.0) - half_w) / half_w) as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let half_h = (f64::from(surface.1) * 0.5) as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let ny = ((f64::from(cursor.1) - f64::from(half_h)) / f64::from(half_h)) as f32;
+    Vector {
+        x: nx,
+        y: ny,
+        z: 0.0,
     }
 }
 
@@ -405,3 +411,36 @@ pub fn formation_members(world: &World, ship: Option<ObjHandle>) -> Vec<ObjHandl
 
 #[cfg(test)]
 pub(crate) mod formation_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neuron_client::window::ClientMapping;
+
+    /// PT81: a window larger than the surface (decision O27, here a 150%
+    /// monitor scale) maps the pointer into surface pixels, so the
+    /// steering is the same as at 1024 by 768: 30% of the half width left
+    /// and 20% of the half height up, the owner's screenshot.
+    #[test]
+    fn mouse_flight_steers_by_the_surface_offset_at_any_window_size() {
+        let surface = (1024, 768);
+        assert_eq!(mouse_flight_offset((512, 384), surface), Vector::ZERO);
+        let at_surface = mouse_flight_offset((358, 307), surface);
+        assert!((at_surface.x + 0.300_781_25).abs() < 1e-6, "{at_surface:?}");
+        assert!((at_surface.y + 0.200_520_83).abs() < 1e-6, "{at_surface:?}");
+        for client in [(1536, 1152), (1280, 960), (2048, 1536), (1024, 768)] {
+            let mapping = ClientMapping {
+                client,
+                surface: (1024, 768),
+            };
+            let centre = mapping.to_surface(client.0 / 2, client.1 / 2);
+            assert_eq!(
+                mouse_flight_offset(centre, surface),
+                Vector::ZERO,
+                "{client:?}"
+            );
+            let p = mapping.to_client(358, 307);
+            assert_eq!(mapping.to_surface(p.0, p.1), (358, 307), "{client:?}");
+        }
+    }
+}

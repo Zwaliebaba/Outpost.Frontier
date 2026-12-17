@@ -21,6 +21,10 @@
 # The cv-N records in the first 300 frames in space (N frames after the client enters state 2)
 # show when the caches' countdowns part (PT82); the waits add up to the same 300 frames.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# PT83 (stream B, owner 2026-12-17): shipview records of the police ship 19 from the space entry
+# for 25 frames (its pos y first differs at f193), and of ships 16, 17 and 19 from f997 for 25
+# frames (16 and 17 collide a frame early in the port, f1015/f1016), the wait before scan-1092
+# split so it keeps its frame.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\scan_notice.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
@@ -33,6 +37,7 @@ wait 60
 row CharSelDesc 0
 click LoadCharacter
 waitscreen client 2 900
+shipview 19 25
 wait 1
 contactview cv-1
 wait 1
@@ -56,7 +61,11 @@ contactview scan-552
 wait 240
 tree scan-792
 contactview scan-792
-wait 300
+wait 205
+shipview 16 25
+shipview 17 25
+shipview 19 25
+wait 95
 tree scan-1092
 contactview scan-1092
 wait 300

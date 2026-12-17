@@ -4057,12 +4057,50 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             target,
         });
         core.oracle_hud_renders = 0;
+        // The simulation units' PSIs the previous frame ran (`psiunit`,
+        // PT10); the physics records them only while the script asks.
+        if let Some(session) = core.session.as_deref_mut() {
+            let on = run.script.watching_psi();
+            let notes = session.world().take_psi_notes(on);
+            if on {
+                run.script.set_psi_units(
+                    notes
+                        .into_iter()
+                        .map(|(system, ids, n)| crate::oracle::script::PsiUnit {
+                            system,
+                            ids,
+                            check: n.check,
+                            movement: n.movement,
+                            slept: n.slept,
+                            counter: n.counter,
+                            seed: n.seed,
+                            last_motion: n.last_motion,
+                            last_long_motion: n.last_long_motion,
+                            now: n.now,
+                            pos: n.pos,
+                        })
+                        .collect(),
+                );
+            }
+        }
         // The ships' behaviour managers as the earlier frames left them
         // (`OracleAi`, PT31).
         if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {
             run.script.set_ai(crate::oracle::ai::ai_rows(
                 session.world_ref(),
                 &link.receiver.objects,
+            ));
+            if run.script.watching_debris() {
+                run.script.set_debris_views(crate::oracle::ai::debris_views(
+                    session.world_ref(),
+                    &link.receiver.objects,
+                ));
+            }
+            let watched = run.script.watched_ships();
+            run.script.set_ship_views(crate::oracle::ai::ship_views(
+                session.world_ref(),
+                &link.receiver.objects,
+                &watched,
             ));
         }
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
@@ -4122,6 +4160,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             (Vec::new(), Vec::new())
         };
         let server_tick_paused = core.clock.server_tick_paused();
+        let player_ship = core
+            .link
+            .as_ref()
+            .map(|link| link.receiver.player.character_id)
+            .filter(|&id| id != 0);
         let out = run.out.clone();
         let oracle_frame = core.frame;
         let mut parts = RequestParts {
@@ -4176,6 +4219,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 contact_entries: contact_entries.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
+                player_ship,
             });
         });
         // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the
