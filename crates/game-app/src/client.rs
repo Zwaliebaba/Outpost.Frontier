@@ -1629,6 +1629,12 @@ pub enum ClientRequest {
     /// ([`crate::base::nav_services::open_ship_dealer`]) over the
     /// inventory's input.
     OpenShipDealer(i32),
+    /// The navigation bar's ship dealer tab (`NavBar`, button type 7):
+    /// `WinFactoryCreate("NN_ShipTrader")`, whose `Create` reads the
+    /// client's state, made with the window's input
+    /// ([`crate::neuronet::ship_trader::ship_trader_input`]) over the
+    /// inventory's input.
+    OpenShipTrader,
     /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
     /// `FadeIn(true)`, which the client's frame takes after the interface's
     /// update.
@@ -2414,6 +2420,16 @@ impl RequestParts<'_> {
             ClientRequest::OpenShipDealer(index) => {
                 let input = self.panel_inputs.borrow().inventory.clone();
                 crate::base::nav_services::open_ship_dealer(ui, index, &input);
+            }
+            ClientRequest::OpenShipTrader => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let input = crate::neuronet::ship_trader::ship_trader_input(
+                    data,
+                    &self.panel_inputs.borrow().inventory,
+                );
+                let _ = crate::neuronet::ship_trader::open(ui, input);
             }
             ClientRequest::HelpGoods {
                 window,

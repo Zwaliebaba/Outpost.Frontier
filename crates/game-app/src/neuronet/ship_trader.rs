@@ -194,6 +194,58 @@ pub fn market_ship_rows(data: &GameData, market: &ClientMarket) -> Vec<ShipRow> 
     rows
 }
 
+/// What `NN_ShipTrader::Create` reads of the client's globals, from the
+/// inventory's input (the client's state, [`super::inventory::InventoryInput`])
+/// and the game data: the market's ship rows; the credits; the current
+/// ship's name, class, the ship good's icon, its trade-in
+/// (`NnShipResaleValue(arch, 1)`) and info lines when its archetype is
+/// known; the worth (`GetPlayerCredits` plus `NnLoadoutResaleValue(list,
+/// null, null)` plus the ship's trade-in); the rank, single player, the
+/// base's feeling and name. Out of a base there are no rows, so the
+/// window's `Create` fails as the reference's does without ships.
+#[must_use]
+pub fn ship_trader_input(
+    data: &GameData,
+    inventory: &super::inventory::InventoryInput,
+) -> ShipTraderInput {
+    let market = inventory.market.as_deref();
+    let arch = inventory.ship_arch_id;
+    let current_ship = (arch != 0)
+        .then(|| data.archetypes.ships.get(&arch))
+        .flatten()
+        .map(|ship| CurrentShip {
+            ids_name: ship.eq_obj.root.ids_name,
+            ship_class: if (0..4).contains(&ship.ship_class) {
+                ship.ship_class
+            } else {
+                0
+            },
+            icon: data
+                .goods
+                .find_by_ship_arch(arch)
+                .map(|g| data.strings.get(g.item_icon).to_vec()),
+            resale: inventory.ship_trade_in,
+            info_ids: [ship.ids_info1, ship.ids_info2, ship.ids_info3],
+        });
+    let loadout = market.map_or(0, |m| {
+        super::inventory::loadout_resale_value(&inventory.loadout, &[], m)
+    });
+    ShipTraderInput {
+        rows: market.map_or_else(Vec::new, |m| market_ship_rows(data, &m.market)),
+        credits: inventory.credits,
+        current_ship,
+        has_ship_archetype: arch != 0,
+        worth: inventory
+            .credits
+            .wrapping_add(loadout)
+            .wrapping_add(inventory.ship_trade_in),
+        rank_level: inventory.rank_level,
+        single_player: inventory.single_player,
+        base_feeling: inventory.base_feeling,
+        base_name_ids: inventory.base_name_ids,
+    }
+}
+
 fn prop(ui: &mut Ui, id: Option<NodeId>, property: Property<'_>) {
     if let Some(id) = id {
         ui.property(id, property);
