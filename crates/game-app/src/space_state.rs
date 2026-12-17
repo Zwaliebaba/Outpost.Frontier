@@ -235,6 +235,7 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
             None if world.land_state(h).is_some() => receiver.lands.push((id, player)),
             None => {}
             Some(base) => {
+                game_sim::pt10_trace("client land ends", id);
                 if player {
                     receiver.player.pending_land_base = base;
                 } else {

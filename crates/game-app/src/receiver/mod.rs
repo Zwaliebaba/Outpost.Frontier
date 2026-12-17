@@ -1358,6 +1358,7 @@ impl ClientReceiver {
     /// ([`Self::request_land`]). Outside single player the ship's
     /// remote-control session ends (`PhySys::RCEnd`), which is P5.10's.
     fn land(&mut self, world: Option<&mut World>, client_id: u32, info: &Land) {
+        game_sim::pt10_trace("client SendServerLand", info.field_00);
         let mut bytes = Vec::with_capacity(12);
         for word in [info.field_00, info.field_04, info.field_08] {
             bytes.extend_from_slice(&word.to_le_bytes());
@@ -2457,6 +2458,10 @@ impl ClientReceiver {
     /// every death outside single player is not ported yet. Outside single
     /// player type 0's record goes.
     fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
+        game_sim::pt10_trace(
+            &format!("client SendServerDestroyObject type={}", info.field_04),
+            info.object_id,
+        );
         let bytes = args::destroy_object(info);
         self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);

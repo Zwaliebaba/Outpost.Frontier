@@ -58,7 +58,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t port-mv1' || '' }}
+  OUTPOST_PORT_RUNS: 'port-o1'
 
 jobs:
   client:
@@ -1153,6 +1153,7 @@ jobs:
             if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+            Select-String -Path "$env:RUNNER_TEMP\$name-stdout.txt" -Pattern 'pt10-obj' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[$name] $($_.Line)" }
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
           }
 

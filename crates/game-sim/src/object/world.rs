@@ -981,6 +981,7 @@ impl World {
         }
         obj.dead = true;
         let id = obj.simple.id;
+        crate::pt10_trace(&format!("destroy kind={kind} killer={killer}"), id);
         let body = obj.physical.body;
         let system = obj.physical.system;
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
@@ -1039,6 +1040,9 @@ impl World {
     /// in single player, the reap hands it over instead of freeing it
     /// (decision O64).
     pub fn hold_for_client(&mut self, h: ObjHandle) {
+        if let Some(o) = self.objects.get(h) {
+            crate::pt10_trace("hold_for_client", o.simple.id);
+        }
         if self.config.single_player
             && self.config.client_hand_over
             && self.objects.get(h).is_some()
@@ -1089,6 +1093,7 @@ impl World {
             return false;
         };
         self.held.remove(&id);
+        crate::pt10_trace("release_held", id);
         self.remove_now(h);
         true
     }
@@ -1103,6 +1108,7 @@ impl World {
         let Some(mut obj) = self.objects.remove(h) else {
             return;
         };
+        crate::pt10_trace("hand_over", obj.simple.id);
         let id = obj.simple.id;
         if self.ids.get(&id) == Some(&h) {
             self.ids.remove(&id);
@@ -1156,6 +1162,10 @@ impl World {
         let Some(obj) = self.objects.remove(h) else {
             return;
         };
+        crate::pt10_trace(
+            &format!("remove_now body={}", obj.physical.body.is_some()),
+            obj.simple.id,
+        );
         if self.ids.get(&obj.simple.id) == Some(&h) {
             self.ids.remove(&obj.simple.id);
         }

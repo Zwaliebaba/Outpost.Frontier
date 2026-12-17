@@ -669,6 +669,10 @@ impl ClientObjects {
     pub fn unregister(&mut self, key: GameobjKey) -> Option<ClientObject> {
         let (bucket, at) = self.locate(key)?;
         let (_, object) = self.buckets[bucket].remove(at);
+        game_sim::pt10_trace(
+            &format!("client unregister kind={:?}", object.kind),
+            object.id,
+        );
         self.attitude_cache.forget(key);
         self.light_seeds.remove(&key);
         if object.kind == ClientObjectKind::Solar {

@@ -3945,6 +3945,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // `rand.jsonl`: the earlier frames' draws, then the new frame's.
         run.take_draws();
         neuron_core::rng::set_draw_frame(core.frame);
+        game_sim::PT10_FRAME.store(core.frame, core::sync::atomic::Ordering::Relaxed);
         // What the main command handler reads when the script's commands
         // reach it: `NnPauseOpen`'s gates and the pause menu's input.
         {

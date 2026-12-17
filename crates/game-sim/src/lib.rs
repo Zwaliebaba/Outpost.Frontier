@@ -26,3 +26,17 @@ pub mod protocol;
 pub mod scenario;
 
 pub use neuron_core::ENGINE_VERSION;
+
+/// TEMP (PT10 o1 f11385, never merged): the oracle frame and a line per
+/// removal of objects 0x16 and 0x17.
+pub static PT10_FRAME: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// TEMP (PT10): prints `what` for ids 0x16 and 0x17.
+pub fn pt10_trace(what: &str, id: u32) {
+    if id == 0x16 || id == 0x17 {
+        println!(
+            "pt10-obj frame={} id={id} {what}",
+            PT10_FRAME.load(core::sync::atomic::Ordering::Relaxed)
+        );
+    }
+}

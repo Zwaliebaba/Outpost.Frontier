@@ -163,6 +163,9 @@ impl World {
     /// [`World::enter_system`]. Returns the parameters, or `None` for an
     /// unknown object or one already in transit.
     pub fn leave_system(&mut self, h: ObjHandle) -> Option<CreateParms> {
+        if let Some(o) = self.objects.get(h) {
+            crate::pt10_trace("leave_system", o.simple.id);
+        }
         let obj = self.objects.get(h)?;
         if obj.transit.is_some() {
             return None;
