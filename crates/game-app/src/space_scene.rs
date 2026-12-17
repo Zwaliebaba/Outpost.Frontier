@@ -415,6 +415,30 @@ struct EquipmentDraw {
 /// looked at (the escorts' draw, D1435): its id, kind (1 ship, 2 solar),
 /// position, distance from the camera, whether it is drawn, its `LodPick`
 /// (-1 without) and whether it has a model.
+/// The port-only `piecemodel` record (PT48): a piece split off an object
+/// as its entry is made, and how it found its model and LOD pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieceNote {
+    /// The piece's registration ([`GameobjKey::watch`]).
+    pub key: u32,
+    /// The owner's world object (`ObjHandle::to_key`).
+    pub owner: u64,
+    /// The owner's part name CRC.
+    pub part: u32,
+    /// The owner is still among the client's objects.
+    pub owner_registered: bool,
+    /// The owner's scene entry was found.
+    pub owner_entry: bool,
+    /// That entry has a model.
+    pub owner_model: bool,
+    /// The part came off the owner's model.
+    pub detached: bool,
+    /// The pick came from the archetype's.
+    pub arch_pick: bool,
+    /// The LOD pick's bits.
+    pub lod: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneNote {
     pub id: u32,
@@ -461,6 +485,9 @@ pub struct SpaceScene {
     /// [`SpaceScene::record`] on: its id, the radius the lights were
     /// collected with and the lighting (the oracle's `objlight`, PT15).
     pub light_notes: Vec<(u32, f32, ModelLighting)>,
+    /// The split pieces whose entries the last update made, with
+    /// [`SpaceScene::record`] on (the port-only `piecemodel`, PT48).
+    pub piece_notes: Vec<PieceNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
     layers: [Layer; 3],
     /// `CurrentQuality`.
@@ -527,6 +554,7 @@ impl Default for SpaceScene {
             notes: Vec::new(),
             jump_arm: false,
             light_notes: Vec::new(),
+            piece_notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
@@ -792,6 +820,7 @@ impl SpaceScene {
         let mut seen = Vec::new();
         self.notes.clear();
         self.light_notes.clear();
+        self.piece_notes.clear();
         self.debris_out_of_view.clear();
         self.effect_swept.clear();
         for (key, object) in frame.objects.iter() {
@@ -837,13 +866,28 @@ impl SpaceScene {
                 // The piece keeps its owner's archetype, whose companion
                 // holds the LOD pick (`FCliObj::LodPick`, PT48): the
                 // archetype's, else the owner's, -1 without one.
-                let lod_pick = self
-                    .arch_lod_picks
-                    .get(&object.archetype)
-                    .copied()
+                let arch_pick = self.arch_lod_picks.get(&object.archetype).copied();
+                let lod_pick = arch_pick
                     .or_else(|| owner_entry.map(|e| e.lod_pick))
                     .unwrap_or(-1.0);
+                let owner_found = owner_entry.is_some();
                 let model = owner_model.and_then(|m| models.detach_part(m, part));
+                if self.record {
+                    self.piece_notes.push(PieceNote {
+                        key: key.watch(),
+                        owner: owner.to_key(),
+                        part,
+                        owner_registered: frame
+                            .objects
+                            .iter()
+                            .any(|(_, o)| o.handle == Some(owner)),
+                        owner_entry: owner_found,
+                        owner_model: owner_model.is_some(),
+                        detached: model.is_some(),
+                        arch_pick: arch_pick.is_some(),
+                        lod: lod_pick.to_bits(),
+                    });
+                }
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
                 self.objects.insert(
                     key,
