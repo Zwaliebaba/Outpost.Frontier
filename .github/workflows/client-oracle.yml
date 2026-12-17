@@ -58,7 +58,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: 'port-ng1 port-ng1c0 port-ng1bl port-ng1bs'
+  OUTPOST_PORT_RUNS: 'port-ng1tr port-ng1s0 port-ng1s1 port-ng1s2 port-ng1s3 port-ng1s4'
 
 jobs:
   client:
@@ -1153,6 +1153,7 @@ jobs:
             if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+            Select-String -Path "$env:RUNNER_TEMP\$name-stdout.txt" -Pattern 'pt47-small' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[$name] $($_.Line)" }
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
           }
 

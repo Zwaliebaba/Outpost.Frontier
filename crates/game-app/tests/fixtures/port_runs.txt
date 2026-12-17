@@ -126,6 +126,13 @@ port-ng1sp new_game_opening_sp.txt ng1  main-menu  main-menu  iclient,fade
 port-ng1c0 new_game_opening_c0.txt ng1  main-menu  main-menu  iclient,fade
 port-ng1bl new_game_opening_bl.txt ng1  main-menu  main-menu  iclient,fade
 port-ng1bs new_game_opening_bs.txt ng1  main-menu  main-menu  iclient,fade
+# TEMP (PT47 split): the small basic draws traced, then one at a time suppressed.
+port-ng1tr new_game_opening_tr.txt ng1  main-menu  main-menu  iclient,fade
+port-ng1s0 new_game_opening_s0.txt ng1  main-menu  main-menu  iclient,fade
+port-ng1s1 new_game_opening_s1.txt ng1  main-menu  main-menu  iclient,fade
+port-ng1s2 new_game_opening_s2.txt ng1  main-menu  main-menu  iclient,fade
+port-ng1s3 new_game_opening_s3.txt ng1  main-menu  main-menu  iclient,fade
+port-ng1s4 new_game_opening_s4.txt ng1  main-menu  main-menu  iclient,fade
 # port-ng1t is ng1 at the owner's options (owner_perf_options.ini, in ng1t's starting folder; PT9,
 # the owner's hang after the opening's attack), judged to the main menu as port-ng1.
 port-ng1t  new_game_opening.txt   ng1t main-menu  main-menu  iclient,fade

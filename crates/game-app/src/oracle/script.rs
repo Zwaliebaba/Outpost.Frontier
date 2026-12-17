@@ -1072,6 +1072,7 @@ impl OracleScript {
 
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
+        neuron_client::render::oracle_suppress::new_frame(self.frame);
         self.note_ai();
         self.note_fade();
         self.note_hud_gate();

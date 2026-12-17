@@ -19,7 +19,42 @@ pub const BASIC_LARGE: u32 = 1 << 24;
 /// Basic-context draws of fewer than 100 vertices (f1078's flares).
 pub const BASIC_SMALL: u32 = 1 << 25;
 
+/// Print a `pt47-small` line per basic-context draw of fewer than 100
+/// vertices.
+pub const TRACE: u32 = 1 << 26;
+/// Suppress only the frame's small basic draw number [`pick`] (from 0).
+pub const SMALL_ONE: u32 = 1 << 27;
+/// Suppress the frame's small basic draws from number [`pick`] on.
+pub const SMALL_FROM: u32 = 1 << 28;
+
 static FLAGS: AtomicU32 = AtomicU32::new(0);
+static PICK: AtomicU32 = AtomicU32::new(0);
+static ORDINAL: AtomicU32 = AtomicU32::new(0);
+static FRAME: AtomicU32 = AtomicU32::new(0);
+
+/// A new oracle frame: the small draws count from 0 again.
+pub fn new_frame(frame: u32) {
+    ORDINAL.store(0, Ordering::Relaxed);
+    FRAME.store(frame, Ordering::Relaxed);
+}
+
+/// The oracle frame [`new_frame`] last set.
+#[must_use]
+pub fn frame() -> u32 {
+    FRAME.load(Ordering::Relaxed)
+}
+
+/// The next small basic draw's number in the frame.
+pub fn next_small() -> u32 {
+    ORDINAL.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether the frame's small basic draw number `k` is suppressed.
+#[must_use]
+pub fn small_suppressed(k: u32) -> bool {
+    let pick = PICK.load(Ordering::Relaxed);
+    (on(SMALL_ONE) && k == pick) || (on(SMALL_FROM) && k >= pick)
+}
 
 /// Replaces the suppressed classes.
 pub fn set(bits: u32) {
@@ -42,6 +77,15 @@ pub fn class(name: &str) -> Option<u32> {
         "none" => Some(0),
         "basiclarge" => Some(BASIC_LARGE),
         "basicsmall" => Some(BASIC_SMALL),
+        "trace" => Some(TRACE),
+        _ if name.starts_with("smallfrom") => name[9..].parse::<u32>().ok().map(|n| {
+            PICK.store(n, Ordering::Relaxed);
+            SMALL_FROM
+        }),
+        _ if name.starts_with("small") => name[5..].parse::<u32>().ok().map(|n| {
+            PICK.store(n, Ordering::Relaxed);
+            SMALL_ONE
+        }),
         _ if name.starts_with("pctx") => name[4..]
             .parse::<u32>()
             .ok()

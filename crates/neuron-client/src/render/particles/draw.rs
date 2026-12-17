@@ -219,6 +219,8 @@ struct BatchList {
 /// four batch lists, and the render states `BeginDraw` saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawState {
+    /// TEMP (PT47): the last context draw's small basic number.
+    pub pt47_small: Option<u32>,
     /// Between `BeginDraw` and `EndDraw`.
     pub in_draw: bool,
     /// `ParticleFx.useMaterialBatcher`.
@@ -281,6 +283,7 @@ impl DrawState {
         vertices = max(vertices, size(PoolKind::Beam).wrapping_mul(5));
         indices = max(indices, size(PoolKind::Beam).wrapping_mul(0x18));
         Self {
+            pt47_small: None,
             in_draw: false,
             use_batcher: false,
             vertex_buffer: 0,
@@ -320,6 +323,24 @@ const fn list_of(class: NodeClass) -> Option<usize> {
         NodeClass::BeamAppearance => Some(3),
         _ => None,
     }
+}
+
+/// TEMP (PT47): the vertices' x, y and z ranges and the largest diffuse
+/// channel bytes (a, r, g, b) of a context's buffer.
+fn pt47_bounds(verts: &[u8]) -> ([f32; 6], [u8; 4]) {
+    let mut b = [f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+    let mut diffuse = [0_u8; 4];
+    for v in verts.as_chunks::<VERTEX_BYTES>().0 {
+        let w = |i: usize| f32::from_le_bytes([v[4 * i], v[4 * i + 1], v[4 * i + 2], v[4 * i + 3]]);
+        for axis in 0..3 {
+            b[2 * axis] = b[2 * axis].min(w(axis));
+            b[2 * axis + 1] = b[2 * axis + 1].max(w(axis));
+        }
+        for (k, d) in diffuse.iter_mut().enumerate() {
+            *d = (*d).max(v[12 + (3 - k)]);
+        }
+    }
+    (b, diffuse)
 }
 
 /// `ApplyParticleDrawRenderState`: the fixed states every draw runs under.
@@ -446,12 +467,16 @@ impl ParticleFx {
         if svc.select_ib(context.vb_offset) < 0 {
             return GR_OK;
         }
+        let small = (index == 0 && context.vert_count < 100)
+            .then(crate::render::oracle_suppress::next_small);
+        self.draw.pt47_small = small;
         let suppressed = u32::try_from(index).is_ok_and(|n| {
             use crate::render::oracle_suppress as suppress;
             let large = context.vert_count >= 100;
             (n < 16 && suppress::on(suppress::PARTICLE_CONTEXT0 << n))
                 || (n == 0 && large && suppress::on(suppress::BASIC_LARGE))
                 || (n == 0 && !large && suppress::on(suppress::BASIC_SMALL))
+                || small.is_some_and(suppress::small_suppressed)
         });
         if !suppressed {
             svc.draw_indexed(
@@ -755,6 +780,7 @@ impl ParticleFx {
         let Some(index) = context_of(class) else {
             return;
         };
+        let bounds = pt47_bounds(&self.draw.contexts[index].verts);
         if self.context_end(index, svc) == 0 {
             return;
         }
@@ -770,7 +796,31 @@ impl ParticleFx {
                 svc.set_modelview(&super::ramp::mul(&view, &self.n(id).world));
             }
         }
+        self.draw.pt47_small = None;
         self.context_draw(index, svc);
+        if let Some(k) = self.draw.pt47_small
+            && crate::render::oracle_suppress::on(crate::render::oracle_suppress::TRACE)
+        {
+            let node = self.n(id);
+            let t = node.appearance().map(|a| a.texture);
+            let blend = match &node.props.data {
+                PropsData::Billboard(b) => b.blend_info,
+                _ => [0, 0],
+            };
+            let c = &self.draw.contexts[index];
+            println!(
+                "pt47-small frame={} k={k} id={id:?} verts={} indices={} blend={blend:?} \
+                 crc={:08x} playback={} tex={} uv={:08x?} frames={} bounds={bounds:?}",
+                crate::render::oracle_suppress::frame(),
+                c.vert_count,
+                c.index_count,
+                t.map_or(0, |t| t.crc),
+                t.map_or(-1, |t| t.handle),
+                t.map_or(0, |t| t.frame.handle),
+                t.map_or([0; 4], |t| t.frame.uv),
+                t.map_or(0, |t| t.frame_count),
+            );
+        }
     }
 
     /// Use the material batcher (`SetUseMaterialBatcher`).
