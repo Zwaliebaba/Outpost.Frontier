@@ -2,7 +2,7 @@
 //! queries that run against the world.
 
 use parry3d::math::{Isometry, Real};
-use parry3d::query::{Ray, ShapeCastOptions, cast_shapes, intersection_test};
+use parry3d::query::{Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, intersection_test};
 use parry3d::shape::Ball;
 
 use super::{
@@ -313,6 +313,7 @@ impl PhysicsWorld {
             compute_impact_geometry_on_penetration: true,
         };
         let (va, vb) = (shape::to_vector(vel_a), shape::to_vector(vel_b));
+        let beamed = self.beamed(body_a) || self.beamed(body_b);
         let mut best: Option<Impact> = None;
         for la in body_a.geometry.ledges.iter() {
             if body_a.detached_parts.contains(&la.part_id) {
@@ -327,6 +328,12 @@ impl PhysicsWorld {
                 else {
                     continue;
                 };
+                // A pair that starts the PSI already overlapping, with one
+                // side beamed there since its last PSI, is not an
+                // approaching mindist: no impact (D87).
+                if beamed && hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
+                    continue;
+                }
                 if best.is_some_and(|i| i.time <= hit.time_of_impact) {
                     continue;
                 }
@@ -409,6 +416,16 @@ impl PhysicsWorld {
         for impact in impacts {
             self.resolve(impact, clock);
         }
+        for index in self.cores.indices() {
+            if let Some(slot) = self.cores.get_mut(index) {
+                slot.beamed = false;
+            }
+        }
+    }
+
+    /// Whether a body's core was beamed since its last PSI's contacts.
+    fn beamed(&self, body: &Body) -> bool {
+        self.cores.get(body.core).is_some_and(|slot| slot.beamed)
     }
 
     /// The inverse mass and a function applying the world inverse inertia,

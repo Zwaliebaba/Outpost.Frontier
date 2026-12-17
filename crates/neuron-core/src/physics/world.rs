@@ -255,6 +255,10 @@ struct CoreSlot {
     buckets: Vec<(i32, u64, ControllerKind)>,
     wake_pending: bool,
     simulation_disabled: bool,
+    /// Beamed since the core's last PSI's contacts: a pair that starts the
+    /// next PSI already overlapping gets no impact (IVP only resolves
+    /// approaching mindists; a beam into another body is not one).
+    beamed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -676,6 +680,7 @@ impl PhysicsWorld {
             buckets: vec![(STANDARD_PRIORITY, order, ControllerKind::Standard)],
             wake_pending: false,
             simulation_disabled: false,
+            beamed: false,
         });
         let handle = BodyHandle(self.bodies.insert(Body {
             core: core_index,
@@ -1065,6 +1070,7 @@ impl PhysicsWorld {
         let core = body.core;
         if let Some(slot) = self.cores.get_mut(core) {
             psi::set_transformation(&mut slot.core, q_core, core_position, optimize, &clock);
+            slot.beamed = true;
         }
     }
 
