@@ -546,6 +546,40 @@ pub fn dynast_line(frame: u32, note: &crate::environment::dynamic_asteroids::Dyn
     j.finish()
 }
 
+/// The port-only `dyncontact` trace (neb1 f296): one dynamic asteroid
+/// manager's collision radii by slot and the contacts the last physics
+/// step listed for its rocks (slot, other object's key, point, normal,
+/// relative velocity).
+#[must_use]
+pub fn dyncontact_line(
+    frame: u32,
+    note: &crate::environment::dynamic_asteroids::DynastNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "dyncontact")
+        .uint("zone", note.zone)
+        .float_array("radii", &note.radii);
+    j.begin_array("contacts");
+    for c in &note.contacts {
+        j.item_int(i32::try_from(c.slot).unwrap_or(i32::MAX));
+        j.item_int(i32::try_from(c.other).unwrap_or(i32::MAX));
+        for v in c.point.iter().chain(&c.normal).chain(&c.relative) {
+            j.item_float(*v);
+        }
+    }
+    j.end_array();
+    // The other objects, in the contacts' order: kind, game id, archetype.
+    j.begin_array("others");
+    for c in &note.contacts {
+        j.item_str_bytes(c.other_kind.as_bytes());
+        j.item_uint(c.other_id);
+        j.item_uint(c.other_archetype);
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `dynplace` record (neb1 f296): one `Place` of a dynamic asteroid
 /// ([`crate::environment::dynamic_asteroids::DynplaceNote`]), as both
 /// clients write it.
@@ -1010,6 +1044,8 @@ mod tests {
                 }),
             ],
             places: Vec::new(),
+            radii: Vec::new(),
+            contacts: Vec::new(),
         };
         let line = dynast_line(7, &note);
         assert!(
