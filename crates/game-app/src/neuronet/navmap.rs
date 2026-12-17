@@ -3945,6 +3945,11 @@ impl Widget for NeuroNetNavMap {
                 show_all: false,
                 frame_time: ui.frame_time,
             });
+        self.map.route_input = map::routes::RouteInput {
+            waypoints: self.input.waypoints.len(),
+            best_path: self.input.route.as_ref().map_or(0, |r| r.waypoints.len()),
+            player_system_shown: self.input.player_system == self.current_system,
+        };
         self.map.draw(
             ui,
             host,
