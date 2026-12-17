@@ -6901,6 +6901,21 @@ fn apply_camera_effects(
             }
             // The docking camera's `FadeOut`.
             crate::space_camera_script::ScriptEffect::FadeOut => cinema.fade.fade_out(),
+            // The docking approach's bars and cursor, unless the bars show.
+            crate::space_camera_script::ScriptEffect::DockingBars => {
+                if !cinema.letterbox.visible() {
+                    let opaque = cinema.fade.opaque();
+                    cinema.letterbox.set_target(
+                        1.0,
+                        crate::space_camera_script::LETTERBOX_SPEED,
+                        opaque,
+                    );
+                    *cursor_drawn = false;
+                    if let Some(ui) = ui.as_deref_mut() {
+                        ui.cursor_drawn = false;
+                    }
+                }
+            }
             crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
         }
     }
