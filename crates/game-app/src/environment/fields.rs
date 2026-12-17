@@ -103,6 +103,38 @@ pub struct SpaceNebula {
     /// The camera's depth outside the zone's surface at the last update
     /// (negative inside); the clouds update below 300.
     pub depth: f32,
+    /// `[DynamicLightning]` (`+0x274` to `+0x290`).
+    pub dynamic_lightning: crate::environment::nebula::DynamicLightning,
+    /// `+0x27c`: the ambient light's timer; -1 from the constructor.
+    pub ambient_timer: f32,
+    /// `+0x270`: the ambient light the load makes with a positive
+    /// `duration`; `None` without one.
+    pub ambient_light: Option<NebulaAmbientLight>,
+}
+
+/// The nebula's ambient light (`+0x270`, a directional game light of range
+/// 500000): what `NebulaAmbientTick` leaves on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NebulaAmbientLight {
+    /// Its position, the camera's at the last tick.
+    pub position: [f32; 3],
+    /// Its direction, from the last re-arm's three draws.
+    pub direction: [f32; 3],
+    /// Its colour bytes; white from the load.
+    pub color: [u8; 3],
+    /// Lit (flag bit 3); off after the load.
+    pub lit: bool,
+}
+
+impl Default for NebulaAmbientLight {
+    fn default() -> Self {
+        NebulaAmbientLight {
+            position: [0.0; 3],
+            direction: [0.0; 3],
+            color: [0xff; 3],
+            lit: false,
+        }
+    }
 }
 
 impl SpaceNebula {
@@ -141,6 +173,9 @@ impl SpaceNebula {
             shape_files: Vec::new(),
             clouds: Vec::new(),
             depth: f32::INFINITY,
+            dynamic_lightning: crate::environment::nebula::DynamicLightning::default(),
+            ambient_timer: -1.0,
+            ambient_light: None,
         }
     }
 
@@ -294,6 +329,12 @@ pub fn system_nebulae(
             nebula.light.sun_burnthrough_scaler,
         ];
         made.background_lightning = nebula.background_lightning.clone();
+        // `Load`'s end: the ambient light with a positive `duration` (its
+        // enable taken as granted, then turned off).
+        made.dynamic_lightning = nebula.dynamic_lightning.clone();
+        if made.dynamic_lightning.duration > 0.0 {
+            made.ambient_light = Some(NebulaAmbientLight::default());
+        }
         made.cloud_reaches = nebula
             .clouds
             .iter()
@@ -463,6 +504,10 @@ impl SpaceNebula {
                 self.fog_far = r((1.0 - f) * e(self.fog_far) + e(x.fog_far) * f);
             }
         } else {
+            // An enabled ambient light is switched off.
+            if let Some(light) = self.ambient_light.as_mut() {
+                light.lit = false;
+            }
             let near = e(depth) + e(self.fog_near);
             self.fog_near_now = r(near);
             self.fog_far = r(near + e(self.fog_distance));
@@ -500,6 +545,72 @@ impl SpaceNebula {
         for c in &mut self.clouds {
             c.update(&frame, rand);
         }
+    }
+
+    /// `NebulaAmbientTick(camera)`, the fog update's last step with the
+    /// camera fully inside (a fog amount of at least 1): the ambient light
+    /// at the camera; its timer advanced by the frame time; past the
+    /// `duration` re-armed negative by `gap` and aimed along a random
+    /// direction, then switched off (four shared draws); otherwise, once
+    /// the timer is above 0, a flicker of `ambient_intensity` (plus
+    /// `intensity_increase` while the background lightning flashes) times
+    /// its `color` (two draws), then switched on.
+    pub fn tick_ambient_light(&mut self, camera: [f32; 3], rand: &mut neuron_core::rng::CrtRand) {
+        const SCALE: f64 = 3.051_757_812_5e-5;
+        if e(self.fog_amount) < 1.0 || self.fog_amount.is_nan() {
+            return;
+        }
+        let Some(light) = self.ambient_light.as_mut() else {
+            return;
+        };
+        let d = &self.dynamic_lightning;
+        if d.duration <= 0.0 {
+            return;
+        }
+        light.position = camera;
+        let prev = self.ambient_timer;
+        let acc = e(self.dt) + e(prev);
+        self.ambient_timer = r(acc);
+        if prev > 0.0 {
+            if acc > e(d.duration) {
+                let arm = f64::from(rand.rand());
+                self.ambient_timer = r((arm * SCALE * e(0.7) - 1.5) * e(d.gap));
+                let first = f64::from(rand.rand()) * SCALE;
+                let second = f64::from(rand.rand()) * SCALE;
+                let third = f64::from(rand.rand()) * SCALE;
+                let z = (third + third) - 1.0;
+                let y = (second + second) - 1.0;
+                let x = (first + first) - 1.0;
+                let inv = r(1.0 / (x * x + y * y + z * z).sqrt());
+                light.direction = [r(z * e(inv)), r(y * e(inv)), r(e(r(x)) * e(inv))];
+                light.lit = false;
+                return;
+            }
+        } else if acc <= 0.0 || acc.is_nan() {
+            return;
+        }
+        let mut intensity = d.ambient_intensity;
+        if self.flashing {
+            intensity = r(e(intensity) + e(d.intensity_increase));
+        }
+        let u0 = r(f64::from(rand.rand()) * SCALE);
+        let flick = f64::from(rand.rand()) * e(u0) * e(intensity) * SCALE;
+        let below = |v: f64| if v < 1.0 { v } else { 1.0 };
+        let red = below(e(r(flick * e(d.color[0]))));
+        let green = below(e(r(flick * e(d.color[1]))));
+        let blue = below(flick * e(d.color[2]));
+        let byte = |v: f64| {
+            let [low, ..] = neuron_core::num::trunc_to_i32(v)
+                .clamp(0, 255)
+                .to_le_bytes();
+            low
+        };
+        light.color = [
+            byte(e(r(red * 255.0))),
+            byte(e(r(green * 255.0))),
+            byte(blue * 255.0),
+        ];
+        light.lit = true;
     }
 }
 
@@ -806,5 +917,93 @@ mod tests {
         // Its radius is the controller's once the camera is inside.
         let (f, _) = select_field_controllers(&[n], ON, [0.0, 0.0, 10.0], 20_000.0);
         assert_eq!((f.enclosure, f.radius_sq), (2, 12_100.0));
+    }
+
+    fn ambient_nebula() -> SpaceNebula {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.ambient_light = Some(NebulaAmbientLight::default());
+        n.fog_amount = 1.0;
+        n.dt = 0.25;
+        n
+    }
+
+    fn draws(rand: &neuron_core::rng::CrtRand, before: &neuron_core::rng::CrtRand) -> usize {
+        let mut probe = before.clone();
+        (0..16)
+            .find(|_| {
+                let same = probe == *rand;
+                if !same {
+                    probe.rand();
+                }
+                same
+            })
+            .unwrap_or(usize::MAX)
+    }
+
+    /// `NebulaAmbientTick`: nothing below full fog or while the timer
+    /// stays at or below 0; past 0 a flicker of two draws that lights it;
+    /// past the duration a re-arm of four draws that turns it off.
+    #[test]
+    fn the_ambient_light_flickers_and_rearms() {
+        let mut rand = neuron_core::rng::CrtRand::with_seed(9);
+        let mut n = ambient_nebula();
+        n.fog_amount = 0.5;
+        let before = rand.clone();
+        n.tick_ambient_light([1.0, 2.0, 3.0], &mut rand);
+        assert_eq!((draws(&rand, &before), n.ambient_timer), (0, -1.0));
+
+        n.fog_amount = 1.0;
+        n.tick_ambient_light([1.0, 2.0, 3.0], &mut rand);
+        assert_eq!((draws(&rand, &before), n.ambient_timer), (0, -0.75));
+
+        n.ambient_timer = -0.125;
+        n.tick_ambient_light([1.0, 2.0, 3.0], &mut rand);
+        let light = n.ambient_light.clone().unwrap_or_default();
+        assert_eq!(draws(&rand, &before), 2);
+        assert_eq!(n.ambient_timer, 0.125);
+        assert!(light.lit);
+        assert_eq!(light.position, [1.0, 2.0, 3.0]);
+
+        let before = rand.clone();
+        n.ambient_timer = 0.375;
+        n.tick_ambient_light([1.0, 2.0, 3.0], &mut rand);
+        let light = n.ambient_light.clone().unwrap_or_default();
+        assert_eq!(draws(&rand, &before), 4);
+        assert!(!light.lit);
+        assert!(n.ambient_timer < 0.0 && n.ambient_timer >= -4.5);
+        let len: f32 = light.direction.iter().map(|v| v * v).sum();
+        assert!((len - 1.0).abs() < 1e-5, "{len}");
+    }
+
+    /// The flicker's colour: the two draws' product times the intensity
+    /// (raised while the background lightning flashes) and the colour,
+    /// each channel below 1 and truncated to a byte.
+    #[test]
+    fn the_ambient_flicker_scales_the_colour() {
+        let mut n = ambient_nebula();
+        n.ambient_timer = 0.125;
+        n.dynamic_lightning.color = [1.0, 0.5, 0.0];
+        let mut rand = neuron_core::rng::CrtRand::with_seed(4);
+        let mut probe = rand.clone();
+        let (a, b) = (f64::from(probe.rand()), f64::from(probe.rand()));
+        n.tick_ambient_light([0.0; 3], &mut rand);
+        let u0 = f64::from((a * 3.051_757_812_5e-5) as f32);
+        let flick = b * u0 * 0.25 * 3.051_757_812_5e-5;
+        let red = f64::from((flick * 255.0) as f32);
+        let light = n.ambient_light.clone().unwrap_or_default();
+        assert_eq!(light.color[0], red as u8);
+        assert_eq!(light.color[2], 0);
+        assert!(light.color[1] <= light.color[0]);
+    }
+
+    /// Outside the nebula the fog update switches a lit light off.
+    #[test]
+    fn leaving_the_fog_switches_the_ambient_light_off() {
+        let mut n = ambient_nebula();
+        if let Some(l) = n.ambient_light.as_mut() {
+            l.lit = true;
+        }
+        n.update_fog([5000.0, 0.0, 0.0], false, 0.25);
+        assert_eq!(n.ambient_light.map(|l| l.lit), Some(false));
     }
 }
