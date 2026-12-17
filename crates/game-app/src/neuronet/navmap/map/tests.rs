@@ -748,3 +748,116 @@ fn the_mission_filter_shades_the_mission_zones() {
             .all(|&(_, c)| c == [0xff, 0xff, 0xff, 0x7f])
     );
 }
+
+fn terrain_zone(props: u32, visit: u8) -> game_sim::data::zone::Zone {
+    let mut z = shade_zone(game_sim::data::zone::ZoneShape::Sphere, false, false);
+    z.property_flags = props;
+    z.visit = visit;
+    z
+}
+
+/// Visited terrain zones become fans of 32 triangles round their centres,
+/// in the map zones' order (the nebula first), one patch per run of a
+/// shape: the nebula's in its fog colour brightened by 1.5 and clamped,
+/// the asteroid fields' white; an unvisited zone, or one without a
+/// terrain bit, makes none.
+#[test]
+fn visited_terrain_zones_make_patches_by_shape() {
+    let mut nebula = terrain_zone(0x8000, 1);
+    nebula.fog_color = Vector::new(0.5, 0.8, 0.2);
+    let input = shade_input(
+        vec![
+            terrain_zone(0x40, 1),
+            nebula,
+            terrain_zone(0x40, 0),
+            terrain_zone(0x20, 1),
+            terrain_zone(0x40 | 0x80, 1),
+        ],
+        Vec::new(),
+        0,
+        0,
+    );
+    let mut state = MapState {
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    assert!(state.build_terrain_patches(&input, [true; 9], 1, false));
+    let t = &state.terrain;
+    assert_eq!(t.vertices.len(), 3 * 33);
+    assert_eq!(t.indices.len(), 3 * 0x60);
+    assert_eq!(
+        t.patches,
+        [
+            terrain::Patch {
+                shape: 2,
+                first_index: 0,
+                index_count: 0x60
+            },
+            terrain::Patch {
+                shape: 0,
+                first_index: 0x60,
+                index_count: 0xc0
+            },
+        ]
+    );
+    assert!(
+        t.vertices[..33]
+            .iter()
+            .all(|v| v.rgba == [191, 255, 76, 255])
+    );
+    assert!(t.vertices[33..].iter().all(|v| v.rgba == [255; 4]));
+    assert_eq!(&t.indices[..3], &[0, 1, 32]);
+    assert_eq!(&t.indices[0x5d..0x60], &[31, 0, 32]);
+    assert_eq!(&t.indices[0x60..0x63], &[33, 34, 65]);
+    assert_eq!(t.vertices[32].uv, [0.5, 0.5]);
+    // The timer starts at 1 and the count at 0, so the next frame
+    // recounts and rebuilds once; then the patches stand.
+    assert!(state.build_terrain_patches(&input, [true; 9], 1, false));
+    assert!(!state.build_terrain_patches(&input, [true; 9], 1, false));
+    // A shape the textures file lacks makes no patch.
+    let mut state = MapState {
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    let mut shown = [true; 9];
+    shown[0] = false;
+    assert!(state.build_terrain_patches(&input, shown, 1, false));
+    assert_eq!(state.terrain.patches.len(), 1);
+    assert_eq!(state.terrain.vertices.len(), 33);
+}
+
+/// An exclusion zone is black and unjittered, its centre on the zone's
+/// place; another zone's outline and centre move by bits of their x. The
+/// zoomed view's patches are faint, a transition's fade with the zoom.
+#[test]
+fn exclusion_zones_are_black_and_the_others_jittered() {
+    let input = shade_input(
+        vec![terrain_zone(0x1_0000, 1), terrain_zone(0x80, 1)],
+        Vec::new(),
+        0,
+        0,
+    );
+    let mut state = MapState {
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    assert_eq!(state.map_zones, [1, 0]);
+    assert!(state.build_terrain_patches(&input, [true; 9], 2, false));
+    let t = &state.terrain;
+    let (debris, exclusion) = (&t.vertices[..33], &t.vertices[33..]);
+    assert!(exclusion.iter().all(|v| v.rgba == [0, 0, 0, 0x56]));
+    assert!(debris.iter().all(|v| v.rgba == [255, 255, 255, 0x56]));
+    assert_eq!(exclusion[32].pos[..2], [0.0, 0.0]);
+    // The centre's x 0 moves by (0 - 0x80) << 5 map units: 4096 of the
+    // 224000 across 0.468.
+    let moved = (-4096.0f64 / 224_000.0 * 0.468) as f32;
+    assert!((debris[32].pos[0] - moved).abs() < 1e-6, "{:?}", debris[32]);
+    // A transition at zoom 2: 191 / 2 + 64.
+    let mut state = MapState {
+        zoom_scale: 2.0,
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    assert!(state.build_terrain_patches(&input, [true; 9], 1, true));
+    assert!(state.terrain.vertices.iter().all(|v| v.rgba[3] == 159));
+}

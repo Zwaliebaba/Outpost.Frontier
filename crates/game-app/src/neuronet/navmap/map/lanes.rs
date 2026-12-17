@@ -226,6 +226,20 @@ impl MapState {
         out
     }
 
+    /// Loads `NavMapTextures.ini`'s shapes at the first draw that has the
+    /// texture library (the reference loads them in `LoadMapResources`).
+    pub(super) fn ensure_shapes(&mut self, ui: &mut Ui, host: &mut dyn DrawHost) {
+        if self.shapes.is_none()
+            && let Some(lib) = host.shape_textures()
+        {
+            let mut db = ShapeDb::new();
+            if let Some(text) = ui.services.data_file(SHAPES_INI) {
+                db.load(&text, lib);
+            }
+            self.shapes = Some(db);
+        }
+    }
+
     /// `DrawTradeLanes`: the animation frame advanced once per 1/15 s
     /// (16 frames), then the bands at the zones' depth with the frame's
     /// shape, blended by their alpha, the texture modulated by the vertex
@@ -245,15 +259,7 @@ impl MapState {
         if bands.is_empty() {
             return;
         }
-        if self.shapes.is_none()
-            && let Some(lib) = host.shape_textures()
-        {
-            let mut db = ShapeDb::new();
-            if let Some(text) = ui.services.data_file(SHAPES_INI) {
-                db.load(&text, lib);
-            }
-            self.shapes = Some(db);
-        }
+        self.ensure_shapes(ui, host);
         let name = format!("TLRanimated_{:02}", self.lane_frame + 1);
         let shape = self
             .shapes

@@ -274,6 +274,8 @@ pub(super) struct MapState {
     /// its cache.
     pub zone_shade: Option<shading::ShadeInput>,
     shade: shading::ShadeCache,
+    /// The terrain patches' cache (`TerrainVertices` and the rest).
+    terrain: terrain::TerrainCache,
     /// `bPathChanged`: a best-path marker was made or moved since the
     /// window last looked (`RefreshMissionZones` follows).
     pub path_changed: bool,
@@ -338,6 +340,7 @@ impl Default for MapState {
             zone_shade: None,
             path_changed: false,
             shade: shading::ShadeCache::default(),
+            terrain: terrain::TerrainCache::default(),
             map_zones: Vec::new(),
             jump_links: Vec::new(),
             pulse_timer: 0.0,
@@ -1089,8 +1092,9 @@ impl MapState {
     /// player's marker and the targeted object, the waypoint markers with
     /// their numbers from the digit meshes (a marker without one at 0.4 of
     /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. In a
-    /// system the trade lanes come between the map and the markers. The
-    /// other lines (zones, terrain, routes), the legend and the group
+    /// system the zones' shading, the terrain patches and the trade lanes
+    /// come between the map and the markers. The other lines (zone
+    /// outlines, routes), the legend and the group
     /// markers are the follow-ups'.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -1123,6 +1127,7 @@ impl MapState {
                 self.draw_jump_links(host);
             } else {
                 self.draw_zone_shading(host, view_mode, transition);
+                self.draw_terrain_patches(ui, host, view_mode, transition);
                 self.draw_lanes(ui, host);
             }
             if host.game_option(OPT_MAP_MARKERS) != 0 {
@@ -1242,6 +1247,7 @@ mod cursor;
 mod labels;
 mod lanes;
 pub mod shading;
+mod terrain;
 mod universe;
 
 #[cfg(test)]
