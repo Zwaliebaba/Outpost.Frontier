@@ -887,56 +887,95 @@ fn band_frame(
     now: f32,
 ) {
     use crate::environment::band;
-    let Some(ring) = field.band.as_mut() else {
+    if field.band.is_none() && field.exclusion_bands.is_empty() {
         return;
-    };
-    if ring.texture.is_none() {
-        ring.texture = Some(
-            ring.shape
-                .as_ref()
-                .and_then(|name| models.nebula_shape(name))
-                .map(|s| s.texture),
-        );
+    }
+    for ring in field
+        .band
+        .iter_mut()
+        .chain(field.exclusion_bands.iter_mut())
+    {
+        if ring.texture.is_none() {
+            ring.texture = Some(
+                ring.shape
+                    .as_ref()
+                    .and_then(|name| models.nebula_shape(name))
+                    .map(|s| s.texture),
+            );
+        }
     }
     let options = app.asteroid_options;
     let ext = options.asteroid_ext;
     let ambient = app.scene.base_ambient();
-    let zone_pos = ring.zone_pos;
     let scene = &app.scene;
-    let lights = || scene.lights.band_lights(zone_pos, ambient, now);
+    let lights_at = |zone_pos: [f32; 3]| move || scene.lights.band_lights(zone_pos, ambient, now);
     if options.asteroids && options.effects && field.file.opened && ext > 0 && ext < 3 {
-        ring.update(cam_pos, &lights);
-    }
-    // The `band` record as the reference's draw writes it, in its far-piece
-    // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`).
-    if options.effects
-        && ext != 0
-        && let Some(notes) = app.effects.band_notes.as_mut()
-    {
-        notes.push(ring.note(field.zone));
-    }
-    if ext == 0 || !options.effects || ext >= 3 {
-        return;
-    }
-    // `EnqueueAsteroidFarHelpers`: each piece's middle in the view, its
-    // sphere (the part's radius, not its height) classified by the camera;
-    // a piece outside the frustum is not drawn.
-    let mut camera = app.cameras.active_camera().map(|c| c.camera);
-    let mut fans = Vec::new();
-    for piece in 0..ring.spokes.len() {
-        // A one-piece band is one node, not classified.
-        if let Some(cam) = camera.as_mut().filter(|_| ring.spokes.len() != 1) {
-            let spoke = ring.spokes[piece];
-            let world = neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
-            let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
-            if cam.classify_sphere([view.x, view.y, view.z], spoke.radius) < 3 {
-                continue;
+        if let Some(ring) = field.band.as_mut() {
+            ring.update(cam_pos, &lights_at(ring.zone_pos));
+        }
+        // The exclusion bands: `near_field_fraction(camera, 1000)` of the
+        // common field once, each band's cap set to it, then its update.
+        if !field.exclusion_bands.is_empty() {
+            let camera = neuron_core::math::Vector::new(cam_pos[0], cam_pos[1], cam_pos[2]);
+            let fraction = game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            )
+            .near_field_fraction(field.band_zone.as_ref(), camera, 1000.0);
+            for ring in &mut field.exclusion_bands {
+                ring.max_alpha = fraction;
+                ring.update(cam_pos, &lights_at(ring.zone_pos));
             }
         }
-        let quads = ring.draw_piece(piece, &lights);
-        if let Some(Some(texture)) = ring.texture {
-            fans.extend(band::fans(&quads, texture));
+    }
+    // The `band` record as the reference's draw writes it, in its far-piece
+    // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`),
+    // for the field's own band.
+    let note = (options.effects && ext != 0 && app.effects.band_notes.is_some())
+        .then(|| field.band.as_mut().map(|ring| ring.note(field.zone)))
+        .flatten();
+    if ext == 0 || !options.effects || ext >= 3 {
+        if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
+            notes.push(note);
         }
+        return;
+    }
+    // `EnqueueAsteroidFarHelpers`: the field's pieces, its own band's then
+    // each exclusion band's in turn; each piece's middle in the view, its
+    // sphere (the part's radius, not its height) classified by the camera,
+    // a piece outside the frustum not drawn. A one-piece field is one node,
+    // not classified.
+    let pieces: usize = field
+        .band
+        .iter()
+        .chain(&field.exclusion_bands)
+        .map(|ring| ring.spokes.len())
+        .sum();
+    let mut camera = app.cameras.active_camera().map(|c| c.camera);
+    let mut fans = Vec::new();
+    for ring in field
+        .band
+        .iter_mut()
+        .chain(field.exclusion_bands.iter_mut())
+    {
+        let lights = lights_at(ring.zone_pos);
+        for piece in 0..ring.spokes.len() {
+            if let Some(cam) = camera.as_mut().filter(|_| pieces != 1) {
+                let spoke = ring.spokes[piece];
+                let world =
+                    neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
+                let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
+                if cam.classify_sphere([view.x, view.y, view.z], spoke.radius) < 3 {
+                    continue;
+                }
+            }
+            let quads = ring.draw_piece(piece, &lights);
+            if let Some(Some(texture)) = ring.texture {
+                fans.extend(band::fans(&quads, texture));
+            }
+        }
+    }
+    if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
+        notes.push(note);
     }
     app.effects.billboard_fans.extend(fans);
 }

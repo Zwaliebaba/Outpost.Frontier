@@ -619,3 +619,107 @@ fn the_drag_pans_within_half_the_map() {
     state.drag(100_000, 100_000);
     assert_eq!(state.pan_offset, [0.234, 0.234, 0.0]);
 }
+
+fn shade_zone(
+    shape: game_sim::data::zone::ZoneShape,
+    population: bool,
+    path_label: bool,
+) -> game_sim::data::zone::Zone {
+    let mut z = game_sim::data::zone::Zone::new(SYSTEM);
+    z.shape = shape;
+    z.size = Vector::new(10_000.0, 20_000.0, 10_000.0);
+    z.visit = 1 | 4;
+    z.path_label = path_label;
+    if population {
+        z.population = vec![(7, 1.0)];
+    }
+    z
+}
+
+fn shade_input(
+    zones: Vec<game_sim::data::zone::Zone>,
+    feels: Vec<f32>,
+    mode: i32,
+    zone_filter: i32,
+) -> shading::ShadeInput {
+    let visits = vec![0; zones.len()];
+    shading::ShadeInput {
+        zones: Rc::new(crate::neuronet::navmap::NavMapZones {
+            system: SYSTEM,
+            zones,
+            tree: game_sim::data::spatial::SpatialPartition::Bsp(
+                game_sim::data::spatial::BspPartition::default(),
+            ),
+        }),
+        visits,
+        feels,
+        filter_mode: mode,
+        zone_filter,
+        mission_zones: Vec::new(),
+        show_all: false,
+        frame_time: 0.0,
+    }
+}
+
+/// The political filter shades a populated zone without a path label in
+/// its feeling's colour at full alpha: a sphere as a 16-point fan round its
+/// centre; the hostile sub-filter keeps only the hostile zones.
+#[test]
+fn the_political_filter_shades_the_populated_zones_by_feeling() {
+    use game_sim::data::zone::ZoneShape;
+    let mut state = MapState::default();
+    let zones = vec![
+        shade_zone(ZoneShape::Sphere, true, false),
+        shade_zone(ZoneShape::Sphere, true, true),
+        shade_zone(ZoneShape::Sphere, false, false),
+        shade_zone(ZoneShape::Sphere, true, false),
+    ];
+    let input = shade_input(zones, vec![-0.8, -0.8, -0.8, 0.0], 1, 1);
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 17, "one zone kept");
+    assert_eq!(state.shade.indices.len(), 48);
+    let red = 0xff1d_1dbfu32.to_le_bytes();
+    assert!(state.shade.vertices.iter().all(|&(_, c)| c == red));
+    assert_eq!(&state.shade.indices[..3], &[0, 1, 16]);
+    assert_eq!(&state.shade.indices[45..], &[15, 0, 16]);
+    // The same view within the second keeps the triangles.
+    assert!(!state.build_zone_shading(&input, 1, false));
+    // The "all" sub-filter keeps the neither-hostile-nor-friendly zone.
+    let input = shade_input(
+        vec![
+            shade_zone(ZoneShape::Sphere, true, false),
+            shade_zone(ZoneShape::Sphere, true, false),
+        ],
+        vec![-0.8, 0.0],
+        1,
+        0,
+    );
+    let mut state = MapState::default();
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 17);
+    assert!(state.shade.vertices.iter().all(|&(_, c)| c == [0xff; 4]));
+}
+
+/// The mineable filter shades the zones with visit bit 2 in amber at half
+/// alpha; a box is its top's two triangles, a cylinder its side and caps.
+#[test]
+fn the_mineable_filter_shades_boxes_and_cylinders_in_amber() {
+    use game_sim::data::zone::ZoneShape;
+    let mut state = MapState::default();
+    let input = shade_input(
+        vec![
+            shade_zone(ZoneShape::Box, false, false),
+            shade_zone(ZoneShape::Cylinder, false, false),
+        ],
+        vec![0.0, 0.0],
+        5,
+        0,
+    );
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 4 + 38);
+    assert_eq!(state.shade.indices.len(), 6 + 6 + 48 + 48);
+    let mut amber = neuron_client::ui::pulse::palette::AMBER.to_le_bytes();
+    amber[3] = 0x7f;
+    assert!(state.shade.vertices.iter().all(|&(_, c)| c == amber));
+    assert_eq!(&state.shade.indices[..6], &[0, 1, 2, 0, 2, 3]);
+}

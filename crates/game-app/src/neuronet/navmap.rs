@@ -362,6 +362,10 @@ pub struct NavMapInput {
     /// it), with the visit map's flags of each.
     pub zones: Option<std::rc::Rc<NavMapZones>>,
     pub zone_visits: Vec<u8>,
+    /// Each zone's population's feeling towards the player (`BuildZoneShading`:
+    /// each entry's `GetGroupFeelingsTowards(player vibe, group)` by its
+    /// weight over the weights, 0 without a population).
+    pub zone_feels: Vec<f32>,
     /// The universe's systems (`None` without the data).
     pub universe: Option<std::rc::Rc<NavMapUniverse>>,
     /// The player's visit-map flags (`GetPlayerVisitFlags`) of each of
@@ -3611,6 +3615,68 @@ impl Widget for NeuroNetNavMap {
             }
             Property::FromChild {
                 msg: 0x26, from, ..
+            } if [
+                self.c.physical_filter,
+                self.c.political_filter,
+                self.c.patrol_filter,
+                self.c.mission_filter,
+                self.c.mineable_filter,
+            ]
+            .contains(&Some(from)) =>
+            {
+                let c = &self.c;
+                let mode = if c.physical_filter == Some(from) {
+                    0
+                } else if c.political_filter == Some(from) {
+                    1
+                } else if c.patrol_filter == Some(from) {
+                    2
+                } else if c.mission_filter == Some(from) {
+                    3
+                } else {
+                    5
+                };
+                self.set_filter_mode(ui, mode);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if [
+                self.c.all_filter,
+                self.c.hostile_filter,
+                self.c.friendly_filter,
+            ]
+            .contains(&Some(from)) =>
+            {
+                // The zone filter, then the three check boxes.
+                let c = self.c.clone();
+                self.statics.zone_filter = if c.all_filter == Some(from) {
+                    0
+                } else if c.hostile_filter == Some(from) {
+                    1
+                } else {
+                    2
+                };
+                let f = self.statics.zone_filter;
+                prop(
+                    ui,
+                    c.all_filter,
+                    Property::Other(0xc, usize::from(f == 0), 0),
+                );
+                prop(
+                    ui,
+                    c.hostile_filter,
+                    Property::Other(0xc, usize::from(f == 1), 0),
+                );
+                prop(
+                    ui,
+                    c.friendly_filter,
+                    Property::Other(0xc, usize::from(f == 2), 0),
+                );
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
             } if self.c.base_list_filter == Some(from) => {
                 self.base_list_filter(ui, id);
                 0
@@ -3820,6 +3886,21 @@ impl Widget for NeuroNetNavMap {
             host.flush_before_overlay();
         }
         base::draw_static_mesh(&self.control, host);
+        // The zones' shading reads the open system's zones this frame.
+        self.map.zone_shade = self
+            .input
+            .zones
+            .clone()
+            .map(|zones| map::shading::ShadeInput {
+                zones,
+                visits: self.input.zone_visits.clone(),
+                feels: self.input.zone_feels.clone(),
+                filter_mode: self.statics.filter_mode,
+                zone_filter: self.statics.zone_filter,
+                mission_zones: Vec::new(),
+                show_all: false,
+                frame_time: ui.frame_time,
+            });
         self.map.draw(
             ui,
             host,
@@ -5310,6 +5391,31 @@ mod tests {
             text.starts_with("MANHATTAN") && text.contains("convoy"),
             "{text:?}"
         );
+    }
+
+    /// The filter buttons set their modes; the political sub-filters set the
+    /// zone filter and their check boxes.
+    #[test]
+    fn the_filter_buttons_set_the_modes_and_the_zone_filter() {
+        let (mut ui, id, c) = centred_map(switch_input());
+        run(&mut ui, 60);
+        for (button, mode) in [
+            (c.political_filter, 1),
+            (c.patrol_filter, 2),
+            (c.mission_filter, 3),
+            (c.mineable_filter, 5),
+            (c.physical_filter, 0),
+        ] {
+            click(&mut ui, id, button);
+            assert_eq!(nav(&ui, id).statics.filter_mode, mode);
+        }
+        click(&mut ui, id, c.political_filter);
+        click(&mut ui, id, c.hostile_filter);
+        assert_eq!(nav(&ui, id).statics.zone_filter, 1);
+        click(&mut ui, id, c.friendly_filter);
+        assert_eq!(nav(&ui, id).statics.zone_filter, 2);
+        click(&mut ui, id, c.all_filter);
+        assert_eq!(nav(&ui, id).statics.zone_filter, 0);
     }
 
     fn continues(ui: &mut Ui) -> usize {
