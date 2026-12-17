@@ -221,6 +221,19 @@ pub trait ObjectView {
         Vec::new()
     }
 
+    /// `FindHardpoint_PS(get_index(), name)`: the hardpoint of the object's
+    /// root instance (or the first descendant that has it) in the root's
+    /// space; `None` without it.
+    fn hardpoint_ps(&self, _object: &ClientObject, _name: &[u8]) -> Option<Transform> {
+        None
+    }
+
+    /// A `[Simple]` archetype's `DA_archetype` file and material files
+    /// (`Archetype::GetSimple`), `None` for one that does not exist.
+    fn simple_model(&self, _simple: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+        None
+    }
+
     /// `CEqObj` +0x140, the cloak percentage; `None` for an object that is
     /// no `CEqObj` (class `& 0x103` is not 0x103).
     fn cloak_percent(&self, _object: &ClientObject) -> Option<f32> {
@@ -410,6 +423,22 @@ impl ObjectView for World {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn hardpoint_ps(&self, object: &ClientObject, name: &[u8]) -> Option<Transform> {
+        let root = self.get(object.handle?)?.engine.instance;
+        self.find_hardpoint_ps(root, name).map(|(_, frame)| frame)
+    }
+
+    fn simple_model(&self, simple: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+        let root = self.data().archetypes.simples.get(&simple)?;
+        let materials = root
+            .material_paths
+            .iter()
+            .map(|(path, _)| self.strings().get(*path).to_vec())
+            .filter(|p| !p.is_empty())
+            .collect();
+        Some((self.strings().get(root.da_archetype).to_vec(), materials))
     }
 
     fn distance_render(&self, object: &ClientObject) -> f32 {
