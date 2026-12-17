@@ -60,6 +60,10 @@ port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclien
 port-v1    bar_screens.txt        v1  bar-entry  base  fade
 port-r1    base_screens.txt       r1  exit-closed  -  fade
 port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
+# port-bk1 clicks the bar's characters and accepts their offers (bar_know.txt, D2014), from
+# bk1's user-start; a discovery run, judged to the bar's entry, the rest reported until the
+# character with the Know offer is known.
+port-bk1   bar_know.txt           bk1 bar-entry   base,bar-entry  -
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed  fade
 port-m1    menu_flash.txt         m1  options  -  fade
 port-bp1   basic_play.txt         bp1 main-menu  main-menu  iclient,fade

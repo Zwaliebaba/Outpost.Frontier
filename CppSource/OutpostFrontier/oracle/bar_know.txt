@@ -1,0 +1,194 @@
+# Oracle script (P5.11, D2014): the first base's bar's characters clicked one by one and their
+# offers accepted, to reach a bar character's Know offer, whose accept plays an info entry (kind 4,
+# FGfScriptSequence's info box: KnowledgeMapLookupFmtStr and NavMapRequestFocus on its text, then
+# NN_OfferDialog "ScriptSequence_InfoDialog"). Run after bar_juni.txt from the user folder v1
+# leaves (the same save, Mission_01a in Manhattan, he01_01_Base). A discovery run (2026-12-17):
+# which character offers what is the server's draw, so every key but the player's (7) and Juni's
+# (9) is clicked; a key the room lacks only notes it. After each: the offer dumped, its Accept
+# clicked and dumped, the box's Close clicked and dumped, and the navigation map opened (its
+# focus) and dumped, then cancelled.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_know.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The bar (ButtonControl2, bar.3db).
+clickat ButtonControl2
+wait 300
+dump bar-entry
+charpos
+
+# Character 1.
+clickchar 1
+wait 400
+dump know-1-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-1-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-1-closed
+command USER_NAV_MAP
+wait 90
+dump know-1-navmap
+command USER_CANCEL
+wait 60
+
+# Character 2.
+clickchar 2
+wait 400
+dump know-2-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-2-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-2-closed
+command USER_NAV_MAP
+wait 90
+dump know-2-navmap
+command USER_CANCEL
+wait 60
+
+# Character 3.
+clickchar 3
+wait 400
+dump know-3-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-3-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-3-closed
+command USER_NAV_MAP
+wait 90
+dump know-3-navmap
+command USER_CANCEL
+wait 60
+
+# Character 4.
+clickchar 4
+wait 400
+dump know-4-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-4-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-4-closed
+command USER_NAV_MAP
+wait 90
+dump know-4-navmap
+command USER_CANCEL
+wait 60
+
+# Character 5.
+clickchar 5
+wait 400
+dump know-5-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-5-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-5-closed
+command USER_NAV_MAP
+wait 90
+dump know-5-navmap
+command USER_CANCEL
+wait 60
+
+# Character 6.
+clickchar 6
+wait 400
+dump know-6-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-6-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-6-closed
+command USER_NAV_MAP
+wait 90
+dump know-6-navmap
+command USER_CANCEL
+wait 60
+
+# Character 8.
+clickchar 8
+wait 400
+dump know-8-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-8-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-8-closed
+command USER_NAV_MAP
+wait 90
+dump know-8-navmap
+command USER_CANCEL
+wait 60
+
+# Character 10.
+clickchar 10
+wait 400
+dump know-10-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-10-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-10-closed
+command USER_NAV_MAP
+wait 90
+dump know-10-navmap
+command USER_CANCEL
+wait 60
+
+# Character 11.
+clickchar 11
+wait 400
+dump know-11-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-11-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-11-closed
+command USER_NAV_MAP
+wait 90
+dump know-11-navmap
+command USER_CANCEL
+wait 60
+
+# Character 12.
+clickchar 12
+wait 400
+dump know-12-offer
+clickat OfferDialogAcceptButton
+wait 300
+dump know-12-accepted
+clickat OfferDialogCloseButton
+wait 120
+dump know-12-closed
+command USER_NAV_MAP
+wait 90
+dump know-12-navmap
+command USER_CANCEL
+wait 60
+
+dump bar-end
+
+quit
