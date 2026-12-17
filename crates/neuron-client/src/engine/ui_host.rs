@@ -582,6 +582,33 @@ impl<B: Backend + 'static> Immediate for UiHost<'_, B> {
         let (layer, mut pipe) = self.parts();
         layer.set_blend_func(&mut pipe, src, dest);
     }
+    fn viewport(&mut self) -> Option<[i32; 4]> {
+        self.layer.get_viewport(QUERY_VIEWPORT)
+    }
+    fn set_viewport_rect(&mut self, rect: [i32; 4]) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_viewport_rect(&mut pipe, rect[0], rect[1], rect[2], rect[3]);
+    }
+    fn set_viewport(&mut self, rect: Option<[i32; 4]>) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_viewport(&mut pipe, rect);
+    }
+    fn set_perspective(&mut self, fov_y_deg: f32, aspect: f32, near: f32, far: f32) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_perspective(&mut pipe, fov_y_deg, aspect, near, far);
+    }
+    fn apply_interface_camera(&mut self) {
+        self.apply_camera();
+    }
+    fn set_ortho_2d_for(&mut self, rect: [i32; 4]) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_ortho_2d_for(&mut pipe, rect);
+    }
+    fn bind_modelview_in(&mut self, view: &Transform, transform: &Transform) {
+        let words = transform.to_words();
+        let (layer, mut pipe) = self.parts();
+        layer.bind_modelview(&mut pipe, Some(view), &words, &words);
+    }
 }
 
 impl<B: Backend + 'static> ShapeTextures for UiHost<'_, B> {
