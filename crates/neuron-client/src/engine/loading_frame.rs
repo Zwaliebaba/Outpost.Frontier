@@ -18,7 +18,7 @@
 //! them.
 
 use crate::render::ff::device::{Backend, ClearFlags};
-use crate::ui::tree::{DrawHost, NodeId};
+use crate::ui::tree::{DrawHost, NodeId, Ui};
 use crate::ui::win3d_immediate::FfPipeline;
 use crate::ui::win3d_renderables::{font_atlas_key, prep_ui_overlay};
 
@@ -82,6 +82,21 @@ impl<B: Backend + 'static> Engine<B> {
     /// The engine's frame count does not move: the reference's loading
     /// frames are not client frames.
     pub fn present_loading_frame(&mut self, frame: LoadingFrame<'_>) -> LoadingFrameReport {
+        let mut ui = self.ui.take();
+        let report = self.present_loading_frame_in(ui.as_mut(), frame);
+        self.ui = ui;
+        report
+    }
+
+    /// [`Engine::present_loading_frame`] with the interface `ui` the bar's
+    /// windows are in, for a caller that holds it out of the engine
+    /// ([`Engine::with_ui_taken`]: the intro menu's update, whose loading
+    /// screen draws its frames from inside it).
+    pub fn present_loading_frame_in(
+        &mut self,
+        ui: Option<&mut Ui>,
+        frame: LoadingFrame<'_>,
+    ) -> LoadingFrameReport {
         let render = std::rc::Rc::clone(&self.render);
         let mut side = render.borrow_mut();
         let draws_before = side.stack.shading.device.draw_count;
@@ -90,10 +105,13 @@ impl<B: Backend + 'static> Engine<B> {
             (!frame.image && frame.clear).then_some(CLEAR_ZERO),
         );
         if frame.image {
-            self.loading_image_pass(&mut side);
+            let surface = ui.as_deref().map(|ui| ui.camera.surface);
+            self.loading_image_pass(&mut side, surface);
         }
-        if let Some((draws, material_dt)) = frame.bar {
-            self.draw_loading_bar(&mut side, draws, material_dt);
+        if let Some((draws, material_dt)) = frame.bar
+            && let Some(ui) = ui
+        {
+            self.draw_loading_bar(&mut side, ui, draws, material_dt);
         }
         self.end_loading_frame(&mut side);
         let draws = side.stack.shading.device.draw_count - draws_before;
@@ -135,8 +153,14 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// `Win3DBeginDraw`, the material animations' tick, each draw's slot
     /// 13, `Win3DEndDraw`.
-    fn draw_loading_bar(&mut self, side: &mut RenderSide<B>, draws: &[NodeId], material_dt: f32) {
-        let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) else {
+    fn draw_loading_bar(
+        &mut self,
+        side: &mut RenderSide<B>,
+        ui: &mut Ui,
+        draws: &[NodeId],
+        material_dt: f32,
+    ) {
+        let Some(data) = self.data.as_ref() else {
             return;
         };
         let RenderSide { stack, manager } = &mut *side;

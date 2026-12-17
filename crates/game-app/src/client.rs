@@ -70,7 +70,7 @@ use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
 use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
-use crate::loading_screen::LoadingScreen;
+use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
 use crate::login::{self, LoginSettings};
 use crate::neuronet::mission_message;
 use crate::nn_preferences::PreferencesContext;
@@ -191,6 +191,15 @@ pub trait Interface {
     fn draw_logo(&mut self) {}
     /// `Image::Release` of the logo.
     fn release_logo(&mut self) {}
+    /// `f` on the UI manager beside the engine's loading frame for an
+    /// interface held out of the engine (the intro menu's update, whose
+    /// loading screen draws from inside it); without an engine the frame
+    /// presents nothing. Nothing without a UI manager.
+    fn with_ui_for_loading(&mut self, f: &mut dyn FnMut(&mut Ui, &mut PresentLoading<'_>)) {
+        if let Some(ui) = self.ui() {
+            f(ui, &mut |_, _| false);
+        }
+    }
     /// `LoadingScreenSetImage`'s load: the loading screen's picture `name`
     /// under the data root's directory `dir`; whether it loaded. None
     /// without an engine.
@@ -372,6 +381,13 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     }
     fn release_logo(&mut self) {
         self.release_screen_image();
+    }
+    fn with_ui_for_loading(&mut self, f: &mut dyn FnMut(&mut Ui, &mut PresentLoading<'_>)) {
+        let _ = self.with_ui_taken(|ui, engine| {
+            f(ui, &mut |ui, frame| {
+                engine.present_loading_frame_in(Some(ui), frame).presented
+            });
+        });
     }
     fn load_loading_image(&mut self, dir: &[u8], name: &[u8]) -> bool {
         Engine::load_loading_image(self, dir, name)
@@ -643,7 +659,6 @@ pub struct ClientCore<'a, C: Clock> {
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
     /// the menu's driver.
-    loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
     /// The server whose CRT state the client's generators share
@@ -790,7 +805,6 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 menu_column: None,
                 load_game_page: None,
                 options_page: None,
-                loading_requested: false,
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
@@ -1518,20 +1532,16 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// The Load Game page's call into the client after the interface
-    /// update its `Update` ran in: the started loading screen
-    /// (`G_LoadingScreenStarted`). (Delete Game's is a request,
+    /// update its `Update` ran in: whether it started the loading screen
+    /// (`LoadingScreenSetClear(1)`, `LoadingScreenStart`), whose start the
+    /// caller then runs with its frame. (Delete Game's is a request,
     /// [`ClientRequest::FinishDelete`].)
-    fn serve_load_game_page(&mut self, ui: &mut Ui) {
+    fn serve_load_game_page(&mut self, ui: &mut Ui) -> bool {
         let Some(page) = self.load_game_page else {
-            return;
+            return false;
         };
-        let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
-            return;
-        };
-        if std::mem::take(&mut p.loading_screen_started) {
-            self.loading_screen.clear = true;
-            self.loading_screen.started = true;
-        }
+        ui.widget_mut::<PageCharacterSelectSingle>(page)
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started))
     }
 
     /// The windows' requests a step of the client's own queued (the base's
@@ -2830,15 +2840,6 @@ impl<C: Clock> ClientCore<'_, C> {
             self.nn_arrival_text = events.gf_script.arrival_text;
         }
     }
-
-    /// The loading screen's start, which the menu asked for, handed to the
-    /// interface.
-    fn sync_loading_screen(&mut self, ui: &mut Ui) {
-        if std::mem::take(&mut self.loading_requested) {
-            let started = self.loading_screen.started;
-            self.loading_screen.set_started(ui, started);
-        }
-    }
 }
 
 impl<C: Clock> MenuHost for ClientCore<'_, C> {
@@ -2847,8 +2848,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             run.script.note_screen("menu", state.cast_unsigned());
         }
     }
-    /// The loading screen's progress has nothing to show between loads.
-    fn refresh_loading_progress(&mut self) {}
+    /// `RefreshLoadingProgress` from inside the menu's update: the loading
+    /// screen's `Refresh`, its frame drawn there.
+    fn refresh_loading_progress(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>) {
+        let now = (self.now)();
+        self.loading_screen
+            .refresh(&mut LoadingCx { ui, present }, now);
+    }
     fn single_player(&self) -> bool {
         !self.multiplayer
     }
@@ -2975,12 +2981,12 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             r.location_id = 0;
         }
     }
-    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`; the
-    /// start's frame is not drawn from inside the menu's update (D1105).
-    fn start_loading_screen(&mut self) {
-        self.loading_screen.clear = true;
-        self.loading_screen.started = true;
-        self.loading_requested = true;
+    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`: the
+    /// start's frame drawn at once, from inside the menu's update.
+    fn start_loading_screen(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>) {
+        let now = (self.now)();
+        self.loading_screen
+            .start(&mut LoadingCx { ui, present }, now);
     }
     fn intro_mode_latch(&self) -> i32 {
         self.intro_mode_latch
@@ -4340,9 +4346,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
-        self.core.serve_load_game_page(ui);
+        let load_started = self.core.serve_load_game_page(ui);
         self.core.serve_in_game_preferences(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The page's `LoadingScreenStart`: its frame drawn as the update
+        // returns.
+        if load_started {
+            let now = (self.core.now)();
+            self.core.loading_screen.start(&mut self.interface, now);
+        }
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -4691,13 +4703,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// viewport, the frame's `FadeOverlay`).
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
-        let Some(ui) = interface.ui() else {
+        // The driver's loading screen draws its frames from inside it, in
+        // the interface it holds.
+        let mut code = None;
+        let nav = &mut self.nav;
+        interface.with_ui_for_loading(&mut |ui, present| {
+            code = Some(nav.driver_update(ui, &mut *core, present));
+        });
+        let Some(code) = code else {
             return 0;
         };
-        let code = self.nav.driver_update(ui, core);
         core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
-        core.sync_loading_screen(ui);
         cx.core
             .loading_screen
             .finish_image_release(&mut cx.interface);
