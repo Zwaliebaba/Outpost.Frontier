@@ -1558,6 +1558,8 @@ pub struct SpaceApp {
     pub script: crate::space_camera_script::ScriptCamera,
     /// +0xa9c the docking camera's own fields.
     pub docking: crate::space_camera_docking::DockingCamera,
+    /// The rear-view camera's own fields (`FRearViewCamera`).
+    pub rear_view: crate::space_camera_rear::RearViewCamera,
     /// `GetFadeDuration`: the fade's duration as the client last had it,
     /// which the docking camera's sequence reads.
     pub fade_duration: f32,
@@ -1688,6 +1690,7 @@ impl SpaceApp {
             scene: crate::space_scene::SpaceScene::default(),
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
+            rear_view: crate::space_camera_rear::RearViewCamera::default(),
             fade_duration: 1.0,
             script_latch: false,
             space_ready: false,
@@ -1714,7 +1717,7 @@ impl SpaceApp {
         // which it clears (the chase and cockpit cameras' shake).
         let hits = if matches!(
             mode,
-            SpaceCameraMode::ThirdPerson | SpaceCameraMode::FirstPerson
+            SpaceCameraMode::ThirdPerson | SpaceCameraMode::FirstPerson | SpaceCameraMode::Rearview
         ) {
             self.cameras
                 .camera_mut(mode)
@@ -1745,6 +1748,16 @@ impl SpaceApp {
             let cam = self.cameras.camera_mut(mode);
             self.first_person
                 .update(cam, &mut cx, dt, self.cockpit_option);
+        } else if mode == SpaceCameraMode::Rearview {
+            let mut cx = ChaseCx {
+                world,
+                ships: &self.ship_cameras,
+                shake: &mut self.shake,
+                rand: &mut self.rand,
+                hits,
+            };
+            let cam = self.cameras.camera_mut(mode);
+            self.rear_view.update(cam, &mut cx, dt);
         } else if mode == SpaceCameraMode::Script {
             let cam = self.cameras.camera_mut(mode);
             self.script.update(cam, world, dt);

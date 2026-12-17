@@ -70,6 +70,7 @@ pub mod session_flags;
 pub mod space_camera;
 pub mod space_camera_docking;
 pub mod space_camera_first;
+pub mod space_camera_rear;
 pub mod space_camera_script;
 pub mod space_camera_third;
 pub mod space_effects;

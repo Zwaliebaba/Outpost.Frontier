@@ -150,8 +150,6 @@ pub struct HudEvents {
     /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
     /// shared with the base's rooms.
     pub hotspots: crate::base::hotspot::SharedHotspots,
-    /// The space app's face's state.
-    pub space_app: SpaceAppFace,
 }
 
 /// What the Gf script manager's face (`FGfScriptManager`'s
@@ -198,20 +196,6 @@ pub enum Handler {
 /// The ids `InitSpaceState` registers on the space app's face, in its
 /// order (`space_state.cpp:974`).
 pub const SPACE_APP_EVENTS: [u32; 7] = [0xc3, 0xc4, 0x0f, 0x31, 0x39, 0x38, 0xbf];
-
-/// What the space app's face reads and asks for ([`Handler::SpaceApp`]).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SpaceAppFace {
-    /// The base `USER_CANCEL` docks at while the docking is under way
-    /// (`bDockingPending`): in single player, the dock target
-    /// (`get_dock_target`) of the player's docking port
-    /// (`get_docking_port`), when it names one. The space state sets it
-    /// each frame.
-    pub dock_target: Option<u32>,
-    /// The `IServer::Dock(base, connection)` calls the face made, in order,
-    /// which the client sends.
-    pub dock_requests: Vec<u32>,
-}
 
 impl PartialEq<NodeId> for Handler {
     fn eq(&self, other: &NodeId) -> bool {
@@ -527,23 +511,25 @@ fn win3d_input_on_event(ui: &mut Ui, msg: u32, record: &HudRecord, state: Win3DI
     ui.handle(input)
 }
 
-/// `FSpaceAppEventFace::OnEvent(msg)`'s `USER_CANCEL` arm
-/// (`space_state.cpp:519-547`): while the docking is under way in single
-/// player with a dock target ([`SpaceAppFace::dock_target`]), the server is
-/// asked to dock the player there (`IServer::Dock`) and the event is
-/// taken. The face's other arms (the view toggle 0x31, the turret view
-/// 0xbf and the rear view 0x38 and 0x39) are not ported (D2045); they and
-/// every other id answer false.
-fn space_app_on_event(events: &RefCell<HudEvents>, msg: u32) -> bool {
-    if msg != EVENT_CANCEL {
-        return false;
+/// The ids `FSpaceAppEventFace::OnEvent` answers (`space_state.cpp:419`,
+/// its byte table): `USER_CANCEL`, the view toggle, the rear view on and
+/// off, the turret view.
+pub const SPACE_APP_ARMS: [u32; 5] = [EVENT_CANCEL, 0x31, 0x38, 0x39, 0xbf];
+
+/// `FSpaceAppEventFace::OnEvent(msg)` (`space_state.cpp:419-551`): an id
+/// of [`SPACE_APP_ARMS`] goes to the client as
+/// [`crate::client::ClientRequest::SpaceAppEvent`], served at once with
+/// the space state's controller, which marks the event taken where the
+/// reference's arm answers true; every other id (0xc3, 0xc4) answers
+/// false.
+fn space_app_on_event(ui: &mut Ui, msg: u32, record: &HudRecord) -> bool {
+    if SPACE_APP_ARMS.contains(&msg) {
+        ui.request(crate::client::ClientRequest::SpaceAppEvent {
+            msg,
+            key_down: record.down,
+        });
     }
-    let mut events = events.borrow_mut();
-    let Some(base) = events.space_app.dock_target else {
-        return false;
-    };
-    events.space_app.dock_requests.push(base);
-    true
+    false
 }
 
 /// `HudDispatchCommand(msg, mode)`: false without a registered handler;
@@ -599,7 +585,7 @@ pub fn dispatch_serving(
             Handler::MainCommand => main_command_on_event(ui, events, msg),
             Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
             Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
-            Handler::SpaceApp => space_app_on_event(events, msg),
+            Handler::SpaceApp => space_app_on_event(ui, msg, &record),
             Handler::GameflowHotspot => {
                 let hotspots = Rc::clone(&events.borrow().hotspots);
                 let mut tracker = hotspots.borrow_mut();
@@ -1206,11 +1192,10 @@ mod tests {
         assert!(events.borrow().main.quit_requested);
     }
 
-    /// The space app's face takes `USER_CANCEL` only while it has a dock
-    /// target (the docking under way in single player), asking the server
-    /// to dock there; its other ids answer false, as do its unported arms.
+    /// The space app's face asks the client for its five arms, with the
+    /// key's state, and answers false itself; 0xc3 and 0xc4 ask nothing.
     #[test]
-    fn the_space_app_face_docks_on_cancel_while_docking() {
+    fn the_space_app_face_asks_the_client_for_its_arms() {
         let mut ui = Ui::new(Surface::new(1024, 768));
         let events = RefCell::new(HudEvents::with_static_handlers());
         {
@@ -1220,16 +1205,21 @@ mod tests {
             }
             e.record.down = true;
         }
-        assert!(
-            !dispatch(&mut ui, &events, EVENT_CANCEL, 0),
-            "no docking under way"
+        let mut asked = Vec::new();
+        for msg in [0xc3, EVENT_CANCEL, 0x31, 0x38] {
+            let mut serve = |_: &mut Ui, request: Box<dyn std::any::Any>| {
+                if let Ok(r) = request.downcast::<crate::client::ClientRequest>() {
+                    asked.push(*r);
+                }
+            };
+            let _ = dispatch_serving(&mut ui, &events, msg, 0, Some(&mut serve));
+        }
+        assert_eq!(
+            asked,
+            [EVENT_CANCEL, 0x31, 0x38].map(|msg| crate::client::ClientRequest::SpaceAppEvent {
+                msg,
+                key_down: true
+            })
         );
-        events.borrow_mut().space_app.dock_target = Some(0x1234);
-        assert!(!dispatch(&mut ui, &events, 0x31, 0), "the view toggle");
-        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 0));
-        assert_eq!(events.borrow().space_app.dock_requests, [0x1234]);
-        events.borrow_mut().unregister_handler(Handler::SpaceApp);
-        assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 0), "unregistered");
-        assert_eq!(events.borrow().space_app.dock_requests.len(), 1);
     }
 }

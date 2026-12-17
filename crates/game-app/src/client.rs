@@ -1749,6 +1749,12 @@ pub enum ClientRequest {
     /// focus (`NavMapRequestFocus(id, flags & 0x20)`: a zone with the
     /// flag, else a system or a system object).
     NavMapFocusText(game_sim::protocol::fmtstr::FmtStr),
+    /// `FSpaceAppEventFace::OnEvent(msg)` for one of its arms
+    /// ([`crate::hud_events::SPACE_APP_ARMS`]), with the command record's
+    /// key state: served with the space state's controller
+    /// ([`RequestParts::space_app_event`]), the event marked taken where
+    /// the reference answers true.
+    SpaceAppEvent { msg: u32, key_down: bool },
     /// The navigation map's `InitialShow` opened on this system (0: the map
     /// closed), which consumes a request for it.
     NavMapShows(u32),
@@ -1878,6 +1884,125 @@ pub struct RequestParts<'p> {
     /// The panels' sources: the navigation map's focus request and the
     /// system it shows.
     pub panel_sources: &'p mut crate::neuronet::panel_sources::PanelSources,
+}
+
+impl RequestParts<'_> {
+    /// `FSpaceAppEventFace::OnEvent(msg)` (`space_state.cpp:419-551`), with
+    /// the space state's controller (`false` without it):
+    /// - `USER_CANCEL`: in single player while the docking is under way,
+    ///   the server asked to dock at the docking port's dock target
+    ///   (`IServer::Dock`; [`space_state::docking_dock_target`]);
+    /// - 0x31, refused while the mouse pick is blocked
+    ///   (`HudIsMousePickBlocked`): the first and third person toggled
+    ///   (`SwitchSpaceCameraMode`), session flag 8 set for first person and
+    ///   cleared for third; any other preference only takes the event;
+    /// - 0xbf, the turret view, is not ported with its camera and answers
+    ///   false (D2045);
+    /// - 0x38: the rear view follows the key (refused while the mouse pick
+    ///   is blocked unless the rear view is up); 0x39 turns it off. On, the
+    ///   `rearview` camera and the captions; off, the captions alone unless
+    ///   the rear-view camera is the active one, which goes back to the
+    ///   turret or `player` camera (`SpaceAppRestoreViewAfterRear`).
+    fn space_app_event(&mut self, ui: &mut Ui, msg: u32, key_down: bool) -> bool {
+        use crate::space_camera::SpaceCameraMode;
+        let Some(app) = self.space.as_deref_mut() else {
+            return false;
+        };
+        let ship = self.link.as_ref().and_then(|link| {
+            link.receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle)
+        });
+        // `SwitchSpaceCameraMode(name, null)`: a camera it installs is
+        // attached to the player's ship (`InstallSpaceCamera`'s
+        // `Attach(GetPlayerObjRW())`).
+        let switch = |app: &mut space_state::SpaceApp,
+                      session: &mut Option<Box<dyn Session>>,
+                      name: &[u8]| {
+            let _ = app.cameras.switch_mode(name);
+            let installed = !app.cameras.installs.is_empty();
+            if let Some(session) = session.as_deref_mut() {
+                app.apply_camera_installs(session.world());
+                if installed {
+                    app.attach_camera(session.world(), ship);
+                }
+            }
+        };
+        match msg {
+            crate::hud_events::EVENT_CANCEL => {
+                if self.multiplayer {
+                    return false;
+                }
+                let (Some(link), Some(session)) = (self.link.as_mut(), self.session.as_deref())
+                else {
+                    return false;
+                };
+                let Some(value) = space_state::docking_dock_target(app, session.world_ref(), ship)
+                else {
+                    return false;
+                };
+                link.send(ToServer::Client(game_sim::protocol::ClientMessage::Dock(
+                    game_sim::protocol::to_server::Dock { value },
+                )));
+                true
+            }
+            0x31 => {
+                if crate::hud::contact_list::mouse_pick_blocked(ui) {
+                    return false;
+                }
+                let first = match app.cameras.player_preference {
+                    0 => false,
+                    1 => true,
+                    _ => return true,
+                };
+                switch(
+                    app,
+                    self.session,
+                    if first {
+                        b"first_person"
+                    } else {
+                        b"third_person"
+                    },
+                );
+                if let Some(link) = self.link.as_mut() {
+                    let packet = crate::session_flags::set_game_session_flags(
+                        &mut link.receiver.player.session_flags,
+                        8,
+                        first,
+                    );
+                    link.send(ToServer::Common(
+                        game_sim::protocol::CommonMessage::SetInterfaceState(packet),
+                    ));
+                }
+                true
+            }
+            0x38 | 0x39 => {
+                let rear = msg == 0x38 && key_down;
+                if msg == 0x38
+                    && crate::hud::contact_list::mouse_pick_blocked(ui)
+                    && !crate::hud::status_views(ui).1
+                {
+                    return false;
+                }
+                crate::hud::status::set_views(ui, None, Some(rear));
+                if rear {
+                    switch(app, self.session, b"rearview");
+                } else if app.cameras.active() == Some(SpaceCameraMode::Rearview) {
+                    // `SpaceAppRestoreViewAfterRear`.
+                    let back: &[u8] = if crate::hud::status_views(ui).0 {
+                        b"turret"
+                    } else {
+                        b"player"
+                    };
+                    switch(app, self.session, back);
+                }
+                crate::hud::status::update_special_mode_captions(ui);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// `NavMapRequestFocus(id, 1)`'s walk of every system's zone list
@@ -2234,6 +2359,11 @@ impl RequestParts<'_> {
                 }
             }
             ClientRequest::NavMapFocusText(ref text) => self.navmap_focus_text(text),
+            ClientRequest::SpaceAppEvent { msg, key_down } => {
+                if self.space_app_event(ui, msg, key_down) {
+                    ui.mark_event_taken();
+                }
+            }
             ClientRequest::NavMapShows(system) => {
                 self.panel_sources.navmap_shown = (system != 0).then_some(system);
                 if system != 0 && self.panel_sources.navmap_request == Some(system) {
@@ -5420,7 +5550,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The seven ids on the space app's face (`space_state.cpp:974`).
         {
             let mut events = cx.core.events.borrow_mut();
-            events.space_app = crate::hud_events::SpaceAppFace::default();
             for msg in crate::hud_events::SPACE_APP_EVENTS {
                 events.register_handler(crate::hud_events::Handler::SpaceApp, msg);
             }
@@ -5499,7 +5628,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             let mut events = cx.core.events.borrow_mut();
             events.unregister_handler(crate::hud_events::Handler::SpaceApp);
-            events.space_app = crate::hud_events::SpaceAppFace::default();
         }
         // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {
@@ -5597,14 +5725,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
             return;
         };
-        // The space app's face's `IServer::Dock(base, connection)` calls,
-        // which the reference makes inside the dispatch.
-        let docks = std::mem::take(&mut core.events.borrow_mut().space_app.dock_requests);
-        for value in docks {
-            link.send(ToServer::Client(game_sim::protocol::ClientMessage::Dock(
-                game_sim::protocol::to_server::Dock { value },
-            )));
-        }
         let options = crate::effect_spawn::SpawnOptions {
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
@@ -5755,21 +5875,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
             );
         });
-        // What the space app's face reads at the next dispatch: the dock
-        // target while the docking is under way, in single player.
-        let dock_target = if core.multiplayer {
-            None
-        } else {
-            core.session.as_deref().and_then(|session| {
-                let ship = link
-                    .receiver
-                    .objects
-                    .find(link.receiver.player.character_id, 1)
-                    .and_then(|(_, o)| o.handle);
-                space_state::docking_dock_target(app, session.world_ref(), ship)
-            })
-        };
-        core.events.borrow_mut().space_app.dock_target = dock_target;
         // `TickMaterialAnimationPlayback(dt)` at the end of the world step
         // (`space_state.cpp:1089`), which runs with an active camera unless
         // the local server's tick is skipped.

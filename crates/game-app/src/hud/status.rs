@@ -1125,6 +1125,44 @@ pub fn rebuild_at_create(ui: &mut Ui, ship: Option<&StatusShip>) {
     }
 }
 
+/// The status panel's window, when the HUD has one (`GetHudStatus`).
+fn status_window(ui: &Ui) -> Option<NodeId> {
+    ui.registered()
+        .find(|&id| ui.widget::<HudStatus>(id).is_some())
+}
+
+/// The status panel's turret view (+0x5b9) and rear view (+0x5ba)
+/// written, each where given; nothing without the panel (the reference
+/// reads `GetHudStatus()` without a test).
+pub fn set_views(ui: &mut Ui, turret: Option<bool>, rear: Option<bool>) {
+    let Some(id) = status_window(ui) else {
+        return;
+    };
+    if let Some(w) = ui.widget_mut::<HudStatus>(id) {
+        if let Some(turret) = turret {
+            w.state.turret_view = turret;
+        }
+        if let Some(rear) = rear {
+            w.state.rear_view = rear;
+        }
+    }
+}
+
+/// `GetHudStatus()->UpdateSpecialModeCaptions()` from outside the panel,
+/// with the input its last update read; nothing without the panel.
+pub fn update_special_mode_captions(ui: &mut Ui) {
+    let Some(id) = status_window(ui) else {
+        return;
+    };
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(status) = w.as_any_mut().downcast_mut::<HudStatus>() {
+            status.run(ui, id, |state, ui, input| {
+                state.update_special_mode_captions(ui, input);
+            });
+        }
+    });
+}
+
 /// The input the window at `window` reads from its next update on.
 pub fn set_input(ui: &mut Ui, window: NodeId, input: StatusInput) {
     if let Some(w) = ui.widget_mut::<HudStatus>(window) {
