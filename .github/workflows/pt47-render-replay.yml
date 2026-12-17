@@ -1,0 +1,36 @@
+# TEMP (PT47, never merge): replay run 50118344736's C++ render trace (ng1, trace frames
+# 1078-1088) into the port's Direct3D 12 backend on WARP and print each frame's luminance next
+# to the C++ frame image (crates/neuron-client/tests/render_image_replay.rs).
+name: PT47 render replay
+on:
+  push:
+    branches: [claude/p5-stream-b-pt47-check]
+    paths: [".github/workflows/pt47-render-replay.yml", "crates/neuron-client/tests/render_image_replay.rs"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Download the C++ render trace
+        uses: actions/download-artifact@v4
+        with:
+          name: client-oracle-render-trace
+          path: ${{ runner.temp }}/render-trace
+          run-id: 50118344736
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: List the trace
+        shell: pwsh
+        run: Get-ChildItem "$env:RUNNER_TEMP\render-trace" -Recurse -Filter trace.jsonl | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Replay
+        shell: pwsh
+        env:
+          OUTPOST_RENDER_TRACES: ${{ runner.temp }}/render-trace
+        run: cargo test --locked -p neuron-client --test render_image_replay recorded_traces_match_their_frame_images -- --nocapture

@@ -202,6 +202,27 @@ fn recorded_traces_match_their_frame_images() {
             let result = compare(&expected, &actual, STARTING)
                 .unwrap_or_else(|e| panic!("{name} frame {}: {e}", f.frame));
             compared += 1;
+            // TEMP (PT47): each side's mean luminance and its share above 240.
+            let lum = |img: &RgbImage| {
+                let px = &img.rgb;
+                let n = (px.len() / 3).max(1);
+                let (mut sum, mut bright) = (0.0f64, 0usize);
+                for p in px.as_chunks::<3>().0 {
+                    let l =
+                        0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+                    sum += l;
+                    if l > 240.0 {
+                        bright += 1;
+                    }
+                }
+                (sum / n as f64, 100.0 * bright as f64 / n as f64)
+            };
+            let (el, eb) = lum(&expected);
+            let (al, ab) = lum(&actual);
+            report.push_str(&format!(
+                "frame {}: C++ image L {el:.1} ({eb:.2}% > 240), port replay L {al:.1} ({ab:.2}% > 240)\n",
+                f.frame
+            ));
             report.push_str(&format!(
                 "frame {}: {} of {} pixels do not match, mean error {:.3}, largest {}, {}\n",
                 f.frame,
