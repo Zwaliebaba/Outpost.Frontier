@@ -75,7 +75,25 @@ pub struct DynamicAsteroidManager {
     pub spawn_allowed: bool,
     /// `bAnyVisible`.
     pub any_visible: bool,
+    /// The `dynast` record's note of the last update.
+    pub note: Option<DynastNote>,
 }
+
+/// One manager as its update finds it, for the `dynast` record (neb1
+/// f364): its zone, the spawn centre, whether spawning is allowed, the
+/// frame time and, slot by slot, each rock's flags (1 placed, 2 active),
+/// position and velocity (`None` for an empty slot).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynastNote {
+    pub zone: u32,
+    pub centre: [f32; 3],
+    pub spawn: bool,
+    pub dt: f32,
+    pub rocks: Vec<Option<RockNote>>,
+}
+
+/// One rock in a [`DynastNote`]: its flags, position and velocity.
+pub type RockNote = (u8, [f32; 3], [f32; 3]);
 
 /// What a frame's update reads of the client.
 pub struct DynamicFrame<'a> {
@@ -89,6 +107,8 @@ pub struct DynamicFrame<'a> {
     pub system: u32,
     /// The field's exclusion manager.
     pub exclusion: Option<&'a AsteroidExclusionZoneMgr>,
+    /// The frame's time (read only by the `dynast` record).
+    pub dt: f32,
 }
 
 impl DynamicAsteroidManager {
@@ -133,6 +153,7 @@ impl DynamicAsteroidManager {
             slots: None,
             spawn_allowed: false,
             any_visible: false,
+            note: None,
         }
     }
 
@@ -193,6 +214,31 @@ impl DynamicAsteroidManager {
             self.spawn_allowed =
                 !mgr.is_excluded(centre, ExcludeObjectType::DynamicAsteroid, &mut unused);
         }
+        // The `dynast` record's note: the rocks as this update finds them.
+        self.note = Some(DynastNote {
+            zone: self.zone.as_ref().map_or(0, |z| z.nickname),
+            centre: [centre.x, centre.y, centre.z],
+            spawn: self.spawn_allowed,
+            dt: frame.dt,
+            rocks: self
+                .slots
+                .iter()
+                .flatten()
+                .map(|slot| {
+                    slot.map(|rock| {
+                        let pos = world
+                            .get(rock.handle)
+                            .map_or(Vector::ZERO, |o| o.engine.position);
+                        let vel = world.velocity(rock.handle);
+                        (
+                            u8::from(rock.placed) | (u8::from(rock.active) << 1),
+                            [pos.x, pos.y, pos.z],
+                            [vel.x, vel.y, vel.z],
+                        )
+                    })
+                })
+                .collect(),
+        });
         let radius = f64::from(self.params.placement_radius);
         let radius_sq = radius * radius;
         let far_sq = f64::from(FAR_FACTOR) * radius_sq;
@@ -434,6 +480,7 @@ pub fn update_fields(
             player_in_lane: frame.player_in_lane,
             system: frame.system,
             exclusion: field.exclusion.as_ref(),
+            dt: frame.dt,
         };
         for manager in &mut field.dynamic {
             manager.update(options.dynamic, &dynamic_frame, world, rand);

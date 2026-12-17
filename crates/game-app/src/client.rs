@@ -5813,6 +5813,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                             frame, camera, cut, dt,
                         ));
                 }
+                // `CliDynamicAsteroidUpdate`'s `dynast` (neb1 f364).
+                for note in std::mem::take(&mut app.dynast_notes) {
+                    run.layout
+                        .push(crate::oracle::environment::dynast_line(frame, &note));
+                }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout
                         .push(crate::oracle::environment::space_fields_line(
@@ -5824,6 +5829,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             } else {
                 app.nebula_update_note = None;
+                app.dynast_notes.clear();
                 app.fields_note = None;
             }
             // PT10: the danger scan's `musicscan` session record.
