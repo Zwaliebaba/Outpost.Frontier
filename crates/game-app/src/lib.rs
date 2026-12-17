@@ -18,6 +18,7 @@ pub mod client;
 pub mod client_fuse;
 pub mod client_services;
 pub mod client_state;
+pub mod cockpit_load;
 pub mod debris;
 pub mod debris_arch;
 pub mod destruction;
@@ -545,6 +546,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     );
     cx.core.loading_screen = loading;
     cx.core.hud_ini = hud_ini;
+    cx.core.data_path.clone_from(&config.data_path);
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
     cx.core
