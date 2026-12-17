@@ -79,6 +79,43 @@ pub struct NebulaClouds {
     pub fade: f32,
     pub budget: i32,
     pub active: i32,
+    /// `+0x6c`: the puffs' up vector, which each draw re-squares to the
+    /// view; `(1, 1, 0)` normalised from the constructor.
+    pub up: [f32; 3],
+}
+
+/// One `puff_shape` as the shape database found it: its frame-0 texture,
+/// its `U0`, `V0`, `U1`, `V1` and whether its texture has alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuffShape {
+    pub texture: u32,
+    pub uv: [f32; 4],
+    pub has_alpha: bool,
+}
+
+/// One puff's quad as `TexturePanelDrawClouds` writes it: its four corners
+/// in the camera's frame (`C0` to `C3`, drawn as `C0 C1 C2`, `C2 C3 C0`),
+/// its diffuse word's bytes (red, green, blue, alpha) and its shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PuffQuad {
+    pub corners: [Vector; 4],
+    pub color: [u8; 4],
+    pub shape: PuffShape,
+}
+
+/// `CloudsInvSqrt`: the bit estimate `0x5f3759df - (bits >> 1)` and one
+/// Newton step, on the FPU.
+fn clouds_inv_sqrt(x: f32) -> f64 {
+    let bits = i32::from_ne_bytes(x.to_ne_bytes());
+    let y = f32::from_ne_bytes((0x5f37_59df_i32.wrapping_sub(bits >> 1)).to_ne_bytes());
+    let (y, x) = (f64::from(y), f64::from(x));
+    (1.5 - y * y * x * 0.5) * y
+}
+
+/// `CloudsFtol`'s low byte: truncation toward zero.
+fn ftol_byte(v: f64) -> u8 {
+    let [low, ..] = neuron_core::num::trunc_to_i32(v).to_le_bytes();
+    low
 }
 
 /// `+0x104`, `+0x108`, `+0x10c`: the constructor's visibilities of full
@@ -123,6 +160,10 @@ impl NebulaClouds {
             fade: 0.0,
             budget: 0,
             active: 0,
+            up: {
+                let inv = 1.0 / (1.0_f64 * 1.0 + 1.0 * 1.0 + 0.0).sqrt();
+                [inv as f32, inv as f32, 0.0]
+            },
         };
         clouds.rebuild(rand);
         clouds.near_reach = near_reach(clouds.sphere, &clouds.params);
@@ -357,41 +398,224 @@ impl NebulaClouds {
         }
     }
 
-    /// `TexturePanelDrawClouds`' part before its geometry: with the camera
-    /// cut the puffs placed afresh, then, while the table is built, a puff
-    /// active and the first shape found, each active, shown puff's depth in
-    /// the view (`+0x54 = -InverseTransform(camera, position).z`), which the
-    /// next update sorts by. The puffs' geometry is not drawn (D1724).
-    pub fn draw_keys(
+    /// `TexturePanelDrawClouds(camera, manager)`: with the camera cut the
+    /// puffs placed afresh (`RegenExcluded`); then, while a puff is active
+    /// and the first `puff_shape` was found (`shapes[0]`), the up vector
+    /// squared to the view and each active, shown puff given its depth in
+    /// the view (`+0x54`, which the next update sorts by), faded at the
+    /// sphere's edge beyond 0.8 of the distance ahead and between the near
+    /// fade distances, tinted (plus its wisp of the lightning colour while
+    /// its timer runs), and its quad facing the camera, of its size, with
+    /// its shape. Returns the quads in the table's order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
         &mut self,
         camera: &neuron_core::math::Transform,
         cut: bool,
-        has_shape: bool,
+        shapes: &[Option<PuffShape>],
         zone: &game_sim::data::zone::Zone,
         exclusions: Option<&game_sim::data::zone::exclusion::NebulaExclusionZoneMgr>,
         rand: &mut CrtRand,
-    ) {
+    ) -> Vec<PuffQuad> {
+        use neuron_core::math::{inverse_rotate, inverse_transform, rotate};
+        let e = f64::from;
         if cut {
             self.regen_excluded(zone, exclusions, rand);
         }
-        if self.active == 0 || !has_shape {
-            return;
+        let Some(Some(first)) = shapes.first().copied() else {
+            return Vec::new();
+        };
+        if self.active == 0 {
+            return Vec::new();
         }
-        for p in &mut self.puffs {
-            if !p.active || p.hidden {
+        // The up vector squared to the view: W = Rotate((0, 0, 1)),
+        // C1 = N x W, N = W x C1, normalised.
+        let w = rotate(camera, Vector::new(0.0, 0.0, 1.0));
+        let n = self.up;
+        let c1 = [
+            (e(w.z) * e(n[1]) - e(w.y) * e(n[2])) as f32,
+            (e(w.x) * e(n[2]) - e(w.z) * e(n[0])) as f32,
+            (e(w.y) * e(n[0]) - e(w.x) * e(n[1])) as f32,
+        ];
+        let c2 = [
+            (e(w.y) * e(c1[2]) - e(w.z) * e(c1[1])) as f32,
+            (e(w.z) * e(c1[0]) - e(w.x) * e(c1[2])) as f32,
+            (e(w.x) * e(c1[1]) - e(w.y) * e(c1[0])) as f32,
+        ];
+        let len = ((e(c2[0]) * e(c2[0]) + e(c2[1]) * e(c2[1])) + e(c2[2]) * e(c2[2])) as f32;
+        let inv = clouds_inv_sqrt(len);
+        self.up = c2.map(|v| (inv * e(v)) as f32);
+
+        let radius = self.sphere;
+        let ahead_threshold = (e(self.ahead) * e(0.8_f32)) as f32;
+        let inner = (e(radius) * e(0.7_f32)) as f32;
+        let up = Vector::new(self.up[0], self.up[1], self.up[2]);
+        let v = inverse_rotate(camera, up);
+        let inv = clouds_inv_sqrt((e(v.x) * e(v.x) + e(v.y) * e(v.y)) as f32);
+        let pz = inv * 0.0;
+        let p = [(e(v.x) * inv) as f32, (e(v.y) * inv) as f32, pz as f32];
+        let pz_zero = pz * 0.0;
+        let mut q = [
+            (e(p[1]) - pz_zero) as f32,
+            (pz_zero - e(p[0])) as f32,
+            (e(p[0]) * 0.0 - e(p[1]) * 0.0) as f32,
+        ];
+        let len = ((e(q[1]) * e(q[1]) + e(q[2]) * e(q[2])) + e(q[0]) * e(q[0])) as f32;
+        let inv = clouds_inv_sqrt(len);
+        q = q.map(|x| (e(x) * inv) as f32);
+
+        let radius_sq = (e(radius) * e(radius)) as f32;
+        let inner_sq = (e(inner) * e(inner)) as f32;
+        let inv_ring = (1.0 / (e(radius_sq) - e(inner_sq))) as f32;
+        let [near_lo, near_hi] = self.params.near_fade;
+        let inv_near = (1.0 / (e(near_hi) - e(near_lo))) as f32;
+        let wisp_color = self.params.lightning_color.unwrap_or([0.0; 3]);
+        let intensity = self.params.lightning_intensity;
+        let flash = self.params.disable_lightning_flash == 0 && intensity > 0.0;
+        let alpha_shape = first.has_alpha;
+        let (max_alpha, fade, ahead) = (self.params.puff_max_alpha, self.fade, self.ahead);
+
+        let mut quads = Vec::new();
+        for puff in &mut self.puffs {
+            let alpha = (e(max_alpha) * e(fade)) as f32;
+            if !puff.active || puff.hidden {
                 continue;
             }
-            let v = neuron_core::math::inverse_transform(camera, p.position);
-            p.key = (-f64::from(v.z)) as f32;
+            let vp = inverse_transform(camera, puff.position);
+            let depth = -e(vp.z);
+            puff.key = depth as f32;
+            if depth < e(near_lo) {
+                continue;
+            }
+            let mut alpha = alpha;
+            if depth > e(ahead_threshold) {
+                let d = [-vp.x, -vp.y, (e(-ahead) - e(vp.z)) as f32];
+                let dist2 = (e(d[2]) * e(d[2]) + e(d[1]) * e(d[1])) + e(d[0]) * e(d[0]);
+                let dist2f = dist2 as f32;
+                if dist2 > e(radius_sq) {
+                    continue;
+                }
+                if dist2f > inner_sq {
+                    alpha = (((e(radius_sq) - e(dist2f)) * e(alpha)) * e(inv_ring)) as f32;
+                }
+            }
+            if e(alpha) < 0.02 {
+                continue;
+            }
+            let wisp1 = wisp_color.map(|c| (e(c) * e(puff.wisp)) as f32);
+            let wisp2 = wisp1.map(|c| (e(c) * e(intensity)) as f32);
+            let mut alpha2 = alpha;
+            let key = puff.key;
+            if key <= near_lo {
+                continue;
+            }
+            if key < near_hi {
+                alpha2 = (((e(key) - e(near_lo)) * e(alpha)) * e(inv_near)) as f32;
+            }
+            if e(alpha2) < 0.02 {
+                continue;
+            }
+            let mut col = puff.tint;
+            if flash && puff.lightning_phase >= 0.0 {
+                for (c, w) in col.iter_mut().zip(wisp2) {
+                    *c = (e(*c) + e(w)) as f32;
+                    if !matches!((*c).partial_cmp(&1.0), Some(std::cmp::Ordering::Less)) {
+                        *c = 1.0;
+                    }
+                }
+            }
+            let color = if alpha_shape {
+                [
+                    ftol_byte(e(col[0]) * 255.0),
+                    ftol_byte(e(col[1]) * 255.0),
+                    ftol_byte(e(col[2]) * 255.0),
+                    ftol_byte(e(alpha2) * 255.0),
+                ]
+            } else {
+                [
+                    ftol_byte((e(col[0]) * e(alpha2)) * 255.0),
+                    ftol_byte((e(col[1]) * e(alpha2)) * 255.0),
+                    ftol_byte((e(col[2]) * e(alpha2)) * 255.0),
+                    0xff,
+                ]
+            };
+            let Some(Some(shape)) = usize::try_from(puff.shape)
+                .ok()
+                .and_then(|i| shapes.get(i))
+                .copied()
+            else {
+                continue;
+            };
+            let size = e(puff.size);
+            let sp = p.map(|x| (e(x) * size) as f32);
+            let sq = q.map(|x| (e(x) * size) as f32);
+            let vpw = [vp.x, vp.y, vp.z];
+            let corner = |a: f64, b: f64| {
+                let c: [f32; 3] = std::array::from_fn(|i| {
+                    let t = (e(vpw[i]) + a * e(sq[i])) as f32;
+                    (e(t) + b * e(sp[i])) as f32
+                });
+                Vector::new(c[0], c[1], c[2])
+            };
+            quads.push(PuffQuad {
+                corners: [
+                    corner(-1.0, -1.0),
+                    corner(1.0, -1.0),
+                    corner(1.0, 1.0),
+                    corner(-1.0, 1.0),
+                ],
+                color,
+                shape,
+            });
         }
+        quads
     }
+}
+
+/// The puffs' quads as the backdrop pass's fans (D1724): each corner back
+/// in the world through the camera, `U0 V0`, `U1 V0`, `U1 V1`, `U0 V1`, the
+/// diffuse word's colour over 255, blended by source alpha with an alpha
+/// texture, else (`ONE`, then `INVSRCCOLOR` named as the source blend) as
+/// the reference's second push leaves it, with its destination taken as
+/// `INVSRCALPHA`.
+#[must_use]
+pub fn fans(
+    quads: &[PuffQuad],
+    camera: &neuron_core::math::Transform,
+) -> Vec<neuron_client::engine::SceneFan> {
+    use neuron_client::engine::{FanVertex, SceneFan};
+    quads
+        .iter()
+        .map(|q| {
+            let [u0, v0, u1, v1] = q.shape.uv;
+            let color = q.color.map(|c| f32::from(c) / 255.0);
+            let uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+            SceneFan {
+                texture: q.shape.texture,
+                blend: if q.shape.has_alpha { (5, 6) } else { (4, 6) },
+                vertices: q
+                    .corners
+                    .iter()
+                    .zip(uvs)
+                    .map(|(c, uv)| {
+                        let w = neuron_core::math::transform_xform(camera, *c);
+                        FanVertex {
+                            position: [w.x, w.y, w.z],
+                            color,
+                            uv,
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 /// One `[Clouds]` of the field controller as its draw leaves it, for the
 /// `clouds` record (D1724): the nebula's zone, the section's index, the
 /// budget, the active count, the fade, the distance ahead and the centre;
 /// each active, shown puff's position and depth key, in the table's order;
-/// the active, hidden ones counted.
+/// the active, hidden ones counted; the quads drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudsNote {
     pub zone: u32,
@@ -405,12 +629,14 @@ pub struct CloudsNote {
     pub pos: Vec<f32>,
     pub keys: Vec<f32>,
     pub hidden: usize,
+    /// The puffs' quads the draw wrote.
+    pub quads: usize,
 }
 
 impl NebulaClouds {
     /// The `clouds` record's note of this table.
     #[must_use]
-    pub fn note(&self, zone: u32, index: usize) -> CloudsNote {
+    pub fn note(&self, zone: u32, index: usize, quads: usize) -> CloudsNote {
         let shown = self.puffs.iter().filter(|p| p.active && !p.hidden);
         CloudsNote {
             zone,
@@ -427,6 +653,7 @@ impl NebulaClouds {
                 .collect(),
             keys: shown.map(|p| p.key).collect(),
             hidden: self.puffs.iter().filter(|p| p.active && p.hidden).count(),
+            quads,
         }
     }
 }
@@ -682,21 +909,86 @@ mod tests {
         assert!(c.puffs.iter().all(|p| !p.active && p.hidden));
     }
 
-    /// The draw's keys: each shown puff's depth in the view, only with a
-    /// puff active and a shape found.
+    const SHAPE: PuffShape = PuffShape {
+        texture: 7,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        has_alpha: true,
+    };
+
+    /// The draw: nothing without the first shape or an active puff; then
+    /// each shown puff's depth in the view, the one nearer than the near
+    /// fade not drawn, the other a quad about it of its size, its tint and
+    /// its alpha in the diffuse bytes.
     #[test]
-    fn the_draw_keys_the_shown_puffs_by_depth() {
+    fn the_draw_keys_the_shown_puffs_and_writes_their_quads() {
         let mut rand = CrtRand::with_seed(1);
-        let mut c = NebulaClouds::build(clouds(2, 0.0), 1.0, &mut rand);
+        let mut c = NebulaClouds::build(clouds(3, 0.0), 1.0, &mut rand);
         c.puffs[0].position = Vector::new(1.0, 2.0, -40.0);
         c.puffs[1].position = Vector::new(0.0, 0.0, -10.0);
         c.puffs[1].hidden = true;
         c.puffs[1].key = 3.0;
+        c.puffs[2].position = Vector::new(5.0, -3.0, -200.0);
+        c.puffs[2].size = 10.0;
+        c.puffs[2].tint = [1.0, 0.5, 0.0];
+        c.puffs[2].shape = 0;
+        c.fade = 1.0;
         let (camera, zone) = (neuron_core::math::Transform::IDENTITY, big_zone());
-        c.active = 1;
-        c.draw_keys(&camera, false, false, &zone, None, &mut rand);
+        c.active = 2;
+        let quads = c.draw(&camera, false, &[None, Some(SHAPE)], &zone, None, &mut rand);
+        assert!(quads.is_empty());
         assert_eq!(c.puffs[0].key, 0.0);
-        c.draw_keys(&camera, false, true, &zone, None, &mut rand);
-        assert_eq!((c.puffs[0].key, c.puffs[1].key), (40.0, 3.0));
+        let quads = c.draw(&camera, false, &[Some(SHAPE)], &zone, None, &mut rand);
+        assert_eq!(
+            (c.puffs[0].key, c.puffs[1].key, c.puffs[2].key),
+            (40.0, 3.0, 200.0)
+        );
+        assert_eq!(quads.len(), 1);
+        let q = quads[0];
+        assert_eq!(q.color, [255, 127, 0, 191]);
+        let mid = q.corners.iter().fold([0.0_f64; 3], |a, v| {
+            [
+                a[0] + f64::from(v.x) / 4.0,
+                a[1] + f64::from(v.y) / 4.0,
+                a[2] + f64::from(v.z) / 4.0,
+            ]
+        });
+        assert!((mid[0] - 5.0).abs() < 1e-3 && (mid[1] + 3.0).abs() < 1e-3);
+        assert!((mid[2] + 200.0).abs() < 1e-3);
+        // The reference's one-step inverse square root keeps the size within 0.2%.
+        let (a, b) = (q.corners[0], q.corners[2]);
+        let diag = f64::from((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt();
+        assert!(
+            (diag - 20.0 * std::f64::consts::SQRT_2).abs() < 0.1,
+            "{diag}"
+        );
+    }
+
+    /// Between the near fade distances the alpha ramps up; a shape without
+    /// alpha puts the alpha into the colour and the alpha byte at 0xff.
+    #[test]
+    fn the_near_fade_ramps_the_alpha() {
+        let mut rand = CrtRand::with_seed(1);
+        let mut c = NebulaClouds::build(clouds(1, 0.0), 1.0, &mut rand);
+        c.puffs[0].position = Vector::new(0.0, 0.0, -75.0);
+        c.puffs[0].size = 5.0;
+        c.puffs[0].tint = [1.0, 1.0, 1.0];
+        c.puffs[0].shape = 0;
+        c.fade = 1.0;
+        c.active = 1;
+        let camera = neuron_core::math::Transform::IDENTITY;
+        let opaque = PuffShape {
+            has_alpha: false,
+            ..SHAPE
+        };
+        let quads = c.draw(
+            &camera,
+            false,
+            &[Some(opaque)],
+            &big_zone(),
+            None,
+            &mut rand,
+        );
+        // (75 - 50) * 0.75 / 50 = 0.375.
+        assert_eq!(quads[0].color, [95, 95, 95, 0xff]);
     }
 }

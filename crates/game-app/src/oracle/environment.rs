@@ -527,7 +527,8 @@ pub fn clouds_line(frame: u32, note: &crate::environment::clouds::CloudsNote) ->
         .float_array("centre", &note.centre)
         .float_array("pos", &note.pos)
         .float_array("keys", &note.keys)
-        .int("hidden", count(note.hidden));
+        .int("hidden", count(note.hidden))
+        .int("quads", count(note.quads));
     j.finish()
 }
 
