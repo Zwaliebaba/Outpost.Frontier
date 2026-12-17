@@ -288,7 +288,7 @@ impl<B: Backend + 'static> Engine<B> {
             let render = std::rc::Rc::clone(&self.render);
             let mut side = render.borrow_mut();
             super::loading_frame::begin_loading_frame(&mut side, Some(CLEAR_OPAQUE_BLACK));
-            self.draw_big_image(&mut side, &mut image, ImageAlign::Centre);
+            self.draw_big_image(&mut side, &mut image, ImageAlign::Centre, None);
             let _ = super::frame::flush_quads(&mut self.quads, &mut side.stack.shading);
             self.end_loading_frame(&mut side);
         }
@@ -324,18 +324,23 @@ impl<B: Backend + 'static> Engine<B> {
         let Some(mut image) = self.screen_image.image.take() else {
             return 0;
         };
-        let tiles = self.draw_big_image(side, &mut image, align);
+        let tiles = self.draw_big_image(side, &mut image, align, None);
         self.screen_image.image = Some(image);
         tiles
     }
 
     /// The loading frame's `Screen->Draw()`: the loading screen's picture
-    /// drawn and its quads flushed; nothing without one.
-    pub(super) fn loading_image_pass(&mut self, side: &mut RenderSide<B>) -> usize {
+    /// drawn over `surface` (the interface's, else the back buffer's) and
+    /// its quads flushed; nothing without one.
+    pub(super) fn loading_image_pass(
+        &mut self,
+        side: &mut RenderSide<B>,
+        surface: Option<Surface>,
+    ) -> usize {
         let Some(mut image) = self.screen_image.loading.take() else {
             return 0;
         };
-        let tiles = self.draw_big_image(side, &mut image, ImageAlign::Centre);
+        let tiles = self.draw_big_image(side, &mut image, ImageAlign::Centre, surface);
         self.screen_image.loading = Some(image);
         let _ = super::frame::flush_quads(&mut self.quads, &mut side.stack.shading);
         tiles
@@ -348,17 +353,16 @@ impl<B: Backend + 'static> Engine<B> {
         side: &mut RenderSide<B>,
         image: &mut BigImage,
         align: ImageAlign,
+        surface: Option<Surface>,
     ) -> usize {
-        let surface = self.ui.as_ref().map_or_else(
-            || {
-                let (w, h) = self.mode.back_buffer();
-                Surface::new(
-                    i32::try_from(w).unwrap_or(i32::MAX),
-                    i32::try_from(h).unwrap_or(i32::MAX),
-                )
-            },
-            |ui| ui.camera.surface,
-        );
+        let surface = surface.or_else(|| self.ui.as_ref().map(|ui| ui.camera.surface));
+        let surface = surface.unwrap_or_else(|| {
+            let (w, h) = self.mode.back_buffer();
+            Surface::new(
+                i32::try_from(w).unwrap_or(i32::MAX),
+                i32::try_from(h).unwrap_or(i32::MAX),
+            )
+        });
         let shading = &mut side.stack.shading;
         let mut pipe = FfPipeline {
             device: &mut shading.device,

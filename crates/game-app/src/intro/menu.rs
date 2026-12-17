@@ -23,13 +23,15 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use super::char_select_single::PageCharacterSelectSingle;
 use super::options::PageOptions;
 use super::type_select::{TypeSelect, build_column, make_column};
+use crate::loading_screen::PresentLoading;
 
 /// What the menu needs from the client around it.
 pub trait MenuHost {
     /// `OracleNoteScreen("menu", state)` (oracle instrumentation, P0.5).
     fn note_menu_screen(&mut self, state: i32);
-    /// `RefreshLoadingProgress`.
-    fn refresh_loading_progress(&mut self);
+    /// `RefreshLoadingProgress`: the loading screen's frames drawn in the
+    /// interface `ui` through `present`, inside the menu's update.
+    fn refresh_loading_progress(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>);
     /// `SinglePlayer()`.
     fn single_player(&self) -> bool;
     /// `SetClientMouseCursorDrawFlag(1)`.
@@ -52,8 +54,9 @@ pub trait MenuHost {
     /// `LeaveIntroBase`).
     fn leave_intro_base(&mut self);
     /// State 12's loading screen (`LoadingScreenSetClear(1)`,
-    /// `LoadingScreenStart`).
-    fn start_loading_screen(&mut self);
+    /// `LoadingScreenStart`): its frame drawn at once, as
+    /// [`MenuHost::refresh_loading_progress`] draws.
+    fn start_loading_screen(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>);
     /// The first settled frame: the loading screen's progress bar made, its
     /// startup image dropped, its clearing stopped
     /// (`LoadingScreenCreateProgressBar`, `LoadingScreenReleaseImage`,
@@ -133,9 +136,15 @@ impl MenuNav {
     }
 
     /// `EnterMenuState(nav, state)`.
-    pub fn enter_state(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, state: i32) {
+    pub fn enter_state(
+        &mut self,
+        ui: &mut Ui,
+        host: &mut dyn MenuHost,
+        present: &mut PresentLoading<'_>,
+        state: i32,
+    ) {
         host.note_menu_screen(state);
-        host.refresh_loading_progress();
+        host.refresh_loading_progress(ui, present);
         match state {
             1 => self.enter_main_menu(ui, host),
             // Single player goes straight to the Load Game page; the
@@ -152,7 +161,7 @@ impl MenuNav {
                 self.options_page = Some(page);
                 self.active_page = Some(page);
             }
-            12 => self.enter_game(host),
+            12 => self.enter_game(ui, host, present),
             // New Game: the restart character chosen, then state 12; none
             // (`FDUMP` "New game character file not found") goes back to 1.
             16 => match host.restart_character() {
@@ -172,7 +181,7 @@ impl MenuNav {
             }
             _ => {}
         }
-        host.refresh_loading_progress();
+        host.refresh_loading_progress(ui, present);
     }
 
     /// `EnterMenuState` case 12: the loading screen; the intro base left
@@ -181,8 +190,13 @@ impl MenuNav {
     /// state 20 (into the game) or, when nothing was selected, 5.
     /// `G_LoginMgr.DestroyGun` on the way has nothing to release: the port
     /// keeps no gun wrapper.
-    fn enter_game(&mut self, host: &mut dyn MenuHost) {
-        host.start_loading_screen();
+    fn enter_game(
+        &mut self,
+        ui: &mut Ui,
+        host: &mut dyn MenuHost,
+        present: &mut PresentLoading<'_>,
+    ) {
+        host.start_loading_screen(ui, present);
         if host.intro_mode_latch() != 4 {
             host.leave_intro_base();
         }
@@ -191,7 +205,7 @@ impl MenuNav {
         } else {
             host.select_auto_save()
         };
-        host.refresh_loading_progress();
+        host.refresh_loading_progress(ui, present);
         self.current = if selected { 0x14 } else { 5 };
     }
 
@@ -215,22 +229,27 @@ impl MenuNav {
     /// state 20's poll gives 3 (a base) or 2 (space), else 0. A call that
     /// entered a state returns after the poll ([`Self::entered`]): no
     /// scene update, no draw and no first settled frame that frame.
-    pub fn driver_update(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) -> i32 {
+    pub fn driver_update(
+        &mut self,
+        ui: &mut Ui,
+        host: &mut dyn MenuHost,
+        present: &mut PresentLoading<'_>,
+    ) -> i32 {
         let mut transition = 0;
         self.entered = false;
         while self.current != self.prev {
             self.entered = true;
-            host.refresh_loading_progress();
+            host.refresh_loading_progress(ui, present);
             // Leaving 5 comes with its screen. Leaving 10 goes to state 1
             // when `GOptionsChild_67c20c` is missing or inactive; nothing
             // ever sets it, so always.
             if self.prev == 10 {
                 self.current = 1;
             }
-            host.refresh_loading_progress();
+            host.refresh_loading_progress(ui, present);
             self.prev = self.current;
-            self.enter_state(ui, host, self.current);
-            host.refresh_loading_progress();
+            self.enter_state(ui, host, present, self.current);
+            host.refresh_loading_progress(ui, present);
         }
         // One poll, the settled state's (the C++'s `switch` over its byte
         // table): a state the poll moves to is entered by the next call.
@@ -244,7 +263,7 @@ impl MenuNav {
                 {
                     self.current = next;
                     if next == 0xc {
-                        host.refresh_loading_progress();
+                        host.refresh_loading_progress(ui, present);
                     }
                 }
             }
