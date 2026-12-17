@@ -4,9 +4,9 @@
 //! ray `PickSubTarget` casts through it at the cursor
 //! (`hud_target.cpp:1904-1953`).
 //!
-//! The camera's GL state (`Win3DSetViewport`, `Win3DApplyCameraPerspective`)
-//! belongs to the view's draw and is not set here (D1125); the camera's
-//! viewport, angle and frame are.
+//! The camera's viewport, angle and frame are set here; its Win3D state
+//! (`Win3DSetViewport`, `Win3DApplyCameraPerspective`) is set by the view's
+//! draw ([`super::view_draw`]).
 
 use neuron_client::ui::camera::Camera;
 use neuron_core::math::{Matrix, Transform, Vector, transform_xform};
@@ -45,6 +45,14 @@ pub struct ViewGeometry {
     /// The parts `PickSubTarget` tests, in its order; empty for an object
     /// that is not a `CEqObj` (class 0x103).
     pub parts: Vec<PickPart>,
+    /// `get_physical_radius_r`'s radius, a wire-sphere view's size.
+    pub physical_radius: f32,
+    /// The scan sweep's hardpoints in the world, in `HardpointNames`'
+    /// order (`None`: `FindHardpoint_OS` finds none of that name).
+    pub hardpoints: Vec<Option<Vector>>,
+    /// `get_sub_obj_center_of_mass` of the player ship's sub-target
+    /// (`None`: the bracket falls back to the object's position).
+    pub sub_target_center: Option<Vector>,
 }
 
 /// `1 / tan(35 degrees)`, the reference's static (`FPTAN` of

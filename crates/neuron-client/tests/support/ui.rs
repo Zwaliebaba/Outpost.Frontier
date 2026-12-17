@@ -615,7 +615,8 @@ mod controls {
                         bits(v.z_far),
                         bits(match v.fov {
                             neuron_client::ui::tree::WindowFov::Y(a)
-                            | neuron_client::ui::tree::WindowFov::HalfX(a) => a,
+                            | neuron_client::ui::tree::WindowFov::HalfX(a)
+                            | neuron_client::ui::tree::WindowFov::YBetweenViewports(a) => a,
                         })
                     ),
                 ),

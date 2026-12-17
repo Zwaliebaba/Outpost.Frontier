@@ -562,6 +562,7 @@ fn the_equipment_dealer_tests_the_ship_views_hardpoints() {
             ship_arch_id: ship_id,
             legal: legal.clone(),
             names: model_names,
+            ..ShipModel::default()
         });
         input
     };

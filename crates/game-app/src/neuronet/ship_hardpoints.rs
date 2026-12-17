@@ -243,6 +243,10 @@ pub struct ShipModel {
     pub legal: LegalHardpoints,
     /// The model's `HardpointSummary` names.
     pub names: Vec<Vec<u8>>,
+    /// The archetype's `DA_archetype` and its companion's material files,
+    /// which the ship view loads its instance from (`LoadShip`).
+    pub mesh: Vec<u8>,
+    pub materials: Vec<Vec<u8>>,
 }
 
 impl ShipModel {

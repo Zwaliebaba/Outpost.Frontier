@@ -49,6 +49,9 @@ use crate::ui::quad_batch::{Frame, IconCamera, QuadBatcher, QuadDevice};
 use crate::ui::services::MontageTile;
 use crate::ui::shape::ShapeTextures;
 use crate::ui::tree::{DrawHost, MeshPass, WindowView};
+
+/// `D3DRS_AMBIENT`.
+const RS_AMBIENT: u32 = 0x8B;
 use crate::ui::widescreen::shear_modelview;
 use crate::ui::win3d_immediate::{FfPipeline, QUERY_VIEWPORT, Win3dLayer, capability, rs};
 use crate::ui::win3d_renderables::{
@@ -179,6 +182,15 @@ pub fn window_camera(surface: crate::ui::widescreen::Surface, view: &WindowView)
             camera.set_half_fov_x(half_fov_x_deg);
             camera.set_viewport(view.rect);
         }
+        crate::ui::tree::WindowFov::YBetweenViewports(fov_y_deg) => {
+            camera.set_viewport(view.rect);
+            camera.set_near_far(view.z_near, view.z_far);
+            camera.set_fov_y(fov_y_deg);
+            camera.set_viewport(view.rect);
+        }
+    }
+    if let Some(eye) = view.eye {
+        camera.set_world(eye.rotation, eye.translation);
     }
     camera
 }
@@ -570,6 +582,33 @@ impl<B: Backend + 'static> Immediate for UiHost<'_, B> {
         let (layer, mut pipe) = self.parts();
         layer.set_blend_func(&mut pipe, src, dest);
     }
+    fn viewport(&mut self) -> Option<[i32; 4]> {
+        self.layer.get_viewport(QUERY_VIEWPORT)
+    }
+    fn set_viewport_rect(&mut self, rect: [i32; 4]) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_viewport_rect(&mut pipe, rect[0], rect[1], rect[2], rect[3]);
+    }
+    fn set_viewport(&mut self, rect: Option<[i32; 4]>) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_viewport(&mut pipe, rect);
+    }
+    fn set_perspective(&mut self, fov_y_deg: f32, aspect: f32, near: f32, far: f32) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_perspective(&mut pipe, fov_y_deg, aspect, near, far);
+    }
+    fn apply_interface_camera(&mut self) {
+        self.apply_camera();
+    }
+    fn set_ortho_2d_for(&mut self, rect: [i32; 4]) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_ortho_2d_for(&mut pipe, rect);
+    }
+    fn bind_modelview_in(&mut self, view: &Transform, transform: &Transform) {
+        let words = transform.to_words();
+        let (layer, mut pipe) = self.parts();
+        layer.bind_modelview(&mut pipe, Some(view), &words, &words);
+    }
 }
 
 impl<B: Backend + 'static> ShapeTextures for UiHost<'_, B> {
@@ -855,6 +894,47 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
         self.lights.clear_registered(lights);
     }
 
+    /// `EngineLightClearRegisteredList`, `EngineLightSetAmbientRgbBytes` and
+    /// `EngineLightApplyList` through the window camera (the Win3D camera
+    /// without one).
+    fn apply_lights(
+        &mut self,
+        ambient: [u8; 3],
+        lights: &[(u64, crate::render::ff::lights::LightData)],
+    ) {
+        self.drain_tiles();
+        let view = match self.window.as_mut() {
+            Some((camera, _)) => camera.view_transform(),
+            None => self.camera.view_transform(),
+        };
+        self.lights
+            .clear_registered(&mut self.textures.0.shading.device.lights);
+        self.set_render_state(RS_AMBIENT, super::light::ambient_bytes(ambient));
+        let device = &mut self.textures.0.shading.device;
+        for (key, data) in lights {
+            device
+                .lights
+                .set_light(*key, super::light::camera_rewrite(*data, &view));
+            self.lights.link(&mut device.lights, *key);
+        }
+    }
+
+    /// `ClearBuffers(2, {0, 0, width - 1, height - 1})` of the window
+    /// camera's viewport (the device clips it to the viewport).
+    fn clear_view_depth(&mut self) {
+        self.drain_tiles();
+        let Some((camera, _)) = self.window.as_ref() else {
+            return;
+        };
+        let v = camera.viewport;
+        let rect = [0, 0, v[2] - v[0] - 1, v[3] - v[1] - 1];
+        self.textures
+            .0
+            .shading
+            .device
+            .clear(crate::render::ff::device::ClearFlags::DEPTH, Some(rect));
+    }
+
     /// `NnMontageDrawTileAt(tile, where, rgba, size, 0, 0)` through the
     /// Win3D camera.
     fn draw_montage_tile(
@@ -1048,6 +1128,7 @@ mod tests {
                     z_near: 1.0,
                     z_far: 10_000.0,
                     fov: crate::ui::tree::WindowFov::HalfX(35.0),
+                    eye: None,
                 },
             )
         };
@@ -1138,6 +1219,7 @@ mod tests {
                     z_near: 0.1,
                     z_far: 1000.0,
                     fov: crate::ui::tree::WindowFov::Y(35.0),
+                    eye: None,
                 },
             );
             let got = [
