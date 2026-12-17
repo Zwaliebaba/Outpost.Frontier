@@ -467,3 +467,70 @@ fn the_window_equals_the_cpp_clients_ship_dealer_dump() {
         ours.len()
     );
 }
+
+/// The client's input for the navigation bar's ship dealer tab
+/// (`ClientRequest::OpenShipTrader`), from the inventory's input at a base
+/// that sells ships with a player in one of its ships: the market's ship
+/// rows, the money, rank and base name as given, the current ship's name,
+/// class, icon, trade-in and info lines from its archetype, and the worth
+/// the credits plus the trade-in (the list is empty); the window opens with
+/// the current ship's controls. Out of a base: no rows and no window.
+#[test]
+fn the_clients_input_reads_the_inventorys() {
+    use game_app::neuronet::inventory::InventoryInput;
+    use game_app::neuronet::market::MarketView;
+    if !data_dir().join("INTERFACE").is_dir() {
+        return;
+    }
+    let data = game_data();
+    let base = a_base_with_ships(&data);
+    let market = base_market(&data, base);
+    let rows = ship_trader::market_ship_rows(&data, &market);
+    let hull = data
+        .goods
+        .find_by_id(data.goods.find_by_id(rows[0].good_id).unwrap().hull_good_id)
+        .unwrap();
+    let arch = hull.ship_arch_id;
+    let ship = data.archetypes.ships.get(&arch).expect("the hull's ship");
+    let (credits, rank_level) = new_player().expect("newplayer.fl's money");
+    let inventory = InventoryInput {
+        market: Some(Rc::new(MarketView::build(&data, market))),
+        credits,
+        ship_arch_id: arch,
+        base_name_ids: 0x1234,
+        base_feeling: 0.5,
+        rank_level,
+        single_player: true,
+        ship_trade_in: 777,
+        ..InventoryInput::default()
+    };
+    let input = ship_trader::ship_trader_input(&data, &inventory);
+    assert_eq!(input.rows, rows);
+    assert_eq!(input.credits, credits);
+    assert_eq!(input.worth, credits + 777);
+    assert!(input.has_ship_archetype);
+    assert_eq!(
+        (input.rank_level, input.base_feeling, input.base_name_ids),
+        (rank_level, 0.5, 0x1234)
+    );
+    let current = input.current_ship.clone().expect("the current ship");
+    assert_eq!(current.ids_name, ship.eq_obj.root.ids_name);
+    assert_eq!(current.resale, 777);
+    assert_eq!(
+        current.info_ids,
+        [ship.ids_info1, ship.ids_info2, ship.ids_info3]
+    );
+    assert!(current.icon.is_some(), "the ship good's icon");
+    let Some((mut engine, id)) = dealer_window(input, 1) else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    assert!(
+        ui.find_by_name(b"ShipTraderCurrentShipName").is_some(),
+        "the current ship's controls"
+    );
+    assert!(ui.contains(id));
+
+    let out = ship_trader::ship_trader_input(&data, &InventoryInput::default());
+    assert!(out.rows.is_empty() && out.current_ship.is_none());
+}
