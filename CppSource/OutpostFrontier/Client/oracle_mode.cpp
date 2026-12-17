@@ -102,6 +102,7 @@
 #include "hud_command_dispatch.h"  // HudCommandRecord, HudDispatchCommand,
                                    // FSpaceCommand, SpaceSendCommand (select)
 #include "hud_element_list.h"      // HUDItem
+#include "hud_contact_list.h"      // HudContactListOracleEntries (the contactview command)
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
 #include "hud_target.h"           // HudIsMousePickBlocked (the command note)
 #include "menu_universe_base.h"   // IsClientLocationInTransition (the command note)
@@ -672,6 +673,21 @@ namespace
                 J.Null("attitude");
             OracleWriteRecord(kOracleLayout, J.Finish());
         }
+
+        // the contact list's entries in its order (PT82): row, kind, id and distance.
+        HudContactListOracleEntries(
+            [](void* Ctx, int Row, int EntryKind, unsigned Id, float Distance)
+            {
+                FOracleJson J;
+                Head(J, "contactentry");
+                J.Str("label", static_cast<std::string const*>(Ctx)->c_str());
+                J.Int("row", Row);
+                J.Int("kind", EntryKind);
+                J.Uint("id", Id);
+                J.Float("distance", Distance);
+                OracleWriteRecord(kOracleLayout, J.Finish());
+            },
+            const_cast<std::string*>(&Label));
     }
 
     void Dump(std::string const& Label, bool bTree, bool bShot, char const* Cause)
