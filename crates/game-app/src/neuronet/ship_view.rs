@@ -5,7 +5,8 @@
 //!
 //! The port so far: the construction, `Create` (with its INI keys), `Init`
 //! (`WinControl::CreateShipViewControl`), `SetPosition` (`Win3D`'s own),
-//! `Update` (no child walk) and `SetProperty`'s two own messages. The
+//! `Update` (no child walk), `SetProperty`'s two own messages and the
+//! selection (`SelectHpClass`, `SelectEquipDesc`, `SelectGood`). The
 //! ship's mesh, its equipment, the lights, the draw and the drag (D1143)
 //! come with the NeuroNet windows that show a ship.
 
@@ -45,6 +46,13 @@ pub struct ShipViewControl {
     /// The ship (`LoadShip`), its hardpoints and their items
     /// (`LoadEquipment`), the hardpoint list.
     pub hardpoints: super::ship_hardpoints::ShipHardpoints,
+    /// `SelHpClass`, `SelWeapon`, `SelShield` (`+0x4fc` to `+0x504`): the
+    /// selected item's hp class and mount types, which the draw marks
+    /// on the ship (D1143).
+    pub selection: super::ship_hardpoints::GoodMount,
+    /// `SelInstance` (`+0x508`): the selected equipment instance, -1 for
+    /// none.
+    pub sel_instance: i64,
 }
 
 impl Default for ShipViewControl {
@@ -63,6 +71,8 @@ impl Default for ShipViewControl {
             mode: 2,
             fov_y: 25.0,
             hardpoints: super::ship_hardpoints::ShipHardpoints::default(),
+            selection: super::ship_hardpoints::GoodMount::default(),
+            sel_instance: -1,
         }
     }
 }
@@ -94,6 +104,16 @@ impl ShipViewControl {
         self.view_flags = bits;
         self.rect_color = init.rect_color.to_le_bytes();
         self.wire_color = init.wire_color.to_le_bytes();
+    }
+
+    /// `SelectHpClass`, `SelectEquipDesc` and `SelectGood`, which differ
+    /// only in where the hp class comes from: the selection's hp class
+    /// and mount types, view flag 0x20 set to `flag` and 0x10 cleared,
+    /// no instance.
+    pub fn select_mount(&mut self, mount: super::ship_hardpoints::GoodMount, flag: bool) {
+        self.selection = mount;
+        self.view_flags = (self.view_flags & 0xcf) | if flag { 0x20 } else { 0 };
+        self.sel_instance = -1;
     }
 
     /// `Create`'s INI keys (each tested in turn; `viewSize` skips the

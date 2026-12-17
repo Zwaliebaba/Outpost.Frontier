@@ -2465,6 +2465,13 @@ impl NnInventory {
                 hardpoint: None,
                 equipped: false,
             });
+            let moved = LoadoutRow {
+                hardpoint: None,
+                equipped: false,
+                ..item.clone()
+            };
+            let flag = self.show_flag(ui);
+            let _ = self.show_item(ui, Some(&moved), flag);
         } else {
             let hardpoint = self
                 .ship_view
@@ -2493,11 +2500,18 @@ impl NnInventory {
             {
                 change.weapon_group = Some(GroupChange::Add(hardpoint.clone()));
             }
+            let mounted = LoadoutRow {
+                hardpoint: Some(hardpoint.clone()),
+                equipped: true,
+                ..item.clone()
+            };
             change.loadout.push(ItemChange {
                 id: item.id,
                 hardpoint: Some(hardpoint),
                 equipped: true,
             });
+            let flag = self.show_flag(ui);
+            let _ = self.show_item(ui, Some(&mounted), flag);
         }
         // Next to another dealer the change stays in the window's copy.
         if dealer_trade.is_some() && !through_server {
@@ -2520,6 +2534,40 @@ impl NnInventory {
                     .find_for_good(&good.mount, first_match)
                     .is_some()
             })
+    }
+
+    /// `FInventoryShipModel::ShowItem(item, flag, mode)`, `mode` the
+    /// item's filter mode: no item clears the view's selection; an item
+    /// in the cargo bay selects its hp class under the weapons and
+    /// equipment filters and none otherwise; a mounted item selects its
+    /// hp class too, and the reference then selects the instance on its
+    /// hardpoint, which the view's missing equipment instances leave
+    /// unselected (D1143). False without a ship view.
+    fn show_item(&self, ui: &mut Ui, item: Option<&LoadoutRow>, flag: bool) -> bool {
+        use super::ship_hardpoints::GoodMount;
+        self.with_ship_view_control(ui, |view| match item {
+            None => view.select_mount(GoodMount::default(), false),
+            Some(item) if item.hardpoint.is_none() && !matches!(item.view.filter_mode, 0 | 2) => {
+                view.select_mount(GoodMount::default(), flag);
+            }
+            Some(item) => view.select_mount(item.view.mount.clone(), flag),
+        })
+        .is_some()
+    }
+
+    /// `NnInventoryShowFlag`: true without a dealer or next to the ship or
+    /// equipment dealer.
+    fn show_flag(&self, ui: &Ui) -> bool {
+        self.dealer.is_none() || matches!(self.dealer_trade_mode(ui), Some(2 | 3))
+    }
+
+    /// The window's ship view control, given to `f`.
+    fn with_ship_view_control<R>(
+        &self,
+        ui: &mut Ui,
+        f: impl FnOnce(&mut ShipViewControl) -> R,
+    ) -> Option<R> {
+        Some(f(ui.widget_mut::<ShipViewControl>(self.ship_view?)?))
     }
 
     /// The ship view's hardpoints, given to `f`.
@@ -3013,17 +3061,25 @@ impl NnInventory {
     /// `NN_Inventory::SelectRow(row)` of the player's inventory: the row at
     /// the first row's offset selected (row -1 back to the list's top);
     /// with a dealer, its quantity at the item's count (the slider's range
-    /// up to it when above 1) and its selection cleared. The item on the
-    /// ship model (`ShowItem`) is D1148's.
+    /// up to it when above 1) and its selection cleared; then the item on
+    /// the ship model (`ShowItem`).
     fn select_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
         if row == -1 {
             self.first_row = 0;
             prop(ui, self.inventory_scroll, Property::ScrollValue(0));
         }
+        let flag = self.show_flag(ui);
         self.selected_index = self.first_row + row;
-        let Some(dealer) = self.dealer else {
-            return;
-        };
+        if let Some(dealer) = self.dealer {
+            self.select_row_quantity(ui, id, dealer);
+        }
+        let item = self.selected_loadout_item(ui);
+        let _ = self.show_item(ui, item.as_ref(), flag);
+    }
+
+    /// `SelectRow`'s dealer part: the dealer's quantity at the selected
+    /// item's count, its selection cleared.
+    fn select_row_quantity(&mut self, ui: &mut Ui, id: NodeId, dealer: NodeId) {
         let count = self.selected_loadout_item(ui).map_or(1, |r| r.count);
         ui.lend(id, self, |ui| {
             let _ = with_window(ui, Some(dealer), |d, ui, did| {
@@ -3289,8 +3345,8 @@ impl NnInventory {
     /// back to 1 on the slider and the edit box, a commodity dealer's
     /// partner on the cargo filter (`SetMode(4, false)`) and the partner's
     /// selection cleared; the partner's hint names the hardpoint the good
-    /// would go on. The row's item on the ship model (`ShowItem`) is
-    /// D1148's.
+    /// would go on. The row's item goes on the ship model (`ShowItem`)
+    /// before the partner's mode.
     fn select_dealer_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
         if row == -1 {
             self.first_row = 0;
@@ -3305,6 +3361,9 @@ impl NnInventory {
             c.quantity_edit,
             Property::SetText(Some(&[u16::from(b'1')])),
         );
+        let item = self.selected_loadout_item(ui);
+        let flag = matches!(self.trade_mode, 2 | 3);
+        let _ = self.show_item(ui, item.as_ref(), flag);
         if let Some(partner) = self.inventory {
             let commodity = self.trade_mode == 1;
             ui.lend(id, self, |ui| {
@@ -3863,9 +3922,12 @@ impl NnInventory {
         }
     }
 
-    /// `ClearSelection` (the ship model's `ShowItem` has no ship: D1148).
+    /// `ClearSelection`: no selected item, the ship model's selection
+    /// cleared (`ShowItem(nullptr, 0, 5)`) and the dealer's `+0x4e8` and
+    /// `+0x4ec` reset.
     fn clear_selection(&mut self, ui: &mut Ui, id: NodeId) {
         self.selected_index = -1;
+        let _ = self.show_item(ui, None, false);
         // `ShowQuantityControls(false)`: only the jettison panel, which a
         // docked window does not have.
         if let Some(dealer) = self.dealer {
@@ -7219,6 +7281,39 @@ mod tests {
             }]
         );
         assert_eq!(change.voice, Some(neuron_core::id::create_id(b"mounted")));
+    }
+
+    /// A selected row shows its item on the ship model: a mounted gun
+    /// selects its hp class with view flag 0x20 (no dealer), an empty
+    /// hardpoint's row and `ClearSelection` clear it, and a gun the toggle
+    /// mounts selects it again.
+    #[test]
+    fn the_selected_item_shows_on_the_ship_model() {
+        let (mut ui, mut window) = armed_window(12.0);
+        window.input.market = Some(Rc::new(MarketView::default()));
+        window.mode = 0;
+        let view = window.ship_view.expect("a ship view");
+        let selection = |ui: &Ui| {
+            let v = ui.widget::<ShipViewControl>(view).unwrap();
+            (v.selection.hp_class, v.view_flags & 0x30, v.sel_instance)
+        };
+        window.select_row(&mut ui, view, 0);
+        assert_eq!(selection(&ui), (4, 0x20, -1), "the mounted gun");
+        window.select_row(&mut ui, view, 1);
+        assert_eq!(selection(&ui), (0, 0, -1), "the empty hardpoint");
+        window.select_row(&mut ui, view, 0);
+        window.clear_selection(&mut ui, view);
+        assert_eq!(selection(&ui), (0, 0, -1));
+        let bay = window.input.loadout[1].clone();
+        window.toggle_equip(&mut ui, &bay, 0);
+        assert_eq!(selection(&ui), (4, 0x20, -1), "the gun mounted");
+        // A commodity in the bay selects no hp class, the flag kept.
+        let mut window2 = window;
+        let commodity = cargo(9, 10, 3, 2);
+        assert!(window2.show_item(&mut ui, Some(&commodity), true));
+        assert_eq!(selection(&ui), (0, 0x20, -1));
+        window2.ship_view = None;
+        assert!(!window2.show_item(&mut ui, None, false));
     }
 
     /// `LoadShip` gives the ship view the model's hardpoints, the list's
