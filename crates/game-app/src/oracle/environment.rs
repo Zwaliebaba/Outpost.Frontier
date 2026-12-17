@@ -569,6 +569,14 @@ pub fn dyncontact_line(
         }
     }
     j.end_array();
+    // The other objects, in the contacts' order: kind, game id, archetype.
+    j.begin_array("others");
+    for c in &note.contacts {
+        j.item_str_bytes(c.other_kind.as_bytes());
+        j.item_uint(c.other_id);
+        j.item_uint(c.other_archetype);
+    }
+    j.end_array();
     j.finish()
 }
 

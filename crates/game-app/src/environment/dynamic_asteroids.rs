@@ -99,6 +99,18 @@ pub struct DynastNote {
     pub contacts: Vec<ContactNote>,
 }
 
+/// An object kind's name for the `dyncontact` trace.
+fn kind_name(kind: game_sim::object::ObjectKind) -> &'static str {
+    use game_sim::object::ObjectKind as K;
+    match kind {
+        K::Ship => "ship",
+        K::Solar => "solar",
+        K::Asteroid => "asteroid",
+        K::DynamicAsteroid => "dynamic_asteroid",
+        _ => "other",
+    }
+}
+
 /// One contact of a rock for the port-only `dyncontact` trace: the slot,
 /// the other object's key, the point, the normal (toward the first object)
 /// and the relative velocity at the contact.
@@ -106,6 +118,11 @@ pub struct DynastNote {
 pub struct ContactNote {
     pub slot: usize,
     pub other: u64,
+    /// The other object's kind (`Debug` name, empty when the world does not
+    /// know the key), game id (`CSimple` +0xb0) and archetype id.
+    pub other_kind: &'static str,
+    pub other_id: u32,
+    pub other_archetype: u32,
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub relative: [f32; 3],
@@ -424,9 +441,13 @@ impl DynamicAsteroidManager {
                 };
                 let n = ev.surface_normal;
                 let v = ev.relative_velocity;
+                let owner = world.get(game_sim::object::ObjHandle::from_key(other));
                 note.contacts.push(ContactNote {
                     slot,
                     other,
+                    other_kind: owner.map_or("", |o| kind_name(o.kind)),
+                    other_id: owner.map_or(0, |o| o.simple.id),
+                    other_archetype: owner.map_or(0, |o| o.archetype),
                     point: [ev.point.x, ev.point.y, ev.point.z],
                     normal: [n.x * sign, n.y * sign, n.z * sign],
                     relative: [v.x * sign, v.y * sign, v.z * sign],
