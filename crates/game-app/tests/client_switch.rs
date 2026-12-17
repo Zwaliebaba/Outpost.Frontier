@@ -16,8 +16,8 @@ use std::sync::Arc;
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::ClientReceiver;
 use game_sim::data::config::{DataConfig, GameData};
-use game_sim::object::World;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::ToClient;
 use game_sim::protocol::to_client::{SystemSwitchIn, SystemSwitchOut};
 use neuron_core::id::create_id;
@@ -527,4 +527,152 @@ fn the_players_dock_answer_reaches_its_behaviour_and_is_voiced() {
         r.deliver(Some(&mut world), 1, ToClient::Server(m.into()));
         assert_eq!(r.player.nn_voice_requests.len(), 1);
     }
+}
+
+/// `world()` with the single-player hand-over on (decision O64): an
+/// object the server destroys after announcing it is held for the client.
+fn handing_world() -> Option<(World, u32)> {
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    world.load_system(system);
+    Some((world, system))
+}
+
+/// A ship the server destroyed and held for the client (O64), registered
+/// on the client under the held handle; its id and held handle.
+fn held_ship(
+    world: &mut World,
+    system: u32,
+    r: &mut ClientReceiver,
+    at: Vector,
+) -> (u32, ObjHandle) {
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        at,
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    world.destroy(ship, 0);
+    world.hold_for_client(ship);
+    world.reap();
+    let held = world.held_handle(id).expect("held for the client");
+    assert!(world.body(held).is_some(), "its body stays with it");
+    r.objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0,
+            handle: Some(held),
+            remote_physics: false,
+        },
+        world,
+    );
+    (id, held)
+}
+
+/// PT10 (o1 f11385): a landing ship the server destroyed and held for the
+/// client goes with its body once its landing ends and the client reaps
+/// it (`ClientObjDb_Reap` deletes the game object, which releases the
+/// world's), so its simulation unit leaves the physics as in the C++.
+#[test]
+fn a_held_ship_that_lands_is_released_with_its_body() {
+    use game_sim::protocol::to_client::Land;
+    let Some((mut world, system)) = handing_world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let dock = world
+        .load_system_solars(system)
+        .into_iter()
+        .find(|&h| {
+            world
+                .get(h)
+                .and_then(|o| o.as_equipped())
+                .is_some_and(|e| e.docking_point_base != 0)
+                && world.launch_pos(h, 0).0
+        })
+        .expect("a docking station");
+    let base = world
+        .get(dock)
+        .and_then(|o| o.as_equipped())
+        .map(|e| e.docking_point_base)
+        .expect("its base");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    let (id, held) = held_ship(
+        &mut world,
+        system,
+        &mut r,
+        Vector::new(at.x + 300.0, at.y, at.z),
+    );
+    let dock_id = world.get(dock).expect("dock").simple.id;
+    r.objects.register(
+        ClientObject {
+            id: dock_id,
+            kind: ClientObjectKind::Solar,
+            archetype: 0,
+            handle: Some(dock),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let land = Land {
+        field_00: id,
+        field_04: dock_id,
+        field_08: base,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
+    assert_eq!(r.lands, [(id, false)]);
+    let mut frames = 0;
+    while r.objects.find(id, 1).is_some() && frames < 200 {
+        world.step(system, 1.0 / 30.0);
+        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        frames += 1;
+    }
+    assert!(
+        r.objects.find(id, 1).is_none(),
+        "reaped after {frames} frames"
+    );
+    assert_eq!(world.held_handle(id), None, "no longer held");
+    assert!(world.get(held).is_none(), "the world's object went");
+}
+
+/// PT10: a destroy whose object the client no longer has is declined
+/// (`connect(GetClientObjDb())` never runs): the world frees the object it
+/// held for the client, with its body.
+#[test]
+fn a_destroy_the_client_cannot_take_frees_the_held_object() {
+    use game_sim::protocol::to_client::DestroyObject;
+    let Some((mut world, system)) = handing_world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    let (id, held) = held_ship(&mut world, system, &mut r, Vector::new(0.0, 0.0, 0.0));
+    let key = r.objects.find(id, 1).map(|(k, _)| k).expect("registered");
+    let _ = r.objects.unregister(key);
+    let destroy = DestroyObject {
+        object_id: id,
+        field_04: 0,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(destroy.into()));
+    assert_eq!(r.declined, [id]);
+    r.release_declined(&mut world);
+    assert!(r.declined.is_empty());
+    assert_eq!(world.held_handle(id), None);
+    assert!(world.get(held).is_none(), "the world's object went");
 }
