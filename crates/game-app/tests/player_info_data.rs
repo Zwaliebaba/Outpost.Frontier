@@ -250,6 +250,11 @@ fn input(data: &GameData, visit_flags: BTreeMap<u32, u8>) -> player_info::Player
             .groups()
             .map(|(id, _)| (id, data.reputation.get_name(id)))
             .collect(),
+        group_infocards: data
+            .reputation
+            .groups()
+            .map(|(id, _)| (id, data.reputation.get_info_card(id)))
+            .collect(),
         ship_types: data
             .archetypes
             .ships

@@ -267,6 +267,9 @@ pub struct ClientHost<'a> {
     /// The `contactview` command's ships, taken before the frame's lines
     /// when one is upcoming.
     pub contact_views: Vec<script::ContactView>,
+    /// The `contactview` command's contact list entries, taken with the
+    /// ships.
+    pub contact_entries: Vec<script::ContactEntryView>,
     /// `layout.jsonl`, for the `charpos` records, and the frame they carry.
     pub layout: Option<&'a mut Vec<String>>,
     pub frame: u32,
@@ -401,6 +404,9 @@ impl script::OracleHost for ClientHost<'_> {
     }
     fn contact_views(&mut self) -> Vec<script::ContactView> {
         self.contact_views.clone()
+    }
+    fn contact_entries(&mut self) -> Vec<script::ContactEntryView> {
+        self.contact_entries.clone()
     }
     /// `TakeShot`: `PrintScreen` into `<out>\\<name>`; false when the
     /// renderer made no file or it could not be written.
@@ -600,6 +606,7 @@ mod tests {
             room_view: None,
             obj_views: Vec::new(),
             contact_views: Vec::new(),
+            contact_entries: Vec::new(),
             layout: None,
             frame: 0,
         })

@@ -14,12 +14,10 @@
 //! the frame column joined), `SortFactions`, the statistics and the faction
 //! list of `OnPlayerStats` over a [`PlayerStats`] and a [`PlayerInfoInput`]
 //! its owner sets (the constructor's visit flags of "he_p_grp" stored in
-//! its visit map), `SetProperty`'s scroll and infocard close, and slot 23's
-//! 0xEF02 (the close). Left
-//! (D1151): those visit flags told to the server, the stats request once a
-//! second and the delivery of its answer, the close button, the faction
-//! infocard (`ShowFactionInfocard`), the reputation bars' darkening quads
-//! and the pulsed colour of the player's own faction.
+//! its visit map), `SetProperty`'s scroll, close button, faction frames'
+//! infocard (`ShowFactionInfocard`) and infocard close, the pulsed colour
+//! of the player's own faction, the reputation bars' darkening quads, and
+//! slot 23's 0xEF02 (the close).
 
 use std::collections::BTreeMap;
 
@@ -150,6 +148,8 @@ pub struct PlayerInfoInput {
     pub visit_flags: BTreeMap<u32, u8>,
     /// `Reputation::get_name`: each group's name ids.
     pub group_names: BTreeMap<u32, u32>,
+    /// `Reputation::get_info_card`: each group's infocard ids (0 for none).
+    pub group_infocards: BTreeMap<u32, u32>,
     /// `Archetype::GetShip(id)->ObjectType` of the ship archetypes.
     pub ship_types: BTreeMap<u32, u32>,
 }
@@ -665,8 +665,12 @@ impl NnPlayerInfo {
                 self.faction_names[row],
                 Property::Other(0x1e, name as usize, 0),
             );
-            // The player's own group's pulse: D1151.
-            let colour = reputation_colour(faction.attitude).to_le_bytes();
+            // The player's own group pulses (`NnUiPulseBlendFromArgb`).
+            let mut word = reputation_colour(faction.attitude);
+            if self.input.affiliation == faction.group {
+                word = ui.pulse.blend_from(word);
+            }
+            let colour = word.to_le_bytes();
             prop(ui, self.faction_names[row], Property::Colour(colour, true));
             let caption = match reputation_band(faction.attitude) {
                 4 => 0x634,
@@ -678,6 +682,135 @@ impl NnPlayerInfo {
         let frames: Vec<NodeId> = self.faction_frames.iter().flatten().copied().collect();
         if frames.len() == ROWS {
             join_column(ui, &frames);
+        }
+    }
+
+    /// The bars' darkening (`Draw`, :489): for each shown row, the
+    /// unfriendly bar for an attitude below 0 (else the friendly one) gets
+    /// a quad of black at alpha 0x0a from the attitude's point to its far
+    /// end, at z 0.001 in the bar's frame (its orientation at its offset
+    /// plus position), drawn with the depth test always passing and the
+    /// depth written; then the bar's mesh again with the depth function
+    /// less-equal (`RenderInstance(camera, instance, 1.0, 0)`).
+    fn draw_bars(&self, ui: &Ui, host: &mut dyn DrawHost) {
+        use neuron_client::ui::immediate::{capability, primitive, render_state};
+        use neuron_client::ui::tree::MeshPass;
+        let count = self.factions.len() as i32;
+        for row in 0..ROWS {
+            let index = self.first_row.wrapping_add(row as i32);
+            if index >= count {
+                continue;
+            }
+            let Some(faction) = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.factions.get(i))
+            else {
+                continue;
+            };
+            let unfriendly = faction.attitude < 0.0;
+            let bar = if unfriendly {
+                self.unfriendly_bars[row]
+            } else {
+                self.friendly_bars[row]
+            };
+            let (Some(bar), Some(node)) = (bar, bar.and_then(|b| ui.node(b))) else {
+                continue;
+            };
+            let Some(control) = ui.win_control(bar) else {
+                continue;
+            };
+            let half_x = control.half_extents.x;
+            let half_y = control.half_extents.y;
+            let span = f64::from(half_x + half_x) * f64::from(faction.attitude);
+            let (left, right) = if unfriendly {
+                // X = HalfX + 2 HalfX * Attitude; the quad from X to the
+                // left end.
+                ((f64::from(half_x) + span) as f32, -half_x)
+            } else {
+                // X = HalfX - 2 HalfX * Attitude; the quad from -X to the
+                // right end.
+                (-((f64::from(half_x) - span) as f32), half_x)
+            };
+            let o = control.offset;
+            let p = node.position;
+            let at = Vector::new(o.x + p.x, o.y + p.y, o.z + p.z);
+            if let Some(imm) = host.immediate() {
+                imm.set_render_state(render_state::ZENABLE, 1);
+                imm.set_render_state(render_state::ZFUNC, 8);
+                imm.set_render_state(render_state::ZWRITEENABLE, 1);
+                imm.bind_modelview(&neuron_core::math::Transform::new(node.orientation, at));
+                imm.disable(capability::TEXTURE_2D);
+                imm.enable(capability::BLEND);
+                imm.set_blend_func(2, 4);
+                imm.color4ubv([0, 0, 0, 0x0a]);
+                imm.begin(primitive::QUADS);
+                imm.vertex(left, half_y, 0.001);
+                imm.vertex(left, -half_y, 0.001);
+                imm.vertex(right, -half_y, 0.001);
+                imm.vertex(right, half_y, 0.001);
+                imm.end();
+                imm.set_render_state(render_state::ZFUNC, 4);
+            }
+            if let Some(mesh) = control.mesh.as_deref() {
+                host.submit_mesh(mesh, MeshPass::Render { flags: 0 });
+            }
+        }
+    }
+
+    /// `ShowFactionInfocard(row)`: nothing without factions, for a row past
+    /// them (the reference reads it untested) or for a group without an
+    /// infocard; else the title is the group's name, the statistics are
+    /// hidden, and the card (style 0x9ca4 and the infocard), its close
+    /// button and caption are shown.
+    fn show_faction_infocard(&self, ui: &mut Ui, row: i32) {
+        let Some(faction) = usize::try_from(row).ok().and_then(|r| self.factions.get(r)) else {
+            return;
+        };
+        let infocard = self
+            .input
+            .group_infocards
+            .get(&faction.group)
+            .copied()
+            .unwrap_or(0);
+        if infocard == 0 {
+            return;
+        }
+        let name = self
+            .input
+            .group_names
+            .get(&faction.group)
+            .copied()
+            .unwrap_or(0);
+        prop(
+            ui,
+            self.player_stats_title,
+            Property::Other(0x1e, name as usize, 0),
+        );
+        for stat in 0..STATS {
+            flags_and(ui, self.stat_values[stat], HIDE);
+            flags_and(ui, self.stat_headings[stat], HIDE);
+        }
+        flags_or(ui, self.faction_info_card, VISIBLE);
+        flags_or(ui, self.close_infocard_button, ACTIVE | VISIBLE);
+        flags_or(ui, self.close_infocard_text, ACTIVE | VISIBLE);
+        let mut list = neuron_client::text::rdl::RenderDisplayList::new();
+        list.push(neuron_client::text::rdl::RdlNode::Style(
+            super::help::CARD_STYLE,
+        ));
+        if let Some(c) = ui.catalogs.clone() {
+            let _ = neuron_client::text::rdl::load_ids(&mut list, &c, infocard);
+        }
+        if let Some(card) = self.faction_info_card {
+            ui.with_widget(card, (), |w, ui| {
+                if let Some(r) =
+                    w.as_any_mut()
+                        .downcast_mut::<neuron_client::ui::controls::rich_text_win::RichTextWin>()
+                {
+                    r.clear_content();
+                    r.append_content(&list);
+                    r.base.set_scroll_origin(ui, 0, 0);
+                }
+            });
         }
     }
 
@@ -783,14 +916,15 @@ impl Widget for NnPlayerInfo {
     /// `NN_PlayerInfo::Draw` (`nn_player_info.cpp:429`): nothing with the
     /// HUD option off; else the rows, then `WinControl::Draw` (:486): the
     /// info window's frame mesh `Create` set (:182), then the children;
-    /// last the statistics' timer (:549). (The bars' quads after the
-    /// children: D1151.)
+    /// then each shown row's bar darkened past its attitude
+    /// ([`NnPlayerInfo::draw_bars`]); last the statistics' timer (:549).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 {
             return;
         }
         self.draw_rows(ui);
         base::draw(ui, id, &self.control, host);
+        self.draw_bars(ui, host);
         if self.step_stats_timer(ui.frame_time) {
             ui.request(crate::client::ClientRequest::RequestPlayerStats);
         }
@@ -812,10 +946,11 @@ impl Widget for NnPlayerInfo {
         }
         base::broadcast(ui, id, self, msg)
     }
-    /// `NN_PlayerInfo::SetProperty`: the scroll's value, the infocard's
-    /// close button; everything else answers 0. (The close button and the
-    /// faction frames' infocard: D1151.)
-    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    /// `NN_PlayerInfo::SetProperty`: the scroll's value; a click on the
+    /// close button (the bar's panel closed, `NnMainButtonOnModalOpen`),
+    /// the infocard's close button or a faction frame (its row's infocard);
+    /// everything else answers 0.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::ScrollChanged(from, value) if Some(from) == self.scroll => {
                 self.first_row = value;
@@ -825,6 +960,22 @@ impl Widget for NnPlayerInfo {
                 msg: 0x26, from, ..
             } if Some(from) == self.close_infocard_button => {
                 self.close_infocard(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.close_button => {
+                ui.lend(id, self, super::main_button::on_modal_open);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } => {
+                let Some(row) = self.faction_frames.iter().position(|&f| f == Some(from)) else {
+                    return 0;
+                };
+                let row = self.first_row.wrapping_add(i32::try_from(row).unwrap_or(0));
+                self.show_faction_infocard(ui, row);
                 1
             }
             _ => 0,
@@ -955,6 +1106,141 @@ mod tests {
             b.extend_from_slice(&f.to_bits().to_le_bytes());
         }
         b
+    }
+
+    /// A draw host that records the immediate calls.
+    #[derive(Default)]
+    struct LogHost {
+        quads: neuron_client::ui::quad_batch::QuadBatcher,
+        log: neuron_client::ui::immediate::ImmediateLog,
+    }
+
+    impl DrawHost for LogHost {
+        fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+            &mut self.quads
+        }
+        fn immediate(&mut self) -> Option<&mut dyn neuron_client::ui::immediate::Immediate> {
+            Some(&mut self.log)
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Each shown row darkens its bar past the attitude: below 0 the
+    /// unfriendly bar from the attitude's point to its left end, else the
+    /// friendly bar from the mirrored point to its right end, black at
+    /// alpha 0x0a, the depth test always passing; a row past the factions
+    /// draws nothing.
+    #[test]
+    fn the_bars_darken_past_the_attitude() {
+        use neuron_client::ui::immediate::{Call, primitive, render_state};
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let parent = ui.alloc(None);
+        let id = ui
+            .create_by_class(Some(CLASS), CLASS, Some(parent), &mut Payload::None)
+            .expect("NN_PlayerInfo");
+        let w = ui.widget_mut::<NnPlayerInfo>(id).unwrap();
+        w.factions = vec![
+            Faction {
+                group: 7,
+                attitude: -0.25,
+            },
+            Faction {
+                group: 8,
+                attitude: 0.5,
+            },
+        ];
+        let w = ui.widget::<NnPlayerInfo>(id).unwrap();
+        let half = |bar: Option<NodeId>| ui.win_control(bar.unwrap()).unwrap().half_extents;
+        let (h0, h1) = (half(w.unfriendly_bars[0]), half(w.friendly_bars[1]));
+        let mut host = LogHost::default();
+        w.draw_bars(&ui, &mut host);
+        let quads: Vec<Vec<(f32, f32, f32)>> = host
+            .log
+            .calls
+            .split(|c| *c == Call::Begin(primitive::QUADS))
+            .skip(1)
+            .map(|q| {
+                q.iter()
+                    .filter_map(|c| match *c {
+                        Call::Vertex(x, y, z) => Some((x, y, z)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(quads.len(), 2, "two rows");
+        // -0.25: X = hx - hx / 2.
+        let x0 = (f64::from(h0.x) + f64::from(h0.x + h0.x) * -0.25) as f32;
+        assert_eq!(
+            quads[0],
+            [
+                (x0, h0.y, 0.001),
+                (x0, -h0.y, 0.001),
+                (-h0.x, -h0.y, 0.001),
+                (-h0.x, h0.y, 0.001)
+            ]
+        );
+        let x1 = (f64::from(h1.x) - f64::from(h1.x + h1.x) * 0.5) as f32;
+        assert_eq!(quads[1][0], (-x1, h1.y, 0.001));
+        assert_eq!(quads[1][2], (h1.x, -h1.y, 0.001));
+        assert!(host.log.calls.contains(&Call::Color4ubv([0, 0, 0, 0x0a])));
+        assert!(
+            host.log
+                .calls
+                .contains(&Call::SetRenderState(render_state::ZFUNC, 8))
+        );
+    }
+
+    /// A faction frame's click shows its row's infocard (the statistics
+    /// hidden, the card and its close button shown); the infocard's close
+    /// shows the statistics again; a group without an infocard shows
+    /// nothing.
+    #[test]
+    fn a_faction_frame_opens_its_infocard() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let parent = ui.alloc(None);
+        let id = ui
+            .create_by_class(Some(CLASS), CLASS, Some(parent), &mut Payload::None)
+            .expect("NN_PlayerInfo");
+        let shown = |ui: &Ui, n: Option<NodeId>| ui.node(n.unwrap()).unwrap().flags & VISIBLE != 0;
+        let (frames, card, stat) = {
+            let w = ui.widget_mut::<NnPlayerInfo>(id).unwrap();
+            w.factions = vec![
+                Faction {
+                    group: 7,
+                    attitude: 0.0,
+                },
+                Faction {
+                    group: 8,
+                    attitude: 0.0,
+                },
+            ];
+            w.input.group_infocards.insert(7, 0x1234);
+            w.input.group_names.insert(7, 0x99);
+            (w.faction_frames, w.faction_info_card, w.stat_values[0])
+        };
+        let click = |ui: &mut Ui, from: Option<NodeId>| {
+            ui.property(
+                id,
+                Property::FromChild {
+                    msg: 0x26,
+                    from: from.unwrap(),
+                    value: 0,
+                },
+            )
+        };
+        assert!(!shown(&ui, card));
+        assert_eq!(click(&mut ui, frames[1]), 1, "the group without a card");
+        assert!(!shown(&ui, card) && shown(&ui, stat));
+        assert_eq!(click(&mut ui, frames[0]), 1);
+        assert!(shown(&ui, card) && !shown(&ui, stat));
+        let close = ui.widget::<NnPlayerInfo>(id).unwrap().close_infocard_button;
+        assert_eq!(click(&mut ui, close), 1);
+        assert!(!shown(&ui, card) && shown(&ui, stat));
     }
 
     #[test]

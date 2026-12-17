@@ -1129,6 +1129,30 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        // The repair window reads the player's state each frame.
+        let repair = match (self.link.as_ref(), self.session.as_deref()) {
+            (Some(link), Some(session)) => {
+                let player = &link.receiver.player;
+                let selected = link.receiver.login.selected.as_ref();
+                crate::neuronet::repair::repair_input(
+                    session.world_ref().data(),
+                    self.location.market(base_id),
+                    base_id,
+                    player.ship_arch,
+                    player.credits,
+                    selected.map_or(0.0, |r| r.hull_status),
+                    selected.map_or(&[][..], |r| &r.collision_groups),
+                    &player.equipment,
+                    (player.equip_generation, player.collision_generation),
+                )
+            }
+            _ => crate::neuronet::repair::RepairInput {
+                docked,
+                ..crate::neuronet::repair::RepairInput::default()
+            },
+        };
+        crate::neuronet::repair::refresh_input(ui, &repair);
+        self.panel_inputs.borrow_mut().repair = repair;
         // In space, the ship's target's id for the map's blink.
         self.panel_inputs.borrow_mut().navmap.target_id = if docked {
             0
@@ -1524,6 +1548,18 @@ pub enum ClientRequest {
     /// ([`crate::neuronet::inventory::set_ship_package`]) in the frame's
     /// model step.
     ShipPackage { window: NodeId, good_id: u32 },
+    /// The repair window's `DoRepair`: the order's server calls over the
+    /// player's lists ([`crate::neuronet::repair::repair_messages`]).
+    Repair(crate::neuronet::repair::RepairOrder),
+    /// An inventory window's card texts for an archetype in ship or item
+    /// mode (`ShowInfoCard`'s reads of the archetype, the good, its stats
+    /// and a commodity's trade report over the visit map), handed back
+    /// ([`crate::neuronet::inventory::set_card_texts`]).
+    InfoCardTexts {
+        window: NodeId,
+        arch: u32,
+        ship: bool,
+    },
     /// The ship trader's buy (`NavBarOpenDealer(index)`): the ship dealer
     /// opened with the base market's `index`-th ship package
     /// ([`crate::base::nav_services::open_ship_dealer`]) over the
@@ -2089,6 +2125,25 @@ impl RequestParts<'_> {
                 self.nn_voice_requests
                     .push((neuron_core::id::create_id(b"ship_purchase_complete"), false));
             }
+            ClientRequest::Repair(order) => {
+                if let Some(link) = self.link.as_mut() {
+                    let groups = link
+                        .receiver
+                        .login
+                        .selected
+                        .as_ref()
+                        .map(|r| r.collision_groups.clone())
+                        .unwrap_or_default();
+                    let messages = crate::neuronet::repair::repair_messages(
+                        &order,
+                        &groups,
+                        &link.receiver.player.equipment,
+                    );
+                    for message in messages {
+                        link.send(ToServer::Client(message));
+                    }
+                }
+            }
             ClientRequest::NnVoice(voice) => self.nn_voice_requests.push((voice, false)),
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
@@ -2277,6 +2332,21 @@ impl RequestParts<'_> {
                 self.ship_packages.push((window, good_id));
             }
             ClientRequest::OpenCommodityByBase(arch_id) => self.open_commodity_by_base(ui, arch_id),
+            ClientRequest::InfoCardTexts { window, arch, ship } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+                let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+                let texts = crate::neuronet::inventory::card_texts_of(
+                    data,
+                    ui.catalogs.as_deref(),
+                    &flags,
+                    arch,
+                    ship,
+                );
+                crate::neuronet::inventory::set_card_texts(ui, window, arch, ship, texts);
+            }
             ClientRequest::OpenShipDealer(index) => {
                 let input = self.panel_inputs.borrow().inventory.clone();
                 crate::base::nav_services::open_ship_dealer(ui, index, &input);
@@ -3880,10 +3950,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         } else {
             Vec::new()
         };
-        let contact_views = if run.script.upcoming("contactview") {
-            oracle_contact_views(core.link.as_ref(), core.session.as_deref())
+        let (contact_views, contact_entries) = if run.script.upcoming("contactview") {
+            (
+                oracle_contact_views(core.link.as_ref(), core.session.as_deref()),
+                self.interface
+                    .ui()
+                    .map_or_else(Vec::new, |ui| oracle_contact_entries(ui)),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
@@ -3936,6 +4011,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 room_view: room_view.clone(),
                 obj_views: obj_views.clone(),
                 contact_views: contact_views.clone(),
+                contact_entries: contact_entries.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
             });
@@ -5589,6 +5665,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 mouse_flight_unlocked: app.flight.is_unlocked(&frame),
                 mouse_flight_hold_reached: app.flight.hold_reached(),
                 camera_ship,
+                // The render below (`if watching && options`).
+                hud_renders: watching && options,
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
@@ -5789,6 +5867,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                             frame, camera, cut, dt,
                         ));
                 }
+                // `CliDynamicAsteroidUpdate`'s `dynast` (neb1 f364).
+                for note in std::mem::take(&mut app.dynast_notes) {
+                    run.layout
+                        .push(crate::oracle::environment::dynast_line(frame, &note));
+                }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout
                         .push(crate::oracle::environment::space_fields_line(
@@ -5800,6 +5883,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             } else {
                 app.nebula_update_note = None;
+                app.dynast_notes.clear();
                 app.fields_note = None;
             }
             // PT10: the danger scan's `musicscan` session record.
@@ -6902,6 +6986,26 @@ fn oracle_room_view(
 /// its order, each with its attitude cache's class and countdown as they
 /// stand (read without the call, which would count down) and its attitude
 /// towards the player's ship from the shared world.
+/// The `contactview` command's list entries (PT82): the HUD contact list's
+/// entries in its order, none without a list.
+fn oracle_contact_entries(ui: &Ui) -> Vec<crate::oracle::script::ContactEntryView> {
+    let list = ui
+        .find_by_name(crate::hud::contact_list::NAME)
+        .and_then(|id| ui.widget::<crate::hud::contact_list::HudContactList>(id));
+    list.map_or_else(Vec::new, |list| {
+        list.entries
+            .iter()
+            .zip(0..)
+            .map(|(e, row)| crate::oracle::script::ContactEntryView {
+                row,
+                kind: e.kind,
+                id: e.id,
+                distance: e.distance,
+            })
+            .collect()
+    })
+}
+
 fn oracle_contact_views(
     link: Option<&ClientLink<LocalClientEnd>>,
     session: Option<&dyn Session>,

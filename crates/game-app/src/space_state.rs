@@ -580,7 +580,7 @@ fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'
 /// the active camera, from the client's shared `rand` (the objects'
 /// generator, linked to it, taken for the update and put back).
 fn star_sys_asteroids<T>(
-    app: &SpaceApp,
+    app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     world: &mut World,
     ship: Option<game_sim::object::ObjHandle>,
@@ -615,6 +615,14 @@ fn star_sys_asteroids<T>(
         &mut rng,
     );
     link.receiver.objects.rand = rng;
+    // The `dynast` records' notes, in the fields' and managers' order.
+    for field in &mut fields.fields {
+        for manager in &mut field.dynamic {
+            if let Some(note) = manager.note.take() {
+                app.dynast_notes.push(note);
+            }
+        }
+    }
 }
 
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
@@ -676,6 +684,7 @@ fn star_sys_nebulae(
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
+            n.tick_ambient_light(pos, rand);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).
@@ -729,8 +738,8 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
 /// (enclosure 1 or 2), each of its `[Clouds]`' `TexturePanelDrawClouds`
 /// head: placed afresh on the camera's cut (`RegenExcluded`, from the
 /// shared `rand`), then the shown puffs' depth keys, which the next update
-/// sorts by. The puffs are not drawn (D1724); the oracle's `clouds` record
-/// follows each. `cut` is the camera's cut as the draw began.
+/// sorts by, and the puffs' quads for the backdrop pass after the bands;
+/// the oracle's `clouds` record follows each. `cut` is the camera's cut as the draw began.
 pub fn draw_clouds(
     app: &mut SpaceApp,
     models: &mut dyn crate::space_scene::SceneModels,
@@ -754,25 +763,38 @@ pub fn draw_clouds(
         return;
     };
     let zone_id = n.zone.nickname;
+    let mut fans = Vec::new();
     for (i, c) in n.clouds.iter_mut().enumerate() {
-        // `+0x28`, the first `puff_shape` the shape database found.
-        let has_shape = c
+        // Each `puff_shape` as the shared shape database finds it (`+0x28`,
+        // a name not found keeping its slot).
+        let shapes: Vec<Option<crate::environment::clouds::PuffShape>> = c
             .params
             .puff_shapes
             .iter()
-            .any(|s| models.nebula_shape(s).is_some());
-        c.draw_keys(
+            .map(|s| {
+                models
+                    .nebula_shape(s)
+                    .map(|s| crate::environment::clouds::PuffShape {
+                        texture: s.texture,
+                        uv: s.uv,
+                        has_alpha: s.has_alpha,
+                    })
+            })
+            .collect();
+        let quads = c.draw(
             &transform,
             cut,
-            has_shape,
+            &shapes,
             &n.zone,
             n.exclusions.as_ref(),
             rand,
         );
+        fans.extend(crate::environment::clouds::fans(&quads, &transform));
         if let Some(notes) = app.effects.cloud_notes.as_mut() {
-            notes.push(c.note(zone_id, i));
+            notes.push(c.note(zone_id, i, quads.len()));
         }
     }
+    app.effects.billboard_fans.extend(fans);
 }
 
 /// `G_SpaceColor`'s initial value.
@@ -1500,6 +1522,8 @@ pub struct SpaceApp {
     /// options on and nebulae listed): the camera position, its cut and
     /// `dt`, for the oracle's `nebulaupdate` record.
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The dynamic asteroid managers' `dynast` notes of the frame's update.
+    pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
     /// The danger scan's result this frame, for the `musicscan` record
     /// (PT10; `None` on frames without a scan).
     pub music_scan_note: Option<MusicScanNote>,
@@ -1641,6 +1665,7 @@ impl SpaceApp {
             dust_background: true,
             dust_note: None,
             nebula_update_note: None,
+            dynast_notes: Vec::new(),
             music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),

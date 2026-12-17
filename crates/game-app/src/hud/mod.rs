@@ -575,6 +575,10 @@ pub struct PlayerView<'a> {
     /// element (`HudElementListSetTarget`): the elements' `Target` and the
     /// status panel's view object.
     pub camera_ship: bool,
+    /// The HUD's elements render this frame (`HudElementListRender`: the
+    /// HUD camera watching an object, the interface and HUD options on),
+    /// which in the reference comes before the elements' draw.
+    pub hud_renders: bool,
     /// The client's objects (`ClientObjDb`).
     pub objects: Option<&'a crate::objects::ClientObjects>,
     /// The visit flags (`SetPlayerVisitFlags`).
@@ -804,6 +808,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             window,
             player.frame_time,
             single_player,
+            player.hud_renders,
             ids,
             targets,
             route_generation,

@@ -18,6 +18,8 @@
 # scan-1392; the scanner turns angry at 1124 (gcs_scan_angry) and engages at 1128. After each scan
 # dump a contactview record (PT82) gives every client ship's cached attitude class towards the
 # player and its attitude, which the contact list's default filter reads.
+# The cv-N records in the first 300 frames in space (N frames after the client enters state 2)
+# show when the caches' countdowns part (PT82); the waits add up to the same 300 frames.
 # No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\scan_notice.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -31,7 +33,21 @@ wait 60
 row CharSelDesc 0
 click LoadCharacter
 waitscreen client 2 900
-wait 300
+wait 1
+contactview cv-1
+wait 1
+contactview cv-2
+wait 1
+contactview cv-3
+wait 28
+contactview cv-31
+wait 60
+contactview cv-91
+wait 90
+contactview cv-181
+wait 90
+contactview cv-271
+wait 29
 dump space
 contactview space
 wait 60

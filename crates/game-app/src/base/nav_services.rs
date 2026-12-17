@@ -605,6 +605,20 @@ pub fn refresh_bar_repair_tab(ui: &mut Ui, force: bool) {
     });
 }
 
+/// A window's `NavBarOpenButton(kind)`: kept on the NavBar for the base
+/// frame, which has the room the bar's open needs
+/// ([`NavBar::run_update_actions`]); nothing without a bar.
+pub fn request_open_button(ui: &mut Ui, kind: u32) {
+    let Some(bar) = ui.find_by_name(b"NavBar") else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, _| {
+        if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+            nav.open_button_due = Some(kind);
+        }
+    });
+}
+
 /// The window of `name`, when one exists, closed through the bar
 /// (`NavBarCloseService(false)`) and deleted with its children (the news
 /// vendor button's close before it opens the news).

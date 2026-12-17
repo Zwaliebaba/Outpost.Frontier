@@ -554,8 +554,31 @@ static_assert(offsetof(HUD_ContactList, Icons) == 0x3ac, "HUD_ContactList +0x3ac
 static_assert(offsetof(HUD_ContactList, Scroll) == 0x40c, "HUD_ContactList +0x40c scroll");
 static_assert(sizeof(FHudContactEntry) == 0x1c, "baseline contact entry is 0x1c bytes");
 
+// Oracle instrumentation (PT82): the live list, for HudContactListOracleEntries.
+namespace
+{
+    HUD_ContactList* G_OracleContactList = nullptr;
+}
+
+void HudContactListOracleEntries(void (*Emit)(void* Ctx, int Row, int Kind, unsigned Id,
+                                              float Distance),
+                                 void* Ctx)
+{
+    if (G_OracleContactList == nullptr)
+    {
+        return;
+    }
+    int Row = 0;
+    for (FHudContactEntry const& Entry : G_OracleContactList->Contacts)
+    {
+        Emit(Ctx, Row, Entry.Kind, Entry.Id, Entry.Distance);
+        ++Row;
+    }
+}
+
 HUD_ContactList::HUD_ContactList(INI_Reader& /*Reader*/)
 {
+    G_OracleContactList = this;  // oracle instrumentation (PT82)
     // HUDItem inlined, WinControl the routine, the list head (operator new 0x24),
     // the three vptrs, HUDItem's name, then Create(0, 0) through the direct call at 0x004cf4a5,
     // the Win3D name and class name. RowLabels is not written by the ctor (Draw zeroes it
@@ -591,6 +614,10 @@ HUD_ContactList::HUD_ContactList(INI_Reader& /*Reader*/)
 
 HUD_ContactList::~HUD_ContactList()
 {
+    if (G_OracleContactList == this)  // oracle instrumentation (PT82)
+    {
+        G_OracleContactList = nullptr;
+    }
     // the list is emptied (the routine) and its head freed, then Event::Handler
     // on +0x364, ~WinControl the routine on +0x38 and HUDItem's watcher -- the
     // member and the base destructors, in that order.

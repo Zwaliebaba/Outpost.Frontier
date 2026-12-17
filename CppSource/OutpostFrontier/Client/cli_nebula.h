@@ -47,7 +47,8 @@ void NebulaCloudsDestroy(FNebulaClouds* Clouds, unsigned char Flags);
 struct FNebulaEffect; // Oracle instrumentation (D1724)
 // Oracle instrumentation (D1724): the "clouds" record of one [Clouds] of the
 // field controller as its draw leaves it.
-void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clouds, int Index);
+void OracleOnNebulaClouds(FNebulaEffect const* Nebula, FNebulaClouds const* Clouds, int Index,
+                          int Quads);
 
 struct FNebulaCloudsListNode
 {
