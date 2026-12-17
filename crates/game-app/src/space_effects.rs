@@ -780,7 +780,8 @@ impl SpaceEffects {
         &self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        if self.star_billboards.is_empty() {
+        use neuron_client::render::oracle_suppress as suppress;
+        if self.star_billboards.is_empty() || suppress::on(suppress::LENS_GLOW) {
             return Vec::new();
         }
         let position = camera.position();

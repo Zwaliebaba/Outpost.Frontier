@@ -15,6 +15,7 @@ pub mod effects;
 pub mod ff;
 pub mod material;
 pub mod mesh;
+pub mod oracle_suppress;
 pub mod particles;
 pub mod pass;
 pub mod shader;

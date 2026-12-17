@@ -648,6 +648,10 @@ impl SunEffect {
     /// occlusion of the corona's samples, and the spines' and the corona's
     /// batches. `camera` is the frame's.
     pub fn draw(&mut self, camera: &mut dyn Camera, world: &mut SunWorld<'_>) -> Vec<ScreenBatch> {
+        use neuron_client::render::oracle_suppress as suppress;
+        if suppress::on(suppress::LENS_GLOW) {
+            return Vec::new();
+        }
         let target = e(world.zone_target);
         if target > e(self.zone_occlusion) {
             let next = e(self.dt) / e(self.zone_fade_out) + e(self.zone_occlusion);

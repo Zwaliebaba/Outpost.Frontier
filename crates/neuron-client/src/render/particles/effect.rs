@@ -129,6 +129,9 @@ impl Effect {
         camera: &mut dyn Camera,
         svc: &mut dyn ParticleDraw,
     ) -> i32 {
+        if crate::render::oracle_suppress::on(crate::render::oracle_suppress::PARTICLES) {
+            return 0;
+        }
         let mut result = 0;
         // After `Slot13(7)` the records are gone (the reference walks its
         // root count past the end).

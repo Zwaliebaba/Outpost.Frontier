@@ -856,6 +856,16 @@ impl OracleScript {
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
+            // TEMP (PT47 split): the draw classes to suppress from here on.
+            "suppress" => {
+                use neuron_client::render::oracle_suppress as suppress;
+                let mut bits = 0;
+                for word in rest.split_whitespace() {
+                    bits |= suppress::class(word)
+                        .ok_or_else(|| format!("suppress: unknown class {word}"))?;
+                }
+                suppress::set(bits);
+            }
             // PT4: the last space scene's records alone.
             "scene" => self.dump(host, rest, false, false, "script"),
             "objview" => {

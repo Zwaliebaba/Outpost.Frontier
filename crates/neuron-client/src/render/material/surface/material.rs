@@ -1281,6 +1281,9 @@ impl<A: Copy, R: Copy> SurfaceMaterial<A, R> {
         context: &SubmitContext<'_>,
         args: &DrawArgs,
     ) -> i32 {
+        if crate::render::oracle_suppress::on(crate::render::oracle_suppress::VEILBORN) {
+            return GR_OK;
+        }
         let has_engine = services.has_engine();
         let value = Self::root_instance_value(services, Some(context), 1.0);
         if has_engine {
