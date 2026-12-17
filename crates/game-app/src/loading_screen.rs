@@ -12,8 +12,16 @@
 //! at once, and each `RefreshLoadingProgress` ([`LoadingScreen::refresh`])
 //! one more when a twentieth of a second has passed, through the
 //! interface's [`Interface::present_loading_frame`]
-//! ([`neuron_client::engine::loading_frame`]). The startup image is not
-//! set (D1105).
+//! ([`neuron_client::engine::loading_frame`]).
+//!
+//! `InitializeEngine` gives the screen the startup picture
+//! (`LoadingScreenSetImage`, [`LoadingScreen::set_image`]) and the intro
+//! menu's first settled frame drops it (`LoadingScreenReleaseImage`,
+//! [`LoadingScreen::release_image`]). While the screen holds the image
+//! object its frames draw the picture in place of the clear, whether the
+//! picture loaded or not: with the shipped data path it does not (see
+//! [`startup_picture_path`]), so those frames draw no picture and no
+//! clear, as the reference's do.
 
 use neuron_client::engine::loading_frame::LoadingFrame;
 use neuron_client::ui::children::{
@@ -222,6 +230,23 @@ pub fn start_from_interface(ui: &mut Ui) {
     }
 }
 
+/// `InitializeEngine`'s startup picture: `startupscreen_1280` from a
+/// surface 1280 pixels wide (`0x500`, compared unsigned), else
+/// `startupscreen`; a TGA at 32 bits per pixel, else the `_16` BMP. The
+/// reference reads it through the data root with the intro
+/// configuration's `TgaPath` not yet read (empty), so the `data/` prefix
+/// names a `data` directory inside the data root, which the shipped data
+/// does not have: the picture does not load.
+#[must_use]
+pub fn startup_picture_path(width: u32, color_bpp: i32) -> &'static [u8] {
+    match (width >= 0x500, color_bpp == 0x20) {
+        (true, true) => b"data/Interface/Intro/images/startupscreen_1280.tga",
+        (true, false) => b"data/Interface/Intro/images/startupscreen_1280_16.bmp",
+        (false, true) => b"data/Interface/Intro/images/startupscreen.tga",
+        (false, false) => b"data/Interface/Intro/images/startupscreen_16.bmp",
+    }
+}
+
 /// `LoadingScreen::Refresh`'s least time between two of its frames: an
 /// update runs only when `0.05f < |dt|`.
 const MIN_UPDATE_SECONDS: f32 = 0.05;
@@ -251,6 +276,13 @@ pub struct LoadingScreen {
     pub show_bar: bool,
     /// `+0x23`: `LoadingScreenShutdown` ran.
     pub disabled: bool,
+    /// `+0x04` is set: the startup picture's image object, from
+    /// `LoadingScreenSetImage` to `LoadingScreenReleaseImage` (the picture
+    /// itself is the engine's, loaded or not).
+    pub image: bool,
+    /// `LoadingScreenReleaseImage` ran where the engine was out of reach;
+    /// [`LoadingScreen::finish_image_release`] releases its picture.
+    pub image_release_due: bool,
     /// `G_LoadingScreenUpdateCount` and `G_LoadingScreenSkipCount`.
     pub update_count: u32,
     pub skip_count: u32,
@@ -270,6 +302,8 @@ impl Default for LoadingScreen {
             clear: true,
             show_bar: true,
             disabled: false,
+            image: false,
+            image_release_due: false,
             update_count: 0,
             skip_count: 0,
             presented: 0,
@@ -296,6 +330,37 @@ impl LoadingScreen {
             n.class_name = Some("LoadingProgressBar");
         }
         self.progress_bar = Some(id);
+    }
+
+    /// `LoadingScreenSetImage(name)`: any earlier picture dropped, a new
+    /// image object set and the picture `name` loaded into it from the data
+    /// root's directory `dir`; whether it loaded.
+    pub fn set_image<I: Interface + ?Sized>(
+        &mut self,
+        interface: &mut I,
+        dir: &[u8],
+        name: &[u8],
+    ) -> bool {
+        self.image = true;
+        self.image_release_due = false;
+        interface.load_loading_image(dir, name)
+    }
+
+    /// `LoadingScreenReleaseImage` from inside the menu's update: the image
+    /// object dropped at once, the engine's picture by
+    /// [`LoadingScreen::finish_image_release`].
+    pub fn release_image(&mut self) {
+        if self.image {
+            self.image = false;
+            self.image_release_due = true;
+        }
+    }
+
+    /// The engine's picture released after [`LoadingScreen::release_image`].
+    pub fn finish_image_release<I: Interface + ?Sized>(&mut self, interface: &mut I) {
+        if std::mem::take(&mut self.image_release_due) {
+            interface.release_loading_image();
+        }
     }
 
     /// `LoadingScreenReset`, which the space and base frames call at their
@@ -367,8 +432,8 @@ impl LoadingScreen {
     }
 
     /// `LoadingScreen::Update(dt)`: the time kept, then one frame (see
-    /// [`neuron_client::engine::loading_frame`]): the clear (no startup
-    /// image is set in the port), and while the screen runs with its bar
+    /// [`neuron_client::engine::loading_frame`]): the image object's draw,
+    /// else the clear when it is on, and while the screen runs with its bar
     /// shown, the bar's phase advanced by `dt` modulo its period (a
     /// negative `dt` resets it), its fraction `dt` capped at 1, the
     /// materials ticked by the fraction, the mesh drawn and the caption in
@@ -399,6 +464,7 @@ impl LoadingScreen {
             }
         }
         let frame = LoadingFrame {
+            image: self.image,
             clear: self.clear,
             bar: bar_shows.then_some((&draws[..], fraction)),
         };
@@ -504,5 +570,68 @@ mod tests {
         // `Slot01` leaves the clear as the reset set it.
         assert_eq!(f.frames, [(false, Some((2, 0.0)))]);
         assert!(bar(&mut f, &screen).2, "the bar told");
+    }
+
+    /// An interface that notes the loading picture's calls and frames.
+    #[derive(Default)]
+    struct Picture {
+        loaded: Vec<Vec<u8>>,
+        released: usize,
+        images: Vec<bool>,
+    }
+
+    impl Interface for Picture {
+        fn ui(&mut self) -> Option<&mut Ui> {
+            None
+        }
+        fn load_loading_image(&mut self, dir: &[u8], name: &[u8]) -> bool {
+            self.loaded.push([dir, name].concat());
+            false
+        }
+        fn release_loading_image(&mut self) {
+            self.released += 1;
+        }
+        fn present_loading_frame(&mut self, frame: LoadingFrame<'_>) -> bool {
+            self.images.push(frame.image);
+            true
+        }
+    }
+
+    #[test]
+    fn the_startup_picture_is_chosen_by_the_surfaces_width_and_depth() {
+        let path = |w, bpp| String::from_utf8(startup_picture_path(w, bpp).to_vec()).unwrap();
+        assert!(path(1280, 32).ends_with("startupscreen_1280.tga"));
+        assert!(path(1279, 32).ends_with("/startupscreen.tga"));
+        assert!(path(1280, 16).ends_with("startupscreen_1280_16.bmp"));
+        assert!(path(1024, 16).ends_with("/startupscreen_16.bmp"));
+        assert!(path(1024, 32).starts_with("data/Interface/Intro/images/"));
+    }
+
+    /// `LoadingScreenSetImage` sets the image object whether the picture
+    /// loads or not, so the frames ask for its draw until the menu's
+    /// `LoadingScreenReleaseImage`, whose engine release follows the
+    /// update.
+    #[test]
+    fn the_image_object_holds_from_its_set_to_its_release() {
+        let mut p = Picture::default();
+        let mut screen = LoadingScreen::default();
+        assert!(!screen.set_image(&mut p, b"", b"data/x.tga"));
+        assert_eq!(p.loaded, [b"data/x.tga".to_vec()]);
+        screen.start_screen(&mut p, 1.0);
+        screen.reset(None, 1.0);
+        screen.refresh(&mut p, 3.5);
+        assert_eq!(p.images, [true, true]);
+        screen.release_image();
+        assert!(!screen.image);
+        assert_eq!(p.released, 0, "not yet");
+        screen.finish_image_release(&mut p);
+        screen.finish_image_release(&mut p);
+        assert_eq!(p.released, 1, "once");
+        screen.refresh(&mut p, 3.6);
+        assert_eq!(p.images, [true, true, false]);
+        // A second release without an image object does nothing.
+        screen.release_image();
+        screen.finish_image_release(&mut p);
+        assert_eq!(p.released, 1);
     }
 }

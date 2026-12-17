@@ -5,7 +5,9 @@
 //! shows; the engine draws it ([`Engine::present_loading_frame`]).
 //!
 //! The frame is `BeginClientRenderFrame` (the two states of
-//! `TryBeginFrame`), then the black clear when the screen asks for it
+//! `TryBeginFrame`), then the screen's image object's `Draw` when it has
+//! one (the loading picture, or nothing when it did not load), else the
+//! black clear when the screen asks for it
 //! (`Win3DSetPipelineClearColor(0)`, `ClearWin3DBuffers(0x4100)`), then
 //! when the bar shows: `Win3DBeginDraw`, `TickMaterialAnimationPlayback`
 //! by the bar's capped time, the bar's mesh and its caption drawn through
@@ -35,7 +37,12 @@ const CLEAR_ZERO: u32 = 0;
 /// What one loading frame shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoadingFrame<'a> {
-    /// The black clear (`bClear`, with no startup image).
+    /// The screen's image object is set (`LoadingScreen +0x04`, from
+    /// `LoadingScreenSetImage`): its `Draw` in place of the clear, which
+    /// draws the engine's loading picture ([`Engine::load_loading_image`])
+    /// when it loaded and nothing when it did not.
+    pub image: bool,
+    /// The black clear (`bClear`), when the screen has no image object.
     pub clear: bool,
     /// The bar's draws, in order (its mesh, then its caption), with the
     /// time the material animations advance by first; `None` when the bar
@@ -52,6 +59,24 @@ pub struct LoadingFrameReport {
     pub draws: usize,
 }
 
+/// `BeginClientRenderFrame` (`TryBeginFrame`'s two states), then the clear
+/// in `clear`'s colour (`ClearWin3DBuffers(0x4100)`) when one is given.
+pub(super) fn begin_loading_frame<B: Backend + 'static>(
+    side: &mut RenderSide<B>,
+    clear: Option<u32>,
+) {
+    let device = &mut side.stack.shading.device;
+    let _ = device.state.set_render_state_raw(RS_DITHERENABLE, 0);
+    let _ = device.state.set_stage_state_raw(0, TSS_MIPFILTER, 1);
+    if let Some(colour) = clear {
+        device.state.set_pipeline(
+            crate::render::ff::state::PipelineProperty::ClearColor,
+            colour,
+        );
+        device.clear(ClearFlags::TARGET | ClearFlags::DEPTH, None);
+    }
+}
+
 impl<B: Backend + 'static> Engine<B> {
     /// `LoadingScreen::Update`'s frame (see the module documentation).
     /// The engine's frame count does not move: the reference's loading
@@ -60,24 +85,27 @@ impl<B: Backend + 'static> Engine<B> {
         let render = std::rc::Rc::clone(&self.render);
         let mut side = render.borrow_mut();
         let draws_before = side.stack.shading.device.draw_count;
-        {
-            // `BeginClientRenderFrame`: `TryBeginFrame`'s two states.
-            let device = &mut side.stack.shading.device;
-            let _ = device.state.set_render_state_raw(RS_DITHERENABLE, 0);
-            let _ = device.state.set_stage_state_raw(0, TSS_MIPFILTER, 1);
-            if frame.clear {
-                device.state.set_pipeline(
-                    crate::render::ff::state::PipelineProperty::ClearColor,
-                    CLEAR_ZERO,
-                );
-                device.clear(ClearFlags::TARGET | ClearFlags::DEPTH, None);
-            }
+        begin_loading_frame(
+            &mut side,
+            (!frame.image && frame.clear).then_some(CLEAR_ZERO),
+        );
+        if frame.image {
+            self.loading_image_pass(&mut side);
         }
         if let Some((draws, material_dt)) = frame.bar {
             self.draw_loading_bar(&mut side, draws, material_dt);
         }
-        // `UiOverlayPrepPipeline`, `EndClientRenderScene`,
-        // `PresentClientRenderFrame`.
+        self.end_loading_frame(&mut side);
+        let draws = side.stack.shading.device.draw_count - draws_before;
+        LoadingFrameReport {
+            presented: true,
+            draws: usize::try_from(draws).unwrap_or(0),
+        }
+    }
+
+    /// `UiOverlayPrepPipeline`, `EndClientRenderScene` and
+    /// `PresentClientRenderFrame`.
+    pub(super) fn end_loading_frame(&mut self, side: &mut RenderSide<B>) {
         {
             let shading = &mut side.stack.shading;
             let mut pipe = FfPipeline {
@@ -103,11 +131,6 @@ impl<B: Backend + 'static> Engine<B> {
         side.stack.shading.device.present();
         self.win3d
             .on_present_frame(self.options.get(super::options::LIKE_PETAL));
-        let draws = side.stack.shading.device.draw_count - draws_before;
-        LoadingFrameReport {
-            presented: true,
-            draws: usize::try_from(draws).unwrap_or(0),
-        }
     }
 
     /// `Win3DBeginDraw`, the material animations' tick, each draw's slot
