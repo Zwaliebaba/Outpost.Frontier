@@ -6467,6 +6467,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.script
                     .note_music_scan(note.scans, note.hostile, note.danger, note.state);
             }
+            // The port-only `piecemodel` (PT48), as the scene makes a split
+            // piece's entry.
+            if let Some(run) = core.oracle.as_mut() {
+                let frame = run.script.frame();
+                for note in &app.scene.piece_notes {
+                    run.layout
+                        .push(crate::oracle::environment::piece_model_line(frame, note));
+                }
+            }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435); the jump arm
             // returns before them, so the last scene's stay.
