@@ -423,6 +423,9 @@ pub struct World {
     hand_over: std::collections::BTreeSet<ObjHandle>,
     /// The reaps' hand-overs not yet taken ([`World::take_handed_over`]).
     handed_over: Vec<(ObjHandle, ObjHandle)>,
+    /// The held objects to free after the frame's physics
+    /// ([`World::release_held_after_physics`]).
+    release_queue: Vec<ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
     /// The requests the AI made of the server since they were last handed
@@ -563,6 +566,7 @@ impl World {
             always_update: Vec::new(),
             hand_over: std::collections::BTreeSet::new(),
             handed_over: Vec::new(),
+            release_queue: Vec::new(),
             held: BTreeMap::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -1096,6 +1100,40 @@ impl World {
         crate::pt10_trace("release_held", id);
         self.remove_now(h);
         true
+    }
+
+    /// The client lets go of a held object in its delivery, before the
+    /// frame's step (`Slot15c(true)` marks the game object, whose
+    /// `ClientObjDb_Reap` at the frame's end deletes it): the object stays,
+    /// with its body in that frame's physics, and is freed once the frame's
+    /// physics have run ([`World::release_queued_held`]). False for a
+    /// handle not held.
+    pub fn release_held_after_physics(&mut self, h: ObjHandle) -> bool {
+        if !self.held.values().any(|held| *held == h) {
+            return false;
+        }
+        if !self.release_queue.contains(&h) {
+            self.release_queue.push(h);
+        }
+        true
+    }
+
+    /// The releases [`World::release_held_after_physics`] queued for objects
+    /// of `system`, after that system's physics (single player's client
+    /// frame); the others wait for their system's.
+    pub fn release_queued_held(&mut self, system: u32) {
+        let queue = std::mem::take(&mut self.release_queue);
+        for h in queue {
+            let in_system = self
+                .objects
+                .get(h)
+                .is_none_or(|o| o.physical.system == system);
+            if in_system {
+                self.release_held(h);
+            } else {
+                self.release_queue.push(h);
+            }
+        }
     }
 
     /// The reap's hand-over (O64): the object leaves the server as
