@@ -5417,6 +5417,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The refreshes around `InstallSpaceCamera` and the cameras' file,
         // and the one before `NnArrivalTextShowSystemNow`.
         cx.refresh_loading_progress();
+        // The seven ids on the space app's face (`space_state.cpp:974`).
+        {
+            let mut events = cx.core.events.borrow_mut();
+            events.space_app = crate::hud_events::SpaceAppFace::default();
+            for msg in crate::hud_events::SPACE_APP_EVENTS {
+                events.register_handler(crate::hud_events::Handler::SpaceApp, msg);
+            }
+        }
         if let Some(ui) = cx.interface.ui() {
             let strid = player_system_strid(cx.core.session.as_deref_mut(), system);
             crate::neuronet::arrival_text::show_system_now(ui, &mut cx.core.nn_arrival_text, strid);
@@ -5487,6 +5495,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .core
             .keymap
             .unregister_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
+        // The space app's face (`UnregisterAllEvents`).
+        {
+            let mut events = cx.core.events.borrow_mut();
+            events.unregister_handler(crate::hud_events::Handler::SpaceApp);
+            events.space_app = crate::hud_events::SpaceAppFace::default();
+        }
         // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {
             cx.core.space_color = app.space_color;
@@ -5583,6 +5597,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let (Some(app), Some(link)) = (self.app.as_mut(), core.link.as_mut()) else {
             return;
         };
+        // The space app's face's `IServer::Dock(base, connection)` calls,
+        // which the reference makes inside the dispatch.
+        let docks = std::mem::take(&mut core.events.borrow_mut().space_app.dock_requests);
+        for value in docks {
+            link.send(ToServer::Client(game_sim::protocol::ClientMessage::Dock(
+                game_sim::protocol::to_server::Dock { value },
+            )));
+        }
         let options = crate::effect_spawn::SpawnOptions {
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
@@ -5733,6 +5755,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
             );
         });
+        // What the space app's face reads at the next dispatch: the dock
+        // target while the docking is under way, in single player.
+        let dock_target = if core.multiplayer {
+            None
+        } else {
+            core.session.as_deref().and_then(|session| {
+                let ship = link
+                    .receiver
+                    .objects
+                    .find(link.receiver.player.character_id, 1)
+                    .and_then(|(_, o)| o.handle);
+                space_state::docking_dock_target(app, session.world_ref(), ship)
+            })
+        };
+        core.events.borrow_mut().space_app.dock_target = dock_target;
         // `TickMaterialAnimationPlayback(dt)` at the end of the world step
         // (`space_state.cpp:1089`), which runs with an active camera unless
         // the local server's tick is skipped.

@@ -2447,6 +2447,30 @@ pub fn update_space_docking_approach<T>(
     world.set_control_exclusion(ship, 4);
 }
 
+/// The base `FSpaceAppEventFace`'s `USER_CANCEL` docks at
+/// (`space_state.cpp:519-547`), read where the face would read it: with
+/// the docking under way (`bDockingPending`), the player's docking port
+/// (`get_docking_port` with a null port and index -1) and its dock target
+/// (`IObjInspect::get_dock_target`: a solar's `DockingPointBaseId`), when
+/// it names one. `None` otherwise; single player is the caller's test.
+#[must_use]
+pub fn docking_dock_target(
+    app: &SpaceApp,
+    world: &World,
+    ship: Option<game_sim::object::ObjHandle>,
+) -> Option<u32> {
+    if !app.docking_pending {
+        return None;
+    }
+    let (port, _) = world.behavior_manager(ship?)?.docking_port()?;
+    let port = world.get(world.find(port?)?)?;
+    if port.kind != game_sim::object::ObjectKind::Solar {
+        return None;
+    }
+    let base = port.as_equipped()?.docking_point_base;
+    (base != 0).then_some(base)
+}
+
 /// `UpdateSpaceDocking`'s tail (`space_state.cpp:200-218`): while docking
 /// with the player's ship, its game object's jump state (+0x158, the
 /// receiver's jumps) raises `bDockingActive` once it leaves 0, and back at
