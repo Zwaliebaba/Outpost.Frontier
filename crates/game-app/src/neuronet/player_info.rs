@@ -14,12 +14,10 @@
 //! the frame column joined), `SortFactions`, the statistics and the faction
 //! list of `OnPlayerStats` over a [`PlayerStats`] and a [`PlayerInfoInput`]
 //! its owner sets (the constructor's visit flags of "he_p_grp" stored in
-//! its visit map), `SetProperty`'s scroll and infocard close, and slot 23's
-//! 0xEF02 (the close). Left
-//! (D1151): those visit flags told to the server, the stats request once a
-//! second and the delivery of its answer, the close button, the faction
-//! infocard (`ShowFactionInfocard`), the reputation bars' darkening quads
-//! and the pulsed colour of the player's own faction.
+//! its visit map), `SetProperty`'s scroll, close button, faction frames'
+//! infocard (`ShowFactionInfocard`) and infocard close, the pulsed colour
+//! of the player's own faction, and slot 23's 0xEF02 (the close). Left
+//! (D1151): the reputation bars' darkening quads.
 
 use std::collections::BTreeMap;
 
@@ -150,6 +148,8 @@ pub struct PlayerInfoInput {
     pub visit_flags: BTreeMap<u32, u8>,
     /// `Reputation::get_name`: each group's name ids.
     pub group_names: BTreeMap<u32, u32>,
+    /// `Reputation::get_info_card`: each group's infocard ids (0 for none).
+    pub group_infocards: BTreeMap<u32, u32>,
     /// `Archetype::GetShip(id)->ObjectType` of the ship archetypes.
     pub ship_types: BTreeMap<u32, u32>,
 }
@@ -665,8 +665,12 @@ impl NnPlayerInfo {
                 self.faction_names[row],
                 Property::Other(0x1e, name as usize, 0),
             );
-            // The player's own group's pulse: D1151.
-            let colour = reputation_colour(faction.attitude).to_le_bytes();
+            // The player's own group pulses (`NnUiPulseBlendFromArgb`).
+            let mut word = reputation_colour(faction.attitude);
+            if self.input.affiliation == faction.group {
+                word = ui.pulse.blend_from(word);
+            }
+            let colour = word.to_le_bytes();
             prop(ui, self.faction_names[row], Property::Colour(colour, true));
             let caption = match reputation_band(faction.attitude) {
                 4 => 0x634,
@@ -678,6 +682,63 @@ impl NnPlayerInfo {
         let frames: Vec<NodeId> = self.faction_frames.iter().flatten().copied().collect();
         if frames.len() == ROWS {
             join_column(ui, &frames);
+        }
+    }
+
+    /// `ShowFactionInfocard(row)`: nothing without factions, for a row past
+    /// them (the reference reads it untested) or for a group without an
+    /// infocard; else the title is the group's name, the statistics are
+    /// hidden, and the card (style 0x9ca4 and the infocard), its close
+    /// button and caption are shown.
+    fn show_faction_infocard(&self, ui: &mut Ui, row: i32) {
+        let Some(faction) = usize::try_from(row).ok().and_then(|r| self.factions.get(r)) else {
+            return;
+        };
+        let infocard = self
+            .input
+            .group_infocards
+            .get(&faction.group)
+            .copied()
+            .unwrap_or(0);
+        if infocard == 0 {
+            return;
+        }
+        let name = self
+            .input
+            .group_names
+            .get(&faction.group)
+            .copied()
+            .unwrap_or(0);
+        prop(
+            ui,
+            self.player_stats_title,
+            Property::Other(0x1e, name as usize, 0),
+        );
+        for stat in 0..STATS {
+            flags_and(ui, self.stat_values[stat], HIDE);
+            flags_and(ui, self.stat_headings[stat], HIDE);
+        }
+        flags_or(ui, self.faction_info_card, VISIBLE);
+        flags_or(ui, self.close_infocard_button, ACTIVE | VISIBLE);
+        flags_or(ui, self.close_infocard_text, ACTIVE | VISIBLE);
+        let mut list = neuron_client::text::rdl::RenderDisplayList::new();
+        list.push(neuron_client::text::rdl::RdlNode::Style(
+            super::help::CARD_STYLE,
+        ));
+        if let Some(c) = ui.catalogs.clone() {
+            let _ = neuron_client::text::rdl::load_ids(&mut list, &c, infocard);
+        }
+        if let Some(card) = self.faction_info_card {
+            ui.with_widget(card, (), |w, ui| {
+                if let Some(r) =
+                    w.as_any_mut()
+                        .downcast_mut::<neuron_client::ui::controls::rich_text_win::RichTextWin>()
+                {
+                    r.clear_content();
+                    r.append_content(&list);
+                    r.base.set_scroll_origin(ui, 0, 0);
+                }
+            });
         }
     }
 
@@ -812,10 +873,11 @@ impl Widget for NnPlayerInfo {
         }
         base::broadcast(ui, id, self, msg)
     }
-    /// `NN_PlayerInfo::SetProperty`: the scroll's value, the infocard's
-    /// close button; everything else answers 0. (The close button and the
-    /// faction frames' infocard: D1151.)
-    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    /// `NN_PlayerInfo::SetProperty`: the scroll's value; a click on the
+    /// close button (the bar's panel closed, `NnMainButtonOnModalOpen`),
+    /// the infocard's close button or a faction frame (its row's infocard);
+    /// everything else answers 0.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::ScrollChanged(from, value) if Some(from) == self.scroll => {
                 self.first_row = value;
@@ -825,6 +887,22 @@ impl Widget for NnPlayerInfo {
                 msg: 0x26, from, ..
             } if Some(from) == self.close_infocard_button => {
                 self.close_infocard(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if Some(from) == self.close_button => {
+                ui.lend(id, self, super::main_button::on_modal_open);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } => {
+                let Some(row) = self.faction_frames.iter().position(|&f| f == Some(from)) else {
+                    return 0;
+                };
+                let row = self.first_row.wrapping_add(i32::try_from(row).unwrap_or(0));
+                self.show_faction_infocard(ui, row);
                 1
             }
             _ => 0,
@@ -955,6 +1033,55 @@ mod tests {
             b.extend_from_slice(&f.to_bits().to_le_bytes());
         }
         b
+    }
+
+    /// A faction frame's click shows its row's infocard (the statistics
+    /// hidden, the card and its close button shown); the infocard's close
+    /// shows the statistics again; a group without an infocard shows
+    /// nothing.
+    #[test]
+    fn a_faction_frame_opens_its_infocard() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let parent = ui.alloc(None);
+        let id = ui
+            .create_by_class(Some(CLASS), CLASS, Some(parent), &mut Payload::None)
+            .expect("NN_PlayerInfo");
+        let shown = |ui: &Ui, n: Option<NodeId>| ui.node(n.unwrap()).unwrap().flags & VISIBLE != 0;
+        let (frames, card, stat) = {
+            let w = ui.widget_mut::<NnPlayerInfo>(id).unwrap();
+            w.factions = vec![
+                Faction {
+                    group: 7,
+                    attitude: 0.0,
+                },
+                Faction {
+                    group: 8,
+                    attitude: 0.0,
+                },
+            ];
+            w.input.group_infocards.insert(7, 0x1234);
+            w.input.group_names.insert(7, 0x99);
+            (w.faction_frames, w.faction_info_card, w.stat_values[0])
+        };
+        let click = |ui: &mut Ui, from: Option<NodeId>| {
+            ui.property(
+                id,
+                Property::FromChild {
+                    msg: 0x26,
+                    from: from.unwrap(),
+                    value: 0,
+                },
+            )
+        };
+        assert!(!shown(&ui, card));
+        assert_eq!(click(&mut ui, frames[1]), 1, "the group without a card");
+        assert!(!shown(&ui, card) && shown(&ui, stat));
+        assert_eq!(click(&mut ui, frames[0]), 1);
+        assert!(shown(&ui, card) && !shown(&ui, stat));
+        let close = ui.widget::<NnPlayerInfo>(id).unwrap().close_infocard_button;
+        assert_eq!(click(&mut ui, close), 1);
+        assert!(!shown(&ui, card) && shown(&ui, stat));
     }
 
     #[test]
