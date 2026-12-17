@@ -580,7 +580,7 @@ fn star_sys_dust(app: &mut SpaceApp, world: &World, weapons: &mut WeaponsFrame<'
 /// the active camera, from the client's shared `rand` (the objects'
 /// generator, linked to it, taken for the update and put back).
 fn star_sys_asteroids<T>(
-    app: &SpaceApp,
+    app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     world: &mut World,
     ship: Option<game_sim::object::ObjHandle>,
@@ -615,6 +615,14 @@ fn star_sys_asteroids<T>(
         &mut rng,
     );
     link.receiver.objects.rand = rng;
+    // The `dynast` records' notes, in the fields' and managers' order.
+    for field in &mut fields.fields {
+        for manager in &mut field.dynamic {
+            if let Some(note) = manager.note.take() {
+                app.dynast_notes.push(note);
+            }
+        }
+    }
 }
 
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
@@ -622,7 +630,12 @@ fn star_sys_asteroids<T>(
 /// system's far clip), each nebula's fog updated around the active camera
 /// with both options on. The frame's field controller is the draw's
 /// ([`select_draw_fields`]).
-fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
+fn star_sys_nebulae(
+    app: &mut SpaceApp,
+    world: &World,
+    rand: &mut neuron_core::rng::CrtRand,
+    dt: f32,
+) {
     let system = app.system;
     if app.nebulae.is_none() {
         let file = crate::star_system::system_file_path(world, system)
@@ -644,9 +657,12 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
         // The exteriors the system entry made (D1724), by zone.
         let exteriors = std::mem::take(&mut app.entry_exteriors);
         for n in app.nebulae.iter_mut().flatten() {
-            if let Some((_, x, files)) = exteriors.iter().find(|(z, _, _)| *z == n.zone.nickname) {
+            if let Some((_, x, files, clouds)) =
+                exteriors.iter().find(|(z, ..)| *z == n.zone.nickname)
+            {
                 n.exterior = Some(x.clone());
                 n.shape_files.clone_from(files);
+                n.clouds.clone_from(clouds);
             }
         }
     }
@@ -655,6 +671,10 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
     };
     let p = camera.camera.world_pos;
     let (pos, cut) = ([p.x, p.y, p.z], camera.cut);
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: p,
+    };
     let options = app.field_options;
     let nebulae = app.nebulae.get_or_insert_with(Vec::new);
     if options.effects && options.nebula {
@@ -663,6 +683,8 @@ fn star_sys_nebulae(app: &mut SpaceApp, world: &World, dt: f32) {
         }
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
+            n.update_clouds(&transform, pos, rand);
+            n.tick_ambient_light(pos, rand);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).
@@ -711,6 +733,70 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
     });
 }
 
+/// `DrawScene`'s in-field `DrawCloudsPanels` (D1724) up to the puffs'
+/// geometry: with a field controller and the camera in its field
+/// (enclosure 1 or 2), each of its `[Clouds]`' `TexturePanelDrawClouds`
+/// head: placed afresh on the camera's cut (`RegenExcluded`, from the
+/// shared `rand`), then the shown puffs' depth keys, which the next update
+/// sorts by, and the puffs' quads for the backdrop pass after the bands;
+/// the oracle's `clouds` record follows each. `cut` is the camera's cut as the draw began.
+pub fn draw_clouds(
+    app: &mut SpaceApp,
+    models: &mut dyn crate::space_scene::SceneModels,
+    cut: bool,
+    rand: &mut neuron_core::rng::CrtRand,
+) {
+    if app.fields.enclosure == 0 {
+        return;
+    }
+    let Some(index) = app.fields.controller else {
+        return;
+    };
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    let Some(n) = app.nebulae.as_mut().and_then(|v| v.get_mut(index)) else {
+        return;
+    };
+    let zone_id = n.zone.nickname;
+    let mut fans = Vec::new();
+    for (i, c) in n.clouds.iter_mut().enumerate() {
+        // Each `puff_shape` as the shared shape database finds it (`+0x28`,
+        // a name not found keeping its slot).
+        let shapes: Vec<Option<crate::environment::clouds::PuffShape>> = c
+            .params
+            .puff_shapes
+            .iter()
+            .map(|s| {
+                models
+                    .nebula_shape(s)
+                    .map(|s| crate::environment::clouds::PuffShape {
+                        texture: s.texture,
+                        uv: s.uv,
+                        has_alpha: s.has_alpha,
+                    })
+            })
+            .collect();
+        let quads = c.draw(
+            &transform,
+            cut,
+            &shapes,
+            &n.zone,
+            n.exclusions.as_ref(),
+            rand,
+        );
+        fans.extend(crate::environment::clouds::fans(&quads, &transform));
+        if let Some(notes) = app.effects.cloud_notes.as_mut() {
+            notes.push(c.note(zone_id, i, quads.len()));
+        }
+    }
+    app.effects.billboard_fans.extend(fans);
+}
+
 /// `G_SpaceColor`'s initial value.
 pub const SPACE_COLOR: [u8; 3] = [0, 0, 0x40];
 
@@ -735,16 +821,10 @@ pub fn next_clear_color(app: &mut SpaceApp) -> [u8; 3] {
 
 /// The exteriors of the nebulae the system entry made (D1724): by zone,
 /// each nebula's placed bolt anchors, `[Exterior]` and base alpha, with its
-/// shape files; the space state attaches them to its nebulae as it makes
-/// them.
+/// shape files and its clouds; the space state attaches them to its
+/// nebulae as it makes them.
 #[must_use]
-pub fn entry_exteriors(
-    fields: &crate::environment::entry::EntryFields,
-) -> Vec<(
-    u32,
-    crate::environment::exterior::NebulaExterior,
-    Vec<Vec<u8>>,
-)> {
+pub fn entry_exteriors(fields: &crate::environment::entry::EntryFields) -> Vec<EntryExterior> {
     fields
         .nebulae
         .iter()
@@ -757,10 +837,20 @@ pub fn entry_exteriors(
                     n.base_alpha,
                 ),
                 n.shape_files.clone(),
+                n.clouds.clone(),
             )
         })
         .collect()
 }
+
+/// A nebula's exterior, shape files and clouds as the system entry made
+/// them, by zone id ([`entry_exteriors`]).
+pub type EntryExterior = (
+    u32,
+    crate::environment::exterior::NebulaExterior,
+    Vec<Vec<u8>>,
+    Vec<crate::environment::clouds::NebulaClouds>,
+);
 
 /// The nebulae's exterior shapes (D1724): each nebula file's
 /// `[TexturePanels]` shapes loaded once (`FNebulaEffect::Load`'s shape
@@ -801,6 +891,201 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
             .as_ref()
             .and_then(|name| models.nebula_shape(name).map(to_shape));
         n.exterior_shapes = Some((shapes, fill));
+    }
+}
+
+/// A field's band in the space draw (D1724, PT42): `CliAsteroidUpdate`'s
+/// `BandUpdate` (with `ASTEROIDS`, `[EFFECTS]`, the common field and
+/// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
+/// `ASTEROID_EXT` not 0), then
+/// `CliAsteroidDrawFarPiece` for each of its pieces the camera's sphere
+/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`) into the backdrop
+/// pass.
+fn band_frame(
+    app: &mut SpaceApp,
+    field: &mut crate::environment::billboards::ClientAsteroidField,
+    models: &mut dyn crate::space_scene::SceneModels,
+    cam_pos: [f32; 3],
+    now: f32,
+) {
+    use crate::environment::band;
+    if field.band.is_none() && field.exclusion_bands.is_empty() {
+        return;
+    }
+    for ring in field
+        .band
+        .iter_mut()
+        .chain(field.exclusion_bands.iter_mut())
+    {
+        if ring.texture.is_none() {
+            ring.texture = Some(
+                ring.shape
+                    .as_ref()
+                    .and_then(|name| models.nebula_shape(name))
+                    .map(|s| s.texture),
+            );
+        }
+    }
+    let options = app.asteroid_options;
+    let ext = options.asteroid_ext;
+    let ambient = app.scene.base_ambient();
+    let scene = &app.scene;
+    let lights_at = |zone_pos: [f32; 3]| move || scene.lights.band_lights(zone_pos, ambient, now);
+    if options.asteroids && options.effects && field.file.opened && ext > 0 && ext < 3 {
+        if let Some(ring) = field.band.as_mut() {
+            ring.update(cam_pos, &lights_at(ring.zone_pos));
+        }
+        // The exclusion bands: `near_field_fraction(camera, 1000)` of the
+        // common field once, each band's cap set to it, then its update.
+        if !field.exclusion_bands.is_empty() {
+            let camera = neuron_core::math::Vector::new(cam_pos[0], cam_pos[1], cam_pos[2]);
+            let fraction = game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            )
+            .near_field_fraction(field.band_zone.as_ref(), camera, 1000.0);
+            for ring in &mut field.exclusion_bands {
+                ring.max_alpha = fraction;
+                ring.update(cam_pos, &lights_at(ring.zone_pos));
+            }
+        }
+    }
+    // The `band` record as the reference's draw writes it, in its far-piece
+    // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`),
+    // for the field's own band.
+    let note = (options.effects && ext != 0 && app.effects.band_notes.is_some())
+        .then(|| field.band.as_mut().map(|ring| ring.note(field.zone)))
+        .flatten();
+    if ext == 0 || !options.effects || ext >= 3 {
+        if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
+            notes.push(note);
+        }
+        return;
+    }
+    // `EnqueueAsteroidFarHelpers`: the field's pieces, its own band's then
+    // each exclusion band's in turn; each piece's middle in the view, its
+    // sphere (the part's radius, not its height) classified by the camera,
+    // a piece outside the frustum not drawn. A one-piece field is one node,
+    // not classified.
+    let pieces: usize = field
+        .band
+        .iter()
+        .chain(&field.exclusion_bands)
+        .map(|ring| ring.spokes.len())
+        .sum();
+    let mut camera = app.cameras.active_camera().map(|c| c.camera);
+    let mut fans = Vec::new();
+    for ring in field
+        .band
+        .iter_mut()
+        .chain(field.exclusion_bands.iter_mut())
+    {
+        let lights = lights_at(ring.zone_pos);
+        for piece in 0..ring.spokes.len() {
+            if let Some(cam) = camera.as_mut().filter(|_| pieces != 1) {
+                let spoke = ring.spokes[piece];
+                let world =
+                    neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
+                let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
+                if cam.classify_sphere([view.x, view.y, view.z], spoke.radius) < 3 {
+                    continue;
+                }
+            }
+            let quads = ring.draw_piece(piece, &lights);
+            if let Some(Some(texture)) = ring.texture {
+                fans.extend(band::fans(&quads, texture));
+            }
+        }
+    }
+    if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
+        notes.push(note);
+    }
+    app.effects.billboard_fans.extend(fans);
+}
+
+/// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
+/// placement): each field's `[TexturePanels]` loaded into the shared shape
+/// database once and its `shape` looked up (its frame-0 texture); then for
+/// each block placed this frame, with a texture, the rocks' colours (with
+/// `LIGHTING` the system's ambient plus the `AMBIENT` option and the
+/// directional lights near the camera, else the tinted diffuse), its
+/// triangles and their fans for the backdrop pass.
+pub fn billboard_fans(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
+) {
+    use crate::environment::billboard_draw;
+    app.effects.billboard_fans.clear();
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let cam_pos = camera.camera.world_pos.to_words();
+    let o = camera.camera.world.to_words();
+    let forward = [-o[2], -o[5], -o[8]];
+    for field in &mut fields.fields {
+        for file in &field.file.texture_panels {
+            if app.nebula_shape_files.insert(file.clone()) {
+                models.load_nebula_shapes(file);
+            }
+        }
+        band_frame(app, field, models, cam_pos, now);
+        let Some(block) = field.billboards.as_mut() else {
+            continue;
+        };
+        if block.texture.is_none() {
+            block.texture = Some(
+                block
+                    .params
+                    .shape
+                    .as_ref()
+                    .and_then(|name| models.nebula_shape(name))
+                    .map(|s| s.texture),
+            );
+        }
+        let mut note = billboard_draw::BillboardNote {
+            zone: field.zone,
+            placed: block.placed,
+            gate: block.gate,
+            distance: block.zone_distance,
+            texture: block.texture,
+            rocks: block.rocks.len(),
+            visible: block.rocks.iter().filter(|r| r.visible).count(),
+            opaque: 0,
+            blended: 0,
+            lit: lighting.lighting,
+            lights: 0,
+            center: [0.0; 3],
+            corner: [0.0; 3],
+        };
+        let texture = match block.texture {
+            Some(Some(texture)) if block.placed => Some(texture),
+            _ => None,
+        };
+        if let Some(texture) = texture {
+            let colors = if lighting.lighting {
+                let ambient = app.scene.base_ambient().map(|c| {
+                    u8::try_from((i32::from(c) + lighting.ambient).clamp(0, 0xff)).unwrap_or(0xff)
+                });
+                let lights = app.scene.lights.billboard_lights(cam_pos, now);
+                note.lights = lights.len();
+                billboard_draw::lit_colors(block, forward, block.right, ambient, &lights)
+            } else {
+                billboard_draw::unlit_colors(block)
+            };
+            let list = billboard_draw::emit(block, block.right, &colors);
+            note.opaque = list.opaque.len();
+            note.blended = list.blended.len();
+            note.center = colors.center;
+            note.corner = colors.corners[0];
+            app.effects
+                .billboard_fans
+                .extend(billboard_draw::fans(&list, texture));
+        }
+        if let Some(notes) = app.effects.billboard_notes.as_mut() {
+            notes.push(note);
+        }
     }
 }
 
@@ -1217,11 +1502,7 @@ pub struct SpaceApp {
     pub nebulae: Option<Vec<SpaceNebula>>,
     /// The nebulae's exteriors the system entry made (zone id, exterior,
     /// shape files), attached to [`SpaceApp::nebulae`] when they are made.
-    pub entry_exteriors: Vec<(
-        u32,
-        crate::environment::exterior::NebulaExterior,
-        Vec<Vec<u8>>,
-    )>,
+    pub entry_exteriors: Vec<EntryExterior>,
     /// The nebula shape files the engine has loaded.
     pub nebula_shape_files: std::collections::BTreeSet<Vec<u8>>,
     /// The space dust around the camera (`space_dust.cpp`), its system
@@ -1241,6 +1522,8 @@ pub struct SpaceApp {
     /// options on and nebulae listed): the camera position, its cut and
     /// `dt`, for the oracle's `nebulaupdate` record.
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The dynamic asteroid managers' `dynast` notes of the frame's update.
+    pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
     /// The danger scan's result this frame, for the `musicscan` record
     /// (PT10; `None` on frames without a scan).
     pub music_scan_note: Option<MusicScanNote>,
@@ -1293,6 +1576,12 @@ pub struct SpaceApp {
     /// The jump's fades and arrival caption for the client's frame
     /// ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
+    /// +0xbaa `bDockingPending`: the approach to a docking port is under
+    /// way ([`update_space_docking_approach`]).
+    pub docking_pending: bool,
+    /// +0xbab `bDockingActive`: the ship's jump state left 0 while docking
+    /// ([`track_docking_jump`]).
+    pub docking_active: bool,
     /// `HudCameraUpdate`'s cursor and letterbox latch this frame, with the
     /// number of camera switches' cursor changes made before it
     /// (`cameras.cursor_changes`), for the client to apply in that order.
@@ -1382,6 +1671,7 @@ impl SpaceApp {
             dust_background: true,
             dust_note: None,
             nebula_update_note: None,
+            dynast_notes: Vec::new(),
             music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),
@@ -1404,6 +1694,8 @@ impl SpaceApp {
             script_effects: Vec::new(),
             jump_presentation: Vec::new(),
             hud_latch: None,
+            docking_pending: false,
+            docking_active: false,
         }
     }
 
@@ -1805,8 +2097,15 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
-        // `UpdateSpaceDocking`'s launch arm, before the camera's update.
+        // `UpdateSpaceDocking`, before the camera's update: the launch
+        // arm, else the approach to a docking port, then the docking
+        // flags' jump tracking.
+        let was_ready = app.space_ready;
         update_space_docking(app, world, ship);
+        if !was_ready {
+            update_space_docking_approach(app, link, world, ship);
+        }
+        track_docking_jump(app, &link.receiver, ship);
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
         // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
@@ -1888,7 +2187,7 @@ where
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
-        star_sys_nebulae(app, world, dt);
+        star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
@@ -2058,8 +2357,8 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
 /// `space_ready` is up, the first frame the player's ship (`ship`) is an
 /// equipped object free of control exclusion 4 drops it and, unless the
 /// script latch holds the view, switches to `player` with nothing
-/// attached. The second arm (the approach to a docking port) is not
-/// changed here.
+/// attached. The second arm, the approach to a docking port, is
+/// [`update_space_docking_approach`].
 pub fn update_space_docking(
     app: &mut SpaceApp,
     world: &World,
@@ -2078,6 +2377,100 @@ pub fn update_space_docking(
             let _ = app.cameras.switch_mode(b"player");
             app.apply_camera_installs(world);
         }
+    }
+}
+
+/// `INVINCIBILITY_REASON_2`, the docking approach's reason.
+pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
+
+/// `UpdateSpaceDocking`'s second arm (`space_state.cpp:134-195`): with no
+/// docking under way (`bDockingPending`), when the active camera watches
+/// the player's ship (`ship`) and its behaviour manager answers a docking
+/// port (`get_docking_port`), the docking is under way. The ship asks the
+/// server for invincibility with reason 2 (`SPRequestInvincibility`); for
+/// a port whose type has 0x20 or 0x100 the docking camera takes its
+/// `HPDockCam` hardpoint of the port's letter, when it has one
+/// (`GetDockCameraCsys`, `SetDockingCameraTransform`); the bars come in
+/// and the cursor goes, unless the bars show already
+/// ([`ScriptEffect::DockingBars`]); and the ship is held under control
+/// exclusion 4. The rear and turret views' close is the HUD's (D1290).
+pub fn update_space_docking_approach<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    ship: Option<game_sim::object::ObjHandle>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.docking_pending {
+        return;
+    }
+    let Some(ship) = ship.filter(|h| world.get(*h).and_then(|o| o.as_equipped()).is_some()) else {
+        return;
+    };
+    let watched = app.cameras.active_camera().and_then(|c| c.watched);
+    if watched != Some(ship) {
+        return;
+    }
+    let Some((port, index)) = world.behavior_manager(ship).and_then(|m| m.docking_port()) else {
+        return;
+    };
+    app.docking_pending = true;
+    if let Some(ship_id) = world.get(ship).map(|o| o.simple.id) {
+        link.send(ToServer::Client(
+            game_sim::protocol::ClientMessage::ReqInvincibility(
+                game_sim::protocol::to_server::ReqInvincibility {
+                    ship_id,
+                    reason: INVINCIBILITY_REASON_DOCKING,
+                    invincible: 1,
+                },
+            ),
+        ));
+    }
+    let port = port.and_then(|id| world.find(id));
+    let port_type = port
+        .and_then(|h| world.inspect(h))
+        .map_or(0, |i| i.type_bits);
+    if port_type & 0x120 != 0
+        && let Some(h) = port
+    {
+        // "HPDockCam" and the letter 'A' + index (`sprintf "%s%c"`).
+        let letter = (0x41_i32.wrapping_add(index) & 0xff) as u8;
+        let mut name = b"HPDockCam".to_vec();
+        name.push(letter);
+        if let Some(frame) = world.hardpoint_world(h, &name) {
+            app.set_docking_camera_transform(world, frame, true);
+        }
+    }
+    app.script_effects
+        .push(crate::space_camera_script::ScriptEffect::DockingBars);
+    world.set_control_exclusion(ship, 4);
+}
+
+/// `UpdateSpaceDocking`'s tail (`space_state.cpp:200-218`): while docking
+/// with the player's ship, its game object's jump state (+0x158, the
+/// receiver's jumps) raises `bDockingActive` once it leaves 0, and back at
+/// 0 with it raised both flags drop.
+pub fn track_docking_jump(
+    app: &mut SpaceApp,
+    receiver: &crate::receiver::ClientReceiver,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    if !app.docking_pending || ship.is_none() {
+        return;
+    }
+    let state = receiver
+        .jumps
+        .ships
+        .get(&receiver.player.character_id)
+        .map_or(0, |j| j.state);
+    if app.docking_active {
+        if state == 0 {
+            app.docking_active = false;
+            app.docking_pending = false;
+        }
+    } else if state != 0 {
+        app.docking_active = true;
     }
 }
 
@@ -2126,7 +2519,9 @@ where
                     ));
                 }
             }
-            kept_effect @ (ScriptEffect::Letterbox { .. } | ScriptEffect::FadeOut) => {
+            kept_effect @ (ScriptEffect::Letterbox { .. }
+            | ScriptEffect::FadeOut
+            | ScriptEffect::DockingBars) => {
                 kept.push(kept_effect);
             }
         }

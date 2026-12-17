@@ -75,6 +75,48 @@ pub struct DynamicAsteroidManager {
     pub spawn_allowed: bool,
     /// `bAnyVisible`.
     pub any_visible: bool,
+    /// The `dynast` record's note of the last update.
+    pub note: Option<DynastNote>,
+}
+
+/// One manager as its update finds it, for the `dynast` record (neb1
+/// f364): its zone, the spawn centre, whether spawning is allowed, the
+/// frame time and, slot by slot, each rock's flags (1 placed, 2 active),
+/// position and velocity (`None` for an empty slot).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynastNote {
+    pub zone: u32,
+    pub centre: [f32; 3],
+    pub spawn: bool,
+    pub dt: f32,
+    pub rocks: Vec<Option<RockNote>>,
+    /// The `dynplace` records of the update's placements, in order.
+    pub places: Vec<DynplaceNote>,
+}
+
+/// One rock in a [`DynastNote`]: its flags (1 placed, 2 active), position
+/// and velocity, then its core's pending speed change, rotation speed and
+/// pending rotation speed change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RockNote {
+    pub flags: u8,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub speed_change: [f32; 3],
+    pub rot_speed: [f32; 3],
+    pub rot_speed_change: [f32; 3],
+}
+
+/// One `Place` for the `dynplace` record (neb1 f296): the place, the
+/// target velocity, the velocity read, the angular read and the angular
+/// target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynplaceNote {
+    pub at: [f32; 3],
+    pub target: [f32; 3],
+    pub current: [f32; 3],
+    pub ang_current: [f32; 3],
+    pub ang_target: [f32; 3],
 }
 
 /// What a frame's update reads of the client.
@@ -89,6 +131,8 @@ pub struct DynamicFrame<'a> {
     pub system: u32,
     /// The field's exclusion manager.
     pub exclusion: Option<&'a AsteroidExclusionZoneMgr>,
+    /// The frame's time (read only by the `dynast` record).
+    pub dt: f32,
 }
 
 impl DynamicAsteroidManager {
@@ -133,6 +177,7 @@ impl DynamicAsteroidManager {
             slots: None,
             spawn_allowed: false,
             any_visible: false,
+            note: None,
         }
     }
 
@@ -193,6 +238,38 @@ impl DynamicAsteroidManager {
             self.spawn_allowed =
                 !mgr.is_excluded(centre, ExcludeObjectType::DynamicAsteroid, &mut unused);
         }
+        // The `dynast` record's note: the rocks as this update finds them.
+        self.note = Some(DynastNote {
+            zone: self.zone.as_ref().map_or(0, |z| z.nickname),
+            centre: [centre.x, centre.y, centre.z],
+            spawn: self.spawn_allowed,
+            dt: frame.dt,
+            rocks: self
+                .slots
+                .iter()
+                .flatten()
+                .map(|slot| {
+                    slot.map(|rock| {
+                        let pos = world
+                            .get(rock.handle)
+                            .map_or(Vector::ZERO, |o| o.engine.position);
+                        let vel = world.velocity(rock.handle);
+                        let rot = world.angular_velocity_os(rock.handle);
+                        let (speed_change, rot_speed_change) =
+                            world.oracle_core_changes(rock.handle);
+                        RockNote {
+                            flags: u8::from(rock.placed) | (u8::from(rock.active) << 1),
+                            position: [pos.x, pos.y, pos.z],
+                            velocity: [vel.x, vel.y, vel.z],
+                            speed_change,
+                            rot_speed: [rot.x, rot.y, rot.z],
+                            rot_speed_change,
+                        }
+                    })
+                })
+                .collect(),
+            places: Vec::new(),
+        });
         let radius = f64::from(self.params.placement_radius);
         let radius_sq = radius * radius;
         let far_sq = f64::from(FAR_FACTOR) * radius_sq;
@@ -274,7 +351,7 @@ impl DynamicAsteroidManager {
                 r(place_radius * f64::from(unit.z) + f64::from(centre.z)),
             );
             world.set_collisions(rock.handle, false);
-            place(
+            let placed = place(
                 world,
                 rock.handle,
                 at,
@@ -282,6 +359,9 @@ impl DynamicAsteroidManager {
                 self.params.max_angular_velocity,
                 rand,
             );
+            if let Some(note) = self.note.as_mut() {
+                note.places.push(placed);
+            }
             world.set_collisions(rock.handle, true);
             if let Some(Some(rock)) = self.slot_mut(index) {
                 rock.placed = true;
@@ -297,9 +377,11 @@ impl DynamicAsteroidManager {
 }
 
 /// `FCliDynamicAsteroidGameobj::Place(pos, max_velocity,
-/// max_angular_velocity)`: beamed to `at` at rest with no turn, then the
+/// max_angular_velocity)`: beamed to `at` at rest with no turn (its
+/// rotation since the last PSI kept for its rotation axis), then the
 /// velocity and the object-space spin made the random targets (three
-/// `rand()` each) through the differences from the current ones.
+/// `rand()` each) through the differences from the current ones. Returns
+/// what the `dynplace` record writes.
 pub fn place(
     world: &mut World,
     h: ObjHandle,
@@ -307,8 +389,9 @@ pub fn place(
     max_velocity: f32,
     max_angular_velocity: f32,
     rand: &mut CrtRand,
-) {
-    world.beam_object(h, at, Matrix::IDENTITY);
+) -> DynplaceNote {
+    // `PhySys::BeamR(object, pos, identity, true)`.
+    world.beam_object_r(h, at, Matrix::IDENTITY, true);
     let unit = |rand: &mut CrtRand| r(f64::from(rand.rand()) * f64::from(RAND_SCALE2) - 1.0);
     let x = unit(rand);
     let y = unit(rand);
@@ -345,6 +428,13 @@ pub fn place(
         r(f64::from(ang_z) - f64::from(ang_current.z)),
     );
     world.add_to_angular_velocity_os(h, ang_delta);
+    DynplaceNote {
+        at: [at.x, at.y, at.z],
+        target: [target.x, target.y, target.z],
+        current: [current.x, current.y, current.z],
+        ang_current: [ang_current.x, ang_current.y, ang_current.z],
+        ang_target: [ang_x, ang_y, ang_z],
+    }
 }
 
 /// `ASTEROIDS`.
@@ -434,6 +524,7 @@ pub fn update_fields(
             player_in_lane: frame.player_in_lane,
             system: frame.system,
             exclusion: field.exclusion.as_ref(),
+            dt: frame.dt,
         };
         for manager in &mut field.dynamic {
             manager.update(options.dynamic, &dynamic_frame, world, rand);
@@ -455,6 +546,16 @@ pub fn place_billboards(
     zone_of: &dyn Fn(u32) -> Option<Zone>,
     rand: &mut CrtRand,
 ) {
+    for field in fields.iter_mut() {
+        if let Some(block) = field.billboards.as_mut() {
+            block.placed = false;
+            block.gate = if options.asteroids {
+                super::billboards::GATE_NOT_RUN
+            } else {
+                super::billboards::GATE_ASTEROIDS_OFF
+            };
+        }
+    }
     if !options.asteroids {
         return;
     }
@@ -463,19 +564,43 @@ pub fn place_billboards(
         let Some(block) = field.billboards.as_mut() else {
             continue;
         };
-        if options.asteroid_ext <= 1
-            || !options.effects
-            || !block.near_camera(zone.as_ref(), frame.camera_pos)
-        {
+        block.zone_distance = zone.as_ref().map_or(-1.0, |z| {
+            let d = [z.pos.x, z.pos.y, z.pos.z]
+                .iter()
+                .zip(frame.camera_pos)
+                .map(|(c, p)| f64::from(p) - f64::from(*c))
+                .map(|d| d * d)
+                .sum::<f64>();
+            d.sqrt() as f32
+        });
+        if options.asteroid_ext <= 1 {
+            block.gate = super::billboards::GATE_ASTEROID_EXT;
+            continue;
+        }
+        if !options.effects {
+            block.gate = super::billboards::GATE_EFFECTS_OFF;
+            continue;
+        }
+        if !block.near_camera(zone.as_ref(), frame.camera_pos) {
+            block.gate = super::billboards::GATE_FAR;
             continue;
         }
         let has_shape = block.params.shape.is_some();
-        block.place_rocks(
+        // `BillboardDraw`: the frame faces the camera first, then the
+        // rocks are placed, hidden and faded (the zone, the field's
+        // exclusion manager).
+        let o = &frame.camera_orientation;
+        block.right = super::billboard_draw::face_camera(&mut block.up, [-o[2], -o[5], -o[8]]);
+        block.place_and_fade(
             frame.camera_pos,
             &frame.camera_orientation,
             frame.cut,
             has_shape,
+            zone.as_ref(),
+            field.exclusion.as_ref(),
             rand,
         );
+        block.placed = true;
+        block.gate = super::billboards::GATE_PLACED;
     }
 }

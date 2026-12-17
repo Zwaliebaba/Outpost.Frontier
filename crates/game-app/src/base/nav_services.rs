@@ -284,12 +284,9 @@ impl NavBar {
             }
             7 => {
                 self.service_calls.push(ServiceCall::MarkVisit(0x10));
-                let _ = ui.create_by_class(
-                    Some(neuronet::ship_trader::CLASS),
-                    neuronet::ship_trader::CLASS,
-                    None,
-                    &mut neuron_client::ui::tree::Payload::None,
-                );
+                // `WinFactoryCreate("NN_ShipTrader")`: its `Create` reads
+                // the client's state, so the client makes it (decision O70).
+                ui.request(crate::client::ClientRequest::OpenShipTrader);
                 self.toggle_dealer_tabs(ui, true);
             }
             _ => {}
@@ -605,6 +602,20 @@ pub fn refresh_bar_repair_tab(ui: &mut Ui, force: bool) {
     });
 }
 
+/// A window's `NavBarOpenButton(kind)`: kept on the NavBar for the base
+/// frame, which has the room the bar's open needs
+/// ([`NavBar::run_update_actions`]); nothing without a bar.
+pub fn request_open_button(ui: &mut Ui, kind: u32) {
+    let Some(bar) = ui.find_by_name(b"NavBar") else {
+        return;
+    };
+    ui.with_widget(bar, (), |w, _| {
+        if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
+            nav.open_button_due = Some(kind);
+        }
+    });
+}
+
 /// The window of `name`, when one exists, closed through the bar
 /// (`NavBarCloseService(false)`) and deleted with its children (the news
 /// vendor button's close before it opens the news).
@@ -777,8 +788,15 @@ mod tests {
                 [ServiceCall::ModalOpen, ServiceCall::MarkVisit(0x10)]
             );
         });
-        // The dealer's window needs ships in the market: none opens here.
+        // The dealer's window is the client's to make, with its input.
         assert!(ui.find_by_name(neuronet::ship_trader::CLASS).is_none());
+        let mut asked = false;
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                asked |= matches!(*r, crate::client::ClientRequest::OpenShipTrader);
+            }
+        });
+        assert!(asked, "the client asked to make the dealer's window");
     }
 
     #[test]

@@ -564,11 +564,20 @@ fn select_rows(ui: &mut Ui, window: NodeId, host: &mut dyn WaypointHost) {
         .find_by_name(super::contact_list::NAME)
         .map(|w| super::contact_list::take_waypoint_selections(ui, w))
         .unwrap_or_default();
+    let map = crate::neuronet::navmap::take_waypoint_selections(ui);
     let Some(w) = ui.widget_mut::<HudWaypoint>(window) else {
         return;
     };
     for (kind, index) in selects {
         if kind == 4 {
+            w.select_player_waypoint(host, index);
+        } else {
+            w.select_best_path(host, index);
+        }
+    }
+    // The navigation map's select tool on a route's first marker.
+    for (player, index) in map {
+        if player {
             w.select_player_waypoint(host, index);
         } else {
             w.select_best_path(host, index);

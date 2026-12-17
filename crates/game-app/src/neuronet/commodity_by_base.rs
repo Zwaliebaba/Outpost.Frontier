@@ -159,6 +159,44 @@ fn wcsicmp(a: &[u16], b: &[u16]) -> Ordering {
     }
 }
 
+/// `AppendCommodityTradeReport`'s lines over `table`, already sorted by
+/// price (`SortCommodityByBaseRows(1)`): each row as a line break, the
+/// price with the ids 0x2140 prefix, a space, the base's and the system's
+/// names (or "???") joined by ", ", ids 0x3e5 when the base sells the good
+/// and ids 0x3dd on the first row.
+#[must_use]
+pub fn trade_report_lines(table: &Table, catalogs: Option<&TextCatalogs>) -> Vec<Vec<u16>> {
+    let ids_text = |ids: u32| {
+        let mut buffer = vec![0u16; 0x1000];
+        let n = catalogs.map_or(0, |c| c.string_with_card_fallback_into(ids, &mut buffer));
+        buffer.truncate(n);
+        buffer
+    };
+    let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut line = units("\n");
+            line.extend(super::repair::format_grouped_number_in(
+                catalogs, row.price, -1,
+            ));
+            line.extend(units(" "));
+            line.extend(table.base_name(row.space_object));
+            line.extend(units(", "));
+            line.extend(table.system_name(row.space_object));
+            if row.base_sells {
+                line.extend(ids_text(0x3e5));
+            }
+            if index == 0 {
+                line.extend(ids_text(0x3dd));
+            }
+            line
+        })
+        .collect()
+}
+
 /// `BuildCommodityByBaseRows(arch_id)`: one row for every base of the
 /// universe (in id order) with a space object, a system and a listed name,
 /// whose space object the player knows (`visit_flags(space_object)` ORed
@@ -738,8 +776,9 @@ impl Widget for NnCommodityByBase {
     /// `NN_CommodityByBase::SetProperty`: the scroll bar's 0x3e moves the
     /// first row; a click (0x26, or 0x3e from another control) on the
     /// close button closes and posts 0x66, on a column title sorts by it
-    /// (answering 0), on a line's control closes (its
-    /// `NavMapRequestFocus`: D1240). Anything else answers 0.
+    /// (answering 0), on a line's control closes and makes the row's space
+    /// object the navigation map's pending focus (`NavMapRequestFocus`).
+    /// Anything else answers 0.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         let from = match property {
             Property::ScrollChanged(from, value) => {
@@ -772,12 +811,22 @@ impl Widget for NnCommodityByBase {
             self.refresh_rows(ui);
             return 0;
         }
-        if self
+        if let Some(line) = self
             .lines
             .iter()
-            .any(|controls| controls.all().contains(&Some(from)))
+            .position(|controls| controls.all().contains(&Some(from)))
         {
+            // The row's space object, read before the close; then it becomes
+            // the navigation map's pending focus (`NavMapRequestFocus(id, 0)`,
+            // which the client resolves).
+            let object = usize::try_from(self.first_row + line as i32)
+                .ok()
+                .and_then(|row| self.table.rows.get(row))
+                .map(|row| row.space_object);
             ui.lend(id, self, |ui| delete_self(ui, id));
+            if let Some(object) = object {
+                ui.request(crate::client::ClientRequest::NavMapRequestFocus(object));
+            }
             return 1;
         }
         0
@@ -853,6 +902,51 @@ mod tests {
         t.rows.iter().map(|r| r.space_object).collect()
     }
 
+    /// A line's click closes the window and makes the row's space object
+    /// the navigation map's pending focus (`NavMapRequestFocus(id, 0)`).
+    #[test]
+    fn a_line_click_asks_for_the_rows_focus() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        register(&mut ui.factory);
+        let mut table = Table::default();
+        for space_object in [0x11, 0x22] {
+            table.rows.push(Row {
+                space_object,
+                ..Row::default()
+            });
+        }
+        let id = open(
+            &mut ui,
+            CommodityByBaseInput {
+                table,
+                docked: true,
+                ..CommodityByBaseInput::default()
+            },
+        )
+        .expect("the window");
+        let line = ui
+            .widget::<NnCommodityByBase>(id)
+            .and_then(|w| w.lines[1].base)
+            .expect("line 1");
+        ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: line,
+                value: 0,
+            },
+        );
+        let mut asked = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::NavMapRequestFocus(object) = *r
+            {
+                asked.push(object);
+            }
+        });
+        assert_eq!(asked, [0x22]);
+    }
+
     #[test]
     fn the_listed_names_leave_out_the_eleven() {
         for ids in [
@@ -890,5 +984,32 @@ mod tests {
     fn a_missing_name_reads_unknown() {
         let t = Table::default();
         assert_eq!(t.base_name(7), "???".encode_utf16().collect::<Vec<_>>());
+    }
+
+    /// The trade report's lines: a line break, the price, the base's and
+    /// the system's names ("???" when unnamed), without catalogs no ids
+    /// texts.
+    #[test]
+    fn the_trade_report_lists_each_row() {
+        let mut table = Table {
+            rows: vec![
+                Row {
+                    space_object: 1,
+                    price: 1250,
+                    base_sells: true,
+                },
+                Row {
+                    space_object: 2,
+                    price: 7,
+                    base_sells: false,
+                },
+            ],
+            ..Table::default()
+        };
+        table.base_names.insert(1, "Base".encode_utf16().collect());
+        table.system_names.insert(1, "Sys".encode_utf16().collect());
+        let lines = trade_report_lines(&table, None);
+        let text: Vec<String> = lines.iter().map(|l| String::from_utf16_lossy(l)).collect();
+        assert_eq!(text, ["\n1,250 Base, Sys", "\n7 ???, ???"]);
     }
 }

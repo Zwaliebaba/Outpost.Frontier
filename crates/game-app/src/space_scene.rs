@@ -937,12 +937,24 @@ impl SpaceScene {
                 continue;
             };
             // `Slot178`'s sphere, which `GameobjPickLod` classifies against
-            // the view: the physical sphere (radius and world centre), a
-            // planet, star or moon solar's instance extent
+            // the view: a solar with a star its glow's extent, the physical
+            // sphere (radius and world centre), a planet, star or moon
+            // solar's instance extent
             // (`FClientSolarGameobj::Slot178`, type `& 7`); without the
             // world's answer the model's extent about the position.
             let physical = frame.view.physical_sphere(object);
-            let (pick_radius, pick_centre) = if solar && type_bits & 7 != 0 {
+            // A solar with a star: the star's largest glow scale about the
+            // star's owner (`StarSphereMaxGlowScale`, PT48).
+            let star_radius = if solar {
+                self.stars
+                    .get(&object.id)
+                    .map(crate::star_sphere::StarSphere::max_glow_scale)
+            } else {
+                None
+            };
+            let (pick_radius, pick_centre) = if let Some(radius) = star_radius {
+                (radius, pose.position)
+            } else if solar && type_bits & 7 != 0 {
                 (entry.extent, pose.position)
             } else {
                 physical.unwrap_or((radius, pose.position))
@@ -1285,6 +1297,12 @@ impl SpaceScene {
                 .filter(|i| i.model.is_some() && i.visible && e.visible)
                 .count()
         })
+    }
+
+    /// The system's `[Ambient]` colour (`StarSysLoadIni`), 0 before it.
+    #[must_use]
+    pub fn base_ambient(&self) -> [u8; 3] {
+        self.base_ambient
     }
 
     /// The models of the objects (for tests and reports).

@@ -133,6 +133,8 @@ pub struct RepairInput {
     /// `GetPlayerEquipRevision`, `GetPlayerCollisionRevision`.
     pub equip_revision: u32,
     pub collision_revision: u32,
+    /// `GetClientLocationCurrentBase() != 0`: the player is in a base.
+    pub docked: bool,
 }
 
 impl Default for RepairInput {
@@ -147,8 +149,165 @@ impl Default for RepairInput {
             equipment: Vec::new(),
             equip_revision: 0,
             collision_revision: 0,
+            docked: true,
         }
     }
+}
+
+/// The player's state the window reads, as the client keeps it: the
+/// credits, the hull's health and the collision groups (the selected
+/// character's record), the equipment and the two revisions, the ship
+/// archetype's hit points and its groups' types and hit points, the base's
+/// `ShipRepairCost` and the prices at its market, each item's name, hp
+/// class and icon (`PopulateList`'s reads).
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn repair_input(
+    data: &game_sim::data::config::GameData,
+    market: Option<&crate::base::market::ClientMarket>,
+    base_id: u32,
+    ship_arch: u32,
+    credits: u32,
+    health: f32,
+    groups: &[CollisionGroup],
+    equipment: &[EquipRecord],
+    revisions: (u32, u32),
+) -> RepairInput {
+    let ship = data
+        .archetypes
+        .ships
+        .get(&ship_arch)
+        .filter(|_| ship_arch != 0);
+    let repair_scale = data
+        .bases
+        .bases
+        .iter()
+        .find(|b| b.base_id == base_id)
+        .map_or(0.0, |b| b.ship_repair_cost);
+    let all = &data.archetypes.equipment;
+    let string = |c: game_sim::data::string_cache::CacheString| {
+        let s = data.strings.get(c);
+        (!s.is_empty()).then(|| s.to_vec())
+    };
+    let first_material =
+        |e: &Equipment| e.root.material_paths.first().and_then(|&(p, _)| string(p));
+    RepairInput {
+        credits: credits.cast_signed(),
+        health,
+        ship_hit_points: ship.map(|s| s.eq_obj.root.hit_pts),
+        repair_scale,
+        collision_groups: groups
+            .iter()
+            .map(|g| {
+                let group =
+                    ship.and_then(|s| s.eq_obj.collision_groups.iter().find(|c| c.id == g.id));
+                RepairGroup {
+                    id: g.id,
+                    health: g.health,
+                    name_ids: group.map_or(0, |c| {
+                        crate::hud::target_view::collision_group_type_ids(c.group_type)
+                            .cast_signed()
+                    }),
+                    #[allow(clippy::cast_precision_loss)]
+                    hit_points: group.map_or(0.0, |c| c.hit_pts as f32),
+                }
+            })
+            .collect(),
+        equipment: equipment
+            .iter()
+            .map(|r| {
+                let arch = all.get(&r.arch_id);
+                let good = data.goods.find_by_archetype(r.arch_id);
+                let price = match (market, good) {
+                    (Some(m), Some(g)) => {
+                        trunc_to_i32(f64::from(crate::base::market::price(m, g.id))).cast_unsigned()
+                    }
+                    _ => 0,
+                };
+                let (icon_mesh, icon_material) = match (good, arch) {
+                    (Some(g), _) => match string(g.item_icon) {
+                        Some(icon) => (Some(icon), None),
+                        None => (string(g.shop_archetype), arch.and_then(first_material)),
+                    },
+                    (None, Some(e)) => (string(e.root.da_archetype), first_material(e)),
+                    (None, None) => (None, None),
+                };
+                RepairEquipment {
+                    id: r.id,
+                    health: r.health,
+                    count: r.count,
+                    hp_class: equipment_hp_class(r.arch_id, all),
+                    ids_name: arch.map(|e| e.root.ids_name),
+                    price,
+                    icon_mesh,
+                    icon_material,
+                }
+            })
+            .collect(),
+        equip_revision: revisions.0,
+        collision_revision: revisions.1,
+        docked: base_id != 0,
+    }
+}
+
+/// What `DoRepair` asks of the client: the checked items' total, paid
+/// (`ReqPlayerSpendCashbaseline`), the hull to full health
+/// (`ReqPlayerHullStatusbaseline(1)`), and the ids of the collision groups
+/// and items set to full health in copies of the player's lists, which
+/// are sent when one changed (`ReqPlayerCollisionGroupsbaseline`,
+/// `ReqPlayerEquipmentbaseline`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepairOrder {
+    pub total: i32,
+    pub hull: bool,
+    pub groups: Vec<u16>,
+    pub equipment: Vec<u16>,
+}
+
+/// `DoRepair`'s server calls for `order` over the player's lists: the
+/// total paid, the hull (once per checked hull row), and each list with
+/// every entry of a checked id at 1.0, when one did.
+#[must_use]
+pub fn repair_messages(
+    order: &RepairOrder,
+    groups: &[CollisionGroup],
+    equipment: &[EquipRecord],
+) -> Vec<game_sim::protocol::ClientMessage> {
+    use game_sim::protocol::ClientMessage;
+    use game_sim::protocol::to_server::{
+        ReqChangeCash, ReqCollisionGroups, ReqEquipment, ReqHullStatus,
+    };
+    let mut out = vec![ClientMessage::ReqChangeCash(ReqChangeCash {
+        value: order.total.wrapping_neg(),
+    })];
+    if order.hull {
+        out.push(ClientMessage::ReqHullStatus(ReqHullStatus { value: 1.0 }));
+    }
+    let mut groups = groups.to_vec();
+    let mut groups_changed = false;
+    for g in &mut groups {
+        if order.groups.contains(&g.id) {
+            g.health = 1.0;
+            groups_changed = true;
+        }
+    }
+    let mut records = equipment.to_vec();
+    let mut equipment_changed = false;
+    for r in &mut records {
+        if order.equipment.contains(&r.id) {
+            r.health = 1.0;
+            equipment_changed = true;
+        }
+    }
+    if groups_changed {
+        out.push(ClientMessage::ReqCollisionGroups(ReqCollisionGroups {
+            groups,
+        }));
+    }
+    if equipment_changed {
+        out.push(ClientMessage::ReqEquipment(ReqEquipment { records }));
+    }
+    out
 }
 
 /// `(1 - health) * hit points * scale`, truncated (the reference keeps the
@@ -742,6 +901,30 @@ impl NnRepair {
             .fold(0i32, |t, i| t.wrapping_add(i.cost))
     }
 
+    /// `DoRepair`: nothing when the checked items cost more than the
+    /// player has (a signed compare); else the order asked of the client
+    /// ([`crate::client::ClientRequest::Repair`], [`repair_messages`]) and
+    /// the credits shown again.
+    fn do_repair(&self, ui: &mut Ui) {
+        let total = self.selected_total();
+        if self.input.credits < total {
+            return;
+        }
+        let mut order = RepairOrder {
+            total,
+            ..RepairOrder::default()
+        };
+        for item in self.items.iter().filter(|i| i.selected) {
+            match item.kind {
+                RepairKind::Hull => order.hull = true,
+                RepairKind::CollisionGroup => order.groups.push(item.id),
+                RepairKind::Equipment => order.equipment.push(item.id),
+            }
+        }
+        ui.request(crate::client::ClientRequest::Repair(order));
+        self.show_player_cash(ui);
+    }
+
     /// `ShowTotalCost`: `%d` of the total into the total's text.
     fn show_total_cost(&self, ui: &mut Ui) {
         let text: Vec<u16> = self.selected_total().to_string().encode_utf16().collect();
@@ -974,8 +1157,14 @@ impl NnRepair {
                     self.refresh_rows(ui);
                     self.show_total_cost(ui);
                 }
-                // The OK button's repair (`DoRepair`): D1140. (The cancel
-                // button: `property`.)
+                // The OK button: `DoRepair` and the "repair_complete"
+                // voice line. (The cancel button: `property`.)
+                if Some(from) == self.ok_button {
+                    self.do_repair(ui);
+                    ui.request(crate::client::ClientRequest::NnVoice(
+                        neuron_core::id::create_id(b"repair_complete"),
+                    ));
+                }
             }
             _ => {}
         }
@@ -1048,9 +1237,13 @@ impl Widget for NnRepair {
         ui.services.remove_cancel_handler(id, 0);
     }
     /// `NN_Repair::Update`: `Win3D::Update`, then the list rebuilt when the
-    /// player's equipment, collision groups or hull moved. (The close out
-    /// of a base: D1140.)
+    /// player's equipment, collision groups or hull moved; out of a base
+    /// the window takes itself apart (`DeleteSelf`, no bar).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        if !self.input.docked {
+            ui.lend(id, self, |ui| delete_self(ui, id));
+            return;
+        }
         ui.base_update(id);
         self.rebuild_if_changed(ui);
     }
@@ -1124,6 +1317,14 @@ pub fn open(ui: &mut Ui) -> Option<NodeId> {
 pub fn set_input(ui: &mut Ui, id: NodeId, input: RepairInput) {
     if let Some(w) = ui.widget_mut::<NnRepair>(id) {
         w.input = input;
+    }
+}
+
+/// The client's state for the open repair window, each frame (the
+/// reference's window reads its globals).
+pub fn refresh_input(ui: &mut Ui, input: &RepairInput) {
+    if let Some(id) = ui.find_by_name(CLASS) {
+        set_input(ui, id, input.clone());
     }
 }
 

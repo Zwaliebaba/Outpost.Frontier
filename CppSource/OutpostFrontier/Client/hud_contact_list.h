@@ -78,6 +78,12 @@ private:
     FHudContactEntry& operator=(FHudContactEntry const&) = delete;
 };
 
+// Oracle instrumentation (PT82, oracle_mode.cpp's contactview): the live list's entries in
+// their order -- Emit(Ctx, row, kind, id, distance) once per entry; nothing without a list.
+void HudContactListOracleEntries(void (*Emit)(void* Ctx, int Row, int Kind, unsigned Id,
+                                              float Distance),
+                                 void* Ctx);
+
 class HUD_ContactList : public HUDItem, public WinControl, public EventHandler
 {
 public:

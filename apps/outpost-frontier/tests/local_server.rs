@@ -96,12 +96,10 @@ fn the_single_player_login_reads_as_the_cpp_iclient_log() {
         };
         let settings = LoginSettings::single_player(1.0);
         assert_eq!(connect(&mut link, Some(&mut session), &mut now), 1);
-        assert!(login_to_server(
-            &mut link,
-            Some(&mut session),
-            &settings,
-            &mut now
-        ));
+        assert_eq!(
+            login_to_server(&mut link, Some(&mut session), &settings, &mut now),
+            1
+        );
         assert_eq!(
             request_character_info(&mut link, Some(&mut session), &mut now),
             1

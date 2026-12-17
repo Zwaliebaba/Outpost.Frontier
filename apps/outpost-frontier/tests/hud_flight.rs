@@ -2471,6 +2471,7 @@ fn fly_probe_with(
             let mut now = || 0.0;
             let mut parts = game_app::client::RequestParts {
                 link: &mut cx.core.link,
+                knowledge_map: cx.core.knowledge_map.as_ref(),
                 session: &mut cx.core.session,
                 now: &mut now,
                 nn_screen_up: &mut cx.core.nn_screen_up,
@@ -2492,6 +2493,7 @@ fn fly_probe_with(
                 rand: &mut cx.core.location_parts.rand,
                 ship_packages: &mut cx.core.ship_packages,
                 panel_inputs: &cx.core.panel_inputs,
+                panel_sources: &mut cx.core.panel_sources,
             };
             let mut serve = |ui: &mut Ui,
                              fx: Option<&mut dyn game_app::fx_host::FxHost>,

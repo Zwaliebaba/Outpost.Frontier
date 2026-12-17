@@ -469,10 +469,40 @@ fn a_selected_commodity_shows_its_buy_limits() {
             .widget::<inventory::NnInventory>(dealer)
             .and_then(|d| d.inventory)
             .expect("the partner");
-        assert!(
-            ui.widget::<inventory::NnInventory>(partner)
+        let p = ui.widget::<inventory::NnInventory>(partner).unwrap();
+        assert!(p.field_3b8);
+        // The commodity is the partner's pending good for the dealer's
+        // update (`+0x3bc`, `+0x3c0`: not under the weapons or equipment
+        // filter).
+        assert_eq!(p.field_3bc, bought.good_id);
+        assert!(p.field_3c0 && !p.field_3b9);
+        // The player's list changes: the refresh hands it to the dealer
+        // (`+0x3c1`) and drops the trade flag; the dealer's update takes it
+        // and, the good still buyable, keeps the selection.
+        let mut after = input.clone();
+        after.loadout.push(inventory::LoadoutRow {
+            id: 77,
+            view: game_app::neuronet::market::StockedGood::default(),
+            count: 1,
+            health: 1.0,
+            equipped: false,
+            mission: false,
+            has_launcher: false,
+            ammo: None,
+            hardpoint: None,
+        });
+        inventory::refresh_input(ui, &after);
+        let p = ui.widget::<inventory::NnInventory>(partner).unwrap();
+        assert!(!p.field_3b8 && !p.field_3c0 && p.field_3c1);
+        ui.update_all(1.0 / 30.0);
+        let p = ui.widget::<inventory::NnInventory>(partner).unwrap();
+        assert!(!p.field_3c1, "the dealer's update took the refit");
+        assert_eq!(
+            ui.widget::<inventory::NnInventory>(dealer)
                 .unwrap()
-                .field_3b8
+                .selected_index,
+            0,
+            "still buyable: the selection stays"
         );
     }
 }
@@ -600,6 +630,52 @@ fn the_equipment_dealer_tests_the_ship_views_hardpoints() {
     assert_eq!(bought.voice, Some(neuron_core::id::create_id(b"mounted")));
     assert_eq!(state(ui, dealer).2, None, "the hint cleared by the buy");
     let weapon = bought.arch_id;
+    // Under the weapons filter the weapon is the pending good whose
+    // hardpoint the next refresh checks (`+0x3b9`).
+    let partner = ui
+        .widget::<inventory::NnInventory>(dealer)
+        .and_then(|d| d.inventory)
+        .expect("the partner");
+    let p = ui.widget::<inventory::NnInventory>(partner).unwrap();
+    assert_eq!(p.field_3bc, bought.good_id);
+    assert!(p.field_3b9 && !p.field_3c0);
+    // The new list fills every hardpoint: the ship view finds none for the
+    // good, so the dealer's selection drops.
+    let full = ready(
+        names.clone(),
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| LoadoutRow {
+                id: u16::try_from(i + 1).unwrap(),
+                view: StockedGood {
+                    arch_id: weapon,
+                    arch_good: Some(ArchGoodView {
+                        visual_attachment: true,
+                        ..ArchGoodView::default()
+                    }),
+                    ..StockedGood::default()
+                },
+                count: 1,
+                health: 1.0,
+                equipped: true,
+                mission: false,
+                has_launcher: false,
+                ammo: None,
+                hardpoint: Some(name.clone()),
+            })
+            .collect(),
+    );
+    inventory::refresh_input(ui, &full);
+    let p = ui.widget::<inventory::NnInventory>(partner).unwrap();
+    assert!(!p.field_3b9);
+    assert_eq!(
+        ui.widget::<inventory::NnInventory>(dealer)
+            .unwrap()
+            .selected_index,
+        -1,
+        "no hardpoint left for the pending good: the selection drops"
+    );
 
     // No hardpoint of the model fits: reason 7.
     let Some((engine, dealer)) = select(&ready(Vec::new(), Vec::new())) else {

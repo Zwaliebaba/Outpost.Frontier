@@ -66,7 +66,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t port-mv1' || '' }}
 
 jobs:
   client:
@@ -228,6 +228,9 @@ jobs:
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
         #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
         #          notice (D2023)
+        #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
+        #          mission and the new player's ship, the bar's mission board's first offer
+        #          accepted (D1211)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -679,6 +682,44 @@ jobs:
           # police1's start the police fought the lane's convoys and never scanned.)
           FreeSave '-29590,0,-29708' 'commodity_cardamine, 5'
           $result += RunOracle 'sn1' 'scan_notice.txt' 'none'
+          # The bar's mission board with an offer accepted (mission_board.txt, D1211): the first
+          # base's save as v1 left it, with no story mission (StoryInfo Mission = No_Mission, as
+          # FreeSave writes it) and the new player's ship and equipment from newplayer.fl, docked
+          # at the base, so the base's mission vendor makes its offers. No save is committed (O15).
+          function BaseFreeSave {
+            $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+            if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "BaseFreeSave: no account folder or base save"; return }
+            $ship = @()
+            $template = ''
+            foreach ($l in Get-Content "$run\newplayer.fl") {
+              if ($l -match '^\s*\[(.+)\]') { $template = $Matches[1] }
+              if ($template -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $l.Trim() }
+            }
+            $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
+            $section = ''
+            $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
+              if ($l -match '^\s*\[(.+)\]') {
+                if ($section -eq 'Player') { $ship }
+                $section = $Matches[1]
+              }
+              if ($section -match $drop) { continue }
+              if ($section -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { continue }
+              $l
+            }
+            $lines += '[StoryInfo]'
+            $lines += 'ship_bought = false'
+            $lines += 'Mission = No_Mission'
+            $lines += 'MissionNum = 4'
+            $lines += 'delta_worth = 100000000.000000'
+            $lines += 'debug = 0'
+            $lines += ''
+            Get-ChildItem $acctDir -Filter '*.fl' | Where-Object { $_.Name -ne 'Restart.fl' } | Remove-Item -Force
+            $lines | Set-Content -Encoding ascii "$acctDir\AutoSave.fl"
+            Write-Host "BaseFreeSave: $acctDir\AutoSave.fl"
+            Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*(system|base|ship_archetype|Mission)\s*=' } | Write-Host
+          }
+          BaseFreeSave
+          $result += RunOracle 'mv1' 'mission_board.txt' 'none'
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
           # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
           # saves change; the port's run starts from its user-start.
@@ -1097,7 +1138,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300; 'port-ng1t' = 300 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300; 'port-ng1t' = 300; 'port-mv1' = 300 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

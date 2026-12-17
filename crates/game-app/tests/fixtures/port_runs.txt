@@ -111,10 +111,11 @@ port-o2    juni_early.txt         o2   popup-900  base,entry-30,entry-120,entry-
 # closed; every dump's tree is compared, the last ends the session comparison.
 port-o3    juni_after_entry.txt   o3   click-900  base,bar-scene,popup-closed,click-30,click-120,click-900  fade
 # port-sn1 is D2023's comparison (P5.11): a police patrol's cargo scan opens the scan notice at
-# f543 in the C++ run (scan-552 to scan-1092, whose trees are judged) and its scanner's turning
-# hostile at f1124 closes it, the window's own scanner test. scan-1392 is not judged: the notice
-# is gone in both clients (151 records each on run 49686747761), but the port's contact list
-# hides its rows 3 to 6, which the C++'s shows (fewer contacts listed after the police engage).
+# f543 in the C++ run (scan-552 to scan-1092) and its scanner's turning hostile at f1124 closes
+# it, the window's own scanner test; at scan-1392 the notice is gone in both clients and the
+# contact list lists the police that engage (PT82: the list's attitude caches refresh on the
+# C++'s rebuilds). The trees to scan-1092 are judged; scan-1392 is dumped and reported, not
+# judged, while the police ships' positions after their engagement differ (D2044, PT83).
 port-sn1   scan_notice.txt        sn1  space  space,scan-552,scan-792,scan-1092  fade
 #
 # port-ng1 is NEW GAME's opening scene to the first base (new_game_opening.txt, PT9), a shot every
@@ -140,3 +141,8 @@ port-m10   mission_start.txt      m10  started started,later,last
 port-m11   mission_start.txt      m11  started started,later,last
 port-m12   mission_start.txt      m12  started started,later,last
 port-m13   mission_start.txt      m13  started started,later,last
+# port-mv1 is the bar's mission board with its first offer accepted (mission_board.txt, D1211):
+# BaseFreeSave's base save with no story mission and the new player's ship, the board opened,
+# the first offer selected and accepted, then dumped at the accept and 1, 5 and 60 frames
+# after, with iclient.jsonl (the MissionResponse and the server's acceptance) judged to the last.
+port-mv1   mission_board.txt      mv1  accept-60  board,board-selected,accept-0,accept-1,accept-5,accept-60  iclient,fade

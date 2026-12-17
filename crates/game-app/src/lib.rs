@@ -447,6 +447,24 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         return Ok(());
     }
 
+    // InitializeEngine's startup picture: the loading screen registered and
+    // given the picture (`LoadingScreenSetImage`) and started
+    // (`LoadingScreenStart`, its frame drawn at once), then the picture's
+    // own two frames, then the start-up's progress refreshes up to
+    // `LoadingScreenReset`. With the shipped data path the picture does not
+    // load (`loading_screen::startup_picture_path`), and the screen's
+    // frames draw no clear while it holds the image object.
+    let started = std::time::Instant::now();
+    let now = || started.elapsed().as_secs_f64();
+    let picture = loading_screen::startup_picture_path(taken.width, taken.color_bpp);
+    let mut loading = loading_screen::LoadingScreen::default();
+    loading.set_image(&mut engine, b"", picture);
+    loading.start_screen(&mut engine, now());
+    engine.present_startup_picture(b"", picture, 2);
+    // The two refreshes around `PumpInitMessages`.
+    loading.refresh(&mut engine, now());
+    loading.refresh(&mut engine, now());
+
     // OracleSeedRandom: the client's seed and the server's clock (O53 (3)).
     if let Some(run) = oracle.as_mut() {
         run.script.note_seed(oracle::script::RAND_SEED, 1000.0);
@@ -465,6 +483,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 u32::try_from(d.as_millis() & 0xFFFF_FFFF).unwrap_or(0)
             })
     });
+    // The refreshes after `CreateID` and after `DataConfig::startup`, whose
+    // loads the engine's constructor made (D450).
+    loading.refresh(&mut engine, now());
+    loading.refresh(&mut engine, now());
     // `LoadClientIniData`'s `intro` key (`LoadIntroConfigFromIni`, decision
     // F18): the path resolved against the data root twice, so the shipped
     // relative data path leaves `intro.ini` unread; an absolute one reads
@@ -490,6 +512,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         );
     }
 
+    // The refresh after `LoadClientIniData`, then those after the tool tip
+    // and after `WarmUpEffectShapes` (the engine made the windows of the
+    // one, the beams' first use runs the other, D1413), then
+    // `LoadingScreenReset`.
+    for _ in 0..3 {
+        loading.refresh(&mut engine, now());
+    }
+    loading.reset(engine.ui_mut(), now());
+
     // The client's state (record 0009 point 1). The single-player server
     // starts when the intro connects (`StartServer`).
     let request = session::LocalServerRequest {
@@ -498,7 +529,6 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         seed: oracle::script::RAND_SEED,
         oracle: oracle.is_some(),
     };
-    let started = std::time::Instant::now();
     // The oracle paces at 1/30 s and steps exactly 1/30 s (`TickFrameTimer`).
     let mut client_clock = timing::ClientTiming::new(InstantClock::new());
     if oracle.is_some() {
@@ -512,6 +542,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         request,
         Box::new(move || started.elapsed().as_secs_f64()),
     );
+    cx.core.loading_screen = loading;
     cx.core.hud_ini = hud_ini;
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
@@ -692,6 +723,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     // (decision O70), from the client's other fields.
                     let mut parts = client::RequestParts {
                         link: &mut cx.core.link,
+                        knowledge_map: cx.core.knowledge_map.as_ref(),
                         session: &mut cx.core.session,
                         now: &mut *cx.core.now,
                         nn_screen_up: &mut cx.core.nn_screen_up,
@@ -713,6 +745,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         rand: &mut cx.core.location_parts.rand,
                         ship_packages: &mut cx.core.ship_packages,
                         panel_inputs: &cx.core.panel_inputs,
+                        panel_sources: &mut cx.core.panel_sources,
                     };
                     let mut serve =
                         |ui: &mut neuron_client::ui::tree::Ui,
@@ -1017,6 +1050,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             if let Some(effects) = states.scene_effects() {
                 let notes = effects.particles.notes.take();
                 let exteriors = effects.exterior_notes.take();
+                let billboards = effects.billboard_notes.take();
+                let bands = effects.band_notes.take();
+                let clouds = effects.cloud_notes.take();
                 let flares = effects.flare_notes.take();
                 if let Some(run) = cx.core.oracle.as_mut() {
                     let at = run.script.frame();
@@ -1059,6 +1095,25 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::nebula_exterior_line(at, note));
                     }
                     effects.exterior_notes = Some(Vec::new());
+                    // D1724, PT42: the asteroid billboards (`bbdraw`, the
+                    // port's own record).
+                    for note in billboards.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::billboard_draw_line(at, note));
+                    }
+                    effects.billboard_notes = Some(Vec::new());
+                    // D1724, PT42: the fields' bands (`band`).
+                    for note in bands.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::band_line(at, note));
+                    }
+                    effects.band_notes = Some(Vec::new());
+                    // D1724: the field controller's clouds (`clouds`).
+                    for note in clouds.iter().flatten() {
+                        run.script
+                            .scene_record(oracle::environment::clouds_line(at, note));
+                    }
+                    effects.cloud_notes = Some(Vec::new());
                 }
             }
             // The audio device's failed calls, the first of each (the console

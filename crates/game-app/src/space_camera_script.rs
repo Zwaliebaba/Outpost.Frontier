@@ -86,6 +86,10 @@ pub enum ScriptEffect {
     /// `FadeOut()` (the docking camera's,
     /// [`crate::space_camera_docking`]).
     FadeOut,
+    /// The docking approach's `if (!IsLetterboxVisible())
+    /// { SetLetterboxTarget(1.0f, 3.0f); SetClientMouseCursorDrawFlag(0); }`
+    /// (`space_state.cpp:186-193`).
+    DockingBars,
 }
 
 /// The effects queued for the client.

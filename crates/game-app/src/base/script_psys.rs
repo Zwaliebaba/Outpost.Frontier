@@ -6,10 +6,12 @@
 //! The components live with the sequences, which see no engine; the
 //! client applies their commands after each step that ran them. Each
 //! component's visual effect is bound when it spawns
-//! (`BindVisEffect`), its effect made by `Start`, placed by `Tick`
-//! (`Slot3(1, local)`), given its `sparam` (`Slot6`), and stopped and
-//! its visual effect released by `Stop`. The engine composes, updates
-//! and draws the effect in its frame (D1705).
+//! (`BindVisEffect`), its effect made by `Start`, placed, composed and
+//! updated by each `Tick` (`Slot3(1, local)`, `Slot7(dt)`, `Slot8(dt)`),
+//! given its `sparam` (`Slot6`), and stopped and its visual effect
+//! released by `Stop`. The commands keep the order the scene's entity
+//! updates made them in, sub-steps and closing zero steps included; the
+//! engine's frame only draws the effect.
 
 use std::collections::BTreeMap;
 
@@ -29,11 +31,13 @@ pub trait PsysEngine {
     /// `VisEffectArchRelease`.
     fn vis_release(&mut self, vis: &ParticleVis);
     /// `ParticleEffectCreateParticleFx`: the effect of the key, which the
-    /// engine's frame composes, updates and draws; `None` when the
-    /// libraries have no such effect.
+    /// engine's frame draws; `None` when the libraries have no such
+    /// effect.
     fn create(&mut self, effect_crc: u32) -> Option<usize>;
     /// `IFxEffect::Slot3(slot, xform)`.
     fn place(&mut self, fx: usize, slot: u32, xform: &[f32; 12]);
+    /// `IFxEffect::Slot7(dt)` then `Slot8(dt)`: composed, then updated.
+    fn step(&mut self, fx: usize, dt: f32);
     /// `IFxEffect::Slot6`, the outer time.
     fn set_outer_time(&mut self, fx: usize, value: f32);
     /// `ParticleEffectCleanupParticleFx`.
@@ -117,12 +121,13 @@ impl ScriptPsysRunner {
                         live.fx = engine.create(vis.effect_crc);
                     }
                 }
-                PsysCommand::Place { serial, xform } => {
+                PsysCommand::Tick { serial, xform, dt } => {
                     if let (Some(fx), Some(engine)) = (
                         self.live.get(&serial).and_then(|l| l.fx),
                         engine.as_deref_mut(),
                     ) {
                         engine.place(fx, 1, &xform);
+                        engine.step(fx, dt);
                     }
                 }
                 PsysCommand::Sparam { serial, value } => {
@@ -179,6 +184,9 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> PsysEngine
             xform,
         );
     }
+    fn step(&mut self, fx: usize, dt: f32) {
+        self.tick_effect(neuron_client::engine::EffectId::from_index(fx), dt);
+    }
     fn set_outer_time(&mut self, fx: usize, value: f32) {
         self.set_effect_outer_time(neuron_client::engine::EffectId::from_index(fx), value);
     }
@@ -218,6 +226,9 @@ mod tests {
         fn place(&mut self, fx: usize, slot: u32, xform: &[f32; 12]) {
             self.calls.push(format!("place {fx} {slot} {}", xform[9]));
         }
+        fn step(&mut self, fx: usize, dt: f32) {
+            self.calls.push(format!("step {fx} {dt}"));
+        }
         fn set_outer_time(&mut self, fx: usize, value: f32) {
             self.calls.push(format!("sparam {fx} {value}"));
         }
@@ -240,9 +251,9 @@ mod tests {
         db
     }
 
-    /// A script particle system's life: bound, started, placed, given its
-    /// sparam, stopped and released; a missing visual effect makes
-    /// nothing.
+    /// A script particle system's life: bound, started, placed and stepped
+    /// by its tick, given its sparam, stopped and released; a missing
+    /// visual effect makes nothing.
     #[test]
     fn a_script_particle_system_runs_on_the_engine() {
         let mut runner = ScriptPsysRunner::default();
@@ -261,8 +272,16 @@ mod tests {
                 },
                 PsysCommand::Start { serial: 1 },
                 PsysCommand::Start { serial: 2 },
-                PsysCommand::Place { serial: 1, xform },
-                PsysCommand::Place { serial: 2, xform },
+                PsysCommand::Tick {
+                    serial: 1,
+                    xform,
+                    dt: 0.033,
+                },
+                PsysCommand::Tick {
+                    serial: 2,
+                    xform,
+                    dt: 0.033,
+                },
                 PsysCommand::Sparam {
                     serial: 1,
                     value: 0.5,
@@ -289,6 +308,7 @@ mod tests {
                 "addref vfx_smoke",
                 "create 0x4d",
                 "place 0 1 2.5",
+                "step 0 0.033",
                 "sparam 0 0.5",
                 "destroy 0",
                 "release vfx_smoke",

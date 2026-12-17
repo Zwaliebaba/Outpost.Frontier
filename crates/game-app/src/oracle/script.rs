@@ -81,6 +81,30 @@ pub struct ObjView {
     pub orient: [f32; 9],
 }
 
+/// One ship of the `contactview` record (oracle instrumentation, PT82):
+/// its id, the client object's cached attitude class towards the player
+/// and the cache's countdown (`GetCachedAttitude`'s +0x9c and +0xa0, read
+/// without a call), and its attitude towards the player now
+/// (`get_attitude_towards`; none when it fails).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactView {
+    pub id: u32,
+    pub cached: i32,
+    pub countdown: i32,
+    pub attitude: Option<f32>,
+}
+
+/// One entry of the contact list as the `contactview` command writes it
+/// (oracle instrumentation, PT82): its place in the list, its row kind, its
+/// id and its distance (`FHudContactEntry`'s `Kind`, `Id` and `Distance`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactEntryView {
+    pub row: i32,
+    pub kind: i32,
+    pub id: u32,
+    pub distance: f32,
+}
+
 /// What the script's commands need from the client.
 pub trait OracleHost {
     /// The `roomview` command's state; none outside a base (the default).
@@ -90,6 +114,16 @@ pub trait OracleHost {
     /// The `objview` command's objects, buckets 7, 9 and 10 in bucket and
     /// link order; none without a space scene (the default).
     fn obj_views(&mut self) -> Vec<ObjView> {
+        Vec::new()
+    }
+    /// The `contactview` command's ships, the client's ship bucket in its
+    /// order; none without a space scene (the default).
+    fn contact_views(&mut self) -> Vec<ContactView> {
+        Vec::new()
+    }
+    /// The `contactview` command's list entries, the HUD contact list's in
+    /// its order; none without a list (the default).
+    fn contact_entries(&mut self) -> Vec<ContactEntryView> {
         Vec::new()
     }
     /// `TakeShot(label)`: the screenshot `name` (`shot_NNNN_<label>.bmp`);
@@ -874,6 +908,33 @@ impl OracleScript {
                     self.scene_dumps.push(j.finish());
                 }
             }
+            "contactview" => {
+                // `DoContactView(label)` (PT82): one record per client
+                // ship, its cached attitude class towards the player and its
+                // attitude now, into the layout stream.
+                for c in host.contact_views() {
+                    let mut j = self.head("contactview");
+                    j.str("label", rest)
+                        .uint("id", c.id)
+                        .int("cached", c.cached)
+                        .int("countdown", c.countdown);
+                    match c.attitude {
+                        Some(a) => j.float("attitude", a),
+                        None => j.null("attitude"),
+                    };
+                    self.scene_dumps.push(j.finish());
+                }
+                // the contact list's entries in its order (PT82).
+                for e in host.contact_entries() {
+                    let mut j = self.head("contactentry");
+                    j.str("label", rest)
+                        .int("row", e.row)
+                        .int("kind", e.kind)
+                        .uint("id", e.id)
+                        .float("distance", e.distance);
+                    self.scene_dumps.push(j.finish());
+                }
+            }
             "roomview" => {
                 // `DoRoomView(label)` (PT4): the camera pool's active slot
                 // and the player ship's instance, into the layout stream.
@@ -1420,6 +1481,73 @@ mod tests {
         assert!(s.scene_dumps()[0].starts_with(
             r#"{"frame":2,"rec":"objview","label":"fight","bucket":7,"id":65,"arch":9,"pos":["#
         ));
+    }
+
+    /// `contactview` writes one record per ship the host lists (PT82):
+    /// its cached attitude class and countdown, and its attitude now, or
+    /// null when that failed; then one per contact list entry, in order.
+    #[test]
+    fn a_contact_view_writes_each_ship() {
+        struct Ships;
+        impl OracleHost for Ships {
+            fn contact_views(&mut self) -> Vec<ContactView> {
+                vec![
+                    ContactView {
+                        id: 0x41,
+                        cached: -1,
+                        countdown: 3,
+                        attitude: Some(-1.0),
+                    },
+                    ContactView {
+                        id: 0x42,
+                        cached: 0,
+                        countdown: -1,
+                        attitude: None,
+                    },
+                ]
+            }
+            fn contact_entries(&mut self) -> Vec<ContactEntryView> {
+                vec![ContactEntryView {
+                    row: 0,
+                    kind: 2,
+                    id: 0x41,
+                    distance: 1.5,
+                }]
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let mut s = OracleScript::start(
+            "contactview scan
+wait 1
+",
+            "s",
+            "o",
+        );
+        assert!(s.upcoming("contactview"));
+        s.frame_tick(&mut Ships);
+        assert_eq!(
+            s.scene_dumps(),
+            [
+                r#"{"frame":1,"rec":"contactview","label":"scan","id":65,"cached":-1,"countdown":3,"attitude":"bf800000"}"#,
+                r#"{"frame":1,"rec":"contactview","label":"scan","id":66,"cached":0,"countdown":-1,"attitude":null}"#,
+                r#"{"frame":1,"rec":"contactentry","label":"scan","row":0,"kind":2,"id":65,"distance":"3fc00000"}"#,
+            ]
+        );
     }
 
     /// `roomview` writes the camera pool's active slot and the ship's

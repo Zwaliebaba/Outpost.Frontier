@@ -70,7 +70,7 @@ use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
 use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
-use crate::loading_screen::LoadingScreen;
+use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
 use crate::login::{self, LoginSettings};
 use crate::neuronet::mission_message;
 use crate::nn_preferences::PreferencesContext;
@@ -191,6 +191,30 @@ pub trait Interface {
     fn draw_logo(&mut self) {}
     /// `Image::Release` of the logo.
     fn release_logo(&mut self) {}
+    /// `f` on the UI manager beside the engine's loading frame for an
+    /// interface held out of the engine (the intro menu's update, whose
+    /// loading screen draws from inside it); without an engine the frame
+    /// presents nothing. Nothing without a UI manager.
+    fn with_ui_for_loading(&mut self, f: &mut dyn FnMut(&mut Ui, &mut PresentLoading<'_>)) {
+        if let Some(ui) = self.ui() {
+            f(ui, &mut |_, _| false);
+        }
+    }
+    /// `LoadingScreenSetImage`'s load: the loading screen's picture `name`
+    /// under the data root's directory `dir`; whether it loaded. None
+    /// without an engine.
+    fn load_loading_image(&mut self, _dir: &[u8], _name: &[u8]) -> bool {
+        false
+    }
+    /// `LoadingScreenReleaseImage`'s release of the loading screen's
+    /// picture.
+    fn release_loading_image(&mut self) {}
+    /// `InitializeEngine`'s startup picture: `frames` frames of the picture
+    /// `name` under the data root's directory `dir`, when it loads; the
+    /// frames presented. None without an engine.
+    fn present_startup_picture(&mut self, _dir: &[u8], _name: &[u8], _frames: usize) -> usize {
+        0
+    }
     /// `LoadingScreen::Update`'s frame, begun, drawn and presented now,
     /// inside a load ([`neuron_client::engine::loading_frame`]). Nothing
     /// without an engine.
@@ -358,6 +382,22 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     fn release_logo(&mut self) {
         self.release_screen_image();
     }
+    fn with_ui_for_loading(&mut self, f: &mut dyn FnMut(&mut Ui, &mut PresentLoading<'_>)) {
+        let _ = self.with_ui_taken(|ui, engine| {
+            f(ui, &mut |ui, frame| {
+                engine.present_loading_frame_in(Some(ui), frame).presented
+            });
+        });
+    }
+    fn load_loading_image(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        Engine::load_loading_image(self, dir, name)
+    }
+    fn release_loading_image(&mut self) {
+        Engine::release_loading_image(self);
+    }
+    fn present_startup_picture(&mut self, dir: &[u8], name: &[u8], frames: usize) -> usize {
+        Engine::present_startup_picture(self, dir, name, frames)
+    }
     fn present_loading_frame(
         &mut self,
         frame: neuron_client::engine::loading_frame::LoadingFrame<'_>,
@@ -404,6 +444,14 @@ pub type UiSoundInstances<'f> =
 
 /// `kGameOptInverseMouse`.
 const OPT_INVERSE_MOUSE: u32 = 0x17;
+
+/// A failed connect's or login's error box (`NnErrorRunModal`'s ids) and
+/// whether a frame has opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingError {
+    pub ids: u32,
+    pub opened: bool,
+}
 
 /// Everything of the client but its interface.
 pub struct ClientCore<'a, C: Clock> {
@@ -532,6 +580,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// entered a state (`MenuStateDriverUpdate`'s early return before
     /// `BeginClientRenderFrame`), so nothing is drawn or presented.
     pub skip_frame_draw: bool,
+    /// A failed connect's or login's error box (`NnErrorRunModal(ids, true,
+    /// nullptr)`), whose modal frames run in place of the client's frame
+    /// until it closes; then the connection is shut down
+    /// ([`ClientContext::modal_frame`]).
+    pub pending_error: Option<PendingError>,
     /// The state's update ran the client's sound tick this frame
     /// (`TickClientSoundMixer` in `MenuStateDriverUpdate`): the engine's
     /// frame after it leaves the sounds ([`Interface::tick_sound_mixer`]).
@@ -606,7 +659,6 @@ pub struct ClientCore<'a, C: Clock> {
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
     /// the menu's driver.
-    loading_requested: bool,
     /// The server's identity: a new number for every server started.
     server_count: u64,
     /// The server whose CRT state the client's generators share
@@ -728,6 +780,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ui_sound_table: crate::ui_sounds::UiSoundTable::default(),
                 space_perf_due: false,
                 skip_frame_draw: false,
+                pending_error: None,
                 sounds_ticked: false,
                 hud_ini: None,
                 intro_config: crate::intro::config::IntroConfigState::default(),
@@ -752,7 +805,6 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 menu_column: None,
                 load_game_page: None,
                 options_page: None,
-                loading_requested: false,
                 server_count: 0,
                 rand_linked: None,
                 iclient_log: None,
@@ -1014,6 +1066,7 @@ impl<C: Clock> ClientCore<'_, C> {
                 nn_screen_up: self.nn_screen_up,
                 in_transition: self.location.in_transition,
                 docked,
+                navmap_requested: self.panel_sources.navmap_request.is_some(),
             },
         );
         let base_id = self.location.current_base;
@@ -1128,6 +1181,30 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        // The repair window reads the player's state each frame.
+        let repair = match (self.link.as_ref(), self.session.as_deref()) {
+            (Some(link), Some(session)) => {
+                let player = &link.receiver.player;
+                let selected = link.receiver.login.selected.as_ref();
+                crate::neuronet::repair::repair_input(
+                    session.world_ref().data(),
+                    self.location.market(base_id),
+                    base_id,
+                    player.ship_arch,
+                    player.credits,
+                    selected.map_or(0.0, |r| r.hull_status),
+                    selected.map_or(&[][..], |r| &r.collision_groups),
+                    &player.equipment,
+                    (player.equip_generation, player.collision_generation),
+                )
+            }
+            _ => crate::neuronet::repair::RepairInput {
+                docked,
+                ..crate::neuronet::repair::RepairInput::default()
+            },
+        };
+        crate::neuronet::repair::refresh_input(ui, &repair);
+        self.panel_inputs.borrow_mut().repair = repair;
         // In space, the ship's target's id for the map's blink.
         self.panel_inputs.borrow_mut().navmap.target_id = if docked {
             0
@@ -1221,8 +1298,8 @@ impl<C: Clock> ClientCore<'_, C> {
     /// `ConnectToServer` in single player: `StartServer` (the connection
     /// shut down, the in-process server started, whose start-up calls the
     /// client's `Startup`), then `CLoginMgr::Connect(true)`; the connection
-    /// shut down again when either fails. The error boxes of a failed
-    /// connect are not shown (D1109).
+    /// shut down again when either fails, after the failed connect's error
+    /// box ([`login::connect_error_ids`], [`Self::fail_with_box`]).
     fn connect_to_server(&mut self) -> bool {
         self.shutdown_server_connection();
         self.multiplayer = false;
@@ -1251,15 +1328,31 @@ impl<C: Clock> ClientCore<'_, C> {
         receiver.startup(STARTUP.0, STARTUP.1);
         self.session = Some(session);
         let link = self.link.insert(ClientLink::new(client, receiver));
-        if login::connect(link, self.session.as_deref_mut(), &mut *self.now) == 1 {
+        let result = login::connect(link, self.session.as_deref_mut(), &mut *self.now);
+        if result == 1 {
             return true;
         }
-        self.shutdown_server_connection();
+        let dropped = link.receiver.login.server_disconnected;
+        self.fail_with_box(login::connect_error_ids(result, dropped));
         false
     }
 
-    /// `LoginToServer` in single player; the connection shut down when it
-    /// fails (its error boxes are not shown, D1109). The difficulty it asks
+    /// The failure's end (`NnErrorRunModal(ids, true, nullptr)`, then
+    /// `ShutdownServerConnection`): with a box, the box is opened by the
+    /// next frame and the connection shut down once it has closed; without
+    /// one, the connection is shut down now.
+    fn fail_with_box(&mut self, ids: Option<u32>) {
+        match ids {
+            Some(ids) => {
+                self.pending_error = Some(PendingError { ids, opened: false });
+            }
+            None => self.shutdown_server_connection(),
+        }
+    }
+
+    /// `LoginToServer` in single player: nothing without a server; the
+    /// connection shut down when it fails, after the login's error box
+    /// ([`login::login_error_ids`]). The difficulty it asks
     /// of the server (`ReqDifficultyScale`) is the applied
     /// `DIFFICULTY_SCALE` (`GetPerfOptionSlot(6)`, 0 before it was ever
     /// applied); the C++'s `+G`, which asks 0, has no port.
@@ -1268,11 +1361,21 @@ impl<C: Clock> ClientCore<'_, C> {
         let Some(link) = self.link.as_mut() else {
             return false;
         };
+        if self.session.is_none() {
+            return false;
+        }
         let settings = LoginSettings::single_player(difficulty);
-        if login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now) {
+        let result =
+            login::login_to_server(link, self.session.as_deref_mut(), &settings, &mut *self.now);
+        if result == 1 {
             return true;
         }
-        self.shutdown_server_connection();
+        let ids = login::login_error_ids(
+            result,
+            link.receiver.login.login_status,
+            link.receiver.login.server_disconnected,
+        );
+        self.fail_with_box(ids);
         false
     }
 
@@ -1429,20 +1532,16 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// The Load Game page's call into the client after the interface
-    /// update its `Update` ran in: the started loading screen
-    /// (`G_LoadingScreenStarted`). (Delete Game's is a request,
+    /// update its `Update` ran in: whether it started the loading screen
+    /// (`LoadingScreenSetClear(1)`, `LoadingScreenStart`), whose start the
+    /// caller then runs with its frame. (Delete Game's is a request,
     /// [`ClientRequest::FinishDelete`].)
-    fn serve_load_game_page(&mut self, ui: &mut Ui) {
+    fn serve_load_game_page(&mut self, ui: &mut Ui) -> bool {
         let Some(page) = self.load_game_page else {
-            return;
+            return false;
         };
-        let Some(p) = ui.widget_mut::<PageCharacterSelectSingle>(page) else {
-            return;
-        };
-        if std::mem::take(&mut p.loading_screen_started) {
-            self.loading_screen.clear = true;
-            self.loading_screen.started = true;
-        }
+        ui.widget_mut::<PageCharacterSelectSingle>(page)
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started))
     }
 
     /// The windows' requests a step of the client's own queued (the base's
@@ -1459,6 +1558,7 @@ impl<C: Clock> ClientCore<'_, C> {
     pub(crate) fn request_parts(&mut self) -> RequestParts<'_> {
         RequestParts {
             link: &mut self.link,
+            knowledge_map: self.knowledge_map.as_ref(),
             session: &mut self.session,
             now: &mut *self.now,
             nn_screen_up: &mut self.nn_screen_up,
@@ -1480,6 +1580,7 @@ impl<C: Clock> ClientCore<'_, C> {
             rand: &mut self.location_parts.rand,
             ship_packages: &mut self.ship_packages,
             panel_inputs: &self.panel_inputs,
+            panel_sources: &mut self.panel_sources,
         }
     }
 }
@@ -1489,7 +1590,7 @@ impl<C: Clock> ClientCore<'_, C> {
 /// [`RequestParts::serve`] when the call that ran the window returns (the
 /// input router's dispatch, the oracle's line, a top-level window's
 /// update). The rows the channel serves add their requests here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ClientRequest {
     /// `NN_LoadSave`'s save (`IServer::SaveGame(id, name, connection)`,
     /// an empty id for a new save), then its `RefreshSaveList`.
@@ -1522,11 +1623,29 @@ pub enum ClientRequest {
     /// ([`crate::neuronet::inventory::set_ship_package`]) in the frame's
     /// model step.
     ShipPackage { window: NodeId, good_id: u32 },
+    /// The repair window's `DoRepair`: the order's server calls over the
+    /// player's lists ([`crate::neuronet::repair::repair_messages`]).
+    Repair(crate::neuronet::repair::RepairOrder),
+    /// An inventory window's card texts for an archetype in ship or item
+    /// mode (`ShowInfoCard`'s reads of the archetype, the good, its stats
+    /// and a commodity's trade report over the visit map), handed back
+    /// ([`crate::neuronet::inventory::set_card_texts`]).
+    InfoCardTexts {
+        window: NodeId,
+        arch: u32,
+        ship: bool,
+    },
     /// The ship trader's buy (`NavBarOpenDealer(index)`): the ship dealer
     /// opened with the base market's `index`-th ship package
     /// ([`crate::base::nav_services::open_ship_dealer`]) over the
     /// inventory's input.
     OpenShipDealer(i32),
+    /// The navigation bar's ship dealer tab (`NavBar`, button type 7):
+    /// `WinFactoryCreate("NN_ShipTrader")`, whose `Create` reads the
+    /// client's state, made with the window's input
+    /// ([`crate::neuronet::ship_trader::ship_trader_input`]) over the
+    /// inventory's input.
+    OpenShipTrader,
     /// `NN_LoadSave`'s load: `QueueLoadGameCharacter(id, auto_save)` and
     /// `FadeIn(true)`, which the client's frame takes after the interface's
     /// update.
@@ -1610,6 +1729,55 @@ pub enum ClientRequest {
     /// A sale of the player's selected item (`NN_Inventory::SellSelected`),
     /// which the client makes before its next interface update.
     DealerSell(crate::neuronet::inventory::DealerSell),
+    /// `NavMapRequestFocus(id, 0)`: the system named `id`, or the system of
+    /// the system object whose nickname hashes to `id`, becomes the
+    /// navigation map's pending focus (`G_NavMapRequestedSystem`).
+    NavMapRequestFocus(u32),
+    /// `FGfScriptSequence`'s info entry: the place its text names
+    /// (`KnowledgeMapLookupFmtStr`) becomes the navigation map's pending
+    /// focus (`NavMapRequestFocus(id, flags & 0x20)`: a zone with the
+    /// flag, else a system or a system object).
+    NavMapFocusText(game_sim::protocol::fmtstr::FmtStr),
+    /// The navigation map's `InitialShow` opened on this system (0: the map
+    /// closed), which consumes a request for it.
+    NavMapShows(u32),
+    /// The navigation map's base list (`BuildBaseList`): every visited
+    /// system's visited bases with a listed name, read from the system
+    /// files and handed to the map ([`crate::neuronet::navmap::set_base_list`]).
+    NavMapBaseList(NodeId),
+    /// The navigation map's info card's goods (`NnHelpAppendBaseGoods`):
+    /// the base's market drawn and the sections handed to the map
+    /// ([`crate::neuronet::navmap::set_info_goods`]).
+    NavMapInfoGoods {
+        window: NodeId,
+        base_id: u32,
+        wanted: crate::neuronet::help::GoodsWanted,
+    },
+    /// The navigation map's set-waypoint tool:
+    /// `AddPlayerWaypointbaseline(pos, system, 0)`.
+    NavMapAddWaypoint {
+        pos: neuron_core::math::Vector,
+        system: u32,
+    },
+    /// The clear-waypoint tool: `RemovePlayerWaypointbaseline(index)`.
+    NavMapRemoveWaypoint(i32),
+    /// The "clear all" button: `ResetPlayerWaypointsbaseline`.
+    NavMapResetWaypoints,
+    /// The best-path tool: `RequestBestPathbaseline(from, to, tag,
+    /// system)`, the tail tag set and the 0x34-byte request (the spawn
+    /// system, 2, `from`, the player's system, `to`, `system`) sent as
+    /// `RequestBestPath`.
+    NavMapRequestBestPath {
+        from: neuron_core::math::Vector,
+        to: neuron_core::math::Vector,
+        tag: u32,
+        system: u32,
+        player_system: u32,
+    },
+    /// The inventory's trade-route button: `NN_CommodityByBase` made with
+    /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
+    /// the universe's bases, their markets and the player's visit map).
+    OpenCommodityByBase(u32),
     /// The own inventory window's jettison (`JettisonSelected`, the
     /// panel's accept): `JettisonCargo(item, count)` from the player's ship
     /// when the client has it, and the "cargo_jettisoned" voice
@@ -1645,6 +1813,8 @@ pub type ServeFx<'a> =
 /// route, the oracle's script host).
 pub struct RequestParts<'p> {
     pub link: &'p mut Option<ClientLink<LocalClientEnd>>,
+    /// The KnowledgeMap (`G_KnowledgeMap`), once made.
+    pub knowledge_map: Option<&'p crate::neuronet::knowledge_map::KnowledgeMap>,
     pub session: &'p mut Option<Box<dyn Session>>,
     pub now: &'p mut dyn FnMut() -> f64,
     /// `G_bNnScreenUp`.
@@ -1694,6 +1864,24 @@ pub struct RequestParts<'p> {
     pub ship_packages: &'p mut Vec<(NodeId, u32)>,
     /// The panels' inputs (the ship dealer's open reads the inventory's).
     pub panel_inputs: &'p RefCell<crate::neuronet::PanelInputs>,
+    /// The panels' sources: the navigation map's focus request and the
+    /// system it shows.
+    pub panel_sources: &'p mut crate::neuronet::panel_sources::PanelSources,
+}
+
+/// `NavMapRequestFocus(id, 1)`'s walk of every system's zone list
+/// (`Universe::GetFirstSystem` on, `ISystem::GetZones`): the first zone
+/// whose id is `id` gives its system and position; `None` for none.
+fn navmap_zone_focus(
+    universe: &game_sim::data::universe::Universe,
+    id: u32,
+) -> Option<(u32, Option<[f32; 3]>)> {
+    universe.systems.keys().find_map(|&system| {
+        universe
+            .system_zones(system)
+            .find(|z| z.nickname == id)
+            .map(|z| (system, Some([z.pos.x, z.pos.y, z.pos.z])))
+    })
 }
 
 impl RequestParts<'_> {
@@ -1774,6 +1962,157 @@ impl RequestParts<'_> {
     }
 
     /// The player's ship (`GetPlayerObjRW`) in the session's world.
+    /// `NavMapRequestFocus(id, 0)`'s search: a system with the id, else the
+    /// first system (in the universe's order) with an `[Object]` whose
+    /// nickname hashes to it, with the object's position for the map's
+    /// zoom (`G_NavMapRequestedPos`; a system has none); `None` for neither
+    /// or without the data.
+    fn navmap_focus_system(&self, id: u32) -> Option<(u32, Option<[f32; 3]>)> {
+        let world = self.session.as_deref()?.world_ref();
+        let data = world.data();
+        if data.universe.systems.contains_key(&id) {
+            return Some((id, None));
+        }
+        let source = world.data_source()?;
+        data.universe.systems.iter().find_map(|(&system, sys)| {
+            data.universe
+                .system_objects(
+                    source,
+                    sys,
+                    &data.strings,
+                    &mut game_sim::data::Reports::default(),
+                )
+                .iter()
+                .find(|o| neuron_core::id::create_id(&o.nickname) == id)
+                .map(|o| (system, Some([o.pos.x, o.pos.y, o.pos.z])))
+        })
+    }
+
+    /// `KnowledgeMapLookupFmtStr(text)` and, when it names a place,
+    /// `NavMapRequestFocus(id, flags & 0x20)`: a zone's system and position
+    /// with the flag ([`Self::navmap_zone_focus`]), else
+    /// [`Self::navmap_focus_system`]'s. The lookup marks a text id it reads
+    /// known in the player's visit map, each change sent to the server
+    /// (`SetPlayerVisitFlagsbaseline`'s notice). Nothing without the
+    /// KnowledgeMap or the server link.
+    fn navmap_focus_text(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        let (Some(map), Some(link)) = (self.knowledge_map, self.link.as_mut()) else {
+            return;
+        };
+        let fmt_names = self.services.borrow().fmt_names.clone();
+        let mut notices = Vec::new();
+        let found = map.lookup(
+            text,
+            |tag, id| fmt_names.as_deref().and_then(|t| t.name_ids(tag, id)),
+            &mut link.receiver.player.visited,
+            &mut notices,
+        );
+        for data in notices {
+            link.send(ToServer::Common(
+                game_sim::protocol::CommonMessage::SetVisitedState(
+                    game_sim::protocol::common::SetVisitedState { data },
+                ),
+            ));
+        }
+        let Some((id, flags)) = found else {
+            return;
+        };
+        let focus = if flags & 0x20 != 0 {
+            self.navmap_zone_focus(id)
+        } else {
+            self.navmap_focus_system(id)
+        };
+        if let Some((system, pos)) = focus {
+            self.panel_sources.navmap_request = Some(system);
+            self.panel_sources.navmap_request_pos = pos;
+        }
+    }
+
+    /// `NavMapRequestFocus(id, 1)`'s search: the first system (in the
+    /// universe's order) with a zone whose id is `id`, with the zone's
+    /// position; `None` for none or without the data.
+    fn navmap_zone_focus(&self, id: u32) -> Option<(u32, Option<[f32; 3]>)> {
+        let data = self.session.as_deref()?.world_ref().data();
+        navmap_zone_focus(&data.universe, id)
+    }
+
+    /// `BuildBaseList`'s reads: each system in id order whose visit bit 0
+    /// is set (the visit map's flags joined to its own), its name, and its
+    /// `[Object]`s with a base, their visit map's flags joined to their
+    /// own; empty without the data.
+    fn navmap_base_list(&self, ui: &Ui) -> crate::neuronet::navmap::NavMapBaseList {
+        let Some(world) = self.session.as_deref().map(|s| s.world_ref()) else {
+            return crate::neuronet::navmap::NavMapBaseList::default();
+        };
+        let data = world.data();
+        let source = world.data_source();
+        let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+        let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+        let catalogs = ui.catalogs.clone();
+        let name = |ids: i32| {
+            crate::neuronet::arrival_text::ids_text(
+                catalogs.as_deref(),
+                ids.cast_unsigned(),
+                0x1000,
+            )
+        };
+        let systems: Vec<crate::neuronet::navmap::BaseListSystem> = data
+            .universe
+            .systems
+            .iter()
+            .filter(|(id, sys)| (flags(**id) | sys.visit) & 1 != 0)
+            .map(|(&id, sys)| crate::neuronet::navmap::BaseListSystem {
+                id,
+                name: name(sys.strid_name),
+                bases: source.map_or_else(Vec::new, |source| {
+                    data.universe
+                        .system_objects(
+                            source,
+                            sys,
+                            &data.strings,
+                            &mut game_sim::data::Reports::default(),
+                        )
+                        .into_iter()
+                        .filter(|o| o.base != 0)
+                        .map(|o| {
+                            let visit = flags(neuron_core::id::create_id(&o.nickname)) | o.visit;
+                            ([o.pos.x, o.pos.y, o.pos.z], o.ids_name, visit)
+                        })
+                        .collect()
+                }),
+            })
+            .collect();
+        crate::neuronet::navmap::build_base_list(&systems, &name)
+    }
+
+    /// `NN_CommodityByBase::Create(arch_id)`: the commodity's name ids and
+    /// rows over the universe's bases ([`crate::neuronet::commodity_by_base::build_rows`],
+    /// the base's known by the player's visit map), docked when the player
+    /// is at a base. Nothing without the game data.
+    fn open_commodity_by_base(&mut self, ui: &mut Ui, arch_id: u32) {
+        let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+            return;
+        };
+        let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+        let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+        let input = crate::neuronet::commodity_by_base::CommodityByBaseInput {
+            arch_id,
+            equipment_name_ids: data
+                .archetypes
+                .equipment
+                .get(&arch_id)
+                .map(|e| e.root.ids_name),
+            table: crate::neuronet::commodity_by_base::build_rows(
+                data,
+                ui.catalogs.as_deref(),
+                arch_id,
+                &flags,
+            ),
+            docked: self.panel_inputs.borrow().inventory.market.is_some(),
+        };
+        let _ = crate::neuronet::commodity_by_base::open(ui, input);
+    }
+
     fn player_ship(&self) -> Option<game_sim::object::ObjHandle> {
         let link = self.link.as_ref()?;
         link.receiver
@@ -1877,6 +2216,20 @@ impl RequestParts<'_> {
             ClientRequest::DealerSell(sell) => {
                 self.services.borrow_mut().dealer_sells.push(sell);
             }
+            ClientRequest::NavMapRequestFocus(id) => {
+                if let Some((system, pos)) = self.navmap_focus_system(id) {
+                    self.panel_sources.navmap_request = Some(system);
+                    self.panel_sources.navmap_request_pos = pos;
+                }
+            }
+            ClientRequest::NavMapFocusText(ref text) => self.navmap_focus_text(text),
+            ClientRequest::NavMapShows(system) => {
+                self.panel_sources.navmap_shown = (system != 0).then_some(system);
+                if system != 0 && self.panel_sources.navmap_request == Some(system) {
+                    self.panel_sources.navmap_request = None;
+                    self.panel_sources.navmap_request_pos = None;
+                }
+            }
             ClientRequest::Jettison { item_id, count } => {
                 if let Some(link) = self.link.as_mut() {
                     let character = link.receiver.player.character_id;
@@ -1924,6 +2277,25 @@ impl RequestParts<'_> {
                 self.nn_voice_requests
                     .push((neuron_core::id::create_id(b"ship_purchase_complete"), false));
             }
+            ClientRequest::Repair(order) => {
+                if let Some(link) = self.link.as_mut() {
+                    let groups = link
+                        .receiver
+                        .login
+                        .selected
+                        .as_ref()
+                        .map(|r| r.collision_groups.clone())
+                        .unwrap_or_default();
+                    let messages = crate::neuronet::repair::repair_messages(
+                        &order,
+                        &groups,
+                        &link.receiver.player.equipment,
+                    );
+                    for message in messages {
+                        link.send(ToServer::Client(message));
+                    }
+                }
+            }
             ClientRequest::NnVoice(voice) => self.nn_voice_requests.push((voice, false)),
             ClientRequest::RequestRankRefresh => {
                 if let Some(link) = self.link.as_mut() {
@@ -1934,6 +2306,43 @@ impl RequestParts<'_> {
             ClientRequest::RequestPlayerStats => {
                 if let Some(link) = self.link.as_mut() {
                     link.send(crate::neuronet::player_info::stats_request());
+                }
+            }
+            ClientRequest::NavMapAddWaypoint { pos, system } => {
+                if let Some(link) = self.link.as_mut() {
+                    let _ = link.receiver.player.waypoints.add(pos, system, 0);
+                }
+            }
+            ClientRequest::NavMapRemoveWaypoint(index) => {
+                if let Some(link) = self.link.as_mut() {
+                    link.receiver.player.waypoints.remove(index);
+                }
+            }
+            ClientRequest::NavMapResetWaypoints => {
+                if let Some(link) = self.link.as_mut() {
+                    let _ = link.receiver.player.waypoints.reset();
+                }
+            }
+            ClientRequest::NavMapRequestBestPath {
+                from,
+                to,
+                tag,
+                system,
+                player_system,
+            } => {
+                if let Some(link) = self.link.as_mut() {
+                    link.receiver.player.waypoints.tail_tag = tag;
+                    let spawn = link
+                        .receiver
+                        .login
+                        .char_select
+                        .as_ref()
+                        .map_or(u32::MAX, |c| c.rep_instance);
+                    let data =
+                        crate::best_path::best_path_request(spawn, from, player_system, to, system);
+                    link.send(ToServer::Common(CommonMessage::RequestBestPath(
+                        game_sim::protocol::common::RequestBestPath { data },
+                    )));
                 }
             }
             ClientRequest::SetPlayerVisitFlags(id, flags) => {
@@ -2074,9 +2483,35 @@ impl RequestParts<'_> {
             ClientRequest::ShipPackage { window, good_id } => {
                 self.ship_packages.push((window, good_id));
             }
+            ClientRequest::OpenCommodityByBase(arch_id) => self.open_commodity_by_base(ui, arch_id),
+            ClientRequest::InfoCardTexts { window, arch, ship } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let visited = self.link.as_ref().map(|l| &l.receiver.player.visited);
+                let flags = |id: u32| visited.and_then(|v| v.get(&id).copied()).unwrap_or(0);
+                let texts = crate::neuronet::inventory::card_texts_of(
+                    data,
+                    ui.catalogs.as_deref(),
+                    &flags,
+                    arch,
+                    ship,
+                );
+                crate::neuronet::inventory::set_card_texts(ui, window, arch, ship, texts);
+            }
             ClientRequest::OpenShipDealer(index) => {
                 let input = self.panel_inputs.borrow().inventory.clone();
                 crate::base::nav_services::open_ship_dealer(ui, index, &input);
+            }
+            ClientRequest::OpenShipTrader => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let input = crate::neuronet::ship_trader::ship_trader_input(
+                    data,
+                    &self.panel_inputs.borrow().inventory,
+                );
+                let _ = crate::neuronet::ship_trader::open(ui, input);
             }
             ClientRequest::HelpGoods {
                 window,
@@ -2095,6 +2530,28 @@ impl RequestParts<'_> {
                 };
                 let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
                 crate::neuronet::help::set_goods(ui, window, sections);
+            }
+            ClientRequest::NavMapBaseList(window) => {
+                let list = self.navmap_base_list(ui);
+                crate::neuronet::navmap::set_base_list(ui, window, list);
+            }
+            ClientRequest::NavMapInfoGoods {
+                window,
+                base_id,
+                wanted,
+            } => {
+                let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+                    return;
+                };
+                let rand = &mut *self.rand;
+                let market =
+                    crate::neuronet::market::client_market(data, base_id, &mut || rand.rand());
+                let catalogs = ui.catalogs.clone();
+                let name = |ids: u32| {
+                    crate::neuronet::arrival_text::ids_text(catalogs.as_deref(), ids, 0x40)
+                };
+                let sections = crate::neuronet::help::base_goods(data, &market, wanted, &name);
+                crate::neuronet::navmap::set_info_goods(ui, window, sections);
             }
             ClientRequest::LoadSaveSave {
                 character_id,
@@ -2471,15 +2928,6 @@ impl<C: Clock> ClientCore<'_, C> {
             self.nn_arrival_text = events.gf_script.arrival_text;
         }
     }
-
-    /// The loading screen's start, which the menu asked for, handed to the
-    /// interface.
-    fn sync_loading_screen(&mut self, ui: &mut Ui) {
-        if std::mem::take(&mut self.loading_requested) {
-            let started = self.loading_screen.started;
-            self.loading_screen.set_started(ui, started);
-        }
-    }
 }
 
 impl<C: Clock> MenuHost for ClientCore<'_, C> {
@@ -2488,8 +2936,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             run.script.note_screen("menu", state.cast_unsigned());
         }
     }
-    /// The loading screen's progress has nothing to show between loads.
-    fn refresh_loading_progress(&mut self) {}
+    /// `RefreshLoadingProgress` from inside the menu's update: the loading
+    /// screen's `Refresh`, its frame drawn there.
+    fn refresh_loading_progress(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>) {
+        let now = (self.now)();
+        self.loading_screen
+            .refresh(&mut LoadingCx { ui, present }, now);
+    }
     fn single_player(&self) -> bool {
         !self.multiplayer
     }
@@ -2616,12 +3069,12 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             r.location_id = 0;
         }
     }
-    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`; the
-    /// start's frame is not drawn from inside the menu's update (D1105).
-    fn start_loading_screen(&mut self) {
-        self.loading_screen.clear = true;
-        self.loading_screen.started = true;
-        self.loading_requested = true;
+    /// The menu's `LoadingScreenSetClear(1)` and `LoadingScreenStart`: the
+    /// start's frame drawn at once, from inside the menu's update.
+    fn start_loading_screen(&mut self, ui: &mut Ui, present: &mut PresentLoading<'_>) {
+        let now = (self.now)();
+        self.loading_screen
+            .start(&mut LoadingCx { ui, present }, now);
     }
     fn intro_mode_latch(&self) -> i32 {
         self.intro_mode_latch
@@ -2662,10 +3115,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.base_id)
     }
-    /// `LoadingScreenCreateProgressBar` and `LoadingScreenSetClear(0)`
-    /// (the port sets no startup image to release).
+    /// `LoadingScreenCreateProgressBar`, `LoadingScreenReleaseImage` (the
+    /// engine's picture released after the menu's update,
+    /// [`LoadingScreen::finish_image_release`]) and
+    /// `LoadingScreenSetClear(0)`.
     fn first_settled_frame(&mut self, ui: &mut Ui) {
         self.loading_screen.create_progress_bar(ui);
+        self.loading_screen.release_image();
         self.loading_screen.clear = false;
     }
 }
@@ -3540,7 +3996,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
-    fn oracle_frame_tick(&mut self, space: Option<&mut space_state::SpaceApp>) {
+    fn oracle_frame_tick(&mut self, mut space: Option<&mut space_state::SpaceApp>) {
         if let Some(ui) = self.interface.ui() {
             self.core.sync_bar(ui);
         }
@@ -3559,6 +4015,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(session) = core.session.as_deref_mut() {
             run.mission
                 .extend(session.take_mission_trace(run.script.frame()));
+        }
+        // The bolts the last frame made, at that frame (`OracleOnBoltFired`
+        // writes each as it is made); the first tick in space starts the
+        // keeping.
+        if let Some(app) = space.as_deref_mut() {
+            run.effects.extend(crate::weapons_fx::take_bolt_lines(
+                &mut app.weapons,
+                run.script.frame(),
+            ));
         }
         // The fade as the earlier frames left it (`OracleFade`).
         let fade = &core.cinema.fade;
@@ -3646,11 +4111,22 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         } else {
             Vec::new()
         };
+        let (contact_views, contact_entries) = if run.script.upcoming("contactview") {
+            (
+                oracle_contact_views(core.link.as_ref(), core.session.as_deref()),
+                self.interface
+                    .ui()
+                    .map_or_else(Vec::new, |ui| oracle_contact_entries(ui)),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let server_tick_paused = core.clock.server_tick_paused();
         let out = run.out.clone();
         let oracle_frame = core.frame;
         let mut parts = RequestParts {
             link: &mut core.link,
+            knowledge_map: core.knowledge_map.as_ref(),
             session: &mut core.session,
             now: &mut *core.now,
             nn_screen_up: &mut core.nn_screen_up,
@@ -3672,6 +4148,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             rand: &mut core.location_parts.rand,
             ship_packages: &mut core.ship_packages,
             panel_inputs: &core.panel_inputs,
+            panel_sources: &mut core.panel_sources,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
             let mut serve = |ui: &mut Ui,
@@ -3695,6 +4172,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 serve: Some(&mut serve),
                 room_view: room_view.clone(),
                 obj_views: obj_views.clone(),
+                contact_views: contact_views.clone(),
+                contact_entries: contact_entries.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
             });
@@ -3800,6 +4279,47 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     }
     /// Multiplayer only (P6.1): the box is not shown.
     fn run_error_modal(&mut self, _ids: u32, _update_server: bool) {}
+    /// `NnErrorRunModal(ids, true, nullptr)`'s loop for a failed connect or
+    /// login (record 0009 point 5): the first frame opens the box; while it
+    /// is up each frame pumps the server ([`session::tick_modal_server`],
+    /// no elapsed time), updates the interface and draws it, with no state
+    /// update; once it has closed the connection is shut down
+    /// (`ShutdownServerConnection`) and the frame goes on.
+    fn modal_frame(&mut self, dt: f64) -> bool {
+        let Some(pending) = self.core.pending_error else {
+            return false;
+        };
+        if !pending.opened {
+            let opened = self
+                .interface
+                .ui()
+                .and_then(|ui| crate::neuronet::error::open(ui, pending.ids, None))
+                .is_some();
+            self.core.pending_error = opened.then_some(PendingError {
+                opened: true,
+                ..pending
+            });
+        }
+        let up = self.core.pending_error.is_some()
+            && self
+                .interface
+                .ui()
+                .is_some_and(|ui| crate::neuronet::error::find(ui).is_some());
+        if !up {
+            self.core.pending_error = None;
+            self.core.shutdown_server_connection();
+            return false;
+        }
+        let core = &mut self.core;
+        if let Some(link) = core.link.as_mut() {
+            session::tick_modal_server(core.session.as_deref_mut(), true, |s| {
+                link.deliver_all(Some(s.world()));
+            });
+        }
+        self.update_interface(dt);
+        self.core.skip_frame_draw = false;
+        true
+    }
     /// The server list (state 5) comes with multiplayer.
     fn server_select_active(&self) -> bool {
         false
@@ -3915,9 +4435,15 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
-        self.core.serve_load_game_page(ui);
+        let load_started = self.core.serve_load_game_page(ui);
         self.core.serve_in_game_preferences(ui);
         self.core.preferences_window = ui.find_by_name(PREFERENCES_NAME).is_some();
+        // The page's `LoadingScreenStart`: its frame drawn as the update
+        // returns.
+        if load_started {
+            let now = (self.core.now)();
+            self.core.loading_screen.start(&mut self.interface, now);
+        }
         // The HUD's commands the interface's keys and clicks gave.
         self.apply_hud_commands();
         // `HUD_Receiver::Update`'s comm slots.
@@ -4266,13 +4792,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     /// viewport, the frame's `FadeOverlay`).
     fn update(&mut self, cx: &mut ClientContext<'_, I, C>, dt: f32) -> i32 {
         let ClientContext { interface, core } = &mut *cx;
-        let Some(ui) = interface.ui() else {
+        // The driver's loading screen draws its frames from inside it, in
+        // the interface it holds.
+        let mut code = None;
+        let nav = &mut self.nav;
+        interface.with_ui_for_loading(&mut |ui, present| {
+            code = Some(nav.driver_update(ui, &mut *core, present));
+        });
+        let Some(code) = code else {
             return 0;
         };
-        let code = self.nav.driver_update(ui, core);
         core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
-        core.sync_loading_screen(ui);
+        cx.core
+            .loading_screen
+            .finish_image_release(&mut cx.interface);
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }
@@ -4717,6 +5251,21 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut *core.now,
             &mut |now| loading_screen.refresh(interface, now),
         );
+        // PT81 (owner, 2026-12-16; D1442): the player's saved Turn
+        // Sensitivity on the launched ship's behaviour manager. The
+        // reference applies the option only when it changes, so each launch
+        // flies at the manager's default 0.75 until then.
+        if let (Some(value), Some(session)) = (
+            core.preferences.perf.saved_turn_sensitivity(),
+            core.session.as_deref_mut(),
+        ) && let Some(ship) = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+        {
+            session.world().set_turn_sensitivity(ship, value);
+        }
         // The entry's file records: `GateTunnelIniLoad`'s `gatetunnel` (each
         // entry loads the tunnels), then each asteroid field's and nebula's
         // file in the system file's order.
@@ -4983,16 +5532,17 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             && let Some(session) = core.session.as_deref_mut()
         {
             let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
-            let mut lines = Vec::new();
+            // The bolts made earlier in this frame come before the command's.
+            let mut lines = crate::weapons_fx::take_bolt_lines(&mut app.weapons, at);
             interface.with_fx(&mut |fx| {
-                lines = space_state::oracle_fire(
+                lines.extend(space_state::oracle_fire(
                     app,
                     link,
                     session,
                     space_state::WeaponsFrame { options, fx },
                     distance,
                     at,
-                );
+                ));
             });
             if let Some(run) = core.oracle.as_mut() {
                 run.effects.extend(lines);
@@ -5332,6 +5882,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 mouse_flight_unlocked: app.flight.is_unlocked(&frame),
                 mouse_flight_hold_reached: app.flight.hold_reached(),
                 camera_ship,
+                // The render below (`if watching && options`).
+                hud_renders: watching && options,
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
@@ -5477,9 +6029,23 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
             app.scene.record = core.oracle.is_some();
             app.scene.envmap_slot = core.preferences.perf.envmap_slot();
+            let fields = &mut core.entry_fields;
+            // The clouds' cut draws from the shared `rand` after the
+            // billboards', as `DrawCloudsPanels` follows `CliAsteroidTickFields`.
+            // The camera's cut as the draw begins (`update_scene` ends
+            // the draw pass, which lowers it).
+            let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+            let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
+                if in_tunnel {
+                    app.effects.billboard_fans.clear();
+                } else {
+                    space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::draw_clouds(app, models, cut, &mut rng);
+                }
             });
+            link.receiver.objects.rand = rng;
             // The port-only `playership` record of the space entry's
             // player ship creation.
             if let Some(note) = link.receiver.player.ship_note.take()
@@ -5518,6 +6084,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                             frame, camera, cut, dt,
                         ));
                 }
+                // `CliDynamicAsteroidUpdate`'s `dynast` (neb1 f364).
+                for note in std::mem::take(&mut app.dynast_notes) {
+                    run.layout
+                        .push(crate::oracle::environment::dynast_line(frame, &note));
+                    for place in &note.places {
+                        run.layout
+                            .push(crate::oracle::environment::dynplace_line(frame, place));
+                    }
+                }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout
                         .push(crate::oracle::environment::space_fields_line(
@@ -5529,6 +6104,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             } else {
                 app.nebula_update_note = None;
+                app.dynast_notes.clear();
                 app.fields_note = None;
             }
             // PT10: the danger scan's `musicscan` session record.
@@ -6431,6 +7007,21 @@ fn apply_camera_effects(
             }
             // The docking camera's `FadeOut`.
             crate::space_camera_script::ScriptEffect::FadeOut => cinema.fade.fade_out(),
+            // The docking approach's bars and cursor, unless the bars show.
+            crate::space_camera_script::ScriptEffect::DockingBars => {
+                if !cinema.letterbox.visible() {
+                    let opaque = cinema.fade.opaque();
+                    cinema.letterbox.set_target(
+                        1.0,
+                        crate::space_camera_script::LETTERBOX_SPEED,
+                        opaque,
+                    );
+                    *cursor_drawn = false;
+                    if let Some(ui) = ui.as_deref_mut() {
+                        ui.cursor_drawn = false;
+                    }
+                }
+            }
             crate::space_camera_script::ScriptEffect::Cinematic(_) => {}
         }
     }
@@ -6625,6 +7216,62 @@ fn oracle_room_view(
         ship,
         clocks,
     })
+}
+
+/// The oracle's `contactview` ships (PT82): the client's ship bucket in
+/// its order, each with its attitude cache's class and countdown as they
+/// stand (read without the call, which would count down) and its attitude
+/// towards the player's ship from the shared world.
+/// The `contactview` command's list entries (PT82): the HUD contact list's
+/// entries in its order, none without a list.
+fn oracle_contact_entries(ui: &Ui) -> Vec<crate::oracle::script::ContactEntryView> {
+    let list = ui
+        .find_by_name(crate::hud::contact_list::NAME)
+        .and_then(|id| ui.widget::<crate::hud::contact_list::HudContactList>(id));
+    list.map_or_else(Vec::new, |list| {
+        list.entries
+            .iter()
+            .zip(0..)
+            .map(|(e, row)| crate::oracle::script::ContactEntryView {
+                row,
+                kind: e.kind,
+                id: e.id,
+                distance: e.distance,
+            })
+            .collect()
+    })
+}
+
+fn oracle_contact_views(
+    link: Option<&ClientLink<LocalClientEnd>>,
+    session: Option<&dyn Session>,
+) -> Vec<crate::oracle::script::ContactView> {
+    use crate::objects::ClientObjectKind;
+    use game_sim::ai::world::AiWorld as _;
+    let (Some(link), Some(session)) = (link, session) else {
+        return Vec::new();
+    };
+    let world = session.world_ref();
+    let objects = &link.receiver.objects;
+    let player = objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    objects
+        .bucket(ClientObjectKind::Ship)
+        .map(|(key, o)| {
+            let (countdown, cached) = objects.attitude_cache.peek(key).unwrap_or((-1, 0));
+            let attitude = match (o.handle, player) {
+                (Some(h), Some(p)) => world.attitude(h, p),
+                _ => None,
+            };
+            crate::oracle::script::ContactView {
+                id: o.id,
+                cached,
+                countdown,
+                attitude,
+            }
+        })
+        .collect()
 }
 
 /// The oracle's `objview` objects (PT5): the client objects of buckets 7

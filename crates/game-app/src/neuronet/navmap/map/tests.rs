@@ -40,7 +40,7 @@ impl ControlMesh for TestMesh {
 }
 
 /// The loader's record of each load: the path and the material.
-type Loads = Rc<RefCell<Vec<(Vec<u8>, Vec<u8>)>>>;
+pub(in crate::neuronet::navmap) type Loads = Rc<RefCell<Vec<(Vec<u8>, Vec<u8>)>>>;
 
 /// Gives every path but the `missing` ones a mesh.
 struct Loader {
@@ -63,7 +63,7 @@ impl MeshLoader for Loader {
     }
 }
 
-fn ui_with(missing: &[&[u8]]) -> (Ui, Loads) {
+pub(in crate::neuronet::navmap) fn ui_with(missing: &[&[u8]]) -> (Ui, Loads) {
     let loads = Loads::default();
     let mut ui = Ui::new(Surface::new(1024, 768));
     ui.mesh_loader = Some(Box::new(Loader {
@@ -121,7 +121,7 @@ fn input() -> NavMapInput {
 fn the_system_view_makes_an_item_of_each_shown_solar() {
     let (mut ui, loads) = ui_with(&[]);
     let mut state = MapState::default();
-    state.build_system_items(&mut ui, &input());
+    state.build_system_items(&mut ui, &input(), false);
     let loaded: Vec<Vec<u8>> = loads.borrow().iter().map(|(p, _)| p.clone()).collect();
     let dir = SPACE_OBJECTS_DIR;
     assert_eq!(
@@ -152,11 +152,7 @@ fn the_system_view_makes_an_item_of_each_shown_solar() {
 fn a_hidden_system_has_no_items() {
     let (mut ui, _) = ui_with(&[]);
     let mut state = MapState::default();
-    let input = NavMapInput {
-        player_system_hidden: true,
-        ..input()
-    };
-    state.build_system_items(&mut ui, &input);
+    state.build_system_items(&mut ui, &input(), true);
     assert!(state.items.is_empty());
 }
 
@@ -166,8 +162,8 @@ fn a_hidden_system_has_no_items() {
 fn an_item_is_placed_in_the_frame_by_its_share_of_the_extents() {
     let (mut ui, _) = ui_with(&[]);
     let mut state = MapState::default();
-    state.build_system_items(&mut ui, &input());
-    state.place_items(&mut ui, &|_| 0);
+    state.build_system_items(&mut ui, &input(), false);
+    state.place_items(&mut ui, &|_| 0, false);
     let t = state.items[0].mesh.as_deref().unwrap().transform();
     // x: -0.234 + 0.75 * 0.468, y: -0.234 + 0.5 * 0.468.
     assert!((t.translation.x - 0.117).abs() < 1e-6, "{t:?}");
@@ -191,11 +187,11 @@ fn the_visit_map_shows_or_hides_an_object() {
     let mut state = MapState::default();
     let mut input = input();
     Rc::get_mut(input.system.as_mut().unwrap()).unwrap().objects[0].visit = 0;
-    state.build_system_items(&mut ui, &input);
+    state.build_system_items(&mut ui, &input, false);
     let planet = neuron_core::id::create_id(b"planet");
-    state.place_items(&mut ui, &|_| 0);
+    state.place_items(&mut ui, &|_| 0, false);
     assert!(!state.items[0].shown);
-    state.place_items(&mut ui, &|id| u8::from(id == planet));
+    state.place_items(&mut ui, &|id| u8::from(id == planet), false);
     assert!(state.items[0].shown);
     assert_eq!(state.items[0].visit, 1);
 }
@@ -212,7 +208,7 @@ fn the_players_marker_stands_at_the_base_and_is_pinned_at_the_edge() {
         base_position: Some(Vector::new(1000.0, 0.0, -2000.0)),
         ..PlayerPlace::default()
     };
-    state.add_player_marker(&mut ui, &input, &place, SYSTEM);
+    state.add_player_marker(&mut ui, &input, &place, 1, SYSTEM);
     let index = state.player_item.expect("the marker");
     assert_eq!(state.items[index].position, [1000.0, 0.0, -2000.0]);
     assert_eq!(state.items[index].heading, 0.0);
@@ -234,7 +230,7 @@ fn the_players_marker_stands_at_the_base_and_is_pinned_at_the_edge() {
     assert_eq!(digit.transform().rotation.m[0][0], 0.6);
 
     state.items[index].position[0] = 200_000.0;
-    state.place_items(&mut ui, &|_| 0);
+    state.place_items(&mut ui, &|_| 0, false);
     assert_eq!(state.items[index].position[0], EDGE);
     assert_eq!(state.items[index].heading, 0.0);
     assert_eq!(
@@ -288,18 +284,21 @@ fn the_waypoint_markers_follow_the_waypoints_and_the_best_path() {
             position: Vector::new(10.0, 0.0, 20.0),
             system: SYSTEM,
             system_name_ids: None,
+            object_id: 0,
         },
         NavMapWaypoint {
             auto_id: 5,
             position: Vector::new(10.0, 0.0, 20.0),
             system: SYSTEM,
             system_name_ids: None,
+            object_id: 0,
         },
         NavMapWaypoint {
             auto_id: 6,
             position: Vector::new(30.0, 0.0, 40.0),
             system: 99,
             system_name_ids: None,
+            object_id: 0,
         },
     ];
     input.route = Some(BestPath {
@@ -414,11 +413,12 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
         position: Vector::new(10.0, 0.0, 20.0),
         system: SYSTEM,
         system_name_ids: None,
+        object_id: 0,
     }];
-    state.build_system_items(&mut ui, &input);
-    state.add_player_marker(&mut ui, &input, &PlayerPlace::default(), SYSTEM);
+    state.build_system_items(&mut ui, &input, false);
+    state.add_player_marker(&mut ui, &input, &PlayerPlace::default(), 1, SYSTEM);
     state.refresh_waypoint_items(&mut ui, &input, SYSTEM);
-    state.place_items(&mut ui, &|_| 0);
+    state.place_items(&mut ui, &|_| 0, false);
     state.update_camera(&ui.camera);
 
     let mut host = Host::default();
@@ -476,4 +476,459 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     let mut no = NoMarkers(std::mem::take(&mut host));
     state.draw(&mut ui, &mut no, 0, 1, false, true, 0);
     assert_eq!(no.0.meshes.len(), 1);
+}
+
+fn universe() -> crate::neuronet::navmap::NavMapUniverse {
+    use crate::neuronet::navmap::{NavMapUniverse, NavMapUniverseSystem};
+    let system = |id: u32, pos: [f32; 2], connections: Vec<(u32, u32, u8)>| NavMapUniverseSystem {
+        id,
+        pos,
+        visit: 1,
+        ids_info: 0,
+        strid_name: 100 + i32::try_from(id).unwrap(),
+        hidden: false,
+        connections,
+    };
+    NavMapUniverse {
+        systems: vec![
+            // 1 and 2 join both ways; 1's gate to 3 is unvisited.
+            system(1, [7.5, 7.5], vec![(2, 0x10, 1), (3, 0x11, 0)]),
+            system(2, [15.0, 7.5], vec![(1, 0x20, 1)]),
+            system(3, [0.0, 0.0], vec![(1, 0x30, 0)]),
+        ],
+    }
+}
+
+/// `BuildUniverseItems` makes a star per system at its position scaled to
+/// the map, its radius 3000 plus the first `rand()`'s share; the jump
+/// links join the stars a visited connection joins, once, both ways, of
+/// kind 2 with both ends on the best path.
+#[test]
+fn the_universe_has_a_star_per_system_and_links_its_visited_connections() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState::default();
+    let universe = universe();
+    // The visit map: each system, then each connection object.
+    let visits = [0u8; 7];
+    let on_path = |system: u32| (system == 1 || system == 2, system == 1);
+    state.build_universe_items(&mut ui, &universe, &visits, &on_path);
+    assert_eq!(state.items.len(), 3);
+    assert!(
+        loads
+            .borrow()
+            .iter()
+            .all(|(path, _)| path.ends_with(b"SpaceObjects\\NAV_star.3db"))
+    );
+    let star = &state.items[0];
+    assert_eq!((star.kind, star.item_type, star.system), (0, 4, 1));
+    // rand() from seed 1 is 41: 41 * 2000 / 32768 = 2.
+    assert_eq!(star.size, 3002.0);
+    assert_eq!(star.rest_size, 3002.0);
+    let scale = f64::from(f32::from_bits(0x3d88_8889));
+    let x = (7.5 * scale * 200_000.0 - 100_000.0) as f32;
+    let scaled_y = (7.5 * scale) as f32;
+    let z = (f64::from(scaled_y) * 200_000.0 - 100_000.0 + 5000.0) as f32;
+    assert_eq!(star.position, [x, 0.0, z]);
+    assert_eq!(
+        (state.map_extent_x, state.map_extent_z, state.system_scale),
+        (112_000.0, 112_000.0, 1.0)
+    );
+    assert_eq!(
+        state.jump_links,
+        [universe::JumpLink {
+            from: 0,
+            to: 1,
+            both_ways: true,
+            kind: 2,
+        }]
+    );
+}
+
+/// A link on the player's waypoints but not the best path is kind 1, and
+/// one on neither is kind 0.
+#[test]
+fn a_jump_link_off_the_best_path_is_a_waypoint_link_or_a_plain_one() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let universe = universe();
+    state.build_universe_items(&mut ui, &universe, &[0; 7], &|s| (s == 1, s == 1 || s == 2));
+    assert_eq!(state.jump_links[0].kind, 1);
+    let mut state = MapState::default();
+    state.build_universe_items(&mut ui, &universe, &[0; 7], &|_| (false, false));
+    assert_eq!(state.jump_links[0].kind, 0);
+}
+
+/// A star the visit map has not seen and whose own visit is 0 is hidden
+/// and links nowhere.
+#[test]
+fn an_unvisited_star_is_hidden() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    let mut universe = universe();
+    universe.systems[1].visit = 0;
+    state.build_universe_items(&mut ui, &universe, &[0; 7], &|_| (false, false));
+    assert!(!state.items[1].shown);
+    assert!(state.jump_links.is_empty());
+    // The visit map's bit shows it again.
+    let mut state = MapState::default();
+    state.build_universe_items(&mut ui, &universe, &[0, 1, 0, 0, 0, 0, 0], &|_| {
+        (false, false)
+    });
+    assert!(state.items[1].shown);
+    assert_eq!(state.jump_links.len(), 1);
+}
+
+/// `AnimateItems` sizes a shown star by its phase's triangle wave and
+/// tints it by its variant.
+#[test]
+fn a_star_pulses_by_its_phase() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.build_universe_items(&mut ui, &universe(), &[0; 7], &|_| (false, false));
+    let star = &mut state.items[0];
+    star.pulse_phase = 0.25;
+    star.pulse_rate = 0.0;
+    star.variant = 0;
+    state.pulse_index = -1;
+    state.pulse_timer = 10.0;
+    state.animate_items(0.0);
+    let star = &state.items[0];
+    // The wave 0.5: 500 over the rest size; level 32, tint 223.
+    assert_eq!(star.size, star.rest_size + 500.0);
+    let f = star.mesh.as_deref().unwrap().user_floats().unwrap().get();
+    let tint = byte_to_unit(223);
+    assert_eq!(
+        [f[0], f[1], f[2], f[4]],
+        [1.0, tint, tint, byte_to_unit(0xff)]
+    );
+}
+
+/// The drag moves the pan by twice the cursor's move over the frame's
+/// pixels times half the zoomed frame, and stops at half the map.
+#[test]
+fn the_drag_pans_within_half_the_map() {
+    let mut state = MapState {
+        screen_rect_size: [400.0, 400.0, 0.0],
+        zoom_scale: 2.0,
+        ..MapState::default()
+    };
+    state.drag(100, -100);
+    // 100 * 2 / 400 = 0.5 of 0.468 / 4.
+    let step = (0.5 * f64::from((0.468f64 / 4.0) as f32)) as f32;
+    assert_eq!(state.pan_offset, [step, -step, 0.0]);
+    state.drag(100_000, 100_000);
+    assert_eq!(state.pan_offset, [0.234, 0.234, 0.0]);
+}
+
+fn shade_zone(
+    shape: game_sim::data::zone::ZoneShape,
+    population: bool,
+    path_label: bool,
+) -> game_sim::data::zone::Zone {
+    let mut z = game_sim::data::zone::Zone::new(SYSTEM);
+    z.shape = shape;
+    z.size = Vector::new(10_000.0, 20_000.0, 10_000.0);
+    z.visit = 1 | 4;
+    z.path_label = path_label;
+    if population {
+        z.population = vec![(7, 1.0)];
+    }
+    z
+}
+
+fn shade_input(
+    zones: Vec<game_sim::data::zone::Zone>,
+    feels: Vec<f32>,
+    mode: i32,
+    zone_filter: i32,
+) -> shading::ShadeInput {
+    let visits = vec![0; zones.len()];
+    shading::ShadeInput {
+        zones: Rc::new(crate::neuronet::navmap::NavMapZones {
+            system: SYSTEM,
+            zones,
+            tree: game_sim::data::spatial::SpatialPartition::Bsp(
+                game_sim::data::spatial::BspPartition::default(),
+            ),
+        }),
+        visits,
+        feels,
+        filter_mode: mode,
+        zone_filter,
+        mission_zones: Vec::new(),
+        show_all: false,
+        frame_time: 0.0,
+    }
+}
+
+/// The political filter shades a populated zone without a path label in
+/// its feeling's colour at full alpha: a sphere as a 16-point fan round its
+/// centre; the hostile sub-filter keeps only the hostile zones.
+#[test]
+fn the_political_filter_shades_the_populated_zones_by_feeling() {
+    use game_sim::data::zone::ZoneShape;
+    let mut state = MapState::default();
+    let zones = vec![
+        shade_zone(ZoneShape::Sphere, true, false),
+        shade_zone(ZoneShape::Sphere, true, true),
+        shade_zone(ZoneShape::Sphere, false, false),
+        shade_zone(ZoneShape::Sphere, true, false),
+    ];
+    let input = shade_input(zones, vec![-0.8, -0.8, -0.8, 0.0], 1, 1);
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 17, "one zone kept");
+    assert_eq!(state.shade.indices.len(), 48);
+    let red = 0xff1d_1dbfu32.to_le_bytes();
+    assert!(state.shade.vertices.iter().all(|&(_, c)| c == red));
+    assert_eq!(&state.shade.indices[..3], &[0, 1, 16]);
+    assert_eq!(&state.shade.indices[45..], &[15, 0, 16]);
+    // The same view within the second keeps the triangles.
+    assert!(!state.build_zone_shading(&input, 1, false));
+    // The "all" sub-filter keeps the neither-hostile-nor-friendly zone.
+    let input = shade_input(
+        vec![
+            shade_zone(ZoneShape::Sphere, true, false),
+            shade_zone(ZoneShape::Sphere, true, false),
+        ],
+        vec![-0.8, 0.0],
+        1,
+        0,
+    );
+    let mut state = MapState::default();
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 17);
+    assert!(state.shade.vertices.iter().all(|&(_, c)| c == [0xff; 4]));
+}
+
+/// The mineable filter shades the zones with visit bit 2 in amber at half
+/// alpha; a box is its top's two triangles, a cylinder its side and caps.
+#[test]
+fn the_mineable_filter_shades_boxes_and_cylinders_in_amber() {
+    use game_sim::data::zone::ZoneShape;
+    let mut state = MapState::default();
+    let input = shade_input(
+        vec![
+            shade_zone(ZoneShape::Box, false, false),
+            shade_zone(ZoneShape::Cylinder, false, false),
+        ],
+        vec![0.0, 0.0],
+        5,
+        0,
+    );
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 4 + 38);
+    assert_eq!(state.shade.indices.len(), 6 + 6 + 48 + 48);
+    let mut amber = neuron_client::ui::pulse::palette::AMBER.to_le_bytes();
+    amber[3] = 0x7f;
+    assert!(state.shade.vertices.iter().all(|&(_, c)| c == amber));
+    assert_eq!(&state.shade.indices[..6], &[0, 1, 2, 0, 2, 3]);
+}
+
+/// The mission filter shades the populated mission zones, at half alpha.
+#[test]
+fn the_mission_filter_shades_the_mission_zones() {
+    use game_sim::data::zone::ZoneShape;
+    let mut state = MapState::default();
+    let mut mission = shade_zone(ZoneShape::Sphere, true, false);
+    mission.nickname = 0x99;
+    let mut input = shade_input(
+        vec![mission, shade_zone(ZoneShape::Sphere, true, false)],
+        vec![0.0, 0.0],
+        3,
+        0,
+    );
+    input.mission_zones = vec![0x99];
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 17, "only the mission zone");
+    assert!(
+        state
+            .shade
+            .vertices
+            .iter()
+            .all(|&(_, c)| c == [0xff, 0xff, 0xff, 0x7f])
+    );
+}
+
+fn terrain_zone(props: u32, visit: u8) -> game_sim::data::zone::Zone {
+    let mut z = shade_zone(game_sim::data::zone::ZoneShape::Sphere, false, false);
+    z.property_flags = props;
+    z.visit = visit;
+    z
+}
+
+/// Visited terrain zones become fans of 32 triangles round their centres,
+/// in the map zones' order (the nebula first), one patch per run of a
+/// shape: the nebula's in its fog colour brightened by 1.5 and clamped,
+/// the asteroid fields' white; an unvisited zone, or one without a
+/// terrain bit, makes none.
+#[test]
+fn visited_terrain_zones_make_patches_by_shape() {
+    let mut nebula = terrain_zone(0x8000, 1);
+    nebula.fog_color = Vector::new(0.5, 0.8, 0.2);
+    let input = shade_input(
+        vec![
+            terrain_zone(0x40, 1),
+            nebula,
+            terrain_zone(0x40, 0),
+            terrain_zone(0x20, 1),
+            terrain_zone(0x40 | 0x80, 1),
+        ],
+        Vec::new(),
+        0,
+        0,
+    );
+    let mut state = MapState {
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    assert!(state.build_terrain_patches(&input, [true; 9], 1, false));
+    let t = &state.terrain;
+    assert_eq!(t.vertices.len(), 3 * 33);
+    assert_eq!(t.indices.len(), 3 * 0x60);
+    assert_eq!(
+        t.patches,
+        [
+            terrain::Patch {
+                shape: 2,
+                first_index: 0,
+                index_count: 0x60
+            },
+            terrain::Patch {
+                shape: 0,
+                first_index: 0x60,
+                index_count: 0xc0
+            },
+        ]
+    );
+    assert!(
+        t.vertices[..33]
+            .iter()
+            .all(|v| v.rgba == [191, 255, 76, 255])
+    );
+    assert!(t.vertices[33..].iter().all(|v| v.rgba == [255; 4]));
+    assert_eq!(&t.indices[..3], &[0, 1, 32]);
+    assert_eq!(&t.indices[0x5d..0x60], &[31, 0, 32]);
+    assert_eq!(&t.indices[0x60..0x63], &[33, 34, 65]);
+    assert_eq!(t.vertices[32].uv, [0.5, 0.5]);
+    // The timer starts at 1 and the count at 0, so the next frame
+    // recounts and rebuilds once; then the patches stand.
+    assert!(state.build_terrain_patches(&input, [true; 9], 1, false));
+    assert!(!state.build_terrain_patches(&input, [true; 9], 1, false));
+    // A shape the textures file lacks makes no patch.
+    let mut state = MapState {
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    let mut shown = [true; 9];
+    shown[0] = false;
+    assert!(state.build_terrain_patches(&input, shown, 1, false));
+    assert_eq!(state.terrain.patches.len(), 1);
+    assert_eq!(state.terrain.vertices.len(), 33);
+}
+
+/// An exclusion zone is black and unjittered, its centre on the zone's
+/// place; another zone's outline and centre move by bits of their x. The
+/// zoomed view's patches are faint, a transition's fade with the zoom.
+#[test]
+fn exclusion_zones_are_black_and_the_others_jittered() {
+    let input = shade_input(
+        vec![terrain_zone(0x1_0000, 1), terrain_zone(0x80, 1)],
+        Vec::new(),
+        0,
+        0,
+    );
+    let mut state = MapState {
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    assert_eq!(state.map_zones, [1, 0]);
+    assert!(state.build_terrain_patches(&input, [true; 9], 2, false));
+    let t = &state.terrain;
+    let (debris, exclusion) = (&t.vertices[..33], &t.vertices[33..]);
+    assert!(exclusion.iter().all(|v| v.rgba == [0, 0, 0, 0x56]));
+    assert!(debris.iter().all(|v| v.rgba == [255, 255, 255, 0x56]));
+    assert_eq!(exclusion[32].pos[..2], [0.0, 0.0]);
+    // The centre's x 0 moves by (0 - 0x80) << 5 map units: 4096 of the
+    // 224000 across 0.468.
+    let moved = (-4096.0f64 / 224_000.0 * 0.468) as f32;
+    assert!((debris[32].pos[0] - moved).abs() < 1e-6, "{:?}", debris[32]);
+    // A transition at zoom 2: 191 / 2 + 64.
+    let mut state = MapState {
+        zoom_scale: 2.0,
+        map_zones: build_map_zones(&input.zones),
+        ..MapState::default()
+    };
+    assert!(state.build_terrain_patches(&input, [true; 9], 1, true));
+    assert!(state.terrain.vertices.iter().all(|v| v.rgba[3] == 159));
+}
+
+/// The route lines join the player's marker to the first shown waypoint
+/// (only in the player's system) and each pair of shown neighbours; the
+/// best path's first leg needs no system test. A hidden marker breaks
+/// its two legs, and markers past the count make none.
+#[test]
+fn the_route_lines_join_the_shown_markers_in_turn() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.load_resources(&mut ui);
+    let player = state.add_marker(&mut ui, 2).expect("player");
+    state.player_item = Some(player);
+    let mut marker = |state: &mut MapState, kind| {
+        let i = state.add_marker(&mut ui, kind).expect("marker");
+        state.items[i].shown = true;
+        i
+    };
+    let w: Vec<usize> = (0..4).map(|_| marker(&mut state, 3)).collect();
+    let b: Vec<usize> = (0..2).map(|_| marker(&mut state, 4)).collect();
+    for (slot, &i) in w.iter().enumerate() {
+        state.waypoint_items[slot] = Some(i);
+    }
+    for (slot, &i) in b.iter().enumerate() {
+        state.best_path_items[slot] = Some(i);
+    }
+    state.items[w[1]].shown = false;
+    let input = routes::RouteInput {
+        waypoints: 3,
+        best_path: 2,
+        player_system_shown: true,
+    };
+    assert_eq!(state.route_legs(&input, false), [(player, w[0])]);
+    assert_eq!(
+        state.route_legs(&input, true),
+        [(player, b[0]), (b[0], b[1])]
+    );
+    state.items[w[1]].shown = true;
+    let elsewhere = routes::RouteInput {
+        player_system_shown: false,
+        ..input
+    };
+    assert_eq!(
+        state.route_legs(&elsewhere, false),
+        [(w[0], w[1]), (w[1], w[2])]
+    );
+    assert_eq!(state.route_legs(&elsewhere, true)[0], (player, b[0]));
+    let none = routes::RouteInput::default();
+    assert!(state.route_legs(&none, false).is_empty());
+}
+
+/// A textured band: the band's corners with u 0.5 on the line and 1 at
+/// the edges, v 0 at the start and 1 at the end.
+#[test]
+fn a_route_band_carries_its_texture_coordinates() {
+    let band = routes::textured_band([0.0; 3], [0.0, 1.0, 0.0], [1; 4], [2; 4], 0.0035);
+    assert_eq!(band.len(), 12);
+    let uvs: Vec<[f32; 2]> = band.iter().map(|v| v.uv).collect();
+    assert_eq!(uvs[..6], uvs[6..]);
+    assert_eq!(
+        uvs[..6],
+        [
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [0.5, 1.0],
+            [0.5, 1.0],
+            [1.0, 1.0],
+            [1.0, 0.0]
+        ]
+    );
+    assert_eq!((band[0].rgba, band[1].rgba), ([1; 4], [2; 4]));
 }

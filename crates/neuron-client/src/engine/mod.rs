@@ -417,6 +417,11 @@ enum FxOwner {
     Engine,
     /// Made through [`EngineFx`]: only the space effects' walk does.
     Space,
+    /// Made by [`Engine::create_effect_crc`] for a scene script's particle
+    /// system: the script's tick composes and updates it
+    /// ([`Engine::tick_effect`], `FSceneScriptPsys::Tick`), the frame
+    /// draws it.
+    Script,
 }
 
 /// The calls an effect had in one frame.
@@ -1953,8 +1958,8 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// An effect of the loaded libraries by its key (a visual effect's
     /// `effect_crc`), under a folder node of its own, which the frame
-    /// composes, updates and draws (`ParticleEffectCreateParticleFx` for a
-    /// scene script's particle system, `FSceneScriptPsys::Start`). The
+    /// draws and [`Engine::tick_effect`] steps (`ParticleEffectCreateParticleFx`
+    /// for a scene script's particle system, `FSceneScriptPsys::Start`). The
     /// visual effect's libraries are the caller's ([`Engine::vis_add_ref`]).
     ///
     /// # Errors
@@ -1976,7 +1981,7 @@ impl<B: Backend + 'static> Engine<B> {
         {
             Ok(effect) => {
                 self.effects
-                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Engine)));
+                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Script)));
                 Ok(EffectId(self.effects.len() - 1))
             }
             Err(e) => {
@@ -1998,6 +2003,27 @@ impl<B: Backend + 'static> Engine<B> {
             live.effect
                 .set_transform(&mut self.particles, slot, transform);
         }
+    }
+
+    /// A script particle system's step (`FSceneScriptPsys::Tick`'s
+    /// `Slot7(dt)` then `Slot8(dt)`): the effect composed, then updated by
+    /// `dt`, at the transform its last placing gave. The script ticks it
+    /// at each of its entity updates, sub-steps and the closing zero step
+    /// included, so the frame does not.
+    pub fn tick_effect(&mut self, effect: EffectId, dt: f32) {
+        let Some(Some(live)) = self.effects.get_mut(effect.0) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &self.scene,
+            data: self.data.as_ref(),
+            meshes: Some(&mut self.fx_meshes),
+        };
+        live.effect.compose(&mut self.particles, &mut services);
+        live.effect.update(&mut self.particles, dt, &mut services);
     }
 
     /// An effect's outer time (`IFxEffect::Slot6`, a script particle

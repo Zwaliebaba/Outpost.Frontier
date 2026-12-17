@@ -183,6 +183,42 @@ fn main_menu_regions(cpp: &RgbImage, port: &RgbImage) -> Vec<String> {
         .collect()
 }
 
+/// The tiles a near-miss scene's report lists: square tiles of this side,
+/// the worst first, at most this many.
+const TILE: u32 = 64;
+const TILES_LISTED: usize = 10;
+/// A failing scene below this share of mismatched pixels lists its tiles.
+const TILES_BELOW_SHARE: f64 = 5.0;
+
+/// The worst tiles of a scene that misses the metric narrowly: each
+/// `TILE`-square tile's off pixels (above record 0004's `t`) and mean
+/// signed difference, the `TILES_LISTED` with the most off pixels, so the
+/// report shows where the difference lies (G5.4's causes).
+fn worst_tiles(name: &str, cpp: &RgbImage, port: &RgbImage) -> Vec<String> {
+    let (w, h) = (cpp.width.min(port.width), cpp.height.min(port.height));
+    let mut tiles = Vec::new();
+    for ty in (0..h).step_by(TILE as usize) {
+        for tx in (0..w).step_by(TILE as usize) {
+            let (x1, y1) = ((tx + TILE).min(w) - 1, (ty + TILE).min(h) - 1);
+            let d = region_diff(cpp, port, (tx, x1), (ty, y1), 8);
+            if d.off > 0 {
+                tiles.push((tx, x1, ty, y1, d));
+            }
+        }
+    }
+    tiles.sort_by(|a, b| b.4.off.cmp(&a.4.off).then((a.2, a.0).cmp(&(b.2, b.0))));
+    tiles
+        .iter()
+        .take(TILES_LISTED)
+        .map(|(x0, x1, y0, y1, d)| {
+            format!(
+                "{name} tile (x {x0}-{x1}, y {y0}-{y1}): {} of {} pixels off, mean port - C++ R {:+.2} G {:+.2} B {:+.2}",
+                d.off, d.pixels, d.mean_signed[0], d.mean_signed[1], d.mean_signed[2]
+            )
+        })
+        .collect()
+}
+
 /// The C++ shot, the port's and the difference side by side, as BGRA.
 fn side_by_side(images: [&RgbImage; 3]) -> (u32, u32, Vec<u8>) {
     let (w, h) = (images[0].width, images[0].height);
@@ -312,7 +348,16 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                 }
                 if s.name == "main-menu" {
                     let lines = main_menu_regions(&c, &p);
-                    report.push_str("\nmain-menu's regions (D2033):\n\n");
+                    report.push_str("\nmain-menu's regions:\n\n");
+                    for line in &lines {
+                        println!("{line}");
+                        let _ = writeln!(report, "- {line}");
+                    }
+                    report.push('\n');
+                }
+                if !r.passed && share < TILES_BELOW_SHARE {
+                    let lines = worst_tiles(&s.name, &c, &p);
+                    let _ = writeln!(report, "\n{}'s worst tiles:\n", s.name);
                     for line in &lines {
                         println!("{line}");
                         let _ = writeln!(report, "- {line}");
@@ -557,4 +602,39 @@ fn a_regions_off_pixels_and_signed_means_are_measured() {
     // Bounds past the image are cut to it.
     assert_eq!(region_diff(&cpp, &port, (0, 99), (0, 99), 8).pixels, 12);
     assert_eq!(main_menu_regions(&cpp, &port).len(), 10);
+}
+
+/// A near-miss scene lists its worst tiles, most off pixels first, and
+/// leaves out the tiles without any.
+#[test]
+fn the_worst_tiles_come_first() {
+    let (w, h) = (TILE * 3, TILE);
+    let cpp = RgbImage {
+        width: w,
+        height: h,
+        rgb: vec![50; (w * h * 3) as usize],
+    };
+    let mut port = cpp.clone();
+    // Tile 2 gets 3 off pixels, tile 0 one; tile 1 none.
+    for x in [2 * TILE, 2 * TILE + 1, 2 * TILE + 2, 5] {
+        port.rgb[(x * 3) as usize] = 90;
+    }
+    let lines = worst_tiles("s", &cpp, &port);
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+    assert!(
+        lines[0].starts_with(&format!(
+            "s tile (x {}-{}, y 0-{}): 3 of {} pixels off",
+            2 * TILE,
+            3 * TILE - 1,
+            TILE - 1,
+            TILE * TILE
+        )),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].starts_with("s tile (x 0-63, y 0-63): 1 of"),
+        "{}",
+        lines[1]
+    );
 }

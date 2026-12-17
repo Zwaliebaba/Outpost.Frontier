@@ -66,6 +66,31 @@ const INFO_STYLE: u16 = 0x9ca4;
 const FILTER_TITLE_IDS: [u32; 8] = [0x53a, 0x53b, 0x53c, 0x53d, 0x550, 0x551, 0x1, 0x3c8];
 /// The name ids of the hidden systems' name (`SetProperty(0x1e, 0x62a)`).
 const IDS_HIDDEN_SYSTEM: u32 = 0x62a;
+/// `kNavMapHoverDrop`: the tip's drop below the mouse ray.
+const HOVER_DROP: f32 = 0.03;
+/// The hover key's bit of a zone (the reference keys by the zone's
+/// address, an item by the item's).
+const ZONE_KEY: u32 = 0x8000_0000;
+/// `ShowInfoCard`'s title style.
+const INFO_TITLE_STYLE: u16 = 0xf64;
+/// The universe view's title, "Universe".
+const IDS_UNIVERSE: u32 = 0x505;
+/// `kNavMapToolSpacing`: the object tools' distance from the click.
+const TOOL_SPACING: f32 = 0.038;
+/// `kNavMapToolsLegendU`, `kNavMapToolsLegendV`: the political legend's
+/// corner, where no tools open.
+const TOOLS_LEGEND_U: f32 = 0.81;
+const TOOLS_LEGEND_V: f32 = -0.0133;
+/// `kNavMapSelectMinSize`.
+const SELECT_MIN_SIZE: f32 = 700.0;
+/// `kNavMapToolsCloseDist2`.
+const TOOLS_CLOSE_DIST2: f32 = 0.005;
+/// `kNavMapRayOffsetX`, `kNavMapRayOffsetY`.
+const RAY_OFFSET_X: f32 = 0.0025;
+const RAY_OFFSET_Y: f32 = 0.001;
+/// `kNavMapSwitchSeconds`, `kNavMapViewSwitchSeconds`: a view switch's
+/// fade.
+const SWITCH_SECONDS: f32 = 0.4;
 /// The slide's seconds.
 const SLIDE_SECONDS: f32 = 0.4;
 /// `G_NnTextScratchCapacity`: the scratch lines, in characters.
@@ -260,6 +285,23 @@ pub fn objective_rows(
     rows
 }
 
+/// `kNavMapPi`.
+const NAVMAP_PI: f32 = std::f32::consts::PI;
+/// `PlaceGridLabels`' constants (`nn_navmap_view.cpp:45-60`).
+const GRID_OFFSET_X: f32 = 0.027;
+const GRID_OFFSET_Y: f32 = 0.0115;
+const GRID_OFFSET_NEG_Y: f32 = -0.0115;
+const GRID_STEP: f32 = 0.07;
+const GRID_FIRST_LETTER: f32 = 0.279;
+const GRID_FIRST_NUMBER: f32 = 0.252;
+const GRID_LETTER_MAX: f32 = 0.23;
+const GRID_LETTER_MIN: f32 = -0.31;
+const GRID_NUMBER_MAX: f32 = 0.274;
+const GRID_NUMBER_MIN: f32 = -0.257;
+const GRID_LETTER_ROW: f32 = -0.294;
+const GRID_NUMBER_COLUMN: f32 = -0.309;
+const GRID_ZOOMED_SCALE: f32 = 8.6;
+
 /// What the window reads of the client; given by its owner when it makes
 /// it.
 #[derive(Clone, Debug, Default)]
@@ -301,6 +343,45 @@ pub struct NavMapInput {
     /// In space, the id of the player's ship's target (`get_target`), 0
     /// docked or without one: the blink hides its item.
     pub target_id: u32,
+    /// `G_NavMapRequestedSystem`: the system a focus request
+    /// (`NavMapRequestFocus`) asks the map to open on, with what the map
+    /// reads of it; `None` without a request.
+    pub requested: Option<(u32, NavMapSystemInfo)>,
+    /// `G_NavMapRequestedPos` with the request (`G_bNavMapRequestedPos`):
+    /// the requested system object's position, `None` for none.
+    pub requested_pos: Option<[f32; 3]>,
+    /// `BestPathWaypointSystem` of each of [`NavMapInput::route`]'s
+    /// records (0 for none).
+    pub route_systems: Vec<u32>,
+    /// `IsPlayerDockedbaseline()`.
+    pub docked: bool,
+    /// `G_InfocardMap`, `None` before `NnSystemInit` loads it.
+    pub infocard_map:
+        Option<std::rc::Rc<std::collections::BTreeMap<u32, super::help::InfocardMapEntry>>>,
+    /// The zones of the system [`NavMapInput::system`] is (`None` without
+    /// it), with the visit map's flags of each.
+    pub zones: Option<std::rc::Rc<NavMapZones>>,
+    pub zone_visits: Vec<u8>,
+    /// Each zone's population's feeling towards the player (`BuildZoneShading`:
+    /// each entry's `GetGroupFeelingsTowards(player vibe, group)` by its
+    /// weight over the weights, 0 without a population).
+    pub zone_feels: Vec<f32>,
+    /// The universe's systems (`None` without the data).
+    pub universe: Option<std::rc::Rc<NavMapUniverse>>,
+    /// The player's visit-map flags (`GetPlayerVisitFlags`) of each of
+    /// [`NavMapUniverse::systems`], then of each system's connection
+    /// objects, in their order.
+    pub universe_visits: Vec<u8>,
+}
+
+/// What the map reads of a system it opens on (`ISystem` slots 3 and 20,
+/// and `SkipSystemIds`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavMapSystemInfo {
+    /// `strid_name`, 0 for none.
+    pub name_ids: i32,
+    /// One of the four systems the map never names.
+    pub hidden: bool,
 }
 
 /// A system's objects for the map's system view (`BuildSystemItems`'
@@ -316,11 +397,199 @@ pub struct NavMapSystem {
     pub objects: Vec<NavMapObject>,
 }
 
+/// One system as `BuildUniverseItems` and `BuildJumpLinks` read it
+/// (`Universe::GetFirstSystem` / `GetNextSystem`, in id order).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapUniverseSystem {
+    /// `GetId`.
+    pub id: u32,
+    /// `GetPos`'s x and y.
+    pub pos: [f32; 2],
+    /// `GetVisit`, `GetIdsInfo`, `GetStridName`.
+    pub visit: u8,
+    pub ids_info: i32,
+    pub strid_name: i32,
+    /// One of the four systems the map never names (`SkipSystemIds`).
+    pub hidden: bool,
+    /// `GetConnection`'s records: the `goto` system, the object's id
+    /// (`ObjectId`) and its `visit` byte.
+    pub connections: Vec<(u32, u32, u8)>,
+}
+
+/// The universe as the map reads it: every system, read once per session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapUniverse {
+    pub systems: Vec<NavMapUniverseSystem>,
+}
+
+impl NavMapUniverse {
+    /// `Universe::get_system(id)`.
+    #[must_use]
+    pub fn system(&self, id: u32) -> Option<&NavMapUniverseSystem> {
+        self.systems.iter().find(|s| s.id == id)
+    }
+}
+
+/// The open system's zones as `NavMapZoneAt` and `BuildMapZones` read
+/// them: the system's zone list (`GetZones`) and its zone tree
+/// (`GetZoneTree`, built once by the client).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavMapZones {
+    pub system: u32,
+    pub zones: Vec<game_sim::data::zone::Zone>,
+    pub tree: game_sim::data::spatial::SpatialPartition,
+}
+
+impl NavMapZones {
+    /// `NavMapZoneAt` (`nn_navmap_update.cpp:636`): of the zones the tree
+    /// finds for a 0.1 sphere at `pos` (system units), those (with
+    /// `named`) with a name, (with `info`) with an infocard, (unless
+    /// `show_all`) the player knows (the visit map's flags of the zone OR
+    /// its own `visit`, bit 0, and with `info` bit 3 too), that hold `pos`
+    /// across x and z: the index of the one of the smallest radius (a
+    /// strictly smaller one wins).
+    #[must_use]
+    pub fn zone_at(
+        &self,
+        pos: [f32; 3],
+        named: bool,
+        info: bool,
+        show_all: bool,
+        visits: &[u8],
+    ) -> Option<usize> {
+        let point = Vector::new(pos[0], pos[1], pos[2]);
+        let sphere = game_sim::data::zone::query::Sphere {
+            center: point,
+            radius: 0.1,
+        };
+        let mut found = game_sim::data::spatial::QueryResult::default();
+        if self.tree.query_sphere(&sphere, &mut found) == 0 {
+            return None;
+        }
+        let mut best = None;
+        let mut best_radius = 1.0e20_f32;
+        for index in found
+            .items
+            .iter()
+            .filter_map(|&h| usize::try_from(h).ok()?.checked_sub(1))
+        {
+            let Some(zone) = self.zones.get(index) else {
+                continue;
+            };
+            if named && zone.ids_name == 0 {
+                continue;
+            }
+            if info && zone.ids_info == 0 {
+                continue;
+            }
+            if !show_all {
+                let visit = visits.get(index).copied().unwrap_or(0) | zone.visit;
+                if visit & 1 == 0 || (info && visit & 8 == 0) {
+                    continue;
+                }
+            }
+            if !zone.in_zone_xz(point, 0.0) {
+                continue;
+            }
+            let radius = zone.radius();
+            if radius < best_radius {
+                best_radius = radius;
+                best = Some(index);
+            }
+        }
+        best
+    }
+}
+
+/// `FNavMapBaseEntry`: a base row's system, position and names (indices
+/// into [`NavMapBaseList`]'s name lists).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavMapBaseEntry {
+    pub system: u32,
+    pub pos: [f32; 3],
+    pub base_index: usize,
+    pub system_index: usize,
+}
+
+/// `BuildBaseList`'s lists: the rows and the base and system names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavMapBaseList {
+    pub entries: Vec<NavMapBaseEntry>,
+    pub base_names: Vec<Vec<u16>>,
+    pub system_names: Vec<Vec<u16>>,
+}
+
+/// One visited system as `BuildBaseList` reads it: its id and name, and
+/// its `[Object]`s that are bases (their position, name ids and the
+/// visit map's flags joined to their own `visit`).
+pub struct BaseListSystem {
+    pub id: u32,
+    pub name: Vec<u16>,
+    pub bases: Vec<([f32; 3], i32, u8)>,
+}
+
+/// `BuildBaseList` (`nn_navmap_input.cpp:1141`): each system (whose
+/// visit bit 0 is set: the caller passes only those) named, then each of
+/// its visited bases with a listed name (`IsCommodityByBaseListedName`)
+/// as a row; sorted by base name.
+pub fn build_base_list(
+    systems: &[BaseListSystem],
+    name: &dyn Fn(i32) -> Vec<u16>,
+) -> NavMapBaseList {
+    let mut list = NavMapBaseList::default();
+    for system in systems {
+        list.system_names.push(system.name.clone());
+        let system_index = list.system_names.len() - 1;
+        for &(pos, ids_name, visit) in &system.bases {
+            if visit & 1 == 0 || !super::commodity_by_base::is_listed_name(ids_name) {
+                continue;
+            }
+            list.entries.push(NavMapBaseEntry {
+                system: system.id,
+                pos,
+                base_index: list.base_names.len(),
+                system_index,
+            });
+            list.base_names.push(name(ids_name));
+        }
+    }
+    sort_base_list(&mut list, true);
+    list
+}
+
+/// `_wcsicmp`: A-Z folded to a-z.
+fn wcsicmp(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    a.iter().map(|&c| fold(c)).cmp(b.iter().map(|&c| fold(c)))
+}
+
+/// `SortBaseList`: a bubble sort (which a stable sort repeats) by the
+/// base names, or by the system names and then the base names.
+pub fn sort_base_list(list: &mut NavMapBaseList, by_base: bool) {
+    let (bases, systems) = (&list.base_names, &list.system_names);
+    list.entries.sort_by(|a, b| {
+        let by_name = || wcsicmp(&bases[a.base_index], &bases[b.base_index]);
+        if by_base {
+            by_name()
+        } else {
+            wcsicmp(&systems[a.system_index], &systems[b.system_index]).then_with(by_name)
+        }
+    });
+}
+
 /// One `[Object]` of a system file with a solar archetype.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavMapObject {
     /// `CreateID(nickname)`.
     pub id: u32,
+    /// `base`: the base it is, 0 for none (`ObjectBaseId`).
+    pub base: u32,
     pub nickname: Vec<u8>,
     pub pos: Vector,
     pub archetype: u32,
@@ -381,6 +650,8 @@ pub struct NavMapWaypoint {
     /// (`Universe::get_system(SystemId)`), `None` when there is no such
     /// system.
     pub system_name_ids: Option<i32>,
+    /// `ObjectId`: the waypoint's target object, 0 for none.
+    pub object_id: u32,
 }
 
 /// The state the reference keeps in file statics (`G_NavMapFilterMode`,
@@ -1313,8 +1584,46 @@ pub struct NeuroNetNavMap {
     pub drawn_once: bool,
     /// `Field_0x818`.
     pub field_0x818: bool,
-    /// `bTransition`.
+    /// `bTransition`, `bViewSwitch`.
     pub transition: bool,
+    pub view_switch: bool,
+    /// `PendingSystem`: the system a click asks the map to open (its id).
+    pub pending_system: Option<u32>,
+    /// `EnterSystemView` waits for the client's objects of the system it
+    /// opens (the client hears of it through `NavMapShows`).
+    pub system_items_pending: bool,
+    /// `FilterModeBeforeInfoCard`.
+    pub filter_mode_before_info_card: i32,
+    /// The select tool's select-target command 0x1c (`SpaceSendCommand`)
+    /// and waypoint selections (`HudWaypointSelectPlayerWaypoint` true,
+    /// `HudWaypointSelectBestPath` false, with the index), for the HUD's
+    /// passes to take ([`take_selection`], [`take_waypoint_selections`]).
+    pub pending_select: Option<u32>,
+    pub pending_waypoints: Vec<(bool, i32)>,
+    /// `bBaseListBuilt` (the list asked of the client), the list once it
+    /// came, `BaseListFirstRow` and `bBaseListByBase`.
+    pub base_list_asked: bool,
+    pub base_list: Option<NavMapBaseList>,
+    pub base_list_first_row: i32,
+    pub base_list_by_base: bool,
+    /// The info card waiting for its base's goods (`ShowInfoCard`'s
+    /// arguments: the name, the info, the visit bits and the base).
+    pub info_pending: Option<(i32, i32, u8, u32)>,
+    /// `MissionZoneIds`: the zones of the best path's 'Z' tokens.
+    pub mission_zone_ids: Vec<u32>,
+    /// `bMouseDown`, `bDragging`, `DragMouseX` / `DragMouseY`: the drag.
+    pub mouse_down: bool,
+    pub dragging: bool,
+    pub drag_mouse: (i32, i32),
+    /// `ClickMapPos`, `ClickRayPos`, `ClickU`, `ClickV`: where the object
+    /// tools opened.
+    pub click_map_pos: [f32; 3],
+    pub click_ray_pos: [f32; 3],
+    pub click_u: f32,
+    pub click_v: f32,
+    /// `G_NavMapRequestedPos` as the first show took it with the requested
+    /// system: zoomed on once the system view is built.
+    pub requested_pos: Option<[f32; 3]>,
     /// `bBestPathObjectives`.
     pub best_path_objectives: bool,
     /// `ObjectiveFirstRow`.
@@ -1360,8 +1669,263 @@ impl NeuroNetNavMap {
                     .collect()
             })
             .unwrap_or_default();
+        let mut visits = visits;
+        if self.view_mode == 0
+            && let Some(universe) = &self.input.universe
+        {
+            for (system, &v) in universe.systems.iter().zip(&self.input.universe_visits) {
+                visits.insert(system.id, v);
+            }
+        }
+        let zooming = self.transition && !self.view_switch;
         self.map
-            .place_items(ui, &|id| visits.get(&id).copied().unwrap_or(0));
+            .place_items(ui, &|id| visits.get(&id).copied().unwrap_or(0), zooming);
+    }
+
+    /// Whether `system` is one of the four the map never names.
+    fn hidden_system(system: u32) -> bool {
+        system == 0
+            || HIDDEN_SYSTEMS
+                .iter()
+                .any(|n| neuron_core::id::create_id(n) == system)
+    }
+
+    /// `NavMapShowSystemName`: the system's name in capitals, or "hidden
+    /// system" (ids 0x62a) for none or one of the four.
+    fn show_system_name(&self, ui: &mut Ui, system: u32) {
+        let name_ids = if system == self.input.player_system {
+            Some(self.input.player_system_name_ids)
+        } else {
+            self.input
+                .universe
+                .as_ref()
+                .and_then(|u| u.system(system))
+                .map(|s| s.strid_name)
+        };
+        let c = &self.c;
+        match name_ids {
+            Some(ids) if !Self::hidden_system(system) => {
+                let catalogs = ui.catalogs.clone();
+                let name = ids_text(catalogs.as_deref(), ids.cast_unsigned(), 0x1000);
+                let upper = char_upper(&name);
+                prop(ui, c.system_name, Property::SetText(Some(&upper)));
+            }
+            _ => prop(
+                ui,
+                c.system_name,
+                Property::Other(0x1e, IDS_HIDDEN_SYSTEM as usize, 0),
+            ),
+        }
+    }
+
+    /// `EnterSystemView` (`nn_navmap_view.cpp:278`): the info card's filter
+    /// mode given back, view 1, the items cleared and the system's built
+    /// with the player's marker, the universe button shown, the filter row
+    /// shown unless the system is hidden (the mission filter only with
+    /// mission zones, the political ones only in modes 1 and 2), the
+    /// faction labels hidden; no pan, the flat mesh opaque, the items and
+    /// grid placed and every grid label shown. The client is asked for the
+    /// system's objects (`NavMapShows`); until they come the items wait
+    /// (the reference reads the system at once).
+    fn enter_system_view(&mut self, ui: &mut Ui) {
+        if self.statics.filter_mode == 6 {
+            self.set_filter_mode(ui, self.filter_mode_before_info_card);
+        }
+        self.view_mode = 1;
+        self.map.clear_items();
+        ui.request(crate::client::ClientRequest::NavMapShows(
+            self.current_system,
+        ));
+        self.system_items_pending = true;
+        self.build_entered_system(ui);
+        let c = self.c.clone();
+        hide(ui, c.universe_button, false);
+        let hidden = Self::hidden_system(self.current_system);
+        for control in [
+            c.label_button,
+            c.physical_filter,
+            c.political_filter,
+            c.patrol_filter,
+            c.mineable_filter,
+        ] {
+            hide(ui, control, hidden);
+        }
+        // The mission filter needs mission zones.
+        hide(
+            ui,
+            c.mission_filter,
+            self.mission_zone_ids.is_empty() || hidden,
+        );
+        let mode = self.statics.filter_mode;
+        for control in c.zone_filters() {
+            hide(ui, control, !(mode == 1 || mode == 2) || hidden);
+        }
+        for control in [c.filter_title, c.legend_filter, c.base_list_filter] {
+            hide(ui, control, hidden);
+        }
+        for label in c.faction_labels {
+            hide(ui, label, true);
+        }
+        self.map.pan_offset = [0.0; 3];
+        self.map.set_map_mesh_transform(self.view_mode, 1.0);
+        self.place_items(ui);
+        self.place_grid_labels(ui);
+        for label in c.grid_letters.into_iter().chain(c.grid_numbers) {
+            hide(ui, label, false);
+        }
+    }
+
+    /// `EnterSystemView`'s `BuildSystemItems` and `AddPlayerMarker`, once
+    /// the client's objects are those of the open system.
+    fn build_entered_system(&mut self, ui: &mut Ui) {
+        if !self.system_items_pending
+            || self.input.system.as_ref().map(|s| s.system) != Some(self.current_system)
+        {
+            return;
+        }
+        self.system_items_pending = false;
+        let hidden = Self::hidden_system(self.current_system);
+        self.map.build_system_items(ui, &self.input, hidden);
+        self.map.add_player_marker(
+            ui,
+            &self.input,
+            &self.input.place,
+            self.view_mode,
+            self.current_system,
+        );
+        self.place_items(ui);
+        // A base row's zoom on its base.
+        if let Some(pos) = self.requested_pos.take() {
+            self.zoom_on(ui, pos);
+        }
+    }
+
+    /// `EnterUniverseView` (`nn_navmap_view.cpp:374`): view 0, the base
+    /// list's and legend's filter mode back to 0 (the info card's to its
+    /// saved one), the items cleared and the stars built with the jump
+    /// links and the player's marker on the player's star; the filter row
+    /// hidden and the faction labels shown; no pan, the items placed, the
+    /// grid hidden and the title "Universe" (ids 0x505).
+    fn enter_universe_view(&mut self, ui: &mut Ui) {
+        self.view_mode = 0;
+        match self.statics.filter_mode {
+            4 | 7 => self.set_filter_mode(ui, 0),
+            6 => self.set_filter_mode(ui, self.filter_mode_before_info_card),
+            _ => {}
+        }
+        self.map.clear_items();
+        self.system_items_pending = false;
+        if let Some(universe) = self.input.universe.clone() {
+            let player = self.input.player_system;
+            let route_systems = self.input.route_systems.clone();
+            let waypoint_systems: Vec<u32> =
+                self.input.waypoints.iter().map(|w| w.system).collect();
+            let on_path = |system: u32| {
+                (
+                    system == player || route_systems.contains(&system),
+                    system == player || waypoint_systems.contains(&system),
+                )
+            };
+            self.map
+                .build_universe_items(ui, &universe, &self.input.universe_visits, &on_path);
+        }
+        self.map.add_player_marker(
+            ui,
+            &self.input,
+            &self.input.place,
+            self.view_mode,
+            self.current_system,
+        );
+        self.map.player_marker_to_star(self.input.player_system);
+        let c = self.c.clone();
+        for control in [
+            c.label_button,
+            c.universe_button,
+            c.physical_filter,
+            c.political_filter,
+            c.patrol_filter,
+            c.mission_filter,
+            c.mineable_filter,
+            c.legend_filter,
+            c.base_list_filter,
+            c.all_filter,
+            c.hostile_filter,
+            c.friendly_filter,
+            c.filter_title,
+        ] {
+            hide(ui, control, true);
+        }
+        for label in c.faction_labels {
+            hide(ui, label, false);
+        }
+        self.map.pan_offset = [0.0; 3];
+        self.place_items(ui);
+        for label in c.grid_letters.into_iter().chain(c.grid_numbers) {
+            hide(ui, label, true);
+        }
+        prop(
+            ui,
+            c.system_name,
+            Property::Other(0x1e, IDS_UNIVERSE as usize, 0),
+        );
+    }
+
+    /// `NavMapTintTexts`: the palette's idle colour with `alpha` on the
+    /// system's name, the faction labels and the grid labels, the override
+    /// on with `on`.
+    fn tint_texts(&self, ui: &mut Ui, alpha: u8, on: bool) {
+        let mut colour = palette::IDLE.to_le_bytes();
+        colour[3] = alpha;
+        let c = &self.c;
+        for control in [c.system_name]
+            .into_iter()
+            .chain(c.faction_labels)
+            .chain(c.grid_letters)
+            .chain(c.grid_numbers)
+        {
+            prop(ui, control, Property::Colour(colour, on));
+        }
+    }
+
+    /// A view switch's start (sound 8): the texts fade out over 0.4 s
+    /// towards `view`.
+    fn start_view_switch(&mut self, ui: &mut Ui, view: i32) {
+        self.view_switch = true;
+        self.transition = true;
+        self.map.transition_view = view;
+        self.map.transition_time = 0.0;
+        self.map.transition_duration = SWITCH_SECONDS;
+        ui.services.play_or_rewind_ui_sound_slot(8);
+    }
+
+    /// `Update`'s pending system (`nn_navmap_update.cpp:1469`), once no
+    /// transition runs: done when it is open; from the universe a switch
+    /// into its star's system (none without the star); from a system
+    /// straight into the other one.
+    fn open_pending_system(&mut self, ui: &mut Ui) {
+        if self.transition {
+            return;
+        }
+        let Some(pending) = self.pending_system else {
+            return;
+        };
+        if pending == self.current_system && matches!(self.view_mode, 1 | 2) {
+            self.pending_system = None;
+        } else if !matches!(self.view_mode, 1 | 2) {
+            if self.map.has_star(pending) {
+                self.current_system = pending;
+                self.start_view_switch(ui, 1);
+            }
+        } else {
+            self.set_filter_mode(ui, 0);
+            self.current_system = pending;
+            self.show_system_name(ui, pending);
+            self.map.zoom_scale = 1.0;
+            self.view_switch = false;
+            self.transition = false;
+            self.enter_system_view(ui);
+            self.map.transition_view = self.view_mode;
+        }
     }
 
     /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
@@ -1448,6 +2012,1142 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// A system point scaled into the map, as map-frame fractions, zoomed
+    /// on (`ZoomToClick`).
+    fn zoom_on(&mut self, ui: &mut Ui, pos: [f32; 3]) {
+        let scale = f64::from(self.map.system_scale);
+        let x = (f64::from(pos[0]) * scale) as f32;
+        let z = (scale * f64::from(pos[2])) as f32;
+        let ext_x = f64::from(self.map.map_extent_x);
+        let ext_z = f64::from(self.map.map_extent_z);
+        let u = ((f64::from(x) + ext_x) / (ext_x + ext_x)) as f32;
+        let v = ((f64::from(z) + ext_z) / (ext_z + ext_z)) as f32;
+        self.zoom_to_click(ui, u, v);
+    }
+
+    /// `ZoomToClick`: the object tools hidden, the zoom's run to the click
+    /// (fractions of the map) and the zoom sound (6).
+    fn zoom_to_click(&mut self, ui: &mut Ui, click_u: f32, click_v: f32) {
+        self.hide_object_tools(ui);
+        self.map.zoom_to_click(click_u, click_v);
+        self.transition = true;
+        ui.services.play_or_rewind_ui_sound_slot(6);
+    }
+
+    /// `Update`'s transition step (`nn_navmap_update.cpp:1752-1866`): the
+    /// clock runs by the frame. At its end a switch out of a system
+    /// enters the universe and fades its texts back in, and one into a
+    /// system enters it with its name; a switch that has faded in gives
+    /// the texts their opaque colour and the mission info again; a zoom
+    /// makes the target view current with both zoomed meshes opaque. Then
+    /// the ease: a switch fades the texts (out, then back in on the way
+    /// into the target view); a zoom moves the pan and zoom, the meshes
+    /// and the grid labels. True when the items need placing again.
+    fn advance_transition(&mut self, ui: &mut Ui, frame_time: f64) -> bool {
+        let time = frame_time + f64::from(self.map.transition_time);
+        self.map.transition_time = time as f32;
+        if time >= f64::from(self.map.transition_duration) {
+            let view = self.map.transition_view;
+            self.map.transition_time = self.map.transition_duration;
+            self.transition = false;
+            if view == 0 || (view == 1 && self.view_mode != 2) {
+                self.view_switch = false;
+                if self.view_mode == view {
+                    self.tint_texts(ui, palette::IDLE.to_le_bytes()[3], false);
+                    self.refresh_mission_info(ui);
+                    return false;
+                }
+                if view == 0 {
+                    self.map.zoom_scale = 1.0;
+                    self.enter_universe_view(ui);
+                } else {
+                    self.enter_system_view(ui);
+                    self.show_system_name(ui, self.current_system);
+                }
+                self.start_view_switch_silent(view);
+                return false;
+            }
+            self.view_mode = view;
+            self.map.zoom_meshes_opaque();
+        }
+        let ease = (1.0
+            - ((f64::from(self.map.transition_time) / f64::from(self.map.transition_duration)
+                * f64::from(NAVMAP_PI))
+            .cos()
+                + 1.0)
+                * 0.5) as f32;
+        self.map.transition_ease = ease;
+        if self.view_switch {
+            if self.map.transition_view == self.view_mode {
+                self.map.transition_ease = (1.0 - f64::from(ease)) as f32;
+            }
+            let alpha = neuron_core::num::trunc_to_i32(
+                (1.0 - f64::from(self.map.transition_ease))
+                    * f64::from(palette::IDLE.to_le_bytes()[3]),
+            );
+            self.tint_texts(ui, alpha.to_le_bytes()[0], true);
+            return false;
+        }
+        self.map.zoom_step(ease, self.view_mode);
+        self.place_grid_labels(ui);
+        true
+    }
+
+    /// The fade back in after a switch's view change (no sound).
+    fn start_view_switch_silent(&mut self, view: i32) {
+        self.view_switch = true;
+        self.transition = true;
+        self.map.transition_view = view;
+        self.map.transition_time = 0.0;
+        self.map.transition_duration = SWITCH_SECONDS;
+    }
+
+    /// `PlaceGridLabels`: the grid letters along the bottom and numbers down
+    /// the side, each at `From + (To - From) * Ease`, an end at (the grid's
+    /// offset plus the label's step) times the end's scale (8.6 zoomed in);
+    /// a label past the frame's edge hidden.
+    fn place_grid_labels(&mut self, ui: &mut Ui) {
+        let (mut scale_from, mut scale_to, mut ease) = (1.0f32, 1.0f32, 0.0f32);
+        let (mut from_x, mut from_y, mut to_x, mut to_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let delta = self.map.transition_delta;
+        let sub = |a: f32, b: f32| (f64::from(a) - f64::from(b)) as f32;
+        let add = |a: f32, b: f32| (f64::from(a) + f64::from(b)) as f32;
+        if self.transition {
+            ease = self.map.transition_ease;
+            if self.view_mode == 2 {
+                from_x = sub(GRID_OFFSET_X, delta[0]);
+                scale_to = 1.0;
+                from_y = sub(GRID_OFFSET_NEG_Y, delta[1]);
+                scale_from = GRID_ZOOMED_SCALE;
+            } else {
+                scale_from = 1.0;
+                scale_to = GRID_ZOOMED_SCALE;
+                to_x = add(delta[0], GRID_OFFSET_X);
+                from_x = GRID_OFFSET_X;
+                from_y = GRID_OFFSET_NEG_Y;
+                to_y = sub(delta[1], GRID_OFFSET_Y);
+            }
+        } else if self.view_mode == 2 {
+            scale_to = GRID_ZOOMED_SCALE;
+            from_x = add(self.map.pan_offset[0], GRID_OFFSET_X);
+            from_y = sub(self.map.pan_offset[1], GRID_OFFSET_Y);
+            scale_from = GRID_ZOOMED_SCALE;
+        }
+        let blend = |a: f64, b: f64| ((b - a) * f64::from(ease) + a) as f32;
+        let c = self.c.clone();
+        for (index, label) in c.grid_letters.into_iter().enumerate() {
+            let step = index as f64 * f64::from(GRID_STEP);
+            let a =
+                ((f64::from(from_x) + step) - f64::from(GRID_FIRST_LETTER)) * f64::from(scale_from);
+            let b = ((step + f64::from(to_x)) - f64::from(GRID_FIRST_LETTER)) * f64::from(scale_to);
+            let x = blend(a, b);
+            if x > GRID_LETTER_MAX || x < GRID_LETTER_MIN {
+                hide(ui, label, true);
+                continue;
+            }
+            hide(ui, label, false);
+            prop(ui, label, Property::Offset(v(x, GRID_LETTER_ROW, 0.0)));
+        }
+        for (index, label) in c.grid_numbers.into_iter().enumerate() {
+            let step = f64::from(GRID_FIRST_NUMBER) - index as f64 * f64::from(GRID_STEP);
+            let a = (f64::from(from_y) + step) * f64::from(scale_from);
+            let b = (step + f64::from(to_y)) * f64::from(scale_to);
+            let y = blend(a, b);
+            if y > GRID_NUMBER_MAX || y < GRID_NUMBER_MIN {
+                hide(ui, label, true);
+                continue;
+            }
+            hide(ui, label, false);
+            prop(ui, label, Property::Offset(v(GRID_NUMBER_COLUMN, y, 0.0)));
+        }
+    }
+
+    /// `CursorRayPoint` (`nn_navmap_update.cpp:768`): the cursor on the
+    /// Win3D camera's near plane, turned by the camera, scaled onto the
+    /// window's depth, moved by (0.0025, -0.001) and made relative to the
+    /// window in x and y (z 0); `None` outside `ScreenRect`.
+    fn cursor_ray_point(&self, ui: &Ui, id: NodeId) -> Option<[f32; 3]> {
+        if !self.map.cursor_inside(ui.cursor) {
+            return None;
+        }
+        let cam = &ui.camera;
+        let (sx, sy) = (ui.cursor.0 as f32, ui.cursor.1 as f32);
+        let local = Vector::new(
+            ((f64::from(sx) - f64::from(cam.screen_center_x)) / f64::from(cam.x_scale)
+                * f64::from(cam.z_near)) as f32,
+            ((f64::from(sy) - f64::from(cam.screen_center_y)) / f64::from(cam.y_scale)
+                * f64::from(cam.z_near)) as f32,
+            -cam.z_near,
+        );
+        let turned = neuron_core::math::transform_matrix(&cam.world, local);
+        let offset = self.control.offset;
+        let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
+        let k = (f64::from(offset.z) + f64::from(position.z)) / f64::from(turned.z);
+        let x = (f64::from(turned.x) * k) as f32;
+        let y = (f64::from(turned.y) * k) as f32;
+        let origin_x = f64::from(position.x) + f64::from(offset.x);
+        let origin_y = (f64::from(offset.y) + f64::from(position.y)) as f32;
+        let px = (f64::from(x) + f64::from(RAY_OFFSET_X)) as f32;
+        let py = (f64::from(y) - f64::from(RAY_OFFSET_Y)) as f32;
+        Some([
+            (f64::from(px) - origin_x) as f32,
+            (f64::from(py) - f64::from(origin_y)) as f32,
+            0.0,
+        ])
+    }
+
+    /// `MouseEvent` (`nn_navmap_input.cpp:608`): the left and right
+    /// buttons only, the tip hidden; nothing in the legend, info card and
+    /// base list modes or outside `ScreenRect`. A press zoomed in arms the
+    /// drag; a release that ended no drag opens the object tools. The
+    /// double click's info card and the debug beam (`Field_0x818`) are
+    /// D1170's.
+    fn map_mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        let field0 = event.field0();
+        if field0 != -1 && field0 != -2 {
+            return false;
+        }
+        ui.hide_tooltip();
+        if matches!(self.statics.filter_mode, 4 | 6 | 7) {
+            return true;
+        }
+        if !self.map.cursor_inside(ui.cursor) {
+            return true;
+        }
+        let field1 = event.field1();
+        if field1 == 2 && self.view_mode == 2 {
+            self.mouse_down = true;
+            self.dragging = false;
+            self.drag_mouse = ui.cursor;
+        }
+        if field1 == 3 {
+            // The info card of the star or object under the cursor, else of
+            // the zone at the last click (the reference reads the click's
+            // point here, not the cursor's).
+            let camera = ui.camera;
+            let Some(pos) = self
+                .map
+                .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
+            else {
+                return true;
+            };
+            match self.map.item_at(pos, false) {
+                Some(index) => {
+                    if self.map.items[index].kind == 0 {
+                        self.show_item_info_card(ui, id, index);
+                    }
+                }
+                None => {
+                    let _ = self.show_zone_info_card(ui, id);
+                }
+            }
+            return true;
+        }
+        if field1 != 1 || self.dragging {
+            return true;
+        }
+        if !self.field_0x818 || !matches!(self.view_mode, 1 | 2) {
+            self.show_object_tools(ui, id);
+        }
+        true
+    }
+
+    /// `ShowObjectTools` (`nn_navmap_input.cpp:739`): not during a
+    /// transition; none in the political legend's corner. The tools around
+    /// the cursor's ray point (zoom and jump left, waypoint and select
+    /// right, info above, clear and best path below), the click
+    /// remembered, the option bridge at the point, and each tool shown by
+    /// what is under the cursor: a waypoint marker (an end of the route,
+    /// its target a star), a best-path stop over a star, a star or
+    /// object; then sound 9. A zone under the cursor gives no info yet
+    /// (the zones are D1170's).
+    fn show_object_tools(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.transition {
+            return;
+        }
+        let camera = ui.camera;
+        let Some(map_pos) = self
+            .map
+            .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
+        else {
+            return;
+        };
+        let Some(ray_pos) = self.cursor_ray_point(ui, id) else {
+            return;
+        };
+        let Some((u, frac_v)) = self.map.cursor_map_fraction(&camera, ui.cursor) else {
+            return;
+        };
+        let mode = self.statics.filter_mode;
+        if (mode == 1 || mode == 2) && u > TOOLS_LEGEND_U && frac_v < TOOLS_LEGEND_V {
+            return;
+        }
+        let c = self.c.clone();
+        let at = |dx: f32, dy: f32| {
+            v(
+                (f64::from(ray_pos[0]) + f64::from(dx)) as f32,
+                (f64::from(ray_pos[1]) + f64::from(dy)) as f32,
+                ray_pos[2],
+            )
+        };
+        let left = at(-TOOL_SPACING, 0.0);
+        for control in [c.in_zoom, c.out_zoom, c.jump_gate] {
+            prop(ui, control, Property::Offset(left));
+        }
+        let right = at(TOOL_SPACING, 0.0);
+        for control in [c.set_waypoint, c.select_object] {
+            prop(ui, control, Property::Offset(right));
+        }
+        prop(ui, c.info, Property::Offset(at(0.0, TOOL_SPACING)));
+        let below = at(0.0, -TOOL_SPACING);
+        for control in [c.clear_waypoint, c.best_path] {
+            prop(ui, control, Property::Offset(below));
+        }
+
+        let (mut info, mut jump, mut waypoint_end, mut waypoint_marker) =
+            (false, false, false, false);
+        let item = self.map.item_at(map_pos, false);
+        if let Some(index) = item {
+            let it = &self.map.items[index];
+            match it.kind {
+                3 => {
+                    waypoint_marker = true;
+                    let ids = self.input.waypoints.iter().map(|w| w.auto_id);
+                    let max = ids.clone().fold(-1, i32::max);
+                    let min = ids.fold(0x7fff_ffff, i32::min);
+                    if it.variant == max || it.variant == min {
+                        waypoint_end = true;
+                    }
+                    let record = usize::try_from(it.ordinal - 1)
+                        .ok()
+                        .and_then(|i| self.input.waypoints.get(i));
+                    if let Some(record) = record
+                        && record.object_id != 0
+                        && let Some(target) = self
+                            .map
+                            .items
+                            .iter()
+                            .find(|t| t.shown && t.id == record.object_id)
+                        && target.system != 0
+                    {
+                        jump = true;
+                    }
+                }
+                4 => {
+                    if let Some(under) = self.map.item_at(map_pos, true)
+                        && self.view_mode != 0
+                        && self.map.items[under].system != 0
+                    {
+                        info = true;
+                        jump = true;
+                    }
+                }
+                0 | 1 => {
+                    info = true;
+                    if self.view_mode != 0 && it.system != 0 {
+                        jump = true;
+                    }
+                }
+                _ => {}
+            }
+            if matches!(it.kind, 3 | 4)
+                && let Some(under) = self.map.item_at(map_pos, true)
+                && self.map.items[under].kind == 0
+            {
+                info = true;
+            }
+        }
+        if self.view_mode == 0 && !info {
+            return;
+        }
+        let mut zone_hit = false;
+        if !info {
+            let inv = 1.0 / f64::from(self.map.system_scale);
+            let at = [
+                (f64::from(map_pos[0]) * inv) as f32,
+                (f64::from(map_pos[1]) * inv) as f32,
+                (inv * f64::from(map_pos[2])) as f32,
+            ];
+            if self.input.zones.as_deref().is_some_and(|z| {
+                z.zone_at(at, false, true, false, &self.input.zone_visits)
+                    .is_some()
+            }) {
+                info = true;
+                zone_hit = true;
+            }
+        }
+        self.click_map_pos = map_pos;
+        self.click_ray_pos = ray_pos;
+        self.click_v = frac_v;
+        self.click_u = u;
+        self.object_tools_shown = true;
+        hide(ui, c.option_bridge, false);
+        let attach = c
+            .option_bridge
+            .and_then(|b| ui.win_control(b))
+            .map_or(Vector::ZERO, |w| w.attach_position);
+        let bridge = v(
+            (f64::from(ray_pos[0]) + f64::from(attach.x)) as f32,
+            (f64::from(ray_pos[1]) + f64::from(attach.y)) as f32,
+            (f64::from(ray_pos[2]) + f64::from(attach.z)) as f32,
+        );
+        prop(ui, c.option_bridge, Property::Offset(bridge));
+        let zoom = if self.view_mode == 2 {
+            c.out_zoom
+        } else {
+            c.in_zoom
+        };
+        hide(ui, zoom, jump);
+        let max_id = self
+            .input
+            .waypoints
+            .iter()
+            .map(|w| w.auto_id)
+            .fold(0, i32::max);
+        let waypoints_full = max_id >= 0x63;
+        let mut select = false;
+        let mut hide_clear = true;
+        if info || waypoint_end {
+            select = !(self.view_mode == 0 || self.input.docked)
+                && self.current_system == self.input.player_system;
+            let it = item.map(|i| &self.map.items[i]);
+            if waypoint_end {
+                if it.is_some_and(|it| it.variant != 1) {
+                    select = false;
+                }
+                if self.view_mode != 0 {
+                    hide_clear = false;
+                }
+            } else if self.view_mode == 1
+                && let Some(it) = it
+                && f64::from(self.map.system_scale) * f64::from(it.size)
+                    < f64::from(SELECT_MIN_SIZE)
+            {
+                select = false;
+            }
+        }
+        hide(ui, c.clear_waypoint, hide_clear);
+        hide(ui, c.info, !info);
+        let best_path_locked = self.input.best_path_count() > 0 && self.input.best_path_has_text();
+        if zone_hit {
+            select = false;
+            info = false;
+        }
+        let (mut hide_set, mut hide_best) = (false, false);
+        if waypoints_full
+            || waypoint_end
+            || self.view_mode == 0
+            || waypoint_marker
+            || best_path_locked
+        {
+            hide_set = true;
+            hide_best = true;
+        } else if info {
+            hide_set = true;
+        }
+        hide(ui, c.set_waypoint, hide_set);
+        hide(ui, c.best_path, hide_best);
+        hide(ui, c.jump_gate, !jump);
+        hide(ui, c.select_object, !select);
+        ui.services.play_or_rewind_ui_sound_slot(9);
+    }
+
+    /// `Update`'s tools close (squared distance of the ray point from the
+    /// click over 0.005) and drag (a press arms it; with the left button
+    /// held and no transition it starts past 4 pixels and pans the map).
+    /// True when the items need placing again.
+    fn follow_cursor(&mut self, ui: &mut Ui, id: NodeId) -> bool {
+        if self.object_tools_shown
+            && let Some(ray) = self.cursor_ray_point(ui, id)
+        {
+            let dx = (f64::from(ray[0]) - f64::from(self.click_ray_pos[0])) as f32;
+            let dy = (f64::from(ray[1]) - f64::from(self.click_ray_pos[1])) as f32;
+            if f64::from(dy) * f64::from(dy) + f64::from(dx) * f64::from(dx)
+                > f64::from(TOOLS_CLOSE_DIST2)
+            {
+                self.hide_object_tools(ui);
+            }
+        }
+        if !self.mouse_down {
+            return false;
+        }
+        let (mx, my) = ui.cursor;
+        if !self.transition && ui.services.mouse_buttons() & 1 != 0 {
+            if !self.dragging && (self.drag_mouse.1 - my).abs() + (self.drag_mouse.0 - mx).abs() > 4
+            {
+                self.dragging = true;
+            }
+        } else {
+            self.mouse_down = false;
+            self.dragging = false;
+        }
+        if !self.dragging {
+            return false;
+        }
+        self.map
+            .drag(mx - self.drag_mouse.0, self.drag_mouse.1 - my);
+        self.map.set_map_mesh_transform(self.view_mode, 1.0);
+        self.drag_mouse = (mx, my);
+        self.place_grid_labels(ui);
+        true
+    }
+
+    /// `SetProperty`'s zoom buttons (`nn_navmap_input.cpp:500`), the tools
+    /// hidden: from the universe into the clicked star's system (sound 8);
+    /// in a system a zoom on the click; zoomed in (and not dragging) back
+    /// out to the whole system over 1.5 s (sound 7).
+    fn zoom_button(&mut self, ui: &mut Ui) {
+        self.hide_object_tools(ui);
+        if self.view_mode == 0 {
+            let Some(index) = self.map.item_at(self.click_map_pos, false) else {
+                return;
+            };
+            let item = &self.map.items[index];
+            if item.kind != 0 && item.kind != 1 {
+                return;
+            }
+            self.current_system = item.system;
+            self.start_view_switch(ui, 1);
+            return;
+        }
+        if self.view_mode == 1 {
+            self.zoom_to_click(ui, self.click_u, self.click_v);
+            return;
+        }
+        if self.view_mode != 2 || self.dragging {
+            return;
+        }
+        self.hide_object_tools(ui);
+        self.map.zoom_out();
+        self.transition = true;
+        ui.hide_tooltip();
+        ui.services.play_or_rewind_ui_sound_slot(7);
+    }
+
+    /// `SetProperty`'s jump gate button (`nn_navmap_input.cpp:442`), the
+    /// tools hidden, in a system: the system the clicked item leads to (a
+    /// star's own, a waypoint's target object's, the star under a
+    /// best-path stop) becomes the pending one.
+    fn jump_gate_button(&mut self, ui: &mut Ui) {
+        self.hide_object_tools(ui);
+        if !matches!(self.view_mode, 1 | 2) {
+            return;
+        }
+        let Some(index) = self.map.item_at(self.click_map_pos, false) else {
+            return;
+        };
+        let item = &self.map.items[index];
+        if item.kind == 0 && item.system != 0 {
+            self.pending_system = Some(item.system);
+            return;
+        }
+        if item.kind == 3 {
+            let record = usize::try_from(item.ordinal - 1)
+                .ok()
+                .and_then(|i| self.input.waypoints.get(i));
+            if let Some(record) = record
+                && record.object_id != 0
+                && let Some(target) = self
+                    .map
+                    .items
+                    .iter()
+                    .find(|t| t.shown && t.id == record.object_id)
+            {
+                if target.system != 0 {
+                    self.pending_system = Some(target.system);
+                }
+                return;
+            }
+        }
+        if item.kind != 4 {
+            return;
+        }
+        if let Some(under) = self.map.item_at(self.click_map_pos, true) {
+            let under = &self.map.items[under];
+            if under.kind == 0 && under.system != 0 {
+                self.pending_system = Some(under.system);
+            }
+        }
+    }
+
+    /// `SetProperty`'s objective rows (`nn_navmap_input.cpp:541`): the
+    /// system of the clicked row's best-path stop or waypoint becomes the
+    /// pending one.
+    fn objective_row(&mut self, row: usize) {
+        let index = self.objective_first_row + i32::try_from(row).unwrap_or(0);
+        if self.best_path_objectives {
+            let system = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.input.route_systems.get(i))
+                .copied()
+                .unwrap_or(0);
+            self.pending_system = (system != 0).then_some(system);
+            return;
+        }
+        if let Some(waypoint) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.input.waypoints.get(i))
+        {
+            self.pending_system = Some(waypoint.system);
+        }
+    }
+
+    /// The visit map's flags of an item's id: a system object's or a
+    /// system's (`GetPlayerVisitFlags`).
+    fn visit_flags(&self, id: u32) -> u8 {
+        let objects = self
+            .input
+            .system
+            .as_ref()
+            .and_then(|s| s.objects.iter().position(|o| o.id == id))
+            .and_then(|i| self.input.object_visits.get(i).copied());
+        let systems = || {
+            self.input
+                .universe
+                .as_ref()
+                .and_then(|u| u.systems.iter().position(|s| s.id == id))
+                .and_then(|i| self.input.universe_visits.get(i).copied())
+        };
+        objects.or_else(systems).unwrap_or(0)
+    }
+
+    /// `ObjectBaseId`: the base of the open system's object `id`, 0 for
+    /// none.
+    fn object_base_id(&self, id: u32) -> u32 {
+        self.input
+            .system
+            .as_ref()
+            .and_then(|s| s.objects.iter().find(|o| o.id == id))
+            .map_or(0, |o| o.base)
+    }
+
+    /// `ShowItemInfoCard`: the item's visit bits and shown flag from the
+    /// visit map, then its card (its name, its info, the visit bits and
+    /// its base).
+    fn show_item_info_card(&mut self, ui: &mut Ui, id: NodeId, index: usize) {
+        let flags = self.visit_flags(self.map.items[index].id);
+        let item = &mut self.map.items[index];
+        if item.id != 0 {
+            item.visit |= flags;
+            item.shown = item.visit & 1 != 0;
+        }
+        let (name, info, visit, object) =
+            (item.strid_name, item.ids_info, flags | item.visit, item.id);
+        let base = self.object_base_id(object);
+        self.show_info_card(ui, id, name, info, visit, base);
+    }
+
+    /// `ShowInfoCard` (`nn_navmap_input.cpp`): nothing without a name and
+    /// an info. The card shows with its close button in filter mode 6
+    /// (the mode before kept), the faction labels and the object tools
+    /// hidden; its text is built at once, or once the client has drawn
+    /// the base's goods the infocard map asks for.
+    fn show_info_card(
+        &mut self,
+        ui: &mut Ui,
+        id: NodeId,
+        ids_name: i32,
+        ids_info: i32,
+        visit: u8,
+        base_id: u32,
+    ) {
+        if ids_name == 0 && ids_info == 0 {
+            return;
+        }
+        let wanted = self
+            .input
+            .infocard_map
+            .as_ref()
+            .and_then(|m| m.get(&ids_info.cast_unsigned()))
+            .filter(|_| ids_info != 0 && base_id != 0)
+            .map(|e| super::help::GoodsWanted::of(e, visit))
+            .unwrap_or_default();
+        if wanted.any() {
+            self.info_pending = Some((ids_name, ids_info, visit, base_id));
+            ui.request(crate::client::ClientRequest::NavMapInfoGoods {
+                window: id,
+                base_id,
+                wanted,
+            });
+        } else {
+            self.info_pending = None;
+            self.fill_info_card(ui, ids_name, ids_info, visit, &[]);
+        }
+        let c = self.c.clone();
+        for control in [c.info_card, c.close_infocard_button, c.close_infocard_text] {
+            if let Some(n) = control.and_then(|i| ui.node_mut(i)) {
+                n.flags |= 3;
+            }
+        }
+        self.filter_mode_before_info_card = self.statics.filter_mode;
+        self.set_filter_mode(ui, 6);
+        for label in c.faction_labels {
+            hide(ui, label, true);
+        }
+        self.hide_object_tools(ui);
+    }
+
+    /// `ShowInfoCard`'s text: the name in capitals and a line break in
+    /// style 0xf64, then style 0x9ca4, the info and, from the infocard
+    /// map, the base's goods and the extra infocard (visit bit 1).
+    fn fill_info_card(
+        &self,
+        ui: &mut Ui,
+        ids_name: i32,
+        ids_info: i32,
+        visit: u8,
+        goods: &[super::help::GoodsSection],
+    ) {
+        let mut card = RenderDisplayList::new();
+        card.push(RdlNode::Style(INFO_TITLE_STYLE));
+        let catalogs = ui.catalogs.clone();
+        if ids_name != 0 {
+            let mut name = char_upper(&ids_text(
+                catalogs.as_deref(),
+                ids_name.cast_unsigned(),
+                SCRATCH_CAPACITY,
+            ));
+            name.push(u16::from(b'\n'));
+            append_text_maybe_markup(&mut card, &name, false);
+        }
+        card.push(RdlNode::Style(super::help::CARD_STYLE));
+        if ids_info != 0 {
+            if let Some(c) = catalogs.as_deref() {
+                let _ = neuron_client::text::rdl::load_ids(&mut card, c, ids_info.cast_unsigned());
+            }
+            let entry = self
+                .input
+                .infocard_map
+                .as_ref()
+                .and_then(|m| m.get(&ids_info.cast_unsigned()))
+                .copied();
+            if let Some(entry) = entry {
+                super::help::NnHelp::append_goods(ui, &mut card, goods);
+                if visit & super::help::VISIT_EXTRA != 0 && entry.extra_ids != 0 {
+                    let paragraph: Vec<u16> = super::help::EMPTY_PARAGRAPH.encode_utf16().collect();
+                    append_text_maybe_markup(&mut card, &paragraph, false);
+                    if let Some(c) = catalogs.as_deref() {
+                        let _ = neuron_client::text::rdl::load_ids(
+                            &mut card,
+                            c,
+                            entry.extra_ids.cast_unsigned(),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(info) = self.c.info_card {
+            ui.with_widget(info, (), |w, ui| {
+                if let Some(r) = w.as_any_mut().downcast_mut::<RichTextWin>() {
+                    r.clear_content();
+                    r.append_content(&card);
+                    r.base.set_scroll_origin(ui, 0, 0);
+                }
+            });
+        }
+    }
+
+    /// `SetProperty`'s info tool: the item at the click (markers left
+    /// out), else the zone there (the zones are D1170's).
+    fn info_button(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(index) = self.map.item_at(self.click_map_pos, true) {
+            self.show_item_info_card(ui, id, index);
+            return;
+        }
+        let _ = self.show_zone_info_card(ui, id);
+    }
+
+    /// `ShowZoneInfoCard`: the zone with an infocard the player knows at
+    /// the last click (in system units), its card (its name, its info,
+    /// the visit map's flags joined to its own, no base); false for none.
+    fn show_zone_info_card(&mut self, ui: &mut Ui, id: NodeId) -> bool {
+        let inv = 1.0 / f64::from(self.map.system_scale);
+        let c = self.click_map_pos;
+        let at = [
+            (inv * f64::from(c[0])) as f32,
+            (inv * f64::from(c[1])) as f32,
+            (inv * f64::from(c[2])) as f32,
+        ];
+        let Some(zones) = self.input.zones.clone() else {
+            return false;
+        };
+        let Some(index) = zones.zone_at(at, false, true, false, &self.input.zone_visits) else {
+            return false;
+        };
+        let zone = &zones.zones[index];
+        let visit = self.input.zone_visits.get(index).copied().unwrap_or(0) | zone.visit;
+        self.show_info_card(ui, id, zone.ids_name, zone.ids_info, visit, 0);
+        true
+    }
+
+    /// `Update`'s hover tip (`nn_navmap_update.cpp:1515`): unless the
+    /// tooltip was fed this frame or the legend, info card or base list
+    /// shows, the name of the item under the cursor, keyed by the item, at
+    /// the mouse ray dropped by 0.03 (where the tip already is when it
+    /// shows the same name); none without a name. In a system without an
+    /// item there, the smallest named zone the player knows under the
+    /// cursor, keyed by the zone. The group members' names (multiplayer)
+    /// are D1170's.
+    fn hover_tip(&mut self, ui: &mut Ui, id: NodeId) {
+        use neuron_client::ui::controls::tooltip::ToolTip;
+        use neuron_client::ui::services::{HoverKey, ToolTipHover};
+        let tip = ui.tooltip.and_then(|t| ui.widget::<ToolTip>(t));
+        if tip.is_some_and(|t| t.fed_this_frame) || matches!(self.statics.filter_mode, 4 | 6 | 7) {
+            return;
+        }
+        let camera = ui.camera;
+        let Some(pos) = self
+            .map
+            .map_point_under_cursor(&camera, ui.cursor, self.view_mode)
+        else {
+            return;
+        };
+        let (ids, part) = if let Some(index) = self.map.item_at(pos, false) {
+            (
+                self.map.items[index].strid_name,
+                u32::try_from(index).unwrap_or(u32::MAX),
+            )
+        } else if self.view_mode != 0 {
+            // Map units back to system units (the inverse scale a float).
+            let inv = (1.0 / f64::from(self.map.system_scale)) as f32;
+            let at = [
+                (f64::from(pos[0]) * f64::from(inv)) as f32,
+                (f64::from(inv) * f64::from(pos[1])) as f32,
+                (f64::from(inv) * f64::from(pos[2])) as f32,
+            ];
+            let Some(zones) = self.input.zones.as_deref() else {
+                return;
+            };
+            let Some(zone) = zones.zone_at(at, true, false, false, &self.input.zone_visits) else {
+                return;
+            };
+            (
+                zones.zones[zone].ids_name,
+                ZONE_KEY | u32::try_from(zone).unwrap_or(0),
+            )
+        } else {
+            return;
+        };
+        let mut record = ToolTipHover::default();
+        record.reset();
+        record.ids_alt = ids;
+        record.key = HoverKey::Part(id, part);
+        let ray = ui.mouse_ray();
+        record.world_pos = v(
+            ray.x,
+            (f64::from(ray.y) - f64::from(HOVER_DROP)) as f32,
+            ray.z,
+        );
+        record.half_extents = Vector::ZERO;
+        record.live = true;
+        if record.ids_alt == 0 {
+            return;
+        }
+        if let Some(current) = ui
+            .tooltip
+            .and_then(|t| ui.widget::<ToolTip>(t))
+            .map(ToolTip::read_hover)
+            && current.ids_alt == record.ids_alt
+        {
+            record.world_pos = current.world_pos;
+        }
+        ui.feed_tooltip_hover(&record);
+    }
+
+    /// `SetProperty`'s select tool (`nn_navmap_input.cpp:411`), the tools
+    /// hidden, in a system: the first waypoint's or best-path stop's
+    /// marker selects it on the HUD's waypoint (another marker nothing);
+    /// any other item is targeted (the select-target command 0x1c).
+    fn select_object_button(&mut self, ui: &mut Ui) {
+        self.hide_object_tools(ui);
+        if !matches!(self.view_mode, 1 | 2) {
+            return;
+        }
+        let Some(index) = self.map.item_at(self.click_map_pos, false) else {
+            return;
+        };
+        let item = &self.map.items[index];
+        match item.kind {
+            3 | 4 => {
+                if item.variant == 1 {
+                    self.pending_waypoints.push((item.kind == 3, 0));
+                }
+            }
+            _ => self.pending_select = Some(item.id),
+        }
+    }
+
+    /// `RefreshBaseList`: the fifteen rows from the first row, shown with
+    /// their base and system names or hidden past the end; the scroll bar
+    /// only past fifteen rows (its range the extra rows plus 2).
+    fn refresh_base_list(&mut self, ui: &mut Ui) {
+        let c = self.c.clone();
+        let empty = NavMapBaseList::default();
+        let list = self.base_list.as_ref().unwrap_or(&empty);
+        let count = i32::try_from(list.entries.len()).unwrap_or(i32::MAX);
+        for row in 0..15 {
+            let index = self.base_list_first_row + i32::try_from(row).unwrap_or(0);
+            let (base, system) = (c.base_texts[row], c.base_system_texts[row]);
+            let Some(entry) = usize::try_from(index)
+                .ok()
+                .filter(|_| index < count)
+                .and_then(|i| list.entries.get(i))
+            else {
+                for control in [base, system] {
+                    if let Some(n) = control.and_then(|i| ui.node_mut(i)) {
+                        n.flags &= 0xfc;
+                    }
+                }
+                continue;
+            };
+            for control in [base, system] {
+                if let Some(n) = control.and_then(|i| ui.node_mut(i)) {
+                    n.flags |= 3;
+                }
+            }
+            prop(
+                ui,
+                base,
+                Property::SetText(Some(&list.base_names[entry.base_index])),
+            );
+            prop(
+                ui,
+                system,
+                Property::SetText(Some(&list.system_names[entry.system_index])),
+            );
+        }
+        let extra = count - 15;
+        if extra <= 0 {
+            prop(ui, c.base_list_scroll, Property::Inactive(true));
+            if let Some(n) = c.base_list_scroll.and_then(|i| ui.node_mut(i)) {
+                n.flags &= 0xfd;
+            }
+            return;
+        }
+        prop(ui, c.base_list_scroll, Property::Inactive(false));
+        if let Some(n) = c.base_list_scroll.and_then(|i| ui.node_mut(i)) {
+            n.flags |= 2;
+        }
+        prop(ui, c.base_list_scroll, Property::ScrollRange(0, extra + 2));
+    }
+
+    /// `SetProperty`'s base list filter: the list built (asked of the
+    /// client once; its rows show when it comes), shown, filter mode 7.
+    fn base_list_filter(&mut self, ui: &mut Ui, id: NodeId) {
+        if !self.base_list_asked {
+            self.base_list_asked = true;
+            ui.request(crate::client::ClientRequest::NavMapBaseList(id));
+        }
+        self.refresh_base_list(ui);
+        self.set_filter_mode(ui, 7);
+    }
+
+    /// `SetProperty`'s base row (`nn_navmap_input.cpp:558`): the physical
+    /// filter, the row's system open with its name, and a zoom on the base
+    /// once its items are built (the reference zooms at once; here the
+    /// system's objects may come from the client a frame later).
+    fn base_row(&mut self, ui: &mut Ui, row: usize) {
+        let index = self.base_list_first_row + i32::try_from(row).unwrap_or(0);
+        let Some(entry) = self
+            .base_list
+            .as_ref()
+            .and_then(|l| usize::try_from(index).ok().and_then(|i| l.entries.get(i)))
+            .copied()
+        else {
+            return;
+        };
+        self.set_filter_mode(ui, 0);
+        self.current_system = entry.system;
+        self.show_system_name(ui, entry.system);
+        self.map.zoom_scale = 1.0;
+        self.view_switch = false;
+        self.transition = false;
+        self.requested_pos = Some(entry.pos);
+        self.enter_system_view(ui);
+    }
+
+    /// `RefreshMissionZones` (`nn_navmap_panels.cpp:515`): the shading
+    /// recounted, the zone ids of every best-path record's 'Z' tokens; in a
+    /// system view out of a transition the mission filter shows only with
+    /// zones, and the mission mode falls back to the physical one without.
+    fn refresh_mission_zones(&mut self, ui: &mut Ui) {
+        use game_sim::protocol::fmtstr::{FmtValue, TAG_ZONE_ID};
+        self.map.force_shade_recheck();
+        self.mission_zone_ids = self
+            .input
+            .route
+            .as_ref()
+            .map(|r| {
+                r.waypoints
+                    .iter()
+                    .flat_map(|w| w.marker.values.iter())
+                    .filter_map(|v| match v {
+                        FmtValue::Value { tag, value, .. } if *tag == TAG_ZONE_ID => Some(*value),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.view_mode != 0 && !self.transition {
+            let none = self.mission_zone_ids.is_empty();
+            hide(ui, self.c.mission_filter, none);
+            if none && self.statics.filter_mode == 3 {
+                self.set_filter_mode(ui, 0);
+            }
+        }
+    }
+
+    /// `RefreshWaypointButtons`: "clear all" hidden without a waypoint or
+    /// while the objectives follow the best path, then the objectives
+    /// again (the jump links are the universe view's, and the tools work
+    /// in a system).
+    fn refresh_waypoint_buttons(&mut self, ui: &mut Ui) {
+        let hide_all = self.input.waypoints.is_empty() || self.best_path_objectives;
+        hide(ui, self.c.clear_all_button, hide_all);
+        hide(ui, self.c.clear_all_text, hide_all);
+        self.refresh_objectives(ui);
+    }
+
+    /// The clicked item's place for a waypoint or a route (an item that is
+    /// not a marker moves the click onto it), with its id.
+    fn click_target(&mut self) -> u32 {
+        if let Some(index) = self.map.item_at(self.click_map_pos, false) {
+            let item = &self.map.items[index];
+            if item.kind != 3 && item.kind != 4 {
+                self.click_map_pos = item.position;
+                return item.id;
+            }
+        }
+        0
+    }
+
+    /// `SetProperty`'s set-waypoint tool (`nn_navmap_input.cpp:230`):
+    /// nothing while the best path shows its text; else a waypoint at the
+    /// clicked item or point of the open system (the client's list, and
+    /// the map's copy at once, as the reference's list is the map's),
+    /// sound 10, the tools hidden, the objectives on the waypoints.
+    fn set_waypoint_button(&mut self, ui: &mut Ui) {
+        if self.input.best_path_has_text() {
+            return;
+        }
+        let _ = self.click_target();
+        let inv = 1.0 / f64::from(self.map.system_scale);
+        let c = self.click_map_pos;
+        let pos = Vector::new(
+            (f64::from(c[0]) * inv) as f32,
+            (f64::from(c[1]) * inv) as f32,
+            (f64::from(c[2]) * inv) as f32,
+        );
+        let system = self.current_system;
+        ui.request(crate::client::ClientRequest::NavMapAddWaypoint { pos, system });
+        let max_id = self
+            .input
+            .waypoints
+            .iter()
+            .map(|w| w.auto_id)
+            .fold(0, i32::max);
+        if self.input.waypoints.len() < crate::best_path::MAX_PLAYER_WAYPOINTS
+            && usize::try_from(max_id).is_ok_and(|m| m < crate::best_path::MAX_PLAYER_WAYPOINTS)
+        {
+            let system_name_ids = if system == self.input.player_system {
+                Some(self.input.player_system_name_ids)
+            } else {
+                self.input
+                    .universe
+                    .as_ref()
+                    .and_then(|u| u.system(system))
+                    .map(|s| s.strid_name)
+            };
+            self.input.waypoints.push(NavMapWaypoint {
+                auto_id: max_id + 1,
+                position: pos,
+                system,
+                system_name_ids,
+                object_id: 0,
+            });
+        }
+        ui.services.play_or_rewind_ui_sound_slot(10);
+        self.hide_object_tools(ui);
+        if self.best_path_objectives {
+            self.best_path_objectives = false;
+            self.objective_first_row = 0;
+        }
+        self.refresh_waypoint_buttons(ui);
+    }
+
+    /// `SetProperty`'s best-path tool (`nn_navmap_input.cpp:259`): a route
+    /// asked of the server from the player (at the player's system's
+    /// scale) to the clicked item (its id the tag) or point; sound 10, the
+    /// tools hidden.
+    fn best_path_button(&mut self, ui: &mut Ui) {
+        let tag = self.click_target();
+        let saved = self.map.system_scale;
+        let player_scale = self.input.player_system_nav_map_scale.unwrap_or(1.0);
+        self.map.system_scale = player_scale;
+        let (player_pos, _) = self.map.player_map_position(&self.input.place);
+        self.map.system_scale = saved;
+        let inv_saved = 1.0 / f64::from(saved);
+        let c = self.click_map_pos;
+        let to = Vector::new(
+            (inv_saved * f64::from(c[0])) as f32,
+            (inv_saved * f64::from(c[1])) as f32,
+            (inv_saved * f64::from(c[2])) as f32,
+        );
+        let inv_player = 1.0 / f64::from(player_scale);
+        let from = Vector::new(
+            (f64::from(player_pos[0]) * inv_player) as f32,
+            (f64::from(player_pos[1]) * inv_player) as f32,
+            (f64::from(player_pos[2]) * inv_player) as f32,
+        );
+        ui.request(crate::client::ClientRequest::NavMapRequestBestPath {
+            from,
+            to,
+            tag,
+            system: self.current_system,
+            player_system: self.input.player_system,
+        });
+        ui.services.play_or_rewind_ui_sound_slot(10);
+        self.hide_object_tools(ui);
+        self.refresh_waypoint_buttons(ui);
+    }
+
+    /// `SetProperty`'s clear-waypoint tool (`nn_navmap_input.cpp:299`):
+    /// the clicked waypoint marker's waypoint removed (the first row back
+    /// to 0 when it was at or above it) with sound 10; the tools hidden,
+    /// the objectives on the best path once no waypoint is left.
+    fn clear_waypoint_button(&mut self, ui: &mut Ui) {
+        if let Some(item) = self.map.item_at(self.click_map_pos, false)
+            && self.map.items[item].kind == 3
+        {
+            let count = self.input.waypoints.len();
+            if let Some(slot) = (0..count)
+                .find(|&i| self.map.waypoint_items.get(i).copied().flatten() == Some(item))
+            {
+                let index = i32::try_from(slot).unwrap_or(i32::MAX);
+                if index <= self.objective_first_row {
+                    self.objective_first_row = 0;
+                }
+                ui.request(crate::client::ClientRequest::NavMapRemoveWaypoint(index));
+                self.input.waypoints.remove(slot);
+                ui.services.play_or_rewind_ui_sound_slot(10);
+            }
+        }
+        self.hide_object_tools(ui);
+        if self.input.waypoints.is_empty() {
+            self.best_path_objectives = true;
+        }
+        self.refresh_waypoint_buttons(ui);
+    }
+
+    /// `SetProperty`'s "clear all" button: the objectives on the best
+    /// path, every waypoint removed.
+    fn clear_all_waypoints(&mut self, ui: &mut Ui) {
+        self.best_path_objectives = true;
+        ui.request(crate::client::ClientRequest::NavMapResetWaypoints);
+        self.input.waypoints.clear();
+        self.refresh_waypoint_buttons(ui);
+    }
+
     /// `HideObjectTools`.
     fn hide_object_tools(&mut self, ui: &mut Ui) {
         let c = &self.c;
@@ -1531,7 +3231,11 @@ impl NeuroNetNavMap {
                         n.flags |= 3;
                     }
                 }
-                // The mission filter only with mission zones (none yet: D1170).
+                if !self.mission_zone_ids.is_empty()
+                    && let Some(n) = c.mission_filter.and_then(|i| ui.node_mut(i))
+                {
+                    n.flags |= 3;
+                }
             }
         }
         self.statics.filter_mode = mode;
@@ -1569,9 +3273,10 @@ impl NeuroNetNavMap {
         prop(ui, c.filter_title, Property::Other(0x1e, title as usize, 0));
     }
 
-    /// `InitialShow`: the map's resources, the system view of the player's
-    /// system and its name (the requested system and the universe view are
-    /// D1170's), the filter row hidden, then the update.
+    /// `InitialShow`: the map's resources, the system view of the requested
+    /// system (`G_NavMapRequestedSystem`, consumed) or else the player's,
+    /// and its name (the universe view is D1170's), the filter row hidden,
+    /// then the update.
     fn initial_show(&mut self, ui: &mut Ui, id: NodeId) {
         if self.initial_show_done {
             return;
@@ -1580,10 +3285,25 @@ impl NeuroNetNavMap {
         self.map.load_resources(ui);
         let c = self.c.clone();
         if self.view_mode != 0 {
-            self.current_system = self.input.player_system;
+            // The requested system (consumed: the client hears which system
+            // the map shows), else the player's.
+            let (name_ids, hidden) = if let Some((system, info)) = self.input.requested {
+                self.current_system = system;
+                self.requested_pos = self.input.requested_pos;
+                (info.name_ids, info.hidden)
+            } else {
+                self.current_system = self.input.player_system;
+                (
+                    self.input.player_system_name_ids,
+                    self.input.player_system_hidden,
+                )
+            };
+            ui.request(crate::client::ClientRequest::NavMapShows(
+                self.current_system,
+            ));
             self.drawn_once = false;
             self.system_view_pending = true;
-            if self.current_system == 0 || self.input.player_system_hidden {
+            if self.current_system == 0 || hidden {
                 prop(
                     ui,
                     c.system_name,
@@ -1591,11 +3311,7 @@ impl NeuroNetNavMap {
                 );
             } else {
                 let catalogs = ui.catalogs.clone();
-                let name = ids_text(
-                    catalogs.as_deref(),
-                    self.input.player_system_name_ids.cast_unsigned(),
-                    0x1000,
-                );
+                let name = ids_text(catalogs.as_deref(), name_ids.cast_unsigned(), 0x1000);
                 let upper = char_upper(&name);
                 prop(ui, c.system_name, Property::SetText(Some(&upper)));
             }
@@ -1867,6 +3583,11 @@ impl Widget for NeuroNetNavMap {
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
+        // The map no longer shows a system: the client's objects go back to
+        // the player's system.
+        if self.initial_show_done && self.view_mode != 0 {
+            ui.request(crate::client::ClientRequest::NavMapShows(0));
+        }
         base::destroy(ui, id, &mut self.control);
     }
     /// The destructors: `Event::Handler`'s (the briefing's event) and
@@ -1887,6 +3608,191 @@ impl Widget for NeuroNetNavMap {
                 msg: 0x26, from, ..
             } if self.c.continue_button == Some(from) => {
                 self.continue_briefing(ui, id);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.mover.is_active()
+                && (self.c.universe_button == Some(from) || self.c.ship_button == Some(from)) =>
+            {
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.universe_button == Some(from) => {
+                if !self.transition {
+                    self.start_view_switch(ui, 0);
+                }
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.ship_button == Some(from) => {
+                self.pending_system = Some(self.input.player_system);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.mover.is_active() => {
+                let _ = from;
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.in_zoom == Some(from) || self.c.out_zoom == Some(from) => {
+                self.zoom_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.jump_gate == Some(from) => {
+                self.jump_gate_button(ui);
+                1
+            }
+            Property::ScrollChanged(from, value) if self.c.base_list_scroll == Some(from) => {
+                self.base_list_first_row = value;
+                self.refresh_base_list(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if [
+                self.c.physical_filter,
+                self.c.political_filter,
+                self.c.patrol_filter,
+                self.c.mission_filter,
+                self.c.mineable_filter,
+            ]
+            .contains(&Some(from)) =>
+            {
+                let c = &self.c;
+                let mode = if c.physical_filter == Some(from) {
+                    0
+                } else if c.political_filter == Some(from) {
+                    1
+                } else if c.patrol_filter == Some(from) {
+                    2
+                } else if c.mission_filter == Some(from) {
+                    3
+                } else {
+                    5
+                };
+                self.set_filter_mode(ui, mode);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if [
+                self.c.all_filter,
+                self.c.hostile_filter,
+                self.c.friendly_filter,
+            ]
+            .contains(&Some(from)) =>
+            {
+                // The zone filter, then the three check boxes.
+                let c = self.c.clone();
+                self.statics.zone_filter = if c.all_filter == Some(from) {
+                    0
+                } else if c.hostile_filter == Some(from) {
+                    1
+                } else {
+                    2
+                };
+                let f = self.statics.zone_filter;
+                prop(
+                    ui,
+                    c.all_filter,
+                    Property::Other(0xc, usize::from(f == 0), 0),
+                );
+                prop(
+                    ui,
+                    c.hostile_filter,
+                    Property::Other(0xc, usize::from(f == 1), 0),
+                );
+                prop(
+                    ui,
+                    c.friendly_filter,
+                    Property::Other(0xc, usize::from(f == 2), 0),
+                );
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.base_list_filter == Some(from) => {
+                self.base_list_filter(ui, id);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.base_title == Some(from) || self.c.system_title == Some(from) => {
+                let by_base = self.c.base_title == Some(from);
+                self.base_list_by_base = by_base;
+                if let Some(list) = self.base_list.as_mut() {
+                    sort_base_list(list, by_base);
+                }
+                self.refresh_base_list(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.base_texts.contains(&Some(from))
+                || self.c.base_system_texts.contains(&Some(from)) =>
+            {
+                if let Some(row) = (0..15).find(|&r| {
+                    self.c.base_texts[r] == Some(from) || self.c.base_system_texts[r] == Some(from)
+                }) {
+                    self.base_row(ui, row);
+                }
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.select_object == Some(from) => {
+                self.select_object_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.info == Some(from) => {
+                self.info_button(ui, id);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.close_infocard_button == Some(from) => {
+                self.set_filter_mode(ui, self.filter_mode_before_info_card);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.set_waypoint == Some(from) => {
+                self.set_waypoint_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.best_path == Some(from) => {
+                self.best_path_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.clear_waypoint == Some(from) => {
+                self.clear_waypoint_button(ui);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.clear_all_button == Some(from) => {
+                self.clear_all_waypoints(ui);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.objectives.contains(&Some(from)) => {
+                if let Some(row) = self.c.objectives.iter().position(|&o| o == Some(from)) {
+                    self.objective_row(row);
+                }
                 1
             }
             _ => 0,
@@ -1914,14 +3820,27 @@ impl Widget for NeuroNetNavMap {
         // The first frame after a draw builds the system view.
         if self.system_view_pending && self.drawn_once {
             self.system_view_pending = false;
-            self.map.build_system_items(ui, &self.input);
-            self.map
-                .add_player_marker(ui, &self.input, &self.input.place, self.current_system);
+            let hidden = Self::hidden_system(self.current_system);
+            self.map.build_system_items(ui, &self.input, hidden);
+            self.map.add_player_marker(
+                ui,
+                &self.input,
+                &self.input.place,
+                self.view_mode,
+                self.current_system,
+            );
             self.place_items(ui);
+            // A requested point, scaled into the map, is zoomed on.
+            if let Some(pos) = self.requested_pos.take() {
+                self.zoom_on(ui, pos);
+            }
         }
+        self.open_pending_system(ui);
+        self.build_entered_system(ui);
+        self.hover_tip(ui, id);
+        let mut rebuild = self.follow_cursor(ui, id);
         let camera = ui.camera;
         self.map.update_camera(&camera);
-        let mut rebuild = false;
         if self.view_mode != 0 {
             // The player's marker follows the player.
             if let Some(index) = self.map.player_item {
@@ -1939,9 +3858,18 @@ impl Widget for NeuroNetNavMap {
             {
                 rebuild = true;
             }
+            if std::mem::take(&mut self.map.path_changed) {
+                self.refresh_mission_zones(ui);
+            }
             self.follow_objectives(ui);
+        } else {
+            self.map.animate_items(ui.frame_time);
+            rebuild = true;
         }
         self.map.advance_blink(ui.frame_time);
+        if self.transition && self.advance_transition(ui, ui.frame_time) {
+            rebuild = true;
+        }
         if rebuild {
             self.place_items(ui);
         }
@@ -2002,6 +3930,26 @@ impl Widget for NeuroNetNavMap {
             host.flush_before_overlay();
         }
         base::draw_static_mesh(&self.control, host);
+        // The zones' shading reads the open system's zones this frame.
+        self.map.zone_shade = self
+            .input
+            .zones
+            .clone()
+            .map(|zones| map::shading::ShadeInput {
+                zones,
+                visits: self.input.zone_visits.clone(),
+                feels: self.input.zone_feels.clone(),
+                filter_mode: self.statics.filter_mode,
+                zone_filter: self.statics.zone_filter,
+                mission_zones: self.mission_zone_ids.clone(),
+                show_all: false,
+                frame_time: ui.frame_time,
+            });
+        self.map.route_input = map::routes::RouteInput {
+            waypoints: self.input.waypoints.len(),
+            best_path: self.input.route.as_ref().map_or(0, |r| r.waypoints.len()),
+            player_system_shown: self.input.player_system == self.current_system,
+        };
         self.map.draw(
             ui,
             host,
@@ -2011,6 +3959,10 @@ impl Widget for NeuroNetNavMap {
             self.drawn_once,
             self.input.target_id,
         );
+        // A view switch fades the zoomed map in by the ease.
+        if self.view_switch {
+            self.map.draw_switch_fade(host, self.map.transition_ease);
+        }
         if self.view_mode != 0 && self.statics.show_labels {
             self.map.draw_labels(
                 ui,
@@ -2089,7 +4041,7 @@ impl Widget for NeuroNetNavMap {
         }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        base::mouse_event(ui, id, self, event)
+        self.map_mouse_event(ui, id, event)
     }
     /// `NeuroNetNavMap::Slot23`: 0xEF01 follows the parent, makes the first
     /// show and the filter row of the system view; 0xEF02 unlinks and
@@ -2112,9 +4064,10 @@ impl Widget for NeuroNetNavMap {
                         hide(ui, control, false);
                     }
                     // The mission filter shows only with mission zones (the
-                    // best path's 'Z' tokens; none yet, D1170).
-                    hide(ui, c.mission_filter, true);
-                    if self.statics.filter_mode == 3 {
+                    // best path's 'Z' tokens).
+                    let none = self.mission_zone_ids.is_empty();
+                    hide(ui, c.mission_filter, none);
+                    if none && self.statics.filter_mode == 3 {
                         self.set_filter_mode(ui, 0);
                     }
                     let mode = self.statics.filter_mode;
@@ -2172,6 +4125,57 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
 /// The client's state for the open navigation maps, each frame, as the
 /// reference's map reads its globals: the input, each map keeping its
 /// briefing mode.
+/// The open map's select-target command since the last call: the object
+/// its select tool targets.
+pub fn take_selection(ui: &mut Ui) -> Option<u32> {
+    let maps: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NeuroNetNavMap>(id).is_some())
+        .collect();
+    maps.into_iter()
+        .find_map(|id| ui.widget_mut::<NeuroNetNavMap>(id)?.pending_select.take())
+}
+
+/// The open map's waypoint selections since the last call, in order:
+/// (a player waypoint, the index).
+pub fn take_waypoint_selections(ui: &mut Ui) -> Vec<(bool, i32)> {
+    let maps: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NeuroNetNavMap>(id).is_some())
+        .collect();
+    maps.into_iter()
+        .flat_map(|id| {
+            ui.widget_mut::<NeuroNetNavMap>(id)
+                .map(|m| std::mem::take(&mut m.pending_waypoints))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The client's base list for the map `id` (`BuildBaseList`): kept, and
+/// its rows shown.
+pub fn set_base_list(ui: &mut Ui, id: NodeId, list: NavMapBaseList) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(m) = w.as_any_mut().downcast_mut::<NeuroNetNavMap>() {
+            m.base_list = Some(list);
+            m.base_list_by_base = true;
+            m.refresh_base_list(ui);
+        }
+    });
+}
+
+/// The client's goods for the map `id`'s pending info card
+/// (`NnHelpAppendBaseGoods`): its text built with them.
+pub fn set_info_goods(ui: &mut Ui, id: NodeId, sections: Vec<super::help::GoodsSection>) {
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(m) = w.as_any_mut().downcast_mut::<NeuroNetNavMap>()
+            && let Some((name, info, visit, _)) = m.info_pending.take()
+        {
+            m.fill_info_card(ui, name, info, visit, &sections);
+        }
+    });
+}
+
 pub fn refresh_input(ui: &mut Ui, input: &NavMapInput) {
     let maps: Vec<NodeId> = ui
         .registered()
@@ -2324,24 +4328,28 @@ mod tests {
                 position: v(0.0, 0.0, 0.0),
                 system: 0,
                 system_name_ids: Some(NEW_YORK),
+                object_id: 0,
             },
             NavMapWaypoint {
                 auto_id: 2,
                 position: v(-70_000.0, 5.0, -50_000.0),
                 system: 0,
                 system_name_ids: None,
+                object_id: 0,
             },
             NavMapWaypoint {
                 auto_id: 5,
                 position: v(150_000.0, 0.0, -200_000.0),
                 system: 0,
                 system_name_ids: Some(NEW_YORK),
+                object_id: 0,
             },
             NavMapWaypoint {
                 auto_id: 6,
                 position: v(-33_333.0, 0.0, -2700.0),
                 system: 0,
                 system_name_ids: None,
+                object_id: 0,
             },
         ]
     }
@@ -2495,6 +4503,1009 @@ mod tests {
         let w = ui.node(id).and_then(|n| n.widget()).unwrap();
         let m = w.as_any().downcast_ref::<NeuroNetNavMap>().unwrap();
         assert_eq!(m.statics.filter_mode, 3);
+    }
+
+    /// `InitialShow` opens on the requested system (`G_NavMapRequestedSystem`)
+    /// with its name, and tells the client which system it shows; without
+    /// a request it opens on the player's.
+    #[test]
+    fn the_first_show_opens_on_the_requested_system() {
+        let shows = |ui: &mut Ui| {
+            let mut shown = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::NavMapShows(system) = *r
+                {
+                    shown.push(system);
+                }
+            });
+            shown
+        };
+        let name = |ui: &Ui, id: NodeId| {
+            let (c, _) = map(ui, id);
+            c.system_name
+                .and_then(|t| node_text(ui, t))
+                .map(String::from_utf16_lossy)
+        };
+        let mut ui = strings_ui();
+        let requested = window(
+            &mut ui,
+            NavMapInput {
+                player_system: 7,
+                player_system_name_ids: 0,
+                requested: Some((
+                    9,
+                    NavMapSystemInfo {
+                        name_ids: NEW_YORK,
+                        hidden: false,
+                    },
+                )),
+                ..NavMapInput::default()
+            },
+        );
+        let _ = ui.send_broadcast(requested, 0xef01, 0, 0);
+        let m = ui
+            .node(requested)
+            .and_then(|n| n.widget())
+            .and_then(|w| w.as_any().downcast_ref::<NeuroNetNavMap>())
+            .unwrap();
+        assert_eq!(m.current_system, 9);
+        assert_eq!(name(&ui, requested).as_deref(), Some("NEW YORK"));
+        assert_eq!(shows(&mut ui), [9]);
+
+        let mut ui = strings_ui();
+        let player = window(
+            &mut ui,
+            NavMapInput {
+                player_system: 7,
+                player_system_name_ids: NEW_YORK,
+                ..NavMapInput::default()
+            },
+        );
+        let _ = ui.send_broadcast(player, 0xef01, 0, 0);
+        assert_eq!(shows(&mut ui), [7]);
+    }
+
+    /// A requested point (`G_NavMapRequestedPos`) is zoomed on once the
+    /// system view is built: a 1.5 s run that ends in view 2 with the
+    /// point at the centre and the zoom 43/5 of the system view's.
+    #[test]
+    fn a_requested_point_is_zoomed_on() {
+        let mut ui = strings_ui();
+        let id = window(
+            &mut ui,
+            NavMapInput {
+                player_system: 7,
+                requested: Some((9, NavMapSystemInfo::default())),
+                requested_pos: Some([0.0; 3]),
+                ..NavMapInput::default()
+            },
+        );
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        // The requested point a quarter of the map right of the centre.
+        let extent = {
+            let m = ui
+                .node(id)
+                .and_then(|n| n.widget())
+                .and_then(|w| w.as_any().downcast_ref::<NeuroNetNavMap>())
+                .unwrap();
+            m.map.map_extent_x
+        };
+        {
+            let m = ui
+                .node_mut(id)
+                .and_then(|n| n.widget_mut())
+                .and_then(|w| w.as_any_mut().downcast_mut::<NeuroNetNavMap>())
+                .unwrap();
+            m.requested_pos = Some([extent * 0.5, 0.0, 0.0]);
+            m.drawn_once = true;
+        }
+        ui.update_all(1.0 / 30.0);
+        let state = |ui: &Ui| {
+            let m = ui
+                .node(id)
+                .and_then(|n| n.widget())
+                .and_then(|w| w.as_any().downcast_ref::<NeuroNetNavMap>())
+                .unwrap();
+            (
+                m.transition,
+                m.view_mode,
+                m.map.pan_offset,
+                m.map.zoom_scale,
+            )
+        };
+        let (running, view, _, _) = state(&ui);
+        assert!(running && view == 1, "the zoom runs from the system view");
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        let (running, view, pan, zoom) = state(&ui);
+        assert!(!running && view == 2, "the zoom ended in view 2");
+        // u = 0.75: the pan moves the point to the centre, a quarter of
+        // the map's 0.468 to the left.
+        assert!((pan[0] - -0.117).abs() < 1e-6, "pan {pan:?}");
+        assert!(pan[1].abs() < 1e-6 && pan[2] == 0.0, "pan {pan:?}");
+        assert!((zoom - 8.6).abs() < 1e-5, "zoom {zoom}");
+    }
+
+    fn nav(ui: &Ui, id: NodeId) -> &NeuroNetNavMap {
+        ui.widget::<NeuroNetNavMap>(id).expect("the map")
+    }
+
+    fn nav_mut(ui: &mut Ui, id: NodeId) -> &mut NeuroNetNavMap {
+        ui.widget_mut::<NeuroNetNavMap>(id).expect("the map")
+    }
+
+    /// The universe of two visited systems joined both ways.
+    fn switch_input() -> NavMapInput {
+        let system = |id: u32, goto: u32| NavMapUniverseSystem {
+            id,
+            pos: [f32::from(u8::try_from(id).unwrap()) * 5.0, 7.5],
+            visit: 1,
+            ids_info: 0,
+            strid_name: 10,
+            hidden: false,
+            connections: vec![(goto, 0x100 + id, 1)],
+        };
+        NavMapInput {
+            player_system: 1,
+            player_system_name_ids: 10,
+            system: Some(std::rc::Rc::new(NavMapSystem {
+                system: 1,
+                nav_map_scale: 1.0,
+                objects: Vec::new(),
+            })),
+            universe: Some(std::rc::Rc::new(NavMapUniverse {
+                systems: vec![system(1, 2), system(2, 1)],
+            })),
+            universe_visits: vec![0; 4],
+            ..NavMapInput::default()
+        }
+    }
+
+    fn click(ui: &mut Ui, id: NodeId, button: Option<NodeId>) {
+        let _ = ui.property(
+            id,
+            Property::FromChild {
+                msg: 0x26,
+                from: button.expect("made"),
+                value: 0,
+            },
+        );
+    }
+
+    fn run(ui: &mut Ui, frames: usize) {
+        for _ in 0..frames {
+            ui.update_all(1.0 / 30.0);
+        }
+    }
+
+    /// The universe button fades the system's texts out over 0.4 s, then
+    /// the universe view comes with a star per system and their link, its
+    /// faction labels shown and the grid hidden, and fades back in; the
+    /// ship button switches back into the player's system the same way.
+    #[test]
+    fn the_universe_button_switches_to_the_universe_and_the_ship_button_back() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, switch_input());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let c = nav(&ui, id).c.clone();
+        assert_eq!(nav(&ui, id).view_mode, 1);
+        click(&mut ui, id, c.universe_button);
+        let m = nav(&ui, id);
+        assert!(m.transition && m.view_switch && m.map.transition_view == 0);
+        // Halfway the texts are half faded and nothing moved.
+        run(&mut ui, 6);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 1);
+        assert!(m.map.transition_ease > 0.4 && m.map.transition_ease < 1.0);
+        run(&mut ui, 7);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 0, "the universe after the fade out");
+        assert!(m.transition && m.view_switch, "and it fades back in");
+        let stars = m.map.items.iter().filter(|i| i.kind == 0).count();
+        assert_eq!(stars, 2);
+        assert_eq!(m.map.jump_links.len(), 1);
+        assert!(m.map.jump_links[0].both_ways);
+        assert!(shown(&ui, c.faction_labels[0]));
+        assert!(!shown(&ui, c.grid_letters[0]));
+        assert!(!shown(&ui, c.universe_button));
+        run(&mut ui, 13);
+        let m = nav(&ui, id);
+        assert!(!m.transition && !m.view_switch);
+        assert!(
+            shown(&ui, c.ship_button),
+            "the ship button out of the player's system"
+        );
+
+        // The ship button asks for the player's system: its star zooms in.
+        click(&mut ui, id, c.ship_button);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert!(m.transition && m.view_switch && m.map.transition_view == 1);
+        run(&mut ui, 12);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 1, "the system after the fade out");
+        assert!(m.map.jump_links.is_empty());
+        assert!(m.map.player_item.is_some(), "the system's items were built");
+        assert!(shown(&ui, c.universe_button));
+        assert!(!shown(&ui, c.faction_labels[0]));
+        assert!(shown(&ui, c.grid_letters[0]));
+        run(&mut ui, 14);
+        let m = nav(&ui, id);
+        assert!(!m.transition && m.pending_system.is_none());
+    }
+
+    /// From a system straight into another one: the items wait for the
+    /// client's objects of the new system.
+    #[test]
+    fn a_pending_system_waits_for_its_objects() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, switch_input());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let mut requests = Vec::new();
+        ui.drain_requests(&mut |_, r| requests.push(r));
+        nav_mut(&mut ui, id).pending_system = Some(2);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert_eq!((m.view_mode, m.current_system), (1, 2));
+        assert!(m.system_items_pending && m.map.player_item.is_none());
+        let mut shows = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::NavMapShows(s) = *r
+            {
+                shows.push(s);
+            }
+        });
+        assert_eq!(shows, [2]);
+        let mut input = switch_input();
+        input.system = Some(std::rc::Rc::new(NavMapSystem {
+            system: 2,
+            nav_map_scale: 1.0,
+            objects: Vec::new(),
+        }));
+        refresh_input(&mut ui, &input);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert!(!m.system_items_pending && m.map.player_item.is_some());
+        let player = m.map.player_item.unwrap();
+        assert!(!m.map.items[player].shown, "the player is elsewhere");
+    }
+
+    /// The player's system with a jump gate to system 2 at its centre.
+    fn gate_input() -> NavMapInput {
+        let mut input = switch_input();
+        input.system = Some(std::rc::Rc::new(NavMapSystem {
+            system: 1,
+            nav_map_scale: 1.0,
+            objects: vec![NavMapObject {
+                id: 0x4444,
+                object_type: 0x40,
+                solar_radius: 2000.0,
+                shape_name: b"NAV_jumpgate".to_vec(),
+                visit: 1,
+                goto: 2,
+                ..NavMapObject::default()
+            }],
+        }));
+        input
+    }
+
+    /// A shown system map with the cursor on the centre of its frame.
+    fn centred_map(input: NavMapInput) -> (Ui, NodeId, Controls) {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, input);
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        let (min, size) = (m.map.screen_rect_min, m.map.screen_rect_size);
+        let c = m.c.clone();
+        assert!(size[0] > 0.0 && size[1] > 0.0, "the map has its frame");
+        ui.cursor = (
+            (min[0] + size[0] * 0.5) as i32,
+            (min[1] + size[1] * 0.5) as i32,
+        );
+        (ui, id, c)
+    }
+
+    fn release(ui: &mut Ui, id: NodeId) {
+        let event = MouseButton {
+            index: 0,
+            action: neuron_client::ui::message::ButtonAction::Up,
+        };
+        let _ = ui.mouse_event(id, event);
+    }
+
+    /// A click on the jump gate opens the tools there with the jump (and
+    /// no zoom); the jump makes the gate's system the pending one, which
+    /// the next update opens.
+    #[test]
+    fn a_click_on_a_jump_gate_offers_the_jump_to_its_system() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        release(&mut ui, id);
+        let m = nav(&ui, id);
+        assert!(m.object_tools_shown, "the tools opened");
+        assert!(m.click_map_pos[0].abs() < 2000.0 && m.click_map_pos[2].abs() < 2000.0);
+        assert!(shown(&ui, c.option_bridge));
+        assert!(shown(&ui, c.jump_gate));
+        assert!(!shown(&ui, c.in_zoom), "the jump replaces the zoom");
+        assert!(shown(&ui, c.info));
+        assert!(
+            shown(&ui, c.select_object),
+            "in the player's system, in space"
+        );
+        assert!(
+            !shown(&ui, c.set_waypoint),
+            "an object has its info instead"
+        );
+        click(&mut ui, id, c.jump_gate);
+        let m = nav(&ui, id);
+        assert_eq!(m.pending_system, Some(2));
+        assert!(!m.object_tools_shown && !shown(&ui, c.jump_gate));
+        run(&mut ui, 1);
+        assert_eq!(nav(&ui, id).current_system, 2);
+    }
+
+    /// A click on empty map offers the zoom; it zooms in on the click, and
+    /// zoomed in the zoom button zooms back out to the system view.
+    #[test]
+    fn the_zoom_buttons_zoom_in_on_the_click_and_back_out() {
+        let (mut ui, id, c) = centred_map(switch_input());
+        release(&mut ui, id);
+        assert!(shown(&ui, c.in_zoom) && !shown(&ui, c.jump_gate));
+        assert!(!shown(&ui, c.info) && shown(&ui, c.set_waypoint));
+        click(&mut ui, id, c.in_zoom);
+        assert!(nav(&ui, id).transition);
+        run(&mut ui, 50);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 2);
+        assert!((m.map.zoom_scale - 8.6).abs() < 1e-4);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.out_zoom), "zoomed in, the out zoom");
+        click(&mut ui, id, c.out_zoom);
+        let m = nav(&ui, id);
+        assert!(m.transition && m.map.transition_view == 1);
+        run(&mut ui, 50);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 1);
+        assert!(
+            (m.map.zoom_scale - 1.0).abs() < 1e-5,
+            "zoom {}",
+            m.map.zoom_scale
+        );
+        assert!(m.map.pan_offset.iter().all(|p| p.abs() < 1e-6));
+    }
+
+    /// The tools close once the cursor moves away from where they opened.
+    #[test]
+    fn the_tools_close_when_the_cursor_moves_away() {
+        let (mut ui, id, c) = centred_map(switch_input());
+        release(&mut ui, id);
+        run(&mut ui, 1);
+        assert!(nav(&ui, id).object_tools_shown, "a still cursor keeps them");
+        // Off the frame the ray point is unknown: they stay.
+        let size = nav(&ui, id).map.screen_rect_size;
+        let centre = ui.cursor;
+        ui.cursor.0 += size[0] as i32;
+        run(&mut ui, 1);
+        assert!(nav(&ui, id).object_tools_shown);
+        // Back on the frame, away from where they opened (the squared
+        // distance over 0.005).
+        ui.cursor = centre;
+        let ray = nav(&ui, id)
+            .cursor_ray_point(&ui, id)
+            .expect("on the frame");
+        nav_mut(&mut ui, id).click_ray_pos = [ray[0] - 0.08, ray[1], 0.0];
+        run(&mut ui, 1);
+        assert!(!nav(&ui, id).object_tools_shown);
+        assert!(!shown(&ui, c.in_zoom));
+    }
+
+    /// An objective row's click opens the system of its waypoint.
+    #[test]
+    fn an_objective_row_opens_its_waypoints_system() {
+        let mut input = switch_input();
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 2,
+            ..NavMapWaypoint::default()
+        }];
+        let (mut ui, id, c) = centred_map(input);
+        nav_mut(&mut ui, id).best_path_objectives = false;
+        // Not while the side panels slide.
+        click(&mut ui, id, c.objectives[0]);
+        assert_eq!(nav(&ui, id).pending_system, None);
+        run(&mut ui, 60);
+        click(&mut ui, id, c.objectives[0]);
+        assert_eq!(nav(&ui, id).pending_system, Some(2));
+    }
+
+    fn nav_requests(ui: &mut Ui) -> Vec<crate::client::ClientRequest> {
+        let mut out = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                out.push(*r);
+            }
+        });
+        out
+    }
+
+    /// The set-waypoint tool asks the client for a waypoint at the click
+    /// in the open system and shows it at once: the objectives follow the
+    /// waypoints and "clear all" shows. Its marker's clear tool removes it,
+    /// and the objectives go back to the best path.
+    #[test]
+    fn a_waypoint_is_set_at_the_click_and_cleared_on_its_marker() {
+        // The player away from the centre (its marker is found first).
+        let mut input = switch_input();
+        input.place.last_position = Vector::new(50_000.0, 0.0, 50_000.0);
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.set_waypoint);
+        let requests = nav_requests(&mut ui);
+        let Some(crate::client::ClientRequest::NavMapAddWaypoint { pos, system }) =
+            requests.first()
+        else {
+            panic!("no waypoint asked: {requests:?}");
+        };
+        assert_eq!(*system, 1);
+        assert!(
+            pos.x.abs() < 2000.0 && pos.z.abs() < 2000.0,
+            "at the click {pos:?}"
+        );
+        let m = nav(&ui, id);
+        assert_eq!(m.input.waypoints.len(), 1);
+        assert_eq!(m.input.waypoints[0].auto_id, 1);
+        assert!(!m.best_path_objectives && !m.object_tools_shown);
+        assert!(shown(&ui, c.clear_all_button));
+
+        // Its marker under the cursor (once the side panels have slid
+        // open): the clear tool removes it.
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(
+            shown(&ui, c.clear_waypoint),
+            "the route's end offers its clear"
+        );
+        assert!(!shown(&ui, c.set_waypoint), "not on a marker");
+        click(&mut ui, id, c.clear_waypoint);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapRemoveWaypoint(0)]
+        );
+        let m = nav(&ui, id);
+        assert!(m.input.waypoints.is_empty() && m.best_path_objectives);
+        assert!(!shown(&ui, c.clear_all_button));
+    }
+
+    /// The best-path tool asks the server for a route from the player to
+    /// the clicked object, tagged with its id.
+    #[test]
+    fn the_best_path_tool_asks_for_a_route_to_the_clicked_object() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        release(&mut ui, id);
+        assert!(shown(&ui, c.best_path));
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.best_path);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapRequestBestPath {
+                from: Vector::ZERO,
+                to: Vector::ZERO,
+                tag: 0x4444,
+                system: 1,
+                player_system: 1,
+            }]
+        );
+        assert!(!nav(&ui, id).object_tools_shown);
+    }
+
+    /// "Clear all" removes every waypoint and puts the objectives back on
+    /// the best path.
+    #[test]
+    fn clear_all_removes_every_waypoint() {
+        let mut input = switch_input();
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 1,
+            ..NavMapWaypoint::default()
+        }];
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.clear_all_button);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapResetWaypoints]
+        );
+        let m = nav(&ui, id);
+        assert!(m.input.waypoints.is_empty() && m.best_path_objectives);
+        assert!(!shown(&ui, c.clear_all_button));
+    }
+
+    fn card_text(ui: &Ui, c: &Controls) -> String {
+        let r = ui
+            .widget::<RichTextWin>(c.info_card.expect("made"))
+            .expect("the card");
+        r.content
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                RdlNode::Text(t) | RdlNode::TextPtr(t) => Some(String::from_utf16_lossy(t)),
+                RdlNode::Paragraph => Some("\n".to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The info tool shows the clicked object's card (its name in capitals
+    /// over its info) in filter mode 6 with the tools hidden; its close
+    /// button gives the filter mode back.
+    #[test]
+    fn the_info_tool_shows_the_objects_card_and_its_close_button_closes_it() {
+        let mut input = gate_input();
+        let mut system = (**input.system.as_ref().unwrap()).clone();
+        system.objects[0].ids_name = 10;
+        system.objects[0].ids_info = 11;
+        input.system = Some(std::rc::Rc::new(system));
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.info));
+        click(&mut ui, id, c.info);
+        let m = nav(&ui, id);
+        assert_eq!(m.statics.filter_mode, 6);
+        assert_eq!(m.filter_mode_before_info_card, 0);
+        assert!(!m.object_tools_shown);
+        assert!(shown(&ui, c.info_card) && shown(&ui, c.close_infocard_button));
+        let text = card_text(&ui, &c);
+        assert!(text.starts_with("MANHATTAN"), "{text:?}");
+        assert!(text.contains("convoy"), "{text:?}");
+        click(&mut ui, id, c.close_infocard_button);
+        assert_eq!(nav(&ui, id).statics.filter_mode, 0);
+        assert!(!shown(&ui, c.info_card));
+    }
+
+    /// A base's card asks the client for the goods its infocard map entry
+    /// and visit bits want, and is built once they come.
+    #[test]
+    fn a_bases_card_waits_for_its_goods() {
+        let mut input = gate_input();
+        let mut system = (**input.system.as_ref().unwrap()).clone();
+        system.objects[0].ids_name = 10;
+        system.objects[0].ids_info = 11;
+        system.objects[0].base = 0x5555;
+        system.objects[0].visit = 1 | 4;
+        input.system = Some(std::rc::Rc::new(system));
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            11,
+            super::super::help::InfocardMapEntry {
+                extra_ids: 0,
+                equipment: 1,
+                commodities: 1,
+                ships: 1,
+            },
+        );
+        input.infocard_map = Some(std::rc::Rc::new(map));
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.info);
+        let requests = nav_requests(&mut ui);
+        assert_eq!(
+            requests,
+            [crate::client::ClientRequest::NavMapInfoGoods {
+                window: id,
+                base_id: 0x5555,
+                wanted: super::super::help::GoodsWanted {
+                    commodities: true,
+                    equipment: false,
+                    ships: false,
+                },
+            }]
+        );
+        assert!(nav(&ui, id).info_pending.is_some());
+        set_info_goods(
+            &mut ui,
+            id,
+            vec![super::super::help::GoodsSection {
+                title: 10,
+                lines: Vec::new(),
+            }],
+        );
+        assert!(nav(&ui, id).info_pending.is_none());
+        let text = card_text(&ui, &c);
+        assert!(
+            text.contains("convoy") && text.matches("Manhattan").count() == 1,
+            "{text:?}"
+        );
+    }
+
+    fn w16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// `BuildBaseList` names every system it is given and lists their
+    /// visited bases with a listed name, sorted by base name; by system,
+    /// the system names first.
+    #[test]
+    fn the_base_list_lists_the_visited_bases_by_name() {
+        let systems = [
+            BaseListSystem {
+                id: 1,
+                name: w16("Zeta"),
+                bases: vec![
+                    ([1.0, 0.0, 2.0], 100, 1),
+                    ([0.0; 3], 101, 0),
+                    ([0.0; 3], 0, 1),
+                ],
+            },
+            BaseListSystem {
+                id: 2,
+                name: w16("Alpha"),
+                bases: vec![([0.0; 3], 102, 1)],
+            },
+        ];
+        let names = |ids: i32| {
+            w16(if ids == 100 {
+                "beta base"
+            } else {
+                "Gamma Base"
+            })
+        };
+        let mut list = build_base_list(&systems, &names);
+        assert_eq!(list.system_names, [w16("Zeta"), w16("Alpha")]);
+        let rows = |list: &NavMapBaseList| -> Vec<(u32, String)> {
+            list.entries
+                .iter()
+                .map(|e| {
+                    (
+                        e.system,
+                        String::from_utf16_lossy(&list.base_names[e.base_index]),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(&list),
+            [(1, "beta base".to_owned()), (2, "Gamma Base".to_owned())]
+        );
+        assert_eq!(list.entries[0].pos, [1.0, 0.0, 2.0]);
+        sort_base_list(&mut list, false);
+        assert_eq!(
+            rows(&list),
+            [(2, "Gamma Base".to_owned()), (1, "beta base".to_owned())]
+        );
+    }
+
+    /// The base list filter asks the client for the list once and shows
+    /// it in filter mode 7; a row opens its system and zooms on its base.
+    #[test]
+    fn a_base_row_opens_its_system_and_zooms_on_the_base() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.base_list_filter);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [crate::client::ClientRequest::NavMapBaseList(id)]
+        );
+        assert_eq!(nav(&ui, id).statics.filter_mode, 7);
+        assert!(!shown(&ui, c.base_texts[0]), "no rows before the list");
+        let list = NavMapBaseList {
+            entries: vec![NavMapBaseEntry {
+                system: 1,
+                pos: [28_000.0, 0.0, 0.0],
+                base_index: 0,
+                system_index: 0,
+            }],
+            base_names: vec![w16("Manhattan")],
+            system_names: vec![w16("New York")],
+        };
+        set_base_list(&mut ui, id, list);
+        assert!(shown(&ui, c.base_texts[0]) && shown(&ui, c.base_system_texts[0]));
+        assert!(!shown(&ui, c.base_texts[1]));
+        assert_eq!(
+            node_text(&ui, c.base_texts[0].unwrap())
+                .map(String::from_utf16_lossy)
+                .as_deref(),
+            Some("Manhattan")
+        );
+        // A second filter click asks nothing more.
+        click(&mut ui, id, c.base_list_filter);
+        assert!(nav_requests(&mut ui).is_empty());
+        click(&mut ui, id, c.base_texts[0]);
+        let m = nav(&ui, id);
+        assert_eq!(m.statics.filter_mode, 0);
+        assert_eq!((m.current_system, m.view_mode), (1, 1));
+        assert!(
+            m.transition && m.requested_pos.is_none(),
+            "the zoom on the base runs"
+        );
+        run(&mut ui, 50);
+        let m = nav(&ui, id);
+        assert_eq!(m.view_mode, 2);
+        // The base a quarter of the extent right of the centre.
+        assert!(
+            (m.map.pan_offset[0] - -0.0585).abs() < 1e-5,
+            "{:?}",
+            m.map.pan_offset
+        );
+    }
+
+    /// The select tool on an object queues the select-target command for
+    /// it; on the route's first waypoint marker, the HUD waypoint's
+    /// selection of waypoint 0.
+    #[test]
+    fn the_select_tool_targets_the_object_or_selects_the_first_waypoint() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.select_object));
+        click(&mut ui, id, c.select_object);
+        assert!(!nav(&ui, id).object_tools_shown);
+        assert_eq!(take_selection(&mut ui), Some(0x4444));
+        assert_eq!(take_selection(&mut ui), None, "taken once");
+        assert!(take_waypoint_selections(&mut ui).is_empty());
+
+        // A waypoint at the centre: its marker (number 1) is found first.
+        let mut input = switch_input();
+        input.place.last_position = Vector::new(50_000.0, 0.0, 50_000.0);
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 1,
+            ..NavMapWaypoint::default()
+        }];
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        release(&mut ui, id);
+        assert!(shown(&ui, c.select_object), "waypoint 1 is selectable");
+        click(&mut ui, id, c.select_object);
+        assert_eq!(take_waypoint_selections(&mut ui), [(true, 0)]);
+        assert_eq!(take_selection(&mut ui), None);
+    }
+
+    /// A tooltip that keeps what it is fed.
+    #[derive(Default)]
+    struct Tip {
+        hovers: Vec<neuron_client::ui::services::ToolTipHover>,
+    }
+
+    impl Widget for Tip {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn tooltip_hover(
+            &mut self,
+            _ui: &mut Ui,
+            _id: NodeId,
+            hover: &neuron_client::ui::services::ToolTipHover,
+        ) {
+            self.hovers.push(hover.clone());
+        }
+    }
+
+    /// Over an object the map feeds the tooltip its name, keyed by the
+    /// item, below the mouse ray; none over empty map or in the base list.
+    #[test]
+    fn the_hover_tip_names_the_object_under_the_cursor() {
+        let mut input = gate_input();
+        let mut system = (**input.system.as_ref().unwrap()).clone();
+        system.objects[0].ids_name = 10;
+        input.system = Some(std::rc::Rc::new(system));
+        let (mut ui, id, _) = centred_map(input);
+        let tip = ui.alloc(Some(Box::new(Tip::default())));
+        ui.tooltip = Some(tip);
+        let ray = ui.camera.mouse_ray(ui.cursor.0, ui.cursor.1);
+        ui.set_mouse_ray(ray);
+        run(&mut ui, 1);
+        let hovers = std::mem::take(&mut ui.widget_mut::<Tip>(tip).unwrap().hovers);
+        let last = hovers.last().expect("a tip fed");
+        assert_eq!(last.ids_alt, 10);
+        assert!(last.live);
+        assert!(matches!(
+            last.key,
+            neuron_client::ui::services::HoverKey::Part(n, _) if n == id
+        ));
+        assert!((last.world_pos.y - (ray.y - 0.03)).abs() < 1e-6);
+        // Off the gate: nothing.
+        ui.cursor.0 += (nav(&ui, id).map.screen_rect_size[0] * 0.3) as i32;
+        run(&mut ui, 1);
+        assert!(ui.widget::<Tip>(tip).unwrap().hovers.is_empty());
+    }
+
+    /// A sphere zone at `pos` of `radius`, with its names, properties and
+    /// visit byte.
+    fn zone(
+        nickname: u32,
+        pos: [f32; 3],
+        radius: f32,
+        names: (i32, i32),
+        props: u32,
+        visit: u8,
+    ) -> game_sim::data::zone::Zone {
+        let mut z = game_sim::data::zone::Zone::new(1);
+        z.nickname = nickname;
+        z.pos = Vector::new(pos[0], pos[1], pos[2]);
+        z.shape = game_sim::data::zone::ZoneShape::Sphere;
+        z.size = Vector::new(radius, radius, radius);
+        z.ids_name = names.0;
+        z.ids_info = names.1;
+        z.property_flags = props;
+        z.visit = visit;
+        z
+    }
+
+    /// The zones with their tree, as the client builds them.
+    fn zones_of(list: Vec<game_sim::data::zone::Zone>) -> NavMapZones {
+        use game_sim::data::spatial::{BspPartition, SpatialEntry, SpatialPartition};
+        let mut tree = SpatialPartition::Bsp(BspPartition::default());
+        for (index, z) in list.iter().enumerate() {
+            tree.add(SpatialEntry {
+                object: u32::try_from(index + 1).unwrap(),
+                position: z.pos,
+                radius: z.radius(),
+            });
+        }
+        NavMapZones {
+            system: 1,
+            zones: list,
+            tree,
+        }
+    }
+
+    /// `NavMapZoneAt` keeps the smallest known zone holding the point,
+    /// with a name or an infocard as asked; the info card's zones also need
+    /// visit bit 3.
+    #[test]
+    fn the_smallest_known_zone_holding_the_point_is_found() {
+        let zones = zones_of(vec![
+            zone(1, [0.0; 3], 20_000.0, (10, 11), 0, 1 | 8),
+            zone(2, [0.0; 3], 5_000.0, (12, 0), 0, 1),
+            zone(3, [0.0; 3], 1_000.0, (13, 14), 0, 0),
+            zone(4, [50_000.0, 0.0, 0.0], 1_000.0, (15, 16), 0, 1 | 8),
+        ]);
+        let none = [0u8; 4];
+        assert_eq!(zones.zone_at([0.0; 3], true, false, false, &none), Some(1));
+        assert_eq!(zones.zone_at([0.0; 3], false, true, false, &none), Some(0));
+        // The visit map's bit makes zone 3 known.
+        assert_eq!(
+            zones.zone_at([0.0; 3], true, false, false, &[0, 0, 1, 0]),
+            Some(2)
+        );
+        assert_eq!(zones.zone_at([0.0; 3], true, false, true, &none), Some(2));
+        assert_eq!(
+            zones.zone_at([30_000.0, 0.0, 0.0], true, false, false, &none),
+            None
+        );
+    }
+
+    /// `BuildMapZones`: the 0x8000 zones, then the classed ones by class,
+    /// then the 0x30000 ones.
+    #[test]
+    fn the_map_zones_come_in_three_passes() {
+        let zones = zones_of(vec![
+            zone(1, [0.0; 3], 1.0, (0, 0), 0x10000, 1),
+            zone(2, [0.0; 3], 1.0, (0, 0), 0x0100, 1),
+            zone(3, [0.0; 3], 1.0, (0, 0), 0x8000, 1),
+            zone(4, [0.0; 3], 1.0, (0, 0), 0x0040, 1),
+            zone(5, [0.0; 3], 1.0, (0, 0), 0, 1),
+        ]);
+        assert_eq!(super::map::build_map_zones(&zones), [2, 3, 1, 0]);
+    }
+
+    /// A zone under the cursor: its name for the tip, the info tool for its
+    /// infocard, and its card.
+    #[test]
+    fn a_zone_has_its_tip_tool_and_card() {
+        let mut input = switch_input();
+        input.place.last_position = Vector::new(50_000.0, 0.0, 50_000.0);
+        input.zones = Some(std::rc::Rc::new(zones_of(vec![zone(
+            0x77,
+            [0.0; 3],
+            20_000.0,
+            (10, 11),
+            0,
+            1 | 8,
+        )])));
+        input.zone_visits = vec![0];
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        let tip = ui.alloc(Some(Box::new(Tip::default())));
+        ui.tooltip = Some(tip);
+        run(&mut ui, 60);
+        let hovers = std::mem::take(&mut ui.widget_mut::<Tip>(tip).unwrap().hovers);
+        assert_eq!(hovers.last().map(|h| h.ids_alt), Some(10));
+        release(&mut ui, id);
+        assert!(shown(&ui, c.info), "the zone's info");
+        assert!(!shown(&ui, c.select_object) && !shown(&ui, c.jump_gate));
+        click(&mut ui, id, c.info);
+        assert_eq!(nav(&ui, id).statics.filter_mode, 6);
+        let text = card_text(&ui, &c);
+        assert!(
+            text.starts_with("MANHATTAN") && text.contains("convoy"),
+            "{text:?}"
+        );
+    }
+
+    /// The filter buttons set their modes; the political sub-filters set the
+    /// zone filter and their check boxes.
+    #[test]
+    fn the_filter_buttons_set_the_modes_and_the_zone_filter() {
+        let (mut ui, id, c) = centred_map(switch_input());
+        run(&mut ui, 60);
+        for (button, mode) in [
+            (c.political_filter, 1),
+            (c.patrol_filter, 2),
+            (c.mission_filter, 3),
+            (c.mineable_filter, 5),
+            (c.physical_filter, 0),
+        ] {
+            click(&mut ui, id, button);
+            assert_eq!(nav(&ui, id).statics.filter_mode, mode);
+        }
+        click(&mut ui, id, c.political_filter);
+        click(&mut ui, id, c.hostile_filter);
+        assert_eq!(nav(&ui, id).statics.zone_filter, 1);
+        click(&mut ui, id, c.friendly_filter);
+        assert_eq!(nav(&ui, id).statics.zone_filter, 2);
+        click(&mut ui, id, c.all_filter);
+        assert_eq!(nav(&ui, id).statics.zone_filter, 0);
+    }
+
+    /// A best-path record naming a zone makes it a mission zone: the
+    /// mission filter shows, and the mission mode's shading takes it; a
+    /// route without zones hides the filter and drops the mission mode.
+    #[test]
+    fn the_best_paths_zones_are_the_mission_zones() {
+        use game_sim::protocol::fmtstr::{FmtValue, TAG_ZONE_ID};
+        let mut input = switch_input();
+        let mut route = route(&[0xa], 0);
+        route.waypoints[0].marker.values.push(FmtValue::Value {
+            tag: TAG_ZONE_ID,
+            flags: 0,
+            value: 0x99,
+        });
+        input.route = Some(route);
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 2);
+        assert_eq!(nav(&ui, id).mission_zone_ids, [0x99]);
+        assert!(shown(&ui, c.mission_filter));
+        click(&mut ui, id, c.mission_filter);
+        // (Not while the side panels slide.)
+        run(&mut ui, 60);
+        click(&mut ui, id, c.mission_filter);
+        assert_eq!(nav(&ui, id).statics.filter_mode, 3);
+        // A new route without zones: the filter goes and the mode falls back.
+        let mut input = switch_input();
+        input.route = Some(route_with_stop_elsewhere());
+        refresh_input(&mut ui, &input);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert!(m.mission_zone_ids.is_empty());
+        assert!(!shown(&ui, c.mission_filter));
+        assert_eq!(m.statics.filter_mode, 0);
+    }
+
+    /// A route of two stops (no zone token): its second stop's marker is
+    /// new, which is a change of the best path.
+    fn route_with_stop_elsewhere() -> BestPath {
+        route(&[0xa, 0xa], 0)
     }
 
     fn continues(ui: &mut Ui) -> usize {

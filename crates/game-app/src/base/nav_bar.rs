@@ -263,6 +263,10 @@ pub struct NavBar {
     /// frame snaps its desk camera and places the player
     /// ([`NavBar::run_update_actions`]; D1721).
     pub virtual_arrival_due: bool,
+    /// A window's `NavBarOpenButton(type)` (the ship dealer's
+    /// `BackToShipDealer`), for the base frame to run
+    /// ([`NavBar::run_update_actions`]; D1721).
+    pub open_button_due: Option<u32>,
     /// `SelectRoomButton`'s second call: the bar is rebuilt and refreshed
     /// by the host with the location's inputs (`Rebuild`, `Refresh`).
     pub rebuild_due: bool,
@@ -1681,6 +1685,9 @@ impl NavBar {
             && let Some(from) = self.current
         {
             self.activate_button(ui, from, desk, room, calls);
+        }
+        if let Some(kind) = self.open_button_due.take() {
+            self.open_button(ui, kind, room, calls);
         }
         self.run_service_calls(ui, calls);
         match self.fade_due.take() {
