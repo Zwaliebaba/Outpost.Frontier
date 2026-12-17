@@ -509,7 +509,8 @@ pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> Strin
 
 /// The `dynast` record (neb1 f364): one dynamic asteroid manager as its
 /// update finds it ([`crate::environment::dynamic_asteroids::DynastNote`]),
-/// as both clients write it; each rock is its flags, position and velocity,
+/// as both clients write it; each rock is its flags, position, velocity,
+/// pending speed change, rotation speed and pending rotation speed change,
 /// an empty slot -1.
 #[must_use]
 pub fn dynast_line(frame: u32, note: &crate::environment::dynamic_asteroids::DynastNote) -> String {
@@ -526,9 +527,16 @@ pub fn dynast_line(frame: u32, note: &crate::environment::dynamic_asteroids::Dyn
             None => {
                 j.item_int(-1);
             }
-            Some((flags, pos, vel)) => {
-                j.item_int(i32::from(*flags));
-                for v in pos.iter().chain(vel) {
+            Some(rock) => {
+                j.item_int(i32::from(rock.flags));
+                for v in rock
+                    .position
+                    .iter()
+                    .chain(&rock.velocity)
+                    .chain(&rock.speed_change)
+                    .chain(&rock.rot_speed)
+                    .chain(&rock.rot_speed_change)
+                {
                     j.item_float(*v);
                 }
             }
@@ -561,6 +569,25 @@ pub fn dyncontact_line(
         }
     }
     j.end_array();
+    j.finish()
+}
+
+/// The `dynplace` record (neb1 f296): one `Place` of a dynamic asteroid
+/// ([`crate::environment::dynamic_asteroids::DynplaceNote`]), as both
+/// clients write it.
+#[must_use]
+pub fn dynplace_line(
+    frame: u32,
+    note: &crate::environment::dynamic_asteroids::DynplaceNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "dynplace")
+        .float_array("at", &note.at)
+        .float_array("target", &note.target)
+        .float_array("current", &note.current)
+        .float_array("ang_current", &note.ang_current)
+        .float_array("ang_target", &note.ang_target);
     j.finish()
 }
 
@@ -997,7 +1024,18 @@ mod tests {
             centre: [1.0, 2.0, 3.0],
             spawn: true,
             dt: 0.5,
-            rocks: vec![None, Some((3, [4.0, 5.0, 6.0], [0.0, -1.0, 0.25]))],
+            rocks: vec![
+                None,
+                Some(crate::environment::dynamic_asteroids::RockNote {
+                    flags: 3,
+                    position: [4.0, 5.0, 6.0],
+                    velocity: [0.0, -1.0, 0.25],
+                    speed_change: [0.0; 3],
+                    rot_speed: [0.0; 3],
+                    rot_speed_change: [0.0; 3],
+                }),
+            ],
+            places: Vec::new(),
             radii: Vec::new(),
             contacts: Vec::new(),
         };
