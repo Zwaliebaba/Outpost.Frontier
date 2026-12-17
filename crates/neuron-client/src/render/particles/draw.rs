@@ -447,10 +447,11 @@ impl ParticleFx {
             return GR_OK;
         }
         let suppressed = u32::try_from(index).is_ok_and(|n| {
-            n < 16
-                && crate::render::oracle_suppress::on(
-                    crate::render::oracle_suppress::PARTICLE_CONTEXT0 << n,
-                )
+            use crate::render::oracle_suppress as suppress;
+            let large = context.vert_count >= 100;
+            (n < 16 && suppress::on(suppress::PARTICLE_CONTEXT0 << n))
+                || (n == 0 && large && suppress::on(suppress::BASIC_LARGE))
+                || (n == 0 && !large && suppress::on(suppress::BASIC_SMALL))
         });
         if !suppressed {
             svc.draw_indexed(

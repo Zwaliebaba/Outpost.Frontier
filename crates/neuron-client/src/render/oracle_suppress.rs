@@ -14,6 +14,10 @@ pub const LENS_GLOW: u32 = 4;
 /// One particle draw context's draws (`AlDrawContextDraw`), context `n`
 /// at bit `8 + n` (0 basic, 1 rect, 2 perp, 4 dust, 5 beam).
 pub const PARTICLE_CONTEXT0: u32 = 1 << 8;
+/// Basic-context draws of at least 100 vertices (f1078's smokecards).
+pub const BASIC_LARGE: u32 = 1 << 24;
+/// Basic-context draws of fewer than 100 vertices (f1078's flares).
+pub const BASIC_SMALL: u32 = 1 << 25;
 
 static FLAGS: AtomicU32 = AtomicU32::new(0);
 
@@ -36,6 +40,8 @@ pub fn class(name: &str) -> Option<u32> {
         "particles" => Some(PARTICLES),
         "lensglow" => Some(LENS_GLOW),
         "none" => Some(0),
+        "basiclarge" => Some(BASIC_LARGE),
+        "basicsmall" => Some(BASIC_SMALL),
         _ if name.starts_with("pctx") => name[4..]
             .parse::<u32>()
             .ok()
