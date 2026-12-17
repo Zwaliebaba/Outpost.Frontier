@@ -848,6 +848,13 @@ impl SpaceScene {
                 continue;
             };
             seen.push(key);
+            // The world object the entry draws follows the client's record,
+            // which the server's reap may have handed over (O64) since the
+            // entry was made: a piece split off it later names the new
+            // handle (ng1's dome girders, PT48).
+            if let Some(entry) = self.objects.get_mut(&key) {
+                entry.handle = object.handle;
+            }
             // A piece split off an object draws the part it took from the
             // owner's model (`DetachInstance`), posed from the world as any
             // object; other debris loads its archetype's model below.
@@ -2420,6 +2427,51 @@ mod tests {
         assert!(entry.model.is_some(), "the piece has its part");
         assert_eq!(models.detached, [(owner_model.expect("the dome's"), 0x42)]);
         assert!(!scene.objects.contains_key(&dome), "the dome's entry goes");
+    }
+
+    /// PT48: the server's reap hands an object over to a new world handle
+    /// (O64) after its entry is made; a piece split off it later names the
+    /// new handle (ng1's dome girders, `piecemodel` in run 50163068087), so
+    /// the entry follows the client's record to it.
+    #[test]
+    fn a_piece_finds_its_owner_after_a_hand_over() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![
+            (1, pose(100.0, 50.0, 0), b"dome.cmp"),
+            (2, pose(140.0, 5.0, 0), b""),
+        ]);
+        let mut objects = ClientObjects::default();
+        let old = ObjHandle::from_key(8);
+        let new = ObjHandle::from_key(0x1_0000_0008);
+        let dome = objects.register(
+            ClientObject {
+                handle: Some(old),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let owner_model = scene.objects.get(&dome).and_then(|e| e.model);
+        objects.get_mut(dome).expect("the dome").handle = Some(new);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        objects.unregister(dome);
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, new, 0x42)];
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert!(
+            scene
+                .objects
+                .get(&piece)
+                .expect("the piece")
+                .model
+                .is_some(),
+            "the piece has its part"
+        );
+        assert_eq!(models.detached, [(owner_model.expect("the dome's"), 0x42)]);
     }
 
     /// PT48: the LOD pick is the archetype companion's
