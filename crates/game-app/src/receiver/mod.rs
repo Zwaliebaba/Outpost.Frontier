@@ -2476,7 +2476,9 @@ impl ClientReceiver {
             self.unported_effect("SendServerDestroyObject(player)");
         } else if self.single_player
             && info.field_04 == 0
-            && world.is_some_and(|w| w.held_handle(info.object_id).is_none())
+            && world.is_some_and(|w| {
+                w.held_handle(info.object_id).is_none() && !w.handing_over(info.object_id)
+            })
             && self
                 .objects
                 .get(key)
@@ -2484,7 +2486,9 @@ impl ClientReceiver {
                 .is_some_and(|h| world.is_some_and(|w| w.get(h).is_some()))
         {
             // The server kept the object (a ship that left its system,
-            // `StarSystem::remove_ship`): the client's game object alone goes
+            // `StarSystem::remove_ship`; not one it destroyed and will hand
+            // over at its reap, O64, whose death waits below): the client's
+            // game object alone goes
             // (`Slot15c(true)`), and the world's object stays the server's.
             self.vanished.push(key);
             return;

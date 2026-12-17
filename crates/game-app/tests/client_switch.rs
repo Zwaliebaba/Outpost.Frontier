@@ -676,3 +676,51 @@ fn a_destroy_the_client_cannot_take_frees_the_held_object() {
     assert_eq!(world.held_handle(id), None);
     assert!(world.get(held).is_none(), "the world's object went");
 }
+
+/// PT10 (o1 f11384): a type 0 destroy that reaches the client before the
+/// server's reap hands the object over (O64) is that object's death, not a
+/// ship the server kept: the record waits for the hand-over and the death
+/// then frees the held object with its body, as `Slot19c(0)` does.
+#[test]
+fn a_destroy_before_the_hand_over_waits_for_it() {
+    use game_sim::protocol::to_client::DestroyObject;
+    let Some((mut world, system)) = handing_world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(0.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    r.objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0,
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    world.destroy(ship, 0);
+    world.hold_for_client(ship);
+    let destroy = DestroyObject {
+        object_id: id,
+        field_04: 0,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(destroy.into()));
+    assert!(r.vanished.is_empty(), "not a ship the server kept");
+    assert!(r.objects.find(id, 1).is_some(), "the record waits");
+    world.reap();
+    let held = world.held_handle(id).expect("handed over");
+    r.resolve_pending_deaths(&world);
+    assert_eq!(r.deaths.len(), 1);
+    assert_eq!(r.deaths[0].handle, held);
+    assert_eq!(r.deaths[0].destroy_type, 0);
+}
