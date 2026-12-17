@@ -1560,6 +1560,9 @@ pub struct SpaceApp {
     pub docking: crate::space_camera_docking::DockingCamera,
     /// The rear-view camera's own fields (`FRearViewCamera`).
     pub rear_view: crate::space_camera_rear::RearViewCamera,
+    /// What the cockpit cameras read of the player's cockpit file
+    /// (`SpaceCameraLoadCockpit`).
+    pub cockpit: crate::cockpit_load::Cockpit,
     /// `GetFadeDuration`: the fade's duration as the client last had it,
     /// which the docking camera's sequence reads.
     pub fade_duration: f32,
@@ -1691,6 +1694,7 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
+            cockpit: crate::cockpit_load::Cockpit::default(),
             fade_duration: 1.0,
             script_latch: false,
             space_ready: false,

@@ -592,6 +592,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `SetHudIniPath`: the `HUD` file of `[Data]`, which `run` sets at
     /// start-up; the space entry loads the HUD from it.
     pub hud_ini: Option<crate::hud::HudIni>,
+    /// The data path (`[OutpostFrontier] data path`) the client's
+    /// `GetFileSysPath` names its data files under, for the warnings.
+    pub data_path: Vec<u8>,
     /// `GetIntroConfigState()`: what `LoadClientIniData`'s `intro` key read
     /// (`intro.ini`), which `run` sets at start-up; the start-up values
     /// when the file did not open, as with the shipped relative data path.
@@ -783,6 +786,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 pending_error: None,
                 sounds_ticked: false,
                 hud_ini: None,
+                data_path: b".\\data".to_vec(),
                 intro_config: crate::intro::config::IntroConfigState::default(),
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
@@ -5094,6 +5098,66 @@ fn sync_hud_camera(
 
 /// `LoadHudElementsFromIni` from the client's HUD file, with the oracle's
 /// `hud` and `huditem` records (`OracleOnHudElementsLoaded`).
+/// `InitPlayerCockpitSlice`'s cockpit file (D2046): the player's ship
+/// archetype's companion names it ([`crate::cockpit_load::cockpit_path`]),
+/// the four cockpit cameras read it
+/// ([`crate::cockpit_load::load`], their warnings to `FLSpew`), the first
+/// person takes the cockpit mesh's `cam` part as its head and the rear view
+/// its `view_position`; the turret's settings wait on its camera (D2045).
+/// Nothing without the player's ship in the session's world.
+fn load_cockpit<C: Clock>(app: &mut space_state::SpaceApp, core: &mut ClientCore<'_, C>) {
+    use crate::space_camera::SpaceCameraMode;
+    let ship = core.link.as_ref().and_then(|link| {
+        link.receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle)
+    });
+    let archetype = ship.and_then(|h| {
+        core.session
+            .as_deref()
+            .and_then(|s| s.world_ref().get(h))
+            .map(|o| o.archetype)
+    });
+    let Some(archetype) = archetype else {
+        return;
+    };
+    let mut warn = |w: String| neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, &w);
+    let tables = core.ship_cameras();
+    let rel = crate::cockpit_load::cockpit_path(tables.cockpit(archetype), &mut warn);
+    let full = crate::startup_config::file_sys_path(&core.data_path, &rel);
+    let Some(source) = core
+        .session
+        .as_deref()
+        .and_then(|s| s.world_ref().data_source())
+    else {
+        return;
+    };
+    let contents = source.read(&rel);
+    let fov = |mode| {
+        let c = &app.cameras.camera(mode).camera;
+        crate::cockpit_load::Fov {
+            half_x_deg: c.half_fov_x_deg,
+            y_deg: c.fov_y_deg,
+        }
+    };
+    let cockpit = crate::cockpit_load::load(
+        &full,
+        contents.as_deref(),
+        fov(SpaceCameraMode::FirstPerson),
+        fov(SpaceCameraMode::ThirdPerson),
+        &mut warn,
+    );
+    if let Some((position, orientation)) = cockpit.mesh.as_deref().and_then(|mesh| {
+        let bytes = source.read(mesh)?;
+        crate::cockpit_load::head_from_mesh(mesh, bytes)
+    }) {
+        app.first_person.set_head(position, orientation);
+    }
+    app.rear_view.view_position = cockpit.rear_view_position;
+    app.cockpit = cockpit;
+}
+
 fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::HudElements {
     let (path, contents) = match &core.hud_ini {
         Some(ini) => (ini.path.clone(), ui.services.data_file(&ini.file)),
@@ -5538,8 +5602,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The system's scene libraries, which the port loads here rather
         // than in `StarSysEnter`: the refresh after it.
         cx.refresh_loading_progress();
-        // The cockpit's load (`InitPlayerCockpitSlice`): the HUD, then
-        // `ResetMouseFlightState`.
+        // The cockpit's load (`InitPlayerCockpitSlice`): the cockpit file
+        // to the cockpit cameras, the HUD, then `ResetMouseFlightState`.
+        load_cockpit(&mut app, &mut cx.core);
         if let Some(ui) = cx.interface.ui() {
             self.hud = Some(load_hud(ui, &mut cx.core));
             app.flight.reset_mouse_flight();

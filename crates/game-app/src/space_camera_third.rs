@@ -235,6 +235,9 @@ impl ShipCameraParams {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShipCameraTable {
     ships: HashMap<u32, ShipCameraParams>,
+    /// The companions' `cockpit` paths (`FCliShip` +0x60), relative to the
+    /// data root, for the ships that name one.
+    cockpits: HashMap<u32, Vec<u8>>,
 }
 
 impl ShipCameraTable {
@@ -270,21 +273,32 @@ impl ShipCameraTable {
             }
             let mut nickname = None;
             let mut params = ShipCameraParams::default();
+            let mut cockpit = None;
             while reader.read_value() {
                 if reader.is_value(b"nickname") {
                     nickname = Some(create_id(&reader.value_string_at(0)));
-                } else {
-                    params.read_value(reader);
+                } else if !params.read_value(reader) && reader.is_value(b"cockpit") {
+                    cockpit = Some(reader.value_string());
                 }
             }
             if let Some(id) = nickname
                 && !self.ships.contains_key(&id)
             {
                 self.ships.insert(id, params);
+                if let Some(cockpit) = cockpit {
+                    self.cockpits.insert(id, cockpit);
+                }
                 added += 1;
             }
         }
         added
+    }
+
+    /// The companion's `cockpit` of a ship archetype; `None` when it names
+    /// none or the archetype has no companion.
+    #[must_use]
+    pub fn cockpit(&self, archetype: u32) -> Option<&[u8]> {
+        self.cockpits.get(&archetype).map(Vec::as_slice)
     }
 
     /// The companion's camera block of a ship archetype; `None` when the
