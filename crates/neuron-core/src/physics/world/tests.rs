@@ -915,3 +915,34 @@ fn rays_walk_a_compact_surfaces_ledges() {
     assert_eq!((event.object_a, event.part_id_a), (9, 2));
     assert_eq!(world.take_beam_starts_inside(), vec![9]);
 }
+
+/// A body beamed into another, so the pair starts the next PSI already
+/// overlapping, takes no impact while the pair overlaps (IVP resolves only
+/// approaching mindists); a body that reaches another by moving still does.
+#[test]
+fn a_body_beamed_into_another_takes_no_impact() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mut random = IvpRandom::default();
+    let rock = ball(&mut world, 1, 2.0, Vector::new(100.0, 0.0, 0.0));
+    let _wall = ball(&mut world, 2, 2.0, Vector::new(0.0, 0.0, 0.0));
+    world.beam(rock, Vector::new(3.0, 0.0, 0.0), &Matrix::IDENTITY, true);
+    world.add_to_velocity(rock, Vector::new(-5.0, 0.0, 0.0));
+    // Not in its first PSI, nor in the next ones while the pair overlaps.
+    for _ in 0..3 {
+        step(&mut world, &mut NoControllers, &mut random, 1.0 / 30.0);
+        assert_eq!(world.velocity(rock, true), Vector::new(-5.0, 0.0, 0.0));
+        assert!(world.collisions().is_empty());
+    }
+
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mover = ball(&mut world, 1, 2.0, Vector::new(4.1, 0.0, 0.0));
+    let _wall = ball(&mut world, 2, 2.0, Vector::new(0.0, 0.0, 0.0));
+    world.add_to_velocity(mover, Vector::new(-5.0, 0.0, 0.0));
+    for _ in 0..3 {
+        step(&mut world, &mut NoControllers, &mut random, 1.0 / 30.0);
+    }
+    assert!(
+        world.velocity(mover, true).x > -5.0,
+        "the moving pair still collides"
+    );
+}
