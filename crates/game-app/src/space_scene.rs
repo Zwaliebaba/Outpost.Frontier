@@ -1031,6 +1031,36 @@ impl SpaceScene {
                     let centre = transform_xform(view, pick_centre);
                     camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
                 });
+            // TEMP (PT47): the objects near the camera and why each is drawn.
+            if neuron_client::render::oracle_suppress::on(
+                neuron_client::render::oracle_suppress::TRACE,
+            ) && let Some(camera) = frame.camera
+                && distance(camera, pose.position) < 400.0
+            {
+                let view_centre = frame
+                    .frustum
+                    .as_ref()
+                    .map(|(view, _)| transform_xform(view, pick_centre));
+                let class = frame.frustum.as_ref().map(|(view, camera)| {
+                    let c = transform_xform(view, pick_centre);
+                    camera.classify_sphere([c.x, c.y, c.z], pick_radius)
+                });
+                println!(
+                    "pt47-small obj frame={} id={} kind={:?} arch={} dist={} radius={} \
+                     pick_radius={pick_radius} view_centre={view_centre:?} class={class:?} \
+                     visited={visited} drawn={drawn} queued={queued} lod_pick={} \
+                     first_person={} player={}",
+                    neuron_client::render::oracle_suppress::frame(),
+                    object.id,
+                    object.kind,
+                    object.archetype,
+                    distance(camera, pose.position),
+                    radius,
+                    entry.lod_pick,
+                    frame.first_person,
+                    frame.player == Some(key),
+                );
+            }
             // `GameobjSubmitDraw` sweeps the object's effect list
             // (`GameobjSweepEffectList`, which links its running lights for
             // the effect walk's tick and draw) only for a LOD whose high
