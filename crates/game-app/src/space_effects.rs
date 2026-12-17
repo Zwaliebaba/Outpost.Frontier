@@ -96,6 +96,9 @@ pub struct SpaceEffects {
     /// The fields' bands after their update this frame, for the `band`
     /// records; `None` outside an oracle run.
     pub band_notes: Option<Vec<crate::environment::band::BandNote>>,
+    /// The field controller's clouds as its draw leaves them this frame,
+    /// for the `clouds` records; `None` outside an oracle run.
+    pub cloud_notes: Option<Vec<crate::environment::clouds::CloudsNote>>,
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -461,6 +464,7 @@ impl Default for SpaceEffects {
             billboard_fans: Vec::new(),
             billboard_notes: None,
             band_notes: None,
+            cloud_notes: None,
             star_factors: (1.0, 1.0),
             suns: std::collections::BTreeMap::new(),
             sun_frame: Vec::new(),
