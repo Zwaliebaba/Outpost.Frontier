@@ -270,6 +270,10 @@ pub(super) struct MapState {
     label_rects: Vec<labels::LabelRect>,
     /// `Field_0x3c8`'s z: the window's depth, the labels'.
     pub label_depth: f32,
+    /// What the zones' shading reads this frame (set by the window), and
+    /// its cache.
+    pub zone_shade: Option<shading::ShadeInput>,
+    shade: shading::ShadeCache,
     /// `MapZones`: the open system's zones the map draws (indices into
     /// [`NavMapInput::zones`]), in `BuildMapZones`' order.
     pub map_zones: Vec<usize>,
@@ -328,6 +332,8 @@ impl Default for MapState {
             shapes: None,
             label_rects: Vec::new(),
             label_depth: 0.0,
+            zone_shade: None,
+            shade: shading::ShadeCache::default(),
             map_zones: Vec::new(),
             jump_links: Vec::new(),
             pulse_timer: 0.0,
@@ -1110,6 +1116,7 @@ impl MapState {
             if view_mode == 0 {
                 self.draw_jump_links(host);
             } else {
+                self.draw_zone_shading(host, view_mode, transition);
                 self.draw_lanes(ui, host);
             }
             if host.game_option(OPT_MAP_MARKERS) != 0 {
@@ -1228,6 +1235,7 @@ impl MapState {
 mod cursor;
 mod labels;
 mod lanes;
+pub mod shading;
 mod universe;
 
 #[cfg(test)]
