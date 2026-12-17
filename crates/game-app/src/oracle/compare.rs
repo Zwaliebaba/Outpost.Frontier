@@ -16,7 +16,7 @@
 //! - `tree.jsonl`: every line of every dump, `rtti` masked (the C++ type
 //!   names, O53 (4)); without a renderer, the dump heads' `shot`
 //!   ([`exe_tree_records`] keeps it);
-//!   for the port's own client, [`PORT_RUN`]'s nodes (D1111). The text
+//!   for the port's own client, [`PORT_RUN`]'s nodes (none at present). The text
 //!   windows' font-dependent heights (the `h` of `tw` and `tc`) are masked
 //!   only for a test run without the client's fonts, never in CI.
 
@@ -120,57 +120,11 @@ impl NodeMask {
 }
 
 /// The nodes the port's own client may show differently on
-/// `menu_walk.txt` (its preferences window reads the key names, device
-/// modes and abilities of its own machine, where the C++ client's pipeline
-/// may answer otherwise, D1111): the Options page's key names (dumps 7 to
-/// 9), and its gamma row and the video mode's text (dumps 8 and 9, the
-/// video tab). Remove them once a CI comparison shows them equal.
-pub const PORT_RUN: &[NodeMask] = &[
-    // D1111: `GetKeyNameTextW`'s names of the controls tab's bindings.
-    NodeMask {
-        row: "D1111",
-        dumps: &[7, 8, 9],
-        names: &[
-            "IKey_Row0",
-            "IKey_Row1",
-            "IKey_Row2",
-            "IKey_Row3",
-            "IKey_Row4",
-            "IKey_Row5",
-            "IKey_Row6",
-            "IKey_Row7",
-            "IKey_Row9",
-            "IKey_Row10",
-            "IKey_Row11",
-            "IKey_Row12",
-            "IKey_alt_Row0",
-            "IKey_alt_Row1",
-            "IKey_alt_Row6",
-            "IKey_alt_Row7",
-        ],
-        fields: &["text"],
-    },
-    // D1111: the gamma row, which `QueryDeviceAbility(1)` shows.
-    NodeMask {
-        row: "D1111",
-        dumps: &[8, 9],
-        names: &["opt_text 2", "opt_smallText 2"],
-        fields: &["flags", "text", "vis"],
-    },
-    NodeMask {
-        row: "D1111",
-        dumps: &[8, 9],
-        names: &["opt_scroll 2"],
-        fields: &["flags", "vis"],
-    },
-    // D1111: the video mode's text, with the depth of the device's mode.
-    NodeMask {
-        row: "D1111",
-        dumps: &[8, 9],
-        names: &["video_mode_text"],
-        fields: &["text"],
-    },
-];
+/// `menu_walk.txt`: none. D1111's masks of the Options page (the controls
+/// tab's key names, the gamma row and the video mode's text, which the
+/// port's preferences window reads from its own machine) were dropped for
+/// CI's comparison to judge those nodes against the C++ client's.
+pub const PORT_RUN: &[NodeMask] = &[];
 
 /// A bounded tolerance on an exact field (decision O53 (4)): a permanent
 /// divergence row may let `field` of the object `object` of the nodes
@@ -443,7 +397,23 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let m = tree_records(&lines, true, PORT_RUN);
+        // Masks of the shape D1111's had: the key names' text, and the
+        // gamma row's flags, visibility and text.
+        const MASKS: &[NodeMask] = &[
+            NodeMask {
+                row: "D1111",
+                dumps: &[7, 8, 9],
+                names: &["IKey_Row0"],
+                fields: &["text"],
+            },
+            NodeMask {
+                row: "D1111",
+                dumps: &[8, 9],
+                names: &["opt_text 2"],
+                fields: &["flags", "text", "vis"],
+            },
+        ];
+        let m = tree_records(&lines, true, MASKS);
         assert_eq!(
             m.lines,
             [
@@ -468,8 +438,9 @@ mod tests {
     }];
 
     #[test]
-    fn the_port_run_has_no_tolerance() {
+    fn the_port_run_has_no_tolerance_and_no_mask() {
         assert!(PORT_RUN_TOLERANCES.is_empty());
+        assert!(PORT_RUN.is_empty());
     }
 
     #[test]
