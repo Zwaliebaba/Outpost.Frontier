@@ -2,11 +2,12 @@
 # offers accepted, to reach a bar character's Know offer, whose accept plays an info entry (kind 4,
 # FGfScriptSequence's info box: KnowledgeMapLookupFmtStr and NavMapRequestFocus on its text, then
 # NN_OfferDialog "ScriptSequence_InfoDialog"). Run after the client-oracle job's BaseFreeSave with
-# every house at 0.5 and 20000 credits (Manhattan, he01_01_Base, no story mission): Manhattan's
-# Know offers need a feeling of 0.2 or 0.4 towards the character's group and 300 to 5000 credits.
-# A discovery run (2026-12-17): which character offers what is the server's draw, so keys 1 to 16
-# are clicked; a key the room lacks only notes it. Version 1 (from v1's save, Mission_01a) met only
-# rumours and bribes, and its offers often came after the dump: the talk runs long. After each
+# every house at 0.7, 20000 credits and every rumour of Manhattan's characters heard (he01_01_Base,
+# no story mission): a character's offer is drawn among a mission, a bribe, a Know and its best
+# unheard rumour, so a company character (Know lines, no missions) can only offer a Know. A
+# discovery run (2026-12-17); keys 1 to 16 are clicked, and a key the room lacks only notes it.
+# Version 1 (from v1's save, Mission_01a) met only rumours and bribes; version 2 (every house at
+# 0.5) met rumours at keys 2, 8, 11 and 12 and a mission at 10. After each
 # click: the offer dumped, its Accept clicked and dumped, the box's Close clicked and dumped, and
 # the navigation map opened (its focus) and dumped, then cancelled.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_know.txt <out>
