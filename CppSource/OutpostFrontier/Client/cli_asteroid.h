@@ -323,3 +323,5 @@ void CliAsteroidUpdate(FCliAsteroid* This, FSpaceCamera* Cam, float Dt);
 void CliAsteroidTickFields(FSpaceCamera* Cam);
 // → the routine — FAR band piece draw from deferred node.
 void CliAsteroidDrawFarPiece(FCliAsteroid* Field, FSpaceCamera* Cam, int PieceIndex);
+// Oracle instrumentation (D1724, PT42): the field's "band" record (cli_asteroid.cpp).
+void OracleOnAsteroidBand(FCliAsteroid const* Field);

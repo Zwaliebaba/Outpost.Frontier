@@ -14,6 +14,7 @@ use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::math::{Matrix, Vector};
 
+use super::equip_stats;
 use super::inventory::{InfoCardTexts, InventoryInput, NnInventory, RowArgs};
 use super::market::{StockedGood, item_view};
 use game_sim::object::world::{ScanResult, ScannedEquip};
@@ -149,7 +150,10 @@ pub fn scanner_input(
             ScannerItem {
                 view,
                 count: item.count,
-                texts,
+                texts: InfoCardTexts {
+                    stats: equip_stats::equip_stats(data, item.arch_id),
+                    ..texts
+                },
             }
         })
         .collect();
@@ -163,6 +167,7 @@ pub fn scanner_input(
             ids_second: s.eq_obj.root.ids_info,
             ship_panes: [s.ids_info2, s.ids_info3],
             ship: true,
+            ..InfoCardTexts::default()
         })
         .unwrap_or_default();
     ScannerInput {

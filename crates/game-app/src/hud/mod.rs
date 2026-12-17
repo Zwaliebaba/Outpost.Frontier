@@ -1281,9 +1281,11 @@ pub fn apply_commands(
     // before the maneuver bar's commands act, as the reference's click
     // sends `SendSelectTarget` at once: a formation the same frame forms
     // on the row just clicked.
+    // The navigation map's select tool sends the same command.
     let selection = ui
         .find_by_name(contact_list::NAME)
-        .and_then(|list| contact_list::take_selection(ui, list));
+        .and_then(|list| contact_list::take_selection(ui, list))
+        .or_else(|| crate::neuronet::navmap::take_selection(ui));
     if let (Some(id), Some(ship)) = (selection, ship)
         && !paused
         && let Some(target) = world.find(id)

@@ -28,7 +28,7 @@
 
 use std::rc::Rc;
 
-use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
+use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup, load_ids};
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, WireButtonInit, create_button_control, create_edit_control,
     create_rich_text_win, create_static_control, create_text_control, create_toggle_button_control,
@@ -46,6 +46,7 @@ use neuron_core::num::trunc_to_i32;
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::cargo_bar::{self, CargoBarInit};
+use super::equip_stats;
 use super::market::{MarketView, StockedGood};
 use super::repair::format_grouped_number;
 use super::ship_hardpoints::ShipHardpoints;
@@ -74,6 +75,9 @@ pub const ROWS: usize = 5;
 
 /// The info card's text style.
 const CARD_STYLE: u16 = 0x9ca4;
+/// The stat pane's header style and text (`ShowInfoCard`'s second pane).
+const STATS_HEADER_STYLE: u16 = 0xf64;
+const STATS_HEADER_IDS: u32 = 0x6e1;
 const SELECT_SOUND: &[u8] = b"ui_select_item";
 const ITEM_SOUND: &[u8] = b"ui_item_select";
 const FILTER_SOUND: &[u8] = b"ui_filter_select";
@@ -597,7 +601,7 @@ impl InventoryInput {
 /// (`+0x4e0`) the ship's (`Archetype::GetShip`: `IdsName`, `IdsInfo1`,
 /// `IdsInfo2`, `IdsInfo3`, `IdsInfo`), otherwise the good's
 /// (`find_by_archetype`: `IdsName`, `IdsInfo`), else the equipment's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InfoCardTexts {
     pub ids_name: i32,
     pub ids_first: i32,
@@ -606,6 +610,9 @@ pub struct InfoCardTexts {
     pub ship_panes: [i32; 2],
     /// A ship archetype in ship mode.
     pub ship: bool,
+    /// An item's stat lines (`BuildDealerEquipmentStatText`), which the
+    /// item mode shows.
+    pub stats: super::equip_stats::EquipStats,
 }
 
 /// What `Slot45` makes with the player's ship and out of a base.
@@ -1096,7 +1103,8 @@ impl NnInventory {
     /// `NN_Dealer::NN_Dealer`: the inventory's constructor, then the
     /// dealer's fields (trade mode 1). The base's feeling comes with the
     /// input; the single player's rank refresh and the multiplayer's
-    /// player-stats request are D1148's.
+    /// player-stats request are asked once the window has its input
+    /// ([`open_dealer`]).
     #[must_use]
     pub fn new_dealer() -> Self {
         Self {
@@ -3323,6 +3331,21 @@ impl NnInventory {
             ui.lend(id, self, super::main_button::on_modal_open);
             return 1;
         }
+        // The trade-route button: under the commodity filter with a
+        // selected item, the bar's panel closes and the trade routes of the
+        // item's commodity open (`NN_CommodityByBase` with its archetype,
+        // made by the client: [`crate::client::ClientRequest::OpenCommodityByBase`]).
+        if self.trade_route_button == Some(from) {
+            if self.mode == 4
+                && self.selected_index != -1
+                && let Some(item) = self.selected_loadout_item(ui)
+            {
+                let arch_id = item.view.arch_id;
+                ui.lend(id, self, super::main_button::on_modal_open);
+                ui.request(crate::client::ClientRequest::OpenCommodityByBase(arch_id));
+            }
+            return 1;
+        }
         // The jettison panel's cancel and accept (`QuantityControl[4]`,
         // `[6]`): the panel hidden, and on accept the chosen quantity of
         // the selected unmounted item jettisoned.
@@ -3630,7 +3653,36 @@ impl NnInventory {
         if self.info_card_info.is_none() {
             return;
         }
-        let list = Self::card_list(ui, &[texts.ids_first, texts.ids_second]);
+        let mut list = Self::card_list(ui, &[texts.ids_first, texts.ids_second]);
+        let catalogs = ui.catalogs.clone().unwrap_or_default();
+        if !self.field_4e0 && self.info_card_facts.is_some() && texts.stats.has_table() {
+            // The panes: the card in the first, the stat labels under the
+            // header (style 0xf64, IDS 0x6e1) in the second, the values in
+            // the third.
+            for pane in [
+                self.info_card_facts,
+                self.info_card_stats,
+                self.info_card_values,
+            ] {
+                flags_or(ui, pane, ACTIVE | VISIBLE);
+            }
+            flags_and(ui, self.info_card_info, 0xfc);
+            Self::set_card(ui, self.info_card_facts, &list);
+            let newline = [u16::from(b'\n')];
+            let mut labels = RenderDisplayList::new();
+            labels.push(RdlNode::Style(STATS_HEADER_STYLE));
+            let _ = load_ids(&mut labels, &catalogs, STATS_HEADER_IDS);
+            append_text_maybe_markup(&mut labels, &newline, false);
+            labels.push(RdlNode::Style(CARD_STYLE));
+            let mut values = RenderDisplayList::new();
+            values.push(RdlNode::Style(CARD_STYLE));
+            append_text_maybe_markup(&mut values, &newline, false);
+            equip_stats::append(&mut labels, &catalogs, &texts.stats, true, false);
+            equip_stats::append(&mut values, &catalogs, &texts.stats, false, true);
+            Self::set_card(ui, self.info_card_stats, &labels);
+            Self::set_card(ui, self.info_card_values, &values);
+            return;
+        }
         if self.info_card_facts.is_some() {
             for pane in [
                 self.info_card_facts,
@@ -3643,6 +3695,11 @@ impl NnInventory {
         } else {
             let title = if self.field_4e0 { 0x387 } else { 0x388 };
             prop(ui, self.info_card_title, Property::Other(0x1e, title, 0));
+        }
+        // The item mode's table under the card (a dealer's commodity trade
+        // report, `AppendCommodityTradeReport`, is D1148's).
+        if !self.field_4e0 {
+            equip_stats::append(&mut list, &catalogs, &texts.stats, true, true);
         }
         Self::set_card(ui, self.info_card_info, &list);
     }
@@ -5637,6 +5694,14 @@ pub fn open_dealer(
     let parent = ui.node(inventory).and_then(|n| n.parent());
     if let Some(dealer) = ui.create_by_class(Some(DEALER), DEALER, parent, &mut Payload::None) {
         set_input(ui, dealer, input);
+        // `NN_Dealer::NN_Dealer`'s tail: in single player the rank refresh
+        // (`HudMessageQueueRequestRankRefresh`), else the player-stats
+        // request (`IServer::RequestPlayerStats` with a zeroed block).
+        ui.request(if input.single_player {
+            crate::client::ClientRequest::RequestRankRefresh
+        } else {
+            crate::client::ClientRequest::RequestPlayerStats
+        });
         flags_and(ui, Some(dealer), 0xfc);
         if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
             i.dealer = Some(dealer);
@@ -5875,6 +5940,137 @@ mod tests {
             ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
             "the dealer hidden"
         );
+    }
+
+    /// `ShowInfoCard`'s item mode: an archetype with a stat table fills the
+    /// three panes (the card, the labels under the header, the values);
+    /// one without a table gets the single card with a line break after
+    /// its texts (D2013).
+    #[test]
+    fn an_items_stats_fill_the_info_cards_panes() {
+        use super::super::equip_stats::{EquipStats, MAX_LINES, StatLine, StatValue};
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let _ = open_dealer(&mut ui, button, 3, 0, &InventoryInput::default());
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let mut lines = [None; MAX_LINES];
+        lines[0] = Some(StatLine {
+            label: 0x395,
+            value: StatValue::Int(3),
+        });
+        lines[1] = Some(StatLine {
+            label: 0x6d3,
+            value: StatValue::Float2(4.0),
+        });
+        let show = |ui: &mut Ui, arch: u32, stats: EquipStats| {
+            ui.with_widget(dealer, (), |w, ui| {
+                let d = w
+                    .as_any_mut()
+                    .downcast_mut::<NnInventory>()
+                    .expect("a window");
+                d.show_info_card(
+                    ui,
+                    arch,
+                    0,
+                    InfoCardTexts {
+                        stats,
+                        ..InfoCardTexts::default()
+                    },
+                );
+            });
+        };
+        let content = |ui: &Ui, pane: Option<NodeId>| {
+            ui.widget::<RichTextWin>(pane.expect("a pane"))
+                .expect("a rich text window")
+                .content
+                .nodes
+                .clone()
+        };
+        let visible = |ui: &Ui, pane: Option<NodeId>| {
+            ui.node(pane.expect("a pane"))
+                .is_some_and(|n| n.flags & VISIBLE != 0)
+        };
+        show(&mut ui, 0x100, EquipStats::Table { lines });
+        let d = ui.widget::<NnInventory>(dealer).expect("the dealer");
+        let (facts, stats, values, info) = (
+            d.info_card_facts,
+            d.info_card_stats,
+            d.info_card_values,
+            d.info_card_info,
+        );
+        assert!(visible(&ui, facts) && visible(&ui, stats) && visible(&ui, values));
+        assert!(!visible(&ui, info), "the single card gives way");
+        let text = |s: &str| RdlNode::Text(s.encode_utf16().collect());
+        assert_eq!(
+            content(&ui, values),
+            [
+                RdlNode::Style(CARD_STYLE),
+                text(" "),
+                RdlNode::Paragraph,
+                text("3"),
+                RdlNode::Paragraph,
+                text("4.00"),
+                RdlNode::Paragraph,
+            ]
+        );
+        assert_eq!(
+            content(&ui, stats),
+            [
+                RdlNode::Style(STATS_HEADER_STYLE),
+                text(" "),
+                RdlNode::Paragraph,
+                RdlNode::Style(CARD_STYLE),
+                text(" "),
+                RdlNode::Paragraph,
+                text(" "),
+                RdlNode::Paragraph,
+            ],
+            "the header, then a line per label (no catalogs: empty labels, \
+             which a blank line's space stands for)"
+        );
+
+        show(&mut ui, 0x101, EquipStats::Plain);
+        assert!(visible(&ui, info) && !visible(&ui, facts));
+        assert_eq!(
+            content(&ui, info),
+            [RdlNode::Style(CARD_STYLE), text(" "), RdlNode::Paragraph]
+        );
+    }
+
+    /// `NN_Dealer::NN_Dealer`'s tail: opening a dealer asks for the rank
+    /// refresh in single player and for the player's statistics otherwise.
+    #[test]
+    fn opening_a_dealer_asks_for_the_rank_or_the_statistics() {
+        for single_player in [true, false] {
+            let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+            crate::neuronet::register(&mut ui.factory);
+            let mut bar = None;
+            super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+            let button = ui
+                .find_by_name(b"NNInventoryButton")
+                .expect("the bar's inventory button");
+            let input = InventoryInput {
+                single_player,
+                ..InventoryInput::default()
+            };
+            open_dealer(&mut ui, button, 1, 0, &input).expect("NN_Inventory");
+            let mut asked = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>() {
+                    match *r {
+                        crate::client::ClientRequest::RequestRankRefresh => asked.push("rank"),
+                        crate::client::ClientRequest::RequestPlayerStats => asked.push("stats"),
+                        _ => {}
+                    }
+                }
+            });
+            assert_eq!(asked, [if single_player { "rank" } else { "stats" }]);
+        }
     }
 
     /// A commodity dealer's row click selects the row at the first row's
@@ -6963,6 +7159,45 @@ mod tests {
         assert_eq!((removed.equip_id, removed.count), (4, 2));
         let off = DealerSell { good_id: 8, ..sell };
         assert!(sell_messages(&mut market, 7, &off).is_empty());
+    }
+
+    /// The trade-route button: under the commodity filter with a selected
+    /// item it asks the client for the commodity's trade routes; under
+    /// another filter, or with nothing selected, nothing.
+    #[test]
+    fn the_trade_route_button_opens_the_commoditys_routes() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut window = NnInventory::new_inventory();
+        window.input.ship_arch_id = 5;
+        window.input.loadout = vec![cargo(1, 30, 4, 7)];
+        window.ship_arch_id = 5;
+        window.load_ship(&mut ui);
+        let button = ui.alloc(None);
+        window.trade_route_button = Some(button);
+        let id = ui.alloc(None);
+        let mut asked = Vec::new();
+        for (mode, selected) in [(3, 0), (4, -1), (4, 0)] {
+            window.mode = mode;
+            window.selected_index = selected;
+            let answer = window.property(
+                &mut ui,
+                id,
+                Property::FromChild {
+                    msg: 0x26,
+                    from: button,
+                    value: 0,
+                },
+            );
+            assert_eq!(answer, 1);
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::OpenCommodityByBase(arch) = *r
+                {
+                    asked.push((mode, selected, arch));
+                }
+            });
+        }
+        assert_eq!(asked, [(4, 0, 30)]);
     }
 
     /// Out of a base the own window jettisons its selected item: the button

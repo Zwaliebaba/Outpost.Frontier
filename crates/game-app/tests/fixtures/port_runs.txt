@@ -140,3 +140,8 @@ port-m10   mission_start.txt      m10  started started,later,last
 port-m11   mission_start.txt      m11  started started,later,last
 port-m12   mission_start.txt      m12  started started,later,last
 port-m13   mission_start.txt      m13  started started,later,last
+# port-mv1 is the bar's mission board with its first offer accepted (mission_board.txt, D1211):
+# BaseFreeSave's base save with no story mission and the new player's ship, the board opened,
+# the first offer selected and accepted, then dumped at the accept and 1, 5 and 60 frames
+# after, with iclient.jsonl (the MissionResponse and the server's acceptance) judged to the last.
+port-mv1   mission_board.txt      mv1  accept-60  board,board-selected,accept-0,accept-1,accept-5,accept-60  iclient,fade

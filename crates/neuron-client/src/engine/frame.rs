@@ -720,7 +720,7 @@ impl<B: Backend + 'static> Engine<B> {
                     // an object's translucent faces draw right after it,
                     // under its lights and the pass's depth states.
                     let request = crate::render::mesh::manager::DrawRequest {
-                        flags: 0,
+                        flags: model.draw_flags,
                         matrix: None,
                         extra: model.extra,
                     };
@@ -965,7 +965,7 @@ impl<B: Backend + 'static> Engine<B> {
             .effects
             .iter()
             .flatten()
-            .filter(|live| live.owner == FxOwner::Engine)
+            .filter(|live| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
             .count();
         if scene.is_some() {
             report.unowned_effects = engine_owned;
@@ -982,7 +982,7 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             for live in self.effects.iter_mut().flatten() {
-                if live.owner != FxOwner::Engine {
+                if !matches!(live.owner, FxOwner::Engine | FxOwner::Script) {
                     continue;
                 }
                 self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));

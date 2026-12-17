@@ -25,6 +25,7 @@ pub mod cargo_bar;
 pub mod commodity_by_base;
 pub mod confirm;
 pub mod dealer_limits;
+pub mod equip_stats;
 pub mod error;
 pub mod exit;
 pub mod help;

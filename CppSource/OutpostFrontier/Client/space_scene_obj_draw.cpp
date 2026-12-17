@@ -2052,6 +2052,7 @@ namespace
 
                 FCtx* const C = static_cast<FCtx*>(Raw);
                 FSpaceCamera* const LocalCam = C->Cam;
+                OracleOnAsteroidBand(Field); // Oracle instrumentation (D1724)
                 // zone = field +0x1c, no test.
                 Universe::IZone* const Zone = Field->Zone;
 

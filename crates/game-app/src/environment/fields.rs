@@ -97,6 +97,12 @@ pub struct SpaceNebula {
     )>,
     /// The nebula file's `[TexturePanels]` shape files.
     pub shape_files: Vec<Vec<u8>>,
+    /// The `[Clouds]`' puff tables the system entry made (`+0xf8`), in
+    /// the file's order; empty until attached.
+    pub clouds: Vec<crate::environment::clouds::NebulaClouds>,
+    /// The camera's depth outside the zone's surface at the last update
+    /// (negative inside); the clouds update below 300.
+    pub depth: f32,
 }
 
 impl SpaceNebula {
@@ -133,6 +139,8 @@ impl SpaceNebula {
             exterior: None,
             exterior_shapes: None,
             shape_files: Vec::new(),
+            clouds: Vec::new(),
+            depth: f32::INFINITY,
         }
     }
 
@@ -408,6 +416,7 @@ impl SpaceNebula {
             z: r(e(d[2]) * inv),
         };
         let depth = r(e(len) - z.radius_along(dir));
+        self.depth = depth;
         self.fog_amount = if depth > 0.0 {
             0.0
         } else {
@@ -462,6 +471,35 @@ impl SpaceNebula {
         self.timers[2] = r(e(dt) + e(self.timers[2]));
         self.timers[0] = r(e(dt) + e(self.timers[0]));
         self.timers[1] = r(e(dt) + e(self.timers[1]));
+    }
+
+    /// The fog update's clouds (`NebulaUpdate` after the fog range): with
+    /// the camera within 300 of the zone's surface (an unordered depth
+    /// skips), each `[Clouds]`' `LocalNebulaCloudsUpdate` with the camera,
+    /// the frame time, the fog amount and the exclusion manager, its draws
+    /// from the shared `rand` (D1421).
+    pub fn update_clouds(
+        &mut self,
+        camera: &neuron_core::math::Transform,
+        camera_pos: [f32; 3],
+        rand: &mut neuron_core::rng::CrtRand,
+    ) {
+        if e(self.depth).partial_cmp(&300.0) != Some(std::cmp::Ordering::Less)
+            || self.clouds.is_empty()
+        {
+            return;
+        }
+        let frame = crate::environment::clouds::CloudsFrame {
+            camera,
+            camera_pos,
+            dt: self.dt,
+            visibility: self.fog_amount,
+            zone: &self.zone,
+            exclusions: self.exclusions.as_ref(),
+        };
+        for c in &mut self.clouds {
+            c.update(&frame, rand);
+        }
     }
 }
 
