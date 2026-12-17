@@ -6003,6 +6003,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         run.layout
                             .push(crate::oracle::environment::dynplace_line(frame, place));
                     }
+                    // The port-only `dyncontact` trace (neb1 f296).
+                    run.layout
+                        .push(crate::oracle::environment::dyncontact_line(frame, &note));
                 }
                 if let Some(camera) = app.fields_note.take() {
                     run.layout
