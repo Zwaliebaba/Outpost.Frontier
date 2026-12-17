@@ -137,7 +137,25 @@ pub trait Immediate {
     fn bind_modelview_in(&mut self, view: &Transform, transform: &Transform) {
         let _ = (view, transform);
     }
+    /// `PartCacheDraw(cache, camera, xform)`: lighting, specular and alpha
+    /// blending off, stage 0 untextured, the vertex colour as the diffuse
+    /// source; with any vertices, the line list of `vertices` (each with
+    /// its `0xAARRGGBB` colour) and `indices` drawn with the modelview the
+    /// camera's view `view` times `xform`, then the vertex colour off.
+    fn draw_part_lines(
+        &mut self,
+        view: &Transform,
+        xform: &Transform,
+        vertices: &[(Vector, u32)],
+        indices: &[u16],
+    ) {
+        let _ = (view, xform, vertices, indices);
+    }
 }
+
+/// A part line list's coloured vertices and indices
+/// ([`Immediate::draw_part_lines`]).
+pub type PartLines = (Vec<(Vector, u32)>, Vec<u16>);
 
 /// One recorded call.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +185,10 @@ pub enum Call {
     ApplyInterfaceCamera,
     SetOrtho2DFor([i32; 4]),
     BindModelviewIn(Transform, Transform),
+    /// [`Immediate::draw_part_lines`] with its vertex and index counts
+    /// (the lists are in [`ImmediateLog::part_lines`]; a replay draws
+    /// nothing).
+    PartLines(Transform, Transform, usize, usize),
 }
 
 impl Call {
@@ -198,6 +220,7 @@ impl Call {
             Call::ApplyInterfaceCamera => to.apply_interface_camera(),
             Call::SetOrtho2DFor(r) => to.set_ortho_2d_for(r),
             Call::BindModelviewIn(v, t) => to.bind_modelview_in(&v, &t),
+            Call::PartLines(..) => {}
         }
     }
 }
@@ -209,6 +232,8 @@ pub struct ImmediateLog {
     /// What [`Immediate::viewport`] answers: the last
     /// [`Immediate::set_viewport_rect`], zero at first.
     pub viewport: [i32; 4],
+    /// Each [`Immediate::draw_part_lines`]'s vertices and indices.
+    pub part_lines: Vec<PartLines>,
 }
 
 impl Immediate for ImmediateLog {
@@ -291,6 +316,21 @@ impl Immediate for ImmediateLog {
     }
     fn bind_modelview_in(&mut self, view: &Transform, transform: &Transform) {
         self.calls.push(Call::BindModelviewIn(*view, *transform));
+    }
+    fn draw_part_lines(
+        &mut self,
+        view: &Transform,
+        xform: &Transform,
+        vertices: &[(Vector, u32)],
+        indices: &[u16],
+    ) {
+        self.calls.push(Call::PartLines(
+            *view,
+            *xform,
+            vertices.len(),
+            indices.len(),
+        ));
+        self.part_lines.push((vertices.to_vec(), indices.to_vec()));
     }
 }
 

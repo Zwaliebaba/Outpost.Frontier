@@ -7,7 +7,7 @@
 //! `DrawBracket`).
 //!
 //! The coloured part cache (`ColourViewParts`, `PartCacheDraw`), which
-//! draws a view that is not a wire sphere, is not made (D1125).
+//! draws a view that is not a wire sphere, is [`super::part_cache`].
 
 use neuron_client::ui::camera::Camera;
 use neuron_client::ui::immediate::{Immediate, capability, primitive};

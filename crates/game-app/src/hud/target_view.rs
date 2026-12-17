@@ -373,6 +373,7 @@ pub fn view_geometry(
     let hardpoints = hardpoint_positions(world, root);
     let physical_radius = world.physical_radius_r(target).0;
     let sub_target_center = world.sub_obj_center_of_mass(target, sub_target);
+    let (groups, equipment) = part_colours(world, target);
     ViewGeometry {
         transform,
         ship_transform,
@@ -381,7 +382,69 @@ pub fn view_geometry(
         physical_radius,
         hardpoints,
         sub_target_center,
+        wires: None,
+        groups,
+        equipment,
     }
+}
+
+/// What `ColourViewParts` reads of a `CEqObj`: each collision group with a
+/// root instance (its root's part name CRC and relative health) and each
+/// mounted item of mask 0x1fe0 with a root instance (its relative health,
+/// and for a gun without `auto_turret` whether it is active).
+fn part_colours(
+    world: &World,
+    target: ObjHandle,
+) -> (
+    Vec<super::target::part_cache::GroupColour>,
+    Vec<super::target::part_cache::EquipColour>,
+) {
+    use super::target::part_cache::{EquipColour, GroupColour};
+    let Some(e) = world
+        .get(target)
+        .filter(|o| o.is(class::EQ_OBJ))
+        .and_then(|o| o.as_equipped())
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let groups = e
+        .arch_groups
+        .iter()
+        .filter_map(|g| {
+            let root = g.root_instance?;
+            Some(GroupColour {
+                sub_id: g.id,
+                part_crc: world.scene().instance_name(Some(root)).1,
+                health: g.relative_health() as f32,
+            })
+        })
+        .collect();
+    let mut equipment = Vec::new();
+    for slot in e.equipment.traverse(0x1fe0, false) {
+        let Some(q) = e.equipment.get(slot) else {
+            continue;
+        };
+        let root = q
+            .attached
+            .as_ref()
+            .and_then(|a| a.attachment.as_ref())
+            .and_then(game_sim::equip::Attachment::root_instance);
+        if root.is_none() {
+            continue;
+        }
+        let gun_active = match &q.kind {
+            EquipKind::Gun(g) if !g.auto_turret => Some(q.is_active()),
+            _ => None,
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        equipment.push(EquipColour {
+            sub_id: q.id,
+            health: q.relative_health() as f32,
+            gun_active,
+        });
+    }
+    (groups, equipment)
 }
 
 /// The scan sweep's hardpoints (`HudTarget::Slot16`'s `HardpointNames`,

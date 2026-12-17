@@ -53,7 +53,9 @@ use crate::ui::tree::{DrawHost, MeshPass, WindowView};
 /// `D3DRS_AMBIENT`.
 const RS_AMBIENT: u32 = 0x8B;
 use crate::ui::widescreen::shear_modelview;
-use crate::ui::win3d_immediate::{FfPipeline, QUERY_VIEWPORT, Win3dLayer, capability, rs};
+use crate::ui::win3d_immediate::{
+    FfPipeline, QUERY_VIEWPORT, Win3dLayer, Win3dPipeline, capability, rs,
+};
 use crate::ui::win3d_renderables::{
     Batch, LineBatchers, Win3dView, font_atlas_key, ime_pass_begin, ime_pass_end, prep_ui_overlay,
 };
@@ -608,6 +610,47 @@ impl<B: Backend + 'static> Immediate for UiHost<'_, B> {
         let words = transform.to_words();
         let (layer, mut pipe) = self.parts();
         layer.bind_modelview(&mut pipe, Some(view), &words, &words);
+    }
+    fn draw_part_lines(
+        &mut self,
+        view: &Transform,
+        xform: &Transform,
+        vertices: &[(Vector, u32)],
+        indices: &[u16],
+    ) {
+        // `kPartDrawStatesOff`: LIGHTING, SPECULARENABLE, ALPHABLENDENABLE.
+        for state in [0x89, 0x1d, 0x1b] {
+            UiHost::set_render_state(self, state, 0);
+        }
+        let (_, mut pipe) = self.parts();
+        pipe.set_stage_texture(0);
+        // `kPartDrawColourVertexOn`: COLORVERTEX, DIFFUSEMATERIALSOURCE 1.
+        pipe.set_render_state(0x8d, 1);
+        pipe.set_render_state(0x91, 1);
+        if vertices.is_empty() {
+            return;
+        }
+        // `kPartDrawStage0`: the diffuse colour selected for both.
+        for (state, value) in [(1, 1), (2, 2), (3, 1), (4, 1), (5, 2), (6, 1)] {
+            pipe.set_stage_state(0, state, value);
+        }
+        if pipe.pipeline_state(7).unwrap_or(1) != 0 {
+            pipe.set_modelview(&neuron_core::math::mul_transform(view, xform).to_words());
+        } else {
+            pipe.set_world(&xform.to_words());
+            pipe.set_view(&view.to_words());
+        }
+        let lines: Vec<_> = vertices
+            .iter()
+            .map(|&(p, color)| crate::ui::win3d_immediate::LineVertex {
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                color,
+            })
+            .collect();
+        pipe.draw_line_list(&lines, indices);
+        pipe.set_render_state(0x8d, 0);
     }
 }
 

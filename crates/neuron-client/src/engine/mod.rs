@@ -273,6 +273,19 @@ pub struct CharacterBody {
     pub fractions: [[f32; 16]; 4],
 }
 
+/// One record of a model's part cache ([`Engine::model_wire_parts`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WirePart {
+    /// The part's name CRC (0 for the root of a single-part model).
+    pub name_crc: u32,
+    /// The record of its parent instance (`None` for the root).
+    pub parent: Option<usize>,
+    /// The welded vertices, in the root's space.
+    pub vertices: Vec<neuron_core::math::Vector>,
+    /// The line list's indices into them.
+    pub indices: Vec<u16>,
+}
+
 /// A loaded scene script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SceneScriptId(usize);
@@ -1798,6 +1811,74 @@ impl<B: Backend + 'static> Engine<B> {
                 let handle = i32::try_from(id.index()).unwrap_or(-1);
                 let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
                 (name, handle, count)
+            })
+            .collect()
+    }
+
+    /// The part cache's records of a model (`PartCacheBuild`'s walk with
+    /// `PartCacheBuildFromWire`): the root, then every instance of its
+    /// subtree in depth-first order, each with its part's name CRC, its
+    /// parent's record and, when its archetype has a wireframe whose mesh
+    /// is known, the wireframe's vertices welded in first-use order and put
+    /// in the root's space, and its line-list indices into them. A part
+    /// without a wireframe has no lines (the mesh path,
+    /// `PartCacheBuildFromMesh`, is the characters' and not made).
+    #[must_use]
+    pub fn model_wire_parts(&self, model: ModelId) -> Vec<WirePart> {
+        let Some(root) = self.model_root(model) else {
+            return Vec::new();
+        };
+        let scene = self.scene.borrow();
+        let root_xform = scene.instance_transform(Some(root));
+        let mut instances = vec![(root, None)];
+        let mut cursor = None;
+        while let Some(i) = scene.related_instance(Some(root), 0, cursor) {
+            cursor = Some(i);
+            let parent = scene
+                .instance_parent(Some(i))
+                .and_then(|p| instances.iter().position(|(q, _)| *q == p));
+            instances.push((i, parent));
+        }
+        let side = self.render.borrow();
+        let registry = self.registry.borrow();
+        instances
+            .into_iter()
+            .map(|(instance, parent)| {
+                let name_crc = scene.instance_name(Some(instance)).1;
+                let mut part = WirePart {
+                    name_crc,
+                    parent,
+                    vertices: Vec::new(),
+                    indices: Vec::new(),
+                };
+                let handle = scene
+                    .instance_archetype(instance)
+                    .and_then(|a| i32::try_from(a.index()).ok());
+                let wire = handle.and_then(|h| side.stack.wires.wire(h).cloned());
+                let positions = wire.as_ref().and_then(|w| {
+                    let id = registry.find(w.mesh_crc)?;
+                    registry.entry(id)?.data.positions().ok().flatten()
+                });
+                if let (Some(wire), Some(positions)) = (wire, positions) {
+                    let xform = scene.instance_transform(Some(instance));
+                    let mut remap = std::collections::BTreeMap::new();
+                    for &raw in &wire.indices {
+                        let next = u16::try_from(part.vertices.len()).unwrap_or(u16::MAX);
+                        let mapped = *remap.entry(raw).or_insert_with(|| {
+                            let at = usize::from(wire.index_bias.wrapping_add(raw));
+                            let p = positions.get(at).copied().unwrap_or([0.0; 3]);
+                            let world = neuron_core::math::transform_xform(
+                                &xform,
+                                neuron_core::math::Vector::new(p[0], p[1], p[2]),
+                            );
+                            part.vertices
+                                .push(neuron_core::math::inverse_transform(&root_xform, world));
+                            next
+                        });
+                        part.indices.push(mapped);
+                    }
+                }
+                part
             })
             .collect()
     }

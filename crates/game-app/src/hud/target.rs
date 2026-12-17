@@ -46,6 +46,7 @@ use neuron_core::math::{Matrix, Vector};
 use super::HudItem;
 use super::button_mover::{ButtonMover, ButtonScaler};
 
+pub mod part_cache;
 pub mod pick;
 pub mod tool_tip;
 pub mod view_camera;
@@ -236,6 +237,8 @@ pub struct HudTarget {
     pub scanner_open: bool,
     /// The scan sweep's state (`DrawScanSweep`).
     pub sweep: view_draw::ScanSweep,
+    /// `PartCache` (`+0x3a0`): the view's coloured wireframe.
+    pub part_cache: part_cache::PartCache,
     /// `Mode` (`+0x648`): 0 contact list, 1 target, 2 formation.
     pub mode: i32,
     /// `ShownMode`.
@@ -865,7 +868,8 @@ impl HudTarget {
     /// then the flashing sub-target of a `CEqObj` (its centre of mass, else
     /// the object's position) gets its bracket where it projects through
     /// the view camera. A view that is not a wire sphere draws its
-    /// coloured part cache in the reference, which is not made (D1125).
+    /// coloured part cache (`ColourViewParts`, `PartCacheDraw`), built from
+    /// the wireframes the client read when the view changed.
     fn slot14(&mut self, ui: &mut Ui, host: &mut dyn DrawHost) {
         if self.view_object().is_none()
             || ui.services.game_option(OPT_SHIP_WIRES) == 0
@@ -917,6 +921,36 @@ impl HudTarget {
             );
         } else if wire {
             camera.set_fov_y(view_camera::WIRE_FOV_Y);
+        } else {
+            let geometry = &view.geometry;
+            match &geometry.wires {
+                Some(wires) if !self.part_cache.built_from(wires) => {
+                    part_cache::build_view_cache(
+                        &mut self.part_cache,
+                        wires,
+                        crate::hud::receiver::HUD_CHROME,
+                        &geometry.groups,
+                        &geometry.equipment,
+                    );
+                }
+                Some(_) => {}
+                None => self.part_cache.clear(),
+            }
+            let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
+            part_cache::colour_view_parts(
+                &mut self.part_cache,
+                crate::hud::receiver::HUD_CHROME,
+                &geometry.groups,
+                &geometry.equipment,
+                self.sub_target_id,
+                blocked,
+                &ui.pulse,
+            );
+            if let Some(imm) = imm.as_deref_mut() {
+                let (vertices, indices) = self.part_cache.lines();
+                let eye = camera.view_transform();
+                imm.draw_part_lines(&eye, &geometry.transform, &vertices, &indices);
+            }
         }
         self.view_camera = camera;
         let Some(imm) = imm else {

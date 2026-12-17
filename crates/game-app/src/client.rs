@@ -6191,6 +6191,30 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let camera_ship = self.hud_target.is_some_and(is_ship);
         let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
+        // The target view's wireframes (`SetViewObject`'s `PartCacheBuild`),
+        // read from the engine when the player's target changes.
+        if let (Some(session), Some(h)) = (core.session.as_deref_mut(), ship) {
+            let world = session.world();
+            let target = world
+                .inspect(h)
+                .and_then(|i| i.ship)
+                .and_then(|s| s.target)
+                .and_then(|t| world.get(t).map(|o| (o.simple.id, o.engine.instance)));
+            match target {
+                Some((id, root)) if app.view_wires.as_ref().is_none_or(|w| w.id != id) => {
+                    if let Some((key, _)) = link.receiver.objects.find(id, 0) {
+                        let mut built = None;
+                        interface.with_scene(&mut |models| {
+                            built = app.scene.view_wires(key, id, root, world.scene(), models);
+                        });
+                        app.view_wires = built.map(std::sync::Arc::new);
+                    }
+                }
+                Some(_) => {}
+                None => app.view_wires = None,
+            }
+        }
+        let view_wires = app.view_wires.clone();
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
                 nav: Some(crate::best_path::NavView {
@@ -6212,6 +6236,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
+                view_wires,
                 key_bindings: crate::hud::status::CANCEL_COMMANDS
                     .iter()
                     .filter_map(|&command| {

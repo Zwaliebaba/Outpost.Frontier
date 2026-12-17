@@ -600,3 +600,60 @@ fn a_wire_view_draws_its_sphere_and_the_flashing_sub_target_s_bracket() {
     assert!(calls[saved..].contains(&Call::Color3ub(0xff, 0, 0)));
     assert_eq!(calls.last(), Some(&Call::ApplyInterfaceCamera));
 }
+
+#[test]
+fn a_view_draws_its_part_cache_with_its_damage_colours() {
+    use super::part_cache::{EquipColour, GroupColour, PartKey, SourcePart, ViewWires};
+    use neuron_client::ui::immediate::Call;
+    let (mut ui, id) = open_on_view();
+    let mut view = ui
+        .widget::<HudTarget>(id)
+        .unwrap()
+        .view_object()
+        .cloned()
+        .unwrap();
+    let line = |key, parent| SourcePart {
+        key,
+        parent,
+        vertices: vec![Vector::ZERO, Vector::new(1.0, 0.0, 0.0)],
+        indices: vec![0, 1],
+    };
+    view.geometry.wires = Some(std::sync::Arc::new(ViewWires {
+        id: 7,
+        parts: vec![
+            line(PartKey::Part(0), None),
+            line(PartKey::Part(0xabc), Some(0)),
+            line(PartKey::Equip(0x22), None),
+        ],
+    }));
+    view.geometry.groups = vec![GroupColour {
+        sub_id: 5,
+        part_crc: 0xabc,
+        health: 0.6,
+    }];
+    view.geometry.equipment = vec![EquipColour {
+        sub_id: 0x22,
+        health: 1.0,
+        gun_active: Some(false),
+    }];
+    set_player_target(&mut ui, id, Some(Some(view)));
+    ui.update_all(FRAME);
+    let mut host = ImmHost::new();
+    ui.draw_all(&mut host);
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    let eye = t.view_camera.clone().view_transform();
+    assert!(
+        host.log
+            .calls
+            .contains(&Call::PartLines(eye, Transform::IDENTITY, 6, 6))
+    );
+    let (vertices, indices) = &host.log.part_lines[0];
+    assert_eq!(indices, &[0, 1, 2, 3, 4, 5]);
+    let chrome = crate::hud::receiver::HUD_CHROME;
+    use super::part_cache::{chrome_argb, dim, pack_tag};
+    // The root in the dimmed chrome, the damaged group in its band's colour
+    // dimmed, the inactive gun in the chrome.
+    assert_eq!(vertices[0].1, pack_tag(dim(chrome_argb(chrome))));
+    assert_eq!(vertices[2].1, pack_tag(dim(0xff40_80ff)));
+    assert_eq!(vertices[4].1, pack_tag(chrome_argb(chrome)));
+}

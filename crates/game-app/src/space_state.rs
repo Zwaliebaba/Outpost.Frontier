@@ -1554,6 +1554,9 @@ pub struct SpaceApp {
     pub hud_camera: crate::hud_camera::SharedHudCamera,
     /// The scene's models in the engine (P5.4c).
     pub scene: crate::space_scene::SpaceScene,
+    /// The target view's wireframes of the player's target, read from the
+    /// engine when the target changes ([`crate::space_scene::SpaceScene::view_wires`]).
+    pub view_wires: Option<std::sync::Arc<crate::hud::target::part_cache::ViewWires>>,
     /// +0x760 the script camera.
     pub script: crate::space_camera_script::ScriptCamera,
     /// +0xa9c the docking camera's own fields.
@@ -1696,6 +1699,7 @@ impl SpaceApp {
             clear_next: SPACE_COLOR,
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
             scene: crate::space_scene::SpaceScene::default(),
+            view_wires: None,
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
