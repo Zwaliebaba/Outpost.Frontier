@@ -3999,6 +3999,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             (Vec::new(), Vec::new())
         };
         let server_tick_paused = core.clock.server_tick_paused();
+        let player_ship = core
+            .link
+            .as_ref()
+            .map(|link| link.receiver.player.character_id)
+            .filter(|&id| id != 0);
         let out = run.out.clone();
         let oracle_frame = core.frame;
         let mut parts = RequestParts {
@@ -4052,6 +4057,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 contact_entries: contact_entries.clone(),
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
+                player_ship,
             });
         });
         // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the

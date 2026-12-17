@@ -540,3 +540,27 @@ fn request_release_cancels_the_formation_request_with_the_own_id() {
         }]
     );
 }
+
+/// PT81: with the camera level, the screen's steering is turned into the
+/// ship's axes through the frame of its forward axis and the camera's up:
+/// unchanged for an unrolled ship, a quarter turn for a ship rolled a
+/// quarter turn; the camera's up becomes the ship's up hint.
+#[test]
+fn the_level_camera_turns_the_steering_into_the_ships_axes() {
+    let mut world = OneShip::new();
+    let mut m = manager(&mut world);
+    m.state.camera_level_status = 1;
+    m.state.level_camera = true;
+    m.state.camera_up = Vector::new(0.0, 1.0, 0.0);
+    m.state.ship_up = Vector::new(1.0, 0.0, 0.0);
+    let dir = Vector::new(-0.3, 0.2, 0.5);
+    let steer = m.level_camera_steer(&mut world, 7, dir, false);
+    assert_eq!(steer, dir);
+    assert_eq!(m.state.ship_up, Vector::new(0.0, 1.0, 0.0));
+
+    world.ship.orientation = Matrix {
+        m: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    let steer = m.level_camera_steer(&mut world, 7, dir, false);
+    assert_eq!(steer, Vector::new(-0.2, -0.3, 0.5));
+}

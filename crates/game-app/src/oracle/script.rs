@@ -137,6 +137,22 @@ pub trait OracleHost {
     fn cursor(&mut self) -> Option<(i32, i32)> {
         None
     }
+    /// `SetClientSoftwareCursor(x, y)` (PT81, the `cursor` command): the
+    /// software cursor at a surface pixel, where it stays while the mouse
+    /// does not move.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn set_cursor(&mut self, x: i32, y: i32) -> Result<String, String> {
+        let _ = (x, y);
+        Err("not ported yet".into())
+    }
+    /// `GetPlayerShipId()` (PT81, `shipview player`); none without a
+    /// player's ship (the default).
+    fn player_ship_id(&mut self) -> Option<u32> {
+        None
+    }
     /// `DoCommand(nickname)`: the key-map command as a matching key press.
     /// The note either way (empty for none).
     ///
@@ -1159,6 +1175,14 @@ impl OracleScript {
                 j.end_array();
                 self.scene_dumps.push(j.finish());
             }
+            // PT81: the software cursor at a surface pixel.
+            "cursor" => {
+                const USAGE: &str = "usage: cursor <x> <y>";
+                let (x, y) = first_word(rest);
+                let x = parse_unsigned(x).ok_or(USAGE)?;
+                let y = parse_unsigned(y).ok_or(USAGE)?;
+                return host.set_cursor(x.cast_signed(), y.cast_signed());
+            }
             "command" => {
                 let result = host.command(rest);
                 // `DoCommand` writes its gates before the command's script
@@ -1205,13 +1229,22 @@ impl OracleScript {
                 let (id, frames) = rest
                     .split_once(' ')
                     .map_or((rest, ""), |(a, b)| (a, b.trim_start()));
-                let id = parse_unsigned(id).ok_or(USAGE)?;
+                // PT81: `player` is the player's ship as the line runs.
+                let player = id == "player";
+                let id = if player {
+                    host.player_ship_id().unwrap_or(0)
+                } else {
+                    parse_unsigned(id).ok_or(USAGE)?
+                };
                 let frames = if frames.is_empty() {
                     1
                 } else {
                     parse_unsigned(frames).ok_or(USAGE)?
                 };
                 self.ship_watch.insert(id, self.frame.wrapping_add(frames));
+                if player {
+                    return Ok(format!("id={id}"));
+                }
             }
             // PT48: recorded from the next frame on.
             "debrisview" => {
@@ -1513,6 +1546,25 @@ mod tests {
         assert!(!s.watching_psi());
     }
 
+    /// PT81: `cursor <x> <y>` reaches the host; `shipview player` watches
+    /// the host's player ship and notes its id; bad lines are refused.
+    #[test]
+    fn cursor_and_shipview_player_reach_the_host() {
+        let mut s = OracleScript::start(
+            "cursor 358 0x133\ncursor 1\nshipview player 3\nwait 10\n",
+            "t.txt",
+            "out",
+        );
+        let mut host = Host::default();
+        s.frame_tick(&mut host);
+        assert_eq!(host.calls, ["cursor 358 307"]);
+        assert_eq!(s.watched_ships(), [0x2a]);
+        let session = s.session().join("\n");
+        assert!(session.contains("cursor=358,307"), "{session}");
+        assert!(session.contains("usage: cursor <x> <y>"), "{session}");
+        assert!(session.contains("id=42"), "{session}");
+    }
+
     #[derive(Default)]
     struct Host {
         calls: Vec<String>,
@@ -1564,6 +1616,13 @@ mod tests {
         }
         fn set_pending_state(&mut self, id: u32) {
             self.pending = Some(id);
+        }
+        fn set_cursor(&mut self, x: i32, y: i32) -> Result<String, String> {
+            self.calls.push(format!("cursor {x} {y}"));
+            Ok(format!("cursor={x},{y}"))
+        }
+        fn player_ship_id(&mut self) -> Option<u32> {
+            Some(0x2a)
         }
         fn take_cmd_gates(&mut self) -> Option<CmdGates> {
             Some(CmdGates {
