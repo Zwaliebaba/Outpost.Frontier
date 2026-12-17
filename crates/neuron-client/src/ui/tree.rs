@@ -172,6 +172,27 @@ pub trait DrawHost {
     /// cleared where that rectangle, in target coordinates, meets the
     /// viewport (the ship view's draw).
     fn clear_view_depth(&mut self) {}
+    /// [`DrawHost::apply_lights`] through the camera view `view` (the
+    /// comm portrait's `EngineLightApplyList(lights, 1, camera)`).
+    fn apply_lights_in(
+        &mut self,
+        view: &neuron_core::math::Transform,
+        ambient: [u8; 3],
+        lights: &[(u64, crate::render::ff::lights::LightData)],
+    ) {
+        let _ = view;
+        self.apply_lights(ambient, lights);
+    }
+    /// `IDeformable::SetLod(body, 0, ...)` and `IDeformable::Draw(body,
+    /// camera, ...)` of a body marked as the interface's (the comm's
+    /// talking head), then the batcher flushed.
+    fn draw_deformable(
+        &mut self,
+        body: crate::engine::DeformableId,
+        camera: &super::camera::Camera,
+    ) {
+        let _ = (body, camera);
+    }
     /// `NnMontageDrawTileAt(tile, where, rgba, size, 0, 0)`: whether the
     /// montage icon was drawn.
     fn draw_montage_tile(

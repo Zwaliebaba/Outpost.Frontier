@@ -9,8 +9,9 @@
 //! the speaker's pose and the fixed window spot), the button, `Init` and
 //! the button's half of `Update`; the two slots and their channels'
 //! voices ([`super::comm`]), which the client steps after the interface's
-//! update. The window's layout and draw, the portrait (`Appearance`, the
-//! light and camera), the static, the pan and the duck's fade are
+//! update; the window's layout and draw, the static, and channel A's
+//! talking head (`DrawPortrait`: the portrait camera, the backdrop, the key
+//! light and the speaker's body). The body's animation scripts are
 //! divergence D1115's.
 
 use game_sim::data::zone::euler_matrix;
@@ -257,6 +258,25 @@ const FRAME_SIZE: f32 = 0.207;
 const STATIC_UV_STEP: f64 = 0.003_906_25;
 /// `G_HudChromeColorRgba` read as R, G, B, A.
 pub(crate) const HUD_CHROME: [u8; 4] = [0x87, 0xc3, 0xe0, 0xc0];
+/// `kPortraitHalf`, `kPortraitZ`: the backdrop square.
+const PORTRAIT_HALF: f32 = 3.0;
+const PORTRAIT_Z: f32 = -30.0;
+/// The game option that keeps the portrait's ambient dim (0x18).
+const OPT_COMM_LIGHTING: u32 = 0x18;
+/// The portrait light's key in the pipeline's light table.
+const PORTRAIT_LIGHT_KEY: u64 = 0x434f_4d4d;
+
+/// The portrait key light (`HUD_Receiver`'s constructor): a point light
+/// at (0.23, 0.31, -0.92), grey 0x80, radius 1e9.
+fn portrait_light() -> (u64, neuron_client::render::ff::lights::LightData) {
+    let mut light = neuron_client::engine::light::EngineLight::new(-1);
+    light.set_type(1, false);
+    light.set_position([0.23, 0.31, -0.92]);
+    light.set_color_bytes([0x80; 3]);
+    light.set_radius(1.0e9);
+    (PORTRAIT_LIGHT_KEY, light.light_data())
+}
+
 /// `D3DRS_AMBIENT`, `D3DRS_CULLMODE`.
 const RS_AMBIENT: u32 = 139;
 const RS_CULLMODE: u32 = 22;
@@ -323,6 +343,12 @@ impl HudReceiver {
             }
         }
         this.window.win_pos = Vector::new(-1.068, 0.65, -2.392);
+        // Channel A takes the receiver's pose.
+        this.slots.a.channel.pose = super::comm::PortraitPose {
+            rotate: this.speaker_rotate,
+            male: this.male_offset,
+            female: this.female_offset,
+        };
         this
     }
 }
@@ -369,6 +395,68 @@ impl HudReceiver {
             imm.vertex(b.0, b.1, z);
         }
         imm.end();
+    }
+
+    /// `FCommChannel::DrawPortrait(camera, light, backdrop)`: the portrait
+    /// camera (the window's rectangle, "video_fovx", planes 1.4 and 50) as
+    /// the layer's camera and viewport; the backdrop square at depth -30 in
+    /// (0x80, 0x80, 0xc8); the ambient 0x14 and the portrait light through
+    /// the camera, the ambient white again without the lighting option
+    /// (0x18); culling and the depth test on (`LESSEQUAL`, written); the
+    /// body's level 0 drawn, the engine lights cleared.
+    fn draw_portrait(
+        &mut self,
+        ui: &mut Ui,
+        host: &mut dyn DrawHost,
+        body: neuron_client::engine::DeformableId,
+    ) {
+        use neuron_client::ui::immediate::{capability as cap, primitive as prim};
+        let mut camera = neuron_client::ui::camera::Camera::new(ui.camera.surface);
+        camera.set_viewport(self.window.rect);
+        camera.set_near_far(self.camera.z_near, self.camera.z_far);
+        camera.set_half_fov_x(self.camera.half_fov_x);
+        let view = camera.view_transform();
+        let backdrop = self.backdrop.clone();
+        let texture = backdrop
+            .and_then(|name| {
+                host.shape_textures()
+                    .and_then(|t| t.find(&name).map(|record| t.frame_handle(record, 0)))
+            })
+            .unwrap_or(0);
+        if let Some(imm) = host.immediate() {
+            imm.disable(cap::DEPTH_TEST);
+            imm.disable(cap::BLEND);
+            imm.set_perspective(camera.fov_y_deg, camera.aspect, camera.z_near, camera.z_far);
+            imm.bind_modelview_in(&view, &Transform::IDENTITY);
+            imm.set_viewport(Some(camera.viewport));
+            imm.disable(cap::BLEND);
+            imm.bind_texture(texture);
+            imm.color3ub(0x80, 0x80, 0xc8);
+            imm.begin(prim::QUADS);
+            for (u, v, x, y) in [
+                (0.0, 0.0, -PORTRAIT_HALF, PORTRAIT_HALF),
+                (1.0, 0.0, PORTRAIT_HALF, PORTRAIT_HALF),
+                (1.0, 1.0, PORTRAIT_HALF, -PORTRAIT_HALF),
+                (0.0, 1.0, -PORTRAIT_HALF, -PORTRAIT_HALF),
+            ] {
+                imm.tex_coord(u, v);
+                imm.vertex(x, y, PORTRAIT_Z);
+            }
+            imm.end();
+        }
+        host.apply_lights_in(&view, [0x14; 3], &[portrait_light()]);
+        let lit = ui.services.game_option(OPT_COMM_LIGHTING) != 0;
+        if let Some(imm) = host.immediate() {
+            if !lit {
+                imm.set_render_state(RS_AMBIENT, 0xffff_ffff);
+            }
+            imm.enable(cap::CULL_FACE);
+            imm.enable(cap::DEPTH_TEST);
+            imm.set_depth_func(4);
+            imm.set_depth_write(true);
+        }
+        host.draw_deformable(body, &camera);
+        host.clear_engine_lights();
     }
 
     /// `FCommWindow::DrawCorners`: the engine lights cleared, then the
@@ -478,9 +566,10 @@ impl Widget for HudReceiver {
     }
     /// `HUD_Receiver::Draw`: nothing of the window under the letterbox,
     /// the NeuroNet navigation map or the trade window; with channel A's
-    /// window open, its frame, and with the portrait detail on, the corners
-    /// and (with "static") the static; the portrait itself is D1115's. Then
-    /// the children.
+    /// window open, its frame, and with the portrait detail on, channel A's
+    /// talking head ([`Self::draw_portrait`]) with the interface's viewport
+    /// put back, the corners and (with "static") the static; the viewport
+    /// and the interface camera put back. Then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         let blocked = ui.services.letterbox_visible()
             || ui.find_by_name(b"NeuroNetNavMap").is_some()
@@ -491,10 +580,24 @@ impl Widget for HudReceiver {
         if self.window.open {
             self.draw_frame(host);
             if ui.services.perf_option(b"USE_DYNAMIC_COMM_HEAD") > 0.0 {
+                let interface = ui.camera.viewport;
+                if let Some(body) = self.slots.a.channel.body {
+                    self.draw_portrait(ui, host, body);
+                    if let Some(imm) = host.immediate() {
+                        imm.set_viewport(Some(interface));
+                    }
+                }
+                if let Some(imm) = host.immediate() {
+                    imm.set_viewport(Some(interface));
+                }
                 self.draw_corners(host);
                 if self.window.static_noise {
                     self.draw_static(host);
                 }
+            }
+            if let Some(imm) = host.immediate() {
+                imm.set_viewport(Some(ui.camera.viewport));
+                imm.apply_interface_camera();
             }
         }
         ui.draw_children(id, host);

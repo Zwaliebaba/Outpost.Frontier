@@ -156,6 +156,18 @@ const INV_255: f32 = 1.0 / 255.0;
 pub struct UiPassState<'a> {
     pub options: &'a GameOptions,
     pub lights: &'a mut EngineLights,
+    /// The deformable component and its models, for the bodies an
+    /// interface control draws ([`DrawHost::draw_deformable`]); `None` in a
+    /// pass without them (the loading frame).
+    pub deform: Option<UiDeform<'a>>,
+}
+
+/// The deformable component, its host and its models in the interface
+/// pass.
+pub struct UiDeform<'a> {
+    pub deformables: &'a super::scene_host::SharedDeformables,
+    pub module: &'a mut crate::render::deformable::Deformable,
+    pub host: &'a mut super::scene_host::SceneDeformHost,
 }
 
 /// `SetHolderTint`: the bytes R, G, B and A over 255 into floats 0, 1, 2
@@ -213,6 +225,7 @@ pub struct UiHost<'a, B: Backend + 'static> {
     tiles: Vec<TileDraw>,
     options: GameOptions,
     lights: &'a mut EngineLights,
+    deform: Option<UiDeform<'a>>,
     /// A static control's window camera and the viewport it saved.
     window: Option<(Camera, [i32; 4])>,
     /// Control instances submitted.
@@ -254,6 +267,7 @@ impl<'a, B: Backend + 'static> UiHost<'a, B> {
             tiles: Vec::new(),
             options: state.options.clone(),
             lights: state.lights,
+            deform: state.deform,
             window: None,
             meshes: 0,
             tile_draws: 0,
@@ -586,6 +600,10 @@ impl<B: Backend + 'static> Immediate for UiHost<'_, B> {
     }
     fn viewport(&mut self) -> Option<[i32; 4]> {
         self.layer.get_viewport(QUERY_VIEWPORT)
+    }
+    fn set_depth_func(&mut self, func: u32) {
+        let (layer, mut pipe) = self.parts();
+        layer.set_depth_func(&mut pipe, func);
     }
     fn set_viewport_rect(&mut self, rect: [i32; 4]) {
         let (layer, mut pipe) = self.parts();
@@ -945,11 +963,21 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
         ambient: [u8; 3],
         lights: &[(u64, crate::render::ff::lights::LightData)],
     ) {
-        self.drain_tiles();
         let view = match self.window.as_mut() {
             Some((camera, _)) => camera.view_transform(),
             None => self.camera.view_transform(),
         };
+        self.apply_lights_in(&view, ambient, lights);
+    }
+
+    fn apply_lights_in(
+        &mut self,
+        view: &Transform,
+        ambient: [u8; 3],
+        lights: &[(u64, crate::render::ff::lights::LightData)],
+    ) {
+        self.drain_tiles();
+        let view = *view;
         self.lights
             .clear_registered(&mut self.textures.0.shading.device.lights);
         self.set_render_state(RS_AMBIENT, super::light::ambient_bytes(ambient));
@@ -960,6 +988,40 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
                 .set_light(*key, super::light::camera_rewrite(*data, &view));
             self.lights.link(&mut device.lights, *key);
         }
+    }
+
+    /// `IDeformable::SetLod(body, 0, {0, ...})`, `IDeformable::Draw(body,
+    /// camera, ...)` and the batcher's `FlushAll(1)` (the comm's
+    /// `DrawPortrait`), for a body marked as the interface's.
+    fn draw_deformable(&mut self, body: super::DeformableId, camera: &Camera) {
+        self.drain_tiles();
+        let body = body.index();
+        let Some(deform) = self.deform.as_mut() else {
+            return;
+        };
+        if !deform.host.ui_bodies.contains(&body) {
+            return;
+        }
+        let mut models = deform.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(body) else {
+            return;
+        };
+        let rate = deform.module.rate;
+        instance.set_lod(0.0, &[0; 5], rate);
+        let mut camera = *camera;
+        crate::render::stack::draw_deformable(
+            instance,
+            deform.module,
+            &mut Win3dMeshView(&mut camera),
+            0,
+            0,
+            self.textures.0,
+            Some(&mut *self.manager),
+            None,
+            &mut *deform.host,
+        );
+        drop(models);
+        self.textures.0.flush_all(1);
     }
 
     /// `ClearBuffers(2, {0, 0, width - 1, height - 1})` of the window

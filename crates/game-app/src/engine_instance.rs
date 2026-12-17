@@ -213,6 +213,9 @@ pub trait InstanceEngine {
     }
     /// `IDeformable::Destroy`.
     fn destroy_character(&mut self, _body: DeformableId) {}
+    /// Whether an interface control draws the body in its own pass (the
+    /// comm's talking head) instead of the frame's deformable pass.
+    fn set_character_ui(&mut self, _body: DeformableId, _ui: bool) {}
     /// An `.anm` file's animations loaded (`OpenScript`): the script and
     /// its animations' names; `None` when the file does not load.
     fn load_character_animations(
@@ -276,6 +279,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
+    }
+    fn set_character_ui(&mut self, body: DeformableId, ui: bool) {
+        self.set_deformable_ui(body, ui);
     }
     fn load_character_animations(
         &mut self,

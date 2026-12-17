@@ -899,6 +899,10 @@ impl<B: Backend + 'static> Engine<B> {
             let Some(instance) = slot.as_mut() else {
                 continue;
             };
+            // A body an interface control draws is left to it.
+            if self.deform_host.ui_bodies.contains(&index) {
+                continue;
+            }
             let entry = listed.as_ref().map(|l| {
                 l.iter()
                     .find(|c| c.body.index() == index && c.lods.is_some())
@@ -1036,6 +1040,11 @@ impl<B: Backend + 'static> Engine<B> {
                 super::ui_host::UiPassState {
                     options: &self.options,
                     lights: &mut self.lights,
+                    deform: Some(super::ui_host::UiDeform {
+                        deformables: &self.deformables,
+                        module: &mut self.deform,
+                        host: &mut self.deform_host,
+                    }),
                 },
             );
             ui.draw_all(&mut host);
