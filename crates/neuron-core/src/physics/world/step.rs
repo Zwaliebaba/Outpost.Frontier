@@ -302,10 +302,23 @@ impl PhysicsWorld {
         Some((shape::isometry(q, p), velocity))
     }
 
-    fn find_impact(&self, a: BodyHandle, b: BodyHandle, clock: &PsiClock) -> Option<Impact> {
-        let (body_a, body_b) = (self.bodies.get(a.0)?, self.bodies.get(b.0)?);
-        let (iso_a, vel_a) = self.body_motion(a, clock)?;
-        let (iso_b, vel_b) = self.body_motion(b, clock)?;
+    /// The pair's first impact over the PSI, and whether it overlaps at the
+    /// PSI's start with a beam of either side, now or in an earlier PSI it
+    /// still overlaps since (then it gets no impact: D87).
+    fn find_impact(
+        &self,
+        a: BodyHandle,
+        b: BodyHandle,
+        clock: &PsiClock,
+    ) -> (Option<Impact>, bool) {
+        let (Some(body_a), Some(body_b)) = (self.bodies.get(a.0), self.bodies.get(b.0)) else {
+            return (None, false);
+        };
+        let (Some((iso_a, vel_a)), Some((iso_b, vel_b))) =
+            (self.body_motion(a, clock), self.body_motion(b, clock))
+        else {
+            return (None, false);
+        };
         let options = ShapeCastOptions {
             max_time_of_impact: clock.delta_time,
             target_distance: 0.0,
@@ -313,7 +326,10 @@ impl PhysicsWorld {
             compute_impact_geometry_on_penetration: true,
         };
         let (va, vb) = (shape::to_vector(vel_a), shape::to_vector(vel_b));
-        let beamed = self.beamed(body_a) || self.beamed(body_b);
+        let beamed = self.beamed(body_a)
+            || self.beamed(body_b)
+            || self.beamed_overlaps.contains(&ordered(a, b));
+        let mut overlapping = false;
         let mut best: Option<Impact> = None;
         for la in body_a.geometry.ledges.iter() {
             if body_a.detached_parts.contains(&la.part_id) {
@@ -332,6 +348,7 @@ impl PhysicsWorld {
                 // side beamed there since its last PSI, is not an
                 // approaching mindist: no impact (D87).
                 if beamed && hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
+                    overlapping = true;
                     continue;
                 }
                 if best.is_some_and(|i| i.time <= hit.time_of_impact) {
@@ -353,7 +370,10 @@ impl PhysicsWorld {
                 });
             }
         }
-        best
+        if overlapping {
+            best = None;
+        }
+        (best, overlapping)
     }
 
     fn contacts(&mut self, clock: &PsiClock) {
@@ -389,6 +409,7 @@ impl PhysicsWorld {
             });
         }
         let mut impacts = Vec::new();
+        let mut overlaps = std::collections::BTreeSet::new();
         for (i, a) in candidates.iter().enumerate() {
             for b in &candidates[i + 1..] {
                 if a.still && b.still {
@@ -408,7 +429,11 @@ impl PhysicsWorld {
                 if !self.pair_allowed(body_a, body_b) {
                     continue;
                 }
-                if let Some(impact) = self.find_impact(a.handle, b.handle, clock) {
+                let (impact, overlapping) = self.find_impact(a.handle, b.handle, clock);
+                if overlapping {
+                    overlaps.insert(ordered(a.handle, b.handle));
+                }
+                if let Some(impact) = impact {
                     impacts.push(impact);
                 }
             }
@@ -421,6 +446,8 @@ impl PhysicsWorld {
                 slot.beamed = false;
             }
         }
+        // A pair keeps its skip only while it still overlaps.
+        self.beamed_overlaps = overlaps;
     }
 
     /// Whether a body's core was beamed since its last PSI's contacts.
@@ -1293,4 +1320,9 @@ struct IvpRay {
     start: [f32; 3],
     dir: [f32; 3],
     length: f32,
+}
+
+/// A pair of bodies in a fixed order.
+fn ordered(a: BodyHandle, b: BodyHandle) -> (BodyHandle, BodyHandle) {
+    if a <= b { (a, b) } else { (b, a) }
 }

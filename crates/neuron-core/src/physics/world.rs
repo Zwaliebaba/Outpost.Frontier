@@ -256,8 +256,9 @@ struct CoreSlot {
     wake_pending: bool,
     simulation_disabled: bool,
     /// Beamed since the core's last PSI's contacts: a pair that starts the
-    /// next PSI already overlapping gets no impact (IVP only resolves
-    /// approaching mindists; a beam into another body is not one).
+    /// next PSI already overlapping gets no impact while it overlaps (IVP
+    /// only resolves approaching mindists; a beam into another body is not
+    /// one).
     beamed: bool,
 }
 
@@ -342,6 +343,9 @@ pub struct PhysicsWorld {
     controllers: Arena<BodyHandle>,
     moving: Vec<BodyHandle>,
     collisions: Vec<CollisionEvent>,
+    /// The pairs that started a PSI overlapping after a beam of either
+    /// side, ordered; they get no impact while they still overlap (D87).
+    beamed_overlaps: std::collections::BTreeSet<(BodyHandle, BodyHandle)>,
     /// The objects a beam's ray started inside (diagnostic,
     /// [`PhysicsWorld::take_beam_starts_inside`]).
     beam_starts_inside: Vec<u64>,
@@ -419,6 +423,7 @@ impl PhysicsWorld {
             controllers: Arena::default(),
             moving: Vec::new(),
             collisions: Vec::new(),
+            beamed_overlaps: std::collections::BTreeSet::new(),
             beam_starts_inside: Vec::new(),
             beam_ov_culled: Vec::new(),
             phantom_events: Vec::new(),
