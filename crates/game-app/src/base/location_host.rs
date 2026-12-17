@@ -527,6 +527,11 @@ impl SequenceHost for RoomCameras<'_> {
         let ui = self.ui.as_deref_mut()?;
         crate::neuronet::offer_dialog::open(ui, window, kind, text, single)
     }
+    fn navmap_focus_text(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.request(crate::client::ClientRequest::NavMapFocusText(text.clone()));
+        }
+    }
     fn take_offer_answer(&mut self, dialog: NodeId) -> Option<i32> {
         let ui = self.ui.as_deref_mut()?;
         crate::neuronet::offer_dialog::take_answer(ui, dialog)

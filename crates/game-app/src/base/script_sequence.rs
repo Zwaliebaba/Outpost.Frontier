@@ -438,6 +438,10 @@ pub trait SequenceHost {
     ) -> Option<NodeId> {
         None
     }
+    /// `KnowledgeMapLookupFmtStr(text)` and `NavMapRequestFocus` on what it
+    /// names: the navigation map's pending focus, when the host has an
+    /// interface.
+    fn navmap_focus_text(&mut self, _text: &FmtStr) {}
     /// The answer the box's callback would have had since the last take
     /// (0 Accept, 1 Decline or Close).
     fn take_offer_answer(&mut self, _dialog: NodeId) -> Option<i32> {
@@ -2180,21 +2184,29 @@ impl ScriptSequence {
             self.offer_accepted = false;
         }
         if kind == kind::INFO && !self.info_shown {
-            // The navigation map's focus on the place the text names
-            // (`KnowledgeMapLookupFmtStr`, `NavMapRequestFocus`) is D2014's.
-            self.info_dialog = cx.host.open_offer_dialog(
-                crate::neuronet::offer_dialog::INFO_WINDOW,
-                4,
-                &self.dialog_text_b,
-                true,
-            );
-            if self.letterbox {
-                cx.host.letterbox(0.0, 3.0);
-                cx.host.cursor_draw(true);
-            }
-            self.info_shown = true;
-            self.info_closed = false;
+            self.show_info_dialog(cx.host);
         }
+    }
+
+    /// The kind-4 entry's info box: the navigation map focused on the
+    /// place its text names (`KnowledgeMapLookupFmtStr`,
+    /// `NavMapRequestFocus`), the box "ScriptSequence_InfoDialog" opened
+    /// with type 4, the text and a single button, and with the letterbox
+    /// flag the bars out and the cursor on.
+    fn show_info_dialog(&mut self, host: &mut dyn SequenceHost) {
+        host.navmap_focus_text(&self.dialog_text_b);
+        self.info_dialog = host.open_offer_dialog(
+            crate::neuronet::offer_dialog::INFO_WINDOW,
+            4,
+            &self.dialog_text_b,
+            true,
+        );
+        if self.letterbox {
+            host.letterbox(0.0, 3.0);
+            host.cursor_draw(true);
+        }
+        self.info_shown = true;
+        self.info_closed = false;
     }
 
     /// The branches after the offer at `at`: the entries after it are
@@ -2915,6 +2927,9 @@ mod tests {
             ));
             crate::neuronet::offer_dialog::open(&mut self.ui, window, kind, text, single)
         }
+        fn navmap_focus_text(&mut self, text: &FmtStr) {
+            self.log.push(format!("focus {:#x}", text.mad_lib_id));
+        }
         fn take_offer_answer(&mut self, dialog: NodeId) -> Option<i32> {
             crate::neuronet::offer_dialog::take_answer(&mut self.ui, dialog)
         }
@@ -3022,18 +3037,24 @@ mod tests {
         assert!(!host.ui.contains(dialog), "the destructor deletes the box");
     }
 
-    /// The kind-4 info box: closed by its button, the box deleted.
+    /// The kind-4 info box: the map focused on its text first, then the box
+    /// opened; closed by its button, the box deleted.
     #[test]
     fn the_info_box_closes() {
         let mut host = UiHost::new();
         let mut s = sequence(&[kind::INFO, kind::ACCEPT]);
-        s.info_dialog = host.open_offer_dialog(
-            crate::neuronet::offer_dialog::INFO_WINDOW,
-            4,
-            &FmtStr::new(0x5cd),
-            true,
+        s.set_dialog(1, 0, 0, &FmtStr::new(0x5cd), &FmtStr::new(0x5ce));
+        s.show_info_dialog(&mut host);
+        assert!(s.info_shown && !s.info_closed);
+        assert_eq!(
+            host.log,
+            [
+                "focus 0x5ce",
+                "open ScriptSequence_InfoDialog 4 true",
+                "letterbox 0",
+                "cursor true",
+            ]
         );
-        s.info_shown = true;
         let dialog = s.info_dialog.expect("the box");
         click(&mut host, dialog, true);
         s.poll_dialogs(&mut host);
