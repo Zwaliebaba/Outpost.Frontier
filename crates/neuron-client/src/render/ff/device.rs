@@ -311,6 +311,9 @@ pub struct Device<B: Backend> {
     /// false the model runs as ever (its states, resources and records)
     /// and the backend gets every resource change but no draw or clear.
     pub rasterize: bool,
+    /// The oracle's per-draw summaries (PT47, `ffdraw`): `Some` while the
+    /// client records them, which it drains; `None` reads nothing.
+    pub oracle_draws: Option<Vec<super::oracle::DrawSummary>>,
     pub backend: B,
 }
 
@@ -343,6 +346,7 @@ impl<B: Backend> Device<B> {
             ex: crate::render::pass::ExModel::new(width, height),
             draw_count: 0,
             rasterize: true,
+            oracle_draws: None,
             backend,
         }
     }
@@ -577,10 +581,49 @@ impl<B: Backend> Device<B> {
             textures: [self.stage_texture(0), self.stage_texture(1)],
             viewport: self.viewport,
         };
+        if self.oracle_draws.is_some() {
+            let summary = self.oracle_summary(&packet);
+            if let Some(list) = self.oracle_draws.as_mut() {
+                list.push(summary);
+            }
+        }
         self.sync_resources();
         if self.rasterize {
             self.backend.draw(packet);
         }
+    }
+
+    /// [`super::oracle::summarize`] over the packet's vertices: the user
+    /// pointer's, or the vertex buffer's from its first vertex (plus an
+    /// index buffer's base vertex).
+    fn oracle_summary(&self, packet: &DrawPacket) -> super::oracle::DrawSummary {
+        let index = self
+            .oracle_draws
+            .as_ref()
+            .map_or(0, |l| u32::try_from(l.len()).unwrap_or(u32::MAX));
+        let stride = packet.stride as usize;
+        let count = packet.vertex_count as usize;
+        let bytes: &[u8] = match &packet.vertices {
+            VertexData::Bytes(b) => b,
+            VertexData::Buffer {
+                buffer,
+                first_vertex,
+            } => {
+                let base = match &packet.indices {
+                    IndexData::Buffer { base_vertex, .. } => *base_vertex,
+                    _ => 0,
+                };
+                let start = (first_vertex.wrapping_add(base) as usize).saturating_mul(stride);
+                self.buffers.vb(*buffer).map_or(&[][..], |vb| {
+                    let all = vb.bytes();
+                    let end = start
+                        .saturating_add(count.saturating_mul(stride))
+                        .min(all.len());
+                    all.get(start.min(end)..end).unwrap_or_default()
+                })
+            }
+        };
+        super::oracle::summarize(index, packet, bytes)
     }
 
     fn primitive(prim: u32) -> Result<Primitive, DrawError> {
@@ -841,6 +884,44 @@ mod tests {
         d.state
             .set_stage_state(SHADER_STAGES, StageState::ColorOp(TextureOp::Modulate));
         assert_eq!(d.verify_state(), 0x8000_4005_u32.cast_signed());
+    }
+
+    /// PT47: with the oracle's list on, each draw is summarised: the
+    /// vertex behind the near plane counted, the others' extent in
+    /// normalised device coordinates. The transforms are identities, but the
+    /// draw's view negates z (Direct3D's left-handed view space), so the
+    /// vertex at z +1 is behind and the two at z −0.5 are in front.
+    #[test]
+    fn oracle_draws_summarise_each_draw() {
+        let mut d = device();
+        let mut verts = Vec::new();
+        for p in [[-0.5f32, -0.5, -0.5], [0.5, 0.25, -0.5], [0.0, 0.0, 1.0]] {
+            for c in p {
+                verts.extend_from_slice(&c.to_le_bytes());
+            }
+            verts.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+        }
+        let affine: super::super::transforms::Affine12 =
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        d.transforms.set_world(&affine);
+        d.transforms.set_view(&affine);
+        d.transforms.set_projection(&[
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        d.draw_up(4, XYZ_DIFFUSE, &verts, 3).unwrap();
+        assert!(d.oracle_draws.is_none());
+        d.oracle_draws = Some(Vec::new());
+        d.draw_up(4, XYZ_DIFFUSE, &verts, 3).unwrap();
+        let list = d.oracle_draws.take().unwrap();
+        assert_eq!(list.len(), 1);
+        let s = &list[0];
+        assert_eq!(
+            (s.index, s.primitive, s.vertex_count, s.fvf),
+            (0, 4, 3, 0x42)
+        );
+        assert_eq!(s.behind, 1);
+        assert_eq!(s.view_z, [-1.0, 0.5]);
+        assert_eq!(s.extent, Some([-0.5, -0.5, 0.5, 0.25]));
     }
 
     #[test]

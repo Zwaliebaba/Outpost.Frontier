@@ -346,6 +346,7 @@ hex after `0x`.
 | `dump [label]` | interface tree and screenshot now |
 | `tree [label]`, `shot [label]` | only one of the two |
 | `scene [label]` | neither: the dump's head and the last space scene's records (`scenedump`, `spacecam`, `spaceobj`, and with them `objlight`, `fxobj` and `pfxdraw`), with no tree or screenshot (PT4); the port draws the frames before it as for a screenshot. `pfxdraw` (PT47) is one particle draw of that scene: particlefx.dll's `ParticleFxOracleSetDrawHook` (`CppSource/include/oracle_particlefx.h`), set by the client at its first space scene, reports each `AlDrawContextDraw` with what `AlDrawContextEnd` saw: the context (0 basic, 1 rect, 2 perp, 3 oriented, 4 dust, 5 beam), `prim`, `verts`, `indices`, the sums of the vertices' diffuse alpha, red, green and blue bytes inside the lock, the positions' `min` and `max`, and the pipeline's `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE`. The port notes the same in `neuron_client::render::particles::draw` (`DrawState::oracle`) |
+| `ffdraw <from> <count>` | (PT47) the port only; the C++ client ignores it. For the frames `from` to `from + count - 1`, one `ffdraw` record per draw the fixed-function device submits in that frame's space scene, into `layout.jsonl` (`neuron_client::render::ff::oracle`): the draw's index in the frame, the D3D primitive type (`prim`, 1 to 6), `prims`, `verts`, the `fvf`, `blend` (`[src, dest, op]` or null), `depth` (`[func, write]` or null), `cull`, `tfactor`, `pre` (pretransformed), the range of view-space `z` of the vertices, how many are `behind` the near plane and the NDC `extent` (`[minx, miny, maxx, maxy]`) of the others. The C++ draws of the same frame come from a RenderTrace (section 9) made with the oracle workflow's `render_trace` input |
 | `objview [label]` | (PT5) one `objview` record per client game object of the ManagerKind buckets 7 (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in bucket and link order, into `layout.jsonl`: the label, bucket, id, `arch` (the archetype's nickname id, 0 without one), `pos` and `orient` |
 | `contactview [label]` | (PT82) one `contactview` record per client game object of the ship bucket (ManagerKind 1), in link order, into `layout.jsonl`: the label, id, `cached` and `countdown` (the object's cached attitude class towards the player and the cache's countdown, `+0x9c` and `+0xa0`, read without `GetCachedAttitude`) and `attitude` (`get_attitude_towards` the player now, as `GetAttitudeClass` reads it; null when it fails or without a player) |
 | `roomview [label]` | (PT4) a `roomview` record into `layout.jsonl`: the label, the Gf camera pool's active slot (`G_GfCameraPool.ActiveIndex`, -1 outside a base or without one), its `cpos`, `corient` and half field of view `fov`, and the Gf object ship's instance `ipos` and `iorient`; the port writes the ship only while a script's `PlayerShip` compound drives it. Then `clocks`, each Gf script sequence's current script clock (`Slot19GetClock`) in the script manager's order, -1 for one with no current script or engine (PT4's one-frame lead) |
@@ -715,6 +716,14 @@ contract and the regeneration step (`make_render_trace.py`, run after any
 change to `include\render\IRenderPipeline.h`) are in
 `CppSource\RenderTrace\README.md`. A trace of the original data is game
 data: keep it outside the repository.
+
+CI's client oracle job traces one run on request: a `workflow_dispatch` with
+`render_trace=<run>:<frames>` (for example `ng1:1078`) edits the run
+folder's `NeuronComponents.ini` as above for that run only, sets the two
+variables, puts the INI back after it and uploads the output folder as the
+artifact `client-oracle-render-trace`. Such a dispatch makes every C++ run
+afresh and saves none of them to the cache, because the traced run's timing
+differs; without the input nothing changes.
 
 Owner run on 2026-11-17: `menu_walk.txt` under `+oracle` with the proxy in
 place of `DirectX8` and `frames = 300-302`, on the refreshed data (section
