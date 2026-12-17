@@ -429,6 +429,12 @@ pub struct ClientAsteroidField {
     pub dynamic: Vec<super::dynamic_asteroids::DynamicAsteroidManager>,
     /// The field's own band (`[Band]`, `+0xfc`), built about its zone.
     pub band: Option<super::band::BandRing>,
+    /// Each `[ExclusionBand]` (`+0x184`), built about the last of its zones
+    /// the system has; one with none found is not kept.
+    pub exclusion_bands: Vec<super::band::BandRing>,
+    /// The field's zone, which the exclusion bands' fraction
+    /// (`near_field_fraction`) reads; `None` without exclusion bands.
+    pub band_zone: Option<game_sim::data::zone::Zone>,
 }
 
 /// What the fields of one system entry share: the world's data source and
@@ -530,8 +536,34 @@ impl ClientAsteroidField {
                 zone,
             ))
         });
+        // Each exclusion band gets the field's tints and ambient increase
+        // and its rings about the last of its zones the system has
+        // (`Universe::get_zone`).
+        let exclusion_bands: Vec<_> = file
+            .exclusion_bands
+            .iter()
+            .filter_map(|b| {
+                let ex_zone = b
+                    .zones
+                    .iter()
+                    .rev()
+                    .find_map(|name| cx.universe.zones.get(&create_id(name)))?;
+                Some(super::band::BandRing::build(
+                    b,
+                    file.field.diffuse,
+                    file.field.ambient,
+                    file.field.ambient_increase,
+                    ex_zone,
+                ))
+            })
+            .collect();
+        let band_zone = (!exclusion_bands.is_empty())
+            .then(|| cx.universe.zones.get(&zone).cloned())
+            .flatten();
         Some(ClientAsteroidField {
             band,
+            exclusion_bands,
+            band_zone,
             path: path.to_vec(),
             zone,
             file,
