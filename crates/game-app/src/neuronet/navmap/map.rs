@@ -274,6 +274,9 @@ pub(super) struct MapState {
     /// its cache.
     pub zone_shade: Option<shading::ShadeInput>,
     shade: shading::ShadeCache,
+    /// `bPathChanged`: a best-path marker was made or moved since the
+    /// window last looked (`RefreshMissionZones` follows).
+    pub path_changed: bool,
     /// `MapZones`: the open system's zones the map draws (indices into
     /// [`NavMapInput::zones`]), in `BuildMapZones`' order.
     pub map_zones: Vec<usize>,
@@ -333,6 +336,7 @@ impl Default for MapState {
             label_rects: Vec::new(),
             label_depth: 0.0,
             zone_shade: None,
+            path_changed: false,
             shade: shading::ShadeCache::default(),
             map_zones: Vec::new(),
             jump_links: Vec::new(),
@@ -827,6 +831,7 @@ impl MapState {
                 };
                 self.items[item].shown = false;
                 self.best_path_items[index] = Some(item);
+                self.path_changed = true;
             }
             let Some(item) = self.best_path_items[index] else {
                 continue;
@@ -856,6 +861,7 @@ impl MapState {
             if i.position != scaled {
                 i.position = scaled;
                 moved = true;
+                self.path_changed = true;
             }
         }
         for slot in &self.best_path_items[path_count..] {
