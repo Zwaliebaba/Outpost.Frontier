@@ -364,6 +364,23 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         }
     }
 
+    /// `IBehaviorManager::get_docking_port(&port, &index)`
+    /// (`common_behaviormanager.cpp:393`): with the dock behaviour current,
+    /// `DockingPortFlag` up and `DockingPortStatus` 1, the dock
+    /// behaviour's watched object (`None` when it watches none) and its
+    /// port index (+0x43c); `None` (false) otherwise.
+    #[must_use]
+    pub fn docking_port(&self) -> Option<(Option<u32>, i32)> {
+        if self.state.behavior != ids::DOCK
+            || !self.state.docking_port_flag
+            || self.state.docking_port_status != 1
+        {
+            return None;
+        }
+        let dock = self.behavior(ids::DOCK)?;
+        Some((dock.dock_target(), dock.docking_port_index()?))
+    }
+
     /// The behaviour with an index.
     #[must_use]
     pub fn behavior(&self, index: i32) -> Option<&dyn Behavior<W>> {

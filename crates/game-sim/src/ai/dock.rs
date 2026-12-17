@@ -1295,6 +1295,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for DockBehavior {
         self.watched_live()
     }
 
+    /// `get_docking_port`'s index: +0x43c.
+    fn docking_port_index(&self) -> Option<i32> {
+        Some(self.field_43c)
+    }
+
     /// `OnResult(RequestType, Response, Arg3)`: the server's answer to the
     /// dock or lane request.
     fn on_request_result(

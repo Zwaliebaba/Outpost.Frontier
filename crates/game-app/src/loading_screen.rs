@@ -230,6 +230,29 @@ pub fn start_from_interface(ui: &mut Ui) {
     }
 }
 
+/// The engine's loading frame for a caller that holds the interface out of
+/// it ([`crate::client::Interface::with_ui_for_loading`]): the frame
+/// presented with the bar's windows in the given interface; whether one
+/// was.
+pub type PresentLoading<'p> = dyn FnMut(&mut Ui, LoadingFrame<'_>) -> bool + 'p;
+
+/// An interface made of the UI manager and the engine's loading frame, for
+/// the loading screen's calls from inside the intro menu's update, which
+/// holds the UI manager out of the engine.
+pub struct LoadingCx<'u, 'p> {
+    pub ui: &'u mut Ui,
+    pub present: &'u mut PresentLoading<'p>,
+}
+
+impl Interface for LoadingCx<'_, '_> {
+    fn ui(&mut self) -> Option<&mut Ui> {
+        Some(self.ui)
+    }
+    fn present_loading_frame(&mut self, frame: LoadingFrame<'_>) -> bool {
+        (self.present)(self.ui, frame)
+    }
+}
+
 /// `InitializeEngine`'s startup picture: `startupscreen_1280` from a
 /// surface 1280 pixels wide (`0x500`, compared unsigned), else
 /// `startupscreen`; a TGA at 32 bits per pixel, else the `_16` BMP. The
@@ -633,5 +656,39 @@ mod tests {
         screen.release_image();
         screen.finish_image_release(&mut p);
         assert_eq!(p.released, 1);
+    }
+
+    /// The menu's calls from inside its update: through a `LoadingCx` the
+    /// start draws its frame at once, the bar (in the held interface) with
+    /// it, and a refresh past a twentieth of a second draws another.
+    #[test]
+    fn the_menus_start_draws_through_the_held_interface() {
+        let (mut f, mut screen) = interface();
+        screen.reset(Some(&mut f.ui), 5.0);
+        let mut drawn = Vec::new();
+        let mut present = |ui: &mut Ui, frame: LoadingFrame<'_>| {
+            let bar = frame
+                .bar
+                .map(|(d, _)| d.iter().all(|&id| ui.contains(id)).then_some(d.len()));
+            drawn.push((frame.clear, bar));
+            true
+        };
+        screen.start(
+            &mut LoadingCx {
+                ui: &mut f.ui,
+                present: &mut present,
+            },
+            5.5,
+        );
+        screen.refresh(
+            &mut LoadingCx {
+                ui: &mut f.ui,
+                present: &mut present,
+            },
+            5.6,
+        );
+        assert_eq!(drawn, [(true, Some(Some(2))), (true, Some(Some(2)))]);
+        assert!(bar(&mut f, &screen).2, "the bar told at the start");
+        assert_eq!(screen.presented, 2);
     }
 }

@@ -2,6 +2,7 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_client::ui::widescreen::Surface;
 
 use super::*;
+use crate::loading_screen::PresentLoading;
 
 #[derive(Default)]
 struct Host {
@@ -23,7 +24,7 @@ impl MenuHost for Host {
     fn note_menu_screen(&mut self, state: i32) {
         self.screens.push(state);
     }
-    fn refresh_loading_progress(&mut self) {}
+    fn refresh_loading_progress(&mut self, _: &mut Ui, _: &mut PresentLoading<'_>) {}
     fn single_player(&self) -> bool {
         true
     }
@@ -42,7 +43,7 @@ impl MenuHost for Host {
     fn leave_intro_base(&mut self) {
         self.left_base += 1;
     }
-    fn start_loading_screen(&mut self) {
+    fn start_loading_screen(&mut self, _: &mut Ui, _: &mut PresentLoading<'_>) {
         self.loading_screens += 1;
     }
     fn first_settled_frame(&mut self, _: &mut Ui) {
@@ -79,8 +80,8 @@ fn start() -> (Ui, MenuNav, Host) {
 #[test]
 fn the_main_menu_is_entered_once_and_the_first_frame_settles_once() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(host.screens, [1]);
     assert_eq!(host.settled, 1);
     let column = nav.column.expect("the column");
@@ -99,23 +100,23 @@ fn the_main_menu_is_entered_once_and_the_first_frame_settles_once() {
 #[test]
 fn a_call_that_enters_a_state_ends_before_the_draw_and_the_settled_frame() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert!(nav.entered, "state 1 entered");
     assert_eq!(
         host.settled, 0,
         "no first settled frame on the entering call"
     );
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert!(!nav.entered);
     assert_eq!(host.settled, 1);
     let column = nav.column.unwrap();
     ui.widget_mut::<TypeSelect>(column).unwrap().next_state = 3;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert!(!nav.entered, "the poll only moves the state");
     host.page = true;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert!(nav.entered, "3, 2 and 18 entered in one call");
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert!(!nav.entered);
     assert_eq!(host.settled, 1, "the first settled frame runs once");
 }
@@ -124,12 +125,12 @@ fn a_call_that_enters_a_state_ends_before_the_draw_and_the_settled_frame() {
 fn load_game_goes_through_three_and_two_to_eighteen() {
     let (mut ui, mut nav, mut host) = start();
     host.page = true;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     let column = nav.column.unwrap();
     ui.widget_mut::<TypeSelect>(column).unwrap().next_state = 3;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(nav.current, 3, "the poll takes the column's state");
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(host.screens, [1, 3, 2, 18]);
     assert_eq!(nav.current, 18);
     assert_ne!(nav.active_page, Some(column));
@@ -144,9 +145,9 @@ fn load_game_goes_through_three_and_two_to_eighteen() {
 #[test]
 fn a_page_that_does_not_load_returns_to_the_main_menu() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     nav.current = 3;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(host.screens, [1, 3, 2, 18, 1]);
     assert_eq!(nav.current, 1);
 }
@@ -155,7 +156,7 @@ fn a_page_that_does_not_load_returns_to_the_main_menu() {
 fn the_load_game_pages_result_and_load_request_are_polled() {
     use crate::intro::char_select_single::{PageCharacterSelectSingle, make_page};
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     let page = make_page(&mut ui);
     nav.current = 18;
     nav.prev = 18;
@@ -163,7 +164,7 @@ fn the_load_game_pages_result_and_load_request_are_polled() {
     ui.widget_mut::<PageCharacterSelectSingle>(page)
         .unwrap()
         .load_requested = true;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(host.left_base, 1);
     let p = ui.widget_mut::<PageCharacterSelectSingle>(page).unwrap();
     assert!(p.intro_base_left);
@@ -171,7 +172,7 @@ fn the_load_game_pages_result_and_load_request_are_polled() {
     p.result = 0xc;
     p.selected_character = 7;
     p.loading_screen_started = true;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     // The load's loading screen is the page's own (its `Update`'s), not
     // the poll's.
     assert_eq!(host.loading_screens, 0);
@@ -182,50 +183,50 @@ fn the_load_game_pages_result_and_load_request_are_polled() {
 #[test]
 fn a_poll_that_moves_the_state_does_not_run_the_next_states_poll() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     let column = nav.column.unwrap();
     ui.widget_mut::<TypeSelect>(column).unwrap().next_state = 10;
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     // State 10's poll would send it back to 1 (no page yet).
     assert_eq!(nav.current, 10);
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(host.screens, [1, 10]);
 }
 
 #[test]
 fn state_twelve_selects_the_chosen_character_and_enters_space_in_the_same_frame() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     host.selects = true;
     nav.current = 12;
     nav.character = 1;
     nav.flag_20c = true;
     // Entered 12, then 20, whose poll answers space (no base).
-    assert_eq!(nav.driver_update(&mut ui, &mut host), 2);
+    assert_eq!(nav.driver_update(&mut ui, &mut host, &mut |_, _| false), 2);
     assert_eq!(host.screens, [1, 12, 20]);
     assert_eq!(host.selected, [1]);
     assert_eq!((host.loading_screens, host.left_base), (1, 1));
     // A base's character enters the base's state.
     host.base = 0x4000_0000 | 7;
-    assert_eq!(nav.driver_update(&mut ui, &mut host), 3);
+    assert_eq!(nav.driver_update(&mut ui, &mut host, &mut |_, _| false), 3);
 }
 
 #[test]
 fn new_game_chooses_the_restart_character_and_enters_space_in_the_same_frame() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     host.selects = true;
     host.restart = Some(3);
     nav.current = 16;
     // 16, 12 and 20 in one frame (`single_player.txt`'s frame 118).
-    assert_eq!(nav.driver_update(&mut ui, &mut host), 2);
+    assert_eq!(nav.driver_update(&mut ui, &mut host, &mut |_, _| false), 2);
     assert_eq!(host.screens, [1, 16, 12, 20]);
     assert_eq!(host.selected, [3]);
     // Without the restart character, back to the main menu.
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     nav.current = 16;
-    assert_eq!(nav.driver_update(&mut ui, &mut host), 0);
+    assert_eq!(nav.driver_update(&mut ui, &mut host, &mut |_, _| false), 0);
     assert_eq!(host.screens, [1, 16, 1]);
     assert!(host.selected.is_empty());
 }
@@ -233,10 +234,10 @@ fn new_game_chooses_the_restart_character_and_enters_space_in_the_same_frame() {
 #[test]
 fn state_twelve_without_a_chosen_character_takes_the_autosave_or_goes_to_five() {
     let (mut ui, mut nav, mut host) = start();
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     host.latch = 4;
     nav.current = 12;
-    assert_eq!(nav.driver_update(&mut ui, &mut host), 0);
+    assert_eq!(nav.driver_update(&mut ui, &mut host, &mut |_, _| false), 0);
     assert_eq!(host.selected, [-1]);
     assert_eq!(host.left_base, 0, "latch 4 keeps the intro base");
     assert_eq!(nav.current, 5, "nothing was selected");
@@ -305,7 +306,7 @@ fn escape_at_the_main_menu_raises_the_exit_dialog_and_again_closes_it() {
         inner,
         events: Rc::clone(&events),
     });
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     let column = nav.column.expect("the column");
     assert!(
         events

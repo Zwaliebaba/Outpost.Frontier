@@ -540,3 +540,23 @@ fn request_release_cancels_the_formation_request_with_the_own_id() {
         }]
     );
 }
+
+/// `get_docking_port` answers only with the dock behaviour current, its
+/// flag up and the status 1: the watched object (none here) and the port
+/// index of the dock behaviour.
+#[test]
+fn the_docking_port_answers_only_for_the_dock_behaviour_with_status_one() {
+    let mut world = OneShip::new();
+    let mut m = manager(&mut world);
+    m.state.docking_port_flag = true;
+    m.state.docking_port_status = 1;
+    m.state.behavior = ids::GOTO;
+    assert_eq!(m.docking_port(), None, "not the dock behaviour");
+    m.state.behavior = ids::DOCK;
+    assert_eq!(m.docking_port(), Some((None, 0)));
+    m.state.docking_port_status = 2;
+    assert_eq!(m.docking_port(), None, "a lane ring's status");
+    m.state.docking_port_status = 1;
+    m.state.docking_port_flag = false;
+    assert_eq!(m.docking_port(), None, "the flag down");
+}
