@@ -134,6 +134,21 @@ impl World {
     /// object and its body at the pose, at rest. The attached equipment
     /// shares the ship's body (record 0001), so no child is beamed apart.
     pub fn beam_object(&mut self, h: ObjHandle, position: Vector, orientation: Matrix) {
+        self.beam_object_r(h, position, orientation, false);
+    }
+
+    /// `PhySys::BeamR(object, position, orientation, optimize)`: as
+    /// [`World::beam_object`], with the body's beam keeping its rotation
+    /// since its last PSI for its rotation axis when `optimize` is set
+    /// (`beam_object_to_new_position`'s `optimize_for_repeated_calls`), as
+    /// `FCliDynamicAsteroidGameobj::Place` beams.
+    pub fn beam_object_r(
+        &mut self,
+        h: ObjHandle,
+        position: Vector,
+        orientation: Matrix,
+        optimize: bool,
+    ) {
         let Some(o) = self.objects.get_mut(h) else {
             return;
         };
@@ -142,7 +157,7 @@ impl World {
         if let Some((system, body)) = self.body(h)
             && let Some(world) = self.physics.world_mut(system)
         {
-            world.beam(body, position, &orientation, false);
+            world.beam(body, position, &orientation, optimize);
         }
         self.sync_instance(h);
     }

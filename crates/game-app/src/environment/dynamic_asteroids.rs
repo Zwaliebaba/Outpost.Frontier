@@ -297,7 +297,8 @@ impl DynamicAsteroidManager {
 }
 
 /// `FCliDynamicAsteroidGameobj::Place(pos, max_velocity,
-/// max_angular_velocity)`: beamed to `at` at rest with no turn, then the
+/// max_angular_velocity)`: beamed to `at` at rest with no turn (its
+/// rotation since the last PSI kept for its rotation axis), then the
 /// velocity and the object-space spin made the random targets (three
 /// `rand()` each) through the differences from the current ones.
 pub fn place(
@@ -308,7 +309,8 @@ pub fn place(
     max_angular_velocity: f32,
     rand: &mut CrtRand,
 ) {
-    world.beam_object(h, at, Matrix::IDENTITY);
+    // `PhySys::BeamR(object, pos, identity, true)`.
+    world.beam_object_r(h, at, Matrix::IDENTITY, true);
     let unit = |rand: &mut CrtRand| r(f64::from(rand.rand()) * f64::from(RAND_SCALE2) - 1.0);
     let x = unit(rand);
     let y = unit(rand);
