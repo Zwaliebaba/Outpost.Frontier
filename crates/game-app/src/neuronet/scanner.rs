@@ -201,7 +201,7 @@ impl NnScanner {
         Self {
             inv,
             items: Vec::new(),
-            ship_texts: input.ship_texts,
+            ship_texts: input.ship_texts.clone(),
             pending: Some((input.items.clone(), input.ship_arch)),
         }
     }
@@ -248,10 +248,10 @@ impl NnScanner {
             }
         }
         let (arch, texts) = if self.inv.field_4e0 {
-            (self.inv.ship_arch_id, self.ship_texts)
+            (self.inv.ship_arch_id, self.ship_texts.clone())
         } else {
             selected.map_or((0, InfoCardTexts::default()), |i| {
-                (items[i].view.arch_id, items[i].texts)
+                (items[i].view.arch_id, items[i].texts.clone())
             })
         };
         self.inv.show_info_card(ui, arch, 0, texts);
