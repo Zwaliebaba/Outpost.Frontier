@@ -191,6 +191,21 @@ pub trait Interface {
     fn draw_logo(&mut self) {}
     /// `Image::Release` of the logo.
     fn release_logo(&mut self) {}
+    /// `LoadingScreenSetImage`'s load: the loading screen's picture `name`
+    /// under the data root's directory `dir`; whether it loaded. None
+    /// without an engine.
+    fn load_loading_image(&mut self, _dir: &[u8], _name: &[u8]) -> bool {
+        false
+    }
+    /// `LoadingScreenReleaseImage`'s release of the loading screen's
+    /// picture.
+    fn release_loading_image(&mut self) {}
+    /// `InitializeEngine`'s startup picture: `frames` frames of the picture
+    /// `name` under the data root's directory `dir`, when it loads; the
+    /// frames presented. None without an engine.
+    fn present_startup_picture(&mut self, _dir: &[u8], _name: &[u8], _frames: usize) -> usize {
+        0
+    }
     /// `LoadingScreen::Update`'s frame, begun, drawn and presented now,
     /// inside a load ([`neuron_client::engine::loading_frame`]). Nothing
     /// without an engine.
@@ -357,6 +372,15 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     }
     fn release_logo(&mut self) {
         self.release_screen_image();
+    }
+    fn load_loading_image(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        Engine::load_loading_image(self, dir, name)
+    }
+    fn release_loading_image(&mut self) {
+        Engine::release_loading_image(self);
+    }
+    fn present_startup_picture(&mut self, dir: &[u8], name: &[u8], frames: usize) -> usize {
+        Engine::present_startup_picture(self, dir, name, frames)
     }
     fn present_loading_frame(
         &mut self,
@@ -2997,10 +3021,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .and_then(|l| l.receiver.login.selected.as_ref())
             .map_or(0, |r| r.base_id)
     }
-    /// `LoadingScreenCreateProgressBar` and `LoadingScreenSetClear(0)`
-    /// (the port sets no startup image to release).
+    /// `LoadingScreenCreateProgressBar`, `LoadingScreenReleaseImage` (the
+    /// engine's picture released after the menu's update,
+    /// [`LoadingScreen::finish_image_release`]) and
+    /// `LoadingScreenSetClear(0)`.
     fn first_settled_frame(&mut self, ui: &mut Ui) {
         self.loading_screen.create_progress_bar(ui);
+        self.loading_screen.release_image();
         self.loading_screen.clear = false;
     }
 }
@@ -4671,6 +4698,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         core.skip_frame_draw = self.nav.entered;
         core.menu_column = self.nav.column;
         core.sync_loading_screen(ui);
+        cx.core
+            .loading_screen
+            .finish_image_release(&mut cx.interface);
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }

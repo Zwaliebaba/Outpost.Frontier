@@ -67,6 +67,10 @@ const IMAGE_STATES: [(u32, u32); 7] = [
 const IMAGE_STAGE_0: [(u32, u32); 6] = [(1, 4), (2, 2), (3, 0), (4, 4), (5, 2), (6, 0)];
 const IMAGE_STAGE_1: [(u32, u32); 6] = [(1, 1), (2, 2), (3, 1), (4, 1), (5, 2), (6, 1)];
 
+/// `ClearWin3DBuffers(0x4100)`'s colour after the startup picture's
+/// `Win3DSetPipelineClearColor(0, 0, 0, 1)`: opaque black.
+const CLEAR_OPAQUE_BLACK: u32 = 0xFF00_0000;
+
 /// What `LoadTga` reads of a TGA: the pixels' format, size and pitch and
 /// where they start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +180,9 @@ pub(super) struct ScreenImage {
     image: Option<BigImage>,
     /// The alignment the next frame draws the picture with.
     draw: Option<ImageAlign>,
+    /// The loading screen's own picture (`LoadingScreen +0x04`'s), drawn
+    /// by its frames ([`super::loading_frame`]).
+    loading: Option<BigImage>,
 }
 
 impl<B: Backend + 'static> Engine<B> {
@@ -188,6 +195,19 @@ impl<B: Backend + 'static> Engine<B> {
         if self.screen_image.image.is_some() {
             return true;
         }
+        match self.load_big_image(dir, name) {
+            Some(image) => {
+                self.screen_image.image = Some(image);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `Image::Load`'s picture as a big image: none for a `.bmp` name
+    /// (D1108), a file that does not open or is not a 32-bit TGA, or a
+    /// big image that is not made (with the reference's notice).
+    fn load_big_image(&mut self, dir: &[u8], name: &[u8]) -> Option<BigImage> {
         let extension = name
             .iter()
             .rposition(|&b| b == b'.')
@@ -195,18 +215,12 @@ impl<B: Backend + 'static> Engine<B> {
         if extension.is_some_and(|e| e.eq_ignore_ascii_case(b"bmp")) {
             self.notices
                 .push("a .bmp screen image is not loaded (D1108)".to_owned());
-            return false;
+            return None;
         }
-        let Some(data) = self.data.as_ref() else {
-            return false;
-        };
+        let data = self.data.as_ref()?;
         let path = [dir, name].concat();
-        let Ok(file) = data.read_file(&path) else {
-            return false;
-        };
-        let Some(layout) = tga_layout(&file.data) else {
-            return false;
-        };
+        let file = data.read_file(&path).ok()?;
+        let layout = tga_layout(&file.data)?;
         let desc = BigImageDesc {
             src_format: PixelFormat::A8R8G8B8,
             dst_format: layout.format,
@@ -217,26 +231,75 @@ impl<B: Backend + 'static> Engine<B> {
         };
         let mut side = self.render.borrow_mut();
         let formats = side.stack.shading.textures.format_maps().clone();
-        match BigImage::create(&desc, &formats, &mut StackTextures(&mut side.stack)) {
-            Ok(image) => {
-                self.screen_image.image = Some(image);
-                true
-            }
+        let made = BigImage::create(&desc, &formats, &mut StackTextures(&mut side.stack));
+        drop(side);
+        match made {
+            Ok(image) => Some(image),
             Err(_) => {
                 self.notices.push(
                     "Failed to create a BigImage from an image source! (the screen image)"
                         .to_owned(),
                 );
-                false
+                None
             }
         }
     }
 
+    /// `Image::Release` of a big image: its textures destroyed.
+    fn destroy_big_image(&mut self, mut image: BigImage) {
+        let mut side = self.render.borrow_mut();
+        image.destroy(&mut StackTextures(&mut side.stack));
+    }
+
+    /// `LoadingScreenSetImage(name)`'s load: the loading screen's picture
+    /// (any earlier one destroyed first) read as [`Engine::load_screen_image`]
+    /// reads, from the data root's directory `dir`. Whether it loaded.
+    pub fn load_loading_image(&mut self, dir: &[u8], name: &[u8]) -> bool {
+        self.release_loading_image();
+        self.screen_image.loading = self.load_big_image(dir, name);
+        self.screen_image.loading.is_some()
+    }
+
+    /// `LoadingScreenReleaseImage`'s release: the loading screen's picture
+    /// destroyed.
+    pub fn release_loading_image(&mut self) {
+        if let Some(image) = self.screen_image.loading.take() {
+            self.destroy_big_image(image);
+        }
+    }
+
+    /// Whether the loading screen has a picture.
+    #[must_use]
+    pub fn has_loading_image(&self) -> bool {
+        self.screen_image.loading.is_some()
+    }
+
+    /// `InitializeEngine`'s startup picture (a stack `Image` of its own):
+    /// loaded from the data root's directory `dir`, then, when it loaded,
+    /// `frames` whole frames each begun, cleared
+    /// (`Win3DSetPipelineClearColor(0, 0, 0, 1)`, `ClearWin3DBuffers(0x4100)`),
+    /// the picture drawn, ended and presented; last the picture released.
+    /// The frames presented.
+    pub fn present_startup_picture(&mut self, dir: &[u8], name: &[u8], frames: usize) -> usize {
+        let Some(mut image) = self.load_big_image(dir, name) else {
+            return 0;
+        };
+        for _ in 0..frames {
+            let render = std::rc::Rc::clone(&self.render);
+            let mut side = render.borrow_mut();
+            super::loading_frame::begin_loading_frame(&mut side, Some(CLEAR_OPAQUE_BLACK));
+            self.draw_big_image(&mut side, &mut image, ImageAlign::Centre);
+            let _ = super::frame::flush_quads(&mut self.quads, &mut side.stack.shading);
+            self.end_loading_frame(&mut side);
+        }
+        self.destroy_big_image(image);
+        frames
+    }
+
     /// `Image::Release`: the picture's textures destroyed.
     pub fn release_screen_image(&mut self) {
-        if let Some(mut image) = self.screen_image.image.take() {
-            let mut side = self.render.borrow_mut();
-            image.destroy(&mut StackTextures(&mut side.stack));
+        if let Some(image) = self.screen_image.image.take() {
+            self.destroy_big_image(image);
         }
         self.screen_image.draw = None;
     }
@@ -258,9 +321,34 @@ impl<B: Backend + 'static> Engine<B> {
         let Some(align) = self.screen_image.draw.take() else {
             return 0;
         };
-        let Some(image) = self.screen_image.image.as_mut() else {
+        let Some(mut image) = self.screen_image.image.take() else {
             return 0;
         };
+        let tiles = self.draw_big_image(side, &mut image, align);
+        self.screen_image.image = Some(image);
+        tiles
+    }
+
+    /// The loading frame's `Screen->Draw()`: the loading screen's picture
+    /// drawn and its quads flushed; nothing without one.
+    pub(super) fn loading_image_pass(&mut self, side: &mut RenderSide<B>) -> usize {
+        let Some(mut image) = self.screen_image.loading.take() else {
+            return 0;
+        };
+        let tiles = self.draw_big_image(side, &mut image, ImageAlign::Centre);
+        self.screen_image.loading = Some(image);
+        let _ = super::frame::flush_quads(&mut self.quads, &mut side.stack.shading);
+        tiles
+    }
+
+    /// `Image::Draw` of `image` (see the module documentation): the tiles
+    /// drawn.
+    fn draw_big_image(
+        &mut self,
+        side: &mut RenderSide<B>,
+        image: &mut BigImage,
+        align: ImageAlign,
+    ) -> usize {
         let surface = self.ui.as_ref().map_or_else(
             || {
                 let (w, h) = self.mode.back_buffer();
