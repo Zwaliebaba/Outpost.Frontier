@@ -273,6 +273,8 @@ pub(super) struct MapState {
     /// What the zones' shading reads this frame (set by the window), and
     /// its cache.
     pub zone_shade: Option<shading::ShadeInput>,
+    /// What the route lines read this frame (set by the window).
+    pub route_input: routes::RouteInput,
     shade: shading::ShadeCache,
     /// The terrain patches' cache (`TerrainVertices` and the rest).
     terrain: terrain::TerrainCache,
@@ -338,6 +340,7 @@ impl Default for MapState {
             label_rects: Vec::new(),
             label_depth: 0.0,
             zone_shade: None,
+            route_input: routes::RouteInput::default(),
             path_changed: false,
             shade: shading::ShadeCache::default(),
             terrain: terrain::TerrainCache::default(),
@@ -1093,9 +1096,9 @@ impl MapState {
     /// their numbers from the digit meshes (a marker without one at 0.4 of
     /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. In a
     /// system the zones' shading, the terrain patches and the trade lanes
-    /// come between the map and the markers. The other lines (zone
-    /// outlines, routes), the legend and the group
-    /// markers are the follow-ups'.
+    /// come between the map and the markers, and the route lines after
+    /// them in both views. The legend and the group markers are the
+    /// follow-ups'.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -1130,6 +1133,7 @@ impl MapState {
                 self.draw_terrain_patches(ui, host, view_mode, transition);
                 self.draw_lanes(ui, host);
             }
+            self.draw_route_lines(ui, host, view_mode, drawn_once);
             if host.game_option(OPT_MAP_MARKERS) != 0 {
                 self.draw_items(host, view_mode, transition, drawn_once, target_id);
             }
@@ -1246,6 +1250,7 @@ impl MapState {
 mod cursor;
 mod labels;
 mod lanes;
+pub mod routes;
 pub mod shading;
 mod terrain;
 mod universe;

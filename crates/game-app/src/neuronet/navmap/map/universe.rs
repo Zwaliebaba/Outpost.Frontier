@@ -24,7 +24,7 @@ const PULSE_SWING: f64 = 1000.0;
 const PULSE_ALPHA_SCALE: f32 = 64.0;
 const PULSE_BASE: f32 = 191.0;
 /// `kNavMapLinkWidth`.
-const LINK_WIDTH: f32 = 0.005;
+pub(super) const LINK_WIDTH: f32 = 0.005;
 /// `kNavMapQuarterTurn`.
 const QUARTER_TURN: f64 = 1.570_796_326_75;
 /// `kWin3DBlendSrcAlpha`, `kWin3DBlendInvSrcAlpha`.

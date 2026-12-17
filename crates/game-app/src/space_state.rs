@@ -676,6 +676,7 @@ fn star_sys_nebulae(
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
+            n.tick_ambient_light(pos, rand);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).

@@ -861,3 +861,74 @@ fn exclusion_zones_are_black_and_the_others_jittered() {
     assert!(state.build_terrain_patches(&input, [true; 9], 1, true));
     assert!(state.terrain.vertices.iter().all(|v| v.rgba[3] == 159));
 }
+
+/// The route lines join the player's marker to the first shown waypoint
+/// (only in the player's system) and each pair of shown neighbours; the
+/// best path's first leg needs no system test. A hidden marker breaks
+/// its two legs, and markers past the count make none.
+#[test]
+fn the_route_lines_join_the_shown_markers_in_turn() {
+    let (mut ui, _) = ui_with(&[]);
+    let mut state = MapState::default();
+    state.load_resources(&mut ui);
+    let player = state.add_marker(&mut ui, 2).expect("player");
+    state.player_item = Some(player);
+    let mut marker = |state: &mut MapState, kind| {
+        let i = state.add_marker(&mut ui, kind).expect("marker");
+        state.items[i].shown = true;
+        i
+    };
+    let w: Vec<usize> = (0..4).map(|_| marker(&mut state, 3)).collect();
+    let b: Vec<usize> = (0..2).map(|_| marker(&mut state, 4)).collect();
+    for (slot, &i) in w.iter().enumerate() {
+        state.waypoint_items[slot] = Some(i);
+    }
+    for (slot, &i) in b.iter().enumerate() {
+        state.best_path_items[slot] = Some(i);
+    }
+    state.items[w[1]].shown = false;
+    let input = routes::RouteInput {
+        waypoints: 3,
+        best_path: 2,
+        player_system_shown: true,
+    };
+    assert_eq!(state.route_legs(&input, false), [(player, w[0])]);
+    assert_eq!(
+        state.route_legs(&input, true),
+        [(player, b[0]), (b[0], b[1])]
+    );
+    state.items[w[1]].shown = true;
+    let elsewhere = routes::RouteInput {
+        player_system_shown: false,
+        ..input
+    };
+    assert_eq!(
+        state.route_legs(&elsewhere, false),
+        [(w[0], w[1]), (w[1], w[2])]
+    );
+    assert_eq!(state.route_legs(&elsewhere, true)[0], (player, b[0]));
+    let none = routes::RouteInput::default();
+    assert!(state.route_legs(&none, false).is_empty());
+}
+
+/// A textured band: the band's corners with u 0.5 on the line and 1 at
+/// the edges, v 0 at the start and 1 at the end.
+#[test]
+fn a_route_band_carries_its_texture_coordinates() {
+    let band = routes::textured_band([0.0; 3], [0.0, 1.0, 0.0], [1; 4], [2; 4], 0.0035);
+    assert_eq!(band.len(), 12);
+    let uvs: Vec<[f32; 2]> = band.iter().map(|v| v.uv).collect();
+    assert_eq!(uvs[..6], uvs[6..]);
+    assert_eq!(
+        uvs[..6],
+        [
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [0.5, 1.0],
+            [0.5, 1.0],
+            [1.0, 1.0],
+            [1.0, 0.0]
+        ]
+    );
+    assert_eq!((band[0].rgba, band[1].rgba), ([1; 4], [2; 4]));
+}
