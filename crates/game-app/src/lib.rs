@@ -723,6 +723,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     // (decision O70), from the client's other fields.
                     let mut parts = client::RequestParts {
                         link: &mut cx.core.link,
+                        knowledge_map: cx.core.knowledge_map.as_ref(),
                         session: &mut cx.core.session,
                         now: &mut *cx.core.now,
                         nn_screen_up: &mut cx.core.nn_screen_up,

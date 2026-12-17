@@ -1900,3 +1900,45 @@ fn the_pause_gates_are_refreshed_without_the_oracle() {
         assert!(main.pause.docked);
     });
 }
+
+/// `NavMapRequestFocus(id, 1)`: the zones are walked system by system in
+/// the universe's order; the first zone with the id gives its system and
+/// position, and an id no zone has gives nothing.
+#[test]
+fn a_zone_focus_takes_the_first_system_with_the_zone() {
+    use game_sim::data::string_cache::CacheString;
+    use game_sim::data::universe::{System, Universe};
+    use game_sim::data::zone::Zone;
+    let system = |zones: Vec<u32>| System {
+        nickname_id: 0,
+        nickname: CacheString::EMPTY,
+        msg_id_prefix: Vec::new(),
+        file: CacheString::EMPTY,
+        strid_name: 0,
+        ids_info: 0,
+        visit: 0,
+        nav_map_scale: 1.0,
+        pos: neuron_core::math::Vector::ZERO,
+        connections: Vec::new(),
+        zones,
+        space_music: 0,
+    };
+    let mut universe = Universe::default();
+    for (id, system_id, pos) in [(7, 20, (1.0, 2.0, 3.0)), (8, 30, (4.0, 5.0, 6.0))] {
+        let mut zone = Zone::new(system_id);
+        zone.nickname = id;
+        zone.pos = neuron_core::math::Vector::new(pos.0, pos.1, pos.2);
+        universe.zones.insert(id, zone);
+    }
+    universe.systems.insert(20, system(vec![7]));
+    universe.systems.insert(30, system(vec![8]));
+    assert_eq!(
+        super::navmap_zone_focus(&universe, 8),
+        Some((30, Some([4.0, 5.0, 6.0])))
+    );
+    assert_eq!(
+        super::navmap_zone_focus(&universe, 7),
+        Some((20, Some([1.0, 2.0, 3.0])))
+    );
+    assert_eq!(super::navmap_zone_focus(&universe, 9), None);
+}

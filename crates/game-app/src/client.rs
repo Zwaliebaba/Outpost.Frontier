@@ -1569,6 +1569,7 @@ impl<C: Clock> ClientCore<'_, C> {
     pub(crate) fn request_parts(&mut self) -> RequestParts<'_> {
         RequestParts {
             link: &mut self.link,
+            knowledge_map: self.knowledge_map.as_ref(),
             session: &mut self.session,
             now: &mut *self.now,
             nn_screen_up: &mut self.nn_screen_up,
@@ -1743,6 +1744,11 @@ pub enum ClientRequest {
     /// the system object whose nickname hashes to `id`, becomes the
     /// navigation map's pending focus (`G_NavMapRequestedSystem`).
     NavMapRequestFocus(u32),
+    /// `FGfScriptSequence`'s info entry: the place its text names
+    /// (`KnowledgeMapLookupFmtStr`) becomes the navigation map's pending
+    /// focus (`NavMapRequestFocus(id, flags & 0x20)`: a zone with the
+    /// flag, else a system or a system object).
+    NavMapFocusText(game_sim::protocol::fmtstr::FmtStr),
     /// The navigation map's `InitialShow` opened on this system (0: the map
     /// closed), which consumes a request for it.
     NavMapShows(u32),
@@ -1818,6 +1824,8 @@ pub type ServeFx<'a> =
 /// route, the oracle's script host).
 pub struct RequestParts<'p> {
     pub link: &'p mut Option<ClientLink<LocalClientEnd>>,
+    /// The KnowledgeMap (`G_KnowledgeMap`), once made.
+    pub knowledge_map: Option<&'p crate::neuronet::knowledge_map::KnowledgeMap>,
     pub session: &'p mut Option<Box<dyn Session>>,
     pub now: &'p mut dyn FnMut() -> f64,
     /// `G_bNnScreenUp`.
@@ -1870,6 +1878,21 @@ pub struct RequestParts<'p> {
     /// The panels' sources: the navigation map's focus request and the
     /// system it shows.
     pub panel_sources: &'p mut crate::neuronet::panel_sources::PanelSources,
+}
+
+/// `NavMapRequestFocus(id, 1)`'s walk of every system's zone list
+/// (`Universe::GetFirstSystem` on, `ISystem::GetZones`): the first zone
+/// whose id is `id` gives its system and position; `None` for none.
+fn navmap_zone_focus(
+    universe: &game_sim::data::universe::Universe,
+    id: u32,
+) -> Option<(u32, Option<[f32; 3]>)> {
+    universe.systems.keys().find_map(|&system| {
+        universe
+            .system_zones(system)
+            .find(|z| z.nickname == id)
+            .map(|z| (system, Some([z.pos.x, z.pos.y, z.pos.z])))
+    })
 }
 
 impl RequestParts<'_> {
@@ -1974,6 +1997,54 @@ impl RequestParts<'_> {
                 .find(|o| neuron_core::id::create_id(&o.nickname) == id)
                 .map(|o| (system, Some([o.pos.x, o.pos.y, o.pos.z])))
         })
+    }
+
+    /// `KnowledgeMapLookupFmtStr(text)` and, when it names a place,
+    /// `NavMapRequestFocus(id, flags & 0x20)`: a zone's system and position
+    /// with the flag ([`Self::navmap_zone_focus`]), else
+    /// [`Self::navmap_focus_system`]'s. The lookup marks a text id it reads
+    /// known in the player's visit map, each change sent to the server
+    /// (`SetPlayerVisitFlagsbaseline`'s notice). Nothing without the
+    /// KnowledgeMap or the server link.
+    fn navmap_focus_text(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        let (Some(map), Some(link)) = (self.knowledge_map, self.link.as_mut()) else {
+            return;
+        };
+        let fmt_names = self.services.borrow().fmt_names.clone();
+        let mut notices = Vec::new();
+        let found = map.lookup(
+            text,
+            |tag, id| fmt_names.as_deref().and_then(|t| t.name_ids(tag, id)),
+            &mut link.receiver.player.visited,
+            &mut notices,
+        );
+        for data in notices {
+            link.send(ToServer::Common(
+                game_sim::protocol::CommonMessage::SetVisitedState(
+                    game_sim::protocol::common::SetVisitedState { data },
+                ),
+            ));
+        }
+        let Some((id, flags)) = found else {
+            return;
+        };
+        let focus = if flags & 0x20 != 0 {
+            self.navmap_zone_focus(id)
+        } else {
+            self.navmap_focus_system(id)
+        };
+        if let Some((system, pos)) = focus {
+            self.panel_sources.navmap_request = Some(system);
+            self.panel_sources.navmap_request_pos = pos;
+        }
+    }
+
+    /// `NavMapRequestFocus(id, 1)`'s search: the first system (in the
+    /// universe's order) with a zone whose id is `id`, with the zone's
+    /// position; `None` for none or without the data.
+    fn navmap_zone_focus(&self, id: u32) -> Option<(u32, Option<[f32; 3]>)> {
+        let data = self.session.as_deref()?.world_ref().data();
+        navmap_zone_focus(&data.universe, id)
     }
 
     /// `BuildBaseList`'s reads: each system in id order whose visit bit 0
@@ -2162,6 +2233,7 @@ impl RequestParts<'_> {
                     self.panel_sources.navmap_request_pos = pos;
                 }
             }
+            ClientRequest::NavMapFocusText(ref text) => self.navmap_focus_text(text),
             ClientRequest::NavMapShows(system) => {
                 self.panel_sources.navmap_shown = (system != 0).then_some(system);
                 if system != 0 && self.panel_sources.navmap_request == Some(system) {
@@ -4069,6 +4141,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let oracle_frame = core.frame;
         let mut parts = RequestParts {
             link: &mut core.link,
+            knowledge_map: core.knowledge_map.as_ref(),
             session: &mut core.session,
             now: &mut *core.now,
             nn_screen_up: &mut core.nn_screen_up,
