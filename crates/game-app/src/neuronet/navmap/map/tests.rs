@@ -723,3 +723,28 @@ fn the_mineable_filter_shades_boxes_and_cylinders_in_amber() {
     assert!(state.shade.vertices.iter().all(|&(_, c)| c == amber));
     assert_eq!(&state.shade.indices[..6], &[0, 1, 2, 0, 2, 3]);
 }
+
+/// The mission filter shades the populated mission zones, at half alpha.
+#[test]
+fn the_mission_filter_shades_the_mission_zones() {
+    use game_sim::data::zone::ZoneShape;
+    let mut state = MapState::default();
+    let mut mission = shade_zone(ZoneShape::Sphere, true, false);
+    mission.nickname = 0x99;
+    let mut input = shade_input(
+        vec![mission, shade_zone(ZoneShape::Sphere, true, false)],
+        vec![0.0, 0.0],
+        3,
+        0,
+    );
+    input.mission_zones = vec![0x99];
+    assert!(state.build_zone_shading(&input, 1, false));
+    assert_eq!(state.shade.vertices.len(), 17, "only the mission zone");
+    assert!(
+        state
+            .shade
+            .vertices
+            .iter()
+            .all(|&(_, c)| c == [0xff, 0xff, 0xff, 0x7f])
+    );
+}

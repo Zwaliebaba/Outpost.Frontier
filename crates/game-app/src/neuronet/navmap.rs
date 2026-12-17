@@ -1609,6 +1609,8 @@ pub struct NeuroNetNavMap {
     /// The info card waiting for its base's goods (`ShowInfoCard`'s
     /// arguments: the name, the info, the visit bits and the base).
     pub info_pending: Option<(i32, i32, u8, u32)>,
+    /// `MissionZoneIds`: the zones of the best path's 'Z' tokens.
+    pub mission_zone_ids: Vec<u32>,
     /// `bMouseDown`, `bDragging`, `DragMouseX` / `DragMouseY`: the drag.
     pub mouse_down: bool,
     pub dragging: bool,
@@ -1748,8 +1750,12 @@ impl NeuroNetNavMap {
         ] {
             hide(ui, control, hidden);
         }
-        // No mission zones yet (D1170): the mission filter stays hidden.
-        hide(ui, c.mission_filter, true);
+        // The mission filter needs mission zones.
+        hide(
+            ui,
+            c.mission_filter,
+            self.mission_zone_ids.is_empty() || hidden,
+        );
         let mode = self.statics.filter_mode;
         for control in c.zone_filters() {
             hide(ui, control, !(mode == 1 || mode == 2) || hidden);
@@ -2960,6 +2966,37 @@ impl NeuroNetNavMap {
         self.enter_system_view(ui);
     }
 
+    /// `RefreshMissionZones` (`nn_navmap_panels.cpp:515`): the shading
+    /// recounted, the zone ids of every best-path record's 'Z' tokens; in a
+    /// system view out of a transition the mission filter shows only with
+    /// zones, and the mission mode falls back to the physical one without.
+    fn refresh_mission_zones(&mut self, ui: &mut Ui) {
+        use game_sim::protocol::fmtstr::{FmtValue, TAG_ZONE_ID};
+        self.map.force_shade_recheck();
+        self.mission_zone_ids = self
+            .input
+            .route
+            .as_ref()
+            .map(|r| {
+                r.waypoints
+                    .iter()
+                    .flat_map(|w| w.marker.values.iter())
+                    .filter_map(|v| match v {
+                        FmtValue::Value { tag, value, .. } if *tag == TAG_ZONE_ID => Some(*value),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.view_mode != 0 && !self.transition {
+            let none = self.mission_zone_ids.is_empty();
+            hide(ui, self.c.mission_filter, none);
+            if none && self.statics.filter_mode == 3 {
+                self.set_filter_mode(ui, 0);
+            }
+        }
+    }
+
     /// `RefreshWaypointButtons`: "clear all" hidden without a waypoint or
     /// while the objectives follow the best path, then the objectives
     /// again (the jump links are the universe view's, and the tools work
@@ -3194,7 +3231,11 @@ impl NeuroNetNavMap {
                         n.flags |= 3;
                     }
                 }
-                // The mission filter only with mission zones (none yet: D1170).
+                if !self.mission_zone_ids.is_empty()
+                    && let Some(n) = c.mission_filter.and_then(|i| ui.node_mut(i))
+                {
+                    n.flags |= 3;
+                }
             }
         }
         self.statics.filter_mode = mode;
@@ -3817,6 +3858,9 @@ impl Widget for NeuroNetNavMap {
             {
                 rebuild = true;
             }
+            if std::mem::take(&mut self.map.path_changed) {
+                self.refresh_mission_zones(ui);
+            }
             self.follow_objectives(ui);
         } else {
             self.map.animate_items(ui.frame_time);
@@ -3897,7 +3941,7 @@ impl Widget for NeuroNetNavMap {
                 feels: self.input.zone_feels.clone(),
                 filter_mode: self.statics.filter_mode,
                 zone_filter: self.statics.zone_filter,
-                mission_zones: Vec::new(),
+                mission_zones: self.mission_zone_ids.clone(),
                 show_all: false,
                 frame_time: ui.frame_time,
             });
@@ -4015,9 +4059,10 @@ impl Widget for NeuroNetNavMap {
                         hide(ui, control, false);
                     }
                     // The mission filter shows only with mission zones (the
-                    // best path's 'Z' tokens; none yet, D1170).
-                    hide(ui, c.mission_filter, true);
-                    if self.statics.filter_mode == 3 {
+                    // best path's 'Z' tokens).
+                    let none = self.mission_zone_ids.is_empty();
+                    hide(ui, c.mission_filter, none);
+                    if none && self.statics.filter_mode == 3 {
                         self.set_filter_mode(ui, 0);
                     }
                     let mode = self.statics.filter_mode;
@@ -5416,6 +5461,46 @@ mod tests {
         assert_eq!(nav(&ui, id).statics.zone_filter, 2);
         click(&mut ui, id, c.all_filter);
         assert_eq!(nav(&ui, id).statics.zone_filter, 0);
+    }
+
+    /// A best-path record naming a zone makes it a mission zone: the
+    /// mission filter shows, and the mission mode's shading takes it; a
+    /// route without zones hides the filter and drops the mission mode.
+    #[test]
+    fn the_best_paths_zones_are_the_mission_zones() {
+        use game_sim::protocol::fmtstr::{FmtValue, TAG_ZONE_ID};
+        let mut input = switch_input();
+        let mut route = route(&[0xa], 0);
+        route.waypoints[0].marker.values.push(FmtValue::Value {
+            tag: TAG_ZONE_ID,
+            flags: 0,
+            value: 0x99,
+        });
+        input.route = Some(route);
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 2);
+        assert_eq!(nav(&ui, id).mission_zone_ids, [0x99]);
+        assert!(shown(&ui, c.mission_filter));
+        click(&mut ui, id, c.mission_filter);
+        // (Not while the side panels slide.)
+        run(&mut ui, 60);
+        click(&mut ui, id, c.mission_filter);
+        assert_eq!(nav(&ui, id).statics.filter_mode, 3);
+        // A new route without zones: the filter goes and the mode falls back.
+        let mut input = switch_input();
+        input.route = Some(route_with_stop_elsewhere());
+        refresh_input(&mut ui, &input);
+        run(&mut ui, 1);
+        let m = nav(&ui, id);
+        assert!(m.mission_zone_ids.is_empty());
+        assert!(!shown(&ui, c.mission_filter));
+        assert_eq!(m.statics.filter_mode, 0);
+    }
+
+    /// A route of two stops (no zone token): its second stop's marker is
+    /// new, which is a change of the best path.
+    fn route_with_stop_elsewhere() -> BestPath {
+        route(&[0xa, 0xa], 0)
     }
 
     fn continues(ui: &mut Ui) -> usize {

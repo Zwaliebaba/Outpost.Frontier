@@ -74,6 +74,12 @@ fn point(xform: &Transform, x: f32, y: f32, z: f32) -> [f32; 3] {
 }
 
 impl MapState {
+    /// `RefreshMissionZones`' `ShadeRecheckTimer = 1`: the next build
+    /// recounts the zones.
+    pub fn force_shade_recheck(&mut self) {
+        self.shade.timer = 1.0;
+    }
+
     /// `BuildZoneShading`: false when the cached triangles stand.
     pub(super) fn build_zone_shading(
         &mut self,
