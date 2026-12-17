@@ -44,12 +44,10 @@ fn the_sheets_request_comes_back_through_slot_94_and_fills_the_sheet() {
     };
     let settings = LoginSettings::single_player(1.0);
     assert_eq!(connect(&mut link, Some(&mut session), &mut now), 1);
-    assert!(login_to_server(
-        &mut link,
-        Some(&mut session),
-        &settings,
-        &mut now
-    ));
+    assert_eq!(
+        login_to_server(&mut link, Some(&mut session), &settings, &mut now),
+        1
+    );
     assert_eq!(
         request_character_info(&mut link, Some(&mut session), &mut now),
         1

@@ -55,6 +55,12 @@ pub trait FrameHost: StateHost {
     /// `NnErrorRunModal(ids, update_server, nullptr)`: the error box and its
     /// modal frames until it closes.
     fn run_error_modal(&mut self, ids: u32, update_server: bool);
+    /// A modal box's frame (record 0009 point 5: the nested loop's body in
+    /// place of the client's frame): true when one ran, and the frame does
+    /// nothing more. None by default.
+    fn modal_frame(&mut self, _dt: f64) -> bool {
+        false
+    }
     /// `MenuNavIsServerSelectActive`.
     fn server_select_active(&self) -> bool;
     /// `MenuNavSetIntroModeRequest(mode)`.
@@ -85,6 +91,11 @@ pub fn tick_client_frame<C: FrameHost>(
     cx: &mut C,
     dt: f64,
 ) {
+    // A modal box's loop runs in place of the frame, as the reference's
+    // nested loop stops `TickClientFrame` (the oracle's script waits).
+    if cx.modal_frame(dt) {
+        return;
+    }
     cx.oracle_frame_tick(states.space_app());
     if let Some(id) = cx.take_pending_state() {
         states.set_pending(id);
