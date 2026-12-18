@@ -6463,10 +6463,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                             app.nebulae.as_deref().unwrap_or_default(),
                         ));
                 }
+                // The end of `DrawScene`'s `fogclear` (D2037).
+                if let Some(note) = app.fog_clear_note.take() {
+                    run.layout
+                        .push(crate::oracle::environment::fog_clear_line(frame, &note));
+                }
             } else {
                 app.nebula_update_note = None;
                 app.dynast_notes.clear();
                 app.fields_note = None;
+                app.fog_clear_note = None;
             }
             // PT10: the danger scan's `musicscan` session record.
             if let Some(note) = app.music_scan_note.take()
