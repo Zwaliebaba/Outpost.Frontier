@@ -200,6 +200,24 @@ pub fn nebula_update_line(frame: u32, camera: [f32; 3], cut: bool, dt: f32) -> S
     j.finish()
 }
 
+/// The `fogclear` record the end of `DrawScene` writes with a field
+/// controller (D2037): its fog amount, the background lightning's timer
+/// and flash as `FillFogRgb` left them, and the next frame's clear colour.
+#[must_use]
+pub fn fog_clear_line(frame: u32, note: &crate::space_state::FogClearNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "fogclear");
+    j.float("amount", note.amount)
+        .float("timer", note.timer)
+        .bool("flash", note.flash);
+    j.begin_array("clear");
+    for c in note.clear {
+        j.item_int(i32::from(c));
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `spacefields` record `OracleOnSpaceFields` writes as the scene's
 /// draw begins: the draw camera, the field controller (its index in the
 /// nebula list, -1 for none), the enclosure and radius squared, and each

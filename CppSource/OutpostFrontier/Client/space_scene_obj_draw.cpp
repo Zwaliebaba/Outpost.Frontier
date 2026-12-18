@@ -2980,6 +2980,25 @@ void SpaceObjDrawPass(FSpaceCamera* Cam, unsigned LayerFlags, unsigned Param2)
             }
         }
     }
+    // Oracle instrumentation (D2037): with a field controller, its fog amount, the background
+    // lightning's timer (+0x258) and flash byte (+0x26c) as FillFogRgb left them, and the
+    // clear colour the next frame takes.
+    if (OracleModeActive() && G_FieldController != nullptr)
+    {
+        unsigned char const* const Bn = reinterpret_cast<unsigned char const*>(G_FieldController);
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "fogclear");
+        J.Float("amount", *reinterpret_cast<float const*>(Bn + 0x294));
+        J.Float("timer", *reinterpret_cast<float const*>(Bn + 0x258));
+        J.Bool("flash", Bn[0x26c] != 0);
+        J.BeginArray("clear");
+        J.Int(nullptr, ClearR);
+        J.Int(nullptr, ClearG);
+        J.Int(nullptr, ClearB);
+        J.EndArray();
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
     Gc->Flags = static_cast<unsigned char>(Gc->Flags | 0x1u);
     Gc->ClearColor[0] = ClearR;
     Gc->ClearColor[1] = ClearG;
