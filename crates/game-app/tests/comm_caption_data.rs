@@ -106,7 +106,7 @@ fn a_ships_caption_is_its_pilot_then_its_factions_name() {
         dispatches: Vec::new(),
         instances: None,
         game: None,
-        portraits: &mut Vec::new(),
+        portraits: &mut game_app::hud::comm::PortraitBodies::default(),
     };
 
     // The named police ship: its pilot, then its faction's name; the
@@ -185,7 +185,7 @@ fn a_solars_caption_is_its_own_name() {
         dispatches: Vec::new(),
         instances: None,
         game: None,
-        portraits: &mut Vec::new(),
+        portraits: &mut game_app::hud::comm::PortraitBodies::default(),
     };
     let names = host.speaker_names(id).expect("the ring's names");
     assert_eq!(names.pilot, None);
