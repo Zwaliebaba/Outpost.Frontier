@@ -510,6 +510,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The ship dealer's package requests not yet served, with the models
     /// loaded by hull archetype ([`ClientContext::serve_ship_packages`]).
     pub ship_packages: Vec<(NodeId, u32)>,
+    /// The ship traders opened and not yet given their view's models
+    /// ([`ClientContext::serve_ship_trader_views`]).
+    pub ship_trader_views: Vec<NodeId>,
     pub ship_models:
         std::collections::BTreeMap<u32, Rc<crate::neuronet::ship_hardpoints::ShipModel>>,
     /// The loading screen.
@@ -755,6 +758,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 nn_voice_requests: Vec::new(),
                 ship_model: Rc::default(),
                 ship_packages: Vec::new(),
+                ship_trader_views: Vec::new(),
                 ship_models: std::collections::BTreeMap::new(),
                 gameflow_location_base: 0,
                 loading_screen: LoadingScreen::default(),
@@ -1172,6 +1176,27 @@ impl<C: Clock> ClientCore<'_, C> {
         })
         .unwrap_or(0);
         self.panel_inputs.borrow_mut().inventory.ship_trade_in = trade_in;
+        // The player's ship's destroyed collision groups, made again when
+        // the ship or its groups change.
+        if let (Some(link), Some(session)) = (self.link.as_ref(), self.session.as_deref()) {
+            let player = &link.receiver.player;
+            let key = (player.ship_arch, player.collision_generation);
+            let mut inputs = self.panel_inputs.borrow_mut();
+            if inputs.inventory.ship_damage_key != key {
+                let groups = link
+                    .receiver
+                    .login
+                    .selected
+                    .as_ref()
+                    .map_or(&[][..], |r| &r.collision_groups);
+                inputs.inventory.ship_damage = Rc::new(crate::ship_damage::ShipDamage::of(
+                    session.world_ref().data(),
+                    player.ship_arch,
+                    groups,
+                ));
+                inputs.inventory.ship_damage_key = key;
+            }
+        }
         // In space, the ship's target for the information window's text
         // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
         // without its client object.
@@ -1594,6 +1619,7 @@ impl<C: Clock> ClientCore<'_, C> {
             nn_voice_requests: &mut self.nn_voice_requests,
             rand: &mut self.location_parts.rand,
             ship_packages: &mut self.ship_packages,
+            ship_trader_views: &mut self.ship_trader_views,
             panel_inputs: &self.panel_inputs,
             panel_sources: &mut self.panel_sources,
         }
@@ -1883,6 +1909,9 @@ pub struct RequestParts<'p> {
     /// The ship dealer's package requests, served in the frame's model
     /// step ([`ClientContext::serve_ship_packages`]).
     pub ship_packages: &'p mut Vec<(NodeId, u32)>,
+    /// The ship traders opened, given their view's models in the frame's
+    /// model step ([`ClientContext::serve_ship_trader_views`]).
+    pub ship_trader_views: &'p mut Vec<NodeId>,
     /// The panels' inputs (the ship dealer's open reads the inventory's).
     pub panel_inputs: &'p RefCell<crate::neuronet::PanelInputs>,
     /// The panels' sources: the navigation map's focus request and the
@@ -2693,7 +2722,9 @@ impl RequestParts<'_> {
                     data,
                     &self.panel_inputs.borrow().inventory,
                 );
-                let _ = crate::neuronet::ship_trader::open(ui, input);
+                if let Some(window) = crate::neuronet::ship_trader::open(ui, input) {
+                    self.ship_trader_views.push(window);
+                }
             }
             ClientRequest::HelpGoods {
                 window,
@@ -3523,6 +3554,49 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 },
             );
         }
+    }
+
+    /// The ship traders opened since the last step: the view's models of
+    /// their rows' and the current ship's archetypes (loaded once per
+    /// archetype, as the ship dealer's packages are), before a row can be
+    /// picked.
+    fn serve_ship_trader_views(&mut self) {
+        for window in std::mem::take(&mut self.core.ship_trader_views) {
+            let Some(archs) = self.interface.ui().and_then(|ui| {
+                ui.widget::<crate::neuronet::ship_trader::NnShipTrader>(window)
+                    .map(|t| t.input.ship_arch_ids())
+            }) else {
+                continue;
+            };
+            let models = self.ship_trader_models(&archs);
+            if let Some(trader) = self
+                .interface
+                .ui()
+                .and_then(|ui| ui.widget_mut::<crate::neuronet::ship_trader::NnShipTrader>(window))
+            {
+                trader.input.models = models;
+            }
+        }
+    }
+
+    /// The ship trader's view models of `archs`.
+    fn ship_trader_models(
+        &mut self,
+        archs: &[u32],
+    ) -> std::collections::BTreeMap<u32, Rc<crate::neuronet::ship_hardpoints::ShipModel>> {
+        let mut out = std::collections::BTreeMap::new();
+        for &arch in archs {
+            let model = match self.core.ship_models.get(&arch) {
+                Some(m) => Rc::clone(m),
+                None => {
+                    let m = Rc::new(self.ship_model_of(arch));
+                    self.core.ship_models.insert(arch, Rc::clone(&m));
+                    m
+                }
+            };
+            out.insert(arch, model);
+        }
+        out
     }
 
     /// `ShipViewControl::LoadShip`'s model of the ship archetype `arch`
@@ -4386,6 +4460,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             nn_voice_requests: &mut core.nn_voice_requests,
             rand: &mut core.location_parts.rand,
             ship_packages: &mut core.ship_packages,
+            ship_trader_views: &mut core.ship_trader_views,
             panel_inputs: &core.panel_inputs,
             panel_sources: &mut core.panel_sources,
         };
@@ -4650,6 +4725,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.apply_equip_changes();
         self.load_ship_model();
         self.serve_ship_packages();
+        self.serve_ship_trader_views();
         let Some(ui) = self.interface.ui() else {
             return;
         };
@@ -6897,6 +6973,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
+        host.bind_reverb();
         host.layout = layout;
         host.cinema = Some(&mut core.cinema);
         host.skip_latch = core.preferences.perf.skip_transition_latch();

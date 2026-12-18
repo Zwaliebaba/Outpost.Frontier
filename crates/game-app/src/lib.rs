@@ -68,6 +68,7 @@ pub mod scene_lights;
 pub mod screen_shot;
 pub mod session;
 pub mod session_flags;
+pub mod ship_damage;
 pub mod space_camera;
 pub mod space_camera_docking;
 pub mod space_camera_first;
@@ -748,6 +749,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         nn_voice_requests: &mut cx.core.nn_voice_requests,
                         rand: &mut cx.core.location_parts.rand,
                         ship_packages: &mut cx.core.ship_packages,
+                        ship_trader_views: &mut cx.core.ship_trader_views,
                         panel_inputs: &cx.core.panel_inputs,
                         panel_sources: &mut cx.core.panel_sources,
                     };

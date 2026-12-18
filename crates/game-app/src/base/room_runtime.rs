@@ -129,6 +129,10 @@ pub struct RuntimeProp {
     pub scripts: ScriptSet,
     /// The material entries the load kept (`FRoomObject`'s).
     pub entries: Vec<Option<MaterialEntry>>,
+    /// `+0x0c` (`AmbientSource`): the scene of the script that made it
+    /// (`SetScene`, for a compound's own prop), whose ambient overrides
+    /// the room's; `None` for a room's own prop.
+    pub ambient_source: Option<super::character_object::AmbientSource>,
 }
 
 impl RuntimeProp {
@@ -876,6 +880,7 @@ pub fn load_prop(
         loaded,
         scripts,
         entries,
+        ambient_source: None,
     }
 }
 
@@ -1077,6 +1082,7 @@ fn load_ship_model(
         loaded,
         scripts: ScriptSet::default(),
         entries,
+        ambient_source: None,
     }
 }
 

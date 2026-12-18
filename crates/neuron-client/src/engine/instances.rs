@@ -67,6 +67,8 @@ const FILE_SYS_PATH: usize = 0x100;
 
 /// The engine's parts the instance calls touch, borrowed.
 pub struct EngineInstances<'a, B: Backend + 'static> {
+    /// The sound manager's reverb ([`Engine::shared_reverb`]).
+    pub(super) reverb: Rc<super::sound::SharedReverb>,
     pub(super) scene: &'a SharedScene,
     pub(super) links: &'a SharedLinks,
     pub(super) animation: &'a SharedAnimation,
@@ -268,6 +270,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// The instance calls' parts of the engine.
     pub fn instances(&mut self) -> EngineInstances<'_, B> {
         EngineInstances {
+            reverb: Rc::clone(&self.sound.reverb),
             scene: &self.scene,
             links: &self.links,
             animation: &self.animation,
@@ -285,6 +288,12 @@ impl<B: Backend + 'static> Engine<B> {
 }
 
 impl<B: Backend + 'static> EngineInstances<'_, B> {
+    /// The sound manager's reverb, shared ([`Engine::shared_reverb`]).
+    #[must_use]
+    pub fn shared_reverb(&self) -> Rc<super::sound::SharedReverb> {
+        Rc::clone(&self.reverb)
+    }
+
     /// A character's body ([`Engine::create_character_deformable`]): each
     /// body part's mesh (body, head, left hand, right hand; `None` leaves it
     /// out), each of sixteen levels opened by its file; `low_lod`
