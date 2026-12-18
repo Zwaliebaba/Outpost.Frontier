@@ -53,14 +53,14 @@
 # its records' ivp_seed gives the first frame the global seed splits.
 # The simulation units' PSIs of f11119 to f11126 as psiunit records (psitrace, armed at
 # continue-85, f11118): the movement check's countdown first differs at f11123.
-# PT48 (physmerge): every core merge (IVP_Merge_Object_Into_Core, World::attach) of f12946 to
-# f12956, where ship 25's group separation at f12951 makes its wreck (C++ radius 150.82, port
+# PT48 (physmerge): every core merge (IVP_Merge_Object_Into_Core, World::attach) of f12690 to
+# f12960: ship 25's damage-object attaches (f12698, f12804, f12805, f12953) and its group separation at f12951, which makes its wreck (C++ radius 150.82, port
 # 56.11), armed before anything else with absolute frames.
 # Run after bar_juni.txt, from the user folder it leaves.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mission_offer.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
-physmerge 12946 12956
+physmerge 12690 12960
 waitscreen menu 1 900
 wait 90
 
