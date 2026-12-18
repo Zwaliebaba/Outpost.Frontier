@@ -700,6 +700,8 @@ pub struct RoomLightNote<'a> {
     pub call: &'static str,
     pub room: u32,
     pub layer: u8,
+    /// Its engine instance's name (`GetInstanceName`), empty for none.
+    pub name: &'a [u8],
     /// Its engine instance's position.
     pub pos: [f32; 3],
     /// The `D3DRS_FOGENABLE` the apply left.
@@ -725,7 +727,8 @@ pub fn room_object_light_line(
     let mut j = head(frame, "roomobjlight");
     j.str("call", note.call)
         .uint("room", note.room)
-        .uint("layer", u32::from(note.layer));
+        .uint("layer", u32::from(note.layer))
+        .str("name", &String::from_utf8_lossy(note.name));
     floats(&mut j, "pos", &note.pos);
     j.bool("fog", note.fog)
         .uint("ambient", note.lighting.ambient)
@@ -797,6 +800,7 @@ mod tests {
                 call: "draw",
                 room: 2_695_128_518,
                 layer: 2,
+                name: b"li_booth",
                 pos: [1.0, 2.0, 3.0],
                 fog: true,
                 lit: true,
@@ -807,7 +811,7 @@ mod tests {
         );
         assert!(
             line.starts_with(
-                r#"{"frame":7,"rec":"roomobjlight","call":"draw","room":2695128518,"layer":2,"pos":["#
+                r#"{"frame":7,"rec":"roomobjlight","call":"draw","room":2695128518,"layer":2,"name":"li_booth","pos":["#
             ),
             "{line}"
         );

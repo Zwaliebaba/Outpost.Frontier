@@ -2594,6 +2594,107 @@ fn a_room_flashlight_draws_its_shine_and_bulb() {
     engine.set_room_scene(neuron_client::engine::RoomScene::default());
 }
 
+/// The effect pass's depth test: after the room pass (`RoomControlDraw`'s
+/// effects pass) the particles keep the room's `LESS`; in a frame without
+/// a room the pass sets `SpaceEffectsDrawFrame`'s `LESSEQUAL`. Both write
+/// no depth.
+#[test]
+fn the_effect_pass_keeps_the_rooms_depth_test() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let _ = engine.load_archive(b"FX\\ENGINES\\gf_br_csv_engine01.ale");
+    let _ = engine.load_archive(b"FX\\efx.txm");
+    let names = engine
+        .load_effects(b"FX\\ENGINES\\gf_br_csv_engine01.ale")
+        .expect("the engine effect");
+    let effect = engine
+        .create_effect(names.first().expect("an effect"))
+        .expect("the effect is made");
+    let mut at = [0.0f32; 12];
+    at[0] = 1.0;
+    at[4] = 1.0;
+    at[8] = 1.0;
+    at[11] = -20.0;
+    engine.set_effect_transform(effect, &at);
+    // The particles' draws: blended, without depth writes.
+    let compares = |engine: &mut Engine<RecordingBackend>| {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..10 {
+            let before = engine.device().backend.draws.len();
+            engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+            for d in &engine.device().backend.draws[before..] {
+                if d.key.blend.is_some()
+                    && let Some((compare, false)) = d.key.depth
+                {
+                    seen.insert(format!("{compare:?}"));
+                }
+            }
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    let without = compares(&mut engine);
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+    engine.set_model_visible(dome, false);
+    let root = engine.model_root(dome).expect("the dome's root");
+    // Any room object makes the room pass run.
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root,
+            layer: 0,
+            order: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+            shadow: None,
+            envmap: false,
+            glare: None,
+            flares: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let with = compares(&mut engine);
+    println!("without a room {without:?}, with one {with:?}");
+    assert_eq!(
+        without,
+        ["LessEqual"],
+        "no room: SpaceEffectsDrawFrame's LESSEQUAL"
+    );
+    assert_eq!(
+        with,
+        ["Less"],
+        "after the room pass the particles keep LESS"
+    );
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
+    engine.destroy_model(dome);
+}
+
 /// `RoomControlDraw`'s layer walk holds the characters (`FCharacterObject`
 /// is a room object): a listed character's body draws inside the room pass
 /// among the room's objects, by signed layer and then its place in

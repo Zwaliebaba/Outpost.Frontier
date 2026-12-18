@@ -490,6 +490,9 @@ impl<B: Backend + 'static> Engine<B> {
         mut scene: Option<&mut dyn SceneEffects<B>>,
     ) -> FrameReport {
         let mut report = FrameReport::default();
+        // Whether the room pass ran (`RoomControlDraw`), which the effect
+        // pass follows.
+        let room_drawn: bool;
         self.frame_index += 1;
         let frame_index = self.frame_index;
         let frame_ms = input.frame_ms;
@@ -786,10 +789,10 @@ impl<B: Backend + 'static> Engine<B> {
                     }
                 }
             }
-            if !room_scene.objects.is_empty()
+            room_drawn = !room_scene.objects.is_empty()
                 || !room_scene.flashlights.is_empty()
-                || !characters.is_empty()
-            {
+                || !characters.is_empty();
+            if room_drawn {
                 {
                     let shading = &mut services.stack.shading;
                     let mut pipe = FfPipeline {
@@ -1094,7 +1097,10 @@ impl<B: Backend + 'static> Engine<B> {
         if scene.is_some() {
             report.unowned_effects = engine_owned;
         } else if engine_owned > 0
-            && let Some(saved) = self.particle_pass_begin()
+            // After the room pass, `RoomControlDraw`'s effects pass keeps
+            // the `ZFUNC` the room left; otherwise `SpaceEffectsDrawFrame`'s
+            // `LESSEQUAL`.
+            && let Some(saved) = self.particle_pass_begin((!room_drawn).then_some(4))
         {
             let mut side = self.render.borrow_mut();
             let RenderSide { stack, manager } = &mut *side;

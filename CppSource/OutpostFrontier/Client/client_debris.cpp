@@ -9,6 +9,8 @@
 #include "common_physys.h"
 #include "common_universe.h"    // Archetype::GetExplosion
 #include "neuroncomponents.h"              // FDUMP
+#include "oracle_json.h"        // Oracle instrumentation (PT48)
+#include "oracle_mode.h"        // Oracle instrumentation (PT48)
 #include "gf_object_ship.h"     // ShipTransposeRotate (the routine)
 #include "particle_effect.h"    // CliCreateEffectOneShot (the routine)
 #include "star_sys.h"           // StarSysGetActiveSystemId / StarSysFindNebula
@@ -197,6 +199,55 @@ FDebrisArch* GetDefaultDebrisArch()
 // Debris
 // ===========================================================================
 
+namespace
+{
+    // Oracle instrumentation (PT48 remainder (1)): a "debrislife" record in layout.jsonl of
+    // each piece's make (Init), the end of its countdown (update) and its free (the
+    // destructor), keyed by its make order: the event, Slot178's radius and centre (not in the
+    // destructor), the death method, the lifetimes, the countdown left and Field_0xbc.
+    std::map<FClientDebrisGameobj const*, unsigned> G_OracleDebrisSerials;
+    unsigned G_OracleDebrisNext = 0;
+
+    void OracleOnDebrisLife(FClientDebrisGameobj* Go, char const* Event, bool bSphere)
+    {
+        if (!OracleModeActive())
+            return;
+        unsigned Serial = 0;
+        std::map<FClientDebrisGameobj const*, unsigned>::iterator It =
+            G_OracleDebrisSerials.find(Go);
+        if (It == G_OracleDebrisSerials.end())
+        {
+            Serial = G_OracleDebrisNext++;
+            G_OracleDebrisSerials[Go] = Serial;
+        }
+        else
+        {
+            Serial = It->second;
+        }
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "debrislife");
+        J.Str("event", Event);
+        J.Uint("serial", Serial);
+        if (bSphere)
+        {
+            Vector Center;
+            float const Radius = Go->Slot178(Center);
+            float const At[3] = {Center.x, Center.y, Center.z};
+            J.Float("radius", Radius);
+            J.FloatArray("center", At, 3);
+        }
+        J.Int("method", Go->DeathMethod);
+        J.Float("min", Go->LifetimeMin);
+        J.Float("max", Go->LifetimeMax);
+        J.Float("remaining", Go->Remaining);
+        J.Bool("near", Go->Field_0xbc != 0);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+        if (std::strcmp(Event, "free") == 0)
+            G_OracleDebrisSerials.erase(Go);
+    }
+}
+
 FClientDebrisGameobj::FClientDebrisGameobj()
     : FClientGameobj(EClientGameobjKind::Debris)
 {
@@ -211,6 +262,7 @@ FClientDebrisGameobj::~FClientDebrisGameobj()
 {
     // the explosion's references dropped (the routine), then GameObject's
     // destructor the routine.
+    OracleOnDebrisLife(this, "free", false); // Oracle instrumentation (PT48)
     if (Explosion != nullptr)
         ExplosionArchRelease(Explosion);
 }
@@ -262,6 +314,7 @@ void FClientDebrisGameobj::update(float Dt)
     // through slot 108 with no position, vanishing (1) finishes the Gameobj (slot 87).
     if (Remaining <= 0.0f)
     {
+        OracleOnDebrisLife(this, "end", true); // Oracle instrumentation (PT48)
         if (Method == 0)
         {
             Slot1b0(nullptr);
@@ -336,6 +389,7 @@ void FClientDebrisGameobj::Init(FDebrisArch const* Arch)
     float const Min = LifetimeMin;
     float const Max = LifetimeMax;
     Remaining = static_cast<float>(rand()) * kRandScale * (Max - Min) + Min;
+    OracleOnDebrisLife(this, "make", true); // Oracle instrumentation (PT48)
 
     // the trail -- a one-shot on this Gameobj, pointing along the
     // velocity (LookMatrix) at the centre of mass (the object's vt+0x68 when it has a body,
