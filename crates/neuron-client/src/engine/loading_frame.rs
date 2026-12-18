@@ -182,6 +182,7 @@ impl<B: Backend + 'static> Engine<B> {
             super::ui_host::UiPassState {
                 options: &self.options,
                 lights: &mut self.lights,
+                deform: None,
             },
         );
         host.begin_draw(&camera);

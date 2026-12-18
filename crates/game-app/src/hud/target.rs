@@ -37,6 +37,7 @@ use neuron_client::ui::children::{
 };
 use neuron_client::ui::control::{WinControl, base};
 use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::ui::immediate::{Immediate, capability};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::ini::IniReader;
@@ -45,9 +46,11 @@ use neuron_core::math::{Matrix, Vector};
 use super::HudItem;
 use super::button_mover::{ButtonMover, ButtonScaler};
 
+pub mod part_cache;
 pub mod pick;
 pub mod tool_tip;
 pub mod view_camera;
+pub mod view_draw;
 
 /// `GetGameOption` 0xb (`SHIP WIRES`): the target view is drawn.
 const OPT_SHIP_WIRES: u32 = 0x0b;
@@ -162,8 +165,14 @@ pub struct Controls {
     pub rank_text: Option<NodeId>,
 }
 
+/// `Win3DApplyCameraPerspective`: the camera's far and near planes,
+/// aspect and vertical angle as the layer's perspective.
+fn apply_camera_perspective(imm: &mut dyn Immediate, camera: &neuron_client::ui::camera::Camera) {
+    imm.set_perspective(camera.fov_y_deg, camera.aspect, camera.z_near, camera.z_far);
+}
+
 /// `FHudSubTargetFlash::Duration`.
-const FLASH_SECONDS: f32 = 0.6;
+const FLASH_SECONDS: f32 = view_draw::FLASH_DURATION;
 
 /// `RebuildSubTargets`' count.
 fn sub_target_total(view: &TargetView) -> i32 {
@@ -226,6 +235,10 @@ pub struct HudTarget {
     pub pending_sub_target: Option<(u32, u16)>,
     /// `bScannerOpen`.
     pub scanner_open: bool,
+    /// The scan sweep's state (`DrawScanSweep`).
+    pub sweep: view_draw::ScanSweep,
+    /// `PartCache` (`+0x3a0`): the view's coloured wireframe.
+    pub part_cache: part_cache::PartCache,
     /// `Mode` (`+0x648`): 0 contact list, 1 target, 2 formation.
     pub mode: i32,
     /// `ShownMode`.
@@ -843,13 +856,21 @@ impl HudTarget {
             ) || base::hit_test(ui, id, &self.control, ray))
     }
 
-    /// `HUD_Target::Slot14`'s camera, run by the draw right after the view
-    /// panel's: with the view object, the player's ship, the target view
-    /// drawn (option 0xb) and mode 1, `SetupViewCamera` (the fixed orbit
-    /// with option 0xc), which enables the pick; a view with type bits 7
-    /// (drawn as a wire sphere) then sets the camera's vertical angle to
-    /// 45. The view's 3D draw itself is not made (D1125).
-    fn slot14(&mut self, ui: &mut Ui) {
+    /// `HUD_Target::Slot14`, run by the draw right after the view panel's:
+    /// with the view object, the player's ship, the target view drawn
+    /// (option 0xb) and mode 1, the layer's viewport saved and
+    /// `SetupViewCamera` run (the fixed orbit with option 0xc), which sets
+    /// the layer's viewport and perspective to the view camera and enables
+    /// the pick. A view with type bits 7 is drawn as a wire sphere (depth
+    /// test off, the camera's vertical angle 45, the chrome colour at 80 %,
+    /// the physical radius in the object's transform); the scan sweep
+    /// follows. The interface camera and the saved viewport are put back,
+    /// then the flashing sub-target of a `CEqObj` (its centre of mass, else
+    /// the object's position) gets its bracket where it projects through
+    /// the view camera. A view that is not a wire sphere draws its
+    /// coloured part cache (`ColourViewParts`, `PartCacheDraw`), built from
+    /// the wireframes the client read when the view changed.
+    fn slot14(&mut self, ui: &mut Ui, host: &mut dyn DrawHost) {
         if self.view_object().is_none()
             || ui.services.game_option(OPT_SHIP_WIRES) == 0
             || self.mode != 1
@@ -864,9 +885,11 @@ impl HudTarget {
         };
         let (center, radius) = (self.view_center, self.view_radius);
         let mut camera = self.view_camera;
-        let Some(view) = self.view_object() else {
+        let Some(view) = self.view_object().cloned() else {
             return;
         };
+        let mut imm = host.immediate();
+        let saved = imm.as_deref_mut().and_then(Immediate::viewport);
         let set = view_camera::setup_view_camera(
             &mut camera,
             &ui.camera,
@@ -876,14 +899,87 @@ impl HudTarget {
             (center, radius),
             view.loot,
         );
-        let wire = view.caption.type_bits & 7 != 0;
         if set.is_some() {
             self.sub_target_pick_enabled = true;
-            if wire {
-                camera.set_fov_y(view_camera::WIRE_FOV_Y);
+            if let Some(imm) = imm.as_deref_mut() {
+                imm.set_viewport(Some(camera.viewport));
+                apply_camera_perspective(imm, &camera);
+            }
+        }
+        let wire = view.caption.type_bits & 7 != 0;
+        if wire && let Some(imm) = imm.as_deref_mut() {
+            imm.disable(capability::DEPTH_TEST);
+            camera.set_fov_y(view_camera::WIRE_FOV_Y);
+            apply_camera_perspective(imm, &camera);
+            imm.color4ubv(view_draw::wire_colour(crate::hud::receiver::HUD_CHROME));
+            let eye = camera.view_transform();
+            view_draw::draw_wire_sphere(
+                imm,
+                &eye,
+                &view.geometry.transform,
+                view.geometry.physical_radius,
+            );
+        } else if wire {
+            camera.set_fov_y(view_camera::WIRE_FOV_Y);
+        } else {
+            let geometry = &view.geometry;
+            match &geometry.wires {
+                Some(wires) if !self.part_cache.built_from(wires) => {
+                    part_cache::build_view_cache(
+                        &mut self.part_cache,
+                        wires,
+                        crate::hud::receiver::HUD_CHROME,
+                        &geometry.groups,
+                        &geometry.equipment,
+                    );
+                }
+                Some(_) => {}
+                None => self.part_cache.clear(),
+            }
+            let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
+            part_cache::colour_view_parts(
+                &mut self.part_cache,
+                crate::hud::receiver::HUD_CHROME,
+                &geometry.groups,
+                &geometry.equipment,
+                self.sub_target_id,
+                blocked,
+                &ui.pulse,
+            );
+            if let Some(imm) = imm.as_deref_mut() {
+                let (vertices, indices) = self.part_cache.lines();
+                let eye = camera.view_transform();
+                imm.draw_part_lines(&eye, &geometry.transform, &vertices, &indices);
             }
         }
         self.view_camera = camera;
+        let Some(imm) = imm else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let dt = ui.frame_time as f32;
+        self.sweep.draw(
+            imm,
+            &self.view_camera,
+            &view.geometry.hardpoints,
+            self.scanner_open,
+            dt,
+        );
+        imm.apply_interface_camera();
+        if let Some(saved) = saved {
+            imm.set_viewport_rect(saved);
+        }
+        if self.flash_sub_id == SUBOBJ_ID_NONE || !view.caption.eq_obj {
+            return;
+        }
+        let at = view
+            .geometry
+            .sub_target_center
+            .unwrap_or(view.geometry.transform.translation);
+        let Some((x, y, _)) = self.view_camera.project(at) else {
+            return;
+        };
+        view_draw::draw_flash(imm, ui.camera.viewport, (x, y), self.flash_timer);
     }
 
     /// `ButtonMover::IsActive() || ButtonScaler::IsActive()`.
@@ -1349,6 +1445,7 @@ impl HudTarget {
     /// counted again.
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
         self.flash_sub_id = SUBOBJ_ID_NONE;
+        self.sweep.cursor = 0;
         if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
         }
@@ -1635,7 +1732,7 @@ impl Widget for HudTarget {
             .and_then(|v| ui.node(v))
             .is_some_and(|n| n.flags & VISIBLE != 0);
         if self.expanded && !self.mover.is_active() && panel_visible {
-            self.slot14(ui);
+            self.slot14(ui, host);
         }
     }
     /// `HudTarget::MouseEvent`: a left button event (`Field0 == -1`) hides

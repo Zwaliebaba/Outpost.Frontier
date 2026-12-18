@@ -137,6 +137,9 @@ pub struct HudEvents {
     /// The HUD camera's event face's state, shared with the space state's
     /// controller ([`crate::hud_camera`]).
     pub camera: crate::hud_camera::SharedHudCamera,
+    /// The turret camera's angles and rates, shared with the space state's
+    /// controller ([`crate::space_camera_turret`]).
+    pub turret: crate::space_camera_turret::SharedTurret,
     /// The main command handler's state.
     pub main: MainCommandState,
     /// The Win3D input handler's mouse state.
@@ -191,6 +194,10 @@ pub enum Handler {
     /// `SpaceApp`'s event face (`FSpaceAppEventFace`, `space_state.cpp:419`),
     /// registered for [`SPACE_APP_EVENTS`] while the space state runs.
     SpaceApp,
+    /// The turret camera's face (`FTurretCamera`'s `Event::Handler`),
+    /// registered for [`crate::space_camera_turret::TURRET_EVENTS`] while
+    /// the turret camera is the active one.
+    TurretCamera,
 }
 
 /// The ids `InitSpaceState` registers on the space app's face, in its
@@ -532,6 +539,24 @@ fn space_app_on_event(ui: &mut Ui, msg: u32, record: &HudRecord) -> bool {
     false
 }
 
+/// `TurretCameraOnEvent(msg)`: false while the mouse pick is blocked
+/// (`HudIsMousePickBlocked`); true when the HUD camera's face takes it;
+/// else the turret's own ids ([`crate::space_camera_turret::TurretState::on_event`])
+/// with the record's key state.
+fn turret_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, record: &HudRecord) -> bool {
+    if crate::hud::contact_list::mouse_pick_blocked(ui) {
+        return false;
+    }
+    let (camera, turret) = {
+        let e = events.borrow();
+        (Rc::clone(&e.camera), Rc::clone(&e.turret))
+    };
+    if crate::hud_camera::on_event(ui, &mut camera.borrow_mut(), msg, record) {
+        return true;
+    }
+    turret.borrow_mut().on_event(msg, record.down)
+}
+
 /// `HudDispatchCommand(msg, mode)`: false without a registered handler;
 /// else the event's handlers, the last registered first, until one takes
 /// it. A mode-1 `USER_CANCEL` key down that none takes, with a window on
@@ -586,6 +611,7 @@ pub fn dispatch_serving(
             Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
             Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
             Handler::SpaceApp => space_app_on_event(ui, msg, &record),
+            Handler::TurretCamera => turret_on_event(ui, events, msg, &record),
             Handler::GameflowHotspot => {
                 let hotspots = Rc::clone(&events.borrow().hotspots);
                 let mut tracker = hotspots.borrow_mut();

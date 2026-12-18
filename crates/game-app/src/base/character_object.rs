@@ -831,7 +831,7 @@ const OBJECT_DEFORMABLE: &str = "Client\\gf\\ObjectDeformable.cpp";
 /// `CostumeDescriptions::get_costume_gender(costume)`: the first non-zero
 /// sex of the parts (body, head, left hand, right hand), a part of
 /// another sex reported.
-fn costume_gender(game: &GameData, parts: &[u32; 4], reports: &mut Reports) -> i32 {
+pub(crate) fn costume_gender(game: &GameData, parts: &[u32; 4], reports: &mut Reports) -> i32 {
     let ids = [parts[1], parts[0], parts[2], parts[3]];
     let mut gender = 0;
     for (slot, &id) in ids.iter().enumerate() {

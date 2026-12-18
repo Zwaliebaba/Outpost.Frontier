@@ -1900,8 +1900,10 @@ impl RequestParts<'_> {
     ///   (`HudIsMousePickBlocked`): the first and third person toggled
     ///   (`SwitchSpaceCameraMode`), session flag 8 set for first person and
     ///   cleared for third; any other preference only takes the event;
-    /// - 0xbf, the turret view, is not ported with its camera and answers
-    ///   false (D2045);
+    /// - 0xbf, refused while the mouse pick is blocked: the status panel's
+    ///   turret view toggled; on, the player's behaviour drops its steering
+    ///   direction and the `turret` camera comes; off, `HudPostCommand(0x36)`
+    ///   and the `player` camera; then the special-mode captions;
     /// - 0x38: the rear view follows the key (refused while the mouse pick
     ///   is blocked unless the rear view is up); 0x39 turns it off. On, the
     ///   `rearview` camera and the captions; off, the captions alone unless
@@ -1979,6 +1981,26 @@ impl RequestParts<'_> {
                         game_sim::protocol::CommonMessage::SetInterfaceState(packet),
                     ));
                 }
+                true
+            }
+            0xbf => {
+                if crate::hud::contact_list::mouse_pick_blocked(ui) {
+                    return false;
+                }
+                let turret = !crate::hud::status_views(ui).0;
+                crate::hud::status::set_views(ui, Some(turret), None);
+                if turret {
+                    if let (Some(h), Some(session)) = (ship, self.session.as_deref_mut()) {
+                        let _ = session.world().with_behavior_manager(h, |m, w| {
+                            m.reset_current_behavior_direction(w, h);
+                        });
+                    }
+                    switch(app, self.session, b"turret");
+                } else {
+                    ui.post_command(0x36);
+                    switch(app, self.session, b"player");
+                }
+                crate::hud::status::update_special_mode_captions(ui);
                 true
             }
             0x38 | 0x39 => {
@@ -3511,6 +3533,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .map(|&(p, _)| data.strings.get(p).to_vec())
                 .collect();
         }
+        model.mesh.clone_from(mesh.as_ref().unwrap_or(&Vec::new()));
+        model.materials.clone_from(&materials);
         if let Some(mesh) = mesh {
             let names = &mut model.names;
             self.interface
@@ -3631,7 +3655,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         // oracle mode, as `with_client_sounds` logs the others (PT20).
         let frame = core.frame;
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
-        interface.with_ui_and_sound(&mut |ui, sound| {
+        let game = world.map(game_sim::object::World::data);
+        let mut portraits = std::mem::take(&mut receiver.player.comm.portraits);
+        interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
             };
@@ -3681,6 +3707,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     listener,
                     ids_text: &ids_text,
                     dispatches: Vec::new(),
+                    instances: instances.as_deref_mut().map(|i| i as _),
+                    game,
+                    portraits: &mut portraits,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
@@ -3709,6 +3738,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
+        receiver.player.comm.portraits = portraits;
         if let Some(run) = core.oracle.as_mut() {
             let lb = &core.cinema.letterbox;
             for r in &dispatches {
@@ -5051,6 +5081,8 @@ pub struct SpaceEnvironment {
     /// A HUD camera is active: its accelerator group and command faces are
     /// registered (`HudCameraActivate`).
     pub hud_camera_active: bool,
+    /// The turret camera's face is registered (its camera active).
+    pub turret_face_active: bool,
     /// The HUD's target (`HudElementListSetTarget`'s, each element's
     /// `HUDItem::Target` and view object watchers): set by a HUD camera's
     /// attach (`HudCameraAttach`) and kept while another camera, such as
@@ -5062,6 +5094,31 @@ pub struct SpaceEnvironment {
 /// made when the controller's active camera starts or stops being a HUD
 /// camera: `IDR_COCKPIT`, then the nine command faces; on the way out the
 /// faces, then the group.
+/// `TurretCameraActivate`'s registration of the turret's ids on its face
+/// and the deactivation's removal, as the turret camera becomes and stops
+/// being the active one.
+fn sync_turret_face(
+    active: &mut bool,
+    app: Option<&space_state::SpaceApp>,
+    events: &RefCell<HudEvents>,
+) {
+    let turret =
+        app.and_then(|a| a.cameras.active()) == Some(crate::space_camera::SpaceCameraMode::Turret);
+    if turret == *active {
+        return;
+    }
+    *active = turret;
+    let handler = crate::hud_events::Handler::TurretCamera;
+    let mut events = events.borrow_mut();
+    if turret {
+        for msg in crate::space_camera_turret::TURRET_EVENTS {
+            events.register_handler(handler, msg);
+        }
+    } else {
+        events.unregister_handler(handler);
+    }
+}
+
 fn sync_hud_camera(
     active: &mut bool,
     app: Option<&space_state::SpaceApp>,
@@ -5624,6 +5681,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             crate::neuronet::arrival_text::show_system_now(ui, &mut cx.core.nn_arrival_text, strid);
         }
         app.hud_camera = Rc::clone(&cx.core.events.borrow().camera);
+        app.turret = Rc::clone(&cx.core.events.borrow().turret);
         // After the cockpit's load, `InitSpaceState`'s
         // `SwitchSpaceCameraMode("player")` installs a HUD camera, whose
         // install attaches it to the player's object (`InstallSpaceCamera`,
@@ -5674,6 +5732,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut self.hud_camera_active,
             self.app.as_ref(),
             &mut cx.core.keymap,
+            &cx.core.events,
+        );
+        sync_turret_face(
+            &mut self.turret_face_active,
+            self.app.as_ref(),
             &cx.core.events,
         );
         // The last `RefreshLoadingProgress`.
@@ -5757,6 +5820,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut cx.core.keymap,
             &cx.core.events,
         );
+        sync_turret_face(&mut self.turret_face_active, None, &cx.core.events);
         // `HudElementListShutdown`: every element and its windows deleted.
         if let Some(mut hud) = self.hud.take()
             && let Some(ui) = cx.interface.ui()
@@ -6033,6 +6097,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut core.keymap,
             &core.events,
         );
+        sync_turret_face(&mut self.turret_face_active, Some(&*app), &core.events);
         if !skip && let Some(session) = core.session.as_deref_mut() {
             interface.with_fx(&mut |fx| {
                 space_state::sweep_weapons(
@@ -6132,6 +6197,30 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let camera_ship = self.hud_target.is_some_and(is_ship);
         let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0
             && interface.game_option(crate::hud::maneuvers::OPT_HUD) != 0;
+        // The target view's wireframes (`SetViewObject`'s `PartCacheBuild`),
+        // read from the engine when the player's target changes.
+        if let (Some(session), Some(h)) = (core.session.as_deref_mut(), ship) {
+            let world = session.world();
+            let target = world
+                .inspect(h)
+                .and_then(|i| i.ship)
+                .and_then(|s| s.target)
+                .and_then(|t| world.get(t).map(|o| (o.simple.id, o.engine.instance)));
+            match target {
+                Some((id, root)) if app.view_wires.as_ref().is_none_or(|w| w.id != id) => {
+                    if let Some((key, _)) = link.receiver.objects.find(id, 0) {
+                        let mut built = None;
+                        interface.with_scene(&mut |models| {
+                            built = app.scene.view_wires(key, id, root, world.scene(), models);
+                        });
+                        app.view_wires = built.map(std::sync::Arc::new);
+                    }
+                }
+                Some(_) => {}
+                None => app.view_wires = None,
+            }
+        }
+        let view_wires = app.view_wires.clone();
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
                 nav: Some(crate::best_path::NavView {
@@ -6153,6 +6242,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 objects: Some(&link.receiver.objects),
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
+                view_wires,
                 key_bindings: crate::hud::status::CANCEL_COMMANDS
                     .iter()
                     .filter_map(|&command| {
@@ -6382,6 +6472,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             {
                 run.script
                     .note_music_scan(note.scans, note.hostile, note.danger, note.state);
+            }
+            // The port-only `piecemodel` (PT48), as the scene makes a split
+            // piece's entry.
+            if let Some(run) = core.oracle.as_mut() {
+                let frame = run.script.frame();
+                for note in &app.scene.piece_notes {
+                    run.layout
+                        .push(crate::oracle::environment::piece_model_line(frame, note));
+                }
             }
             // `OracleOnSpaceCamera` and `OracleOnEnqueue`: the scene's
             // records, which the next dump writes (D1435); the jump arm

@@ -423,6 +423,7 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             .get_mut(id.index())
             .and_then(Option::take);
         self.deform_host.characters.remove(&id.index());
+        self.deform_host.ui_bodies.remove(&id.index());
         let Some(instance) = taken else {
             return;
         };
@@ -431,6 +432,17 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
         self.deform.destroy(instance, &mut services);
         self.deform_host.set_current(None);
+    }
+
+    /// Whether an interface control draws the body in its own pass
+    /// ([`crate::ui::tree::DrawHost::draw_deformable`]) instead of the
+    /// frame's deformable pass.
+    pub fn set_deformable_ui(&mut self, id: DeformableId, ui: bool) {
+        if ui {
+            self.deform_host.ui_bodies.insert(id.index());
+        } else {
+            self.deform_host.ui_bodies.remove(&id.index());
+        }
     }
 
     /// The animations of an `.anm` file of the data (`OpenScript`,

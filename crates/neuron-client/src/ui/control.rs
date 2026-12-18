@@ -49,6 +49,18 @@ pub trait ControlMesh {
     fn radius(&self, _flags: u32) -> f32 {
         0.0
     }
+    /// `GetInstanceExtent(instance, flags)`: the bounding radius and the
+    /// sphere's centre in the instance's own frame.
+    fn extent(&self, flags: u32) -> (f32, Vector) {
+        (self.radius(flags), Vector::ZERO)
+    }
+    /// The instance tree's parts below the root, depth first in
+    /// `GetRelatedInstance(instance, 1, ..)`'s order: each part's
+    /// `GetInstanceExtent(part, 0)` radius and its centre moved through
+    /// the part's transform (`FHudInstanceBounds::GetPartSphere`).
+    fn part_spheres(&self) -> Vec<(f32, Vector)> {
+        Vec::new()
+    }
     /// `ClientMeshQueryAabb`: the archetype's six-float box from the
     /// renderer's `GetBounds(archetype, 1.0)` (x max, x min, y max, y min,
     /// z max, z min), `None` when the renderer writes none.
@@ -87,6 +99,16 @@ pub type UserFloats = std::rc::Rc<std::cell::Cell<[f32; 5]>>;
 /// gives no instance.
 pub trait MeshLoader {
     fn load(&mut self, path: &[u8], material_path: &[u8]) -> Option<Box<dyn ControlMesh>>;
+    /// `ClientMeshLoadFromPath(path, 0)` with `libraries`' material files
+    /// loaded first (a ship archetype's companion materials, which
+    /// `ResolveMaterialEntryList` holds while the mesh loads).
+    fn load_with_libraries(
+        &mut self,
+        path: &[u8],
+        libraries: &[Vec<u8>],
+    ) -> Option<Box<dyn ControlMesh>> {
+        self.load(path, libraries.first().map_or(&[][..], Vec::as_slice))
+    }
     /// `Win3DModelCachePreload(path, aux)`: the archetype loaded (or
     /// found) and its handle kept in the loader's model cache, so that a
     /// later [`MeshLoader::load`] of the path finds it without loading;

@@ -74,6 +74,7 @@ pub mod space_camera_first;
 pub mod space_camera_rear;
 pub mod space_camera_script;
 pub mod space_camera_third;
+pub mod space_camera_turret;
 pub mod space_effects;
 pub mod space_frame;
 pub mod space_scene;

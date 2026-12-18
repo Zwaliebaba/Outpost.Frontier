@@ -95,6 +95,12 @@ pub trait SceneModels {
         let _ = (model, part);
         None
     }
+    /// The part cache's records of the model
+    /// ([`neuron_client::engine::Engine::model_wire_parts`]).
+    fn model_wire_parts(&mut self, model: usize) -> Vec<neuron_client::engine::WirePart> {
+        let _ = model;
+        Vec::new()
+    }
     /// The star sphere's layers, in draw order (`DrawStarsphere` each).
     fn set_starspheres(&mut self, models: &[usize]);
     /// The model's pass and sort key (`DrawScene`'s buckets).
@@ -171,6 +177,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     }
     fn place_model(&mut self, model: usize, transform: &Transform) {
         self.set_model_transform(neuron_client::engine::ModelId::from_index(model), transform);
+    }
+    fn model_wire_parts(&mut self, model: usize) -> Vec<neuron_client::engine::WirePart> {
+        neuron_client::engine::Engine::model_wire_parts(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+        )
     }
     fn set_model_visible(&mut self, model: usize, visible: bool) {
         neuron_client::engine::Engine::set_model_visible(
@@ -368,6 +380,9 @@ struct Layer {
 /// One object's model.
 #[derive(Clone, Debug, PartialEq)]
 struct ObjectModel {
+    /// The world object it draws, by which a piece split off it finds it
+    /// after the owner's client object is gone.
+    handle: Option<game_sim::object::ObjHandle>,
     /// The engine's model; `None` when the file did not load (not tried
     /// again).
     model: Option<usize>,
@@ -412,6 +427,30 @@ struct EquipmentDraw {
 /// looked at (the escorts' draw, D1435): its id, kind (1 ship, 2 solar),
 /// position, distance from the camera, whether it is drawn, its `LodPick`
 /// (-1 without) and whether it has a model.
+/// The port-only `piecemodel` record (PT48): a piece split off an object
+/// as its entry is made, and how it found its model and LOD pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieceNote {
+    /// The piece's registration ([`GameobjKey::watch`]).
+    pub key: u32,
+    /// The owner's world object (`ObjHandle::to_key`).
+    pub owner: u64,
+    /// The owner's part name CRC.
+    pub part: u32,
+    /// The owner is still among the client's objects.
+    pub owner_registered: bool,
+    /// The owner's scene entry was found.
+    pub owner_entry: bool,
+    /// That entry has a model.
+    pub owner_model: bool,
+    /// The part came off the owner's model.
+    pub detached: bool,
+    /// The pick came from the archetype's.
+    pub arch_pick: bool,
+    /// The LOD pick's bits.
+    pub lod: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneNote {
     pub id: u32,
@@ -458,6 +497,9 @@ pub struct SpaceScene {
     /// [`SpaceScene::record`] on: its id, the radius the lights were
     /// collected with and the lighting (the oracle's `objlight`, PT15).
     pub light_notes: Vec<(u32, f32, ModelLighting)>,
+    /// The split pieces whose entries the last update made, with
+    /// [`SpaceScene::record`] on (the port-only `piecemodel`, PT48).
+    pub piece_notes: Vec<PieceNote>,
     /// `Layers[3]`: nebulae (0), basic stars (1), complex stars (2).
     layers: [Layer; 3],
     /// `CurrentQuality`.
@@ -483,6 +525,10 @@ pub struct SpaceScene {
     starspheres: Vec<usize>,
     /// Each object's model.
     objects: BTreeMap<GameobjKey, ObjectModel>,
+    /// The archetype companions' `LodPick`, by archetype: set when an
+    /// object of the archetype loads its model (`RecomputeLodPick`) and
+    /// kept after it is gone, so a piece split off it reads it (PT48).
+    arch_lod_picks: BTreeMap<u32, f32>,
     /// The files that did not load, each reported once.
     pub missing: Vec<Vec<u8>>,
     /// The system's stars by their solar's id (`create_id` of its
@@ -520,6 +566,7 @@ impl Default for SpaceScene {
             notes: Vec::new(),
             jump_arm: false,
             light_notes: Vec::new(),
+            piece_notes: Vec::new(),
             layers: Default::default(),
             current_quality: 0,
             desired_quality: DEFAULT_QUALITY,
@@ -532,6 +579,7 @@ impl Default for SpaceScene {
             lod_globals: (false, 1.0),
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
+            arch_lod_picks: BTreeMap::new(),
             missing: Vec::new(),
             stars: BTreeMap::new(),
             star_shapes: BTreeMap::new(),
@@ -784,6 +832,7 @@ impl SpaceScene {
         let mut seen = Vec::new();
         self.notes.clear();
         self.light_notes.clear();
+        self.piece_notes.clear();
         self.debris_out_of_view.clear();
         self.effect_swept.clear();
         for (key, object) in frame.objects.iter() {
@@ -811,6 +860,13 @@ impl SpaceScene {
                 continue;
             };
             seen.push(key);
+            // The world object the entry draws follows the client's record,
+            // which the server's reap may have handed over (O64) since the
+            // entry was made: a piece split off it later names the new
+            // handle (ng1's dome girders, PT48).
+            if let Some(entry) = self.objects.get_mut(&key) {
+                entry.handle = object.handle;
+            }
             // A piece split off an object draws the part it took from the
             // owner's model (`DetachInstance`), posed from the world as any
             // object; other debris loads its archetype's model below.
@@ -818,21 +874,44 @@ impl SpaceScene {
                 && !self.objects.contains_key(&key)
                 && let Some(&(_, owner, part)) = frame.pieces.iter().find(|p| p.0 == key)
             {
-                let owner_entry = frame
+                // The owner's entry by its world object: a shatter's owner
+                // has left the client's objects on the frame its pieces
+                // appear, but its entry stays until this update's end (PT48).
+                let owner_entry = self
                     .objects
-                    .iter()
-                    .find(|(_, o)| o.handle == Some(owner))
-                    .and_then(|(k, _)| self.objects.get(&k));
+                    .values()
+                    .find(|e| e.handle.is_some() && e.handle == Some(owner));
                 let owner_model = owner_entry.and_then(|e| e.model);
                 // The piece keeps its owner's archetype, whose companion
                 // holds the LOD pick (`FCliObj::LodPick`, PT48): the
-                // owner's, -1 without one.
-                let lod_pick = owner_entry.map_or(-1.0, |e| e.lod_pick);
+                // archetype's, else the owner's, -1 without one.
+                let arch_pick = self.arch_lod_picks.get(&object.archetype).copied();
+                let lod_pick = arch_pick
+                    .or_else(|| owner_entry.map(|e| e.lod_pick))
+                    .unwrap_or(-1.0);
+                let owner_found = owner_entry.is_some();
                 let model = owner_model.and_then(|m| models.detach_part(m, part));
+                if self.record {
+                    self.piece_notes.push(PieceNote {
+                        key: key.watch(),
+                        owner: owner.to_key(),
+                        part,
+                        owner_registered: frame
+                            .objects
+                            .iter()
+                            .any(|(_, o)| o.handle == Some(owner)),
+                        owner_entry: owner_found,
+                        owner_model: owner_model.is_some(),
+                        detached: model.is_some(),
+                        arch_pick: arch_pick.is_some(),
+                        lod: lod_pick.to_bits(),
+                    });
+                }
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
                 self.objects.insert(
                     key,
                     ObjectModel {
+                        handle: object.handle,
                         model,
                         extent,
                         lod_pick,
@@ -882,7 +961,11 @@ impl SpaceScene {
                         }
                     }
                 }
+                if model.is_some() {
+                    self.arch_lod_picks.insert(object.archetype, lod_pick);
+                }
                 ObjectModel {
+                    handle: object.handle,
                     model,
                     extent,
                     lod_pick,
@@ -1303,6 +1386,65 @@ impl SpaceScene {
     #[must_use]
     pub fn base_ambient(&self) -> [u8; 3] {
         self.base_ambient
+    }
+
+    /// The target view's wireframes of the object `key` (the object `id`,
+    /// its root instance `root` in the shared world's scene): its model's
+    /// parts, then each mounted item's model's, every vertex put in the
+    /// root's space (the items' through their instances' transforms in the
+    /// world's scene); `None` without the object's model.
+    pub fn view_wires(
+        &self,
+        key: GameobjKey,
+        id: u32,
+        root: Option<neuron_core::scene::InstanceId>,
+        scene: &neuron_core::scene::Engine,
+        models: &mut dyn SceneModels,
+    ) -> Option<crate::hud::target::part_cache::ViewWires> {
+        use crate::hud::target::part_cache::{PartKey, SourcePart, ViewWires};
+        let entry = self.objects.get(&key)?;
+        let model = entry.model?;
+        let mut parts: Vec<SourcePart> = models
+            .model_wire_parts(model)
+            .into_iter()
+            .map(|p| SourcePart {
+                key: PartKey::Part(p.name_crc),
+                parent: p.parent,
+                vertices: p.vertices,
+                indices: p.indices,
+            })
+            .collect();
+        let root_xform = scene.instance_transform(root);
+        for item in &entry.equipment {
+            let Some(m) = item.model else {
+                continue;
+            };
+            let xform = scene.instance_transform(Some(item.instance));
+            let base = parts.len();
+            for (i, p) in models.model_wire_parts(m).into_iter().enumerate() {
+                let vertices = p
+                    .vertices
+                    .iter()
+                    .map(|&v| {
+                        neuron_core::math::inverse_transform(
+                            &root_xform,
+                            neuron_core::math::transform_xform(&xform, v),
+                        )
+                    })
+                    .collect();
+                parts.push(SourcePart {
+                    key: if i == 0 {
+                        PartKey::Equip(item.id)
+                    } else {
+                        PartKey::EquipPart(item.id, p.name_crc)
+                    },
+                    parent: p.parent.map(|q| q + base),
+                    vertices,
+                    indices: p.indices,
+                });
+            }
+        }
+        Some(ViewWires { id, parts })
     }
 
     /// The models of the objects (for tests and reports).
@@ -2311,6 +2453,111 @@ mod tests {
             .lod_pick = 20000.0;
         let piece = objects.register(object(2, ClientObjectKind::Object), &view);
         let pieces = [(piece, owner_handle, 0x42)];
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert_eq!(
+            scene.objects.get(&piece).expect("the piece").lod_pick,
+            20000.0
+        );
+    }
+
+    /// PT48: a shatter's owner leaves the client's objects on the frame its
+    /// pieces appear (ng1's domes at f1452). Its entry, kept to the end of
+    /// that update, still gives a piece its part of the owner's model and
+    /// the owner's LOD pick, where the port gave the piece no model and -1.
+    #[test]
+    fn a_piece_finds_its_owner_gone_from_the_client_objects() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![
+            (1, pose(100.0, 50.0, 0), b"dome.cmp"),
+            (2, pose(140.0, 5.0, 0), b""),
+        ]);
+        let mut objects = ClientObjects::default();
+        let owner_handle = ObjHandle::from_key(7);
+        let dome = objects.register(
+            ClientObject {
+                handle: Some(owner_handle),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        scene.objects.get_mut(&dome).expect("the dome").lod_pick = 20000.0;
+        let owner_model = scene.objects.get(&dome).and_then(|e| e.model);
+        objects.unregister(dome);
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, owner_handle, 0x42)];
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        let entry = scene.objects.get(&piece).expect("the piece");
+        assert_eq!(entry.lod_pick, 20000.0);
+        assert!(entry.model.is_some(), "the piece has its part");
+        assert_eq!(models.detached, [(owner_model.expect("the dome's"), 0x42)]);
+        assert!(!scene.objects.contains_key(&dome), "the dome's entry goes");
+    }
+
+    /// PT48: the server's reap hands an object over to a new world handle
+    /// (O64) after its entry is made; a piece split off it later names the
+    /// new handle (ng1's dome girders, `piecemodel` in run 50163068087), so
+    /// the entry follows the client's record to it.
+    #[test]
+    fn a_piece_finds_its_owner_after_a_hand_over() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![
+            (1, pose(100.0, 50.0, 0), b"dome.cmp"),
+            (2, pose(140.0, 5.0, 0), b""),
+        ]);
+        let mut objects = ClientObjects::default();
+        let old = ObjHandle::from_key(8);
+        let new = ObjHandle::from_key(0x1_0000_0008);
+        let dome = objects.register(
+            ClientObject {
+                handle: Some(old),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let owner_model = scene.objects.get(&dome).and_then(|e| e.model);
+        objects.get_mut(dome).expect("the dome").handle = Some(new);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        objects.unregister(dome);
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, new, 0x42)];
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert!(
+            scene
+                .objects
+                .get(&piece)
+                .expect("the piece")
+                .model
+                .is_some(),
+            "the piece has its part"
+        );
+        assert_eq!(models.detached, [(owner_model.expect("the dome's"), 0x42)]);
+    }
+
+    /// PT48: the LOD pick is the archetype companion's
+    /// (`FCliObj::LodPick`), so a piece of an archetype whose object loaded
+    /// its model reads it even when its owner never had an entry.
+    #[test]
+    fn a_piece_reads_its_archetypes_lod_pick() {
+        use game_sim::object::ObjHandle;
+        let view = View(vec![(2, pose(140.0, 5.0, 0), b"")]);
+        let mut objects = ClientObjects::default();
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.arch_lod_picks.insert(2, 20000.0);
+        let pieces = [(piece, ObjHandle::from_key(7), 0x42)];
         let mut f = frame(&objects, &view, ALL);
         f.pieces = &pieces;
         scene.update(&mut models, &f);

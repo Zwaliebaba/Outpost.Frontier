@@ -77,6 +77,11 @@ pub struct DynamicAsteroidManager {
     pub any_visible: bool,
     /// The `dynast` record's note of the last update.
     pub note: Option<DynastNote>,
+    /// The rocks the last update placed, in order: each drops its old
+    /// effect and takes the archetype companion's `particle_effect`
+    /// (`CliDynamicAsteroidUpdate`'s `CliEffectListRemove` and
+    /// `CliCreateEffectOneShot`), which the caller makes.
+    pub placed: Vec<ObjHandle>,
 }
 
 /// One manager as its update finds it, for the `dynast` record (neb1
@@ -212,6 +217,7 @@ impl DynamicAsteroidManager {
             spawn_allowed: false,
             any_visible: false,
             note: None,
+            placed: Vec::new(),
         }
     }
 
@@ -240,6 +246,7 @@ impl DynamicAsteroidManager {
         world: &mut World,
         rand: &mut CrtRand,
     ) {
+        self.placed.clear();
         if !enabled {
             self.release(world);
             return;
@@ -399,6 +406,7 @@ impl DynamicAsteroidManager {
             if let Some(note) = self.note.as_mut() {
                 note.places.push(placed);
             }
+            self.placed.push(rock.handle);
             world.set_collisions(rock.handle, true);
             if let Some(Some(rock)) = self.slot_mut(index) {
                 rock.placed = true;

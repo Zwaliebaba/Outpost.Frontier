@@ -139,6 +139,7 @@ fn open_on_view() -> (Ui, NodeId) {
             )),
             bounds: Some((Vector::ZERO, 5.0)),
             parts: vec![part(0x22, 0x1234, 1, vec![sphere(PART_AT, 0.5)])],
+            ..ViewGeometry::default()
         },
         ..TargetView::default()
     };
@@ -500,4 +501,159 @@ fn only_a_far_ship_is_cleared_not_a_far_solar() {
     let mut gone = far(12);
     crate::hud::sync_target_objects(&mut gone, Some(&objects));
     assert!(gone.lost);
+}
+
+/// A draw host recording the immediate calls, its viewport the whole
+/// screen.
+struct ImmHost {
+    quads: neuron_client::ui::quad_batch::QuadBatcher,
+    log: neuron_client::ui::immediate::ImmediateLog,
+}
+
+impl ImmHost {
+    fn new() -> Self {
+        Self {
+            quads: neuron_client::ui::quad_batch::QuadBatcher::default(),
+            log: neuron_client::ui::immediate::ImmediateLog {
+                viewport: [0, 0, 1024, 768],
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl DrawHost for ImmHost {
+    fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+        &mut self.quads
+    }
+    fn immediate(&mut self) -> Option<&mut dyn Immediate> {
+        Some(&mut self.log)
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn the_view_s_draw_sets_the_view_camera_then_puts_the_screen_back() {
+    use neuron_client::ui::immediate::Call;
+    let (mut ui, id) = open_on_view();
+    let mut host = ImmHost::new();
+    ui.draw_all(&mut host);
+    let camera = ui.widget::<HudTarget>(id).unwrap().view_camera;
+    let calls = &host.log.calls;
+    let at = |c: &Call| calls.iter().position(|x| x == c);
+    let viewport = at(&Call::SetViewport(Some(camera.viewport))).unwrap();
+    let perspective = at(&Call::SetPerspective(
+        camera.fov_y_deg,
+        camera.aspect,
+        camera.z_near,
+        camera.z_far,
+    ))
+    .unwrap();
+    let back = at(&Call::ApplyInterfaceCamera).unwrap();
+    let saved = at(&Call::SetViewportRect([0, 0, 1024, 768])).unwrap();
+    assert!(viewport < perspective && perspective < back && back < saved);
+    // Not a wire sphere (its part cache is not drawn), no scanner, no
+    // flashing sub-target: nothing else.
+    assert_eq!(saved, calls.len() - 1);
+    assert!(!calls.iter().any(|c| matches!(c, Call::Begin(_))));
+}
+
+#[test]
+fn a_wire_view_draws_its_sphere_and_the_flashing_sub_target_s_bracket() {
+    use neuron_client::ui::immediate::Call;
+    let (mut ui, id) = open_on_view();
+    let mut view = ui
+        .widget::<HudTarget>(id)
+        .unwrap()
+        .view_object()
+        .cloned()
+        .unwrap();
+    view.caption.type_bits = 1;
+    view.sub_target = 0x22;
+    view.geometry.physical_radius = 4.0;
+    view.geometry.sub_target_center = Some(Vector::new(0.13, 0.07, 0.0));
+    set_player_target(&mut ui, id, Some(Some(view)));
+    ui.update_all(FRAME);
+    let mut host = ImmHost::new();
+    ui.draw_all(&mut host);
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    assert_eq!(t.view_camera.fov_y_deg, view_camera::WIRE_FOV_Y);
+    let calls = &host.log.calls;
+    assert!(calls.contains(&Call::Disable(capability::DEPTH_TEST)));
+    assert!(calls.contains(&Call::Color4ubv(view_draw::wire_colour(
+        crate::hud::receiver::HUD_CHROME
+    ))));
+    let loops = calls
+        .iter()
+        .filter(|c| **c == Call::Begin(neuron_client::ui::immediate::primitive::LINE_LOOP))
+        .count();
+    assert_eq!(loops, 14);
+    // After the screen is put back, the bracket in the interface camera's
+    // box, ending with the camera applied again.
+    let saved = calls
+        .iter()
+        .position(|c| *c == Call::SetViewportRect([0, 0, 1024, 768]))
+        .unwrap();
+    assert!(calls[saved..].contains(&Call::SetOrtho2DFor(ui.camera.viewport)));
+    assert!(calls[saved..].contains(&Call::Color3ub(0xff, 0, 0)));
+    assert_eq!(calls.last(), Some(&Call::ApplyInterfaceCamera));
+}
+
+#[test]
+fn a_view_draws_its_part_cache_with_its_damage_colours() {
+    use super::part_cache::{EquipColour, GroupColour, PartKey, SourcePart, ViewWires};
+    use neuron_client::ui::immediate::Call;
+    let (mut ui, id) = open_on_view();
+    let mut view = ui
+        .widget::<HudTarget>(id)
+        .unwrap()
+        .view_object()
+        .cloned()
+        .unwrap();
+    let line = |key, parent| SourcePart {
+        key,
+        parent,
+        vertices: vec![Vector::ZERO, Vector::new(1.0, 0.0, 0.0)],
+        indices: vec![0, 1],
+    };
+    view.geometry.wires = Some(std::sync::Arc::new(ViewWires {
+        id: 7,
+        parts: vec![
+            line(PartKey::Part(0), None),
+            line(PartKey::Part(0xabc), Some(0)),
+            line(PartKey::Equip(0x22), None),
+        ],
+    }));
+    view.geometry.groups = vec![GroupColour {
+        sub_id: 5,
+        part_crc: 0xabc,
+        health: 0.6,
+    }];
+    view.geometry.equipment = vec![EquipColour {
+        sub_id: 0x22,
+        health: 1.0,
+        gun_active: Some(false),
+    }];
+    set_player_target(&mut ui, id, Some(Some(view)));
+    ui.update_all(FRAME);
+    let mut host = ImmHost::new();
+    ui.draw_all(&mut host);
+    let t = ui.widget::<HudTarget>(id).unwrap();
+    let eye = t.view_camera.clone().view_transform();
+    assert!(
+        host.log
+            .calls
+            .contains(&Call::PartLines(eye, Transform::IDENTITY, 6, 6))
+    );
+    let (vertices, indices) = &host.log.part_lines[0];
+    assert_eq!(indices, &[0, 1, 2, 3, 4, 5]);
+    let chrome = crate::hud::receiver::HUD_CHROME;
+    use super::part_cache::{chrome_argb, dim, pack_tag};
+    // The root in the dimmed chrome, the damaged group in its band's colour
+    // dimmed, the inactive gun in the chrome.
+    assert_eq!(vertices[0].1, pack_tag(dim(chrome_argb(chrome))));
+    assert_eq!(vertices[2].1, pack_tag(dim(0xff40_80ff)));
+    assert_eq!(vertices[4].1, pack_tag(chrome_argb(chrome)));
 }

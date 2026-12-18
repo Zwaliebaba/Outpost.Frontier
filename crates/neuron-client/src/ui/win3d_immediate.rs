@@ -184,6 +184,12 @@ pub trait Win3dPipeline: QuadDevice {
     /// `CopyIndices` into the pipeline's current buffers, both selected,
     /// one indexed triangle-list draw of all of them.
     fn draw_line_batch(&mut self, vertices: &[LineVertex], indices: &[u16]);
+    /// `PartCacheDraw`'s draw: the FVF 0x42 vertices locked in the vertex
+    /// buffer manager and one indexed line-list draw of them
+    /// (`DrawIndexedPrimitiveVb(D3DPT_LINELIST, ...)`).
+    fn draw_line_list(&mut self, vertices: &[LineVertex], indices: &[u16]) {
+        let _ = (vertices, indices);
+    }
 }
 
 /// `ScaleClampToByte`: times 255, truncated, then clamped.
@@ -989,6 +995,35 @@ impl<B: Backend> Win3dPipeline for FfPipeline<'_, B> {
         }
         let _ = self.device.draw_indexed(4, 0, count, start, index_count);
     }
+    fn draw_line_list(&mut self, vertices: &[LineVertex], indices: &[u16]) {
+        let (Ok(count), Ok(index_count)) =
+            (u32::try_from(vertices.len()), u32::try_from(indices.len()))
+        else {
+            return;
+        };
+        let buffers = &mut self.device.buffers;
+        let Ok((listing, lock)) = buffers.lock_vertex_memory(Fvf(0x42), count) else {
+            return;
+        };
+        let bytes: Vec<u8> = vertices.iter().flat_map(LineVertex::bytes).collect();
+        if buffers
+            .write_vb(listing.buffer, lock.offset, &bytes)
+            .is_err()
+            || buffers.unlock_vb(listing.buffer).is_err()
+        {
+            return;
+        }
+        let Ok(start) = buffers.copy_indices(IndexSource::Scratch, 0, indices) else {
+            return;
+        };
+        if buffers
+            .select_ib(Some(IndexSource::Scratch), listing.base_vertex)
+            .is_err()
+        {
+            return;
+        }
+        let _ = self.device.draw_indexed(2, 0, count, start, index_count);
+    }
 }
 
 /// One call a [`RecordingPipeline`] kept.
@@ -1013,6 +1048,7 @@ pub enum PipeCall {
     Draw(u32, Vec<Vertex>),
     DrawIndexed(u32, Vec<Vertex>, Vec<u16>),
     LineBatch(Vec<LineVertex>, Vec<u16>),
+    LineList(Vec<LineVertex>, Vec<u16>),
     Quads(Vec<TlVertex>, Vec<u16>),
 }
 
@@ -1042,6 +1078,7 @@ impl RecordingPipeline {
                     PipeCall::Draw(..)
                         | PipeCall::DrawIndexed(..)
                         | PipeCall::LineBatch(..)
+                        | PipeCall::LineList(..)
                         | PipeCall::Quads(..)
                 )
             })
@@ -1133,6 +1170,10 @@ impl Win3dPipeline for RecordingPipeline {
     fn draw_line_batch(&mut self, vertices: &[LineVertex], indices: &[u16]) {
         self.calls
             .push(PipeCall::LineBatch(vertices.to_vec(), indices.to_vec()));
+    }
+    fn draw_line_list(&mut self, vertices: &[LineVertex], indices: &[u16]) {
+        self.calls
+            .push(PipeCall::LineList(vertices.to_vec(), indices.to_vec()));
     }
 }
 
