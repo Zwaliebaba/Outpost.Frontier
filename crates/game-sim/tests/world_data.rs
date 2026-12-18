@@ -1579,7 +1579,8 @@ fn the_near_solar_pass_caps_and_deduplicates_the_scan_list() {
 /// The client's release in its delivery waits for the frame's physics
 /// (O64, `ClientObjDb_Reap`): the queued object keeps its body until
 /// `release_queued_held` runs for its system, which frees it; another
-/// system's run leaves it, and a handle not held is refused.
+/// system's run leaves it, and a handle not held is refused. A release
+/// queued before the reap's hand-over waits for it the same way.
 #[test]
 fn a_held_object_released_in_the_delivery_is_freed_after_the_physics() {
     let config = WorldConfig {
@@ -1617,6 +1618,22 @@ fn a_held_object_released_in_the_delivery_is_freed_after_the_physics() {
     );
     assert_eq!(world.held_handle(id), None);
     world.release_queued_held(system);
+
+    // A release queued before the reap's hand-over follows the object to
+    // its new handle and frees it after the physics too.
+    let early = fighter(&mut world, system, Vector::new(16000.0, 3000.0, -25000.0));
+    let early_id = world.get(early).expect("a fighter").simple.id;
+    world.hold_for_client(early);
+    world.destroy(early, 0);
+    assert!(world.release_held_after_physics(early));
+    world.reap();
+    let early_held = world
+        .held_handle(early_id)
+        .expect("handed over all the same");
+    assert!(world.body(early_held).is_some(), "with its body");
+    world.release_queued_held(system);
+    assert!(world.get(early_held).is_none(), "freed after the physics");
+    assert_eq!(world.held_handle(early_id), None);
 }
 
 /// Single player's hand-over of a destroyed object to the client (decision
