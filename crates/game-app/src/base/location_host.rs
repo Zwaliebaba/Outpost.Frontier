@@ -2128,6 +2128,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
                     root,
                     layer: prop.layer as i8,
+                    order: prop.order,
                     render: prop.render,
                     fog: lit.fog,
                     lighting: Some(lit.lighting),
@@ -2197,6 +2198,8 @@ impl LocationHost for ClientLocationHost<'_> {
                         list.push(neuron_client::engine::RoomCharacterDraw {
                             body,
                             lods: None,
+                            layer: character.layer.cast_signed(),
+                            order: character.order,
                             fog: false,
                             lighting: None,
                         });
@@ -2253,6 +2256,8 @@ impl LocationHost for ClientLocationHost<'_> {
                     list.push(neuron_client::engine::RoomCharacterDraw {
                         body,
                         lods: Some(lods),
+                        layer: character.layer.cast_signed(),
+                        order: character.order,
                         fog: lit.fog,
                         lighting: Some(lit.lighting),
                     });
