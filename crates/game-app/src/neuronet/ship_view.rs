@@ -12,10 +12,11 @@
 //! `Update` (the turn by `rot_speed` and the frame time, the hull
 //! re-centred on its long axis while no equipment is shown, the screen
 //! box), `HitTest` (the screen box) and `Draw` (the light rig, the camera
-//! in the screen box, the depth clear and the instance), and
-//! `LoadEquipment`'s models on the ship's hardpoints (`FEquipVisualSet`).
-//! The mountpoint markers, the selected instance, the ship trader's own
-//! loads and its drag remain (D1143).
+//! in the screen box, the depth clear and the instance),
+//! `LoadEquipment`'s models on the ship's hardpoints (`FEquipVisualSet`),
+//! and the mouse's drag (`DragRotate`, `SetDragYpr`, `SetObjectYpr`). The
+//! mountpoint markers and the player's ship's damaged parts remain
+//! (D1143); the selected instance is never seen (D1148).
 
 use neuron_client::engine::light::EngineLight;
 use neuron_client::render::ff::lights::LightData;
@@ -163,6 +164,10 @@ pub struct ShipViewControl {
     pub ambient: [u8; 3],
     /// `Lights`: the three directional lights.
     pub lights: [(u64, LightData); 3],
+    /// `DragLast`: the mouse's angles at the drag's last step.
+    pub drag_last: [f32; 3],
+    /// `DragYpr`: the angles the drag turns.
+    pub drag_ypr: [f32; 3],
 }
 
 impl Default for ShipViewControl {
@@ -196,6 +201,8 @@ impl Default for ShipViewControl {
             attach_pos: [0.0; 3],
             ambient: [0; 3],
             lights: light_rig(),
+            drag_last: [0.0; 3],
+            drag_ypr: [0.0; 3],
         }
     }
 }
@@ -255,6 +262,86 @@ impl ShipViewControl {
         self.selection = mount;
         self.view_flags = (self.view_flags & 0xcf) | if flag { 0x20 } else { 0 };
         self.sel_instance = -1;
+    }
+
+    /// `SetObjectYpr`: the angles and the orientation built from them.
+    pub fn set_object_ypr(&mut self, ypr: [f32; 3]) {
+        self.object_ypr = ypr;
+        self.object_orientation = ypr_orientation(ypr);
+    }
+
+    /// `SetDragYpr`.
+    pub fn set_drag_ypr(&mut self, ypr: [f32; 3]) {
+        self.drag_ypr = ypr;
+    }
+
+    /// `DragRotate(start)`: the mouse ray's point at 1000 projected by the
+    /// interface's camera; strictly inside the screen box, the mouse's two
+    /// angles in the box (yaw 90 to 270, pitch -180 to 0 from edge to
+    /// edge). A drag's start keeps them; a step adds their change to the
+    /// drag's angles (the yaw's mirrored while the pitch is past 180
+    /// either way), wraps yaw and pitch into [-360, 360] and makes them
+    /// the object's angles.
+    pub fn drag_rotate(&mut self, ui: &Ui, start: bool) {
+        let ray = ui.mouse_ray();
+        let world = Vector::new(
+            f(f64::from(ray.x) * 1000.0),
+            f(f64::from(ray.y) * 1000.0),
+            f(f64::from(ray.z) * 1000.0),
+        );
+        let (x, y) = ui
+            .camera
+            .project(world)
+            .map_or((0.0, 0.0), |(x, y, _)| (x, y));
+        let r = self.screen_rect;
+        let left = r[0] as f32;
+        let top = r[1] as f32;
+        let inside =
+            x > left && f64::from(r[2]) > f64::from(x) && y > top && f64::from(r[3]) > f64::from(y);
+        if !inside {
+            return;
+        }
+        let half_width = f(f64::from((r[2] - r[0]) as f32) * 0.5);
+        let half_height = f(f64::from((r[3] - r[1]) as f32) * 0.5);
+        let angles = [
+            f(180.0
+                - (f64::from(left) + f64::from(half_width) - f64::from(x))
+                    / f64::from(half_width.abs())
+                    * 90.0),
+            f(-90.0
+                - (f64::from(top) + f64::from(half_height) - f64::from(y))
+                    / f64::from(half_height.abs())
+                    * 90.0),
+            0.0,
+        ];
+        if start {
+            self.drag_last = angles;
+            return;
+        }
+        let mut delta0 = f(f64::from(angles[0]) - f64::from(self.drag_last[0]));
+        let delta1 = f(f64::from(angles[1]) - f64::from(self.drag_last[1]));
+        let delta2 = -self.drag_last[2];
+        if self.drag_ypr[1] > 180.0 || self.drag_ypr[1] < -180.0 {
+            delta0 = -delta0;
+        }
+        let add = |a: f32, b: f32| f(f64::from(a) + f64::from(b));
+        self.drag_ypr = [
+            add(delta0, self.drag_ypr[0]),
+            add(delta1, self.drag_ypr[1]),
+            add(delta2, self.drag_ypr[2]),
+        ];
+        self.drag_last = angles;
+        for angle in self.drag_ypr.iter_mut().take(2) {
+            let mut value = *angle;
+            while f64::from(value) < -360.0 {
+                value = add(value, 360.0);
+            }
+            while f64::from(value) > 360.0 {
+                value = add(value, -360.0);
+            }
+            *angle = value;
+        }
+        self.set_object_ypr(self.drag_ypr);
     }
 
     /// `Reset`'s part the draw reads: no instance (the hardpoints and the
@@ -865,6 +952,52 @@ mod tests {
         view.view_offset = [-5.0, 0.0, -1.0];
         view.compute_screen_rect(&ui, Vector::ZERO);
         assert_eq!(view.screen_rect, [0; 4]);
+    }
+
+    /// `DragRotate`: the start keeps the mouse's angles (yaw 180 and pitch
+    /// -90 at the box's centre); a step to the box's right quarter turns
+    /// the yaw by 45 degrees, wrapped into [-360, 360], and makes the drag's
+    /// angles the object's; outside the box nothing changes.
+    #[test]
+    fn a_drag_turns_the_ship_by_the_mouse_s_angles() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut view = ShipViewControl {
+            view_offset: [0.0, 0.0, -1.0],
+            view_size: [0.13, -0.147, 0.0],
+            ..ShipViewControl::default()
+        };
+        view.compute_screen_rect(&ui, Vector::ZERO);
+        let r = view.screen_rect;
+        let (cx, cy) = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+        view.set_drag_ypr([350.0, -71.6442, 0.0]);
+        ui.set_mouse_ray(ui.camera.mouse_ray(cx, cy));
+        view.drag_rotate(&ui, true);
+        assert!(
+            (view.drag_last[0] - 180.0).abs() < 2.0,
+            "{:?}",
+            view.drag_last
+        );
+        assert!(
+            (view.drag_last[1] + 90.0).abs() < 2.0,
+            "{:?}",
+            view.drag_last
+        );
+        assert_eq!(
+            view.drag_ypr,
+            [350.0, -71.6442, 0.0],
+            "a start turns nothing"
+        );
+        let quarter = (r[2] - r[0]) / 4;
+        ui.set_mouse_ray(ui.camera.mouse_ray(cx + quarter, cy));
+        view.drag_rotate(&ui, false);
+        let yaw = view.drag_ypr[0];
+        assert!((yaw - 35.0).abs() < 2.0, "350 + 45 wrapped: {yaw}");
+        assert_eq!(view.object_ypr, view.drag_ypr);
+        assert_eq!(view.object_orientation, ypr_orientation(view.drag_ypr));
+        let before = view.drag_ypr;
+        ui.set_mouse_ray(ui.camera.mouse_ray(r[0] - 2, cy));
+        view.drag_rotate(&ui, false);
+        assert_eq!(view.drag_ypr, before, "outside the box");
     }
 
     /// `PlaceCamera` without an instance places nothing (the data test,

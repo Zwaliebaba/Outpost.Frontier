@@ -96,6 +96,12 @@ pub struct ShipRow {
     pub min_rep: f32,
     /// `IdsInfo1..3`: the three info panes.
     pub info_ids: [i32; 3],
+    /// The hull's ship archetype (`HullGoodId`'s `ShipArchId`), 0 without
+    /// one.
+    pub ship_arch_id: u32,
+    /// The package's addons (`AddonLow`) as the view's items: each one's
+    /// archetype and hardpoint.
+    pub addons: Vec<(u32, Option<Vec<u8>>)>,
 }
 
 /// The player's current ship.
@@ -109,7 +115,15 @@ pub struct CurrentShip {
     /// `NnShipResaleValue(arch, 1)`.
     pub resale: i32,
     pub info_ids: [i32; 3],
+    /// The ship archetype (`GetPlayerShipArchetype`).
+    pub ship_arch_id: u32,
+    /// The player's equipment (`GetPlayerEquipDescList`) as the view's
+    /// items: each one's archetype and hardpoint.
+    pub equipment: Vec<(u32, Option<Vec<u8>>)>,
 }
+
+/// The view's items: each one's archetype and hardpoint.
+pub type ViewItems = Vec<(u32, Option<Vec<u8>>)>;
 
 /// What the window reads (the reference's globals and the market).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,6 +148,29 @@ pub struct ShipTraderInput {
     pub base_feeling: f32,
     /// `GetClientCurrentBaseStridName`, 0 for none.
     pub base_name_ids: i32,
+    /// The view's models of the rows' and the current ship's archetypes
+    /// (`LoadShip`), by archetype; the client loads them
+    /// ([`ShipTraderInput::ship_arch_ids`]).
+    pub models: std::collections::BTreeMap<u32, std::rc::Rc<super::ship_hardpoints::ShipModel>>,
+}
+
+impl ShipTraderInput {
+    /// The ship archetypes the view can show: the rows' hulls and the
+    /// current ship's.
+    #[must_use]
+    pub fn ship_arch_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .rows
+            .iter()
+            .take(ROWS)
+            .map(|r| r.ship_arch_id)
+            .chain(self.current_ship.as_ref().map(|c| c.ship_arch_id))
+            .filter(|&a| a != 0)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
 }
 
 /// The client market's ships (`ClientMarketCollectCategory(market, .., 3)`
@@ -172,6 +209,15 @@ pub fn market_ship_rows(data: &GameData, market: &ClientMarket) -> Vec<ShipRow> 
             };
             row.ids_name = ship.eq_obj.root.ids_name;
             row.info_ids = [ship.ids_info1, ship.ids_info2, ship.ids_info3];
+            row.ship_arch_id = hull.ship_arch_id;
+            row.addons = package
+                .addon_low
+                .iter()
+                .map(|a| {
+                    let item = crate::base::equip_visuals::LoadoutItem::from_desc(a, data);
+                    (a.arch_id, item.hardpoint)
+                })
+                .collect();
             let mut price = trunc_to_i32(f64::from(client_market::price(market, hull.id)));
             for addon in &package.addon_low {
                 let good = data.goods.arch_to_good(addon.arch_id);
@@ -226,6 +272,8 @@ pub fn ship_trader_input(
                 .map(|g| data.strings.get(g.item_icon).to_vec()),
             resale: inventory.ship_trade_in,
             info_ids: [ship.ids_info1, ship.ids_info2, ship.ids_info3],
+            ship_arch_id: arch,
+            equipment: super::inventory::equipment_items(&inventory.loadout),
         });
     let loadout = market.map_or(0, |m| {
         super::inventory::loadout_resale_value(&inventory.loadout, &[], m)
@@ -243,6 +291,7 @@ pub fn ship_trader_input(
         single_player: inventory.single_player,
         base_feeling: inventory.base_feeling,
         base_name_ids: inventory.base_name_ids,
+        models: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1006,8 +1055,24 @@ impl NnShipTrader {
         }
     }
 
+    /// `ShipView->LoadShip(ship, true, false)` and `LoadEquipment(items)`:
+    /// the archetype's model and the items on its hardpoints; nothing for
+    /// an archetype without a model.
+    fn load_view(&self, ui: &mut Ui, arch: u32, items: &[(u32, Option<Vec<u8>>)]) {
+        let (Some(id), Some(model)) = (self.ship_view, self.input.models.get(&arch).cloned())
+        else {
+            return;
+        };
+        ui.with_widget(id, (), |w, ui| {
+            if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
+                view.load_ship(ui, arch, &model.mesh, &model.materials, true);
+                view.load_equipment_models(ui, items, &model.attachments);
+                view.equipment_shown = true;
+            }
+        });
+    }
+
     /// `NN_ShipTrader::SelectRow` (`row` 0..2, or -2 for the current ship).
-    /// The ship and its equipment in the 3D view are D1143's.
     pub fn select_row(&mut self, ui: &mut Ui, row: i32) {
         self.selected = row;
         for index in 0..self.row_count {
@@ -1039,9 +1104,17 @@ impl NnShipTrader {
         hide(ui, self.welcome_line, true);
         hide(ui, self.welcome_help, true);
         let mut info = [0; 3];
+        // The ship in the view (`LoadShip(ship, true, false)`) with the
+        // package's addons or the player's equipment (`LoadEquipment`).
+        let mut shown: Option<(u32, ViewItems)> = None;
         if self.selected != -2 {
             let r = usize::try_from(row).unwrap_or(0).min(ROWS - 1);
             if self.row_packages[r] {
+                shown = self
+                    .input
+                    .rows
+                    .get(r)
+                    .map(|s| (s.ship_arch_id, s.addons.clone()));
                 let name = self.row_name_ids[r].cast_unsigned() as usize;
                 prop(ui, self.view_name, Property::Other(0x1e, name, 0));
                 let class = CLASS_IDS[self.row_ship_classes[r] as usize & 3];
@@ -1065,6 +1138,10 @@ impl NnShipTrader {
                 Property::Other(0x1e, class as usize, 0),
             );
             info = ship.info_ids;
+            shown = Some((ship.ship_arch_id, ship.equipment.clone()));
+        }
+        if let Some((arch, items)) = shown {
+            self.load_view(ui, arch, &items);
         }
         Self::fill_pane(ui, self.info_facts, info[0], true);
         Self::fill_pane(ui, self.info_stats, info[1], false);
@@ -1074,7 +1151,9 @@ impl NnShipTrader {
             .ship_view
             .and_then(|v| ui.widget_mut::<ShipViewControl>(v))
         {
-            view.object_ypr = [162.581, -71.6442, 0.0];
+            let ypr = [162.581, -71.6442, 0.0];
+            view.set_object_ypr(ypr);
+            view.set_drag_ypr(ypr);
         }
         let (status, level, price) = self.status_of(self.selected);
         let refuse = |ui: &mut Ui, this: &Self| {
@@ -1279,10 +1358,33 @@ impl Widget for NnShipTrader {
     }
     /// `NN_ShipTrader::Draw` (`nn_ship_trader.cpp:604`): the layers and the
     /// columns, `WinControl::Draw` (:628): the background mesh `Create` set
-    /// (:132), then the children; the view's drag after it is D1143's.
+    /// (:132), then the children; then the view's drag (:631): with the
+    /// mouse over the view, a held button (`GetClientMouseButtons() & 3`)
+    /// turns the ship (`DragRotate`), the first frame starting the drag;
+    /// otherwise the next drag starts afresh.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         self.draw_state(ui, id);
         base::draw(ui, id, &self.control, host);
+        let Some(view_id) = self.ship_view else {
+            return;
+        };
+        let ray = ui.mouse_ray();
+        let start = self.drag_start;
+        let mut over = false;
+        let buttons = ui.services.mouse_buttons();
+        ui.with_widget(view_id, (), |w, ui| {
+            if w.hit_test(ui, view_id, ray) {
+                over = true;
+                if buttons & 3 != 0
+                    && let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>()
+                {
+                    view.drag_rotate(ui, start);
+                }
+            }
+        });
+        if over {
+            self.drag_start = buttons & 3 == 0;
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

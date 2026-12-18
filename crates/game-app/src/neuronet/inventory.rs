@@ -582,7 +582,7 @@ fn add_equipment_row(rows: &mut Vec<LoadoutRow>, row: LoadoutRow) {
 
 /// The list's items as `FEquipVisualSet::AttachAll` reads them: each
 /// archetype and its hardpoint (`None` in the cargo bay).
-fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
+pub(crate) fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
     loadout
         .iter()
         .map(|row| (row.view.arch_id, row.hardpoint.clone()))
