@@ -629,7 +629,12 @@ fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
         objects.find(taken.0, 0).is_none(),
         "taken out of the records"
     );
-    assert!(world.held_handle(taken.0).is_none(), "and the world's hold");
+    assert!(
+        world.held_handle(taken.0).is_some(),
+        "the world's hold stays for the frame's physics"
+    );
+    world.release_queued_held(system);
+    assert!(world.held_handle(taken.0).is_none(), "and goes after it");
 
     destruction.die(
         Death {
@@ -646,6 +651,12 @@ fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
         world.reap();
     }
     assert!(objects.find(shot.0, 0).is_none(), "the shot crate is done");
+    assert!(
+        world.held_handle(shot.0).is_some(),
+        "its held object waits for the frame's physics"
+    );
+    world.release_queued_held(system);
+    assert!(world.held_handle(shot.0).is_none(), "and is freed after it");
 }
 
 /// A container of `crate_arch` (boron) at `at`.
