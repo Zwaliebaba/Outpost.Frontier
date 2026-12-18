@@ -338,6 +338,20 @@ fn the_ship_views_items_hang_on_the_ships_hardpoints() {
         "{attached} of {} items attached, {joined} joined",
         items.len()
     );
+    // The rest are not the port's misses: `AttachAll` passes over the
+    // internal items (6: the cargo bay and the internal equipment), and
+    // `Attach` over the hardpoint items without a good (8: the lights and
+    // contrails, which `find_by_archetype` does not find).
+    let internal = items.iter().filter(|(_, hp)| hp.is_none()).count();
+    let no_good = items
+        .iter()
+        .filter(|(arch, hp)| hp.is_some() && data.goods.find_by_archetype(*arch).is_none())
+        .count();
+    assert_eq!(
+        (internal, no_good, attached),
+        (6, 8, 4),
+        "internal, without a good, attached"
+    );
     assert!(expected > 0, "the loadout has items the ship shows");
     assert_eq!(attached, expected, "one model per shown hardpoint");
     assert_eq!(joined, attached, "each model in the ship's tree");
