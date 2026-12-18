@@ -1902,7 +1902,7 @@ impl LocationHost for ClientLocationHost<'_> {
         // `OracleOnRoomLighting`'s lines, each with its object's layer:
         // `RoomControlDraw` lights the objects in its layer walk, so they
         // are written in that order below.
-        let mut room_notes: Vec<(u8, String)> = Vec::new();
+        let mut room_notes: Vec<(u8, u64, String)> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
             if flares_on {
@@ -1956,7 +1956,11 @@ impl LocationHost for ClientLocationHost<'_> {
                 .iter()
                 .zip(shown)
                 .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
-            for (prop, shown, shadow, flares) in props.chain(ships).chain(script) {
+            // `G_RoomObjects`' order across the kinds: the engine's stable
+            // sort on the layer keeps it within each layer.
+            let mut objects: Vec<_> = props.chain(ships).chain(script).collect();
+            objects.sort_by_key(|(prop, _, _, _)| prop.order);
+            for (prop, shown, shadow, flares) in objects {
                 let Some(root) = prop.instance() else {
                     continue;
                 };
@@ -1971,6 +1975,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
                     room_notes.push((
                         prop.layer,
+                        prop.order,
                         room_object_light_line(
                             frame,
                             &RoomLightNote {
@@ -2086,6 +2091,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
                         room_notes.push((
                             character.layer,
+                            character.order,
                             room_object_light_line(
                                 frame,
                                 &RoomLightNote {
@@ -3117,14 +3123,14 @@ fn room_nickname(game: &GameData, base: u32, room: u32) -> Vec<u8> {
 }
 
 /// `RoomControlDraw`'s layer walk over `objects`, each with its layer byte
-/// and in `G_RoomObjects`' order: the layers in signed order (the
-/// `std::set<signed char>`), so a background layer (128 to 255) comes
-/// before layer 0, and each layer's objects in their list order. The
-/// engine draws the room's props in the same order (its stable sort on
-/// the signed layer).
-fn layer_walk<T>(mut objects: Vec<(u8, T)>) -> impl Iterator<Item = T> {
-    objects.sort_by_key(|&(layer, _)| layer.cast_signed());
-    objects.into_iter().map(|(_, object)| object)
+/// and its place in `G_RoomObjects` (the order it was made in, across
+/// props, ships, script props and characters): the layers in signed order
+/// (the `std::set<signed char>`), so a background layer (128 to 255) comes
+/// before layer 0, and each layer's objects in the list's order. The
+/// engine draws the room's props in the same order.
+fn layer_walk<T>(mut objects: Vec<(u8, u64, T)>) -> impl Iterator<Item = T> {
+    objects.sort_by_key(|&(layer, order, _)| (layer.cast_signed(), order));
+    objects.into_iter().map(|(_, _, object)| object)
 }
 
 /// `OracleOnScriptSpawn`'s records of the sequence `id`'s current script,
@@ -3153,18 +3159,22 @@ mod tests {
     use super::*;
 
     /// `RoomControlDraw` walks the signed layers in order and each layer's
-    /// objects in list order: e1's room at f30 lights its layers 156, 176
-    /// and 236 (−100, −80, −20) before its layer-0 objects.
+    /// objects in `G_RoomObjects`' order across the kinds: e1's room at
+    /// f30 lights its layers 156, 176 and 236 (−100, −80, −20) before its
+    /// layer-0 objects; ng1 f2518's characters, made before the layer's
+    /// later props, light before them, and la1 f221's script prop before
+    /// the room's props made after it (run 50193273303).
     #[test]
     fn the_room_pass_walks_the_signed_layers_in_order() {
         let objects = vec![
-            (0, "prop a"),
-            (0, "prop b"),
-            (236, "far"),
-            (156, "sky"),
-            (2, "front"),
-            (176, "back"),
-            (0, "character"),
+            (0, 4, "prop a"),
+            (0, 6, "prop b"),
+            (236, 2, "far"),
+            (156, 0, "sky"),
+            (2, 3, "front"),
+            (176, 1, "back"),
+            (0, 5, "character"),
+            (0, 7, "script prop"),
         ];
         assert_eq!(
             layer_walk(objects).collect::<Vec<_>>(),
@@ -3173,8 +3183,9 @@ mod tests {
                 "back",
                 "far",
                 "prop a",
-                "prop b",
                 "character",
+                "prop b",
+                "script prop",
                 "front"
             ]
         );
