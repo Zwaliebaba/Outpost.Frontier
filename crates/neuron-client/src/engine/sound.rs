@@ -562,6 +562,7 @@ impl<B: Backend + 'static> Engine<B> {
             deform: &mut self.deform,
             deform_host: &mut self.deform_host,
             deformables: &self.deformables,
+            flashlight_textures: &mut self.flashlight_textures,
         };
         f(ui, client, env, instances)
     }

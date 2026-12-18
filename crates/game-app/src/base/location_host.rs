@@ -1660,6 +1660,16 @@ impl LocationHost for ClientLocationHost<'_> {
     fn base_changed(&mut self, base: u32, location: u32) {
         self.base_change = Some(BaseChange { base, location });
     }
+    fn load_flashlight_textures(&mut self) {
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.load_flashlight_textures();
+        }
+    }
+    fn release_flashlight_textures(&mut self) {
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.release_flashlight_textures();
+        }
+    }
     fn screen_room(&mut self, location: u32) {
         if let Some(script) = self.oracle.as_deref_mut() {
             script.note_screen("room", location);
@@ -1787,6 +1797,10 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map_or(1, |ui| ui.services.game_option(id))
         };
         let lighting = option(room_lights::OPT_LIGHTING) != 0;
+        // `RoomControlDraw`'s flashlight flares: `[EFFECTS]` on and
+        // `FLASHLIGHTS` above 0.
+        let flares_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) > 0;
         // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
         // `shadow_glare` slider (the room's shadow light below).
         let shadows_option = option(room_lights::OPT_SHADOWS) != 0;
@@ -1857,6 +1871,7 @@ impl LocationHost for ClientLocationHost<'_> {
             objects: Vec::new(),
             fog: fog_state.apply(),
             characters: Some(Vec::new()),
+            flashlights: Vec::new(),
         };
         // `RoomControlDrawObject`'s glare asks the slider alone.
         let glare_slider = self
@@ -1881,6 +1896,13 @@ impl LocationHost for ClientLocationHost<'_> {
         let mut room_notes: Vec<(u8, u64, String)> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            if flares_on {
+                scene.flashlights = runtime
+                    .flashlights
+                    .iter()
+                    .map(crate::flash_light::FlashLight::flare)
+                    .collect();
+            }
             let oracle_view = oracle_frame.map(|_| {
                 use neuron_client::render::appearance::Camera as _;
                 neuron_core::math::Transform::from_words(runtime.camera.view_transform())

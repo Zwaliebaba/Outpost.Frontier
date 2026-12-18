@@ -104,6 +104,24 @@ impl FlashLight {
     /// `Update(delta)`: the phase advanced by `delta` times the rate and
     /// wrapped into [0, 1), then both colours from the blink level (a
     /// triangle over the lit fraction, 0 after it). Without a rate both
+    /// What `DrawShine` and `DrawBulb` read: the position, the frame's third
+    /// axis, the glow and blend colours, the sizes and the flare cone.
+    #[must_use]
+    pub fn flare(&self) -> neuron_client::engine::RoomFlare {
+        let m = self.orient.m;
+        let v = |c: Vector| [c.x, c.y, c.z];
+        neuron_client::engine::RoomFlare {
+            pos: v(self.pos),
+            axis: [m[0][2], m[1][2], m[2][2]],
+            glow: v(self.glow_color),
+            blend: v(self.blend_color),
+            glow_size: self.glow_size,
+            bulb_size: self.bulb_size,
+            cone_outer: self.flare_cone_outer,
+            cone_inner: self.flare_cone_inner,
+        }
+    }
+
     /// colours are `color`.
     pub fn update(&mut self, delta: f32) {
         self.blend_color = self.color;
@@ -170,5 +188,24 @@ mod tests {
         assert_eq!(l.glow_color.x, 0.0, "dark after the lit part");
         l.update(0.5);
         assert!(l.phase < 1.0 && l.phase >= 0.0, "wrapped");
+    }
+
+    #[test]
+    fn the_flare_reads_the_frames_third_axis_and_the_glow() {
+        let mut l = FlashLight::new(WHITE, Vector::ZERO, 1.0, 0.0, 0.5, 0.5, 2.0);
+        l.pos = Vector {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        l.orient.m[0][2] = 0.5;
+        l.orient.m[2][2] = 0.25;
+        l.flare_cone_outer = 0.75;
+        l.update(0.125);
+        let f = l.flare();
+        assert_eq!(f.pos, [1.0, 2.0, 3.0]);
+        assert_eq!(f.axis, [0.5, 0.0, 0.25]);
+        assert_eq!(f.glow, [l.glow_color.x, l.glow_color.y, l.glow_color.z]);
+        assert_eq!((f.glow_size, f.bulb_size, f.cone_outer), (2.0, 0.5, 0.75));
     }
 }

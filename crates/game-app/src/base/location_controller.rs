@@ -173,6 +173,10 @@ pub trait LocationHost {
     /// `SetPlayerFactionScratch` (with the location) and
     /// `SetGameflowLocationBase`.
     fn base_changed(&mut self, base: u32, location: u32);
+    /// `LoadFlashlightTextures` and `ReleaseFlashlightTextures`: the rooms'
+    /// flashlight textures held for the base's stay.
+    fn load_flashlight_textures(&mut self) {}
+    fn release_flashlight_textures(&mut self) {}
     /// `OracleNoteScreen("room", location)` at the start of a change.
     fn screen_room(&mut self, location: u32);
     /// `EnterGameflowBase`'s `SetFadeImmediate(1)` and
