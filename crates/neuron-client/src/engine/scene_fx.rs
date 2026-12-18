@@ -242,7 +242,9 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
     /// with the depth test on, `ZFUNC` 4 (less or equal) and no depth
     /// write, each vertex's `z` its depth in the buffer (FVF 0x1c4's
     /// pre-transformed `Z`), so a hull drawn in front hides it. The
-    /// projection's depth range is 0..2, which passes `z` through.
+    /// projection's depth range is `(0, -2)`, which through the modelview's
+    /// z flip passes `z` through as the clip depth (`(0, 2)` would give
+    /// `-z`, outside the depth range).
     pub fn draw_depth_tested_screen_batches(&mut self, batches: &[ScreenBatch]) -> usize {
         self.draw_screen_pass(batches, true)
     }
@@ -270,7 +272,7 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
             layer.set_depth_func(&mut pipe, 4);
             layer.set_depth_write(&mut pipe, 0);
             layer.enable(&mut pipe, capability::DEPTH_TEST);
-            layer.set_projection(&mut pipe, [l, r, b, t, 0.0, 2.0]);
+            layer.set_projection(&mut pipe, [l, r, b, t, 0.0, -2.0]);
         } else {
             layer.disable(&mut pipe, capability::DEPTH_TEST);
             layer.set_projection(&mut pipe, [l, r, b, t, -1.0, 0.0]);
