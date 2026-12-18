@@ -2152,16 +2152,82 @@ impl World {
             pin_mass_center: pin,
         });
         world.set_client_class(body, ObjectKind::Object.class());
-        world.set_collision_state(body, owner_collides);
         if let Some(o) = self.objects.get_mut(piece) {
             o.physical.body = Some(body);
             o.physical.mass_center = mass_center;
             o.physical.ledge_parts = ledge_parts;
         }
+        // `PhySys_LinkAllDirectChildren(New, New)`: the other objects
+        // under the instance (a damage cap on one of its hardpoints) join
+        // the piece's core, which takes their core's limit with them.
+        self.link_all_direct_children(piece, piece);
+        if let Some(world) = self.physics.world_mut(system) {
+            world.set_collision_state(body, owner_collides);
+        }
         self.refresh_parts(piece);
         self.refresh_parts(owner);
         self.add_to_velocity(piece, velocity);
         Some(piece)
+    }
+
+    /// `PhySys_LinkAllDirectChildren(new_parent, container)`
+    /// (`Common/common_physys_build.cpp:552-574`): the direct children of
+    /// the container's instance, each linked onto `new_parent` unless it is
+    /// the container's own (or nobody's), then `PhySys_ReparentSubtree`
+    /// below it.
+    fn link_all_direct_children(&mut self, new_parent: ObjHandle, container: ObjHandle) {
+        let Some(root) = self.objects.get(container).and_then(|o| o.engine.instance) else {
+            return;
+        };
+        self.reparent_subtree(root, new_parent, container);
+    }
+
+    /// `PhySys_ReparentSubtree(instance, new_parent, prev_ref)`
+    /// (`Common/common_physys_build.cpp:525-546`): every child of the
+    /// instance that belongs to another object than `prev_ref` is linked
+    /// onto `new_parent` and becomes the reference for its own subtree;
+    /// any other child is descended into with the reference unchanged.
+    fn reparent_subtree(
+        &mut self,
+        instance: InstanceId,
+        new_parent: ObjHandle,
+        prev_ref: ObjHandle,
+    ) {
+        let mut children = Vec::new();
+        let mut cursor = None;
+        while let Some(c) = self.scene.related_instance(Some(instance), 1, cursor) {
+            children.push(c);
+            cursor = Some(c);
+        }
+        for child in children {
+            match self.instances.get(&child).copied() {
+                Some(object) if object != prev_ref => {
+                    self.link_bodies(new_parent, object);
+                    self.reparent_subtree(child, new_parent, object);
+                }
+                _ => self.reparent_subtree(child, new_parent, prev_ref),
+            }
+        }
+    }
+
+    /// `PhySys_LinkBodies(parent, child)` (`Common/common_physys_build.cpp:
+    /// 464-481`): with both bodies, the child takes the parent's collision
+    /// group name and joins its core (`IVP_Merge_Object_Into_Core`), and its
+    /// control mode becomes 2.
+    fn link_bodies(&mut self, parent: ObjHandle, child: ObjHandle) {
+        let (Some((system, parent_body)), Some((_, child_body))) =
+            (self.body(parent), self.body(child))
+        else {
+            return;
+        };
+        if let Some(world) = self.physics.world_mut(system) {
+            let group = world.collision_group(parent_body);
+            world.set_collision_group(child_body, &group);
+            world.attach(parent_body, child_body);
+        }
+        if let Some(o) = self.objects.get_mut(child) {
+            o.physical.control_mode = 2;
+        }
     }
 
     /// `CAttachedEquip::Disconnect` for a destroyed item on a server
