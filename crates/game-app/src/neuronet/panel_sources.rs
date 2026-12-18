@@ -411,22 +411,18 @@ impl PanelSources {
         inventory.max_player_ammo = data.map_or(0, |d| d.constants.general.max_player_ammo);
         inventory.rank_level = player.map_or(0, |p| p.rank_level);
         inventory.base_feeling = self.base_feeling(frame, system);
-        let ship = data.and_then(|d| d.archetypes.ships.get(&inventory.ship_arch_id));
-        inventory.hold_size = ship.map_or(0.0, |s| s.hold_size);
-        inventory.packed_limits = ship.map(|s| (s.nanobot_limit, s.shield_battery_limit));
         let records = player.map_or(&[][..], |p| &p.equipment[..]);
-        inventory.cargo_used = data.map_or(0.0, |d| cargo_space_occupied(d, records));
-        inventory.carried = data.map_or_else(Default::default, |d| carried_counts(d, records));
-        let market = frame.market;
-        inventory.loadout = data.map_or_else(Vec::new, |d| loadout_rows(d, records, market));
-        inventory.ammo_views = data.map_or_else(Default::default, |d| {
-            inventory
-                .loadout
-                .iter()
-                .filter_map(|r| r.ammo)
-                .map(|ammo| (ammo, super::market::item_view(d, ammo, market)))
-                .collect()
-        });
+        match data {
+            Some(d) => fill_ship_rows(inventory, d, records, frame.market),
+            None => {
+                inventory.hold_size = 0.0;
+                inventory.packed_limits = None;
+                inventory.cargo_used = 0.0;
+                inventory.carried = Default::default();
+                inventory.loadout = Vec::new();
+                inventory.ammo_views = Default::default();
+            }
+        }
         if let Some(model) = frame.ship_model
             && !Rc::ptr_eq(model, &inventory.ship_model)
         {
@@ -848,6 +844,34 @@ fn zone_at(
 /// `EquipDescList::get_cargo_space_occupied` over the player's records:
 /// each cargo-bay line's count times its archetype's volume (0 for an
 /// unknown one, D116), added to a float total stored after each line.
+/// The player's ship's part of an inventory's input, from the ship's
+/// archetype (`inventory.ship_arch_id`) and its equipment records
+/// (`G_PlayerEquipDescList`): the hold's size and packed limits, the space
+/// its cargo takes, the carried counts, the loadout rows
+/// (`RefreshItemList`'s hardpoint, loadout and missing-ammo rows) and their
+/// ammunition's views. The NeuroNet inventory's and the cargo scanner's
+/// (`NnScanner::Create` runs `NnInventory::Create`, which lists the
+/// player's ship before the commodity filter hides those rows).
+pub(crate) fn fill_ship_rows(
+    inventory: &mut super::inventory::InventoryInput,
+    data: &game_sim::data::config::GameData,
+    records: &[game_sim::protocol::records::EquipRecord],
+    market: Option<&crate::base::market::ClientMarket>,
+) {
+    let ship = data.archetypes.ships.get(&inventory.ship_arch_id);
+    inventory.hold_size = ship.map_or(0.0, |s| s.hold_size);
+    inventory.packed_limits = ship.map(|s| (s.nanobot_limit, s.shield_battery_limit));
+    inventory.cargo_used = cargo_space_occupied(data, records);
+    inventory.carried = carried_counts(data, records);
+    inventory.loadout = loadout_rows(data, records, market);
+    inventory.ammo_views = inventory
+        .loadout
+        .iter()
+        .filter_map(|r| r.ammo)
+        .map(|ammo| (ammo, super::market::item_view(data, ammo, market)))
+        .collect();
+}
+
 fn cargo_space_occupied(
     data: &game_sim::data::config::GameData,
     records: &[game_sim::protocol::records::EquipRecord],

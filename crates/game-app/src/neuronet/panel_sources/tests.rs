@@ -806,3 +806,59 @@ fn the_navmap_places_the_player_and_the_route_records() {
     sources.fill(&space(None), &mut inputs);
     assert_eq!(inputs.navmap.place.last_position, pose.0);
 }
+
+/// `fill_ship_rows`, which the NeuroNet inventory and the cargo scanner
+/// share (`NnScanner::Create` runs `NnInventory::Create`): the player's
+/// equipment records become the loadout rows in record order, with their
+/// ids, counts, equip state and hardpoints, and the ship archetype's hold
+/// gives the hold size. Without it the scanner's list had placeholder rows
+/// where the C++ lists the player's guns, empty mounts and dropper (port-n1).
+#[test]
+fn the_ship_rows_come_from_the_players_equipment() {
+    use game_sim::protocol::records::EquipRecord;
+    let data = GameData::default();
+    let record = |id: u16, arch_id: u32, count: i32, hardpoint: &[u8]| EquipRecord {
+        count,
+        health: 1.0,
+        arch_id,
+        id,
+        equipped: u8::from(!hardpoint.is_empty()),
+        field_0f: 0,
+        hardpoint: if hardpoint.is_empty() {
+            Vec::new()
+        } else {
+            [hardpoint, b"\0"].concat()
+        },
+    };
+    let records = [
+        record(3, 30, 1, b"HpWeapon01"),
+        record(4, 30, 1, b"HpWeapon02"),
+        record(9, 31, 5, b""),
+    ];
+    let mut inventory = crate::neuronet::inventory::InventoryInput::default();
+    super::fill_ship_rows(&mut inventory, &data, &records, None);
+    let got: Vec<(u16, u32, i32, bool, Option<Vec<u8>>)> = inventory
+        .loadout
+        .iter()
+        .map(|r| {
+            (
+                r.id,
+                r.view.arch_id,
+                r.count,
+                r.equipped,
+                r.hardpoint.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (3, 30, 1, true, Some(b"HpWeapon01".to_vec())),
+            (4, 30, 1, true, Some(b"HpWeapon02".to_vec())),
+            (9, 31, 5, false, None),
+        ]
+    );
+    // No ship archetype in the data: no hold.
+    assert_eq!(inventory.hold_size, 0.0);
+    assert_eq!(inventory.packed_limits, None);
+}

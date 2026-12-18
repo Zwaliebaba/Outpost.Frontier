@@ -1196,13 +1196,21 @@ pub fn apply_panel_commands(
             common_client(&mut out, scanned.message);
             if let Some((cargo, archetype)) = scanned.cargo {
                 // Out of a base.
-                let inventory = crate::neuronet::inventory::InventoryInput {
+                // `NnInventory::Create` lists the player's ship (its loadout
+                // rows, which the commodity filter then hides).
+                let mut inventory = crate::neuronet::inventory::InventoryInput {
                     credits: credits.cast_signed(),
                     ship_arch_id: ship_arch,
                     single_player,
                     max_player_ammo: world.data().constants.general.max_player_ammo,
                     ..Default::default()
                 };
+                crate::neuronet::panel_sources::fill_ship_rows(
+                    &mut inventory,
+                    world.data(),
+                    equipment,
+                    None,
+                );
                 let input = crate::neuronet::scanner::scanner_input(
                     world.data(),
                     inventory,
