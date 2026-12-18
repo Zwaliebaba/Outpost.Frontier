@@ -2349,6 +2349,7 @@ impl RequestParts<'_> {
                 voices: &mut *self.nn_voice_requests,
                 toggles: &mut *self.status_toggles,
                 hud_request: &mut player.hud_request,
+                panel_inputs: Some(self.panel_inputs),
             },
         );
         for message in messages {
@@ -3410,6 +3411,256 @@ impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// `OracleFrameTick`, or with `resume` its going on after a modal
+    /// loop a line raised has returned.
+    #[allow(clippy::too_many_lines)]
+    fn oracle_tick(&mut self, mut space: Option<&mut space_state::SpaceApp>, resume: bool) {
+        if let Some(ui) = self.interface.ui() {
+            self.core.sync_bar(ui);
+        }
+        refresh_pause_gates(self);
+        let core = &mut self.core;
+        if !resume {
+            core.frame += 1;
+        }
+        // What the script manager's face reads when a command reaches it.
+        core.publish_script_events();
+        let Some(run) = core.oracle.as_mut() else {
+            return;
+        };
+        if !resume {
+            // PT46: the mission records the server made after the last frame's
+            // local-server tick, at that frame: the space entry and the landing
+            // pump the server from their loading waits (`tick_modal_server`),
+            // after it. The C++ hook stamps each record as it is made, with the
+            // frame then (`OracleMissionTraceLive`).
+            if let Some(session) = core.session.as_deref_mut() {
+                run.mission
+                    .extend(session.take_mission_trace(run.script.frame()));
+            }
+            // The bolts the last frame made, at that frame (`OracleOnBoltFired`
+            // writes each as it is made); the first tick in space starts the
+            // keeping.
+            if let Some(app) = space.as_deref_mut() {
+                run.effects.extend(crate::weapons_fx::take_bolt_lines(
+                    &mut app.weapons,
+                    run.script.frame(),
+                ));
+            }
+            // The fade as the earlier frames left it (`OracleFade`).
+            let fade = &core.cinema.fade;
+            run.script.set_fade(fade.level, fade.target, fade.colour);
+            // The HUD's draw gate as the earlier frames left it
+            // (`OracleHudGate`).
+            let target = self
+                .interface
+                .ui()
+                .and_then(|ui| {
+                    let id = ui.find_by_name(crate::hud::target::NAME)?;
+                    ui.widget::<crate::hud::target::HudTarget>(id)
+                        .map(|t| t.get_mode(false))
+                })
+                .unwrap_or(-1);
+            // `GetClientMouseCursorDrawFlag`: the interface's flag, which the
+            // bases' cut scenes and navigation bar write and the HUD's gates
+            // read (the core's copy follows only the space state's changes).
+            let cursor = self
+                .interface
+                .ui()
+                .map_or(core.cursor_drawn, |ui| ui.cursor_drawn);
+            run.script.set_hud_gate(crate::oracle::script::HudGate {
+                camera: space
+                    .as_deref()
+                    .and_then(|a| a.cameras.active())
+                    .map_or("", |m| m.name()),
+                letterbox: core.cinema.letterbox.amount,
+                cursor,
+                hud: core.oracle_hud_renders > 0,
+                target,
+            });
+            core.oracle_hud_renders = 0;
+            // The simulation units' PSIs the previous frame ran (`psiunit`,
+            // PT10); the physics records them only while the script asks.
+            if let Some(session) = core.session.as_deref_mut() {
+                let on = run.script.watching_psi();
+                let notes = session.world().take_psi_notes(on);
+                if on {
+                    run.script.set_psi_units(
+                        notes
+                            .into_iter()
+                            .map(|(system, ids, n)| crate::oracle::script::PsiUnit {
+                                system,
+                                ids,
+                                check: n.check,
+                                movement: n.movement,
+                                slept: n.slept,
+                                counter: n.counter,
+                                seed: n.seed,
+                                last_motion: n.last_motion,
+                                last_long_motion: n.last_long_motion,
+                                now: n.now,
+                                pos: n.pos,
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            // The ships' behaviour managers as the earlier frames left them
+            // (`OracleAi`, PT31).
+            if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {
+                run.script.set_ai(crate::oracle::ai::ai_rows(
+                    session.world_ref(),
+                    &link.receiver.objects,
+                ));
+                if run.script.watching_debris() {
+                    run.script.set_debris_views(crate::oracle::ai::debris_views(
+                        session.world_ref(),
+                        &link.receiver.objects,
+                    ));
+                }
+                let watched = run.script.watched_ships();
+                run.script.set_ship_views(crate::oracle::ai::ship_views(
+                    session.world_ref(),
+                    &link.receiver.objects,
+                    &watched,
+                ));
+            }
+            // `rand.jsonl`: the earlier frames' draws, then the new frame's.
+            run.take_draws();
+            neuron_core::rng::set_draw_frame(core.frame);
+        }
+        let (pending_state, keymap, events, fire) = (
+            &mut core.pending_state,
+            &core.keymap,
+            &core.events,
+            &mut core.oracle_fire,
+        );
+        let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
+        let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
+        let room_ship = room_view.as_ref().and_then(|_| {
+            core.location_parts
+                .runtimes
+                .values()
+                .find_map(crate::base::script_sequence::runtime_player_ship)
+                .flatten()
+        });
+        let obj_views = if run.script.upcoming("objview") {
+            oracle_obj_views(core.link.as_ref(), core.session.as_deref())
+        } else {
+            Vec::new()
+        };
+        let (contact_views, contact_entries) = if run.script.upcoming("contactview") {
+            (
+                oracle_contact_views(core.link.as_ref(), core.session.as_deref()),
+                self.interface
+                    .ui()
+                    .map_or_else(Vec::new, |ui| oracle_contact_entries(ui)),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let server_tick_paused = core.clock.server_tick_paused();
+        let player_ship = core
+            .link
+            .as_ref()
+            .map(|link| link.receiver.player.character_id)
+            .filter(|&id| id != 0);
+        let out = run.out.clone();
+        let oracle_frame = core.frame;
+        let mut parts = RequestParts {
+            link: &mut core.link,
+            knowledge_map: core.knowledge_map.as_ref(),
+            session: &mut core.session,
+            now: &mut *core.now,
+            nn_screen_up: &mut core.nn_screen_up,
+            cursor_drawn: &mut core.cursor_drawn,
+            clock: &mut core.clock,
+            multiplayer: core.multiplayer,
+            scan_notice: &mut core.scan_notice,
+            scan_notice_good: core.scan_notice_good,
+            story_star: &mut core.story_star,
+            nn_main_button: core.nn_main_button,
+            nn_arrival_text: core.nn_arrival_text,
+            space,
+            hud_fires: &mut core.hud_fires,
+            status_toggles: &mut core.status_toggles,
+            services: &core.services,
+            events: &core.events,
+            location: (core.location.current_base, core.location.current_room),
+            nn_voice_requests: &mut core.nn_voice_requests,
+            rand: &mut core.location_parts.rand,
+            ship_packages: &mut core.ship_packages,
+            ship_trader_views: &mut core.ship_trader_views,
+            panel_inputs: &core.panel_inputs,
+            panel_sources: &mut core.panel_sources,
+        };
+        self.interface.with_oracle_device(&mut |ui, device| {
+            let mut serve = |ui: &mut Ui,
+                             fx: Option<&mut dyn crate::fx_host::FxHost>,
+                             request: Box<dyn std::any::Any>| {
+                parts.serve(ui, fx, request);
+            };
+            let mut host = ClientHost {
+                device,
+                out: &out,
+                ui,
+                pending_state: &mut *pending_state,
+                keymap,
+                events,
+                fire: &mut *fire,
+                nn_screen_up,
+                in_transition,
+                server_tick_paused,
+                gates: None,
+                room_ship,
+                serve: Some(&mut serve),
+                room_view: room_view.clone(),
+                obj_views: obj_views.clone(),
+                contact_views: contact_views.clone(),
+                contact_entries: contact_entries.clone(),
+                layout: Some(&mut run.layout),
+                frame: oracle_frame,
+                player_ship,
+            };
+            if resume {
+                run.script.resume_after_modal(&mut host);
+            } else {
+                run.script.frame_tick(&mut host);
+            }
+        });
+        // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the
+        // server, after the script and before the local server's tick, as
+        // `OracleFrameTick` ends; -2 without a server (no Content.dll).
+        for label in run.script.take_destroys() {
+            let count = core
+                .session
+                .as_deref_mut()
+                .map_or(-2, |s| s.oracle_destroy_label(&label));
+            run.script.note_destroy(&label, count);
+        }
+        let frame = run.script.frame();
+        // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
+        if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
+            self.core.quit_requested = true;
+        }
+        // The sounds' pause or resume the script's lines' requests asked
+        // for.
+        apply_sound_pauses(self);
+        // A `USER_CANCEL` the script manager took.
+        self.core.apply_script_events();
+        // The HUD's commands the script's lines gave, where the
+        // reference's handlers act on them.
+        self.apply_hud_commands();
+        if let Some(log) = self
+            .core
+            .link
+            .as_mut()
+            .and_then(|l| l.receiver.log.as_mut())
+        {
+            log.set_frame(frame);
+        }
+    }
+
     /// Port only (PT9/PT45): a frame that skips the local server's tick
     /// while no window that pauses it is in the tree (a mission pop-up that
     /// paused the game, the forced mission log, `NN_Exit`, `NN_LoadSave`,
@@ -4251,6 +4502,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 voices: &mut core.nn_voice_requests,
                 toggles: &mut core.status_toggles,
                 hud_request: &mut player.hud_request,
+                panel_inputs: Some(&core.panel_inputs),
             },
         );
         for message in messages {
@@ -4288,241 +4540,25 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
-    fn oracle_frame_tick(&mut self, mut space: Option<&mut space_state::SpaceApp>) {
+    fn oracle_frame_tick(&mut self, space: Option<&mut space_state::SpaceApp>) {
+        self.oracle_tick(space, false);
+    }
+    /// `OracleFrameTick` going on after the call of a line that raised a
+    /// prompt's modal loop has returned: the line's record, then the frame's
+    /// remaining lines, with no new frame.
+    fn oracle_resume(&mut self, space: Option<&mut space_state::SpaceApp>) {
+        self.oracle_tick(space, true);
+    }
+    /// `PumpWhilePromptUp`'s test: an entry point's prompt is up.
+    fn prompt_modal(&mut self) -> bool {
+        self.interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::prompt::modal_running(ui))
+    }
+    /// A prompt that answered closes and returns into its caller.
+    fn finish_prompt(&mut self) {
         if let Some(ui) = self.interface.ui() {
-            self.core.sync_bar(ui);
-        }
-        refresh_pause_gates(self);
-        let core = &mut self.core;
-        core.frame += 1;
-        // What the script manager's face reads when a command reaches it.
-        core.publish_script_events();
-        let Some(run) = core.oracle.as_mut() else {
-            return;
-        };
-        // PT46: the mission records the server made after the last frame's
-        // local-server tick, at that frame: the space entry and the landing
-        // pump the server from their loading waits (`tick_modal_server`),
-        // after it. The C++ hook stamps each record as it is made, with the
-        // frame then (`OracleMissionTraceLive`).
-        if let Some(session) = core.session.as_deref_mut() {
-            run.mission
-                .extend(session.take_mission_trace(run.script.frame()));
-        }
-        // The bolts the last frame made, at that frame (`OracleOnBoltFired`
-        // writes each as it is made); the first tick in space starts the
-        // keeping.
-        if let Some(app) = space.as_deref_mut() {
-            run.effects.extend(crate::weapons_fx::take_bolt_lines(
-                &mut app.weapons,
-                run.script.frame(),
-            ));
-        }
-        // The fade as the earlier frames left it (`OracleFade`).
-        let fade = &core.cinema.fade;
-        run.script.set_fade(fade.level, fade.target, fade.colour);
-        // The HUD's draw gate as the earlier frames left it
-        // (`OracleHudGate`).
-        let target = self
-            .interface
-            .ui()
-            .and_then(|ui| {
-                let id = ui.find_by_name(crate::hud::target::NAME)?;
-                ui.widget::<crate::hud::target::HudTarget>(id)
-                    .map(|t| t.get_mode(false))
-            })
-            .unwrap_or(-1);
-        // `GetClientMouseCursorDrawFlag`: the interface's flag, which the
-        // bases' cut scenes and navigation bar write and the HUD's gates
-        // read (the core's copy follows only the space state's changes).
-        let cursor = self
-            .interface
-            .ui()
-            .map_or(core.cursor_drawn, |ui| ui.cursor_drawn);
-        run.script.set_hud_gate(crate::oracle::script::HudGate {
-            camera: space
-                .as_deref()
-                .and_then(|a| a.cameras.active())
-                .map_or("", |m| m.name()),
-            letterbox: core.cinema.letterbox.amount,
-            cursor,
-            hud: core.oracle_hud_renders > 0,
-            target,
-        });
-        core.oracle_hud_renders = 0;
-        // The simulation units' PSIs the previous frame ran (`psiunit`,
-        // PT10); the physics records them only while the script asks.
-        if let Some(session) = core.session.as_deref_mut() {
-            let on = run.script.watching_psi();
-            let notes = session.world().take_psi_notes(on);
-            if on {
-                run.script.set_psi_units(
-                    notes
-                        .into_iter()
-                        .map(|(system, ids, n)| crate::oracle::script::PsiUnit {
-                            system,
-                            ids,
-                            check: n.check,
-                            movement: n.movement,
-                            slept: n.slept,
-                            counter: n.counter,
-                            seed: n.seed,
-                            last_motion: n.last_motion,
-                            last_long_motion: n.last_long_motion,
-                            now: n.now,
-                            pos: n.pos,
-                        })
-                        .collect(),
-                );
-            }
-        }
-        // The ships' behaviour managers as the earlier frames left them
-        // (`OracleAi`, PT31).
-        if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {
-            run.script.set_ai(crate::oracle::ai::ai_rows(
-                session.world_ref(),
-                &link.receiver.objects,
-            ));
-            if run.script.watching_debris() {
-                run.script.set_debris_views(crate::oracle::ai::debris_views(
-                    session.world_ref(),
-                    &link.receiver.objects,
-                ));
-            }
-            let watched = run.script.watched_ships();
-            run.script.set_ship_views(crate::oracle::ai::ship_views(
-                session.world_ref(),
-                &link.receiver.objects,
-                &watched,
-            ));
-        }
-        // `rand.jsonl`: the earlier frames' draws, then the new frame's.
-        run.take_draws();
-        neuron_core::rng::set_draw_frame(core.frame);
-        let (pending_state, keymap, events, fire) = (
-            &mut core.pending_state,
-            &core.keymap,
-            &core.events,
-            &mut core.oracle_fire,
-        );
-        let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
-        let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
-        let room_ship = room_view.as_ref().and_then(|_| {
-            core.location_parts
-                .runtimes
-                .values()
-                .find_map(crate::base::script_sequence::runtime_player_ship)
-                .flatten()
-        });
-        let obj_views = if run.script.upcoming("objview") {
-            oracle_obj_views(core.link.as_ref(), core.session.as_deref())
-        } else {
-            Vec::new()
-        };
-        let (contact_views, contact_entries) = if run.script.upcoming("contactview") {
-            (
-                oracle_contact_views(core.link.as_ref(), core.session.as_deref()),
-                self.interface
-                    .ui()
-                    .map_or_else(Vec::new, |ui| oracle_contact_entries(ui)),
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let server_tick_paused = core.clock.server_tick_paused();
-        let player_ship = core
-            .link
-            .as_ref()
-            .map(|link| link.receiver.player.character_id)
-            .filter(|&id| id != 0);
-        let out = run.out.clone();
-        let oracle_frame = core.frame;
-        let mut parts = RequestParts {
-            link: &mut core.link,
-            knowledge_map: core.knowledge_map.as_ref(),
-            session: &mut core.session,
-            now: &mut *core.now,
-            nn_screen_up: &mut core.nn_screen_up,
-            cursor_drawn: &mut core.cursor_drawn,
-            clock: &mut core.clock,
-            multiplayer: core.multiplayer,
-            scan_notice: &mut core.scan_notice,
-            scan_notice_good: core.scan_notice_good,
-            story_star: &mut core.story_star,
-            nn_main_button: core.nn_main_button,
-            nn_arrival_text: core.nn_arrival_text,
-            space,
-            hud_fires: &mut core.hud_fires,
-            status_toggles: &mut core.status_toggles,
-            services: &core.services,
-            events: &core.events,
-            location: (core.location.current_base, core.location.current_room),
-            nn_voice_requests: &mut core.nn_voice_requests,
-            rand: &mut core.location_parts.rand,
-            ship_packages: &mut core.ship_packages,
-            ship_trader_views: &mut core.ship_trader_views,
-            panel_inputs: &core.panel_inputs,
-            panel_sources: &mut core.panel_sources,
-        };
-        self.interface.with_oracle_device(&mut |ui, device| {
-            let mut serve = |ui: &mut Ui,
-                             fx: Option<&mut dyn crate::fx_host::FxHost>,
-                             request: Box<dyn std::any::Any>| {
-                parts.serve(ui, fx, request);
-            };
-            run.script.frame_tick(&mut ClientHost {
-                device,
-                out: &out,
-                ui,
-                pending_state: &mut *pending_state,
-                keymap,
-                events,
-                fire: &mut *fire,
-                nn_screen_up,
-                in_transition,
-                server_tick_paused,
-                gates: None,
-                room_ship,
-                serve: Some(&mut serve),
-                room_view: room_view.clone(),
-                obj_views: obj_views.clone(),
-                contact_views: contact_views.clone(),
-                contact_entries: contact_entries.clone(),
-                layout: Some(&mut run.layout),
-                frame: oracle_frame,
-                player_ship,
-            });
-        });
-        // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the
-        // server, after the script and before the local server's tick, as
-        // `OracleFrameTick` ends; -2 without a server (no Content.dll).
-        for label in run.script.take_destroys() {
-            let count = core
-                .session
-                .as_deref_mut()
-                .map_or(-2, |s| s.oracle_destroy_label(&label));
-            run.script.note_destroy(&label, count);
-        }
-        let frame = run.script.frame();
-        // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
-        if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
-            self.core.quit_requested = true;
-        }
-        // The sounds' pause or resume the script's lines' requests asked
-        // for.
-        apply_sound_pauses(self);
-        // A `USER_CANCEL` the script manager took.
-        self.core.apply_script_events();
-        // The HUD's commands the script's lines gave, where the
-        // reference's handlers act on them.
-        self.apply_hud_commands();
-        if let Some(log) = self
-            .core
-            .link
-            .as_mut()
-            .and_then(|l| l.receiver.log.as_mut())
-        {
-            log.set_frame(frame);
+            crate::neuronet::prompt::finish_modal(ui);
         }
     }
     fn take_pending_state(&mut self) -> Option<i32> {

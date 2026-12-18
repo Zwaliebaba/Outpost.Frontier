@@ -409,6 +409,53 @@ fn an_exploded_ships_damage_caps_shatter_with_its_hull() {
     }
 }
 
+/// `~CObject`: the objects hanging off an object's instance tree go with
+/// it. o1 f11989: 0x12 (a `dm_elite` that does not shatter) gets its
+/// damage caps (`AttachDamageObjs`) merged into its body at its death, and
+/// the C++ client's `ClientObjDb_Reap` frees the caps' bodies, then the
+/// hull's (run 50283738760's `delbody` records). Without it the port kept
+/// the caps as a body of their own for good.
+#[test]
+fn an_objects_damage_caps_go_with_it() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to destroy");
+        return;
+    };
+    let system = create_id(b"rh01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::new(1000.0, 0.0, 1000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let plain = |world: &game_sim::object::World| {
+        world
+            .objects_in(system)
+            .into_iter()
+            .filter(|&h| world.get(h).is_some_and(|o| o.kind == ObjectKind::Object))
+            .collect::<Vec<_>>()
+    };
+    let before = plain(&world);
+    let _ = world.client_explode_equipped(ship);
+    let caps: Vec<_> = plain(&world)
+        .into_iter()
+        .filter(|h| !before.contains(h))
+        .collect();
+    assert_eq!(caps.len(), 3, "its three damage caps");
+    assert!(caps.iter().all(|&c| world.body(c).is_some()), "with bodies");
+    world.destroy(ship, 0);
+    world.reap();
+    assert!(world.get(ship).is_none());
+    for c in caps {
+        assert!(world.get(c).is_none(), "a cap goes with the hull");
+    }
+}
+
 #[test]
 fn a_simple_object_spawns_with_a_body() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
