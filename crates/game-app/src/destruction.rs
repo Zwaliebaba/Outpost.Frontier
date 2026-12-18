@@ -332,6 +332,19 @@ impl Destruction {
             }
             debris
         };
+        game_sim::pt10_range(
+            12940,
+            12960,
+            &format!(
+                "part_debris {piece:?} owner={} type={debris_type} death={:?} life={}..{} remaining={} explosion={} piece_explosion={explosion}",
+                cx.world.get(owner).map_or(0, |o| o.simple.id),
+                debris.death_method,
+                debris.lifetime_min,
+                debris.lifetime_max,
+                debris.remaining,
+                debris.explosion
+            ),
+        );
         let key = debris.key;
         self.debris.push(debris);
         move_part_effects(owner, piece, key, cx);
@@ -433,7 +446,7 @@ impl Destruction {
         cx: &mut DestructionCx<'_>,
     ) {
         game_sim::pt10_range(
-            14000,
+            12940,
             14400,
             &format!(
                 "explode_piece {:?} obj_arch={} explosion={arch} at=({:.1},{:.1},{:.1})",
@@ -472,7 +485,7 @@ impl Destruction {
     ) {
         if !outcome.debris.is_empty() {
             game_sim::pt10_range(
-                14000,
+                12940,
                 14400,
                 &format!(
                     "explosion of {:?} makes {} debris",
