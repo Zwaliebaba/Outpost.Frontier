@@ -95,6 +95,12 @@ pub trait SceneModels {
         let _ = (model, part);
         None
     }
+    /// `FindHardpoint_PS(model's root, name)`: the hardpoint in the root's
+    /// space, `None` without it.
+    fn model_hardpoint(&mut self, model: usize, name: &[u8]) -> Option<Transform> {
+        let _ = (model, name);
+        None
+    }
     /// The part cache's records of the model
     /// ([`neuron_client::engine::Engine::model_wire_parts`]).
     fn model_wire_parts(&mut self, model: usize) -> Vec<neuron_client::engine::WirePart> {
@@ -222,6 +228,9 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
             .map(neuron_client::engine::ModelId::index)
+    }
+    fn model_hardpoint(&mut self, model: usize, name: &[u8]) -> Option<Transform> {
+        self.model_hardpoint_ps(neuron_client::engine::ModelId::from_index(model), name)
     }
     fn set_starspheres(&mut self, models: &[usize]) {
         let ids: Vec<_> = models
@@ -358,6 +367,10 @@ pub struct SceneFrame<'a> {
     /// The debris pieces split off objects: the piece, the object it left
     /// and its part's name CRC ([`crate::debris::DebrisObject::split`]).
     pub pieces: &'a [(GameobjKey, game_sim::object::ObjHandle, u32)],
+    /// The ships' companions' `pilot_mesh` (`FCliShip` +0x64), the
+    /// `[Simple]` archetype by the ship archetype
+    /// ([`crate::cli_arch::CliArchDb::ship_pilot`]).
+    pub pilots: Option<&'a crate::cli_arch::CliArchDb>,
     /// `SpaceObjDrawPass`'s jump arm: the player's jump is in the tunnel
     /// (states 2 and 3), so the scene is not drawn but the player's ship
     /// (with the tunnel and the effects, drawn elsewhere).
@@ -405,6 +418,73 @@ struct ObjectModel {
     envmap: Option<(Vec<u8>, f32)>,
     /// The models of its mounted items (D1418, PT5).
     equipment: Vec<EquipmentDraw>,
+    /// A ship's pilot mesh (`FClientShipGameobj` +0x108 and +0x118).
+    pilot: Option<PilotDraw>,
+}
+
+/// A ship's pilot (`FClientShipGameobj::AttachPilotMesh`): the model of
+/// the ship companion's `pilot_mesh` and its frame in the ship's space,
+/// the ship's `HpPilot` with `HpConnect`'s position taken off.
+#[derive(Clone, Debug, PartialEq)]
+struct PilotDraw {
+    /// The engine's model.
+    model: usize,
+    /// `+0x118`.
+    local: Transform,
+    /// Shown.
+    visible: bool,
+}
+
+/// `AttachPilotMesh(companion's pilot_mesh)` at a ship's first frame: no
+/// pilot without a name, without the ship's `HpPilot`, without the
+/// `[Simple]` archetype or when its model does not load; the frame is
+/// `HpPilot`'s orientation with `HpPilot`'s position less the mesh's
+/// `HpConnect`'s (zero when it has none), and the model takes its
+/// archetype's LOD ranges.
+fn make_pilot(
+    models: &mut dyn SceneModels,
+    frame: &SceneFrame<'_>,
+    object: &crate::objects::ClientObject,
+    lods: &crate::arch_lod::ArchLodDb,
+    lod_globals: (bool, f32),
+) -> Option<PilotDraw> {
+    let simple = frame.pilots?.ship_pilot(object.archetype)?;
+    let pilot = frame.view.hardpoint_ps(object, b"HpPilot")?;
+    let (file, materials) = frame.view.simple_model(simple)?;
+    if file.is_empty() {
+        return None;
+    }
+    let model = models.create_model_with_materials(&file, &materials)?;
+    let connect = models
+        .model_hardpoint(model, b"HpConnect")
+        .map_or(Vector::ZERO, |c| c.translation);
+    let local = Transform::new(
+        pilot.rotation,
+        Vector::new(
+            pilot.translation.x - connect.x,
+            pilot.translation.y - connect.y,
+            pilot.translation.z - connect.z,
+        ),
+    );
+    if let Some(lod) = lods.archetypes.get(&simple)
+        && !lod.nodes.is_empty()
+    {
+        let context = lod.context(lod_globals);
+        let mut pick = -1.0;
+        for (part, handle, count) in models.model_lod_parts(model) {
+            if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
+                for (level, near, far) in applied.ranges {
+                    models.set_archetype_lod_range(handle, level, near, far, 1);
+                }
+            }
+        }
+    }
+    models.set_model_visible(model, false);
+    Some(PilotDraw {
+        model,
+        local,
+        visible: false,
+    })
 }
 
 /// One mounted item's model: the reference's child instance of its
@@ -920,6 +1000,7 @@ impl SpaceScene {
                         cloaked: None,
                         envmap: frame.view.envmap(object),
                         equipment: Vec::new(),
+                        pilot: None,
                     },
                 );
             }
@@ -964,6 +1045,10 @@ impl SpaceScene {
                 if model.is_some() {
                     self.arch_lod_picks.insert(object.archetype, lod_pick);
                 }
+                // `FClientShipGameobj::Slot170`'s pilot.
+                let pilot = (ship && model.is_some())
+                    .then(|| make_pilot(models, frame, object, &self.lods, self.lod_globals))
+                    .flatten();
                 ObjectModel {
                     handle: object.handle,
                     model,
@@ -974,6 +1059,7 @@ impl SpaceScene {
                     cloaked: None,
                     envmap: frame.view.envmap(object),
                     equipment: Vec::new(),
+                    pilot,
                 }
             });
             let ival = entry.cloaked;
@@ -1301,11 +1387,51 @@ impl SpaceScene {
                     let centre = transform_xform(view, pick_centre);
                     camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
                 });
+                // `FClientShipGameobj::Slot188`'s pilot: with `SHIPS` on and
+                // the LOD's low word 3 or above and its high word below 1
+                // (the object swept), the lighting again (`Slot184`, which
+                // writes `objlight` a second time), the root's instance
+                // value when cloaked, and the pilot drawn at the ship's
+                // frame times its own, picking by the switch distances.
+                if let Some(p) = entry.pilot.as_mut() {
+                    let show = options.ships && entry.swept;
+                    if show {
+                        if self.record && in_view {
+                            self.light_notes
+                                .push((object.id, light_radius, lighting.clone()));
+                        }
+                        models.set_model_lighting(p.model, Some(lighting.clone()));
+                        match entry.cloaked {
+                            Some(bits) => models.set_model_cloak(
+                                p.model,
+                                Some(f32::from_bits(bits)),
+                                cloak_override,
+                            ),
+                            None => models.set_model_cloak(p.model, None, false),
+                        }
+                        models.set_model_pass(p.model, pass);
+                        let at = neuron_core::math::mul_transform(
+                            &Transform::new(pose.orientation, pose.position),
+                            &p.local,
+                        );
+                        models.place_model(p.model, &at);
+                        models.set_model_draw(p.model, DRAW_PICK_SWITCH, None);
+                    }
+                    if show != p.visible {
+                        models.set_model_visible(p.model, show);
+                        p.visible = show;
+                    }
+                }
                 if self.record && in_view {
                     self.light_notes
                         .push((object.id, light_radius, lighting.clone()));
                 }
                 models.set_model_lighting(model, Some(lighting));
+            } else if let Some(p) = entry.pilot.as_mut()
+                && p.visible
+            {
+                models.set_model_visible(p.model, false);
+                p.visible = false;
             }
             for item in &mut entry.equipment {
                 if let Some(m) = item.model
@@ -1325,6 +1451,9 @@ impl SpaceScene {
             if !keep {
                 if let Some(m) = entry.model {
                     models.destroy_model(m);
+                }
+                if let Some(p) = entry.pilot.take() {
+                    models.destroy_model(p.model);
                 }
                 destroy_equipment(models, &mut entry.equipment);
             }
@@ -1350,6 +1479,9 @@ impl SpaceScene {
             if let Some(m) = entry.model {
                 models.destroy_model(m);
             }
+            if let Some(p) = entry.pilot.take() {
+                models.destroy_model(p.model);
+            }
             destroy_equipment(models, &mut entry.equipment);
         }
     }
@@ -1368,6 +1500,24 @@ impl SpaceScene {
     #[must_use]
     pub fn object_swept(&self, key: GameobjKey) -> bool {
         self.objects.get(&key).is_some_and(|e| e.swept)
+    }
+
+    /// Whether the frame shows the object's pilot mesh.
+    #[must_use]
+    pub fn pilot_drawn(&self, key: GameobjKey) -> bool {
+        self.objects
+            .get(&key)
+            .and_then(|e| e.pilot.as_ref())
+            .is_some_and(|p| p.visible)
+    }
+
+    /// The engine model of the object's pilot mesh, when it has one.
+    #[must_use]
+    pub fn pilot_model(&self, key: GameobjKey) -> Option<usize> {
+        self.objects
+            .get(&key)
+            .and_then(|e| e.pilot.as_ref())
+            .map(|p| p.model)
     }
 
     /// How many of the object's mounted items' models the frame draws
@@ -1836,6 +1986,7 @@ mod tests {
             draw_range: 20_000.0,
             fields: None,
             pieces: &[],
+            pilots: None,
             jump_tunnel: false,
             frustum: None,
         }
@@ -2460,6 +2611,73 @@ mod tests {
             scene.objects.get(&piece).expect("the piece").lod_pick,
             20000.0
         );
+    }
+
+    /// `FClientShipGameobj`'s pilot (PT42's open item, the doubled
+    /// `objlight` rows of the C++'s ships): a ship whose companion names a
+    /// `pilot_mesh` takes the `[Simple]`'s model at its `HpPilot`; a swept
+    /// draw places it at the ship's frame times that one, shows it, and
+    /// lights the ship a second time (two `objlight` notes); a ship without
+    /// a `pilot_mesh` makes none.
+    #[test]
+    fn a_ship_draws_its_pilot_with_a_second_lighting_pass() {
+        struct PilotView(View);
+        impl ObjectView for PilotView {
+            fn pose(&self, o: &ClientObject) -> Option<ObjectPose> {
+                self.0.pose(o)
+            }
+            fn model_file(&self, o: &ClientObject) -> Option<Vec<u8>> {
+                self.0.model_file(o)
+            }
+            fn hardpoint_ps(&self, _: &ClientObject, name: &[u8]) -> Option<Transform> {
+                (name == b"HpPilot")
+                    .then(|| Transform::new(Matrix::IDENTITY, Vector::new(0.0, 2.0, 5.0)))
+            }
+            fn simple_model(&self, simple: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+                (simple == 77).then(|| (b"pilot.3db".to_vec(), Vec::new()))
+            }
+        }
+        let view = PilotView(View(vec![
+            (1, pose(100.0, 5.0, 0), b"fighter.cmp"),
+            (2, pose(300.0, 5.0, 0), b"freighter.cmp"),
+        ]));
+        let mut objects = ClientObjects::default();
+        let ship = objects.register(object(1, ClientObjectKind::Ship), &view);
+        let other = objects.register(object(2, ClientObjectKind::Ship), &view);
+        let mut cli = crate::cli_arch::CliArchDb::default();
+        cli.ship_pilots.insert(1, 77);
+        let mut models = Models::default();
+        let mut scene = SpaceScene {
+            record: true,
+            ..SpaceScene::default()
+        };
+        let mut f = frame(&objects, &view, ALL);
+        f.pilots = Some(&cli);
+        scene.update(&mut models, &f);
+        assert_eq!(
+            models
+                .made
+                .iter()
+                .filter(|m| m.as_slice() == b"pilot.3db")
+                .count(),
+            1,
+            "{:?}",
+            models.made
+        );
+        let pilot = scene.objects[&ship].pilot.as_ref().expect("the pilot");
+        assert!(
+            scene.objects[&other].pilot.is_none(),
+            "no pilot_mesh, no pilot"
+        );
+        assert!(pilot.visible);
+        let at = models.live[&pilot.model];
+        assert_eq!(at.translation, Vector::new(100.0, 2.0, 5.0));
+        assert_eq!(
+            scene.light_notes.iter().filter(|n| n.0 == 1).count(),
+            2,
+            "the ship is lit twice"
+        );
+        assert_eq!(scene.light_notes.iter().filter(|n| n.0 == 2).count(), 1);
     }
 
     /// PT48: a shatter's owner leaves the client's objects on the frame its
