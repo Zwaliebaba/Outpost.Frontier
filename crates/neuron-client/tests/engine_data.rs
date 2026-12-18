@@ -440,6 +440,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             shadow: None,
             envmap: false,
             glare: None,
+            flares: Vec::new(),
         }],
         fog: None,
         characters: None,
@@ -462,6 +463,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             shadow: None,
             envmap: false,
             glare: Some(([0.0, -1.0, 0.0], [0.5, 0.5, 0.25])),
+            flares: Vec::new(),
         }],
         fog: None,
         characters: None,
@@ -487,6 +489,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             shadow: Some(1.5),
             envmap: false,
             glare: None,
+            flares: Vec::new(),
         }],
         fog: None,
         characters: None,
@@ -1390,6 +1393,7 @@ fn an_envmapped_hull_draws_its_reflection() {
             shadow: None,
             envmap,
             glare: None,
+            flares: Vec::new(),
         }],
         fog: None,
         characters: None,
@@ -2051,6 +2055,7 @@ fn a_room_objects_batched_glass_draws_in_the_room_pass() {
             shadow: None,
             envmap: false,
             glare: None,
+            flares: Vec::new(),
         }],
         fog: None,
         characters: None,
@@ -2528,6 +2533,53 @@ fn a_room_flashlight_draws_its_shine_and_bulb() {
         flares[0].1[0], flares[1].1[0],
         "the shine and bulb textures differ"
     );
+    // An object's own flashlights (`DrawTranslucent`) draw in the
+    // translucent pass, before the room's.
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+    engine.set_model_visible(dome, false);
+    let root = engine.model_root(dome).expect("the dome's root");
+    let flare = neuron_client::engine::RoomFlare {
+        pos: [0.0, 0.0, -10.0],
+        axis: [0.0, 0.0, 1.0],
+        glow: [1.0, 0.5, 0.25],
+        blend: [1.0, 1.0, 1.0],
+        glow_size: 2.0,
+        bulb_size: 0.5,
+        cone_outer: 0.0,
+        cone_inner: 0.0,
+    };
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+            shadow: None,
+            envmap: false,
+            glare: None,
+            flares: vec![flare; 2],
+        }],
+        ..Default::default()
+    });
+    let before = engine.device().backend.draws.len();
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!((report.room_object_flares, report.room_flares), (2, 0));
+    let additive = engine.device().backend.draws[before..]
+        .iter()
+        .filter(|d| {
+            format!("{:?}", d.key.blend).starts_with("Some((One, One")
+                && matches!(d.key.depth, Some((_, false)))
+                && d.textures[0].is_some()
+        })
+        .count();
+    assert!(additive >= 2, "the object's shines and bulbs: {additive}");
+    engine.destroy_model(dome);
     engine.release_flashlight_textures();
     assert_eq!(
         engine.instances().flashlight_textures_loaded(),

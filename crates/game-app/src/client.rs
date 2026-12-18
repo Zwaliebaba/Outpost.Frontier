@@ -6748,7 +6748,9 @@ fn with_location_host<I: Interface, C: Clock, R>(
         .map_or(0, |l| l.receiver.login.connection_id);
     // `StartEngineSound`'s engines: each engine of the player's equipment,
     // its companion's loop and rumble sounds, and the ship's nozzles.
-    let cli = core.weapon_data().cli;
+    let weapon_data = core.weapon_data();
+    let cli = weapon_data.cli;
+    let light_archs = weapon_data.lights;
     let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
         let engines = l
             .receiver
@@ -6840,6 +6842,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.arrival_text = Some(&mut core.nn_arrival_text);
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
+        host.light_archs = Some(light_archs.clone());
         host.player_equipment = player_equipment.clone();
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
