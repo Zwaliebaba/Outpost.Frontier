@@ -4635,6 +4635,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.skip_frame_draw = false;
         true
     }
+    /// `PumpWhilePromptUp`'s test: an entry point's prompt is up.
+    fn prompt_modal(&mut self) -> bool {
+        self.interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::prompt::modal_running(ui))
+    }
+    /// A prompt that answered closes and returns into its caller.
+    fn finish_prompt(&mut self) {
+        if let Some(ui) = self.interface.ui() {
+            crate::neuronet::prompt::finish_modal(ui);
+        }
+    }
     /// The server list (state 5) comes with multiplayer.
     fn server_select_active(&self) -> bool {
         false
