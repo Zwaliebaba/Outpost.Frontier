@@ -189,3 +189,170 @@ fn a_ship_is_framed_lit_and_drawn_in_its_screen_box() {
         .count();
     assert!(in_box > 0, "the ship's draws in its box");
 }
+
+/// `LoadEquipment`'s models (D1143): Mission 1's ship (`ge_fighter`) with
+/// its loadout (`msn_playerloadout`). Each external item on a hardpoint the
+/// ship's summary has and whose good has an attachment gets its model,
+/// joined into the ship's instance tree (`ConnectHardpoints` on its
+/// `HP_child`, or a fixed joint), so the view's draw renders it with the
+/// hull: more of the view's draws than the bare hull's. A second
+/// `LoadEquipment` replaces the models; the ship's reset drops them.
+#[test]
+fn the_ship_views_items_hang_on_the_ships_hardpoints() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("notice: outdir has no INI files: nothing to run");
+        return;
+    };
+    let data_dir = base.join("data");
+    if !data_dir.join("INTERFACE").is_dir() {
+        println!("notice: outdir/data is missing: nothing to run");
+        return;
+    }
+    let config =
+        DataConfig::read(&Host::new(base.clone()), b"OutpostFrontier.ini").expect("the ini");
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir.clone()), &config, None);
+    let arch = neuron_core::id::create_id(b"ge_fighter");
+    let ship = data.archetypes.ships.get(&arch).expect("Mission 1's ship");
+    let mesh = data.strings.get(ship.eq_obj.root.da_archetype).to_vec();
+    let materials: Vec<Vec<u8>> = ship
+        .eq_obj
+        .root
+        .material_paths
+        .iter()
+        .map(|&(p, _)| data.strings.get(p).to_vec())
+        .collect();
+    let items: Vec<(u32, Option<Vec<u8>>)> = data
+        .loadouts
+        .get(neuron_core::id::create_id(b"msn_playerloadout"))
+        .expect("Mission 1's loadout")
+        .items
+        .iter()
+        .map(|d| {
+            let item = game_app::base::equip_visuals::LoadoutItem::from_desc(d, &data);
+            (item.arch_id, item.hardpoint)
+        })
+        .collect();
+    let attachments = game_app::neuronet::ship_hardpoints::ship_attachments(&data);
+
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data_dir, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let ui = engine.ui_mut().expect("the engine's interface");
+    game_app::neuronet::register(&mut ui.factory);
+    let parent = ui.create_plain(None);
+    let view = ship_view::create_ship_view_control(
+        ui,
+        parent,
+        b"ShipView_Control",
+        &ShipViewInit {
+            offset: [0.0, 0.0, -1.0],
+            view_size: [0.13, -0.147, 0.0],
+            ..ShipViewInit::default()
+        },
+    )
+    .expect("the view");
+    for id in [parent, view] {
+        ui.node_mut(id).expect("the node").flags |= ACTIVE | VISIBLE;
+    }
+    ui.with_widget(view, (), |w, ui| {
+        let v = w
+            .as_any_mut()
+            .downcast_mut::<ShipViewControl>()
+            .expect("the view");
+        v.load_ship(ui, arch, &mesh, &materials, true);
+    });
+    // The view's draws in a frame.
+    let draws = |engine: &mut Engine<RecordingBackend>| {
+        engine
+            .ui_mut()
+            .expect("the engine's interface")
+            .update_all(1.0 / 30.0);
+        let before = engine.device().backend.draws.len();
+        let _ = engine.frame(
+            FrameInput {
+                ui_updated: true,
+                ..FrameInput::idle(1.0 / 30.0)
+            },
+            &mut Viewer,
+        );
+        engine.device().backend.draws.len() - before
+    };
+    let bare = draws(&mut engine);
+    let ui = engine.ui_mut().expect("the engine's interface");
+    ui.with_widget(view, (), |w, ui| {
+        let v = w
+            .as_any_mut()
+            .downcast_mut::<ShipViewControl>()
+            .expect("the view");
+        v.load_equipment_models(ui, &items, &attachments);
+    });
+    let scene = ui
+        .mesh_loader
+        .as_ref()
+        .and_then(|l| l.scene_handle())
+        .expect("the engine's scene");
+    let (attached, expected, joined) = {
+        let v = ui.widget::<ShipViewControl>(view).expect("the view");
+        let visuals = v.visuals.as_ref().expect("the visuals");
+        let root = v
+            .ship
+            .as_ref()
+            .and_then(|s| s.engine_instance())
+            .map(neuron_core::scene::InstanceId::from_index);
+        let expected = items
+            .iter()
+            .filter(|(arch, hp)| {
+                hp.as_deref()
+                    .is_some_and(|h| visuals.summary.find_name(h).is_some())
+                    && attachments.contains_key(arch)
+            })
+            .map(|(_, hp)| visuals.summary.find_name(hp.as_deref().unwrap_or_default()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let joined = visuals
+            .models
+            .iter()
+            .flatten()
+            .filter(|m| {
+                let child = m
+                    .engine_instance()
+                    .map(neuron_core::scene::InstanceId::from_index);
+                scene.with_scene(|s| s.instance_root(child)) == root
+            })
+            .count();
+        (visuals.attached(), expected, joined)
+    };
+    println!(
+        "{attached} of {} items attached, {joined} joined",
+        items.len()
+    );
+    assert!(expected > 0, "the loadout has items the ship shows");
+    assert_eq!(attached, expected, "one model per shown hardpoint");
+    assert_eq!(joined, attached, "each model in the ship's tree");
+    let equipped = draws(&mut engine);
+    assert!(
+        equipped > bare,
+        "the items draw with the hull: {equipped} draws against {bare}"
+    );
+    let ui = engine.ui_mut().expect("the engine's interface");
+    ui.with_widget(view, (), |w, _| {
+        let v = w
+            .as_any_mut()
+            .downcast_mut::<ShipViewControl>()
+            .expect("the view");
+        v.reset_instance();
+        assert!(v.visuals.is_none(), "the reset drops the models");
+    });
+}

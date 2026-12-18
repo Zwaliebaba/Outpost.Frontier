@@ -40,6 +40,9 @@ pub struct EngineMeshLoader<B: Backend + 'static> {
     pub(super) user_floats: UserFloatTable,
     /// `G_Win3DModelCache`: the archetype handles the preloads keep.
     pub(super) cache: Vec<ArchetypeId>,
+    /// The animation system, which [`MeshLoader::scene_handle`]'s handle
+    /// carries with the scene.
+    pub(super) animation: super::scene_host::SharedAnimation,
 }
 
 impl<B: Backend + 'static> EngineMeshLoader<B> {
@@ -248,6 +251,13 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
     /// again; otherwise the file's libraries (and the material path's)
     /// load and the scene engine makes the archetype. `None` when the file
     /// gives no instance.
+    fn scene_handle(&self) -> Option<super::SceneHandle> {
+        Some(super::SceneHandle::new(
+            Rc::clone(&self.scene),
+            Rc::clone(&self.animation),
+        ))
+    }
+
     fn load_with_libraries(
         &mut self,
         path: &[u8],

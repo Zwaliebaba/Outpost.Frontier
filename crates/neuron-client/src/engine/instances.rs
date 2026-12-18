@@ -96,6 +96,13 @@ pub struct SceneHandle {
     animation: SharedAnimation,
 }
 
+impl SceneHandle {
+    /// A handle on `scene` and `animation`.
+    pub(super) fn new(scene: SharedScene, animation: SharedAnimation) -> Self {
+        Self { scene, animation }
+    }
+}
+
 impl std::fmt::Debug for SceneHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SceneHandle")

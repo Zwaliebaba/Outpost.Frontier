@@ -3525,6 +3525,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             && let Some(ship) = data.archetypes.ships.get(&arch)
         {
             model.legal = crate::neuronet::ship_hardpoints::legal_hardpoints(ship, &data.strings);
+            model.attachments =
+                std::rc::Rc::new(crate::neuronet::ship_hardpoints::ship_attachments(data));
             let root = &ship.eq_obj.root;
             mesh = Some(data.strings.get(root.da_archetype).to_vec());
             materials = root
