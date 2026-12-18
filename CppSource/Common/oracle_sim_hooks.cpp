@@ -127,6 +127,14 @@ CObject* __cdecl OracleSimUnitCoreObject(IVP_Simulation_Unit const* Unit, int In
     return static_cast<CObject*>(Core->Objects.elems[0]->client_data);
 }
 
+int __cdecl OracleSimUnitCoreObjectCount(IVP_Simulation_Unit const* Unit, int Index)
+{
+    if (Unit == nullptr || Index < 0 || Index >= static_cast<int>(Unit->Cores.n_elems))
+        return 0;
+    IVP_Core const* const Core = Unit->Cores.elems[Index];
+    return Core != nullptr ? static_cast<int>(Core->Objects.n_elems) : 0;
+}
+
 bool __cdecl OracleSimReadCore(IVP_Core const* Core, FOracleSimCore& Out)
 {
     std::memset(&Out, 0, sizeof(Out));

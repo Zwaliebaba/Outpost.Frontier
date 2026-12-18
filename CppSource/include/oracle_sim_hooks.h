@@ -235,6 +235,8 @@ COMMON_API int __cdecl OracleSimUnitCoreCount(IVP_Simulation_Unit const* Unit);
 COMMON_API int __cdecl OracleSimUnitControllers(IVP_Simulation_Unit const* Unit, void const** Out, int Max);
 // The CObject of a unit's core Index (its first object's client_data), null when there is none.
 COMMON_API CObject* __cdecl OracleSimUnitCoreObject(IVP_Simulation_Unit const* Unit, int Index);
+// TEMP (PT10 o1 f11990): the number of objects in a unit's core Index (0 when there is none).
+COMMON_API int __cdecl OracleSimUnitCoreObjectCount(IVP_Simulation_Unit const* Unit, int Index);
 // Copies a core; false (Out zeroed) for a null core.
 COMMON_API bool __cdecl OracleSimReadCore(IVP_Core const* Core, FOracleSimCore& Out);
 // Copies the manager's state; false (Out zeroed, StateGraphId -1) for a null manager.

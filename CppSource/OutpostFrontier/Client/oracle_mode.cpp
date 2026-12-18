@@ -2280,6 +2280,7 @@ namespace
     // byte (signed) and whether it is asleep (8 and up), then the environment's countdown and
     // IVP_FastRandomFloat's seed after the unit.
     std::vector<CObject*> GPsiObjects;
+    std::vector<int> GPsiObjectCounts; // TEMP (PT10 o1 f11990)
     void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
                                   int Phase, bool bMovementCheck)
     {
@@ -2288,9 +2289,11 @@ namespace
         if (Phase == 0)
         {
             GPsiObjects.clear();
+            GPsiObjectCounts.clear();
             int const Count = OracleSimUnitCoreCount(Unit);
             for (int I = 0; I < Count; ++I)
             {
+                GPsiObjectCounts.push_back(OracleSimUnitCoreObjectCount(Unit, I));
                 CObject* const Obj = OracleSimUnitCoreObject(Unit, I);
                 if (Obj != nullptr)
                     GPsiObjects.push_back(Obj);
@@ -2333,6 +2336,11 @@ namespace
         J.FloatArray("now", EnvIn.Time, 2);
         J.FloatArray("pos", CoreIn.Pos, 3);
         J.Int("class", GPsiObjects.empty() ? -1 : static_cast<int>(GPsiObjects[0]->ObjectClass));
+        // TEMP (PT10 o1 f11990): each core's object count.
+        J.BeginArray("objs");
+        for (int const N : GPsiObjectCounts)
+            J.Int(nullptr, N);
+        J.EndArray();
         OracleWriteRecord(kOracleAi, J.Finish());
     }
 
