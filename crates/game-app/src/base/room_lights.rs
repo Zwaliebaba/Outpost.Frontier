@@ -362,6 +362,26 @@ pub fn apply_object_lighting(
     }
 }
 
+/// `RoomControlDrawObject`'s glare for an object at `pos`: the glare
+/// light's world direction as it is, else the direction from the light's
+/// position to the object (`RoomVec3Normalize`); and its colour.
+#[must_use]
+pub fn glare(light: &super::room_data::NamedLight, pos: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let direction = if light.world_dir {
+        light.direction
+    } else {
+        let d = [
+            (f64::from(pos[0]) - f64::from(light.position[0])) as f32,
+            (f64::from(pos[1]) - f64::from(light.position[1])) as f32,
+            (f64::from(pos[2]) - f64::from(light.position[2])) as f32,
+        ];
+        let (x, y, z) = (f64::from(d[0]), f64::from(d[1]), f64::from(d[2]));
+        let inv = 1.0 / ((x * x + y * y) + z * z).sqrt();
+        [(inv * x) as f32, (inv * y) as f32, (inv * z) as f32]
+    };
+    (direction, light.color)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,5 +516,30 @@ mod tests {
         let mut no_ships = |id| i32::from(id != OPT_SHIPS);
         assert!(!prop_type_shown(1, &mut no_ships));
         assert!(prop_type_shown(2, &mut no_ships));
+    }
+}
+
+#[cfg(test)]
+mod glare_tests {
+    use super::*;
+
+    #[test]
+    fn the_glare_points_from_its_light_or_keeps_its_world_direction() {
+        let mut light = crate::base::room_data::NamedLight {
+            on: true,
+            world_dir: true,
+            position: [0.0, 10.0, 0.0],
+            direction: [0.0, -1.0, 0.0],
+            color: [0.5, 0.25, 1.0],
+        };
+        assert_eq!(
+            glare(&light, [3.0, 0.0, 4.0]),
+            ([0.0, -1.0, 0.0], [0.5, 0.25, 1.0])
+        );
+        light.world_dir = false;
+        light.position = [0.0, 0.0, 0.0];
+        let (d, c) = glare(&light, [3.0, 0.0, 4.0]);
+        assert_eq!(c, [0.5, 0.25, 1.0]);
+        assert_eq!(d, [0.6, 0.0, 0.8]);
     }
 }

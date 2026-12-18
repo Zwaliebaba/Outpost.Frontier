@@ -357,6 +357,11 @@ pub struct RoomObjectDraw {
     /// override 4 (`EnvMapMaterial`), "envmapbasic" stored as the
     /// instance's value and the override passed to its draw.
     pub envmap: bool,
+    /// `RoomControlDrawObject`'s glare: with the `shadow_glare` slider and
+    /// the room's glare light, the direction and colour the appearance
+    /// takes for the object's draw (`SetDirectionalLight`); `None` turns
+    /// its directional light off (`SetDirectionalLightEnabled(0)`).
+    pub glare: Option<([f32; 3], [f32; 3])>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
@@ -1545,6 +1550,46 @@ impl<B: Backend + 'static> Engine<B> {
             }
             cursor = scene.related_instance(root, 0, Some(node));
         }
+    }
+
+    /// `FindHardpoint_PS(model's root, name)`: the hardpoint on the model's
+    /// root instance or the first of its descendants (depth first) that
+    /// has it, in the root's space; `None` without it (or without the
+    /// hardpoints component).
+    #[must_use]
+    pub fn model_hardpoint_ps(&self, model: ModelId, name: &[u8]) -> Option<Transform> {
+        use neuron_core::math::{Vector, mul_transform, transpose_transform};
+        let root = self.models.get(model.0)?.as_ref()?.root;
+        let crc = neuron_core::hash::name_crc32(name);
+        let scene = self.scene.borrow();
+        let hardpoints = scene.component::<Hardpoints>()?;
+        let mut stack = vec![root];
+        while let Some(i) = stack.pop() {
+            if let Some(arch) = scene.instance_archetype(i)
+                && let Some(data) = hardpoints.get(arch, crc)
+            {
+                let local = Transform::new(data.orientation(), data.position());
+                if i == root {
+                    return Some(local);
+                }
+                let world = mul_transform(&scene.instance_transform(Some(i)), &local);
+                let space = scene.instance_transform(Some(root));
+                let rotated = transpose_transform(&space.rotation, space.translation);
+                let inverse = Transform::new(
+                    space.rotation.transpose(),
+                    Vector::new(-rotated.x, -rotated.y, -rotated.z),
+                );
+                return Some(mul_transform(&inverse, &world));
+            }
+            let mut children = Vec::new();
+            let mut cursor = None;
+            while let Some(c) = scene.related_instance(Some(i), 1, cursor) {
+                children.push(c);
+                cursor = Some(c);
+            }
+            stack.extend(children.into_iter().rev());
+        }
+        None
     }
 
     /// `PhySys_SplitInstance`'s engine half for a client model

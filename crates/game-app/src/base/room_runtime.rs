@@ -322,6 +322,10 @@ pub struct RoomRuntime {
     /// The room's shadow light is on (`RoomData` `+0xe4`,
     /// `bShadowLight`), which `RoomControlDrawShadow` asks.
     pub shadow_light: bool,
+    /// The room's glare light (`RoomData` `+0x10c`..`+0x128`:
+    /// `bGlareLight`, `bGlareLightWorldSpaceDir`, its position, direction
+    /// and colour), which `RoomControlDrawObject` asks.
+    pub glare_light: super::room_data::NamedLight,
     /// `+0x500`.
     pub camera: ViewCamera,
     /// `+0x1338` to `+0x13a4`: the camera's move.
@@ -1155,6 +1159,7 @@ pub fn create(
         single_light: None,
         room_ambient: room.ambient_color,
         shadow_light: room.shadow_light.on,
+        glare_light: room.glare_light.clone(),
         camera,
         placements,
         characters: [None; CHARACTER_SLOTS],
