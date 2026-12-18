@@ -1,6 +1,7 @@
 // Author: Giperion.
 
 #include "common_physys.h"
+#include "oracle_sim_hooks.h" // TEMP (PT10): OnDeleteBody
 
 #include "common_archetype.h"
 #include "common_cobject.h"
@@ -748,6 +749,8 @@ void CmnPhySys::PhySys_DeleteBody(IVP_Real_Object* Body)
     // (IVP_Polygon / IVP_Ball) exactly as the vtable call does.
     if (Body != nullptr)
     {
+        if (GOracleSimHooks.OnDeleteBody != nullptr)
+            GOracleSimHooks.OnDeleteBody(static_cast<CObject const*>(Body->client_data));
         delete Body;
     }
 }

@@ -210,6 +210,8 @@ struct FOracleSimHooks
                                        int Depth);
     // The deliveries in progress (FOracleSimDeliverScope).
     int DeliverDepth;
+    // TEMP (PT10 o1 f11990): every body PhySys_DeleteBody frees, with its object (client_data).
+    void(__cdecl* OnDeleteBody)(CObject const* Object);
 };
 
 COMMON_API extern FOracleSimHooks GOracleSimHooks;

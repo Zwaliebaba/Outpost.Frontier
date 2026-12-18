@@ -182,6 +182,9 @@
 // hud_element_list.cpp: HudElementListRender's calls since the last "hudgate" record.
 extern int G_OracleHudRenders;
 
+// TEMP (PT10 o1 f11990): set by space_state.cpp around ClientObjDb_Reap.
+bool GOracleInReap = false;
+
 #pragma intrinsic(_ReturnAddress)
 
 namespace
@@ -289,6 +292,8 @@ namespace
     // The psitrace command's OnSimUnitPsi (defined with the other per-frame records).
     void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
                                   int Phase, bool bMovementCheck);
+    // TEMP (PT10): the OnDeleteBody hook (defined with OracleSimUnitPsi).
+    void __cdecl OracleDeleteBody(CObject const* Object);
 
     // A node of a flattened Win3D tree: pre-order, roots in registry order.
     struct FNode
@@ -1432,6 +1437,7 @@ namespace
             G.PsiFrom = G.Frame + 1;
             G.PsiUntil = G.Frame + Frames;
             GOracleSimHooks.OnSimUnitPsi = OracleSimUnitPsi;
+            GOracleSimHooks.OnDeleteBody = OracleDeleteBody; // TEMP (PT10)
             return true;
         }
         // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
@@ -2341,6 +2347,25 @@ namespace
         for (int const N : GPsiObjectCounts)
             J.Int(nullptr, N);
         J.EndArray();
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    // TEMP (PT10 o1 f11990): a "delbody" record per body PhySys_DeleteBody frees inside the
+    // psitrace frames: its object's class, id (a CSimple's), archetype and whether
+    // ClientObjDb_Reap is running.
+    void __cdecl OracleDeleteBody(CObject const* Object)
+    {
+        if (G.PsiUntil == 0 || G.Frame < G.PsiFrom || G.Frame > G.PsiUntil)
+            return;
+        FOracleJson J;
+        Head(J, "delbody");
+        J.Int("class", Object != nullptr ? static_cast<int>(Object->ObjectClass) : -1);
+        J.Uint("id", Object != nullptr && (static_cast<unsigned>(Object->ObjectClass) & 2u) != 0
+                         ? static_cast<CSimple const*>(Object)->Id
+                         : 0u);
+        Archetype::Root const* const Arch = Object != nullptr ? Object->get_archetype() : nullptr;
+        J.Uint("arch", Arch != nullptr ? Arch->get_id() : 0u);
+        J.Bool("in_reap", GOracleInReap);
         OracleWriteRecord(kOracleAi, J.Finish());
     }
 

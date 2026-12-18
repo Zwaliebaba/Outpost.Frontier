@@ -67,6 +67,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
+extern bool GOracleInReap; // TEMP (PT10): oracle_mode.cpp
 
 namespace
 {
@@ -1144,7 +1145,9 @@ int UpdateSpaceState(SpaceApp* State, float DeltaSeconds)
 
     // the routine() -- the routine on each Gameobj bucket (the field ..
     // ): every Gameobj whose slot 0x158 reports it done is unregistered and deleted.
+    GOracleInReap = true; // TEMP (PT10)
     ClientObjDb_Reap();
+    GOracleInReap = false; // TEMP (PT10)
     // unless the routine, the routine(Dt) -- multiplayer only
     // (returns at once under SinglePlayer), walks the field.
     if (!ShouldSkipLocalServerTick())
