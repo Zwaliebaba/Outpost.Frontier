@@ -1153,6 +1153,13 @@ jobs:
             New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
             Copy-Item $from $user -Recurse -Force
             Get-ChildItem $user -Recurse -Filter '*.fl' | ForEach-Object { Write-Host "${name} save: $($_.FullName) $($_.LastWriteTime)" }
+            # A run against k1 gets k1's failed save as the C++ run had it (the deny ACE on the
+            # account folder, which the user-start copy does not carry), removed after the run.
+            $deny = $null
+            if ($cpp -eq 'k1') {
+              $deny = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+              if ($deny) { icacls "$deny" /deny "${env:USERNAME}:(WD)" | Write-Host } else { Write-Host "${name}: no account folder; the failed save will not fail" }
+            }
             # The pointer parked in the screen corner before each run, as RunOracle does for the
             # C++ runs: the software cursor starts at the pointer, so the previous run's last
             # cursor (where its exit put the pointer) would otherwise be the next run's start.
@@ -1179,6 +1186,7 @@ jobs:
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
+            if ($deny) { icacls "$deny" /remove:d "${env:USERNAME}" | Write-Host }
           }
 
       - name: Keep the shard's runs
