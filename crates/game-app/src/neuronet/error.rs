@@ -76,8 +76,6 @@ pub struct NnError {
     pub okay_text: Option<NodeId>,
     /// `+0x340` "ErrorDialogTitle".
     pub title: Option<NodeId>,
-    /// Set by the dismissal; the box deletes itself after it.
-    pub dismissed: bool,
 }
 
 #[derive(Default)]
@@ -173,10 +171,10 @@ impl NnError {
     /// `Dismiss`'s part inside the widget: the parent's slot 23 with
     /// `(0x3006, 0, 0)` when there is a parent, `NnModalResumeGame` (the
     /// server's tick resumed by the client as the call returns, the cursor
-    /// flag put back) and the mouse released. The box is deleted with its children
-    /// right after ([`finish`]).
+    /// flag put back) and the mouse released; then every child deleted,
+    /// `Destroy` and `delete this` (`Win3DDeleteTree`'s order), inside the
+    /// call, with the widget back in its node so its destructor runs.
     fn dismiss(&mut self, ui: &mut Ui, id: NodeId) {
-        self.dismissed = true;
         if let Some(parent) = ui.parent(id) {
             let _ = ui.send_broadcast(parent, MSG_DISMISSED, 0, 0);
         }
@@ -186,6 +184,7 @@ impl NnError {
             self.control.captured = false;
             ui.remove_capture(id);
         }
+        ui.lend(id, self, |ui| ui.delete_tree(id));
     }
 }
 
@@ -274,8 +273,7 @@ impl Widget for NnError {
         base::mouse_event(ui, id, self, event)
     }
     /// `KeyEvent`: Escape or Enter going down (modifier bit 2) dismisses;
-    /// anything else is not taken. The box itself is deleted by
-    /// [`key_event`] once the widget is back in the tree.
+    /// anything else is not taken.
     fn key_event(&mut self, ui: &mut Ui, id: NodeId, key: u32, mods: &mut KeyMods) -> bool {
         if mods.0 & KeyMods::DOWN == 0 || (key != KEY_ESCAPE && key != KEY_ENTER) {
             return false;
@@ -297,42 +295,29 @@ impl Widget for NnError {
     }
 }
 
-/// The rest of `Dismiss` once the widget is back in the tree: every child
-/// deleted, `Destroy` and the box's deletion (`Win3DDeleteTree`'s order),
-/// when the box was dismissed. Whether it was.
-fn finish(ui: &mut Ui, id: NodeId) -> bool {
-    let dismissed = ui.widget::<NnError>(id).is_some_and(|e| e.dismissed);
-    if dismissed {
-        ui.delete_tree(id);
-    }
-    dismissed
-}
-
 /// `NnError::OnEvent` (the `Event::Handler` face): 0xf and 0x11 dismiss;
 /// anything else is not taken.
 pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     if !EVENTS.contains(&msg) {
         return false;
     }
-    ui.with_widget(id, (), |w, ui| {
-        if let Some(e) = w.as_any_mut().downcast_mut::<NnError>() {
-            e.dismiss(ui, id);
-        }
-    });
-    finish(ui, id)
+    ui.with_widget(id, false, |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<NnError>()
+            .map(|e| e.dismiss(ui, id))
+            .is_some()
+    })
 }
 
-/// A key sent to the box (`KeyEvent`), then the box deleted when it was
-/// dismissed. Whether the key was taken.
+/// A key sent to the box (`KeyEvent`), which deletes it when it
+/// dismisses. Whether the key was taken.
 pub fn key_event(ui: &mut Ui, id: NodeId, key: u32, mods: KeyMods) -> bool {
     let mut mods = mods;
-    let taken = ui.with_widget(id, false, |w, ui| w.key_event(ui, id, key, &mut mods));
-    let _ = finish(ui, id);
-    taken
+    ui.with_widget(id, false, |w, ui| w.key_event(ui, id, key, &mut mods))
 }
 
 /// A click on the OK box, as the box sends it (`SetProperty(0x26, box)`),
-/// then the box deleted. Whether it was dismissed.
+/// which deletes the box. Whether it was dismissed.
 pub fn click_okay(ui: &mut Ui, id: NodeId) -> bool {
     let Some(from) = ui.widget::<NnError>(id).and_then(|e| e.okay_button) else {
         return false;
@@ -345,7 +330,7 @@ pub fn click_okay(ui: &mut Ui, id: NodeId) -> bool {
             value: 0,
         },
     );
-    finish(ui, id)
+    !ui.contains(id)
 }
 
 /// `WINFACTORY<NN_Error>`.

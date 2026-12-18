@@ -52,6 +52,10 @@ jobs:
         run: cargo nextest run --locked --workspace --all-targets --profile ci
       - name: Build executables
         run: cargo build --locked --release --workspace --bins
+      - name: Check the executables' imports
+        # P6.7: P7.2's legacy scan on the built executables (AGENTS.md's banned
+        # libraries and functions; xtask/src/imports.rs).
+        run: cargo xtask check-imports target/x86_64-pc-windows-msvc/release/OutpostFrontier.exe target/x86_64-pc-windows-msvc/release/OutpostServer.exe
       - name: Fetch the pinned shader compiler
         # Record 0004, point 16 as amended on 2026-11-19: dxc from the
         # Microsoft.Direct3D.DXC NuGet package, pinned by version and hash

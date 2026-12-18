@@ -6300,6 +6300,48 @@ mod tests {
         assert!(ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0));
     }
 
+    /// A filter's own click (`ButtonControl::Activate` telling the window
+    /// 0x26 while the button's method runs): `UpdateFilterButtons` selects
+    /// the clicked filter (bit 0x40) and clears the others, as the
+    /// reference's `SetProperty(0xc)` does inside the call (port-k1's
+    /// `cargo-commodities`, D347).
+    #[test]
+    fn a_filters_own_click_selects_it() {
+        use neuron_client::ui::controls::button::ButtonWidget;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let input = InventoryInput {
+            ship_arch_id: 1,
+            ..InventoryInput::default()
+        };
+        let inventory = open_own(&mut ui, button, &input).expect("NN_Inventory");
+        open_window(&mut ui, inventory);
+        let bits = |ui: &Ui, n: Option<NodeId>| {
+            n.and_then(|n| ui.node(n)?.widget()?.button_control().map(|b| b.bits))
+        };
+        let window = ui.widget::<NnInventory>(inventory).unwrap();
+        assert_eq!(window.mode, 0);
+        let (commodity, weapons) = (window.filter_commodity, window.filter_weapons);
+        assert_eq!(bits(&ui, weapons), Some(0x48));
+        assert_eq!(bits(&ui, commodity), Some(0x08));
+        let id = commodity.expect("the commodity filter");
+        ui.with_widget(id, (), |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<ButtonWidget>()
+                .expect("a button")
+                .button
+                .activate(ui, id);
+        });
+        assert_eq!(ui.widget::<NnInventory>(inventory).unwrap().mode, 4);
+        assert_eq!(bits(&ui, commodity), Some(0x48), "selected");
+        assert_eq!(bits(&ui, weapons), Some(0x08));
+    }
+
     /// The inventory's filter sets both windows' mode (the equipment
     /// dealer's has none); a row's hover sets
     /// the hovered item and leaving clears it; the scroll sets the first
