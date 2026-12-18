@@ -850,6 +850,7 @@ impl ButtonControl {
             }
             if self.bits & 0x80 != 0 {
                 tell_parent(ui, id, 0x27, 0);
+                self.take_selected(ui, id);
                 return true;
             }
             self.activate(ui, id);
@@ -876,6 +877,14 @@ impl ButtonControl {
         true
     }
 
+    /// The selected bit (`SetProperty(0xc)`) the parent set while this
+    /// button's method ran, applied now (D347).
+    fn take_selected(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(on) = ui.take_button_select(id) {
+            self.bits = (self.bits & 0xBF) | if on { 0x40 } else { 0 };
+        }
+    }
+
     /// `Activate` (slot 45): the command, else the parent hears 0x26; a
     /// toggle then flips its state and tells the parent 0x30.
     pub fn activate(&mut self, ui: &mut Ui, id: NodeId) {
@@ -883,11 +892,13 @@ impl ButtonControl {
             ui.post_command(self.command_id.cast_unsigned());
         } else {
             tell_parent(ui, id, 0x26, 0);
+            self.take_selected(ui, id);
         }
         if let Some(t) = self.toggle.as_mut() {
             t.state = i32::from(t.state == 0);
             let state = t.state;
             tell_parent(ui, id, 0x30, state);
+            self.take_selected(ui, id);
         }
     }
 
