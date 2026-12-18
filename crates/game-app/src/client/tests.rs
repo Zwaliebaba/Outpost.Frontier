@@ -1977,3 +1977,45 @@ fn a_zone_focus_takes_the_first_system_with_the_zone() {
     );
     assert_eq!(super::navmap_zone_focus(&universe, 9), None);
 }
+
+/// r1's pause menu and save window (`base_screens.txt`): `USER_PAUSE`,
+/// the menu's save row (`clickat PauseButtonBox1`, `NN_LoadSave` in mode 2
+/// with its read-only edit box holding the input focus), then
+/// `USER_CANCEL`, which the edit box posts again in mode 0 and the window
+/// takes: the window closes, the tick resumes and no focus is left.
+#[test]
+fn the_pause_menus_save_window_closes_on_cancel() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    let script = "wait 3\ncommand USER_PAUSE\nwait 5\nclickat PauseButtonBox1\nwait 5\n\
+                  command USER_CANCEL\nwait 5\n";
+    run_with(plain_ui(), script, &calls, &mut start, |states, cx| {
+        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        frames(states, cx, 11);
+        let ui = cx.interface.ui().unwrap();
+        assert!(
+            crate::neuronet::load_save::find(ui).is_some(),
+            "the save window"
+        );
+        frames(states, cx, 6);
+        let ui = cx.interface.ui().unwrap();
+        assert!(crate::neuronet::load_save::find(ui).is_none(), "closed");
+        assert_eq!(cx.core.events.borrow().input_focus(), None);
+        assert!(!cx.core.clock.server_tick_paused());
+        let session = cx.core.oracle.as_ref().unwrap().script.session();
+        let cancel = session
+            .iter()
+            .find(|l| l.contains("command USER_CANCEL"))
+            .expect("the cancel's line");
+        assert!(cancel.contains("down=1"), "{cancel}");
+        let gates = session
+            .iter()
+            .filter(|l| l.contains("\"cmdgates\""))
+            .nth(1)
+            .expect("the cancel's gates");
+        assert!(
+            gates.contains("\"paused\":false") && gates.contains("\"focus\":false"),
+            "{gates}"
+        );
+    });
+}
