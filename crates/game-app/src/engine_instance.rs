@@ -220,6 +220,12 @@ pub trait InstanceEngine {
     /// Whether an interface control draws the body in its own pass (the
     /// comm's talking head) instead of the frame's deformable pass.
     fn set_character_ui(&mut self, _body: DeformableId, _ui: bool) {}
+    /// The sound manager's reverb (`SetEaxPreview`, `GetEaxPreview`), which
+    /// the scene scripts' scene objects set and read; none without a sound
+    /// manager.
+    fn scene_reverb(&self) -> Option<std::rc::Rc<neuron_client::engine::sound::SharedReverb>> {
+        None
+    }
     /// An `.anm` file's animations loaded (`OpenScript`): the script and
     /// its animations' names; `None` when the file does not load.
     fn load_character_animations(
@@ -296,6 +302,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn set_character_ui(&mut self, body: DeformableId, ui: bool) {
         self.set_deformable_ui(body, ui);
+    }
+    fn scene_reverb(&self) -> Option<std::rc::Rc<neuron_client::engine::sound::SharedReverb>> {
+        Some(self.shared_reverb())
     }
     fn load_character_animations(
         &mut self,
@@ -386,6 +395,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(Engine::scene_handle(self))
+    }
+    fn scene_reverb(&self) -> Option<std::rc::Rc<neuron_client::engine::sound::SharedReverb>> {
+        Some(self.shared_reverb())
     }
     fn create_character(
         &mut self,
