@@ -14,9 +14,12 @@
 //! `SetButtonRdl`, `OnEvent`'s, `Slot23`'s and `SetProperty`'s answers,
 //! `CopyEditText`, the close (`Close`), the entry points' answers
 //! ([`yes_no_result`], [`choice_result`]) and `Draw`'s overlay batch flush
-//! (`Win3DFlushBeforeOverlayDraw`). The modal loop itself
-//! (`PumpWhilePromptUp`), whose only callers are multiplayer's, is P6.1's
-//! (D1200).
+//! (`Win3DFlushBeforeOverlayDraw`), and the modal loop (`PumpWhilePromptUp`):
+//! [`run_yes_no`] and [`run_choice`] mark the prompt as a caller's, the
+//! client runs the loop's frames while it is up
+//! ([`crate::frame::tick_client_frame`]) and the caller gets the answer
+//! ([`MSG_MODAL_ANSWER`]). The text entry's caller, the server list's
+//! password, is P6.1's multiplayer client (D1200).
 
 use std::rc::Rc;
 
@@ -99,7 +102,23 @@ pub struct NnPrompt {
     /// The answer given (`*Result`, `*EditText`); the window deletes itself
     /// after it.
     pub answer: Option<PromptAnswer>,
+    /// The caller an entry point's modal loop answers (`PumpWhilePromptUp`'s
+    /// return into the entry point), `None` for a prompt opened without one.
+    pub modal: Option<ModalCaller>,
 }
+
+/// The caller of an entry point's modal loop: the window whose code waits
+/// for the answer, and which of its prompts it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModalCaller {
+    pub owner: NodeId,
+    pub tag: u32,
+}
+
+/// The message an entry point's caller gets when its prompt has answered
+/// (`Slot23`'s broadcast face, port-only): the caller's tag and the result
+/// (`*Result`, as a word).
+pub const MSG_MODAL_ANSWER: u32 = 0x7f00_0001;
 
 #[derive(Default)]
 struct Made {
@@ -374,11 +393,22 @@ impl Widget for NnPrompt {
 }
 
 /// The answer given, then the window deleted with its children (`Close`'s
-/// and `Win3DDeleteTree`'s order).
+/// and `Win3DDeleteTree`'s order); an entry point's caller then gets the
+/// answer ([`MSG_MODAL_ANSWER`]), its loop having found no prompt.
 fn finish(ui: &mut Ui, id: NodeId) -> Option<PromptAnswer> {
-    let answer = ui.widget::<NnPrompt>(id).and_then(|p| p.answer.clone());
-    if answer.is_some() {
+    let (answer, caller) = ui
+        .widget::<NnPrompt>(id)
+        .map_or((None, None), |p| (p.answer.clone(), p.modal));
+    if let Some(answer) = &answer {
         ui.delete_tree(id);
+        if let Some(caller) = caller {
+            ui.send_broadcast(
+                caller.owner,
+                MSG_MODAL_ANSWER,
+                caller.tag,
+                answer.result.cast_unsigned(),
+            );
+        }
     }
     answer
 }
@@ -630,6 +660,101 @@ pub fn open_text_entry(ui: &mut Ui, ids: u32, text: &[u16], ok_tooltip: i32) -> 
     }
     capture(ui, id);
     Some(id)
+}
+
+/// `NnPromptRunYesNo(ids, style, false, yes, no)`: [`open_yes_no`], the
+/// prompt marked as `caller`'s modal loop. While it is up the client runs
+/// the loop's frames in place of its own (`PumpWhilePromptUp`,
+/// [`crate::frame::tick_client_frame`]); when it has answered, `caller`
+/// gets [`MSG_MODAL_ANSWER`] with its tag and the result. `None` when no
+/// prompt was raised, which answers 0 at once in the reference (the loop
+/// finds no prompt).
+pub fn run_yes_no(
+    ui: &mut Ui,
+    ids: u32,
+    style: u16,
+    yes_tooltip: i32,
+    no_tooltip: i32,
+    caller: ModalCaller,
+) -> Option<NodeId> {
+    let id = open_yes_no(ui, ids, style, yes_tooltip, no_tooltip)?;
+    mark_modal(ui, id, caller);
+    Some(id)
+}
+
+/// `NnPromptRunChoice(text, style, yes, no, &choice, false)`:
+/// [`open_choice`] as `caller`'s modal loop, as [`run_yes_no`]. The
+/// answer goes through [`choice_result`].
+pub fn run_choice(
+    ui: &mut Ui,
+    text: &RenderDisplayList,
+    style: u16,
+    yes_caption: &RenderDisplayList,
+    no_caption: &RenderDisplayList,
+    caller: ModalCaller,
+) -> Option<NodeId> {
+    let id = open_choice(ui, text, style, yes_caption, no_caption)?;
+    mark_modal(ui, id, caller);
+    Some(id)
+}
+
+fn mark_modal(ui: &mut Ui, id: NodeId, caller: ModalCaller) {
+    if let Some(p) = ui.widget_mut::<NnPrompt>(id) {
+        p.modal = Some(caller);
+    }
+}
+
+thread_local! {
+    /// An entry point's prompt that answered and closed during its loop's
+    /// frame, whose caller the frame's end answers (the loop's test at the
+    /// end of its iteration).
+    static CLOSED: std::cell::Cell<Option<(ModalCaller, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// An entry point's modal loop is running: the prompt (`NN_Prompt`, the
+/// loop's `Win3DFindByClassName`) is up and has a caller, or it closed this
+/// frame and its caller has not had the answer yet.
+#[must_use]
+pub fn modal_running(ui: &Ui) -> bool {
+    CLOSED.with(std::cell::Cell::get).is_some()
+        || find(ui)
+            .and_then(|id| ui.widget::<NnPrompt>(id))
+            .is_some_and(|p| p.modal.is_some())
+}
+
+/// An entry point's prompt that answered is deleted at once (`Close`, which
+/// the reference makes inside the answering call); its caller gets the
+/// answer at the end of the loop's frame ([`finish_modal`]).
+pub fn close_answered(ui: &mut Ui) {
+    let Some(id) = find(ui) else {
+        return;
+    };
+    let Some((caller, answer)) = ui
+        .widget::<NnPrompt>(id)
+        .and_then(|p| Some((p.modal?, p.answer.clone()?)))
+    else {
+        return;
+    };
+    ui.delete_tree(id);
+    CLOSED.with(|c| c.set(Some((caller, answer.result))));
+}
+
+/// The end of a modal loop's frame (the loop finding no prompt): a prompt
+/// that answered is deleted, and its caller gets the answer
+/// ([`MSG_MODAL_ANSWER`]), the entry point returning into the caller's
+/// code, which may raise the next prompt. True when a caller was answered.
+pub fn finish_modal(ui: &mut Ui) -> bool {
+    close_answered(ui);
+    let Some((caller, result)) = CLOSED.with(std::cell::Cell::take) else {
+        return false;
+    };
+    ui.send_broadcast(
+        caller.owner,
+        MSG_MODAL_ANSWER,
+        caller.tag,
+        result.cast_unsigned(),
+    );
+    true
 }
 
 /// `NnPromptRunYesNo`'s result: yes only for 1.
