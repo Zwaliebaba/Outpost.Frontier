@@ -570,7 +570,11 @@ fn a_blast_damages_loot_and_munitions() {
     // counter-measure are the inflictor's blast's.
     assert_eq!(
         killed,
-        [(ids[2], inflictor), (ids[0], inflictor), (ids[1], inflictor)]
+        [
+            (ids[2], inflictor),
+            (ids[0], inflictor),
+            (ids[1], inflictor)
+        ]
     );
 }
 
