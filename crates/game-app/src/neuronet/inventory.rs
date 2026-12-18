@@ -5560,6 +5560,12 @@ impl NnInventory {
             self.transfer = d.transfer;
         }
         self.refresh_item_list(ui);
+        // `HudPostCommand(0x66, 0)` with a parent: the bar's `OnEvent`
+        // opens the panel (`OpenPanel` with the info-card layout), served
+        // as the call returns.
+        if ui.parent(id).is_some() {
+            ui.post_command(PANEL_ID.cast_unsigned());
+        }
     }
 }
 
@@ -5944,8 +5950,10 @@ fn set_input(ui: &mut Ui, id: NodeId, input: &InventoryInput) {
 /// the dealer next to it in `trade_mode` (1 commodities, 2 ships, 3
 /// equipment), both bound and opened; then the dealer shows the ship
 /// package `package` (property 0x13, the ship dealer's only). `None` when a dealer is up or a window cannot be made.
-/// The panel's origin ([`DEALER_PANEL_ORIGIN`]) and the info-card layout
-/// are the bar's (D1135). Each window gets `input` as the factory makes it.
+/// The bar takes the panel's origin ([`DEALER_PANEL_ORIGIN`]) and the
+/// info-card layout, and the inventory's open posts 0x66, which the bar's
+/// `OnEvent` answers with its animated open of the panel. Each window gets
+/// `input` as the factory makes it.
 pub fn open_dealer(
     ui: &mut Ui,
     panel_button: NodeId,
@@ -5972,6 +5980,9 @@ pub fn open_dealer(
         }
     };
     set_input(ui, inventory, input);
+    // `NnMainButtonSetPanelOrigin(0x66, ...)`, `SetInfoCardLayout`: the bar's
+    // open of the panel, which the window's open posts (0x66), takes them.
+    super::main_button::set_dealer_layout(ui, PANEL_ID, DEALER_PANEL_ORIGIN);
     let parent = ui.node(inventory).and_then(|n| n.parent());
     if let Some(dealer) = ui.create_by_class(Some(DEALER), DEALER, parent, &mut Payload::None) {
         set_input(ui, dealer, input);
@@ -6224,6 +6235,69 @@ mod tests {
                 value: 0,
             },
         )
+    }
+
+    /// `NnInventoryOpenDealer` as r1's commodity trader opens it: the bar
+    /// takes the panel's origin and the info-card layout, the inventory's
+    /// open posts 0x66, and the bar's `OpenPanel` slides the inventory icon
+    /// to the info card's target (C++ r1 `bd999998` for -0.075), then opens the
+    /// windows; the cancel stack's 0x10 closes them again.
+    #[test]
+    fn the_dealer_opens_through_the_bars_panel() {
+        use super::super::main_button::{self, NnMainButton};
+        use neuron_client::ui::tree::PostedCommand;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        main_button::system_init(&mut ui, &mut bar, true, true);
+        let bar = ui.find_by_name(main_button::CLASS).expect("the bar");
+        ui.cursor_drawn = true;
+        let mut gates = main_button::gates(&ui, Some(bar));
+        gates.docked = true;
+        main_button::set_gates(&mut ui, Some(bar), gates);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let to_bar = |ui: &mut Ui, msg: u32| {
+            ui.with_widget(bar, false, |w, ui| {
+                w.as_any_mut()
+                    .downcast_mut::<NnMainButton>()
+                    .expect("the bar")
+                    .on_event(ui, bar, msg)
+            })
+        };
+        let inventory =
+            open_dealer(&mut ui, button, 1, 0, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let mut posted = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(p) = r.downcast::<PostedCommand>() {
+                posted.push(p.command);
+            }
+        });
+        assert_eq!(posted, [0x66], "the inventory's open posts 0x66");
+        assert!(to_bar(&mut ui, 0x66), "the bar opens the panel");
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        let offset = ui.win_control(button).expect("the button").offset;
+        assert_eq!(
+            [offset.x, offset.y, offset.z].map(f32::to_bits),
+            [0, 0xbd99_9998, 0xbfa0_0000],
+            "the info card's target as the slide leaves it (r1's commodity-trader)"
+        );
+        assert_eq!(
+            ui.node(button).map(|n| n.position),
+            Some(DEALER_PANEL_ORIGIN),
+            "at the panel's origin"
+        );
+        assert!(ui.node(dealer).is_some_and(|n| n.flags & VISIBLE != 0));
+        assert!(to_bar(&mut ui, 0x10), "the cancel stack's close");
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        assert!(!ui.contains(inventory), "the inventory closed");
+        assert!(ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0));
     }
 
     /// The inventory's filter sets both windows' mode (the equipment

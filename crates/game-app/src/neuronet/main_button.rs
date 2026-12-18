@@ -1124,6 +1124,20 @@ pub fn on_modal_open(ui: &mut Ui) {
     });
 }
 
+/// `NnMainButtonSetPanelOrigin(panel_id, origin)` and
+/// `G_NnMainButton->SetInfoCardLayout()` (`NnInventoryOpenDealer`'s): the
+/// panel's origin, where its button sits once open, and the info-card
+/// layout for the bar's next open.
+pub fn set_dealer_layout(ui: &mut Ui, panel_id: i32, origin: Vector) {
+    let Some(bar) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    if let Some(b) = ui.widget_mut::<NnMainButton>(bar) {
+        b.panel_origin[panel_slot(panel_id)] = origin;
+        b.info_card_layout = true;
+    }
+}
+
 /// The bar's state once its open of the panel `panel_id` under `button`
 /// has finished, for an open that the bar's animation did not run
 /// (the dealer's, [`super::inventory::panel_opened`], D1135): the panel's
