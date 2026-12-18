@@ -746,7 +746,7 @@ impl SpaceEffects {
             batches.extend(light.flare(&world, scene.camera(), shine, self.flare_notes.as_mut()));
         }
         if !batches.is_empty() {
-            scene.draw_screen_batches(&batches);
+            scene.draw_depth_tested_screen_batches(&batches);
         }
     }
 }
