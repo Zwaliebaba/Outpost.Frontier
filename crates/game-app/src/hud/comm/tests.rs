@@ -18,6 +18,10 @@ struct Host {
     ducks: i32,
     pans: Vec<(SourceId, f32)>,
     listener: Option<[f32; 12]>,
+    /// The body `portrait_body` answers, and the poses and advances made.
+    body: Option<(neuron_client::engine::DeformableId, i32)>,
+    poses: Vec<([f32; 3], [f32; 9], f32)>,
+    advances: Vec<f32>,
 }
 
 impl Host {
@@ -41,6 +45,27 @@ impl Host {
 }
 
 impl CommHost for Host {
+    fn dynamic_comm_head(&self) -> bool {
+        self.body.is_some()
+    }
+    fn portrait_body(
+        &mut self,
+        _costume: &CommCostume,
+    ) -> Option<(neuron_client::engine::DeformableId, i32)> {
+        self.body
+    }
+    fn pose_portrait(
+        &mut self,
+        _body: neuron_client::engine::DeformableId,
+        pos: [f32; 3],
+        orient: [f32; 9],
+        height: f32,
+    ) {
+        self.poses.push((pos, orient, height));
+    }
+    fn advance_portrait(&mut self, _body: neuron_client::engine::DeformableId, dt: f32) {
+        self.advances.push(dt);
+    }
     fn has_voice(&self, voice: u32) -> bool {
         voice == 1
     }
@@ -401,4 +426,44 @@ fn a_talking_head_makes_its_caption_and_hides_it_when_the_window_closes() {
         slots.a.channel.caption_ops,
         [CaptionOp::Delete, CaptionOp::Create(None)]
     );
+}
+
+#[test]
+fn a_talking_head_poses_its_speaker_s_body_and_advances_it() {
+    let body = neuron_client::engine::DeformableId::from_index(3);
+    let mut host = Host::new();
+    host.body = Some((body, 2));
+    let mut inboxes = CommInboxes::default();
+    assert!(inboxes.send(Some(1), msg(50, 1, &[10])));
+    let mut slots = CommSlots::default();
+    slots.a.channel.pose = PortraitPose {
+        rotate: neuron_core::math::Matrix::IDENTITY,
+        male: Vector::new(0.0, -1.25, -2.15),
+        female: Vector::new(0.0, -1.15, -2.15),
+    };
+    slots.update(&mut host, &mut inboxes, 0.5, true);
+    assert_eq!(slots.a.channel.body, Some(body));
+    // A female speaker: her offset, its height the offset's y.
+    assert_eq!(
+        host.poses,
+        [(
+            [0.0, -1.15, -2.15],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            -1.15
+        )]
+    );
+    // The window's tick advances the body by the frame's time in steps of
+    // at most 0.2.
+    assert_eq!(host.advances.len(), 3);
+    assert_eq!(&host.advances[..2], &[0.2, 0.2]);
+    assert!((host.advances[2] - 0.1).abs() < 1e-6);
+    // Without a body (the portrait detail off, or none made) nothing is
+    // posed.
+    let mut host = Host::new();
+    let mut inboxes = CommInboxes::default();
+    assert!(inboxes.send(Some(1), msg(50, 1, &[10])));
+    let mut slots = CommSlots::default();
+    slots.update(&mut host, &mut inboxes, 0.5, true);
+    assert_eq!(slots.a.channel.body, None);
+    assert!(host.poses.is_empty() && host.advances.is_empty());
 }

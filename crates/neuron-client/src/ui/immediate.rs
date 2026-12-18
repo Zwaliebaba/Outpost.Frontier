@@ -109,6 +109,10 @@ pub trait Immediate {
     fn viewport(&mut self) -> Option<[i32; 4]> {
         None
     }
+    /// `Win3DSetDepthFunc(func)`.
+    fn set_depth_func(&mut self, func: u32) {
+        let _ = func;
+    }
     /// `Win3DSetViewportRect(x, y, width, height)`: `y` is the flipped
     /// origin, as [`Immediate::viewport`] reads it.
     fn set_viewport_rect(&mut self, rect: [i32; 4]) {
@@ -179,6 +183,7 @@ pub enum Call {
     SetDepthWrite(bool),
     ImmedLine(Vector, Vector, u32, u32, f32),
     SetBlendFunc(u32, u32),
+    SetDepthFunc(u32),
     SetViewportRect([i32; 4]),
     SetViewport(Option<[i32; 4]>),
     SetPerspective(f32, f32, f32, f32),
@@ -214,6 +219,7 @@ impl Call {
             Call::SetDepthWrite(on) => to.set_depth_write(on),
             Call::ImmedLine(a, b, argb, rgb, w) => to.immed_draw_line(a, b, argb, rgb, w),
             Call::SetBlendFunc(s, d) => to.set_blend_func(s, d),
+            Call::SetDepthFunc(f) => to.set_depth_func(f),
             Call::SetViewportRect(r) => to.set_viewport_rect(r),
             Call::SetViewport(r) => to.set_viewport(r),
             Call::SetPerspective(f, a, n, z) => to.set_perspective(f, a, n, z),
@@ -296,6 +302,9 @@ impl Immediate for ImmediateLog {
     }
     fn viewport(&mut self) -> Option<[i32; 4]> {
         Some(self.viewport)
+    }
+    fn set_depth_func(&mut self, func: u32) {
+        self.calls.push(Call::SetDepthFunc(func));
     }
     fn set_viewport_rect(&mut self, rect: [i32; 4]) {
         self.viewport = rect;

@@ -3655,7 +3655,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         // oracle mode, as `with_client_sounds` logs the others (PT20).
         let frame = core.frame;
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
-        interface.with_ui_and_sound(&mut |ui, sound| {
+        let game = world.map(game_sim::object::World::data);
+        let mut portraits = std::mem::take(&mut receiver.player.comm.portraits);
+        interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
             };
@@ -3705,6 +3707,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     listener,
                     ids_text: &ids_text,
                     dispatches: Vec::new(),
+                    instances: instances.as_deref_mut().map(|i| i as _),
+                    game,
+                    portraits: &mut portraits,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
@@ -3733,6 +3738,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
+        receiver.player.comm.portraits = portraits;
         if let Some(run) = core.oracle.as_mut() {
             let lb = &core.cinema.letterbox;
             for r in &dispatches {

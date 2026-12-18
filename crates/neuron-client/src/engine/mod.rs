@@ -253,6 +253,12 @@ impl EffectId {
 pub struct DeformableId(usize);
 
 impl DeformableId {
+    /// The model at `index` of the engine's list (for hosts and tests that
+    /// name one).
+    #[must_use]
+    pub fn from_index(index: usize) -> Self {
+        Self(index)
+    }
     pub(super) fn new(index: usize) -> Self {
         Self(index)
     }
