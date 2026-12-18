@@ -735,6 +735,29 @@ pub fn player_ship_line(frame: u32, note: &crate::receiver::PlayerShipNote) -> S
     j.finish()
 }
 
+/// The `debrislife` record (PT48 remainder (1)), as the C++'s
+/// `OracleOnDebrisLife` writes it: the event, the piece's make order,
+/// `Slot178`'s radius and centre (not at the free), the death method, the
+/// lifetimes, the countdown left and the +0xbc flag.
+#[must_use]
+pub fn debris_life_line(frame: u32, note: &crate::destruction::DebrisLifeNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "debrislife")
+        .str("event", note.event)
+        .uint("serial", note.serial);
+    if let Some((radius, c)) = note.sphere {
+        j.float("radius", radius)
+            .float_array("center", &[c.x, c.y, c.z]);
+    }
+    j.int("method", note.method)
+        .float("min", note.min)
+        .float("max", note.max)
+        .float("remaining", note.remaining)
+        .bool("near", note.near);
+    j.finish()
+}
+
 /// The `shatter` record of an `Action_Explode::Shatter`: the owner's id,
 /// the pieces collected and, port-only, its items connected as it began
 /// and the pieces with a radius above 0; then each piece's instance name,

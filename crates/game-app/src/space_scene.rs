@@ -503,10 +503,33 @@ struct EquipmentDraw {
     visible: bool,
 }
 
-/// What the oracle's `spaceobj` record says of an object the object pass
-/// looked at (the escorts' draw, D1435): its id, kind (1 ship, 2 solar),
-/// position, distance from the camera, whether it is drawn, its `LodPick`
-/// (-1 without) and whether it has a model.
+/// `FClientDebrisGameobj::Slot17c`'s test of `GameobjPickLod`'s answer
+/// for a piece: `centre` is `Slot178`'s centre through the view, and the
+/// flag is cleared when `ClassifySphere` is below 3 (low word) or the
+/// high word is 2: the squared view distance, stored as a float, not
+/// below `distance_render`'s square (when that is above 0) and above the
+/// `LodPick`'s (when that is above 0).
+fn debris_pick_clears_flag(
+    camera: &neuron_client::ui::camera::Camera,
+    centre: Vector,
+    radius: f32,
+    distance_render: f32,
+    lod_pick: f32,
+) -> bool {
+    if camera.classify_sphere([centre.x, centre.y, centre.z], radius) < 3 {
+        return true;
+    }
+    let d = f64::from(narrow_f32(
+        f64::from(centre.y) * f64::from(centre.y)
+            + f64::from(centre.z) * f64::from(centre.z)
+            + f64::from(centre.x) * f64::from(centre.x),
+    ));
+    if distance_render > 0.0 && d < f64::from(distance_render) * f64::from(distance_render) {
+        return false;
+    }
+    lod_pick > 0.0 && d > f64::from(lod_pick) * f64::from(lod_pick)
+}
+
 /// `SpaceObjDrawPass`'s far plane for the walk: `G_SpaceDrawFar` (the
 /// draw range plus 1000, `SpaceSetFarClip`), or with the camera fully
 /// inside a field (`G_FieldEnclosure == 2`) the controller's
@@ -1166,27 +1189,26 @@ impl SpaceScene {
                         d < f64::from(frame.draw_range) * f64::from(frame.draw_range)
                     }));
             // `FClientDebrisGameobj::Slot17c`: an enqueued piece whose LOD
-            // pick classifies its sphere outside the view (low word below
-            // 3) or past its `LodPick` (high word 2) clears its +0xbc flag,
-            // after which a vanishing piece ends once it has lived its
-            // minimum lifetime (D1412, D1438).
+            // pick (`GameobjPickLod`: `Slot178`'s sphere, its centre
+            // through the view) classifies outside the view (low word below
+            // 3) or past its `LodPick` (high word 2: not inside
+            // `distance_render` when that is above 0, and past the `LodPick`)
+            // clears its +0xbc flag, after which a vanishing piece ends once
+            // it has lived its minimum lifetime (D1412, D1438).
             if debris
                 && drawn
                 && !frame.jump_tunnel
                 && field_keeps(frame, &pose, true)
                 && let Some((view, camera)) = &pass_camera
             {
-                let centre = transform_xform(view, pose.position);
-                let low = camera.classify_sphere([centre.x, centre.y, centre.z], radius);
-                let far = low >= 3 && entry.lod_pick > 0.0 && {
-                    let d = narrow_f32(
-                        f64::from(centre.y) * f64::from(centre.y)
-                            + f64::from(centre.z) * f64::from(centre.z)
-                            + f64::from(centre.x) * f64::from(centre.x),
-                    );
-                    f64::from(d) > f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
-                };
-                if low < 3 || far {
+                let distance_render = frame.view.distance_render(object);
+                if debris_pick_clears_flag(
+                    camera,
+                    transform_xform(view, pick_centre),
+                    pick_radius,
+                    distance_render,
+                    entry.lod_pick,
+                ) {
                     self.debris_out_of_view.push(key);
                 }
             }
@@ -2984,6 +3006,34 @@ mod tests {
         assert!(scene.debris_out_of_view.is_empty());
         scene.update(&mut models, &frame(&objects, &view, ALL));
         assert!(scene.debris_out_of_view.is_empty(), "no frustum");
+    }
+
+    /// `FClientDebrisGameobj::Slot17c` on `GameobjPickLod`'s answer: out of
+    /// the view, or past the `LodPick` unless inside `distance_render`
+    /// (which ends the pick with the high word 0), clears the flag.
+    #[test]
+    fn a_piece_inside_its_render_distance_keeps_its_flag() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        let mut camera = Camera::new(Surface::new(1024, 768));
+        let view = camera.view_transform();
+        let at = |x: f32, z: f32| transform_xform(&view, Vector { x, y: 0.0, z });
+        let ahead = at(0.0, -100.0);
+        assert!(!debris_pick_clears_flag(&camera, ahead, 5.0, 0.0, 0.0));
+        assert!(debris_pick_clears_flag(
+            &camera,
+            at(500.0, 0.0),
+            5.0,
+            0.0,
+            0.0
+        ));
+        // Past a `LodPick` of 50 at 100.
+        assert!(debris_pick_clears_flag(&camera, ahead, 5.0, 0.0, 50.0));
+        // Inside a `distance_render` of 150 the pick ends there.
+        assert!(!debris_pick_clears_flag(&camera, ahead, 5.0, 150.0, 50.0));
+        // Past a `distance_render` of 80 the `LodPick` decides.
+        assert!(debris_pick_clears_flag(&camera, ahead, 5.0, 80.0, 50.0));
+        assert!(!debris_pick_clears_flag(&camera, ahead, 5.0, 80.0, 200.0));
     }
 
     /// `GameobjSubmitDraw`'s environment map: with perf slot 0 above 0 an
