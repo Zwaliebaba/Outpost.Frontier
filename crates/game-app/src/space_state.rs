@@ -625,6 +625,86 @@ fn star_sys_asteroids<T>(
     }
 }
 
+/// `CliDynamicAsteroidUpdate`'s effects for the rocks the update placed
+/// (P5.8, neb1 f220): each drops the effect of its last placement
+/// (`CliEffectListRemove`) and takes its archetype companion's
+/// `particle_effect` as a one-shot on its instance with an identity frame
+/// (`CliCreateEffectOneShot`), in the order the update placed them. The
+/// effects draw nothing from the shared `rand`, so making them after the
+/// update keeps its draws. A rock that is gone has its list cleared.
+fn rock_effects<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    fields: &crate::environment::entry::EntryFields,
+    weapons: &mut WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    use crate::effect_spawn::{EffectList, Placement, create_one_shot};
+    let data = app.weapon_data.clone();
+    let host = crate::space_effects::ObjectEffects {
+        objects: &link.receiver.objects,
+        view: world,
+        lod: None,
+        fields: None,
+    };
+    for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
+        let effect = manager
+            .archetype
+            .and_then(|a| data.cli.dynamic_asteroid_effect(a))
+            .and_then(|e| data.effects.find(e));
+        for &rock in &manager.placed {
+            let (list, companion) = app
+                .rock_effects
+                .entry(rock)
+                .or_insert_with(|| (EffectList::default(), Default::default()));
+            list.detach_unwatched(&mut app.effects);
+            list.remove(companion, &mut app.effects, &host, weapons.fx);
+            let Some(arch) = effect else {
+                continue;
+            };
+            let engine_index = world
+                .get(rock)
+                .and_then(|o| o.engine.instance)
+                .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+            if let Some(Some(made)) = create_one_shot(
+                &mut app.effects,
+                &data.effects,
+                arch,
+                Placement::Attached {
+                    owner: None,
+                    engine_index,
+                    local: neuron_core::math::Transform::IDENTITY,
+                },
+                Some(list),
+                weapons.options,
+                true,
+                &host,
+                weapons.fx,
+            ) {
+                *companion = made;
+            }
+            // Unwatched, it never follows the instance: off it at once, so
+            // no kill (a re-placement, the walk's end, the system's leave)
+            // freezes it without an object.
+            list.detach_unwatched(&mut app.effects);
+        }
+    }
+    let gone: Vec<_> = app
+        .rock_effects
+        .keys()
+        .copied()
+        .filter(|&h| world.get(h).is_none())
+        .collect();
+    for h in gone {
+        if let Some((mut list, _)) = app.rock_effects.remove(&h) {
+            list.detach_unwatched(&mut app.effects);
+            list.clear(None, &mut app.effects, &host, weapons.fx);
+        }
+    }
+}
+
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
@@ -948,6 +1028,12 @@ fn band_frame(
                 ring.update(cam_pos, &lights_at(ring.zone_pos));
             }
         }
+    }
+    // `DrawScene` walks the far helpers only outside a field's core
+    // (`G_FieldEnclosure != 2`): inside one the band is neither recorded
+    // nor drawn (neb1, from f220).
+    if app.fields.enclosure == 2 {
+        return;
     }
     // The `band` record as the reference's draw writes it, in its far-piece
     // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`),
@@ -1525,6 +1611,16 @@ pub struct SpaceApp {
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
     /// The dynamic asteroid managers' `dynast` notes of the frame's update.
     pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
+    /// Each dynamic asteroid's effect list and the companion its last
+    /// placement made (`FCliDynamicAsteroidGameobj`'s `EffectList` and
+    /// `Companion`), by the rock's world object.
+    pub rock_effects: std::collections::BTreeMap<
+        game_sim::object::ObjHandle,
+        (
+            crate::effect_spawn::EffectList,
+            crate::effect_spawn::Companion,
+        ),
+    >,
     /// The danger scan's result this frame, for the `musicscan` record
     /// (PT10; `None` on frames without a scan).
     pub music_scan_note: Option<MusicScanNote>,
@@ -1686,6 +1782,7 @@ impl SpaceApp {
             dust_note: None,
             nebula_update_note: None,
             dynast_notes: Vec::new(),
+            rock_effects: std::collections::BTreeMap::new(),
             music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),
@@ -2263,6 +2360,7 @@ where
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
+        rock_effects(app, link, world, fields, &mut weapons);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
         world: &mut *world,
@@ -3427,6 +3525,71 @@ mod tests {
         assert!(app.effects.field_frame.is_some());
         select_draw_fields(&mut app, true);
         assert_eq!(app.fields.controller, None);
+    }
+
+    /// `DrawScene` walks the far helpers only outside a field's core
+    /// (`G_FieldEnclosure != 2`): a field's band is recorded there and not
+    /// inside one (neb1, where the port wrote 12 `band` rows and the C++
+    /// none, run 50131435075).
+    #[test]
+    fn a_band_is_recorded_only_outside_a_fields_core() {
+        struct NoModels;
+        impl crate::space_scene::SceneModels for NoModels {
+            fn create_model(&mut self, _: &[u8]) -> Option<usize> {
+                None
+            }
+            fn model_extent(&mut self, _: usize) -> (f32, neuron_core::math::Vector) {
+                (0.0, neuron_core::math::Vector::ZERO)
+            }
+            fn place_model(&mut self, _: usize, _: &neuron_core::math::Transform) {}
+            fn set_model_visible(&mut self, _: usize, _: bool) {}
+            fn destroy_model(&mut self, _: usize) {}
+            fn set_starspheres(&mut self, _: &[usize]) {}
+            fn set_model_lighting(
+                &mut self,
+                _: usize,
+                _: Option<neuron_client::engine::light::ModelLighting>,
+            ) {
+            }
+        }
+        let band = crate::environment::asteroid_field::Band {
+            render_parts: 2,
+            height: 100.0,
+            ..crate::environment::asteroid_field::Band::default()
+        };
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Ellipsoid;
+        zone.size = neuron_core::math::Vector::new(1000.0, 500.0, 1000.0);
+        let mut field = crate::environment::billboards::ClientAsteroidField {
+            path: b"f.ini".to_vec(),
+            zone: 4,
+            file: crate::environment::asteroid_field::AsteroidFieldFile::default(),
+            billboards: None,
+            exclusion: None,
+            exclusion_timer: 0.0,
+            dynamic: Vec::new(),
+            band: Some(crate::environment::band::BandRing::build(
+                &band, [1.0; 3], [1.0; 3], [0; 3], &zone,
+            )),
+            exclusion_bands: Vec::new(),
+            band_zone: None,
+        };
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.effects.band_notes = Some(Vec::new());
+        app.fields.enclosure = 2;
+        band_frame(&mut app, &mut field, &mut NoModels, [0.0; 3], 0.0);
+        assert_eq!(
+            app.effects.band_notes.as_ref().map(Vec::len),
+            Some(0),
+            "inside the core"
+        );
+        app.fields.enclosure = 1;
+        band_frame(&mut app, &mut field, &mut NoModels, [0.0; 3], 0.0);
+        assert_eq!(
+            app.effects.band_notes.as_ref().map(Vec::len),
+            Some(1),
+            "outside it"
+        );
     }
 
     /// D1436: a camera's install takes the fog colour at its position as

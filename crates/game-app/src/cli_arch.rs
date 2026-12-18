@@ -601,6 +601,10 @@ pub struct CliArchDb {
     /// The ships' `FCliShip` `pilot_mesh` (+0x64), the `[Simple]` archetype
     /// by the ship archetype's nickname id, for those that name one.
     pub ship_pilots: BTreeMap<u32, u32>,
+    /// The dynamic asteroids' `FCliDynamicAsteroid::ParticleEffect`
+    /// (`particle_effect`), by the archetype's nickname id, for those that
+    /// name one (`bHasParticleEffect`).
+    pub dynamic_asteroid_effects: BTreeMap<u32, u32>,
 }
 
 /// `FCliSolar`'s default `shape_name`.
@@ -622,6 +626,10 @@ impl CliArchDb {
                 && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
             {
                 db.read_ship_pilots(&mut reader);
+            } else if entry.key.eq_ignore_ascii_case(b"asteroids")
+                && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
+            {
+                db.read_dynamic_asteroids(&mut reader);
             }
         }
         db
@@ -689,10 +697,48 @@ impl CliArchDb {
         }
     }
 
+    /// An asteroid file's `[DynamicAsteroid]` companions
+    /// (`FCliDynamicAsteroid::ReadUnknown`): `particle_effect` sets the
+    /// effect, `inherit` takes the donor's (`FCliDynamicAsteroid::Inherit`);
+    /// a nickname an earlier section took keeps its first.
+    pub fn read_dynamic_asteroids(&mut self, reader: &mut IniReader) {
+        while reader.read_header() {
+            if !reader.is_header(b"DynamicAsteroid") {
+                continue;
+            }
+            let mut nickname = 0;
+            let mut effect = None;
+            while reader.read_value() {
+                if reader.is_value(b"nickname") {
+                    nickname = create_id(&reader.value_string());
+                } else if reader.is_value(b"inherit") {
+                    let donor = create_id(&reader.value_string());
+                    effect = self.dynamic_asteroid_effects.get(&donor).copied();
+                } else if reader.is_value(b"particle_effect") {
+                    effect = Some(create_id(&reader.value_string()));
+                }
+            }
+            if nickname != 0
+                && let Some(effect) = effect
+            {
+                self.dynamic_asteroid_effects
+                    .entry(nickname)
+                    .or_insert(effect);
+            }
+        }
+    }
+
     /// A ship archetype's `pilot_mesh`, `None` when it names none.
     #[must_use]
     pub fn ship_pilot(&self, nickname: u32) -> Option<u32> {
         self.ship_pilots.get(&nickname).copied()
+    }
+
+    /// `CliDynamicAsteroidParticleEffect`: a dynamic asteroid's
+    /// `particle_effect`, `None` when it names none.
+    #[must_use]
+    pub fn dynamic_asteroid_effect(&self, nickname: u32) -> Option<u32> {
+        self.dynamic_asteroid_effects.get(&nickname).copied()
     }
 
     /// `CliSolarShapeName`: a solar's `shape_name`, the default without a
@@ -803,6 +849,33 @@ mod tests {
         assert_eq!(db.ship_pilot(create_id(b"fighter")), Some(pilot));
         assert_eq!(db.ship_pilot(create_id(b"freighter")), None);
         assert_eq!(db.ship_pilot(create_id(b"variant")), Some(pilot));
+    }
+
+    /// `FCliDynamicAsteroid`'s `particle_effect` (neb1's
+    /// `DAsteroid_badlands_small1` names `gf_blsmallasteroid`): set where a
+    /// section names one, taken by `inherit`, none otherwise, and the first
+    /// definition of a nickname kept.
+    #[test]
+    fn the_dynamic_asteroids_keep_their_particle_effects() {
+        let mut reader = IniReader::new();
+        assert!(reader.open_memory(
+            b"[DynamicAsteroid]\nnickname = small\nparticle_effect = gf_blsmallasteroid\n\
+              [DynamicAsteroid]\nnickname = plain\n\
+              [DynamicAsteroid]\nnickname = child\ninherit = small\n\
+              [DynamicAsteroid]\nnickname = small\nparticle_effect = other\n"
+        ));
+        let mut db = CliArchDb::default();
+        db.read_dynamic_asteroids(&mut reader);
+        let effect = create_id(b"gf_blsmallasteroid");
+        assert_eq!(
+            db.dynamic_asteroid_effect(create_id(b"small")),
+            Some(effect)
+        );
+        assert_eq!(db.dynamic_asteroid_effect(create_id(b"plain")), None);
+        assert_eq!(
+            db.dynamic_asteroid_effect(create_id(b"child")),
+            Some(effect)
+        );
     }
 
     /// `FCliSolar`'s `shape_name`: the default without one, cut to 31

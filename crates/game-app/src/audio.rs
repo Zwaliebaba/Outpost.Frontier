@@ -67,6 +67,11 @@ pub trait SoundCalls {
     fn has_voice(&self, _voice: u32) -> bool {
         false
     }
+    /// The profile's `script =` names (`VoiceProfile::GetScripts`), empty
+    /// without the profile.
+    fn voice_scripts(&self, _voice: u32) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
     /// The profile's message (`FindMessage`) and its priority
     /// (`GetPriority`), `None` without one.
     fn voice_priority(&self, _voice: u32, _msg: u32) -> Option<i32> {
@@ -749,6 +754,12 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn has_voice(&self, voice: u32) -> bool {
         self.sound.voices.get(voice).is_some()
     }
+    fn voice_scripts(&self, voice: u32) -> Vec<Vec<u8>> {
+        self.sound
+            .voices
+            .get(voice)
+            .map_or_else(Vec::new, |p| p.scripts.clone())
+    }
     fn voice_priority(&self, voice: u32, msg: u32) -> Option<i32> {
         self.sound
             .voices
@@ -950,6 +961,9 @@ impl SoundCalls for Logged<'_> {
     // reference's oracle.
     fn has_voice(&self, voice: u32) -> bool {
         self.inner.has_voice(voice)
+    }
+    fn voice_scripts(&self, voice: u32) -> Vec<Vec<u8>> {
+        self.inner.voice_scripts(voice)
     }
     fn voice_priority(&self, voice: u32, msg: u32) -> Option<i32> {
         self.inner.voice_priority(voice, msg)
