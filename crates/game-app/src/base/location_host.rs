@@ -951,7 +951,11 @@ impl ClientLocationHost<'_> {
                 .iter_mut()
                 .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
                 .find(|p| p.instance() == Some(write.instance));
-            if let Some((lines, frame)) = self.layout.as_mut() {
+            // Only a spawn's flags can turn an object visible (`Stop`'s
+            // reset leaves `bVisible`), and the intro's menu writes resets.
+            if let (Some((lines, frame)), Some(_), Some(_)) =
+                (self.layout.as_mut(), write.flags, object.as_deref())
+            {
                 lines.push(crate::oracle::room::room_write_line(
                     *frame,
                     write.room,
