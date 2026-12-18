@@ -1021,6 +1021,21 @@ pub fn ai_fired(
                 let target = forward_aim(cx, ship, id);
                 let gun_lock = cx.world.gun_target(ship, id).and_then(|(t, _)| t);
                 let at = in_lock_frame(cx, gun_lock, target);
+                if owner == 26 {
+                    game_sim::pt10_range(
+                        12560,
+                        12620,
+                        &format!(
+                            "fire26 forward id={id:?} lock={:?} at=({:.2},{:.2},{:.2})",
+                            gun_lock
+                                .and_then(|t| cx.world.get(t))
+                                .map(|o| (o.simple.id, o.kind)),
+                            at.x,
+                            at.y,
+                            at.z
+                        ),
+                    );
+                }
                 notify_fire_weapon(cx, system, owner, &[id], at, -1);
             }
         }
@@ -1029,6 +1044,23 @@ pub fn ai_fired(
         && let Some(aim) = aim
     {
         let at = in_lock_frame(cx, lock, aim);
+        if owner == 26 {
+            game_sim::pt10_range(
+                12560,
+                12620,
+                &format!(
+                    "fire26 aimed lock={:?} aim=({:.2},{:.2},{:.2}) at=({:.2},{:.2},{:.2}) ids={fired_ids:?}",
+                    lock.and_then(|t| cx.world.get(t))
+                        .map(|o| (o.simple.id, o.kind)),
+                    aim.x,
+                    aim.y,
+                    aim.z,
+                    at.x,
+                    at.y,
+                    at.z
+                ),
+            );
+        }
         notify_fire_weapon(cx, system, owner, &fired_ids, at, -1);
     }
 }
