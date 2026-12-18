@@ -6542,6 +6542,40 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.layout
                     .push(crate::oracle::environment::player_ship_line(frame, &note));
             }
+            // TEMP trace (objfree, ship 25 in o1): the client objects
+            // unregistered this frame, f12945 to f12965.
+            if let Some(link) = core.link.as_mut() {
+                let freed = std::mem::take(&mut link.receiver.objects.temp_freed);
+                if let Some(run) = core.oracle.as_mut() {
+                    let frame = run.script.frame();
+                    if (12945..=12965).contains(&frame) {
+                        for (id, bucket, at) in freed {
+                            let mut j = crate::oracle::json::OracleJson::new();
+                            j.uint("frame", frame)
+                                .str("rec", "objfree")
+                                .str("caller", &format!("{}:{}", at.file(), at.line()))
+                                .uint("id", id)
+                                .int("kind", i32::try_from(bucket).unwrap_or(-1));
+                            run.layout.push(j.finish());
+                        }
+                        // The registered objects whose world object is gone.
+                        if let Some(session) = core.session.as_deref_mut() {
+                            let world = session.world();
+                            for (_, o) in link.receiver.objects.iter() {
+                                if let Some(h) = o.handle
+                                    && world.get(h).is_none()
+                                {
+                                    let mut j = crate::oracle::json::OracleJson::new();
+                                    j.uint("frame", frame)
+                                        .str("rec", "objorphan")
+                                        .uint("id", o.id);
+                                    run.layout.push(j.finish());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // The `debrislife` records of this frame's debris (PT48).
             let lives = std::mem::take(&mut app.destruction.life_notes);
             if let Some(run) = core.oracle.as_mut() {

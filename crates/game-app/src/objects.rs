@@ -540,6 +540,9 @@ pub struct ClientObjects {
     /// The running lights each object's light wrappers made
     /// ([`ClientObjects::activate_lights`]).
     pub light_seeds: BTreeMap<GameobjKey, Vec<crate::equip_light::LightSeed>>,
+    /// TEMP trace (objfree, ship 25 in o1): each unregistered object's id,
+    /// bucket and caller, for the oracle to write.
+    pub temp_freed: Vec<(u32, usize, &'static std::panic::Location<'static>)>,
 }
 
 /// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
@@ -695,9 +698,12 @@ impl ClientObjects {
     /// `ClientObjDb_Unregister`: the object unlinked from its bucket, and a
     /// solar from the large-solar list and the partition. The object is
     /// returned (the C++ callers delete it).
+    #[track_caller]
     pub fn unregister(&mut self, key: GameobjKey) -> Option<ClientObject> {
         let (bucket, at) = self.locate(key)?;
         let (_, object) = self.buckets[bucket].remove(at);
+        self.temp_freed
+            .push((object.id, bucket, std::panic::Location::caller()));
         self.attitude_cache.forget(key);
         self.light_seeds.remove(&key);
         if object.kind == ClientObjectKind::Solar {

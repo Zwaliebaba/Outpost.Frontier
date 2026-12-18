@@ -1,6 +1,8 @@
 // Author: Giperion.
 
 #include "client_gameobj.h"
+#include "oracle_json.h"        // TEMP trace (objfree, ship 25)
+#include "oracle_mode.h"        // TEMP trace (objfree, ship 25)
 
 #include "NeuronRuntime.h"
 #include "cli_projectile_fx.h"   // CliEffectListClear / FCliEquipFirePacket / fire-host ports
@@ -261,15 +263,15 @@ FClientGameobj::FClientGameobj(EClientGameobjKind Kind)
     // allocator byte takes the kind's low byte, the head node is operator_new(0x18) with
     // next = prev = itself, count 0 (FGameobjEffectListStorage's constructor). From here on an
     // exception destroys it through the routine (Unwind@005c0aa8).
-    : EffectList(static_cast<unsigned char>(static_cast<int>(Kind)))
+    : EffectList(static_cast<unsigned char>(ManagerKind))
 {
     // (RET 4). The IObjInspectImpl part (+0x08 Watchable, +0x10 Object zeroed,
     // the vtables) is the base constructors'; Actions (+0x20/+0x24 zeroed at 0x0053932f /
     // ) is ActionDB's. ListNext / ListPrev (+0x14 / +0x18), CachedAttitude (+0x9c)
     // and bWatchListed (+0xa8) are not written: the ObjDB link, the routine and the derived
     // constructors set them.
-    unsigned char const KindByte = static_cast<unsigned char>(static_cast<int>(Kind));
-    ManagerKind = static_cast<int>(Kind);
+    unsigned char const KindByte = static_cast<unsigned char>(ManagerKind);
+    ManagerKind = ManagerKind;
 
     // the low nibble of the flag byte is cleared; the rest of it keeps
     // whatever the allocation held.
@@ -291,8 +293,31 @@ FClientGameobj::FClientGameobj(EClientGameobjKind Kind)
     HitEffects[2] = nullptr;
 }
 
+namespace
+{
+    // TEMP trace (objfree, PT48 side observation: ship 25 in o1): the client objects released
+    // (destructor) or finished (Slot15c) in f12945..f12965, with their id and kind.
+    void OracleTempObjFree(FClientGameobj const* Go, char const* Caller, int Kind, unsigned Id)
+    {
+        if (!OracleModeActive())
+            return;
+        unsigned const Frame = OracleFrameNumber();
+        if (Frame < 12945u || Frame > 12965u)
+            return;
+        FOracleJson J;
+        J.Uint("frame", Frame);
+        J.Str("rec", "objfree");
+        J.Str("caller", Caller);
+        J.Uint("id", Id);
+        J.Int("kind", Kind);
+        J.Bool("object", Go->GetObject() != nullptr);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+}
+
 FClientGameobj::~FClientGameobj()
 {
+    OracleTempObjFree(this, "dtor", ManagerKind, GetObject() != nullptr ? get_id() : 0u); // TEMP
     // (this = the CBase sub-object; the offsets below are the gameobj's).
     // the routine on the font string.
     FontStringClearContents(&Field_0x48);
@@ -373,6 +398,8 @@ bool FClientGameobj::Slot158() const
 
 void FClientGameobj::Slot15c(bool bValue)
 {
+    OracleTempObjFree(this, bValue ? "slot15c" : "slot15c0", ManagerKind,
+                      GetObject() != nullptr ? get_id() : 0u); // TEMP
     // bit 0 = the argument; then the object's collisions go off whatever the
     // argument was (the tail JMP pushes 0 over it, 0x00539c2c).
     Flags = static_cast<unsigned char>((Flags & ~1u) | (static_cast<unsigned>(bValue) & 1u));
@@ -1104,10 +1131,10 @@ FClientEquippedObj::FClientEquippedObj(EClientGameobjKind Kind)
     : FClientSimpleGameobj(Kind)
     // the equip-FX list built as a member (EH state 0 -> 1; unwind
     // , Unwind@005c07cb).
-    , EquipFx(static_cast<unsigned char>(static_cast<int>(Kind)))
+    , EquipFx(static_cast<unsigned char>(ManagerKind))
     // the fuse list built as a member (EH state 1 -> 2; unwind
     // , Unwind@005c07d9).
-    , Fuses(static_cast<unsigned char>(static_cast<int>(Kind)))
+    , Fuses(static_cast<unsigned char>(ManagerKind))
 {
     // (RET 4). The flag store at 0x00532be9 sits before the two list builds in
     // baseline; a byte of this object nobody reads while they run.
