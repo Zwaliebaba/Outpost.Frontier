@@ -279,6 +279,115 @@ pub struct PortraitBody {
     pub costume: CommCostume,
     pub body: neuron_client::engine::DeformableId,
     pub anims: [Option<u32>; 4],
+    /// The costume's accessories (`Accessories`), one per costume
+    /// accessory up to the fifth.
+    pub accessories: Vec<PortraitAccessory>,
+}
+
+/// An accessory hung on a talking head's body (`FEngineCharacterBody`'s
+/// `FMeshHolder`): its instance, whether it joined the body, and its
+/// material library's entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PortraitAccessory {
+    pub instance: Option<neuron_core::scene::InstanceId>,
+    pub connected: bool,
+    pub material: Option<neuron_client::engine::MaterialEntry>,
+}
+
+/// `FEngineCharacterCache::FindOrCreate`'s new body: the deformable from
+/// the costume's parts (`FEngineCharacterBodyDesc`: the body from the
+/// second id, the head from the first, then the hands), marked as the
+/// interface's, and its accessories (`FEngineCharacterAccessoryLink::Connect`
+/// on the root bone); `None` without a deformable.
+pub fn make_portrait_body(
+    engine: &mut dyn crate::engine_instance::InstanceEngine,
+    game: &game_sim::data::config::GameData,
+    costume: &CommCostume,
+) -> Option<PortraitBody> {
+    let mut reports = game_sim::data::Reports(Vec::new());
+    let ids = costume.parts;
+    let costumes = &game.costumes;
+    let parts = [
+        costumes.find_bodypart(0, ids[1]),
+        costumes.find_bodypart(1, ids[0]),
+        costumes.find_bodypart(2, ids[2]),
+        costumes.find_bodypart(3, ids[3]),
+    ];
+    let lod = crate::base::character_object::CharacterLod::build(
+        &parts,
+        game,
+        Some(&mut *engine),
+        &mut reports,
+    );
+    let body = lod.body?;
+    engine.set_character_ui(body, true);
+    let accessories = hang_portrait_accessories(engine, game, body, &costume.accessories);
+    Some(PortraitBody {
+        costume: costume.clone(),
+        body,
+        anims: [None; 4],
+        accessories,
+    })
+}
+
+/// `FindOrCreate`'s accessory loop. Each of the first five accessories
+/// (the reference's `CMP i,4 / JA` lets a fifth through, into the slot
+/// past the body's four holders; no shipped costume has more than one)
+/// that the costume descriptions know: its mesh loaded without extra
+/// material libraries, its `hardpoint` joined to the body hardpoint of
+/// the root bone's tree (a warning when it does not join; the instance is
+/// kept either way), then its first material library resolved into the
+/// holder.
+fn hang_portrait_accessories(
+    engine: &mut dyn crate::engine_instance::InstanceEngine,
+    game: &game_sim::data::config::GameData,
+    body: neuron_client::engine::DeformableId,
+    ids: &[u32],
+) -> Vec<PortraitAccessory> {
+    let mut out = Vec::new();
+    if ids.is_empty() {
+        return out;
+    }
+    let root = engine.character_root(body);
+    let summary = engine.hardpoints(root);
+    let mut reports = game_sim::data::Reports(Vec::new());
+    for id in ids.iter().take(5) {
+        let Some(found) = game.costumes.accessories.get(id) else {
+            out.push(PortraitAccessory::default());
+            continue;
+        };
+        let loaded = engine.load_instance(&found.mesh, None, &[], None, &mut reports);
+        let parent = summary.find_name_instance(&found.character_hardpoint);
+        let connected = parent.is_some()
+            && engine.connect_hardpoints(
+                parent,
+                &found.character_hardpoint,
+                loaded.instance,
+                &found.accessory_hardpoint,
+            ) == 0;
+        if !connected {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                &format!(
+                    "cmn\\EngineCharacter.h(78) : *** WARNING: Accessory - connection failed! \
+                     ({})  acc_hp='{}'  obj_hp='{}'\n",
+                    String::from_utf8_lossy(&found.mesh),
+                    String::from_utf8_lossy(&found.accessory_hardpoint),
+                    String::from_utf8_lossy(&found.character_hardpoint),
+                ),
+            );
+        }
+        let material = found
+            .materials
+            .first()
+            .and_then(|path| engine.resolve_material_entry(path));
+        out.push(PortraitAccessory {
+            instance: loaded.instance,
+            connected,
+            material,
+        });
+    }
+    out
 }
 
 /// The character cache (`G_EngineCharacterCache`) and the characters'
@@ -1504,29 +1613,9 @@ impl CommHost for ClientComm<'_> {
             return Some((p.body, gender));
         }
         let engine = self.instances.as_deref_mut()?;
-        // `FEngineCharacterBodyDesc`: the parts in the reference's order
-        // (body from the second id, head from the first).
-        let ids = costume.parts;
-        let costumes = &game.costumes;
-        let parts = [
-            costumes.find_bodypart(0, ids[1]),
-            costumes.find_bodypart(1, ids[0]),
-            costumes.find_bodypart(2, ids[2]),
-            costumes.find_bodypart(3, ids[3]),
-        ];
-        let lod = crate::base::character_object::CharacterLod::build(
-            &parts,
-            game,
-            Some(&mut *engine),
-            &mut reports,
-        );
-        let body = lod.body?;
-        engine.set_character_ui(body, true);
-        self.portraits.bodies.push(PortraitBody {
-            costume: costume.clone(),
-            body,
-            anims: [None; 4],
-        });
+        let made = make_portrait_body(engine, game, costume)?;
+        let body = made.body;
+        self.portraits.bodies.push(made);
         Some((body, gender))
     }
     fn pose_portrait(

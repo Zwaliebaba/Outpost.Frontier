@@ -11,6 +11,11 @@
 //!   warm-up's stop; a name the database does not have is not played; the
 //!   frame's advance walks them.
 //!
+//! - `a_costume_s_neuralnet_hangs_on_the_portrait_s_head`: a body made
+//!   for a talking head (`FindOrCreate`) with a costume's accessory: the
+//!   neuralnet's mesh joined to the head's `hp_eyewear` in the root bone's
+//!   tree; an accessory id no description has gets an empty holder.
+//!
 //! Without the data it prints a notice.
 
 use std::fs;
@@ -18,9 +23,11 @@ use std::path::{Path, PathBuf};
 
 use game_app::engine_instance::InstanceEngine;
 use game_app::hud::comm::{
-    CommCostume, PortraitBodies, PortraitBody, advance_portrait_body, animate_portrait_body,
+    CommCostume, PortraitAccessory, PortraitBodies, PortraitBody, advance_portrait_body,
+    animate_portrait_body, make_portrait_body,
 };
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::data::costume::nickname_id;
 use neuron_client::engine::{Engine, EngineConfig};
 use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::window::DisplayMode;
@@ -30,20 +37,19 @@ fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
 
-#[test]
-fn a_voice_s_idle_script_loops_on_the_body() {
+fn setup() -> Option<(GameData, Engine<RecordingBackend>)> {
     let base = outdir();
     let (Ok(engine_ini), Ok(client_ini)) = (
         fs::read(base.join("NeuronComponents.ini")),
         fs::read(base.join("OutpostFrontier.ini")),
     ) else {
         println!("notice: outdir has no INI files: nothing to run");
-        return;
+        return None;
     };
     let data_dir = base.join("data");
     let Some(config) = DataConfig::read(&Host::new(base.clone()), b"OutpostFrontier.ini") else {
         println!("notice: outdir has no client INI: nothing to run");
-        return;
+        return None;
     };
     let mut data = GameData::new();
     data.load(&Host::new(data_dir.clone()), &config, None);
@@ -55,8 +61,16 @@ fn a_voice_s_idle_script_loops_on_the_body() {
     let mut config = EngineConfig::new(&data_dir, mode);
     config.engine_ini = Some(engine_ini);
     config.client_ini = Some(client_ini);
-    let mut engine: Engine<RecordingBackend> =
+    let engine: Engine<RecordingBackend> =
         Engine::new(config, RecordingBackend::default()).expect("the engine");
+    Some((data, engine))
+}
+
+#[test]
+fn a_voice_s_idle_script_loops_on_the_body() {
+    let Some((data, mut engine)) = setup() else {
+        return;
+    };
     let meshes = [
         Some(b"CHARACTERS\\BODIES\\br_bartender_body.dfm".to_vec()),
         None,
@@ -71,6 +85,7 @@ fn a_voice_s_idle_script_loops_on_the_body() {
         costume: CommCostume::default(),
         body,
         anims: [None; 4],
+        accessories: Vec::new(),
     });
     portraits
         .character_info
@@ -101,4 +116,60 @@ fn a_voice_s_idle_script_loops_on_the_body() {
     // The window's tick walks it; the looping idle stays.
     advance_portrait_body(&mut engine, &mut portraits, body, 0.2);
     assert!(portraits.bodies[0].anims[0].is_some());
+}
+
+#[test]
+fn a_costume_s_neuralnet_hangs_on_the_portrait_s_head() {
+    let Some((data, mut engine)) = setup() else {
+        return;
+    };
+    // `mbases.ini`'s he0102_bounty_001_f: head, body, hands and
+    // prop_neuralnet_B on `hp_eyewear`, plus an id no description has.
+    let id = nickname_id;
+    let costume = CommCostume {
+        parts: [
+            id(b"sh_female2_head_gen"),
+            id(b"pl_female2_journeyman_body"),
+            id(b"benchmark_female_hand_left"),
+            id(b"benchmark_female_hand_right"),
+        ],
+        accessories: vec![id(b"prop_neuralnet_B"), 0x1234_5678],
+    };
+    let made = make_portrait_body(&mut engine, &data, &costume).expect("the body");
+    assert_eq!(made.accessories.len(), 2, "one holder per accessory");
+    let neuralnet = &made.accessories[0];
+    assert!(
+        neuralnet.instance.is_some(),
+        "the neuralnet's mesh is loaded"
+    );
+    assert!(neuralnet.connected, "joined to the head's hp_eyewear");
+    assert_eq!(made.accessories[1], PortraitAccessory::default());
+    // Joined, it is in the root bone's tree, which the body's draw hands
+    // to the render manager: the tree's hardpoints gain the neuralnet's,
+    // and it sits on the head's hardpoint.
+    let root = InstanceEngine::character_root(&engine, made.body);
+    let alone = {
+        let bare = CommCostume {
+            accessories: Vec::new(),
+            ..costume.clone()
+        };
+        let other = make_portrait_body(&mut engine, &data, &bare).expect("the bare body");
+        let root = InstanceEngine::character_root(&engine, other.body);
+        InstanceEngine::hardpoints(&mut engine, root).entries.len()
+    };
+    let summary = InstanceEngine::hardpoints(&mut engine, root);
+    assert!(
+        summary.entries.len() > alone,
+        "the neuralnet's hardpoints join the body's tree: {} against {alone}",
+        summary.entries.len()
+    );
+    let eyewear = summary
+        .entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(b"hp_eyewear"))
+        .and_then(|e| e.instance);
+    let on = InstanceEngine::instance_transform(&mut engine, eyewear).translation;
+    let at = InstanceEngine::instance_transform(&mut engine, neuralnet.instance).translation;
+    let gap = ((at.x - on.x).powi(2) + (at.y - on.y).powi(2) + (at.z - on.z).powi(2)).sqrt();
+    assert!(gap < 1.0, "the neuralnet near the head's hardpoint: {gap}");
 }
