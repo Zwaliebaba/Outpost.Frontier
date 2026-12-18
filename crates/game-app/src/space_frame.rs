@@ -223,6 +223,9 @@ pub fn simulate(
             .into_iter()
             .map(ToServer::Client),
     );
+    // `ClientObjDb_Reap` after the frame's physics: the held objects the
+    // delivery's deaths let go of are freed (O64).
+    world.release_queued_held(system);
     out
 }
 
