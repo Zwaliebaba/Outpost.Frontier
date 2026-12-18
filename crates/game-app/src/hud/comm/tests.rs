@@ -22,6 +22,7 @@ struct Host {
     body: Option<(neuron_client::engine::DeformableId, i32)>,
     poses: Vec<([f32; 3], [f32; 9], f32)>,
     advances: Vec<f32>,
+    animated: Vec<u32>,
 }
 
 impl Host {
@@ -65,6 +66,9 @@ impl CommHost for Host {
     }
     fn advance_portrait(&mut self, _body: neuron_client::engine::DeformableId, dt: f32) {
         self.advances.push(dt);
+    }
+    fn animate_portrait(&mut self, _body: neuron_client::engine::DeformableId, voice: u32) {
+        self.animated.push(voice);
     }
     fn has_voice(&self, voice: u32) -> bool {
         voice == 1
@@ -452,6 +456,8 @@ fn a_talking_head_poses_its_speaker_s_body_and_advances_it() {
             -1.15
         )]
     );
+    // Its voice's animations played after the pose.
+    assert_eq!(host.animated, [1]);
     // The window's tick advances the body by the frame's time in steps of
     // at most 0.2.
     assert_eq!(host.advances.len(), 3);
@@ -465,5 +471,5 @@ fn a_talking_head_poses_its_speaker_s_body_and_advances_it() {
     let mut slots = CommSlots::default();
     slots.update(&mut host, &mut inboxes, 0.5, true);
     assert_eq!(slots.a.channel.body, None);
-    assert!(host.poses.is_empty() && host.advances.is_empty());
+    assert!(host.poses.is_empty() && host.advances.is_empty() && host.animated.is_empty());
 }

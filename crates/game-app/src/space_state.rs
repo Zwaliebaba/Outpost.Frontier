@@ -625,6 +625,86 @@ fn star_sys_asteroids<T>(
     }
 }
 
+/// `CliDynamicAsteroidUpdate`'s effects for the rocks the update placed
+/// (P5.8, neb1 f220): each drops the effect of its last placement
+/// (`CliEffectListRemove`) and takes its archetype companion's
+/// `particle_effect` as a one-shot on its instance with an identity frame
+/// (`CliCreateEffectOneShot`), in the order the update placed them. The
+/// effects draw nothing from the shared `rand`, so making them after the
+/// update keeps its draws. A rock that is gone has its list cleared.
+fn rock_effects<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    fields: &crate::environment::entry::EntryFields,
+    weapons: &mut WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    use crate::effect_spawn::{EffectList, Placement, create_one_shot};
+    let data = app.weapon_data.clone();
+    let host = crate::space_effects::ObjectEffects {
+        objects: &link.receiver.objects,
+        view: world,
+        lod: None,
+        fields: None,
+    };
+    for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
+        let effect = manager
+            .archetype
+            .and_then(|a| data.cli.dynamic_asteroid_effect(a))
+            .and_then(|e| data.effects.find(e));
+        for &rock in &manager.placed {
+            let (list, companion) = app
+                .rock_effects
+                .entry(rock)
+                .or_insert_with(|| (EffectList::default(), Default::default()));
+            list.detach_unwatched(&mut app.effects);
+            list.remove(companion, &mut app.effects, &host, weapons.fx);
+            let Some(arch) = effect else {
+                continue;
+            };
+            let engine_index = world
+                .get(rock)
+                .and_then(|o| o.engine.instance)
+                .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+            if let Some(Some(made)) = create_one_shot(
+                &mut app.effects,
+                &data.effects,
+                arch,
+                Placement::Attached {
+                    owner: None,
+                    engine_index,
+                    local: neuron_core::math::Transform::IDENTITY,
+                },
+                Some(list),
+                weapons.options,
+                true,
+                &host,
+                weapons.fx,
+            ) {
+                *companion = made;
+            }
+            // Unwatched, it never follows the instance: off it at once, so
+            // no kill (a re-placement, the walk's end, the system's leave)
+            // freezes it without an object.
+            list.detach_unwatched(&mut app.effects);
+        }
+    }
+    let gone: Vec<_> = app
+        .rock_effects
+        .keys()
+        .copied()
+        .filter(|&h| world.get(h).is_none())
+        .collect();
+    for h in gone {
+        if let Some((mut list, _)) = app.rock_effects.remove(&h) {
+            list.detach_unwatched(&mut app.effects);
+            list.clear(None, &mut app.effects, &host, weapons.fx);
+        }
+    }
+}
+
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
@@ -1530,6 +1610,16 @@ pub struct SpaceApp {
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
     /// The dynamic asteroid managers' `dynast` notes of the frame's update.
     pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
+    /// Each dynamic asteroid's effect list and the companion its last
+    /// placement made (`FCliDynamicAsteroidGameobj`'s `EffectList` and
+    /// `Companion`), by the rock's world object.
+    pub rock_effects: std::collections::BTreeMap<
+        game_sim::object::ObjHandle,
+        (
+            crate::effect_spawn::EffectList,
+            crate::effect_spawn::Companion,
+        ),
+    >,
     /// The danger scan's result this frame, for the `musicscan` record
     /// (PT10; `None` on frames without a scan).
     pub music_scan_note: Option<MusicScanNote>,
@@ -1691,6 +1781,7 @@ impl SpaceApp {
             dust_note: None,
             nebula_update_note: None,
             dynast_notes: Vec::new(),
+            rock_effects: std::collections::BTreeMap::new(),
             music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),
@@ -2268,6 +2359,7 @@ where
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
+        rock_effects(app, link, world, fields, &mut weapons);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
         world: &mut *world,
