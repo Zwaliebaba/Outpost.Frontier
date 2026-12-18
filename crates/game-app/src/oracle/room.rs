@@ -258,6 +258,31 @@ pub fn prop_load_lines(frame: u32, prop: &crate::base::room_runtime::RuntimeProp
     out
 }
 
+/// The port-only `roomdrawprop` trace (o1's grey shield generator): a
+/// room object the opaque pass draws on a dump frame, with its name,
+/// template, category, order and the flags `ApplyObjectLighting` reads.
+#[must_use]
+pub fn room_draw_prop_line(
+    frame: u32,
+    room: u32,
+    prop: &crate::base::room_runtime::RuntimeProp,
+    pos: [f32; 3],
+) -> String {
+    let mut j = head(frame, "roomdrawprop");
+    j.uint("room", room)
+        .str_bytes("name", &prop.name)
+        .str_bytes("template", &prop.template)
+        .int("category", prop.category)
+        .uint("order", u32::try_from(prop.order).unwrap_or(u32::MAX))
+        .bool("visible", prop.visible)
+        .bool("lit", prop.lit)
+        .bool("fog", prop.fog)
+        .uint("group", u32::from(prop.light_group))
+        .uint("layer", u32::from(prop.layer));
+    floats(&mut j, "pos", &pos);
+    j.finish()
+}
+
 /// The port-only `roomwrite` trace (o1's grey shield generator): a
 /// compound's write to its room object as the frame applies it: the
 /// room, the instance, the flags (`null` for `Stop`'s reset), and the

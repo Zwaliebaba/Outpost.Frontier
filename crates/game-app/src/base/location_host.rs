@@ -2114,6 +2114,17 @@ impl LocationHost for ClientLocationHost<'_> {
                     [t.x, t.y, t.z]
                 });
                 let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
+                // The port-only `roomdrawprop` trace (o1's grey shield
+                // generator): each drawn object's identity and flags on the
+                // dump frames, in o1's equipment room only (this branch is a
+                // trace, not for merging; the intro's menu must stay quiet).
+                if room == 2_384_559_942
+                    && let (Some(frame), Some((lines, _))) = (oracle_frame, self.layout.as_mut())
+                {
+                    lines.push(crate::oracle::room::room_draw_prop_line(
+                        frame, room, prop, pos,
+                    ));
+                }
                 if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
                     let name = self
                         .engine
