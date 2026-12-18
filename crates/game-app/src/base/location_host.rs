@@ -145,6 +145,9 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// The light archetypes' client companions (the player's ship's
+    /// running lights in a room); `None` makes no light.
+    pub light_archs: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// `GetPlayerEquipDescList`: the player's equipment, which the
     /// player's ship on its pad shows.
     pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
@@ -318,6 +321,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            light_archs: None,
             player_equipment: Vec::new(),
             player_needs_repair: false,
             player_connection: 0,
@@ -1385,6 +1389,7 @@ impl LocationHost for ClientLocationHost<'_> {
             player_ship_archetype: self.player_ship_archetype,
             player_equipment: &self.player_equipment,
             surface: self.surface,
+            light_archs: self.light_archs.as_deref(),
         };
         let runtime = room_runtime::create(
             room,
@@ -1660,6 +1665,16 @@ impl LocationHost for ClientLocationHost<'_> {
     fn base_changed(&mut self, base: u32, location: u32) {
         self.base_change = Some(BaseChange { base, location });
     }
+    fn load_flashlight_textures(&mut self) {
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.load_flashlight_textures();
+        }
+    }
+    fn release_flashlight_textures(&mut self) {
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.release_flashlight_textures();
+        }
+    }
     fn screen_room(&mut self, location: u32) {
         if let Some(script) = self.oracle.as_deref_mut() {
             script.note_screen("room", location);
@@ -1787,6 +1802,14 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map_or(1, |ui| ui.services.game_option(id))
         };
         let lighting = option(room_lights::OPT_LIGHTING) != 0;
+        // `RoomControlDraw`'s flashlight flares: `[EFFECTS]` on and
+        // `FLASHLIGHTS` above 0.
+        let flares_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) > 0;
+        // `FObjectShip::DrawTranslucent`'s `Visuals.DrawFlashLights`:
+        // `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
+        let ship_flares_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) != 0;
         // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
         // `shadow_glare` slider (the room's shadow light below).
         let shadows_option = option(room_lights::OPT_SHADOWS) != 0;
@@ -1857,6 +1880,7 @@ impl LocationHost for ClientLocationHost<'_> {
             objects: Vec::new(),
             fog: fog_state.apply(),
             characters: Some(Vec::new()),
+            flashlights: Vec::new(),
         };
         // `RoomControlDrawObject`'s glare asks the slider alone.
         let glare_slider = self
@@ -1881,6 +1905,13 @@ impl LocationHost for ClientLocationHost<'_> {
         let mut room_notes: Vec<(u8, String)> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            if flares_on {
+                scene.flashlights = runtime
+                    .flashlights
+                    .iter()
+                    .map(crate::flash_light::FlashLight::flare)
+                    .collect();
+            }
             let oracle_view = oracle_frame.map(|_| {
                 use neuron_client::render::appearance::Camera as _;
                 neuron_core::math::Transform::from_words(runtime.camera.view_transform())
@@ -1898,20 +1929,34 @@ impl LocationHost for ClientLocationHost<'_> {
                 .iter()
                 .copied()
                 .zip(script_shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p)));
+                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+            // `FObjectShip::DrawTranslucent`: `[OBJECTS]`, `SHIPS` and
+            // `Flag14`, then at most 32 of the set's lights
+            // (`FFlashLightSet::Draw`).
             let ships = runtime.ships.iter().map(|s| {
+                let flares = if ship_flares_on && player_ship_shown && s.object.running_lights {
+                    s.equipment
+                        .lights
+                        .iter()
+                        .take(32)
+                        .map(crate::flash_light::FlashLight::flare)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 (
                     &s.object,
                     !s.player || player_ship_shown,
                     shadows.then_some(s.shadow_height),
+                    flares,
                 )
             });
             let props = runtime
                 .props
                 .iter()
                 .zip(shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p)));
-            for (prop, shown, shadow) in props.chain(ships).chain(script) {
+                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+            for (prop, shown, shadow, flares) in props.chain(ships).chain(script) {
                 let Some(root) = prop.instance() else {
                     continue;
                 };
@@ -1959,6 +2004,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     // above 0.
                     envmap: prop.env_map && self.envmap_slot > 0.0,
                     glare: glare_light.as_ref().map(|g| room_lights::glare(g, pos)),
+                    flares,
                 });
             }
             // Each character's levels (`PickLods`) at its root bone's
@@ -2382,6 +2428,17 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     fn update_props(&mut self, dt: f32) {
+        // `FObjectShip::Update`'s `Visuals.UpdateFlashLights(delta)` while
+        // `Flag14` is set (a script's `running_lights`).
+        if let Some(engine) = self.engine.as_deref_mut() {
+            for runtime in self.runtimes.values_mut() {
+                for ship in &mut runtime.ships {
+                    if ship.object.running_lights {
+                        ship.equipment.update_flash_lights(engine, dt);
+                    }
+                }
+            }
+        }
         let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
             return;
         };

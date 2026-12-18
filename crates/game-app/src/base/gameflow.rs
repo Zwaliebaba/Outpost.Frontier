@@ -111,6 +111,8 @@ pub fn enter_gameflow_base(
     controller.in_transition = true;
     state.arrival_delay_ms = 0;
     host.base_changed(base, location);
+    // `LoadFlashlightTextures()` (`gameflow.cpp:700`).
+    host.load_flashlight_textures();
     // `SetPlayerBaseIdbaseline(base)`'s tail: the player's system is the
     // base's, whose own visit byte without 0x80 or 0x01 is marked with
     // bit 0 (the server told).
@@ -172,6 +174,8 @@ pub fn leave_gameflow_base(
     let _ = stopped_sequences(controller, server, host);
     host.unregister_script_events();
     host.stop_all_sounds();
+    // `ReleaseFlashlightTextures()` (`gameflow.cpp:788`).
+    host.release_flashlight_textures();
     host.base_changed(0, 0);
 }
 

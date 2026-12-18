@@ -224,6 +224,7 @@ fn room_runtime_records_equal_the_cpp_client() {
             player_ship_archetype: archetype,
             player_equipment: &[],
             surface,
+            light_archs: None,
         };
         let mut runtime = room_runtime::create(
             id,
@@ -375,6 +376,7 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
         player_ship_archetype: 0,
         player_equipment: &[],
         surface: (1024, 768),
+        light_archs: None,
     };
     let mut engine = engine(&root, (1024, 768));
     let mut runtime = room_runtime::create(
@@ -482,6 +484,7 @@ fn the_cityscape_pad_holds_the_players_ship_and_its_launching_script() {
         player_ship_archetype: ship,
         player_equipment: &[],
         surface: (1024, 768),
+        light_archs: None,
     };
     let mut engine = engine(&root, (1024, 768));
     let runtime = room_runtime::create(
@@ -559,6 +562,7 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
         .map(|d| LoadoutItem::from_desc(d, &data))
         .collect();
     let mut engine = engine(&root, (1024, 768));
+    let archs = game_app::equip_light::LightArchDb::from_config(&host, &config);
     for slider in [0.0, 1.0] {
         data.rtc_slider.slider.set(slider);
         let mut rand = neuron_core::rng::CrtRand::default();
@@ -568,6 +572,7 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
             player_ship_archetype: ship,
             player_equipment: &items,
             surface: (1024, 768),
+            light_archs: Some(&archs),
         };
         let mut runtime = room_runtime::create(
             CITYSCAPE,
@@ -606,6 +611,24 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
                 .flat_map(|l| [l.period_rand, l.phase_rand])
                 .collect();
             assert_eq!(seeds, drawn, "the period, then the phase, per light");
+            // `FFlashLight(companion)` per seed, and
+            // `UpdateFlashLights`: each placed at its hardpoint's frame,
+            // off the origin, with its blink advanced.
+            let lights = &player.equipment.lights;
+            assert_eq!(lights.len(), 4, "a light per seed");
+            for (light, seed) in lights.iter().zip(&player.equipment.flash_lights) {
+                let arch = archs.records.get(&seed.arch_id).expect("its companion");
+                assert_eq!(light.bulb_size, arch.bulb_size);
+                assert_eq!(light.glow_size, arch.glow_size);
+                assert!((0.0..1.0).contains(&light.phase), "the phase draw");
+            }
+            let mut ship = player.clone();
+            ship.equipment.update_flash_lights(&mut engine, 1.0 / 30.0);
+            for light in &ship.equipment.lights {
+                let at = [light.pos.x, light.pos.y, light.pos.z];
+                assert_ne!(at, [0.0; 3], "placed at its hardpoint");
+                assert_ne!(light.flare().glow, [0.0; 3], "its colour set by the blink");
+            }
         }
         assert_eq!(rand.rand(), fresh.rand(), "no other draw");
         if slider == 0.0 {
@@ -707,6 +730,7 @@ fn the_launch_offset_is_the_hulls_mount_not_an_attached_items() {
         player_ship_archetype: ship,
         player_equipment: &items,
         surface: (1024, 768),
+        light_archs: None,
     };
     let mut runtime = room_runtime::create(
         CITYSCAPE,

@@ -51,6 +51,7 @@ pub mod lights;
 pub mod loading_frame;
 pub mod options;
 pub mod order;
+mod room_flares;
 mod scene_fx;
 mod scene_host;
 pub mod screen_image;
@@ -362,6 +363,11 @@ pub struct RoomObjectDraw {
     /// takes for the object's draw (`SetDirectionalLight`); `None` turns
     /// its directional light off (`SetDirectionalLightEnabled(0)`).
     pub glare: Option<([f32; 3], [f32; 3])>,
+    /// `DrawTranslucent`'s flashlights (`FObjectShip`'s
+    /// `Visuals.DrawFlashLights` under `Flag14`): drawn after the batcher's
+    /// flush, layer by layer, each object's set through
+    /// `DrawFlashlightFlares`; empty for none.
+    pub flares: Vec<RoomFlare>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
@@ -387,6 +393,27 @@ pub struct RoomScene {
     /// with the frame's time) and is drawn. `None` draws every deformable
     /// model as it is (no room).
     pub characters: Option<Vec<RoomCharacterDraw>>,
+    /// The room's flashlights (`FRoomRuntime` `+0x81c`), which
+    /// `RoomControlDraw` draws after the translucent pass with the
+    /// `[EFFECTS]` group on and `FLASHLIGHTS` above 0
+    /// (`DrawFlashlightFlares`); empty without them.
+    pub flashlights: Vec<RoomFlare>,
+}
+
+/// What `FFlashLight::DrawShine` and `DrawBulb` read of a light: its
+/// world position and third axis, its glow and blend colours (black draws
+/// nothing), the glow and bulb sizes and the flare cone's cosines
+/// (`+0x44` outer, `+0x48` inner).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RoomFlare {
+    pub pos: [f32; 3],
+    pub axis: [f32; 3],
+    pub glow: [f32; 3],
+    pub blend: [f32; 3],
+    pub glow_size: f32,
+    pub bulb_size: f32,
+    pub cone_outer: f32,
+    pub cone_inner: f32,
 }
 
 /// A character of the room: its body and the level of each part
@@ -640,6 +667,9 @@ pub struct Engine<B: Backend + 'static> {
     room_scene: std::cell::RefCell<RoomScene>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
+    /// `G_FlashlightShineTexture` and `G_FlashlightBulbTexture`: the "shine"
+    /// and "bulb" records of `fx\efx.txm` ([`Engine::load_flashlight_textures`]).
+    flashlight_textures: (Option<u32>, Option<u32>),
     /// The star sphere's layers, drawn in order.
     starspheres: Vec<ModelId>,
     /// The scene passes' far planes ([`Engine::set_scene_planes`]).
@@ -1134,6 +1164,7 @@ impl<B: Backend + 'static> Engine<B> {
             room_scene: std::cell::RefCell::new(RoomScene::default()),
             deformables,
             backdrop: None,
+            flashlight_textures: (None, None),
             starspheres: Vec::new(),
             scene_planes: None,
             loaded,
@@ -1827,6 +1858,16 @@ impl<B: Backend + 'static> Engine<B> {
     /// deformables: the pass's states and the room's fog first, then each
     /// object by its signed layer (the list's order within a layer) with
     /// its fog enable and its lights as a model's; then the states again,
+    /// `LoadFlashlightTextures` ([`EngineInstances::load_flashlight_textures`]).
+    pub fn load_flashlight_textures(&mut self) {
+        self.instances().load_flashlight_textures();
+    }
+
+    /// `ReleaseFlashlightTextures` ([`EngineInstances::release_flashlight_textures`]).
+    pub fn release_flashlight_textures(&mut self) {
+        self.instances().release_flashlight_textures();
+    }
+
     /// a white ambient and no lights.
     pub fn set_room_scene(&mut self, scene: RoomScene) {
         *self.room_scene.borrow_mut() = scene;
