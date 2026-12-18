@@ -51,6 +51,7 @@ pub mod lights;
 pub mod loading_frame;
 pub mod options;
 pub mod order;
+mod room_flares;
 mod scene_fx;
 mod scene_host;
 pub mod screen_image;
@@ -253,6 +254,12 @@ impl EffectId {
 pub struct DeformableId(usize);
 
 impl DeformableId {
+    /// The model at `index` of the engine's list (for hosts and tests that
+    /// name one).
+    #[must_use]
+    pub fn from_index(index: usize) -> Self {
+        Self(index)
+    }
     pub(super) fn new(index: usize) -> Self {
         Self(index)
     }
@@ -271,6 +278,19 @@ pub struct CharacterBody {
     pub counts: [i32; 4],
     /// Per body part, each level's `Fractions` value.
     pub fractions: [[f32; 16]; 4],
+}
+
+/// One record of a model's part cache ([`Engine::model_wire_parts`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WirePart {
+    /// The part's name CRC (0 for the root of a single-part model).
+    pub name_crc: u32,
+    /// The record of its parent instance (`None` for the root).
+    pub parent: Option<usize>,
+    /// The welded vertices, in the root's space.
+    pub vertices: Vec<neuron_core::math::Vector>,
+    /// The line list's indices into them.
+    pub indices: Vec<u16>,
 }
 
 /// A loaded scene script.
@@ -338,6 +358,16 @@ pub struct RoomObjectDraw {
     /// override 4 (`EnvMapMaterial`), "envmapbasic" stored as the
     /// instance's value and the override passed to its draw.
     pub envmap: bool,
+    /// `RoomControlDrawObject`'s glare: with the `shadow_glare` slider and
+    /// the room's glare light, the direction and colour the appearance
+    /// takes for the object's draw (`SetDirectionalLight`); `None` turns
+    /// its directional light off (`SetDirectionalLightEnabled(0)`).
+    pub glare: Option<([f32; 3], [f32; 3])>,
+    /// `DrawTranslucent`'s flashlights (`FObjectShip`'s
+    /// `Visuals.DrawFlashLights` under `Flag14`): drawn after the batcher's
+    /// flush, layer by layer, each object's set through
+    /// `DrawFlashlightFlares`; empty for none.
+    pub flares: Vec<RoomFlare>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
@@ -363,6 +393,27 @@ pub struct RoomScene {
     /// with the frame's time) and is drawn. `None` draws every deformable
     /// model as it is (no room).
     pub characters: Option<Vec<RoomCharacterDraw>>,
+    /// The room's flashlights (`FRoomRuntime` `+0x81c`), which
+    /// `RoomControlDraw` draws after the translucent pass with the
+    /// `[EFFECTS]` group on and `FLASHLIGHTS` above 0
+    /// (`DrawFlashlightFlares`); empty without them.
+    pub flashlights: Vec<RoomFlare>,
+}
+
+/// What `FFlashLight::DrawShine` and `DrawBulb` read of a light: its
+/// world position and third axis, its glow and blend colours (black draws
+/// nothing), the glow and bulb sizes and the flare cone's cosines
+/// (`+0x44` outer, `+0x48` inner).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RoomFlare {
+    pub pos: [f32; 3],
+    pub axis: [f32; 3],
+    pub glow: [f32; 3],
+    pub blend: [f32; 3],
+    pub glow_size: f32,
+    pub bulb_size: f32,
+    pub cone_outer: f32,
+    pub cone_inner: f32,
 }
 
 /// A character of the room: its body and the level of each part
@@ -616,6 +667,9 @@ pub struct Engine<B: Backend + 'static> {
     room_scene: std::cell::RefCell<RoomScene>,
     deformables: SharedDeformables,
     backdrop: Option<ModelId>,
+    /// `G_FlashlightShineTexture` and `G_FlashlightBulbTexture`: the "shine"
+    /// and "bulb" records of `fx\efx.txm` ([`Engine::load_flashlight_textures`]).
+    flashlight_textures: (Option<u32>, Option<u32>),
     /// The star sphere's layers, drawn in order.
     starspheres: Vec<ModelId>,
     /// The scene passes' far planes ([`Engine::set_scene_planes`]).
@@ -1110,6 +1164,7 @@ impl<B: Backend + 'static> Engine<B> {
             room_scene: std::cell::RefCell::new(RoomScene::default()),
             deformables,
             backdrop: None,
+            flashlight_textures: (None, None),
             starspheres: Vec::new(),
             scene_planes: None,
             loaded,
@@ -1528,6 +1583,46 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `FindHardpoint_PS(model's root, name)`: the hardpoint on the model's
+    /// root instance or the first of its descendants (depth first) that
+    /// has it, in the root's space; `None` without it (or without the
+    /// hardpoints component).
+    #[must_use]
+    pub fn model_hardpoint_ps(&self, model: ModelId, name: &[u8]) -> Option<Transform> {
+        use neuron_core::math::{Vector, mul_transform, transpose_transform};
+        let root = self.models.get(model.0)?.as_ref()?.root;
+        let crc = neuron_core::hash::name_crc32(name);
+        let scene = self.scene.borrow();
+        let hardpoints = scene.component::<Hardpoints>()?;
+        let mut stack = vec![root];
+        while let Some(i) = stack.pop() {
+            if let Some(arch) = scene.instance_archetype(i)
+                && let Some(data) = hardpoints.get(arch, crc)
+            {
+                let local = Transform::new(data.orientation(), data.position());
+                if i == root {
+                    return Some(local);
+                }
+                let world = mul_transform(&scene.instance_transform(Some(i)), &local);
+                let space = scene.instance_transform(Some(root));
+                let rotated = transpose_transform(&space.rotation, space.translation);
+                let inverse = Transform::new(
+                    space.rotation.transpose(),
+                    Vector::new(-rotated.x, -rotated.y, -rotated.z),
+                );
+                return Some(mul_transform(&inverse, &world));
+            }
+            let mut children = Vec::new();
+            let mut cursor = None;
+            while let Some(c) = scene.related_instance(Some(i), 1, cursor) {
+                children.push(c);
+                cursor = Some(c);
+            }
+            stack.extend(children.into_iter().rev());
+        }
+        None
+    }
+
     /// `PhySys_SplitInstance`'s engine half for a client model
     /// (`DetachInstance`): the part of `model`'s instance tree named by the
     /// CRC `part` (the first in the tree's depth-first order, not the root)
@@ -1763,6 +1858,16 @@ impl<B: Backend + 'static> Engine<B> {
     /// deformables: the pass's states and the room's fog first, then each
     /// object by its signed layer (the list's order within a layer) with
     /// its fog enable and its lights as a model's; then the states again,
+    /// `LoadFlashlightTextures` ([`EngineInstances::load_flashlight_textures`]).
+    pub fn load_flashlight_textures(&mut self) {
+        self.instances().load_flashlight_textures();
+    }
+
+    /// `ReleaseFlashlightTextures` ([`EngineInstances::release_flashlight_textures`]).
+    pub fn release_flashlight_textures(&mut self) {
+        self.instances().release_flashlight_textures();
+    }
+
     /// a white ambient and no lights.
     pub fn set_room_scene(&mut self, scene: RoomScene) {
         *self.room_scene.borrow_mut() = scene;
@@ -1798,6 +1903,74 @@ impl<B: Backend + 'static> Engine<B> {
                 let handle = i32::try_from(id.index()).unwrap_or(-1);
                 let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
                 (name, handle, count)
+            })
+            .collect()
+    }
+
+    /// The part cache's records of a model (`PartCacheBuild`'s walk with
+    /// `PartCacheBuildFromWire`): the root, then every instance of its
+    /// subtree in depth-first order, each with its part's name CRC, its
+    /// parent's record and, when its archetype has a wireframe whose mesh
+    /// is known, the wireframe's vertices welded in first-use order and put
+    /// in the root's space, and its line-list indices into them. A part
+    /// without a wireframe has no lines (the mesh path,
+    /// `PartCacheBuildFromMesh`, is the characters' and not made).
+    #[must_use]
+    pub fn model_wire_parts(&self, model: ModelId) -> Vec<WirePart> {
+        let Some(root) = self.model_root(model) else {
+            return Vec::new();
+        };
+        let scene = self.scene.borrow();
+        let root_xform = scene.instance_transform(Some(root));
+        let mut instances = vec![(root, None)];
+        let mut cursor = None;
+        while let Some(i) = scene.related_instance(Some(root), 0, cursor) {
+            cursor = Some(i);
+            let parent = scene
+                .instance_parent(Some(i))
+                .and_then(|p| instances.iter().position(|(q, _)| *q == p));
+            instances.push((i, parent));
+        }
+        let side = self.render.borrow();
+        let registry = self.registry.borrow();
+        instances
+            .into_iter()
+            .map(|(instance, parent)| {
+                let name_crc = scene.instance_name(Some(instance)).1;
+                let mut part = WirePart {
+                    name_crc,
+                    parent,
+                    vertices: Vec::new(),
+                    indices: Vec::new(),
+                };
+                let handle = scene
+                    .instance_archetype(instance)
+                    .and_then(|a| i32::try_from(a.index()).ok());
+                let wire = handle.and_then(|h| side.stack.wires.wire(h).cloned());
+                let positions = wire.as_ref().and_then(|w| {
+                    let id = registry.find(w.mesh_crc)?;
+                    registry.entry(id)?.data.positions().ok().flatten()
+                });
+                if let (Some(wire), Some(positions)) = (wire, positions) {
+                    let xform = scene.instance_transform(Some(instance));
+                    let mut remap = std::collections::BTreeMap::new();
+                    for &raw in &wire.indices {
+                        let next = u16::try_from(part.vertices.len()).unwrap_or(u16::MAX);
+                        let mapped = *remap.entry(raw).or_insert_with(|| {
+                            let at = usize::from(wire.index_bias.wrapping_add(raw));
+                            let p = positions.get(at).copied().unwrap_or([0.0; 3]);
+                            let world = neuron_core::math::transform_xform(
+                                &xform,
+                                neuron_core::math::Vector::new(p[0], p[1], p[2]),
+                            );
+                            part.vertices
+                                .push(neuron_core::math::inverse_transform(&root_xform, world));
+                            next
+                        });
+                        part.indices.push(mapped);
+                    }
+                }
+                part
             })
             .collect()
     }

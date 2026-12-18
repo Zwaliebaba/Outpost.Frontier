@@ -30,6 +30,8 @@ struct Server {
     /// The mission records made since the last take (PT46), each a name
     /// the take stamps with the frame it is given.
     mission: Calls,
+    /// The login's answer (3, or 6 for a restart save it cannot make).
+    login_status: u8,
 }
 
 impl Server {
@@ -60,7 +62,9 @@ impl Session for Server {
                 } => match m {
                     ClientMessage::Login(_) => {
                         self.calls.borrow_mut().push("login".into());
-                        self.reply(LoginResponse { value: 3 });
+                        self.reply(LoginResponse {
+                            value: self.login_status,
+                        });
                     }
                     ClientMessage::RequestCharInfo(_) => {
                         self.calls.borrow_mut().push("character info".into());
@@ -165,6 +169,14 @@ fn run_with_prefs(
 fn starter(
     calls: &Calls,
 ) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
+    starter_with(calls, 3)
+}
+
+/// [`starter`] whose server answers the login with `login_status`.
+fn starter_with(
+    calls: &Calls,
+    login_status: u8,
+) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
     let calls = Rc::clone(calls);
     move |_| {
         calls.borrow_mut().push("start".into());
@@ -174,6 +186,7 @@ fn starter(
             end,
             calls: Rc::clone(&calls),
             mission: Calls::default(),
+            login_status,
         };
         Some((Box::new(server) as Box<dyn Session>, client))
     }
@@ -221,6 +234,7 @@ fn a_mission_record_after_the_frames_tick_keeps_its_frame() {
                 end,
                 calls: Rc::clone(&calls),
                 mission: Rc::clone(&mission),
+                login_status: 3,
             };
             Some((Box::new(server) as Box<dyn Session>, client))
         }
@@ -332,6 +346,51 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
             );
         },
     );
+}
+
+/// A login the server answers with status 6 (single player's restart save
+/// that cannot be made) shows `LoginToServer`'s box 0x739: the next frame
+/// opens it, and while it is up the frames are the modal loop's (the
+/// server pumped without elapsing, no state update: the menu's page 13 is
+/// not built); once it is dismissed the connection is shut down and the
+/// menu goes on to state 0xd.
+#[test]
+fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
+    let calls = Calls::default();
+    let mut start = starter_with(&calls, 6);
+    let mut ui = plain_ui();
+    crate::neuronet::register(&mut ui.factory);
+    run_with(ui, "wait 1000\n", &calls, &mut start, |states, cx| {
+        assert_eq!(
+            cx.core.pending_error,
+            Some(PendingError {
+                ids: 0x739,
+                opened: false
+            })
+        );
+        assert!(cx.core.link.is_some(), "not shut down before the box");
+        let menu_13 = |cx: &Cx<'_>| {
+            screens(cx)
+                .iter()
+                .any(|l| l.contains(r#""kind":"menu","id":13"#))
+        };
+        let before = calls.borrow().len();
+        frames(states, cx, 3);
+        let ui = cx.interface.ui().expect("the interface");
+        let error = crate::neuronet::error::find(ui).expect("the box is up");
+        assert!(cx.core.link.is_some());
+        assert!(!menu_13(cx), "no state update under the box");
+        assert!(
+            !calls.borrow()[before..].iter().any(|c| c == "elapse"),
+            "the modal frames never elapse the server"
+        );
+        let ui = cx.interface.ui().expect("the interface");
+        assert!(crate::neuronet::error::click_okay(ui, error));
+        frames(states, cx, 2);
+        assert_eq!(cx.core.pending_error, None);
+        assert!(cx.core.link.is_none(), "shut down after the box");
+        assert!(menu_13(cx));
+    });
 }
 
 /// The interface's update hands the engine's game options to the services
@@ -990,6 +1049,7 @@ fn leaving_space_clears_the_client_objects() {
                 end,
                 calls: Rc::clone(&calls),
                 mission: Calls::default(),
+                login_status: 3,
             };
             Some((Box::new(server) as Box<dyn Session>, client))
         }
@@ -1044,6 +1104,7 @@ fn the_briefings_base_gives_the_player_its_system() {
                 end,
                 calls: Rc::clone(&calls),
                 mission: Calls::default(),
+                login_status: 3,
             };
             Some((Box::new(server) as Box<dyn Session>, client))
         }
@@ -1793,4 +1854,91 @@ fn deactivating_the_space_camera_drops_the_letterbox() {
         (0.0, 0.0)
     );
     assert!(!cinema.letterbox.visible());
+}
+
+/// The pause menu's input: docked with no sequence the save row shows
+/// (rows 1 to 5); a letterboxed sequence that may not be skipped
+/// (`CanSkipAll` false) takes it off, as `NN_Pause::Create` reads
+/// `G_GfScriptManager.CanSkipAll()`; out of a base there is none either.
+#[test]
+fn the_pause_menu_reads_whether_the_bases_scripts_can_be_skipped() {
+    use crate::neuronet::pause::row_actions;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        let input = cx.core.pause_input();
+        assert!(input.docked && input.can_skip_scripts && input.single_player);
+        assert_eq!(row_actions(input), [1, 2, 3, 4, 5]);
+        let sequences = &mut cx.core.location_parts.sequences;
+        let id = sequences.create_sequence(None, false);
+        sequences.sequence_mut(id).expect("the sequence").field_15 = false;
+        let input = cx.core.pause_input();
+        assert!(!input.can_skip_scripts);
+        assert_eq!(row_actions(input), [1, 3, 4, 5, 0]);
+        cx.core.location.current_base = 0;
+        assert!(!cx.core.pause_input().docked);
+    });
+}
+
+/// Without the oracle mode the frame still refreshes `NnPauseOpen`'s gates
+/// and the menu's input, so `USER_PAUSE` from the keys opens the pause
+/// menu in the shipped client (they were refreshed only in the oracle's
+/// frame, after its early return).
+#[test]
+fn the_pause_gates_are_refreshed_without_the_oracle() {
+    use crate::frame::FrameHost;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        cx.core.oracle = None;
+        cx.core.events.borrow_mut().main.pause_gates_open = false;
+        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        cx.oracle_frame_tick(None);
+        let main = cx.core.events.borrow().main;
+        assert!(main.pause_gates_open, "the gates read this frame");
+        assert!(main.pause.docked);
+    });
+}
+
+/// `NavMapRequestFocus(id, 1)`: the zones are walked system by system in
+/// the universe's order; the first zone with the id gives its system and
+/// position, and an id no zone has gives nothing.
+#[test]
+fn a_zone_focus_takes_the_first_system_with_the_zone() {
+    use game_sim::data::string_cache::CacheString;
+    use game_sim::data::universe::{System, Universe};
+    use game_sim::data::zone::Zone;
+    let system = |zones: Vec<u32>| System {
+        nickname_id: 0,
+        nickname: CacheString::EMPTY,
+        msg_id_prefix: Vec::new(),
+        file: CacheString::EMPTY,
+        strid_name: 0,
+        ids_info: 0,
+        visit: 0,
+        nav_map_scale: 1.0,
+        pos: neuron_core::math::Vector::ZERO,
+        connections: Vec::new(),
+        zones,
+        space_music: 0,
+    };
+    let mut universe = Universe::default();
+    for (id, system_id, pos) in [(7, 20, (1.0, 2.0, 3.0)), (8, 30, (4.0, 5.0, 6.0))] {
+        let mut zone = Zone::new(system_id);
+        zone.nickname = id;
+        zone.pos = neuron_core::math::Vector::new(pos.0, pos.1, pos.2);
+        universe.zones.insert(id, zone);
+    }
+    universe.systems.insert(20, system(vec![7]));
+    universe.systems.insert(30, system(vec![8]));
+    assert_eq!(
+        super::navmap_zone_focus(&universe, 8),
+        Some((30, Some([4.0, 5.0, 6.0])))
+    );
+    assert_eq!(
+        super::navmap_zone_focus(&universe, 7),
+        Some((20, Some([1.0, 2.0, 3.0])))
+    );
+    assert_eq!(super::navmap_zone_focus(&universe, 9), None);
 }

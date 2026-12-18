@@ -104,7 +104,62 @@ pub trait Immediate {
     fn set_blend_func(&mut self, src: u32, dest: u32) {
         let _ = (src, dest);
     }
+    /// `Win3DGetViewport(GL_VIEWPORT)`: the left, flipped top, width and
+    /// height the layer last set (`None` without a layer).
+    fn viewport(&mut self) -> Option<[i32; 4]> {
+        None
+    }
+    /// `Win3DSetDepthFunc(func)`.
+    fn set_depth_func(&mut self, func: u32) {
+        let _ = func;
+    }
+    /// `Win3DSetViewportRect(x, y, width, height)`: `y` is the flipped
+    /// origin, as [`Immediate::viewport`] reads it.
+    fn set_viewport_rect(&mut self, rect: [i32; 4]) {
+        let _ = rect;
+    }
+    /// `Win3DSetViewport(camera)`: a camera's view rectangle (inclusive
+    /// corners), or with `None` the whole surface.
+    fn set_viewport(&mut self, rect: Option<[i32; 4]>) {
+        let _ = rect;
+    }
+    /// `Win3DSetPerspective(fov_y, aspect, near, far)`, which
+    /// `Win3DApplyCameraPerspective` calls with a camera's values.
+    fn set_perspective(&mut self, fov_y_deg: f32, aspect: f32, near: f32, far: f32) {
+        let _ = (fov_y_deg, aspect, near, far);
+    }
+    /// `Win3DApplyCamera(Win3DGetCamera())`: the interface camera's
+    /// perspective and view put back.
+    fn apply_interface_camera(&mut self) {}
+    /// `Win3DSetOrtho2DForCamera`: the 2D box of a camera's view
+    /// rectangle.
+    fn set_ortho_2d_for(&mut self, rect: [i32; 4]) {
+        let _ = rect;
+    }
+    /// `Win3DBindModelview(camera, xform)`: the modelview is the camera's
+    /// view transform `view` times `transform`.
+    fn bind_modelview_in(&mut self, view: &Transform, transform: &Transform) {
+        let _ = (view, transform);
+    }
+    /// `PartCacheDraw(cache, camera, xform)`: lighting, specular and alpha
+    /// blending off, stage 0 untextured, the vertex colour as the diffuse
+    /// source; with any vertices, the line list of `vertices` (each with
+    /// its `0xAARRGGBB` colour) and `indices` drawn with the modelview the
+    /// camera's view `view` times `xform`, then the vertex colour off.
+    fn draw_part_lines(
+        &mut self,
+        view: &Transform,
+        xform: &Transform,
+        vertices: &[(Vector, u32)],
+        indices: &[u16],
+    ) {
+        let _ = (view, xform, vertices, indices);
+    }
 }
+
+/// A part line list's coloured vertices and indices
+/// ([`Immediate::draw_part_lines`]).
+pub type PartLines = (Vec<(Vector, u32)>, Vec<u16>);
 
 /// One recorded call.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,6 +183,17 @@ pub enum Call {
     SetDepthWrite(bool),
     ImmedLine(Vector, Vector, u32, u32, f32),
     SetBlendFunc(u32, u32),
+    SetDepthFunc(u32),
+    SetViewportRect([i32; 4]),
+    SetViewport(Option<[i32; 4]>),
+    SetPerspective(f32, f32, f32, f32),
+    ApplyInterfaceCamera,
+    SetOrtho2DFor([i32; 4]),
+    BindModelviewIn(Transform, Transform),
+    /// [`Immediate::draw_part_lines`] with its vertex and index counts
+    /// (the lists are in [`ImmediateLog::part_lines`]; a replay draws
+    /// nothing).
+    PartLines(Transform, Transform, usize, usize),
 }
 
 impl Call {
@@ -153,6 +219,14 @@ impl Call {
             Call::SetDepthWrite(on) => to.set_depth_write(on),
             Call::ImmedLine(a, b, argb, rgb, w) => to.immed_draw_line(a, b, argb, rgb, w),
             Call::SetBlendFunc(s, d) => to.set_blend_func(s, d),
+            Call::SetDepthFunc(f) => to.set_depth_func(f),
+            Call::SetViewportRect(r) => to.set_viewport_rect(r),
+            Call::SetViewport(r) => to.set_viewport(r),
+            Call::SetPerspective(f, a, n, z) => to.set_perspective(f, a, n, z),
+            Call::ApplyInterfaceCamera => to.apply_interface_camera(),
+            Call::SetOrtho2DFor(r) => to.set_ortho_2d_for(r),
+            Call::BindModelviewIn(v, t) => to.bind_modelview_in(&v, &t),
+            Call::PartLines(..) => {}
         }
     }
 }
@@ -161,6 +235,11 @@ impl Call {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImmediateLog {
     pub calls: Vec<Call>,
+    /// What [`Immediate::viewport`] answers: the last
+    /// [`Immediate::set_viewport_rect`], zero at first.
+    pub viewport: [i32; 4],
+    /// Each [`Immediate::draw_part_lines`]'s vertices and indices.
+    pub part_lines: Vec<PartLines>,
 }
 
 impl Immediate for ImmediateLog {
@@ -220,6 +299,47 @@ impl Immediate for ImmediateLog {
     }
     fn set_blend_func(&mut self, src: u32, dest: u32) {
         self.calls.push(Call::SetBlendFunc(src, dest));
+    }
+    fn viewport(&mut self) -> Option<[i32; 4]> {
+        Some(self.viewport)
+    }
+    fn set_depth_func(&mut self, func: u32) {
+        self.calls.push(Call::SetDepthFunc(func));
+    }
+    fn set_viewport_rect(&mut self, rect: [i32; 4]) {
+        self.viewport = rect;
+        self.calls.push(Call::SetViewportRect(rect));
+    }
+    fn set_viewport(&mut self, rect: Option<[i32; 4]>) {
+        self.calls.push(Call::SetViewport(rect));
+    }
+    fn set_perspective(&mut self, fov_y_deg: f32, aspect: f32, near: f32, far: f32) {
+        self.calls
+            .push(Call::SetPerspective(fov_y_deg, aspect, near, far));
+    }
+    fn apply_interface_camera(&mut self) {
+        self.calls.push(Call::ApplyInterfaceCamera);
+    }
+    fn set_ortho_2d_for(&mut self, rect: [i32; 4]) {
+        self.calls.push(Call::SetOrtho2DFor(rect));
+    }
+    fn bind_modelview_in(&mut self, view: &Transform, transform: &Transform) {
+        self.calls.push(Call::BindModelviewIn(*view, *transform));
+    }
+    fn draw_part_lines(
+        &mut self,
+        view: &Transform,
+        xform: &Transform,
+        vertices: &[(Vector, u32)],
+        indices: &[u16],
+    ) {
+        self.calls.push(Call::PartLines(
+            *view,
+            *xform,
+            vertices.len(),
+            indices.len(),
+        ));
+        self.part_lines.push((vertices.to_vec(), indices.to_vec()));
     }
 }
 

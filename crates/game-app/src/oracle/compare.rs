@@ -120,50 +120,13 @@ impl NodeMask {
 }
 
 /// The nodes the port's own client may show differently on
-/// `menu_walk.txt` (its preferences window reads the key names, device
-/// modes and abilities of its own machine, where the C++ client's pipeline
-/// may answer otherwise, D1111): the Options page's key names (dumps 7 to
-/// 9), and its gamma row and the video mode's text (dumps 8 and 9, the
-/// video tab). Remove them once a CI comparison shows them equal.
+/// `menu_walk.txt`: the video mode's text on the Options page's video tab
+/// (dumps 8 and 9), whose colour depth shows with 17 MB or more of video
+/// memory, which the port reads from the adapter's dedicated memory and the
+/// C++ client's renderer from DirectDraw (D1111; CI run 50023325103). The
+/// controls tab's key names and the gamma row are compared.
 pub const PORT_RUN: &[NodeMask] = &[
-    // D1111: `GetKeyNameTextW`'s names of the controls tab's bindings.
-    NodeMask {
-        row: "D1111",
-        dumps: &[7, 8, 9],
-        names: &[
-            "IKey_Row0",
-            "IKey_Row1",
-            "IKey_Row2",
-            "IKey_Row3",
-            "IKey_Row4",
-            "IKey_Row5",
-            "IKey_Row6",
-            "IKey_Row7",
-            "IKey_Row9",
-            "IKey_Row10",
-            "IKey_Row11",
-            "IKey_Row12",
-            "IKey_alt_Row0",
-            "IKey_alt_Row1",
-            "IKey_alt_Row6",
-            "IKey_alt_Row7",
-        ],
-        fields: &["text"],
-    },
-    // D1111: the gamma row, which `QueryDeviceAbility(1)` shows.
-    NodeMask {
-        row: "D1111",
-        dumps: &[8, 9],
-        names: &["opt_text 2", "opt_smallText 2"],
-        fields: &["flags", "text", "vis"],
-    },
-    NodeMask {
-        row: "D1111",
-        dumps: &[8, 9],
-        names: &["opt_scroll 2"],
-        fields: &["flags", "vis"],
-    },
-    // D1111: the video mode's text, with the depth of the device's mode.
+    // D1111: the video mode's text, with the depth by the video memory.
     NodeMask {
         row: "D1111",
         dumps: &[8, 9],
@@ -443,7 +406,23 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let m = tree_records(&lines, true, PORT_RUN);
+        // Masks of the shape D1111's had: the key names' text, and the
+        // gamma row's flags, visibility and text.
+        const MASKS: &[NodeMask] = &[
+            NodeMask {
+                row: "D1111",
+                dumps: &[7, 8, 9],
+                names: &["IKey_Row0"],
+                fields: &["text"],
+            },
+            NodeMask {
+                row: "D1111",
+                dumps: &[8, 9],
+                names: &["opt_text 2"],
+                fields: &["flags", "text", "vis"],
+            },
+        ];
+        let m = tree_records(&lines, true, MASKS);
         assert_eq!(
             m.lines,
             [
@@ -468,8 +447,12 @@ mod tests {
     }];
 
     #[test]
-    fn the_port_run_has_no_tolerance() {
+    fn the_port_run_has_no_tolerance_and_only_the_video_mode_mask() {
         assert!(PORT_RUN_TOLERANCES.is_empty());
+        assert_eq!(PORT_RUN.len(), 1);
+        assert_eq!(PORT_RUN[0].row, "D1111");
+        assert_eq!(PORT_RUN[0].names, ["video_mode_text"]);
+        assert_eq!(PORT_RUN[0].fields, ["text"]);
     }
 
     #[test]

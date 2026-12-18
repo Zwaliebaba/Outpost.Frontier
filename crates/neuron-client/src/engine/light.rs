@@ -230,6 +230,18 @@ impl EngineLight {
         }
     }
 
+    /// `EngineLightSetDirection(dir)`: unless the light is a point light
+    /// the pipeline's direction (Z negated); every light's frame takes the
+    /// negated direction as its third column.
+    pub fn set_direction(&mut self, dir: [f32; 3]) {
+        if self.kind != LIGHT_POINT {
+            self.d3d.direction = [dir[0], dir[1], -dir[2]];
+        }
+        self.orient[2] = -dir[0];
+        self.orient[5] = -dir[1];
+        self.orient[8] = -dir[2];
+    }
+
     /// `EngineLightSetTransform(orient, pos)`: the position, then the
     /// orientation.
     pub fn set_transform(&mut self, orient: [f32; 9], pos: [f32; 3]) {

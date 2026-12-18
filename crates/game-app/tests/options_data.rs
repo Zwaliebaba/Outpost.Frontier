@@ -13,6 +13,7 @@
 //! modes and its memory are this test's: the window shows only the display's
 //! mode from them.
 
+use game_app::loading_screen::PresentLoading;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -173,7 +174,7 @@ struct Menu {
 
 impl MenuHost for Menu {
     fn note_menu_screen(&mut self, _state: i32) {}
-    fn refresh_loading_progress(&mut self) {}
+    fn refresh_loading_progress(&mut self, _: &mut Ui, _: &mut PresentLoading<'_>) {}
     fn single_player(&self) -> bool {
         true
     }
@@ -190,7 +191,7 @@ impl MenuHost for Menu {
         page
     }
     fn leave_intro_base(&mut self) {}
-    fn start_loading_screen(&mut self) {}
+    fn start_loading_screen(&mut self, _: &mut Ui, _: &mut PresentLoading<'_>) {}
     fn first_settled_frame(&mut self, _ui: &mut Ui) {}
     fn preferences_changed(&mut self, state: &mut PreferencesState) {
         let changes = std::mem::take(&mut state.changes);
@@ -213,7 +214,7 @@ fn entered(ui: &mut Ui, updates: u32) -> (MenuNav, Menu) {
         flag_22c: true,
         ..MenuNav::default()
     };
-    nav.driver_update(ui, &mut host);
+    nav.driver_update(ui, &mut host, &mut |_, _| false);
     assert_eq!(nav.current, 10);
     run(ui, &mut nav, &mut host, updates);
     (nav, host)
@@ -222,7 +223,7 @@ fn entered(ui: &mut Ui, updates: u32) -> (MenuNav, Menu) {
 fn run(ui: &mut Ui, nav: &mut MenuNav, host: &mut Menu, frames: u32) {
     for _ in 0..frames {
         ui.update_all(1.0 / 30.0);
-        nav.driver_update(ui, host);
+        nav.driver_update(ui, host, &mut |_, _| false);
     }
 }
 
@@ -319,7 +320,7 @@ fn the_window_slides_in_and_main_menu_returns_to_state_one() {
     assert!(!ui.contains(win), "the closed window is deleted");
     // 0 down to below -1 at 0.045 a frame, then the poll.
     assert_eq!(frames, 23);
-    nav.driver_update(&mut ui, &mut host);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(nav.prev, 1);
 }
 

@@ -33,6 +33,7 @@ use crate::render::deformable::{Deformable, LodDesc, PartDesc};
 use crate::render::ff::device::Backend;
 use crate::render::mesh::vmesh::SharedRegistry;
 use crate::render::stack::StackDeform;
+use crate::ui::shape::ShapeTextures;
 
 /// A material cache entry (`FCliMaterialEntry*`), named by its path's CRC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,6 +81,9 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
     pub(super) deform: &'a mut Deformable,
     pub(super) deform_host: &'a mut SceneDeformHost,
     pub(super) deformables: &'a SharedDeformables,
+    /// The flashlights' "shine" and "bulb" records
+    /// ([`EngineInstances::load_flashlight_textures`]).
+    pub(super) flashlight_textures: &'a mut (Option<u32>, Option<u32>),
 }
 
 /// The scene engine and its animation system, shared (`NeuronRuntime::Engine`
@@ -268,6 +272,7 @@ impl<B: Backend + 'static> Engine<B> {
             deform: &mut self.deform,
             deform_host: &mut self.deform_host,
             deformables: &self.deformables,
+            flashlight_textures: &mut self.flashlight_textures,
         }
     }
 }
@@ -423,6 +428,7 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             .get_mut(id.index())
             .and_then(Option::take);
         self.deform_host.characters.remove(&id.index());
+        self.deform_host.ui_bodies.remove(&id.index());
         let Some(instance) = taken else {
             return;
         };
@@ -431,6 +437,67 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
         self.deform.destroy(instance, &mut services);
         self.deform_host.set_current(None);
+    }
+
+    /// `LoadFlashlightTextures` (the gameflow base's entry): `fx\efx.txm`
+    /// loaded, its "bulb" and "shine" records taken (`FindTextureByCrc`, a
+    /// reference each) and the group garbage-collected at once. Records
+    /// already held are released first.
+    pub fn load_flashlight_textures(&mut self) {
+        self.release_flashlight_textures();
+        let Some(data) = self.data else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut shapes = super::StackShapes::new(&mut side.stack, data);
+        let group = shapes.load_group(b"fx\\efx.txm");
+        let mut take = |name: &[u8]| {
+            let record = shapes.find(name);
+            if let Some(r) = record {
+                shapes.add_ref(r);
+            }
+            record
+        };
+        let bulb = take(b"bulb");
+        let shine = take(b"shine");
+        if let Some(g) = group {
+            shapes.garbage_collect(g);
+        }
+        *self.flashlight_textures = (shine, bulb);
+    }
+
+    /// `ReleaseFlashlightTextures` (the gameflow base's exit): both records
+    /// released.
+    pub fn release_flashlight_textures(&mut self) {
+        let (shine, bulb) = std::mem::take(&mut *self.flashlight_textures);
+        let Some(data) = self.data else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut shapes = super::StackShapes::new(&mut side.stack, data);
+        for record in [bulb, shine].into_iter().flatten() {
+            shapes.release(record);
+        }
+    }
+
+    /// Whether the flashlights' records are held.
+    #[must_use]
+    pub fn flashlight_textures_loaded(&self) -> (bool, bool) {
+        (
+            self.flashlight_textures.0.is_some(),
+            self.flashlight_textures.1.is_some(),
+        )
+    }
+
+    /// Whether an interface control draws the body in its own pass
+    /// ([`crate::ui::tree::DrawHost::draw_deformable`]) instead of the
+    /// frame's deformable pass.
+    pub fn set_deformable_ui(&mut self, id: DeformableId, ui: bool) {
+        if ui {
+            self.deform_host.ui_bodies.insert(id.index());
+        } else {
+            self.deform_host.ui_bodies.remove(&id.index());
+        }
     }
 
     /// The animations of an `.anm` file of the data (`OpenScript`,

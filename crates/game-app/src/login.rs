@@ -174,19 +174,51 @@ pub fn login_to_server<T, S>(
     mut session: Option<&mut S>,
     settings: &LoginSettings,
     now: &mut dyn FnMut() -> f64,
-) -> bool
+) -> i32
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     if session.is_none() {
-        return false;
+        return 0;
     }
     let mut result = login(link, session.as_deref_mut(), settings, false, now);
     if result != 1 && link.receiver.login.login_status == 2 {
         result = login(link, session, settings, true, now);
     }
-    result == 1
+    result
+}
+
+/// `ConnectToServer`'s error box after `CLoginMgr::Connect`'s `result`
+/// (not 1): ids 0x73e for 4 and 0x73f for 6 whatever happened; any other
+/// result shows 0x73d unless the server already dropped the client
+/// (`G_bServerDisconnected`).
+#[must_use]
+pub fn connect_error_ids(result: i32, dropped: bool) -> Option<u32> {
+    match result {
+        4 => Some(0x73e),
+        6 => Some(0x73f),
+        _ if dropped => None,
+        _ => Some(0x73d),
+    }
+}
+
+/// `LoginToServer`'s error box after `CLoginMgr::Login`'s `result` (not 1)
+/// and the login status byte: none for result 2; else ids 0x742 for status
+/// 0, 0x753 for 1 and 0x743 for 7 whatever happened, any other status 0x739
+/// unless the server already dropped the client.
+#[must_use]
+pub fn login_error_ids(result: i32, status: u8, dropped: bool) -> Option<u32> {
+    if result == 2 {
+        return None;
+    }
+    match status {
+        0 => Some(0x742),
+        1 => Some(0x753),
+        7 => Some(0x743),
+        _ if dropped => None,
+        _ => Some(0x739),
+    }
 }
 
 /// `CLoginMgr::RequestCharacterInfo`: the list asked for and waited for; 0
@@ -350,5 +382,27 @@ mod tests {
         assert_eq!(bounded(&[0x41, 0, 0x42], 0x0f), [0x41]);
         let sp = LoginSettings::single_player(1.0);
         assert_eq!(String::from_utf16_lossy(&sp.name), "SinglePlayer");
+    }
+
+    /// The connect's box: 4 and 6 always, any other result unless the
+    /// server dropped the client.
+    #[test]
+    fn the_connects_box_follows_the_result() {
+        assert_eq!(connect_error_ids(4, true), Some(0x73e));
+        assert_eq!(connect_error_ids(6, true), Some(0x73f));
+        assert_eq!(connect_error_ids(0, false), Some(0x73d));
+        assert_eq!(connect_error_ids(0, true), None);
+    }
+
+    /// The login's box: none for result 2; statuses 0, 1 and 7 always, any
+    /// other unless the server dropped the client.
+    #[test]
+    fn the_logins_box_follows_the_status() {
+        assert_eq!(login_error_ids(2, 6, false), None);
+        assert_eq!(login_error_ids(0, 0, true), Some(0x742));
+        assert_eq!(login_error_ids(0, 1, true), Some(0x753));
+        assert_eq!(login_error_ids(0, 7, true), Some(0x743));
+        assert_eq!(login_error_ids(0, 6, false), Some(0x739));
+        assert_eq!(login_error_ids(0, 6, true), None);
     }
 }

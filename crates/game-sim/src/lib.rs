@@ -33,7 +33,7 @@ pub static PT10_FRAME: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomi
 
 /// TEMP (PT10): prints `what` for ids 0x16 and 0x17.
 pub fn pt10_trace(what: &str, id: u32) {
-    if id == 0x16 || id == 0x17 {
+    if id == 0x16 || id == 0x17 || (0x12..=0x15).contains(&id) {
         println!(
             "pt10-obj frame={} id={id} {what}",
             PT10_FRAME.load(core::sync::atomic::Ordering::Relaxed)

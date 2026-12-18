@@ -537,6 +537,10 @@ namespace PhySys
     COMMON_API void __cdecl AddToVelocity(CObject* Object, Vector const& Delta);
     COMMON_API Vector __cdecl GetAngularVelocityOS(CObject const* Object);
     COMMON_API void __cdecl AddToAngularVelocityOS(CObject* Object, Vector const& Delta);
+    // Oracle instrumentation (neb1 f296): the body core's pending SpeedChange, its
+    // RotSpeed and pending RotSpeedChange (zero without a body). Reads only.
+    COMMON_API void __cdecl OracleGetCoreChanges(CObject const* Object, Vector* SpeedChange,
+                                                 Vector* RotSpeed, Vector* RotSpeedChange);
 
     // ---- Impulses ----
     COMMON_API void __cdecl AddImpulseAtPoint(CObject* Object, Vector const& Impulse, Vector const& Point);

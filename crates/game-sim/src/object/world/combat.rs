@@ -146,6 +146,19 @@ impl World {
         })
     }
 
+    /// The body core's pending speed and rotation speed changes, for the
+    /// oracle (`PhySys::OracleGetCoreChanges`); zero without a body.
+    #[must_use]
+    pub fn oracle_core_changes(&self, h: ObjHandle) -> ([f32; 3], [f32; 3]) {
+        let Some(o) = self.objects.get(h) else {
+            return ([0.0; 3], [0.0; 3]);
+        };
+        match (o.physical.body, self.physics.world(o.physical.system)) {
+            (Some(body), Some(w)) => w.core_changes(body),
+            _ => ([0.0; 3], [0.0; 3]),
+        }
+    }
+
     /// `get_velocity` of an object: its body's (outside single player a
     /// remotely corrected body reports its dead reckoning), a bullet's own,
     /// zero for solars and asteroids.
@@ -1989,6 +2002,10 @@ impl World {
                 inertia: None,
             };
             self.build_body(h, parms, None, false);
+            crate::pt10_trace(
+                &format!("attach_damage_obj arch={}", info.arch),
+                self.objects.get(target).map_or(0, |o| o.simple.id),
+            );
             if let (Some((_, parent_body)), Some((_, child))) = (self.body(target), self.body(h))
                 && let Some(world) = self.physics.world_mut(system)
             {
@@ -2349,10 +2366,15 @@ impl World {
             .objects_in(system)
             .into_iter()
             .filter(|h| Some(*h) != skip)
+            // A root that is no `CSimple` (`(ObjectClass & 3) != 3`: a
+            // plain object, a piece of debris, a dynamic asteroid or an
+            // equipment body) is not pushed (PT48).
             .filter(|h| {
-                self.objects
-                    .get(*h)
-                    .is_some_and(|o| o.simple.owner_player == 0 && o.physical.body.is_some())
+                self.objects.get(*h).is_some_and(|o| {
+                    o.kind.is(crate::object::class::SIMPLE)
+                        && o.simple.owner_player == 0
+                        && o.physical.body.is_some()
+                })
             })
             .collect();
         for h in pushed {

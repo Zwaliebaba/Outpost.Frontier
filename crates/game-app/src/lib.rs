@@ -18,6 +18,7 @@ pub mod client;
 pub mod client_fuse;
 pub mod client_services;
 pub mod client_state;
+pub mod cockpit_load;
 pub mod debris;
 pub mod debris_arch;
 pub mod destruction;
@@ -70,8 +71,10 @@ pub mod session_flags;
 pub mod space_camera;
 pub mod space_camera_docking;
 pub mod space_camera_first;
+pub mod space_camera_rear;
 pub mod space_camera_script;
 pub mod space_camera_third;
+pub mod space_camera_turret;
 pub mod space_effects;
 pub mod space_frame;
 pub mod space_scene;
@@ -447,6 +450,24 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         return Ok(());
     }
 
+    // InitializeEngine's startup picture: the loading screen registered and
+    // given the picture (`LoadingScreenSetImage`) and started
+    // (`LoadingScreenStart`, its frame drawn at once), then the picture's
+    // own two frames, then the start-up's progress refreshes up to
+    // `LoadingScreenReset`. With the shipped data path the picture does not
+    // load (`loading_screen::startup_picture_path`), and the screen's
+    // frames draw no clear while it holds the image object.
+    let started = std::time::Instant::now();
+    let now = || started.elapsed().as_secs_f64();
+    let picture = loading_screen::startup_picture_path(taken.width, taken.color_bpp);
+    let mut loading = loading_screen::LoadingScreen::default();
+    loading.set_image(&mut engine, b"", picture);
+    loading.start_screen(&mut engine, now());
+    engine.present_startup_picture(b"", picture, 2);
+    // The two refreshes around `PumpInitMessages`.
+    loading.refresh(&mut engine, now());
+    loading.refresh(&mut engine, now());
+
     // OracleSeedRandom: the client's seed and the server's clock (O53 (3)).
     if let Some(run) = oracle.as_mut() {
         run.script.note_seed(oracle::script::RAND_SEED, 1000.0);
@@ -465,6 +486,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 u32::try_from(d.as_millis() & 0xFFFF_FFFF).unwrap_or(0)
             })
     });
+    // The refreshes after `CreateID` and after `DataConfig::startup`, whose
+    // loads the engine's constructor made (D450).
+    loading.refresh(&mut engine, now());
+    loading.refresh(&mut engine, now());
     // `LoadClientIniData`'s `intro` key (`LoadIntroConfigFromIni`, decision
     // F18): the path resolved against the data root twice, so the shipped
     // relative data path leaves `intro.ini` unread; an absolute one reads
@@ -490,6 +515,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         );
     }
 
+    // The refresh after `LoadClientIniData`, then those after the tool tip
+    // and after `WarmUpEffectShapes` (the engine made the windows of the
+    // one, the beams' first use runs the other, D1413), then
+    // `LoadingScreenReset`.
+    for _ in 0..3 {
+        loading.refresh(&mut engine, now());
+    }
+    loading.reset(engine.ui_mut(), now());
+
     // The client's state (record 0009 point 1). The single-player server
     // starts when the intro connects (`StartServer`).
     let request = session::LocalServerRequest {
@@ -498,7 +532,6 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         seed: oracle::script::RAND_SEED,
         oracle: oracle.is_some(),
     };
-    let started = std::time::Instant::now();
     // The oracle paces at 1/30 s and steps exactly 1/30 s (`TickFrameTimer`).
     let mut client_clock = timing::ClientTiming::new(InstantClock::new());
     if oracle.is_some() {
@@ -512,7 +545,9 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         request,
         Box::new(move || started.elapsed().as_secs_f64()),
     );
+    cx.core.loading_screen = loading;
     cx.core.hud_ini = hud_ini;
+    cx.core.data_path.clone_from(&config.data_path);
     cx.core.intro_config = intro_config;
     cx.core.gate_tunnels.path.clone_from(&config.gate_tunnels);
     cx.core
@@ -692,6 +727,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     // (decision O70), from the client's other fields.
                     let mut parts = client::RequestParts {
                         link: &mut cx.core.link,
+                        knowledge_map: cx.core.knowledge_map.as_ref(),
                         session: &mut cx.core.session,
                         now: &mut *cx.core.now,
                         nn_screen_up: &mut cx.core.nn_screen_up,

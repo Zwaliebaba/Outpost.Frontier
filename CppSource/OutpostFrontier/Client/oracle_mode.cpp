@@ -26,13 +26,18 @@
 //   dump [label]                       interface tree and screenshot now
 //   tree [label]                       interface tree only
 //   shot [label]                       screenshot only
-//   command <USER_NICKNAME>            dispatch the key-map command as a matching key press
+//   command <USER_NICKNAME> [down|up]  dispatch the key-map command as a matching key press
 //                                      would: the event record is filled from the command's
 //                                      first active binding (else its first binding), then
 //                                      HudDispatchCommand(id, 1) for key down when the
 //                                      command's state mask has keydown, and again for key up
 //                                      when it has keyup. The raw-key dispatch that comes
-//                                      first for a real key and the held-key list are skipped
+//                                      first for a real key and the held-key list are skipped.
+//                                      (PT81) "down" or "up" dispatches only that half, so a
+//                                      held key can span frames
+//   cursor <x> <y>                     (PT81) SetClientSoftwareCursor(x, y): the software cursor
+//                                      at that surface pixel; it stays there while the mouse
+//                                      does not move (mouse flight reads it)
 //   key <virtual key>                  post WM_KEYDOWN and WM_KEYUP for the key (decimal or
 //                                      0x hex) to the game window; the message pump routes
 //                                      them like a real key. Shift, Ctrl and Alt are read from
@@ -66,7 +71,8 @@
 //                                      record with the number destroyed (-1 without a story
 //                                      mission, -2 without Content.dll or its export)
 //   shipview <id> [frames]             (PT10) one "shipview" record in ai.jsonl for the ship
-//                                      <id> (decimal or 0x hex) as each of the next <frames>
+//                                      <id> (decimal or 0x hex; (PT81) "player" for
+//                                      GetPlayerShipId() as the line runs) as each of the next <frames>
 //                                      frames (default 1) begins: its position, orientation,
 //                                      velocities and the last steering and thrust it was given
 //   debrisview [frames]                (PT48) one "debrisview" record in ai.jsonl per object of
@@ -1058,8 +1064,19 @@ namespace
         return true;
     }
 
-    bool DoCommand(std::string const& Nickname, std::string* Note)
+    bool DoCommand(std::string const& Line, std::string* Note)
     {
+        // Oracle instrumentation (PT81): "down" or "up" after the nickname keeps only that
+        // half, so a held key (the throttle's 0x43) can span frames.
+        std::string Half;
+        std::string const Nickname = FirstWord(Line, &Half);
+        bool const bOnlyDown = Half == "down";
+        bool const bOnlyUp = Half == "up";
+        if (!Half.empty() && !bOnlyDown && !bOnlyUp)
+        {
+            *Note = "usage: command <USER_NICKNAME> [down|up]";
+            return false;
+        }
         unsigned const Id = KeyMapGetActionNicknameId(Nickname.c_str());
         if (Id == 0)
         {
@@ -1084,7 +1101,7 @@ namespace
         FHudCmdRecord* const Record = HudCommandRecord();
         int Down = -1;
         int Up = -1;
-        if ((Mask & kKeyCmdStateKeyDown) != 0)
+        if ((Mask & kKeyCmdStateKeyDown) != 0 && !bOnlyUp)
         {
             memset(Record, 0, sizeof(*Record));
             Record->Key = static_cast<unsigned>(Binding.VirtualKey);
@@ -1094,7 +1111,7 @@ namespace
             Record->Byte18 = 1;
             Down = HudDispatchCommand(Id, 1) != 0 ? 1 : 0;
         }
-        if ((Mask & kKeyCmdStateKeyUp) != 0)
+        if ((Mask & kKeyCmdStateKeyUp) != 0 && !bOnlyDown)
         {
             memset(Record, 0, sizeof(*Record));
             Record->Key = static_cast<unsigned>(Binding.VirtualKey);
@@ -1337,6 +1354,24 @@ namespace
         }
         if (Command == "command")
             return DoCommand(Rest, Note);
+        // Oracle instrumentation (PT81): the software cursor put at a surface pixel.
+        if (Command == "cursor")
+        {
+            std::string YText;
+            std::string const XText = FirstWord(Rest, &YText);
+            unsigned X = 0;
+            unsigned Y = 0;
+            if (!ParseUnsigned(XText, &X) || !ParseUnsigned(Trim(YText), &Y))
+            {
+                *Note = "usage: cursor <x> <y>";
+                return false;
+            }
+            SetClientSoftwareCursor(static_cast<int>(X), static_cast<int>(Y));
+            char Text[48];
+            sprintf(Text, "cursor=%u,%u", X, Y);
+            *Note = Text;
+            return true;
+        }
         if (Command == "key")
             return DoKey(Rest, Note);
         if (Command == "fire")
@@ -1366,12 +1401,23 @@ namespace
                                              : Rest.find_first_not_of(' ', Gap));
             unsigned Id = 0;
             unsigned Frames = 1;
-            if (!ParseUnsigned(IdText, &Id) || (!FramesText.empty() && !ParseUnsigned(FramesText, &Frames)))
+            // Oracle instrumentation (PT81): "player" is the player's ship as the line runs.
+            bool const bPlayer = IdText == "player";
+            if (bPlayer)
+                Id = GetPlayerShipId();
+            if ((!bPlayer && !ParseUnsigned(IdText, &Id)) ||
+                (!FramesText.empty() && !ParseUnsigned(FramesText, &Frames)))
             {
                 *Note = "usage: shipview <id> [frames]";
                 return false;
             }
             G.ShipViews[Id] = G.Frame + Frames;
+            if (bPlayer)
+            {
+                char Text[32];
+                sprintf(Text, "id=%u", Id);
+                *Note = Text;
+            }
             return true;
         }
         // Oracle instrumentation (PT10, psitrace): the next frames' simulation-unit PSIs.

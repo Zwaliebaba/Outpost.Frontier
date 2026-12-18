@@ -104,6 +104,79 @@ impl FlashLight {
     /// `Update(delta)`: the phase advanced by `delta` times the rate and
     /// wrapped into [0, 1), then both colours from the blink level (a
     /// triangle over the lit fraction, 0 after it). Without a rate both
+    /// `FFlashLight(companion)`: the identity frame at the origin, the
+    /// light companion's colour, minimum colour, sizes and flare cone; the
+    /// period `avg_delay` jittered to 0.9 to 1.1 of itself by the first
+    /// `rand()` (`period_rand`), whose positive value gives the rate (its
+    /// inverse) and the lit fraction (`blink_duration`, at most the
+    /// period, times the rate); the phase the second draw (`phase_rand`)
+    /// over 32768. The blend and glow colours are not written; the port
+    /// starts them at 0.
+    #[must_use]
+    pub fn from_companion(
+        arch: &crate::equip_light::LightArch,
+        period_rand: i32,
+        phase_rand: i32,
+    ) -> Self {
+        let v = |c: [f32; 3]| Vector {
+            x: c[0],
+            y: c[1],
+            z: c[2],
+        };
+        let mut light = FlashLight {
+            color: v(arch.color),
+            min_color: v(arch.min_color),
+            blend_color: Vector::ZERO,
+            glow_color: Vector::ZERO,
+            rate: 0.0,
+            phase: 0.0,
+            bulb_size: arch.bulb_size,
+            glow_size: arch.glow_size,
+            blink_fraction: 1.0,
+            flare_cone_outer: arch.flare_cone_cos[0],
+            flare_cone_inner: arch.flare_cone_cos[1],
+            orient: Matrix::IDENTITY,
+            pos: Vector::ZERO,
+        };
+        // `kRandScale` (2^-15, exact in either width), `kJitterSpan` and
+        // `kJitterBase`.
+        let unit = 3.051_757_812_5e-5_f64;
+        let period = (f64::from(period_rand) * unit * 0.200_000_047_683_715_82
+            + 0.899_999_976_158_142_1)
+            * e(arch.avg_delay);
+        let period_f = r(period);
+        if period > 0.0 {
+            let inverse = 1.0 / e(period_f);
+            light.rate = r(inverse);
+            let lit = if arch.blink_duration <= period_f {
+                arch.blink_duration
+            } else {
+                period_f
+            };
+            light.blink_fraction = r(inverse * e(lit));
+        }
+        light.phase = r(f64::from(phase_rand) * unit);
+        light
+    }
+
+    /// What `DrawShine` and `DrawBulb` read: the position, the frame's third
+    /// axis, the glow and blend colours, the sizes and the flare cone.
+    #[must_use]
+    pub fn flare(&self) -> neuron_client::engine::RoomFlare {
+        let m = self.orient.m;
+        let v = |c: Vector| [c.x, c.y, c.z];
+        neuron_client::engine::RoomFlare {
+            pos: v(self.pos),
+            axis: [m[0][2], m[1][2], m[2][2]],
+            glow: v(self.glow_color),
+            blend: v(self.blend_color),
+            glow_size: self.glow_size,
+            bulb_size: self.bulb_size,
+            cone_outer: self.flare_cone_outer,
+            cone_inner: self.flare_cone_inner,
+        }
+    }
+
     /// colours are `color`.
     pub fn update(&mut self, delta: f32) {
         self.blend_color = self.color;
@@ -170,5 +243,50 @@ mod tests {
         assert_eq!(l.glow_color.x, 0.0, "dark after the lit part");
         l.update(0.5);
         assert!(l.phase < 1.0 && l.phase >= 0.0, "wrapped");
+    }
+
+    #[test]
+    fn the_flare_reads_the_frames_third_axis_and_the_glow() {
+        let mut l = FlashLight::new(WHITE, Vector::ZERO, 1.0, 0.0, 0.5, 0.5, 2.0);
+        l.pos = Vector {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        l.orient.m[0][2] = 0.5;
+        l.orient.m[2][2] = 0.25;
+        l.flare_cone_outer = 0.75;
+        l.update(0.125);
+        let f = l.flare();
+        assert_eq!(f.pos, [1.0, 2.0, 3.0]);
+        assert_eq!(f.axis, [0.5, 0.0, 0.25]);
+        assert_eq!(f.glow, [l.glow_color.x, l.glow_color.y, l.glow_color.z]);
+        assert_eq!((f.glow_size, f.bulb_size, f.cone_outer), (2.0, 0.5, 0.75));
+    }
+
+    #[test]
+    fn a_companions_light_takes_its_period_from_the_draws() {
+        let arch = crate::equip_light::LightArch {
+            avg_delay: 2.0,
+            blink_duration: 0.5,
+            bulb_size: 0.25,
+            glow_size: 3.0,
+            flare_cone_cos: [0.5, 0.75],
+            ..Default::default()
+        };
+        // The middle draw: the period exactly `avg_delay`.
+        let l = FlashLight::from_companion(&arch, 16384, 8192);
+        let period = ((0.5 * 0.200_000_047_683_715_82 + 0.899_999_976_158_142_1) * 2.0) as f32;
+        assert_eq!(l.rate, (1.0 / f64::from(period)) as f32);
+        assert_eq!(l.blink_fraction, (1.0 / f64::from(period) * 0.5) as f32);
+        assert_eq!(l.phase, 0.25);
+        assert_eq!((l.bulb_size, l.glow_size), (0.25, 3.0));
+        assert_eq!((l.flare_cone_outer, l.flare_cone_inner), (0.5, 0.75));
+        let steady = FlashLight::from_companion(&crate::equip_light::LightArch::default(), 0, 0);
+        assert_eq!(
+            (steady.rate, steady.blink_fraction),
+            (0.0, 1.0),
+            "no period"
+        );
     }
 }

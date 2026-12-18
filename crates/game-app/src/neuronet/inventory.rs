@@ -736,6 +736,9 @@ pub struct NnInventory {
     /// mode, and those asked for.
     pub card_texts: std::collections::BTreeMap<(u32, bool), InfoCardTexts>,
     card_asked: std::collections::BTreeSet<(u32, bool)>,
+    /// The card the window waits to show: its texts were asked afresh when
+    /// the card's archetype changed to it.
+    card_pending: Option<(u32, bool)>,
     /// The window's own node, which its card requests name (set by its
     /// update).
     own_id: Option<NodeId>,
@@ -2602,6 +2605,12 @@ impl NnInventory {
     ) {
         let ship = self.ship_arch_id;
         self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
+        if let Some(view) = self
+            .ship_view
+            .and_then(|v| ui.widget_mut::<ShipViewControl>(v))
+        {
+            view.reset_instance();
+        }
         if ship == 0 {
             return;
         }
@@ -2613,6 +2622,15 @@ impl NnInventory {
                 *view = model.view();
                 view.load_equipment(attached_hardpoints(loadout));
             });
+            // `ShipView->LoadShip(ship, true, flag)` and `LoadEquipment(source)`.
+            if let Some(id) = self.ship_view {
+                ui.with_widget(id, (), |w, ui| {
+                    if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
+                        view.load_ship(ui, ship, &model.mesh, &model.materials, true);
+                        view.equipment_shown = true;
+                    }
+                });
+            }
         }
         self.sort_from(ui, loadout);
     }
@@ -3649,15 +3667,29 @@ impl NnInventory {
 
     /// `ShowInfoCard(arch, 0)` with the archetype's card texts in the
     /// window's mode (ship or item), which the window asks the client for
-    /// once ([`crate::client::ClientRequest::InfoCardTexts`]) and shows
-    /// when they have come ([`set_card_texts`]); archetype 0 needs none.
+    /// ([`crate::client::ClientRequest::InfoCardTexts`]) and shows when
+    /// they have come ([`set_card_texts`]); archetype 0 needs none. The
+    /// reference builds the card's texts each time its archetype changes
+    /// (the trade report over the visit map as it is then), so a change to
+    /// an archetype asks for its texts afresh; the card shown stays until
+    /// the next change.
     fn show_item_card(&mut self, ui: &mut Ui, arch: u32) {
         if arch == 0 {
+            self.card_pending = None;
             self.show_info_card(ui, 0, 0, InfoCardTexts::default());
             return;
         }
         let key = (arch, self.field_4e0);
+        if self.field_4e8 == arch.cast_signed() && self.card_pending.is_none() {
+            return;
+        }
+        if self.card_pending != Some(key) {
+            self.card_texts.remove(&key);
+            self.card_asked.remove(&key);
+            self.card_pending = Some(key);
+        }
         if let Some(texts) = self.card_texts.get(&key).cloned() {
+            self.card_pending = None;
             self.show_info_card(ui, arch, 0, texts);
             return;
         }
@@ -6600,6 +6632,7 @@ mod tests {
                     ship_arch_id: 9,
                     legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
                     names: vec![b"HpWeapon01".to_vec()],
+                    ..Default::default()
                 }),
                 addons: vec![gun, bay],
                 hull_price: 12_000,
@@ -7037,6 +7070,7 @@ mod tests {
                     ship_arch_id: 9,
                     legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
                     names: vec![b"HpWeapon01".to_vec()],
+                    ..Default::default()
                 }),
                 addons: Vec::new(),
                 hull_price: 12_000,
@@ -7129,6 +7163,7 @@ mod tests {
             ship_arch_id: 5,
             legal: vec![(0x0f, vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()])],
             names: vec![b"HpWeapon01".to_vec(), b"HpWeapon02".to_vec()],
+            ..Default::default()
         });
         window.load_ship(&mut ui);
         let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);
@@ -7189,6 +7224,16 @@ mod tests {
         );
         window.refresh_item_list(&mut ui);
         assert_eq!(window.field_4e8, 30, "the gun's card shown");
+        window.refresh_item_list(&mut ui);
+        assert!(card_requests(&mut ui).is_empty(), "kept while shown");
+        // Away and back: the card's texts are built afresh, as the
+        // reference rebuilds them at each change of its archetype.
+        window.selected_index = 1;
+        window.refresh_item_list(&mut ui);
+        window.selected_index = 0;
+        window.refresh_item_list(&mut ui);
+        assert_eq!(card_requests(&mut ui), [(30, false)], "asked again");
+        assert!(!window.card_texts.contains_key(&(30, false)));
     }
 
     /// Next to a dealer, a commodity's card ends with its trade report in
@@ -7391,6 +7436,7 @@ mod tests {
                 b"HpWeapon01".to_vec(),
                 b"HpMount".to_vec(),
             ],
+            ..Default::default()
         });
         window.load_ship(&mut ui);
         let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);

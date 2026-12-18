@@ -255,6 +255,11 @@ struct CoreSlot {
     buckets: Vec<(i32, u64, ControllerKind)>,
     wake_pending: bool,
     simulation_disabled: bool,
+    /// Beamed since the core's last PSI's contacts: a pair that starts the
+    /// next PSI already overlapping gets no impact while it overlaps (IVP
+    /// only resolves approaching mindists; a beam into another body is not
+    /// one).
+    beamed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -338,6 +343,9 @@ pub struct PhysicsWorld {
     controllers: Arena<BodyHandle>,
     moving: Vec<BodyHandle>,
     collisions: Vec<CollisionEvent>,
+    /// The pairs that started a PSI overlapping after a beam of either
+    /// side, ordered; they get no impact while they still overlap (D87).
+    beamed_overlaps: std::collections::BTreeSet<(BodyHandle, BodyHandle)>,
     /// The objects a beam's ray started inside (diagnostic,
     /// [`PhysicsWorld::take_beam_starts_inside`]).
     beam_starts_inside: Vec<u64>,
@@ -438,6 +446,7 @@ impl PhysicsWorld {
             controllers: Arena::default(),
             moving: Vec::new(),
             collisions: Vec::new(),
+            beamed_overlaps: std::collections::BTreeSet::new(),
             beam_starts_inside: Vec::new(),
             beam_ov_culled: Vec::new(),
             phantom_events: Vec::new(),
@@ -725,6 +734,7 @@ impl PhysicsWorld {
             buckets: vec![(STANDARD_PRIORITY, order, ControllerKind::Standard)],
             wake_pending: false,
             simulation_disabled: false,
+            beamed: false,
         });
         let handle = BodyHandle(self.bodies.insert(Body {
             core: core_index,
@@ -885,6 +895,16 @@ impl PhysicsWorld {
         }
         self.core_of(h)
             .map_or(Vector::ZERO, |c| Vector::from_words(c.speed))
+    }
+
+    /// The core's pending `speed_change` and `rot_speed_change`, for the
+    /// oracle's `dynast` record (`PhySys::OracleGetCoreChanges`); zero
+    /// without a body.
+    #[must_use]
+    pub fn core_changes(&self, h: BodyHandle) -> ([f32; 3], [f32; 3]) {
+        self.core_of(h).map_or(([0.0; 3], [0.0; 3]), |c| {
+            (c.speed_change, c.rot_speed_change)
+        })
     }
 
     /// `PhySys::AddToVelocity`.
@@ -1104,6 +1124,7 @@ impl PhysicsWorld {
         let core = body.core;
         if let Some(slot) = self.cores.get_mut(core) {
             psi::set_transformation(&mut slot.core, q_core, core_position, optimize, &clock);
+            slot.beamed = true;
         }
     }
 

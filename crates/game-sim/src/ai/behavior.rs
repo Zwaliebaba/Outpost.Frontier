@@ -1069,6 +1069,12 @@ pub trait Behavior<W: AiEnv + ?Sized> {
         None
     }
 
+    /// The dock behaviour's port index (`DockBehavior::Field43c`, read by
+    /// `IBehaviorManager::get_docking_port`); `None` for any other.
+    fn docking_port_index(&self) -> Option<i32> {
+        None
+    }
+
     /// `IObjAffect::RequestCB::OnResult(RequestType, Response, Arg3)`: the
     /// answer to a request the behaviour made (the dock and trade-lane
     /// behaviours); true keeps the request pending. The default lets go.

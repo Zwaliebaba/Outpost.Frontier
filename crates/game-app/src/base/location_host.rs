@@ -145,6 +145,9 @@ pub struct ClientLocationHost<'a> {
     pub game: Option<&'a GameData>,
     /// `GetPlayerShipArchetypeId`: 0 without a ship.
     pub player_ship_archetype: u32,
+    /// The light archetypes' client companions (the player's ship's
+    /// running lights in a room); `None` makes no light.
+    pub light_archs: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
     /// `GetPlayerEquipDescList`: the player's equipment, which the
     /// player's ship on its pad shows.
     pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
@@ -318,6 +321,7 @@ impl LocationParts {
             arrival_text: None,
             game: None,
             player_ship_archetype: 0,
+            light_archs: None,
             player_equipment: Vec::new(),
             player_needs_repair: false,
             player_connection: 0,
@@ -526,6 +530,11 @@ impl SequenceHost for RoomCameras<'_> {
     ) -> Option<NodeId> {
         let ui = self.ui.as_deref_mut()?;
         crate::neuronet::offer_dialog::open(ui, window, kind, text, single)
+    }
+    fn navmap_focus_text(&mut self, text: &game_sim::protocol::fmtstr::FmtStr) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.request(crate::client::ClientRequest::NavMapFocusText(text.clone()));
+        }
     }
     fn take_offer_answer(&mut self, dialog: NodeId) -> Option<i32> {
         let ui = self.ui.as_deref_mut()?;
@@ -1380,6 +1389,7 @@ impl LocationHost for ClientLocationHost<'_> {
             player_ship_archetype: self.player_ship_archetype,
             player_equipment: &self.player_equipment,
             surface: self.surface,
+            light_archs: self.light_archs.as_deref(),
         };
         let runtime = room_runtime::create(
             room,
@@ -1655,6 +1665,16 @@ impl LocationHost for ClientLocationHost<'_> {
     fn base_changed(&mut self, base: u32, location: u32) {
         self.base_change = Some(BaseChange { base, location });
     }
+    fn load_flashlight_textures(&mut self) {
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.load_flashlight_textures();
+        }
+    }
+    fn release_flashlight_textures(&mut self) {
+        if let Some(engine) = self.engine.as_deref_mut() {
+            engine.release_flashlight_textures();
+        }
+    }
     fn screen_room(&mut self, location: u32) {
         if let Some(script) = self.oracle.as_deref_mut() {
             script.note_screen("room", location);
@@ -1782,6 +1802,14 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map_or(1, |ui| ui.services.game_option(id))
         };
         let lighting = option(room_lights::OPT_LIGHTING) != 0;
+        // `RoomControlDraw`'s flashlight flares: `[EFFECTS]` on and
+        // `FLASHLIGHTS` above 0.
+        let flares_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) > 0;
+        // `FObjectShip::DrawTranslucent`'s `Visuals.DrawFlashLights`:
+        // `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
+        let ship_flares_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) != 0;
         // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
         // `shadow_glare` slider (the room's shadow light below).
         let shadows_option = option(room_lights::OPT_SHADOWS) != 0;
@@ -1852,11 +1880,13 @@ impl LocationHost for ClientLocationHost<'_> {
             objects: Vec::new(),
             fog: fog_state.apply(),
             characters: Some(Vec::new()),
+            flashlights: Vec::new(),
         };
-        let shadow_glare = shadows_option
-            && self
-                .game
-                .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        // `RoomControlDrawObject`'s glare asks the slider alone.
+        let glare_slider = self
+            .game
+            .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        let shadow_glare = shadows_option && glare_slider;
         // `OracleRoomBegin` (PT49): `RoomControlDraw` starts the room
         // pass's records, which the next dump writes, only for a current
         // room with its runtime (`DrawClientLocation`); a frame without
@@ -1869,14 +1899,26 @@ impl LocationHost for ClientLocationHost<'_> {
         } else {
             None
         };
-        let mut room_notes: Vec<String> = Vec::new();
+        // `OracleOnRoomLighting`'s lines, each with its object's layer:
+        // `RoomControlDraw` lights the objects in its layer walk, so they
+        // are written in that order below.
+        let mut room_notes: Vec<(u8, String)> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
+            if flares_on {
+                scene.flashlights = runtime
+                    .flashlights
+                    .iter()
+                    .map(crate::flash_light::FlashLight::flare)
+                    .collect();
+            }
             let oracle_view = oracle_frame.map(|_| {
                 use neuron_client::render::appearance::Camera as _;
                 neuron_core::math::Transform::from_words(runtime.camera.view_transform())
             });
             let shadows = shadow_glare && runtime.shadow_light;
+            let glare_light =
+                (glare_slider && runtime.glare_light.on).then(|| runtime.glare_light.clone());
             // `FObjectProp::DrawOpaque`: a type-5 prop casts its shadow at
             // height 0; the ships on the pads at their shadow height
             // (`FObjectShip` and `FDealerShipObject`, both made with their
@@ -1887,20 +1929,34 @@ impl LocationHost for ClientLocationHost<'_> {
                 .iter()
                 .copied()
                 .zip(script_shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p)));
+                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+            // `FObjectShip::DrawTranslucent`: `[OBJECTS]`, `SHIPS` and
+            // `Flag14`, then at most 32 of the set's lights
+            // (`FFlashLightSet::Draw`).
             let ships = runtime.ships.iter().map(|s| {
+                let flares = if ship_flares_on && player_ship_shown && s.object.running_lights {
+                    s.equipment
+                        .lights
+                        .iter()
+                        .take(32)
+                        .map(crate::flash_light::FlashLight::flare)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 (
                     &s.object,
                     !s.player || player_ship_shown,
                     shadows.then_some(s.shadow_height),
+                    flares,
                 )
             });
             let props = runtime
                 .props
                 .iter()
                 .zip(shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p)));
-            for (prop, shown, shadow) in props.chain(ships).chain(script) {
+                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+            for (prop, shown, shadow, flares) in props.chain(ships).chain(script) {
                 let Some(root) = prop.instance() else {
                     continue;
                 };
@@ -1913,19 +1969,22 @@ impl LocationHost for ClientLocationHost<'_> {
                 });
                 let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
                 if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
-                    room_notes.push(room_object_light_line(
-                        frame,
-                        &RoomLightNote {
-                            call: "draw",
-                            room,
-                            layer: prop.layer,
-                            pos,
-                            fog: lit.fog,
-                            lit: prop.lit,
-                            group: prop.light_group,
-                            lighting: &lit.lighting,
-                        },
-                        view,
+                    room_notes.push((
+                        prop.layer,
+                        room_object_light_line(
+                            frame,
+                            &RoomLightNote {
+                                call: "draw",
+                                room,
+                                layer: prop.layer,
+                                pos,
+                                fog: lit.fog,
+                                lit: prop.lit,
+                                group: prop.light_group,
+                                lighting: &lit.lighting,
+                            },
+                            view,
+                        ),
                     ));
                 }
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
@@ -1938,6 +1997,8 @@ impl LocationHost for ClientLocationHost<'_> {
                     // `RoomControlDrawObject`: `bEnvMap` and perf slot 0
                     // above 0.
                     envmap: prop.env_map && self.envmap_slot > 0.0,
+                    glare: glare_light.as_ref().map(|g| room_lights::glare(g, pos)),
+                    flares,
                 });
             }
             // Each character's levels (`PickLods`) at its root bone's
@@ -2023,19 +2084,22 @@ impl LocationHost for ClientLocationHost<'_> {
                         fog_active,
                     );
                     if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
-                        room_notes.push(room_object_light_line(
-                            frame,
-                            &RoomLightNote {
-                                call: "light",
-                                room,
-                                layer: character.layer,
-                                pos: root_pos.unwrap_or([0.0; 3]),
-                                fog: lit.fog,
-                                lit: character.lit,
-                                group: character.light_group,
-                                lighting: &lit.lighting,
-                            },
-                            view,
+                        room_notes.push((
+                            character.layer,
+                            room_object_light_line(
+                                frame,
+                                &RoomLightNote {
+                                    call: "light",
+                                    room,
+                                    layer: character.layer,
+                                    pos: root_pos.unwrap_or([0.0; 3]),
+                                    fog: lit.fog,
+                                    lit: character.lit,
+                                    group: character.light_group,
+                                    lighting: &lit.lighting,
+                                },
+                                view,
+                            ),
                         ));
                     }
                     list.push(neuron_client::engine::RoomCharacterDraw {
@@ -2048,7 +2112,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
         }
         if let Some(oracle) = self.oracle.as_deref_mut() {
-            for line in room_notes {
+            for line in layer_walk(room_notes) {
                 oracle.room_record(line);
             }
         }
@@ -2349,6 +2413,17 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     fn update_props(&mut self, dt: f32) {
+        // `FObjectShip::Update`'s `Visuals.UpdateFlashLights(delta)` while
+        // `Flag14` is set (a script's `running_lights`).
+        if let Some(engine) = self.engine.as_deref_mut() {
+            for runtime in self.runtimes.values_mut() {
+                for ship in &mut runtime.ships {
+                    if ship.object.running_lights {
+                        ship.equipment.update_flash_lights(engine, dt);
+                    }
+                }
+            }
+        }
         let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
             return;
         };
@@ -3041,6 +3116,17 @@ fn room_nickname(game: &GameData, base: u32, room: u32) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// `RoomControlDraw`'s layer walk over `objects`, each with its layer byte
+/// and in `G_RoomObjects`' order: the layers in signed order (the
+/// `std::set<signed char>`), so a background layer (128 to 255) comes
+/// before layer 0, and each layer's objects in their list order. The
+/// engine draws the room's props in the same order (its stable sort on
+/// the signed layer).
+fn layer_walk<T>(mut objects: Vec<(u8, T)>) -> impl Iterator<Item = T> {
+    objects.sort_by_key(|&(layer, _)| layer.cast_signed());
+    objects.into_iter().map(|(_, object)| object)
+}
+
 /// `OracleOnScriptSpawn`'s records of the sequence `id`'s current script,
 /// if its spawn is still to be written; the other spawns stay for
 /// `ClientLocationHost::write_spawns`.
@@ -3065,6 +3151,34 @@ fn write_spawn_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `RoomControlDraw` walks the signed layers in order and each layer's
+    /// objects in list order: e1's room at f30 lights its layers 156, 176
+    /// and 236 (−100, −80, −20) before its layer-0 objects.
+    #[test]
+    fn the_room_pass_walks_the_signed_layers_in_order() {
+        let objects = vec![
+            (0, "prop a"),
+            (0, "prop b"),
+            (236, "far"),
+            (156, "sky"),
+            (2, "front"),
+            (176, "back"),
+            (0, "character"),
+        ];
+        assert_eq!(
+            layer_walk(objects).collect::<Vec<_>>(),
+            [
+                "sky",
+                "back",
+                "far",
+                "prop a",
+                "prop b",
+                "character",
+                "front"
+            ]
+        );
+    }
 
     /// `CheckLaunchEquipment`'s refusal: the first missing item in the
     /// order engine, power plant, scanner is voiced (its

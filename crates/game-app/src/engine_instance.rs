@@ -213,6 +213,9 @@ pub trait InstanceEngine {
     }
     /// `IDeformable::Destroy`.
     fn destroy_character(&mut self, _body: DeformableId) {}
+    /// Whether an interface control draws the body in its own pass (the
+    /// comm's talking head) instead of the frame's deformable pass.
+    fn set_character_ui(&mut self, _body: DeformableId, _ui: bool) {}
     /// An `.anm` file's animations loaded (`OpenScript`): the script and
     /// its animations' names; `None` when the file does not load.
     fn load_character_animations(
@@ -243,11 +246,21 @@ pub trait InstanceEngine {
     /// The room the frames that follow draw
     /// ([`neuron_client::engine::Engine::set_room_scene`]).
     fn set_room_scene(&mut self, _scene: neuron_client::engine::RoomScene) {}
+    /// `LoadFlashlightTextures` and `ReleaseFlashlightTextures` (the
+    /// gameflow base's entry and exit).
+    fn load_flashlight_textures(&mut self) {}
+    fn release_flashlight_textures(&mut self) {}
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
         EngineInstances::set_room_scene(self, scene);
+    }
+    fn load_flashlight_textures(&mut self) {
+        EngineInstances::load_flashlight_textures(self);
+    }
+    fn release_flashlight_textures(&mut self) {
+        EngineInstances::release_flashlight_textures(self);
     }
     fn create_character(
         &mut self,
@@ -276,6 +289,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn destroy_character(&mut self, body: DeformableId) {
         self.destroy_deformable(body);
+    }
+    fn set_character_ui(&mut self, body: DeformableId, ui: bool) {
+        self.set_deformable_ui(body, ui);
     }
     fn load_character_animations(
         &mut self,

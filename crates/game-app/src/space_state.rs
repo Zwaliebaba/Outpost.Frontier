@@ -638,6 +638,139 @@ fn star_sys_asteroids<T>(
     }
 }
 
+/// `CliDynamicAsteroidDraw`'s effect part, in `CliAsteroidTickFields`'
+/// draw (`ASTEROIDS` on): with `DYN_ASTEROIDS` on, a camera and a manager
+/// with its slots and a visible rock, each active rock above the visible
+/// alpha sets its particle's intensity to its alpha (`ParticleSetIntensity`)
+/// and has its effect list swept (`GameobjSweepEffectList`: each live
+/// particle takes the head flag, `+0x08 |= 1`, and is linked). The rocks'
+/// mesh is not drawn (D1729), and the sweep's freeing of the nodes with
+/// nothing alive is not ported, as on the objects' lists (D1435).
+pub fn sweep_dynamic_rocks(
+    app: &mut SpaceApp,
+    fields: &crate::environment::entry::EntryFields,
+    fx: &mut dyn crate::fx_host::FxHost,
+) {
+    use crate::environment::dynamic_asteroids::VISIBLE_ALPHA;
+    use neuron_client::render::effects::set::SpaceEffect;
+    let options = app.asteroid_options;
+    if !options.asteroids || !options.dynamic || app.cameras.active_camera().is_none() {
+        return;
+    }
+    for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
+        let Some(slots) = &manager.slots else {
+            continue;
+        };
+        if !manager.any_visible {
+            continue;
+        }
+        for rock in slots.iter().flatten() {
+            if !rock.active || rock.alpha <= VISIBLE_ALPHA {
+                continue;
+            }
+            let Some((list, companion)) = app.rock_effects.get(&rock.handle) else {
+                continue;
+            };
+            if let Some(p) = companion
+                .particle
+                .and_then(|id| app.effects.particles.get_mut(id))
+            {
+                p.set_intensity(rock.alpha, fx);
+            }
+            for id in list.nodes.iter().filter_map(|node| node.particle) {
+                let Some(p) = app.effects.particles.get_mut(id) else {
+                    continue;
+                };
+                if p.base.dead() {
+                    continue;
+                }
+                p.base.flags |= 1;
+                app.effects.particles.link(id);
+            }
+        }
+    }
+}
+
+/// `CliDynamicAsteroidUpdate`'s effects for the rocks the update placed
+/// (P5.8, neb1 f220): each drops the effect of its last placement
+/// (`CliEffectListRemove`) and takes its archetype companion's
+/// `particle_effect` as a one-shot on its instance with an identity frame
+/// (`CliCreateEffectOneShot`), in the order the update placed them. The
+/// effects draw nothing from the shared `rand`, so making them after the
+/// update keeps its draws. A rock that is gone has its list cleared.
+fn rock_effects<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    fields: &crate::environment::entry::EntryFields,
+    weapons: &mut WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    use crate::effect_spawn::{EffectList, Placement, create_one_shot};
+    let data = app.weapon_data.clone();
+    let host = crate::space_effects::ObjectEffects {
+        objects: &link.receiver.objects,
+        view: world,
+        lod: None,
+        fields: None,
+    };
+    for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
+        let effect = manager
+            .archetype
+            .and_then(|a| data.cli.dynamic_asteroid_effect(a))
+            .and_then(|e| data.effects.find(e));
+        for &rock in &manager.placed {
+            let (list, companion) = app
+                .rock_effects
+                .entry(rock)
+                .or_insert_with(|| (EffectList::default(), Default::default()));
+            list.detach_unwatched(&mut app.effects);
+            list.remove(companion, &mut app.effects, &host, weapons.fx);
+            let Some(arch) = effect else {
+                continue;
+            };
+            let engine_index = world
+                .get(rock)
+                .and_then(|o| o.engine.instance)
+                .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+            if let Some(Some(made)) = create_one_shot(
+                &mut app.effects,
+                &data.effects,
+                arch,
+                Placement::Attached {
+                    owner: None,
+                    engine_index,
+                    local: neuron_core::math::Transform::IDENTITY,
+                },
+                Some(list),
+                weapons.options,
+                true,
+                &host,
+                weapons.fx,
+            ) {
+                *companion = made;
+            }
+            // Unwatched, it never follows the instance: off it at once, so
+            // no kill (a re-placement, the walk's end, the system's leave)
+            // freezes it without an object.
+            list.detach_unwatched(&mut app.effects);
+        }
+    }
+    let gone: Vec<_> = app
+        .rock_effects
+        .keys()
+        .copied()
+        .filter(|&h| world.get(h).is_none())
+        .collect();
+    for h in gone {
+        if let Some((mut list, _)) = app.rock_effects.remove(&h) {
+            list.detach_unwatched(&mut app.effects);
+            list.clear(None, &mut app.effects, &host, weapons.fx);
+        }
+    }
+}
+
 /// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
 /// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
 /// system's far clip), each nebula's fog updated around the active camera
@@ -962,6 +1095,12 @@ fn band_frame(
             }
         }
     }
+    // `DrawScene` walks the far helpers only outside a field's core
+    // (`G_FieldEnclosure != 2`): inside one the band is neither recorded
+    // nor drawn (neb1, from f220).
+    if app.fields.enclosure == 2 {
+        return;
+    }
     // The `band` record as the reference's draw writes it, in its far-piece
     // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`),
     // for the field's own band.
@@ -1181,6 +1320,7 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
+        pilots: Some(&*app.weapon_data.cli),
         jump_tunnel: in_tunnel.is_some(),
         frustum: view.zip(app.cameras.active_camera().map(|c| &c.camera)),
     };
@@ -1537,6 +1677,16 @@ pub struct SpaceApp {
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
     /// The dynamic asteroid managers' `dynast` notes of the frame's update.
     pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
+    /// Each dynamic asteroid's effect list and the companion its last
+    /// placement made (`FCliDynamicAsteroidGameobj`'s `EffectList` and
+    /// `Companion`), by the rock's world object.
+    pub rock_effects: std::collections::BTreeMap<
+        game_sim::object::ObjHandle,
+        (
+            crate::effect_spawn::EffectList,
+            crate::effect_spawn::Companion,
+        ),
+    >,
     /// The danger scan's result this frame, for the `musicscan` record
     /// (PT10; `None` on frames without a scan).
     pub music_scan_note: Option<MusicScanNote>,
@@ -1567,10 +1717,23 @@ pub struct SpaceApp {
     pub hud_camera: crate::hud_camera::SharedHudCamera,
     /// The scene's models in the engine (P5.4c).
     pub scene: crate::space_scene::SpaceScene,
+    /// The target view's wireframes of the player's target, read from the
+    /// engine when the target changes ([`crate::space_scene::SpaceScene::view_wires`]).
+    pub view_wires: Option<std::sync::Arc<crate::hud::target::part_cache::ViewWires>>,
     /// +0x760 the script camera.
     pub script: crate::space_camera_script::ScriptCamera,
     /// +0xa9c the docking camera's own fields.
     pub docking: crate::space_camera_docking::DockingCamera,
+    /// The rear-view camera's own fields (`FRearViewCamera`).
+    pub rear_view: crate::space_camera_rear::RearViewCamera,
+    /// What the cockpit cameras read of the player's cockpit file
+    /// (`SpaceCameraLoadCockpit`).
+    pub cockpit: crate::cockpit_load::Cockpit,
+    /// The turret camera's angles and rates, shared with its event face.
+    pub turret: crate::space_camera_turret::SharedTurret,
+    /// What the turret camera read of the client at the last update, for
+    /// its attach.
+    pub turret_input: crate::space_camera_turret::TurretInput,
     /// `GetFadeDuration`: the fade's duration as the client last had it,
     /// which the docking camera's sequence reads.
     pub fade_duration: f32,
@@ -1589,6 +1752,12 @@ pub struct SpaceApp {
     /// The jump's fades and arrival caption for the client's frame
     /// ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
+    /// +0xbaa `bDockingPending`: the approach to a docking port is under
+    /// way ([`update_space_docking_approach`]).
+    pub docking_pending: bool,
+    /// +0xbab `bDockingActive`: the ship's jump state left 0 while docking
+    /// ([`track_docking_jump`]).
+    pub docking_active: bool,
     /// `HudCameraUpdate`'s cursor and letterbox latch this frame, with the
     /// number of camera switches' cursor changes made before it
     /// (`cameras.cursor_changes`), for the client to apply in that order.
@@ -1679,6 +1848,7 @@ impl SpaceApp {
             dust_note: None,
             nebula_update_note: None,
             dynast_notes: Vec::new(),
+            rock_effects: std::collections::BTreeMap::new(),
             music_scan_note: None,
             fields_note: None,
             fields: SpaceFields::default(),
@@ -1693,14 +1863,21 @@ impl SpaceApp {
             clear_next: SPACE_COLOR,
             hud_camera: crate::hud_camera::SharedHudCamera::default(),
             scene: crate::space_scene::SpaceScene::default(),
+            view_wires: None,
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
+            rear_view: crate::space_camera_rear::RearViewCamera::default(),
+            cockpit: crate::cockpit_load::Cockpit::default(),
+            turret: crate::space_camera_turret::SharedTurret::default(),
+            turret_input: crate::space_camera_turret::TurretInput::default(),
             fade_duration: 1.0,
             script_latch: false,
             space_ready: false,
             script_effects: Vec::new(),
             jump_presentation: Vec::new(),
             hud_latch: None,
+            docking_pending: false,
+            docking_active: false,
         }
     }
 
@@ -1719,7 +1896,10 @@ impl SpaceApp {
         // which it clears (the chase and cockpit cameras' shake).
         let hits = if matches!(
             mode,
-            SpaceCameraMode::ThirdPerson | SpaceCameraMode::FirstPerson
+            SpaceCameraMode::ThirdPerson
+                | SpaceCameraMode::FirstPerson
+                | SpaceCameraMode::Rearview
+                | SpaceCameraMode::Turret
         ) {
             self.cameras
                 .camera_mut(mode)
@@ -1750,6 +1930,33 @@ impl SpaceApp {
             let cam = self.cameras.camera_mut(mode);
             self.first_person
                 .update(cam, &mut cx, dt, self.cockpit_option);
+        } else if mode == SpaceCameraMode::Turret {
+            let mut cx = ChaseCx {
+                world,
+                ships: &self.ship_cameras,
+                shake: &mut self.shake,
+                rand: &mut self.rand,
+                hits,
+            };
+            let cam = self.cameras.camera_mut(mode);
+            crate::space_camera_turret::update(
+                &mut self.turret.borrow_mut(),
+                &self.cockpit.turret,
+                cam,
+                &mut cx,
+                dt,
+                self.turret_input,
+            );
+        } else if mode == SpaceCameraMode::Rearview {
+            let mut cx = ChaseCx {
+                world,
+                ships: &self.ship_cameras,
+                shake: &mut self.shake,
+                rand: &mut self.rand,
+                hits,
+            };
+            let cam = self.cameras.camera_mut(mode);
+            self.rear_view.update(cam, &mut cx, dt);
         } else if mode == SpaceCameraMode::Script {
             let cam = self.cameras.camera_mut(mode);
             self.script.update(cam, world, dt);
@@ -1937,6 +2144,23 @@ impl SpaceApp {
         } else if mode == SpaceCameraMode::FirstPerson {
             let cam = self.cameras.camera_mut(mode);
             self.first_person.attach(cam, world, object);
+        } else if mode == SpaceCameraMode::Turret {
+            let mut cx = ChaseCx {
+                world,
+                ships: &self.ship_cameras,
+                shake: &mut self.shake,
+                rand: &mut self.rand,
+                hits: ShakeHits::default(),
+            };
+            let cam = self.cameras.camera_mut(mode);
+            crate::space_camera_turret::attach(
+                &mut self.turret.borrow_mut(),
+                &self.cockpit.turret,
+                cam,
+                &mut cx,
+                object,
+                self.turret_input,
+            );
         } else {
             self.cameras.camera_mut(mode).attach(object);
         }
@@ -2102,8 +2326,23 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
-        // `UpdateSpaceDocking`'s launch arm, before the camera's update.
+        // What the turret camera reads of the client (its mouse aim).
+        app.turret_input = crate::space_camera_turret::TurretInput {
+            left_button: flight_frame.mouse_buttons & 1 == 1,
+            mouse_flight_locked: app.flight.is_locked(flight_frame),
+            frame_time: flight_frame.frame_time,
+            surface: flight_frame.surface,
+            cursor: flight_frame.cursor,
+        };
+        // `UpdateSpaceDocking`, before the camera's update: the launch
+        // arm, else the approach to a docking port, then the docking
+        // flags' jump tracking.
+        let was_ready = app.space_ready;
         update_space_docking(app, world, ship);
+        if !was_ready {
+            update_space_docking_approach(app, link, world, ship);
+        }
+        track_docking_jump(app, &link.receiver, ship);
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
         // (`HudCameraUpdate`, [`crate::hud_camera::update`]).
@@ -2187,6 +2426,7 @@ where
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
+        rock_effects(app, link, world, fields, &mut weapons);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
         world: &mut *world,
@@ -2355,8 +2595,8 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
 /// `space_ready` is up, the first frame the player's ship (`ship`) is an
 /// equipped object free of control exclusion 4 drops it and, unless the
 /// script latch holds the view, switches to `player` with nothing
-/// attached. The second arm (the approach to a docking port) is not
-/// changed here.
+/// attached. The second arm, the approach to a docking port, is
+/// [`update_space_docking_approach`].
 pub fn update_space_docking(
     app: &mut SpaceApp,
     world: &World,
@@ -2375,6 +2615,124 @@ pub fn update_space_docking(
             let _ = app.cameras.switch_mode(b"player");
             app.apply_camera_installs(world);
         }
+    }
+}
+
+/// `INVINCIBILITY_REASON_2`, the docking approach's reason.
+pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
+
+/// `UpdateSpaceDocking`'s second arm (`space_state.cpp:134-195`): with no
+/// docking under way (`bDockingPending`), when the active camera watches
+/// the player's ship (`ship`) and its behaviour manager answers a docking
+/// port (`get_docking_port`), the docking is under way. The ship asks the
+/// server for invincibility with reason 2 (`SPRequestInvincibility`); for
+/// a port whose type has 0x20 or 0x100 the docking camera takes its
+/// `HPDockCam` hardpoint of the port's letter, when it has one
+/// (`GetDockCameraCsys`, `SetDockingCameraTransform`); the bars come in
+/// and the cursor goes, unless the bars show already
+/// ([`ScriptEffect::DockingBars`]); and the ship is held under control
+/// exclusion 4. The rear and turret views' close is the HUD's (D1290).
+pub fn update_space_docking_approach<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    ship: Option<game_sim::object::ObjHandle>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.docking_pending {
+        return;
+    }
+    let Some(ship) = ship.filter(|h| world.get(*h).and_then(|o| o.as_equipped()).is_some()) else {
+        return;
+    };
+    let watched = app.cameras.active_camera().and_then(|c| c.watched);
+    if watched != Some(ship) {
+        return;
+    }
+    let Some((port, index)) = world.behavior_manager(ship).and_then(|m| m.docking_port()) else {
+        return;
+    };
+    app.docking_pending = true;
+    if let Some(ship_id) = world.get(ship).map(|o| o.simple.id) {
+        link.send(ToServer::Client(
+            game_sim::protocol::ClientMessage::ReqInvincibility(
+                game_sim::protocol::to_server::ReqInvincibility {
+                    ship_id,
+                    reason: INVINCIBILITY_REASON_DOCKING,
+                    invincible: 1,
+                },
+            ),
+        ));
+    }
+    let port = port.and_then(|id| world.find(id));
+    let port_type = port
+        .and_then(|h| world.inspect(h))
+        .map_or(0, |i| i.type_bits);
+    if port_type & 0x120 != 0
+        && let Some(h) = port
+    {
+        // "HPDockCam" and the letter 'A' + index (`sprintf "%s%c"`).
+        let letter = (0x41_i32.wrapping_add(index) & 0xff) as u8;
+        let mut name = b"HPDockCam".to_vec();
+        name.push(letter);
+        if let Some(frame) = world.hardpoint_world(h, &name) {
+            app.set_docking_camera_transform(world, frame, true);
+        }
+    }
+    app.script_effects
+        .push(crate::space_camera_script::ScriptEffect::DockingBars);
+    world.set_control_exclusion(ship, 4);
+}
+
+/// The base `FSpaceAppEventFace`'s `USER_CANCEL` docks at
+/// (`space_state.cpp:519-547`), read where the face would read it: with
+/// the docking under way (`bDockingPending`), the player's docking port
+/// (`get_docking_port` with a null port and index -1) and its dock target
+/// (`IObjInspect::get_dock_target`: a solar's `DockingPointBaseId`), when
+/// it names one. `None` otherwise; single player is the caller's test.
+#[must_use]
+pub fn docking_dock_target(
+    app: &SpaceApp,
+    world: &World,
+    ship: Option<game_sim::object::ObjHandle>,
+) -> Option<u32> {
+    if !app.docking_pending {
+        return None;
+    }
+    let (port, _) = world.behavior_manager(ship?)?.docking_port()?;
+    let port = world.get(world.find(port?)?)?;
+    if port.kind != game_sim::object::ObjectKind::Solar {
+        return None;
+    }
+    let base = port.as_equipped()?.docking_point_base;
+    (base != 0).then_some(base)
+}
+
+/// `UpdateSpaceDocking`'s tail (`space_state.cpp:200-218`): while docking
+/// with the player's ship, its game object's jump state (+0x158, the
+/// receiver's jumps) raises `bDockingActive` once it leaves 0, and back at
+/// 0 with it raised both flags drop.
+pub fn track_docking_jump(
+    app: &mut SpaceApp,
+    receiver: &crate::receiver::ClientReceiver,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    if !app.docking_pending || ship.is_none() {
+        return;
+    }
+    let state = receiver
+        .jumps
+        .ships
+        .get(&receiver.player.character_id)
+        .map_or(0, |j| j.state);
+    if app.docking_active {
+        if state == 0 {
+            app.docking_active = false;
+            app.docking_pending = false;
+        }
+    } else if state != 0 {
+        app.docking_active = true;
     }
 }
 
@@ -2423,7 +2781,9 @@ where
                     ));
                 }
             }
-            kept_effect @ (ScriptEffect::Letterbox { .. } | ScriptEffect::FadeOut) => {
+            kept_effect @ (ScriptEffect::Letterbox { .. }
+            | ScriptEffect::FadeOut
+            | ScriptEffect::DockingBars) => {
                 kept.push(kept_effect);
             }
         }
@@ -3232,6 +3592,153 @@ mod tests {
         assert!(app.effects.field_frame.is_some());
         select_draw_fields(&mut app, true);
         assert_eq!(app.fields.controller, None);
+    }
+
+    /// `CliDynamicAsteroidDraw`'s sweep (neb1 fxobj `flags` 1): an active
+    /// rock above the visible alpha has its live particles take the head
+    /// flag; a faded or inactive rock's, or any with `DYN_ASTEROIDS` off or
+    /// no camera, are left alone.
+    #[test]
+    fn a_drawn_dynamic_rock_sweeps_its_effect_list() {
+        use crate::effect_spawn::{Companion, EffectList};
+        use crate::environment::dynamic_asteroids::{DynamicAsteroidManager, DynamicRock};
+        use game_sim::object::ObjHandle;
+        use neuron_client::render::effects::particle::ParticleEffect;
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        let rock = |key: u64, active: bool, alpha: f32| DynamicRock {
+            handle: ObjHandle::from_key(key),
+            placed: true,
+            active,
+            alpha,
+        };
+        let rocks = [
+            rock(1, true, 0.5),
+            rock(2, true, 0.004),
+            rock(3, false, 1.0),
+        ];
+        let mut particles = Vec::new();
+        for r in &rocks {
+            let id = app.effects.particles.insert(ParticleEffect::new(23));
+            particles.push(id);
+            let node = Companion {
+                particle: Some(id),
+                ..Companion::default()
+            };
+            app.rock_effects
+                .insert(r.handle, (EffectList { nodes: vec![node] }, node));
+        }
+        let manager = DynamicAsteroidManager {
+            params: crate::environment::asteroid_field::DynamicAsteroids::default(),
+            archetype: None,
+            detail_scale: 1.0,
+            zone: None,
+            slots: Some(rocks.iter().copied().map(Some).collect()),
+            spawn_allowed: true,
+            any_visible: true,
+            note: None,
+            placed: Vec::new(),
+        };
+        let fields = crate::environment::entry::EntryFields {
+            fields: vec![crate::environment::billboards::ClientAsteroidField {
+                path: Vec::new(),
+                zone: 0,
+                file: crate::environment::asteroid_field::AsteroidFieldFile::default(),
+                billboards: None,
+                exclusion: None,
+                exclusion_timer: 0.0,
+                dynamic: vec![manager],
+                band: None,
+                exclusion_bands: Vec::new(),
+                band_zone: None,
+            }],
+            ..crate::environment::entry::EntryFields::default()
+        };
+        let flags = |app: &SpaceApp| -> Vec<u8> {
+            particles
+                .iter()
+                .map(|&id| {
+                    app.effects
+                        .particles
+                        .get(id)
+                        .map_or(0, |p| p.base.flags & 1)
+                })
+                .collect()
+        };
+        let mut fx = crate::fx_host::no_fx();
+        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        assert_eq!(flags(&app), [0, 0, 0], "no camera");
+        let _ = app.cameras.switch_mode(b"third_person");
+        app.asteroid_options.dynamic = false;
+        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        assert_eq!(flags(&app), [0, 0, 0], "DYN_ASTEROIDS off");
+        app.asteroid_options.dynamic = true;
+        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        assert_eq!(flags(&app), [1, 0, 0]);
+    }
+
+    /// `DrawScene` walks the far helpers only outside a field's core
+    /// (`G_FieldEnclosure != 2`): a field's band is recorded there and not
+    /// inside one (neb1, where the port wrote 12 `band` rows and the C++
+    /// none, run 50131435075).
+    #[test]
+    fn a_band_is_recorded_only_outside_a_fields_core() {
+        struct NoModels;
+        impl crate::space_scene::SceneModels for NoModels {
+            fn create_model(&mut self, _: &[u8]) -> Option<usize> {
+                None
+            }
+            fn model_extent(&mut self, _: usize) -> (f32, neuron_core::math::Vector) {
+                (0.0, neuron_core::math::Vector::ZERO)
+            }
+            fn place_model(&mut self, _: usize, _: &neuron_core::math::Transform) {}
+            fn set_model_visible(&mut self, _: usize, _: bool) {}
+            fn destroy_model(&mut self, _: usize) {}
+            fn set_starspheres(&mut self, _: &[usize]) {}
+            fn set_model_lighting(
+                &mut self,
+                _: usize,
+                _: Option<neuron_client::engine::light::ModelLighting>,
+            ) {
+            }
+        }
+        let band = crate::environment::asteroid_field::Band {
+            render_parts: 2,
+            height: 100.0,
+            ..crate::environment::asteroid_field::Band::default()
+        };
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Ellipsoid;
+        zone.size = neuron_core::math::Vector::new(1000.0, 500.0, 1000.0);
+        let mut field = crate::environment::billboards::ClientAsteroidField {
+            path: b"f.ini".to_vec(),
+            zone: 4,
+            file: crate::environment::asteroid_field::AsteroidFieldFile::default(),
+            billboards: None,
+            exclusion: None,
+            exclusion_timer: 0.0,
+            dynamic: Vec::new(),
+            band: Some(crate::environment::band::BandRing::build(
+                &band, [1.0; 3], [1.0; 3], [0; 3], &zone,
+            )),
+            exclusion_bands: Vec::new(),
+            band_zone: None,
+        };
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.effects.band_notes = Some(Vec::new());
+        app.fields.enclosure = 2;
+        band_frame(&mut app, &mut field, &mut NoModels, [0.0; 3], 0.0);
+        assert_eq!(
+            app.effects.band_notes.as_ref().map(Vec::len),
+            Some(0),
+            "inside the core"
+        );
+        app.fields.enclosure = 1;
+        band_frame(&mut app, &mut field, &mut NoModels, [0.0; 3], 0.0);
+        assert_eq!(
+            app.effects.band_notes.as_ref().map(Vec::len),
+            Some(1),
+            "outside it"
+        );
     }
 
     /// D1436: a camera's install takes the fog colour at its position as

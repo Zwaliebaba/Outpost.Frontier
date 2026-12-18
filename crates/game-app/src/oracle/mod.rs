@@ -273,6 +273,8 @@ pub struct ClientHost<'a> {
     /// `layout.jsonl`, for the `charpos` records, and the frame they carry.
     pub layout: Option<&'a mut Vec<String>>,
     pub frame: u32,
+    /// `GetPlayerShipId()`, for `shipview player` (PT81).
+    pub player_ship: Option<u32>,
 }
 
 impl ClientHost<'_> {
@@ -294,7 +296,14 @@ impl ClientHost<'_> {
     /// key up if it has `keyup`. The note gives the id, whether the binding
     /// was active, the key, its modifiers and each dispatch's answer (-1
     /// for none).
-    fn do_command(&mut self, nickname: &str) -> Result<String, String> {
+    fn do_command(&mut self, line: &str) -> Result<String, String> {
+        // PT81: `down` or `up` after the nickname keeps only that half, so a
+        // held key (the throttle's 0x43) can span frames.
+        let (nickname, half) = script::first_word(line);
+        let (only_down, only_up) = (half == "down", half == "up");
+        if !half.is_empty() && !only_down && !only_up {
+            return Err("usage: command <USER_NICKNAME> [down|up]".into());
+        }
         let id = key_map::nickname_id(nickname.as_bytes());
         if id == 0 {
             return Err("unknown nickname".into());
@@ -338,12 +347,12 @@ impl ClientHost<'_> {
                 });
             i32::from(taken)
         };
-        let down = if mask & key_map::STATE_KEY_DOWN != 0 {
+        let down = if mask & key_map::STATE_KEY_DOWN != 0 && !only_up {
             dispatch(hud_events::WM_KEYDOWN, true)
         } else {
             -1
         };
-        let up = if mask & key_map::STATE_KEY_UP != 0 {
+        let up = if mask & key_map::STATE_KEY_UP != 0 && !only_down {
             dispatch(hud_events::WM_KEYUP, false)
         } else {
             -1
@@ -423,6 +432,23 @@ impl script::OracleHost for ClientHost<'_> {
     }
     fn cursor(&mut self) -> Option<(i32, i32)> {
         self.device.software_cursor()
+    }
+    /// The interface's cursor and the window's software cursor, as
+    /// `clickat` sets them: the interface's is the one mouse flight reads
+    /// (`FlightFrame::cursor`), which only a move event would otherwise
+    /// update.
+    fn set_cursor(&mut self, x: i32, y: i32) -> Result<String, String> {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.cursor = (x, y);
+        }
+        if self.device.set_software_cursor(x, y) {
+            Ok(format!("cursor={x},{y}"))
+        } else {
+            Err("no window".into())
+        }
+    }
+    fn player_ship_id(&mut self) -> Option<u32> {
+        self.player_ship
     }
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
@@ -609,6 +635,7 @@ mod tests {
             contact_entries: Vec::new(),
             layout: None,
             frame: 0,
+            player_ship: None,
         })
     }
 
@@ -688,6 +715,19 @@ mod tests {
         assert_eq!(contact_list::take_selection(&mut ui, window), Some(13));
         let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#x"));
         assert_eq!(answer, Err("bad id".to_string()));
+    }
+
+    /// PT81: `cursor` moves the interface's cursor, which mouse flight
+    /// reads, even when no window takes the software cursor.
+    #[test]
+    fn the_cursor_command_moves_the_interfaces_cursor() {
+        let out = std::env::temp_dir();
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| {
+            h.set_cursor(358, 307)
+        });
+        assert_eq!(answer, Err("no window".to_string()));
+        assert_eq!(ui.cursor, (358, 307));
     }
 
     #[test]

@@ -252,7 +252,7 @@ pub fn read(
         far,
         // The client's objects are the caller's (`hud::update_flight`).
         lost: false,
-        geometry: view_geometry(world, ship, target),
+        geometry: view_geometry(world, ship, target, sub_target),
         info,
     })
 }
@@ -353,7 +353,12 @@ const FAR_TARGET_SQUARED: f32 = 1.0e8;
 
 /// What the target view's camera and its pick read of the object `target`
 /// and the player's ship `ship` ([`ViewGeometry`]).
-pub fn view_geometry(world: &mut World, ship: ObjHandle, target: ObjHandle) -> ViewGeometry {
+pub fn view_geometry(
+    world: &mut World,
+    ship: ObjHandle,
+    target: ObjHandle,
+    sub_target: u16,
+) -> ViewGeometry {
     let ship_transform = world
         .get(ship)
         .filter(|o| o.is(class::SHIP))
@@ -365,12 +370,118 @@ pub fn view_geometry(world: &mut World, ship: ObjHandle, target: ObjHandle) -> V
     let root = o.engine.instance;
     let bounds = root.map(|root| instance_bounds(world, target, root, &transform));
     let parts = pick_parts(world, target);
+    let hardpoints = hardpoint_positions(world, root);
+    let physical_radius = world.physical_radius_r(target).0;
+    let sub_target_center = world.sub_obj_center_of_mass(target, sub_target);
+    let (groups, equipment) = part_colours(world, target);
     ViewGeometry {
         transform,
         ship_transform,
         bounds,
         parts,
+        physical_radius,
+        hardpoints,
+        sub_target_center,
+        wires: None,
+        groups,
+        equipment,
     }
+}
+
+/// What `ColourViewParts` reads of a `CEqObj`: each collision group with a
+/// root instance (its root's part name CRC and relative health) and each
+/// mounted item of mask 0x1fe0 with a root instance (its relative health,
+/// and for a gun without `auto_turret` whether it is active).
+fn part_colours(
+    world: &World,
+    target: ObjHandle,
+) -> (
+    Vec<super::target::part_cache::GroupColour>,
+    Vec<super::target::part_cache::EquipColour>,
+) {
+    use super::target::part_cache::{EquipColour, GroupColour};
+    let Some(e) = world
+        .get(target)
+        .filter(|o| o.is(class::EQ_OBJ))
+        .and_then(|o| o.as_equipped())
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let groups = e
+        .arch_groups
+        .iter()
+        .filter_map(|g| {
+            let root = g.root_instance?;
+            Some(GroupColour {
+                sub_id: g.id,
+                part_crc: world.scene().instance_name(Some(root)).1,
+                health: g.relative_health() as f32,
+            })
+        })
+        .collect();
+    let mut equipment = Vec::new();
+    for slot in e.equipment.traverse(0x1fe0, false) {
+        let Some(q) = e.equipment.get(slot) else {
+            continue;
+        };
+        let root = q
+            .attached
+            .as_ref()
+            .and_then(|a| a.attachment.as_ref())
+            .and_then(game_sim::equip::Attachment::root_instance);
+        if root.is_none() {
+            continue;
+        }
+        let gun_active = match &q.kind {
+            EquipKind::Gun(g) if !g.auto_turret => Some(q.is_active()),
+            _ => None,
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        equipment.push(EquipColour {
+            sub_id: q.id,
+            health: q.relative_health() as f32,
+            gun_active,
+        });
+    }
+    (groups, equipment)
+}
+
+/// The scan sweep's hardpoints (`HudTarget::Slot16`'s `HardpointNames`,
+/// placed by `NextHardpointScreenPos`): the names of the root instance's
+/// archetype, then of every instance of its subtree (depth first), each
+/// found from the root (`FindHardpoint_OS`) and its position put through
+/// its instance's transform; `None` for a name that is not found.
+fn hardpoint_positions(world: &World, root: Option<InstanceId>) -> Vec<Option<Vector>> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let scene = world.scene();
+    let Some(hardpoints) = scene.component::<neuron_core::scene::Hardpoints>() else {
+        return Vec::new();
+    };
+    let mut instances = vec![root];
+    let mut cursor = None;
+    while let Some(i) = scene.related_instance(Some(root), 0, cursor) {
+        instances.push(i);
+        cursor = Some(i);
+    }
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    for i in instances {
+        if let Some(arch) = scene.instance_archetype(i) {
+            names.extend(hardpoints.names(arch).map(<[u8]>::to_vec));
+        }
+    }
+    names
+        .iter()
+        .map(|name| {
+            let (at, data) = world.find_hardpoint(Some(root), name)?;
+            Some(transform_xform(
+                &scene.instance_transform(Some(at)),
+                data.position(),
+            ))
+        })
+        .collect()
 }
 
 /// `FHudInstanceBounds(root, xform, false)` with `GetCenter` and

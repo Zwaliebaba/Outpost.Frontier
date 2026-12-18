@@ -103,6 +103,7 @@ impl Destruction {
     /// its archetype's `tractored_explosion` at its position, without the
     /// hit points' reset or the effects' clear; without one it is done.
     pub fn die(&mut self, death: Death, cx: &mut DestructionCx<'_>) {
+        game_sim::pt10_trace(&format!("die type={}", death.destroy_type), death.id);
         if death.destroy_type == 2 {
             let arch = tractored_explosion_arch(cx.world, death.handle);
             match cx.world.data().archetypes.explosions.get(&arch).cloned() {
@@ -119,13 +120,7 @@ impl Destruction {
             // `Slot15c(true)` in the delivery: the record goes, and the
             // world's object at the frame's end (`ClientObjDb_Reap`), after
             // the step's physics.
-            let _ = cx.objects.unregister(death.key);
-            if !cx.world.release_held_after_physics(death.handle) {
-                cx.world.cancel_hand_over(death.handle);
-                if cx.world.get(death.handle).is_some() {
-                    cx.world.destroy(death.handle, 0);
-                }
-            }
+            done(cx.world, cx.objects, Some(death.key), death.handle);
             return;
         }
         // `FClientEquippedObj::Slot1b0`: the attached equipment comes off and
@@ -466,6 +461,12 @@ impl Destruction {
         self.debris.extend(outcome.debris);
         self.shatter_notes.extend(outcome.shatter_note);
         if outcome.finish_owner {
+            game_sim::pt10_trace(
+                "explosion finishes owner",
+                cx.world
+                    .get(running.action.owner)
+                    .map_or(0, |o| o.simple.id),
+            );
             let key = running.key.take();
             self.debris.retain(|p| Some(p.key) != key);
             done(cx.world, cx.objects, key, running.action.owner);
@@ -592,12 +593,14 @@ pub fn tractored_explosion_arch(world: &World, h: ObjHandle) -> u32 {
 }
 
 /// `Slot15c(true)`: the object leaves the client's records and the world
-/// lets go of it (a held object is released, any other destroyed).
+/// lets go of it at the frame's end (`ClientObjDb_Reap`), after the
+/// frame's physics: a held object is queued for release
+/// ([`World::release_held_after_physics`]), any other destroyed.
 fn done(world: &mut World, objects: &mut ClientObjects, key: Option<GameobjKey>, h: ObjHandle) {
     if let Some(k) = key {
         let _ = objects.unregister(k);
     }
-    if !world.release_held(h) {
+    if !world.release_held_after_physics(h) {
         // A death begun before the reap that was to hand the object over
         // (O64): let go of it there, so the reap frees it.
         world.cancel_hand_over(h);

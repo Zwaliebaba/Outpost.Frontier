@@ -137,6 +137,9 @@ pub struct HudEvents {
     /// The HUD camera's event face's state, shared with the space state's
     /// controller ([`crate::hud_camera`]).
     pub camera: crate::hud_camera::SharedHudCamera,
+    /// The turret camera's angles and rates, shared with the space state's
+    /// controller ([`crate::space_camera_turret`]).
+    pub turret: crate::space_camera_turret::SharedTurret,
     /// The main command handler's state.
     pub main: MainCommandState,
     /// The Win3D input handler's mouse state.
@@ -188,7 +191,18 @@ pub enum Handler {
     /// `FGameflowHotspotHandler` (`gameflow.cpp`): the base's hotspots'
     /// hover and click (`USER_MOVE`, `USER_BUTTON0`).
     GameflowHotspot,
+    /// `SpaceApp`'s event face (`FSpaceAppEventFace`, `space_state.cpp:419`),
+    /// registered for [`SPACE_APP_EVENTS`] while the space state runs.
+    SpaceApp,
+    /// The turret camera's face (`FTurretCamera`'s `Event::Handler`),
+    /// registered for [`crate::space_camera_turret::TURRET_EVENTS`] while
+    /// the turret camera is the active one.
+    TurretCamera,
 }
+
+/// The ids `InitSpaceState` registers on the space app's face, in its
+/// order (`space_state.cpp:974`).
+pub const SPACE_APP_EVENTS: [u32; 7] = [0xc3, 0xc4, 0x0f, 0x31, 0x39, 0x38, 0xbf];
 
 impl PartialEq<NodeId> for Handler {
     fn eq(&self, other: &NodeId) -> bool {
@@ -504,6 +518,45 @@ fn win3d_input_on_event(ui: &mut Ui, msg: u32, record: &HudRecord, state: Win3DI
     ui.handle(input)
 }
 
+/// The ids `FSpaceAppEventFace::OnEvent` answers (`space_state.cpp:419`,
+/// its byte table): `USER_CANCEL`, the view toggle, the rear view on and
+/// off, the turret view.
+pub const SPACE_APP_ARMS: [u32; 5] = [EVENT_CANCEL, 0x31, 0x38, 0x39, 0xbf];
+
+/// `FSpaceAppEventFace::OnEvent(msg)` (`space_state.cpp:419-551`): an id
+/// of [`SPACE_APP_ARMS`] goes to the client as
+/// [`crate::client::ClientRequest::SpaceAppEvent`], served at once with
+/// the space state's controller, which marks the event taken where the
+/// reference's arm answers true; every other id (0xc3, 0xc4) answers
+/// false.
+fn space_app_on_event(ui: &mut Ui, msg: u32, record: &HudRecord) -> bool {
+    if SPACE_APP_ARMS.contains(&msg) {
+        ui.request(crate::client::ClientRequest::SpaceAppEvent {
+            msg,
+            key_down: record.down,
+        });
+    }
+    false
+}
+
+/// `TurretCameraOnEvent(msg)`: false while the mouse pick is blocked
+/// (`HudIsMousePickBlocked`); true when the HUD camera's face takes it;
+/// else the turret's own ids ([`crate::space_camera_turret::TurretState::on_event`])
+/// with the record's key state.
+fn turret_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32, record: &HudRecord) -> bool {
+    if crate::hud::contact_list::mouse_pick_blocked(ui) {
+        return false;
+    }
+    let (camera, turret) = {
+        let e = events.borrow();
+        (Rc::clone(&e.camera), Rc::clone(&e.turret))
+    };
+    if crate::hud_camera::on_event(ui, &mut camera.borrow_mut(), msg, record) {
+        return true;
+    }
+    turret.borrow_mut().on_event(msg, record.down)
+}
+
 /// `HudDispatchCommand(msg, mode)`: false without a registered handler;
 /// else the event's handlers, the last registered first, until one takes
 /// it. A mode-1 `USER_CANCEL` key down that none takes, with a window on
@@ -557,6 +610,8 @@ pub fn dispatch_serving(
             Handler::MainCommand => main_command_on_event(ui, events, msg),
             Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
             Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
+            Handler::SpaceApp => space_app_on_event(ui, msg, &record),
+            Handler::TurretCamera => turret_on_event(ui, events, msg, &record),
             Handler::GameflowHotspot => {
                 let hotspots = Rc::clone(&events.borrow().hotspots);
                 let mut tracker = hotspots.borrow_mut();
@@ -1161,5 +1216,36 @@ mod tests {
         assert!(!events.borrow().main.quit_requested);
         assert!(dispatch(&mut ui, &events, USER_EXIT_GAME, 0));
         assert!(events.borrow().main.quit_requested);
+    }
+
+    /// The space app's face asks the client for its five arms, with the
+    /// key's state, and answers false itself; 0xc3 and 0xc4 ask nothing.
+    #[test]
+    fn the_space_app_face_asks_the_client_for_its_arms() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::with_static_handlers());
+        {
+            let mut e = events.borrow_mut();
+            for msg in SPACE_APP_EVENTS {
+                e.register_handler(Handler::SpaceApp, msg);
+            }
+            e.record.down = true;
+        }
+        let mut asked = Vec::new();
+        for msg in [0xc3, EVENT_CANCEL, 0x31, 0x38] {
+            let mut serve = |_: &mut Ui, request: Box<dyn std::any::Any>| {
+                if let Ok(r) = request.downcast::<crate::client::ClientRequest>() {
+                    asked.push(*r);
+                }
+            };
+            let _ = dispatch_serving(&mut ui, &events, msg, 0, Some(&mut serve));
+        }
+        assert_eq!(
+            asked,
+            [EVENT_CANCEL, 0x31, 0x38].map(|msg| crate::client::ClientRequest::SpaceAppEvent {
+                msg,
+                key_down: true
+            })
+        );
     }
 }

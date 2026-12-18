@@ -383,6 +383,28 @@ pub fn space_camera_line(
     j.finish()
 }
 
+/// The port-only `piecemodel` record (PT48): a piece split off an object
+/// as the scene makes its entry: the piece's registration, its owner's world
+/// object and part, whether the owner is still registered, its entry was
+/// found and has a model, whether the part detached, and the LOD pick
+/// (`arch`: the archetype's).
+#[must_use]
+pub fn piece_model_line(frame: u32, note: &crate::space_scene::PieceNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "piecemodel")
+        .uint("key", note.key)
+        .str("owner", &format!("{:x}", note.owner))
+        .uint("part", note.part)
+        .bool("registered", note.owner_registered)
+        .bool("entry", note.owner_entry)
+        .bool("owner_model", note.owner_model)
+        .bool("detached", note.detached)
+        .bool("arch", note.arch_pick)
+        .str("lod", &format!("{:08x}", note.lod));
+    j.finish()
+}
+
 /// The `spaceobj` record of an object the scene's object pass looked at
 /// (`OracleOnEnqueue`): its id and kind, position, distance from the
 /// camera, whether it is drawn, the render distance (-1: the port keeps
@@ -509,7 +531,8 @@ pub fn band_line(frame: u32, note: &crate::environment::band::BandNote) -> Strin
 
 /// The `dynast` record (neb1 f364): one dynamic asteroid manager as its
 /// update finds it ([`crate::environment::dynamic_asteroids::DynastNote`]),
-/// as both clients write it; each rock is its flags, position and velocity,
+/// as both clients write it; each rock is its flags, position, velocity,
+/// pending speed change, rotation speed and pending rotation speed change,
 /// an empty slot -1.
 #[must_use]
 pub fn dynast_line(frame: u32, note: &crate::environment::dynamic_asteroids::DynastNote) -> String {
@@ -526,15 +549,75 @@ pub fn dynast_line(frame: u32, note: &crate::environment::dynamic_asteroids::Dyn
             None => {
                 j.item_int(-1);
             }
-            Some((flags, pos, vel)) => {
-                j.item_int(i32::from(*flags));
-                for v in pos.iter().chain(vel) {
+            Some(rock) => {
+                j.item_int(i32::from(rock.flags));
+                for v in rock
+                    .position
+                    .iter()
+                    .chain(&rock.velocity)
+                    .chain(&rock.speed_change)
+                    .chain(&rock.rot_speed)
+                    .chain(&rock.rot_speed_change)
+                {
                     j.item_float(*v);
                 }
             }
         }
     }
     j.end_array();
+    j.finish()
+}
+
+/// The port-only `dyncontact` trace (neb1 f296): one dynamic asteroid
+/// manager's collision radii by slot and the contacts the last physics
+/// step listed for its rocks (slot, other object's key, point, normal,
+/// relative velocity).
+#[must_use]
+pub fn dyncontact_line(
+    frame: u32,
+    note: &crate::environment::dynamic_asteroids::DynastNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "dyncontact")
+        .uint("zone", note.zone)
+        .float_array("radii", &note.radii);
+    j.begin_array("contacts");
+    for c in &note.contacts {
+        j.item_int(i32::try_from(c.slot).unwrap_or(i32::MAX));
+        j.item_int(i32::try_from(c.other).unwrap_or(i32::MAX));
+        for v in c.point.iter().chain(&c.normal).chain(&c.relative) {
+            j.item_float(*v);
+        }
+    }
+    j.end_array();
+    // The other objects, in the contacts' order: kind, game id, archetype.
+    j.begin_array("others");
+    for c in &note.contacts {
+        j.item_str_bytes(c.other_kind.as_bytes());
+        j.item_uint(c.other_id);
+        j.item_uint(c.other_archetype);
+    }
+    j.end_array();
+    j.finish()
+}
+
+/// The `dynplace` record (neb1 f296): one `Place` of a dynamic asteroid
+/// ([`crate::environment::dynamic_asteroids::DynplaceNote`]), as both
+/// clients write it.
+#[must_use]
+pub fn dynplace_line(
+    frame: u32,
+    note: &crate::environment::dynamic_asteroids::DynplaceNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "dynplace")
+        .float_array("at", &note.at)
+        .float_array("target", &note.target)
+        .float_array("current", &note.current)
+        .float_array("ang_current", &note.ang_current)
+        .float_array("ang_target", &note.ang_target);
     j.finish()
 }
 
@@ -971,7 +1054,20 @@ mod tests {
             centre: [1.0, 2.0, 3.0],
             spawn: true,
             dt: 0.5,
-            rocks: vec![None, Some((3, [4.0, 5.0, 6.0], [0.0, -1.0, 0.25]))],
+            rocks: vec![
+                None,
+                Some(crate::environment::dynamic_asteroids::RockNote {
+                    flags: 3,
+                    position: [4.0, 5.0, 6.0],
+                    velocity: [0.0, -1.0, 0.25],
+                    speed_change: [0.0; 3],
+                    rot_speed: [0.0; 3],
+                    rot_speed_change: [0.0; 3],
+                }),
+            ],
+            places: Vec::new(),
+            radii: Vec::new(),
+            contacts: Vec::new(),
         };
         let line = dynast_line(7, &note);
         assert!(

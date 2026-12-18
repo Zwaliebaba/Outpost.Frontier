@@ -205,6 +205,27 @@ void __cdecl PhySys::AddToAngularVelocityOS(CObject* Object, Vector const& Delta
     Object->BodyPtr->async_add_rot_speed_object_cs(&RotSpeedCs);
 }
 
+// Oracle instrumentation (neb1 f296): the core's pending speed changes, read only.
+void __cdecl PhySys::OracleGetCoreChanges(CObject const* Object, Vector* SpeedChange,
+                                          Vector* RotSpeed, Vector* RotSpeedChange)
+{
+    SpeedChange->x = SpeedChange->y = SpeedChange->z = 0.0f;
+    RotSpeed->x = RotSpeed->y = RotSpeed->z = 0.0f;
+    RotSpeedChange->x = RotSpeedChange->y = RotSpeedChange->z = 0.0f;
+    if (Object == nullptr || Object->BodyPtr == nullptr || Object->BodyPtr->core == nullptr)
+        return;
+    IVP_Core const* const Core = Object->BodyPtr->core;
+    SpeedChange->x = Core->SpeedChange.x;
+    SpeedChange->y = Core->SpeedChange.y;
+    SpeedChange->z = Core->SpeedChange.z;
+    RotSpeed->x = Core->RotSpeed.x;
+    RotSpeed->y = Core->RotSpeed.y;
+    RotSpeed->z = Core->RotSpeed.z;
+    RotSpeedChange->x = Core->RotSpeedChange.x;
+    RotSpeedChange->y = Core->RotSpeedChange.y;
+    RotSpeedChange->z = Core->RotSpeedChange.z;
+}
+
 // ============================================================================
 // Impulses
 // ============================================================================

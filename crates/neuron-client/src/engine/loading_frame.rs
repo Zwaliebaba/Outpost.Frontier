@@ -5,7 +5,9 @@
 //! shows; the engine draws it ([`Engine::present_loading_frame`]).
 //!
 //! The frame is `BeginClientRenderFrame` (the two states of
-//! `TryBeginFrame`), then the black clear when the screen asks for it
+//! `TryBeginFrame`), then the screen's image object's `Draw` when it has
+//! one (the loading picture, or nothing when it did not load), else the
+//! black clear when the screen asks for it
 //! (`Win3DSetPipelineClearColor(0)`, `ClearWin3DBuffers(0x4100)`), then
 //! when the bar shows: `Win3DBeginDraw`, `TickMaterialAnimationPlayback`
 //! by the bar's capped time, the bar's mesh and its caption drawn through
@@ -16,7 +18,7 @@
 //! them.
 
 use crate::render::ff::device::{Backend, ClearFlags};
-use crate::ui::tree::{DrawHost, NodeId};
+use crate::ui::tree::{DrawHost, NodeId, Ui};
 use crate::ui::win3d_immediate::FfPipeline;
 use crate::ui::win3d_renderables::{font_atlas_key, prep_ui_overlay};
 
@@ -35,7 +37,12 @@ const CLEAR_ZERO: u32 = 0;
 /// What one loading frame shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoadingFrame<'a> {
-    /// The black clear (`bClear`, with no startup image).
+    /// The screen's image object is set (`LoadingScreen +0x04`, from
+    /// `LoadingScreenSetImage`): its `Draw` in place of the clear, which
+    /// draws the engine's loading picture ([`Engine::load_loading_image`])
+    /// when it loaded and nothing when it did not.
+    pub image: bool,
+    /// The black clear (`bClear`), when the screen has no image object.
     pub clear: bool,
     /// The bar's draws, in order (its mesh, then its caption), with the
     /// time the material animations advance by first; `None` when the bar
@@ -52,32 +59,71 @@ pub struct LoadingFrameReport {
     pub draws: usize,
 }
 
+/// `BeginClientRenderFrame` (`TryBeginFrame`'s two states), then the clear
+/// in `clear`'s colour (`ClearWin3DBuffers(0x4100)`) when one is given.
+pub(super) fn begin_loading_frame<B: Backend + 'static>(
+    side: &mut RenderSide<B>,
+    clear: Option<u32>,
+) {
+    let device = &mut side.stack.shading.device;
+    let _ = device.state.set_render_state_raw(RS_DITHERENABLE, 0);
+    let _ = device.state.set_stage_state_raw(0, TSS_MIPFILTER, 1);
+    if let Some(colour) = clear {
+        device.state.set_pipeline(
+            crate::render::ff::state::PipelineProperty::ClearColor,
+            colour,
+        );
+        device.clear(ClearFlags::TARGET | ClearFlags::DEPTH, None);
+    }
+}
+
 impl<B: Backend + 'static> Engine<B> {
     /// `LoadingScreen::Update`'s frame (see the module documentation).
     /// The engine's frame count does not move: the reference's loading
     /// frames are not client frames.
     pub fn present_loading_frame(&mut self, frame: LoadingFrame<'_>) -> LoadingFrameReport {
+        let mut ui = self.ui.take();
+        let report = self.present_loading_frame_in(ui.as_mut(), frame);
+        self.ui = ui;
+        report
+    }
+
+    /// [`Engine::present_loading_frame`] with the interface `ui` the bar's
+    /// windows are in, for a caller that holds it out of the engine
+    /// ([`Engine::with_ui_taken`]: the intro menu's update, whose loading
+    /// screen draws its frames from inside it).
+    pub fn present_loading_frame_in(
+        &mut self,
+        ui: Option<&mut Ui>,
+        frame: LoadingFrame<'_>,
+    ) -> LoadingFrameReport {
         let render = std::rc::Rc::clone(&self.render);
         let mut side = render.borrow_mut();
         let draws_before = side.stack.shading.device.draw_count;
+        begin_loading_frame(
+            &mut side,
+            (!frame.image && frame.clear).then_some(CLEAR_ZERO),
+        );
+        if frame.image {
+            let surface = ui.as_deref().map(|ui| ui.camera.surface);
+            self.loading_image_pass(&mut side, surface);
+        }
+        if let Some((draws, material_dt)) = frame.bar
+            && let Some(ui) = ui
         {
-            // `BeginClientRenderFrame`: `TryBeginFrame`'s two states.
-            let device = &mut side.stack.shading.device;
-            let _ = device.state.set_render_state_raw(RS_DITHERENABLE, 0);
-            let _ = device.state.set_stage_state_raw(0, TSS_MIPFILTER, 1);
-            if frame.clear {
-                device.state.set_pipeline(
-                    crate::render::ff::state::PipelineProperty::ClearColor,
-                    CLEAR_ZERO,
-                );
-                device.clear(ClearFlags::TARGET | ClearFlags::DEPTH, None);
-            }
+            self.draw_loading_bar(&mut side, ui, draws, material_dt);
         }
-        if let Some((draws, material_dt)) = frame.bar {
-            self.draw_loading_bar(&mut side, draws, material_dt);
+        self.end_loading_frame(&mut side);
+        let draws = side.stack.shading.device.draw_count - draws_before;
+        LoadingFrameReport {
+            presented: true,
+            draws: usize::try_from(draws).unwrap_or(0),
         }
-        // `UiOverlayPrepPipeline`, `EndClientRenderScene`,
-        // `PresentClientRenderFrame`.
+    }
+
+    /// `UiOverlayPrepPipeline`, `EndClientRenderScene` and
+    /// `PresentClientRenderFrame`.
+    pub(super) fn end_loading_frame(&mut self, side: &mut RenderSide<B>) {
         {
             let shading = &mut side.stack.shading;
             let mut pipe = FfPipeline {
@@ -103,17 +149,18 @@ impl<B: Backend + 'static> Engine<B> {
         side.stack.shading.device.present();
         self.win3d
             .on_present_frame(self.options.get(super::options::LIKE_PETAL));
-        let draws = side.stack.shading.device.draw_count - draws_before;
-        LoadingFrameReport {
-            presented: true,
-            draws: usize::try_from(draws).unwrap_or(0),
-        }
     }
 
     /// `Win3DBeginDraw`, the material animations' tick, each draw's slot
     /// 13, `Win3DEndDraw`.
-    fn draw_loading_bar(&mut self, side: &mut RenderSide<B>, draws: &[NodeId], material_dt: f32) {
-        let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) else {
+    fn draw_loading_bar(
+        &mut self,
+        side: &mut RenderSide<B>,
+        ui: &mut Ui,
+        draws: &[NodeId],
+        material_dt: f32,
+    ) {
+        let Some(data) = self.data.as_ref() else {
             return;
         };
         let RenderSide { stack, manager } = &mut *side;
@@ -135,6 +182,7 @@ impl<B: Backend + 'static> Engine<B> {
             super::ui_host::UiPassState {
                 options: &self.options,
                 lights: &mut self.lights,
+                deform: None,
             },
         );
         host.begin_draw(&camera);

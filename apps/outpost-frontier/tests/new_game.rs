@@ -94,12 +94,10 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
     };
     let settings = LoginSettings::single_player(1.0);
     assert_eq!(connect(&mut link, Some(&mut session), &mut now), 1);
-    assert!(login_to_server(
-        &mut link,
-        Some(&mut session),
-        &settings,
-        &mut now
-    ));
+    assert_eq!(
+        login_to_server(&mut link, Some(&mut session), &settings, &mut now),
+        1
+    );
     assert_eq!(
         request_character_info(&mut link, Some(&mut session), &mut now),
         1

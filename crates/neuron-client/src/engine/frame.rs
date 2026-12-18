@@ -281,12 +281,19 @@ pub struct FrameReport {
     pub room_lit_objects: usize,
     /// Room objects drawn with their blob shadow ([`RoomObjectDraw::shadow`]).
     pub room_shadows: usize,
+    /// The room's flashlights whose flares were drawn.
+    pub room_flares: usize,
+    /// The room objects' own flashlights drawn in the translucent pass
+    /// ([`RoomObjectDraw::flares`]).
+    pub room_object_flares: usize,
     /// The room's characters ([`RoomScene::characters`]), drawn or not.
     pub room_characters: usize,
     /// The room's characters drawn with their own lighting
     /// (`RoomControlLightObject`).
     pub room_lit_characters: usize,
     /// Deformable models drawn.
+    /// Room objects drawn with the room's glare light.
+    pub room_glared_objects: usize,
     pub deformables: usize,
     /// Deformable models the camera's view holds (`DrawInstanceParts`'s
     /// level 3 or more).
@@ -753,7 +760,7 @@ impl<B: Backend + 'static> Engine<B> {
             // lights as the near pass sets a model's; then the states again,
             // a white ambient (`GfSetSceneAmbient(1, 1, 1)`) and no lights.
             let room_scene = std::mem::take(&mut *self.room_scene.borrow_mut());
-            if !room_scene.objects.is_empty() {
+            if !room_scene.objects.is_empty() || !room_scene.flashlights.is_empty() {
                 {
                     let shading = &mut services.stack.shading;
                     let mut pipe = FfPipeline {
@@ -775,7 +782,7 @@ impl<B: Backend + 'static> Engine<B> {
                 // `RoomBatcherBegin`: the translucent bin in the flush
                 // order; each object's queued records tagged with it.
                 let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, 1));
-                for i in order {
+                for &i in &order {
                     let _ = services.stack.with_batcher(|b, _| {
                         b.set_record_tag(i + 1);
                         b.set_record_tag_context(1)
@@ -806,6 +813,19 @@ impl<B: Backend + 'static> Engine<B> {
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
                         if !lighting.lights.is_empty() {
                             report.room_lit_objects += 1;
+                        }
+                    }
+                    // `RoomControlDrawObject`'s glare: the appearance's
+                    // directional light for this object, or off.
+                    if let Some(appearance) = self.appearance.as_mut() {
+                        match object.glare {
+                            Some((direction, colour)) => {
+                                appearance.set_directional_light(direction, colour);
+                                report.room_glared_objects += 1;
+                            }
+                            None => {
+                                appearance.set_directional_light_enabled(0);
+                            }
                         }
                     }
                     // `RoomControlDrawObject`'s render mode: the instance,
@@ -854,6 +874,10 @@ impl<B: Backend + 'static> Engine<B> {
                             ),
                         ),
                     }
+                    // The directional light off again after the draw.
+                    if let Some(appearance) = self.appearance.as_mut() {
+                        appearance.set_directional_light_enabled(0);
+                    }
                     report.room_objects += 1;
                 }
                 let _ = services.stack.with_batcher(|b, _| {
@@ -863,6 +887,50 @@ impl<B: Backend + 'static> Engine<B> {
                 room_batcher_end(&mut self.lights, &mut services, objects, view);
                 {
                     let shading = &mut services.stack.shading;
+                    // The "shine" and "bulb" records' frame 0, 0 for a
+                    // record not loaded.
+                    let (shine, bulb) = self.flashlight_textures;
+                    let handle = |record: Option<u32>| {
+                        record.map_or(0, |r| {
+                            shading.textures.texture_frame(Some(r as usize), 0).1.handle
+                        })
+                    };
+                    let handles = (handle(shine), handle(bulb));
+                    // The translucent pass, layer by layer: each object's
+                    // flashlights (`FFlashLightSet::Draw`).
+                    for &i in &order {
+                        let flares = &objects[i].flares;
+                        if flares.is_empty() {
+                            continue;
+                        }
+                        let mut pipe = FfPipeline {
+                            device: &mut shading.device,
+                            handles: &shading.handles,
+                        };
+                        super::room_flares::draw_flashlight_flares(
+                            &mut self.win3d,
+                            &mut pipe,
+                            camera,
+                            flares,
+                            handles,
+                        );
+                        report.room_object_flares += flares.len();
+                    }
+                    // `DrawFlashlightFlares(Runtime->Flashlights, ...)`.
+                    if !room_scene.flashlights.is_empty() {
+                        let mut pipe = FfPipeline {
+                            device: &mut shading.device,
+                            handles: &shading.handles,
+                        };
+                        super::room_flares::draw_flashlight_flares(
+                            &mut self.win3d,
+                            &mut pipe,
+                            camera,
+                            &room_scene.flashlights,
+                            handles,
+                        );
+                        report.room_flares += room_scene.flashlights.len();
+                    }
                     let mut pipe = FfPipeline {
                         device: &mut shading.device,
                         handles: &shading.handles,
@@ -899,6 +967,10 @@ impl<B: Backend + 'static> Engine<B> {
             let Some(instance) = slot.as_mut() else {
                 continue;
             };
+            // A body an interface control draws is left to it.
+            if self.deform_host.ui_bodies.contains(&index) {
+                continue;
+            }
             let entry = listed.as_ref().map(|l| {
                 l.iter()
                     .find(|c| c.body.index() == index && c.lods.is_some())
@@ -1036,6 +1108,11 @@ impl<B: Backend + 'static> Engine<B> {
                 super::ui_host::UiPassState {
                     options: &self.options,
                     lights: &mut self.lights,
+                    deform: Some(super::ui_host::UiDeform {
+                        deformables: &self.deformables,
+                        module: &mut self.deform,
+                        host: &mut self.deform_host,
+                    }),
                 },
             );
             ui.draw_all(&mut host);

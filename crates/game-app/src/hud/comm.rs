@@ -11,8 +11,9 @@
 //! objects' positions and the player's id. The comm's duck (`G_CommDuck`,
 //! `PushCommDuck`, `FCommDuck::Release`) fades channel B's lines down while
 //! a ducking line plays, and a positional line pans by its speaker's place
-//! in the listener's frame (`FCommVoice::Pan`). The talking head's portrait
-//! comes with the HUD's draw (D1115).
+//! in the listener's frame (`FCommVoice::Pan`). The talking head's body
+//! (`Appearance`'s character from the speaker's costume, posed and advanced
+//! each window tick) is made through the host and drawn by the receiver.
 
 use std::collections::VecDeque;
 
@@ -193,6 +194,27 @@ pub enum CommResult {
     Cancelled,
 }
 
+/// `kAdvanceStep`: the body's longest step.
+const ADVANCE_STEP: f32 = 0.2;
+
+/// A channel's body pose (`SpeakerRotate`, `MaleOffset`, `FemaleOffset`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortraitPose {
+    pub rotate: neuron_core::math::Matrix,
+    pub male: Vector,
+    pub female: Vector,
+}
+
+impl Default for PortraitPose {
+    fn default() -> Self {
+        Self {
+            rotate: neuron_core::math::Matrix::from_rows([[0.0; 3]; 3]),
+            male: Vector::ZERO,
+            female: Vector::ZERO,
+        }
+    }
+}
+
 /// A speaker's costume (`Costume`): the four part ids and the accessories.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommCostume {
@@ -245,6 +267,26 @@ pub struct CommInbox {
 pub struct CommInboxes {
     pub player: CommInbox,
     pub other: CommInbox,
+    /// The talking heads' bodies (`G_EngineCharacterCache`), by costume,
+    /// and the characters' animations they play.
+    pub portraits: PortraitBodies,
+}
+
+/// One body of the character cache (`FEngineCharacterBody`): its costume,
+/// its model and its four animation slots (`AnimIds`, `None` for -1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortraitBody {
+    pub costume: CommCostume,
+    pub body: neuron_client::engine::DeformableId,
+    pub anims: [Option<u32>; 4],
+}
+
+/// The character cache (`G_EngineCharacterCache`) and the characters'
+/// animations (`G_CharacterInfoDb`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PortraitBodies {
+    pub bodies: Vec<PortraitBody>,
+    pub character_info: crate::base::character_info::CharacterInfoDb,
 }
 
 impl CommInboxes {
@@ -285,6 +327,29 @@ pub trait CommHost {
     fn dynamic_comm_head(&self) -> bool {
         false
     }
+    /// `G_EngineCharacterCache.FindOrCreate(costume)` with
+    /// `get_costume_gender(costume)`: the body, made for the interface's
+    /// draw, and the gender; `None` without a body.
+    fn portrait_body(
+        &mut self,
+        _costume: &CommCostume,
+    ) -> Option<(neuron_client::engine::DeformableId, i32)> {
+        None
+    }
+    /// `IDeformable::SetHeight`, `SetPosePos` and `SetPoseOri` on the body.
+    fn pose_portrait(
+        &mut self,
+        _body: neuron_client::engine::DeformableId,
+        _pos: [f32; 3],
+        _orient: [f32; 9],
+        _height: f32,
+    ) {
+    }
+    /// `FEngineCharacterBody::Advance(dt)`: the body's animations walked.
+    fn advance_portrait(&mut self, _body: neuron_client::engine::DeformableId, _dt: f32) {}
+    /// `Appearance`'s two passes over the voice profile's scripts on the
+    /// body, with the warm-up between them.
+    fn animate_portrait(&mut self, _body: neuron_client::engine::DeformableId, _voice: u32) {}
     /// `LookupClientVoice(voice)` found a profile.
     fn has_voice(&self, voice: u32) -> bool;
     /// The profile's message `msg` (`FindMessage`) and its priority
@@ -413,6 +478,12 @@ pub struct CommChannel {
     complete: (u32, u32, u32),
     /// `bNoPortrait`: `Appearance` found the portrait detail off.
     pub no_portrait: bool,
+    /// `Body`: the speaker's body the talking head draws (the character
+    /// cache's, `G_EngineCharacterCache.FindOrCreate`), `None` without one.
+    pub body: Option<neuron_client::engine::DeformableId>,
+    /// `SpeakerRotate`, `MaleOffset`, `FemaleOffset`: the body's pose, the
+    /// receiver's for channel A, zero for channel B.
+    pub pose: PortraitPose,
     /// The talking head's window (`FCommWindow`'s `bOpen`,
     /// `bOpenRequest`, `bCloseRequest`; its layout and draw are D1115's).
     pub window_open: bool,
@@ -556,6 +627,7 @@ impl CommChannel {
         self.stop_voice(host);
         self.was_busy = false;
         self.complete = (0, 0, 0);
+        self.body = None;
         self.no_portrait = false;
     }
 
@@ -751,6 +823,7 @@ impl CommChannel {
     fn close_window(&mut self) {
         self.window_open_request = false;
         self.window_close_request = true;
+        self.body = None;
         if self.caption {
             self.caption_ops.push(CaptionOp::Hide);
         }
@@ -764,14 +837,22 @@ impl CommChannel {
         }
     }
 
-    /// `Appearance` without the body: the caption deleted, the voice
-    /// stopped, the speaker watched, the window opening; without the
-    /// portrait detail the channel has no portrait (`bNoPortrait`; the
-    /// body with it is D1115's); the caption made with the speaker's and
-    /// the message's names.
-    fn appearance(&mut self, host: &mut dyn CommHost, speaker: u32, name_ids: u32) {
+    /// `Appearance`: the caption deleted, the voice stopped, the speaker
+    /// watched, the window opening; without the portrait detail the channel
+    /// has no portrait (`bNoPortrait`), with it the speaker's body posed and
+    /// its voice's animations played; the caption made with the
+    /// speaker's and the message's names.
+    fn appearance(
+        &mut self,
+        host: &mut dyn CommHost,
+        speaker: u32,
+        name_ids: u32,
+        costume: &CommCostume,
+        voice: u32,
+    ) {
         self.delete_caption();
         self.stop_voice(host);
+        self.body = None;
         self.was_busy = false;
         self.complete = (0, 0, 0);
         self.speaker = speaker;
@@ -779,6 +860,24 @@ impl CommChannel {
         self.window_close_request = false;
         self.window_open = true;
         self.no_portrait = !host.dynamic_comm_head();
+        // The head above detail level 0: the speaker's body, posed by its
+        // gender's offset (a male's for any other, which the reference
+        // warns of) and the speaker's rotation, its height the offset's.
+        if !self.no_portrait
+            && let Some((body, gender)) = host.portrait_body(costume)
+        {
+            self.body = Some(body);
+            let offset = match gender {
+                2 => self.pose.female,
+                _ => self.pose.male,
+            };
+            let m = self.pose.rotate.m;
+            let orient = [
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ];
+            host.pose_portrait(body, [offset.x, offset.y, offset.z], orient, offset.y);
+            host.animate_portrait(body, voice);
+        }
         // The caption: the speaker's names while it is there, then the
         // message's.
         let names = host.object(speaker).and(host.speaker_names(speaker));
@@ -787,11 +886,12 @@ impl CommChannel {
         self.caption = true;
     }
 
-    /// `FCommChannel::WindowTick` without the body: an open window takes
-    /// its open request (fully open) or close request (shut), its layout is
-    /// due ([`Self::window_layout_due`], which the receiver's window runs),
-    /// and one whose watched speaker is gone starts closing.
-    pub fn window_tick(&mut self, host: &dyn CommHost) {
+    /// `FCommChannel::WindowTick`: an open window takes its open request
+    /// (fully open) or close request (shut), its layout is due
+    /// ([`Self::window_layout_due`], which the receiver's window runs), the
+    /// body advances by the frame's time, and one whose watched speaker is
+    /// gone starts closing.
+    pub fn window_tick(&mut self, host: &mut dyn CommHost, dt: f32) {
         self.window_layout_due = false;
         if !self.window_open {
             return;
@@ -807,6 +907,26 @@ impl CommChannel {
         self.window_layout_due = true;
         if !self.window_open {
             return;
+        }
+        // The body advanced by the frame's time in steps of 0.2 at most.
+        if let Some(body) = self.body
+            && dt > 0.0
+        {
+            let mut remaining = dt;
+            loop {
+                let step = if remaining < ADVANCE_STEP {
+                    remaining
+                } else {
+                    ADVANCE_STEP
+                };
+                host.advance_portrait(body, step);
+                let left = f64::from(remaining) - f64::from(step);
+                remaining = left as f32;
+                #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                if !(left > 0.0) {
+                    break;
+                }
+            }
         }
         if self.watch_speaker && host.object(self.speaker).is_none() && !self.window_close_request {
             self.close_window();
@@ -900,6 +1020,27 @@ struct DuckHost<'a> {
 impl CommHost for DuckHost<'_> {
     fn dynamic_comm_head(&self) -> bool {
         self.inner.dynamic_comm_head()
+    }
+    fn portrait_body(
+        &mut self,
+        costume: &CommCostume,
+    ) -> Option<(neuron_client::engine::DeformableId, i32)> {
+        self.inner.portrait_body(costume)
+    }
+    fn pose_portrait(
+        &mut self,
+        body: neuron_client::engine::DeformableId,
+        pos: [f32; 3],
+        orient: [f32; 9],
+        height: f32,
+    ) {
+        self.inner.pose_portrait(body, pos, orient, height);
+    }
+    fn advance_portrait(&mut self, body: neuron_client::engine::DeformableId, dt: f32) {
+        self.inner.advance_portrait(body, dt);
+    }
+    fn animate_portrait(&mut self, body: neuron_client::engine::DeformableId, voice: u32) {
+        self.inner.animate_portrait(body, voice);
     }
     fn has_voice(&self, voice: u32) -> bool {
         self.inner.has_voice(voice)
@@ -1024,7 +1165,7 @@ impl CommSlots {
         // The duck's fade into channel B's lines, then channel A's window.
         self.duck.fade(dt);
         self.b.channel.duck_db = self.duck.current_db;
-        self.a.channel.window_tick(host);
+        self.a.channel.window_tick(host, dt);
         completed
     }
 }
@@ -1217,8 +1358,8 @@ fn dispatch(
         host.dispatched(record(&msg, "head", letterbox));
         channel.reset(host);
         host.play_ui_sound(TALKING_HEAD_SOUND);
-        // `Appearance`: the window (its portrait is D1115's).
-        channel.appearance(host, msg.sender, msg.caption_ids);
+        // `Appearance`: the window and the speaker's body.
+        channel.appearance(host, msg.sender, msg.caption_ids, &msg.costume, msg.voice);
         channel.play(host, &msg, true, false);
         channel.linger = msg.linger;
         return;
@@ -1232,6 +1373,94 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests;
+
+/// `FEngineCharacterBody::Advance(dt)`: the body walked by `dt` (its
+/// `AnimRate` 1); with nothing left on its list every slot emptied.
+pub fn advance_portrait_body(
+    engine: &mut dyn crate::engine_instance::InstanceEngine,
+    portraits: &mut PortraitBodies,
+    body: neuron_client::engine::DeformableId,
+    dt: f32,
+) {
+    engine.walk_character(body, dt);
+    if engine.character_list_count(body) == Some(0)
+        && let Some(p) = portraits.bodies.iter_mut().find(|p| p.body == body)
+    {
+        p.anims = [None; 4];
+    }
+}
+
+/// `Appearance`'s animations of the voice profile's `scripts` on the body:
+/// each named one played from the first free slot (from the start, no
+/// blend), the body advanced by 0.1, every animation stopped
+/// (`StopAnimations`: `DestroyAll`), then each played again looping with a
+/// blend of 0.3. An animation the database does not know, or that does not
+/// start, is reported (`EngineCharacter.h`'s warning); a script without a
+/// free slot is not played.
+pub fn animate_portrait_body(
+    engine: &mut dyn crate::engine_instance::InstanceEngine,
+    portraits: &mut PortraitBodies,
+    body: neuron_client::engine::DeformableId,
+    scripts: &[Vec<u8>],
+) {
+    use neuron_client::engine::DeformablePlay;
+    let play_all = |engine: &mut dyn crate::engine_instance::InstanceEngine,
+                    portraits: &mut PortraitBodies,
+                    play: &DeformablePlay| {
+        for name in scripts.iter().filter(|n| !n.is_empty()) {
+            let Some(p) = portraits.bodies.iter_mut().find(|p| p.body == body) else {
+                return;
+            };
+            let Some(slot) = p.anims.iter().position(Option::is_none) else {
+                continue;
+            };
+            let handle = portraits
+                .character_info
+                .acquire(neuron_core::id::create_id(name))
+                .and_then(|(animations, script)| {
+                    engine.play_character_motion(body, animations, &script, play)
+                });
+            match handle {
+                Some(h) => p.anims[slot] = Some(h),
+                None => neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::WARNING,
+                    &format!(
+                        "cmn\\EngineCharacter.h(503) : *** WARNING: failed to play character \
+                         animation '{}'\n",
+                        String::from_utf8_lossy(name)
+                    ),
+                ),
+            }
+        }
+    };
+    play_all(engine, portraits, &DeformablePlay::character(false));
+    // `kAppearanceWarmUp` in steps of `kAdvanceStep`: one step of 0.1.
+    let mut remaining = APPEARANCE_WARM_UP;
+    loop {
+        let step = remaining.min(ADVANCE_STEP);
+        advance_portrait_body(engine, portraits, body, step);
+        let left = f64::from(remaining) - f64::from(step);
+        remaining = left as f32;
+        if left <= 0.0 {
+            break;
+        }
+    }
+    if let Some(p) = portraits.bodies.iter_mut().find(|p| p.body == body) {
+        for slot in &mut p.anims {
+            if let Some(h) = slot.take() {
+                engine.stop_character_motion(body, h);
+            }
+        }
+    }
+    let looping = DeformablePlay {
+        blend: 0.3,
+        ..DeformablePlay::character(true)
+    };
+    play_all(engine, portraits, &looping);
+}
+
+/// `kAppearanceWarmUp`: the pose's settle before the looping animations.
+const APPEARANCE_WARM_UP: f32 = 0.1;
 
 /// The client's comm host over its sound layer, the shared world's
 /// objects and the interface.
@@ -1252,9 +1481,82 @@ pub struct ClientComm<'a> {
     pub ids_text: &'a dyn Fn(u32) -> Vec<u16>,
     /// The messages dispatched this update, for the oracle (PT20).
     pub dispatches: Vec<DispatchRecord>,
+    /// The engine's instance calls the talking head's body is made and
+    /// posed with, `None` without an engine.
+    pub instances: Option<&'a mut dyn crate::engine_instance::InstanceEngine>,
+    /// The costumes' data (single player's world), `None` without it.
+    pub game: Option<&'a game_sim::data::config::GameData>,
+    /// The character cache's bodies (`G_EngineCharacterCache`), by costume,
+    /// kept for the session.
+    pub portraits: &'a mut PortraitBodies,
 }
 
 impl CommHost for ClientComm<'_> {
+    fn portrait_body(
+        &mut self,
+        costume: &CommCostume,
+    ) -> Option<(neuron_client::engine::DeformableId, i32)> {
+        let game = self.game?;
+        let mut reports = game_sim::data::Reports(Vec::new());
+        let gender =
+            crate::base::character_object::costume_gender(game, &costume.parts, &mut reports);
+        if let Some(p) = self.portraits.bodies.iter().find(|p| &p.costume == costume) {
+            return Some((p.body, gender));
+        }
+        let engine = self.instances.as_deref_mut()?;
+        // `FEngineCharacterBodyDesc`: the parts in the reference's order
+        // (body from the second id, head from the first).
+        let ids = costume.parts;
+        let costumes = &game.costumes;
+        let parts = [
+            costumes.find_bodypart(0, ids[1]),
+            costumes.find_bodypart(1, ids[0]),
+            costumes.find_bodypart(2, ids[2]),
+            costumes.find_bodypart(3, ids[3]),
+        ];
+        let lod = crate::base::character_object::CharacterLod::build(
+            &parts,
+            game,
+            Some(&mut *engine),
+            &mut reports,
+        );
+        let body = lod.body?;
+        engine.set_character_ui(body, true);
+        self.portraits.bodies.push(PortraitBody {
+            costume: costume.clone(),
+            body,
+            anims: [None; 4],
+        });
+        Some((body, gender))
+    }
+    fn pose_portrait(
+        &mut self,
+        body: neuron_client::engine::DeformableId,
+        pos: [f32; 3],
+        orient: [f32; 9],
+        height: f32,
+    ) {
+        if let Some(engine) = self.instances.as_deref_mut() {
+            engine.set_character_pose(body, Some(&pos), Some(&orient), Some(height));
+        }
+    }
+    fn advance_portrait(&mut self, body: neuron_client::engine::DeformableId, dt: f32) {
+        if let Some(engine) = self.instances.as_deref_mut() {
+            advance_portrait_body(engine, self.portraits, body, dt);
+        }
+    }
+    fn animate_portrait(&mut self, body: neuron_client::engine::DeformableId, voice: u32) {
+        let scripts = self.sound.voice_scripts(voice);
+        let (Some(engine), Some(game)) = (self.instances.as_deref_mut(), self.game) else {
+            return;
+        };
+        if !self.portraits.character_info.is_loaded() {
+            self.portraits
+                .character_info
+                .load(&game.costumes.animation_names, &mut *engine);
+        }
+        animate_portrait_body(engine, self.portraits, body, &scripts);
+    }
     fn dispatched(&mut self, record: DispatchRecord) {
         self.dispatches.push(record);
     }

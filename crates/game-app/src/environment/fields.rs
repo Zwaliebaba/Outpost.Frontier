@@ -137,6 +137,36 @@ impl Default for NebulaAmbientLight {
     }
 }
 
+/// `FNebulaEffect`'s `+0x2bc`, the constructor's floor of the far clamp.
+const FOG_FAR_CLAMP_FLOOR: f32 = 5000.0;
+
+impl SpaceNebula {
+    /// `FNebulaEffect::FogFarClamp`, which `SpaceObjDrawPass` takes as its
+    /// walk's far plane with the camera in the nebula's core: its fog far
+    /// distance plus 500 (the sum compared unrounded), at least `+0x2bc`
+    /// (5000); with an exclusion zone the camera is in, at least twice that
+    /// zone's radius plus 500.
+    #[must_use]
+    pub fn fog_far_clamp(&self) -> f32 {
+        let sum = e(self.fog_far) + 500.0;
+        let mut clamp = r(sum);
+        if sum < e(FOG_FAR_CLAMP_FLOOR) {
+            clamp = FOG_FAR_CLAMP_FLOOR;
+        }
+        if let (Some(i), Some(mgr)) = (self.exclusion, self.exclusions.as_ref())
+            && let Some(x) = mgr.zones.get(i)
+        {
+            let radius = e(x.zone.radius());
+            let zone = radius + radius + 500.0;
+            // `!(V > R)`: at or below the zone's (or unordered) takes it.
+            if e(clamp).partial_cmp(&zone) != Some(std::cmp::Ordering::Greater) {
+                return r(zone);
+            }
+        }
+        clamp
+    }
+}
+
 impl SpaceNebula {
     /// A nebula freshly loaded over `zone` with its fog's distance and
     /// near value, without exclusion zones or clouds.
@@ -758,6 +788,16 @@ pub fn select_field_controllers(
 mod tests {
     use super::*;
     use game_sim::data::zone::ZoneShape;
+
+    /// `FNebulaEffect::FogFarClamp`: the fog far plus 500, at least 5000.
+    #[test]
+    fn the_far_clamp_is_the_fog_far_plus_500_at_least_5000() {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.fog_far = 8000.0;
+        assert_eq!(n.fog_far_clamp(), 8500.0);
+        n.fog_far = 1200.0;
+        assert_eq!(n.fog_far_clamp(), 5000.0);
+    }
 
     fn sphere(at: [f32; 3], radius: f32) -> SpaceNebula {
         let mut zone = Zone::new(0);

@@ -123,7 +123,7 @@ fn write_port_save(user: &Path) -> Result<PathBuf, String> {
     if connect(&mut link, Some(&mut session), &mut now) != 1 {
         return Err("the connection".into());
     }
-    if !login_to_server(&mut link, Some(&mut session), &settings, &mut now) {
+    if login_to_server(&mut link, Some(&mut session), &settings, &mut now) != 1 {
         return Err("the login".into());
     }
     if request_character_info(&mut link, Some(&mut session), &mut now) != 1 {
