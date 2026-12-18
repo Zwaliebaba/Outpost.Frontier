@@ -831,7 +831,9 @@ shipview 33 25
 shipview 34 25
 wait 131
 tree space-1200
-wait 300
+wait 257
+shipview 34 20
+wait 43
 tree space-1500
 wait 271
 dump banner-21830
