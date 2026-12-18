@@ -3559,7 +3559,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         } else {
             (Vec::new(), Vec::new())
         };
-        let server_tick_paused = core.clock.server_tick_paused();
+        // `IsClientServerTickPaused` as each served request leaves it.
+        let server_tick_paused =
+            std::rc::Rc::new(std::cell::Cell::new(core.clock.server_tick_paused()));
         let player_ship = core
             .link
             .as_ref()
@@ -3595,10 +3597,12 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             panel_sources: &mut core.panel_sources,
         };
         self.interface.with_oracle_device(&mut |ui, device| {
+            let paused_after = &server_tick_paused;
             let mut serve = |ui: &mut Ui,
                              fx: Option<&mut dyn crate::fx_host::FxHost>,
                              request: Box<dyn std::any::Any>| {
                 parts.serve(ui, fx, request);
+                paused_after.set(parts.clock.server_tick_paused());
             };
             let mut host = ClientHost {
                 device,
@@ -3610,7 +3614,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 fire: &mut *fire,
                 nn_screen_up,
                 in_transition,
-                server_tick_paused,
+                server_tick_paused: std::rc::Rc::clone(&server_tick_paused),
                 gates: None,
                 room_ship,
                 serve: Some(&mut serve),

@@ -50,6 +50,8 @@ pub trait ServerTickPause {
     ) -> Option<SoundPause>;
     /// `ShouldSkipLocalServerTick`.
     fn skip_local_server_tick(&self, single_player: bool) -> bool;
+    /// `IsClientServerTickPaused`.
+    fn server_tick_paused(&self) -> bool;
     /// `PushClientTimingPause` (true) or `PopClientTimingPause` (false).
     fn timing_pause(&mut self, push: bool);
 }
@@ -68,6 +70,9 @@ impl<C: Clock> ServerTickPause for ClientTiming<C> {
     }
     fn skip_local_server_tick(&self, single_player: bool) -> bool {
         ClientTiming::skip_local_server_tick(self, single_player)
+    }
+    fn server_tick_paused(&self) -> bool {
+        ClientTiming::server_tick_paused(self)
     }
     fn timing_pause(&mut self, push: bool) {
         if push {
