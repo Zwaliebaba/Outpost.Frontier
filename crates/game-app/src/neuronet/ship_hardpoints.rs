@@ -232,6 +232,49 @@ pub fn legal_hardpoints(ship: &Ship, strings: &StringCache) -> LegalHardpoints {
         .collect()
 }
 
+/// An equipment archetype's model as `FEquipVisualSet::Attach` loads it:
+/// its good's `attachment_archetype` with the archetype's companion
+/// material files, and its good's `HP_child` (empty for a fixed joint at
+/// the ship's hardpoint).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShipAttachment {
+    pub mesh: Vec<u8>,
+    pub materials: Vec<Vec<u8>>,
+    pub hp_child: Vec<u8>,
+}
+
+/// The attachments of every equipment archetype whose good has one
+/// (`has_visual_attachment`), by archetype.
+pub type ShipAttachments = BTreeMap<u32, ShipAttachment>;
+
+/// [`ShipAttachments`] of the game data.
+#[must_use]
+pub fn ship_attachments(data: &game_sim::data::config::GameData) -> ShipAttachments {
+    data.archetypes
+        .equipment
+        .iter()
+        .filter_map(|(&arch, equipment)| {
+            let good = data.goods.find_by_archetype(arch)?;
+            if !good.has_visual_attachment() {
+                return None;
+            }
+            Some((
+                arch,
+                ShipAttachment {
+                    mesh: data.strings.get(good.attachment_archetype).to_vec(),
+                    materials: equipment
+                        .root
+                        .material_paths
+                        .iter()
+                        .map(|&(p, _)| data.strings.get(p).to_vec())
+                        .collect(),
+                    hp_child: data.strings.get(good.hp_child).to_vec(),
+                },
+            ))
+        })
+        .collect()
+}
+
 /// The player's ship as the ship view loads it (`LoadShip`): the
 /// archetype, its legal hardpoints and its model's hardpoint names in the
 /// summary's order.
@@ -247,6 +290,9 @@ pub struct ShipModel {
     /// which the ship view loads its instance from (`LoadShip`).
     pub mesh: Vec<u8>,
     pub materials: Vec<Vec<u8>>,
+    /// The equipment's models (`FEquipVisualSet::AttachAll`'s
+    /// attachments), shared by every ship's model.
+    pub attachments: std::rc::Rc<ShipAttachments>,
 }
 
 impl ShipModel {

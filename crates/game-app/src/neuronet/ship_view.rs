@@ -12,9 +12,10 @@
 //! `Update` (the turn by `rot_speed` and the frame time, the hull
 //! re-centred on its long axis while no equipment is shown, the screen
 //! box), `HitTest` (the screen box) and `Draw` (the light rig, the camera
-//! in the screen box, the depth clear and the instance). The equipment's
-//! models on their hardpoints, the mountpoint markers, the ship trader's
-//! own loads and its drag remain (D1143).
+//! in the screen box, the depth clear and the instance), and
+//! `LoadEquipment`'s models on the ship's hardpoints (`FEquipVisualSet`).
+//! The mountpoint markers, the selected instance, the ship trader's own
+//! loads and its drag remain (D1143).
 
 use neuron_client::engine::light::EngineLight;
 use neuron_client::render::ff::lights::LightData;
@@ -138,10 +139,13 @@ pub struct ShipViewControl {
     pub object_orientation: Matrix,
     /// `ShipHolder`: the ship's instance; `Instance` is -1 without it.
     pub ship: Option<Box<dyn ControlMesh>>,
+    /// `Visuals`: the equipment's models on the ship's hardpoints
+    /// (`LoadEquipment`), dropped before the ship.
+    pub visuals: Option<ShipViewVisuals>,
     /// `ShipId`: the archetype `LoadShip` last loaded.
     pub ship_arch_id: u32,
-    /// `Visuals` is set: `LoadEquipment` ran with a list (its models are
-    /// D1143's), so `Update` does not re-centre the hull.
+    /// `Visuals` is set: `LoadEquipment` ran with a list, so `Update`
+    /// does not re-centre the hull.
     pub equipment_shown: bool,
     /// `Center` and `Distance` (`SetInstance`).
     pub center: [f32; 3],
@@ -181,6 +185,7 @@ impl Default for ShipViewControl {
             sel_instance: -1,
             object_orientation: Matrix::IDENTITY,
             ship: None,
+            visuals: None,
             ship_arch_id: 0,
             equipment_shown: false,
             center: [0.0; 3],
@@ -192,6 +197,23 @@ impl Default for ShipViewControl {
             ambient: [0; 3],
             lights: light_rig(),
         }
+    }
+}
+
+/// `FEquipVisualSet` on the view's ship: its `HardpointSummary`, and per
+/// hardpoint the item's model (`Instances`) and archetype (`ArchIds`, 0
+/// for none).
+pub struct ShipViewVisuals {
+    pub summary: game_sim::object::bounds::HardpointSummary,
+    pub models: Vec<Option<Box<dyn ControlMesh>>>,
+    pub arch_ids: Vec<u32>,
+}
+
+impl ShipViewVisuals {
+    /// The models attached.
+    #[must_use]
+    pub fn attached(&self) -> usize {
+        self.models.iter().flatten().count()
     }
 }
 
@@ -238,6 +260,7 @@ impl ShipViewControl {
     /// `Reset`'s part the draw reads: no instance (the hardpoints and the
     /// selection are the caller's).
     pub fn reset_instance(&mut self) {
+        self.visuals = None;
         self.ship = None;
         self.sel_instance = -1;
     }
@@ -272,6 +295,7 @@ impl ShipViewControl {
         fixed_distance: bool,
     ) -> bool {
         if !path.is_empty() {
+            self.visuals = None;
             self.ship = None;
             self.ship = ui
                 .mesh_loader
@@ -291,6 +315,93 @@ impl ShipViewControl {
             }
         }
         self.ship.is_some()
+    }
+
+    /// `LoadEquipment(list)`'s models: the last set dropped; then a new set
+    /// on the ship's tree (`Populate`: its hardpoint summary, nothing
+    /// attached) and each external item of `items` (archetype, hardpoint)
+    /// on a hardpoint the summary has, in the list's order
+    /// (`AttachAll`): the last hardpoint of the name, unless it holds a
+    /// model already; its archetype recorded, then, with an attachment,
+    /// its model loaded with the companion's material files
+    /// (`MiscUtilLoadEngineInstance`) and joined to the ship's hardpoint:
+    /// its `HP_child` connected to it (`ConnectHardpoints`), or a fixed
+    /// joint at the hardpoint's frame (`CreateJoint`). The mountpoint
+    /// markers are not made yet (D1143).
+    pub fn load_equipment_models(
+        &mut self,
+        ui: &mut Ui,
+        items: &[(u32, Option<Vec<u8>>)],
+        attachments: &super::ship_hardpoints::ShipAttachments,
+    ) {
+        self.visuals = None;
+        let root = self
+            .ship
+            .as_ref()
+            .and_then(|s| s.engine_instance())
+            .map(neuron_core::scene::InstanceId::from_index);
+        let Some(loader) = ui.mesh_loader.as_mut() else {
+            return;
+        };
+        let Some(scene) = loader.scene_handle() else {
+            return;
+        };
+        let mut summary = game_sim::object::bounds::HardpointSummary::default();
+        scene.with_scene(|engine| summary.analyze_instance(engine, root));
+        let count = summary.entries.len();
+        let mut visuals = ShipViewVisuals {
+            summary,
+            models: (0..count).map(|_| None).collect(),
+            arch_ids: vec![0; count],
+        };
+        for (arch, hardpoint) in items {
+            let Some(hardpoint) = hardpoint else {
+                continue;
+            };
+            let Some(index) = visuals.summary.find_name(hardpoint) else {
+                continue;
+            };
+            if visuals.models[index].is_some() {
+                continue;
+            }
+            visuals.arch_ids[index] = *arch;
+            let Some(attachment) = attachments.get(arch) else {
+                continue;
+            };
+            let model = loader.load_with_libraries(&attachment.mesh, &attachment.materials);
+            let child = model
+                .as_ref()
+                .and_then(|m| m.engine_instance())
+                .map(neuron_core::scene::InstanceId::from_index);
+            let entry = &visuals.summary.entries[index];
+            if attachment.hp_child.is_empty() {
+                // A fixed joint (type 0) at the hardpoint's position
+                // (dwords 4 to 6) and orientation (7 to 15).
+                let mut payload = neuron_core::scene::JointPayload::zeroed(0);
+                let position = entry.info.position();
+                payload.0[4..7].copy_from_slice(&[
+                    position.x.to_bits(),
+                    position.y.to_bits(),
+                    position.z.to_bits(),
+                ]);
+                for (word, value) in payload.0[7..16]
+                    .iter_mut()
+                    .zip(entry.info.orientation().to_words())
+                {
+                    *word = value.to_bits();
+                }
+                scene.create_joint(entry.instance, child, &payload);
+            } else {
+                scene.connect_hardpoints(
+                    entry.instance,
+                    neuron_core::hash::name_crc32(&entry.name),
+                    child,
+                    neuron_core::hash::name_crc32(&attachment.hp_child),
+                );
+            }
+            visuals.models[index] = model;
+        }
+        self.visuals = Some(visuals);
     }
 
     /// `SetInstance(instance, fixed)`: the framed box (the root's sphere

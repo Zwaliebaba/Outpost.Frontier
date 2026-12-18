@@ -1111,6 +1111,7 @@ impl<B: Backend + 'static> Engine<B> {
             made: Rc::clone(&ui_meshes),
             user_floats: render.borrow().stack.user_floats.clone(),
             cache: Vec::new(),
+            animation: Rc::clone(&animation),
         }));
 
         #[cfg_attr(not(windows), allow(unused_mut))]

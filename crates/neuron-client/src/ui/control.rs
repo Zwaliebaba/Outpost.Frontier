@@ -99,6 +99,13 @@ pub type UserFloats = std::rc::Rc<std::cell::Cell<[f32; 5]>>;
 /// gives no instance.
 pub trait MeshLoader {
     fn load(&mut self, path: &[u8], material_path: &[u8]) -> Option<Box<dyn ControlMesh>>;
+    /// The scene the loaded meshes live in, for the calls a control makes
+    /// on its mesh's instance tree (`FEquipVisualSet`'s hardpoint summary,
+    /// `ConnectHardpoints` and `CreateJoint` of an item's model under a
+    /// ship's); `None` for a loader outside an engine.
+    fn scene_handle(&self) -> Option<crate::engine::SceneHandle> {
+        None
+    }
     /// `ClientMeshLoadFromPath(path, 0)` with `libraries`' material files
     /// loaded first (a ship archetype's companion materials, which
     /// `ResolveMaterialEntryList` holds while the mesh loads).
