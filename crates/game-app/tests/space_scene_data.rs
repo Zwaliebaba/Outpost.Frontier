@@ -135,6 +135,10 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         .expect("the cruiser's LOD companion");
     assert!(!cruiser_lod.nodes.is_empty(), "the cruiser has LODranges");
     let mut engine = engine(&root);
+    let cli = game_app::cli_arch::CliArchDb::from_config(
+        world.data_source().expect("data"),
+        &DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config"),
+    );
     let options = SceneOptions {
         background: true,
         stars: true,
@@ -161,10 +165,25 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         draw_range: 20_000.0,
         fields: None,
         pieces: &[],
+        pilots: Some(&cli),
         jump_tunnel: false,
         frustum: None,
     };
     scene.update(&mut engine, &frame);
+    // The fighter's companion names `generic_pilot`: its model is made at
+    // the fighter's `HpPilot` and has the `HpConnect` the frame reads
+    // (PT42's open item).
+    let fighter_key = keys[keys.len() - 2].1;
+    let pilot = scene.pilot_model(fighter_key).expect("the fighter's pilot");
+    assert!(
+        engine
+            .model_hardpoint_ps(
+                neuron_client::engine::ModelId::from_index(pilot),
+                b"HpConnect"
+            )
+            .is_some(),
+        "the pilot mesh has its HpConnect"
+    );
     assert!(
         scene.missing.is_empty(),
         "every model loads: {:?}",
@@ -256,10 +275,11 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         None,
         Some(&mut effects),
     );
+    let pilots = keys.iter().filter(|(_, k)| scene.pilot_drawn(*k)).count();
     assert_eq!(
         report.models,
-        2 + drawn + items,
-        "two star sphere layers, the drawn models and their mounted items"
+        2 + drawn + items + pilots,
+        "two star sphere layers, the drawn models, their mounted items and pilots"
     );
     // The backdrop pass draws the sun's glow (and centre) fans, blended,
     // without a depth test.

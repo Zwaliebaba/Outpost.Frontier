@@ -287,6 +287,8 @@ pub struct FrameReport {
     /// (`RoomControlLightObject`).
     pub room_lit_characters: usize,
     /// Deformable models drawn.
+    /// Room objects drawn with the room's glare light.
+    pub room_glared_objects: usize,
     pub deformables: usize,
     /// Deformable models the camera's view holds (`DrawInstanceParts`'s
     /// level 3 or more).
@@ -808,6 +810,19 @@ impl<B: Backend + 'static> Engine<B> {
                             report.room_lit_objects += 1;
                         }
                     }
+                    // `RoomControlDrawObject`'s glare: the appearance's
+                    // directional light for this object, or off.
+                    if let Some(appearance) = self.appearance.as_mut() {
+                        match object.glare {
+                            Some((direction, colour)) => {
+                                appearance.set_directional_light(direction, colour);
+                                report.room_glared_objects += 1;
+                            }
+                            None => {
+                                appearance.set_directional_light_enabled(0);
+                            }
+                        }
+                    }
                     // `RoomControlDrawObject`'s render mode: the instance,
                     // a star sphere or a backdrop; any other is reported
                     // and not drawn.
@@ -853,6 +868,10 @@ impl<B: Backend + 'static> Engine<B> {
                                 "RoomControl.cpp(1745) : *** WARNING: Invalid render type {mode}\n"
                             ),
                         ),
+                    }
+                    // The directional light off again after the draw.
+                    if let Some(appearance) = self.appearance.as_mut() {
+                        appearance.set_directional_light_enabled(0);
                     }
                     report.room_objects += 1;
                 }
