@@ -173,3 +173,8 @@ port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
 # (port_run_reports.txt). Whoever merges A's fix moves the line back to error-loadsave-closed with
 # iclient.
 port-k1    cargo_screens.txt      k1   error-save-failed  base,cargo-inventory,cargo-commodities,cargo-selected,commodity-by-base,commodity-by-base-closed,error-loadsave,error-save-failed  fade
+# port-soak is P6.6's single-player soak (soak.txt, decision O65 (4)): hud_scanner.txt's opening
+# from n1's user folder, judged against n1 to its `space` dump, then five minute-long cycles of
+# the HUD's and the NeuroNet's commands; tests/soak_data.rs (the compare job's "Judge the soak")
+# judges its memory record. The two-hour soak_long.txt is the dispatch-only job port-soak-long.
+port-soak  soak.txt               n1   space  space  iclient,fade
