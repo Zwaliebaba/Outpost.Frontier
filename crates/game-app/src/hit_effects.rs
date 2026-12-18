@@ -218,6 +218,22 @@ fn live<'d>(db: &'d EffectArchDb, ids: &[u32]) -> Vec<&'d EffectArch> {
 impl HitEffects {
     /// `FClientGameobj::Slot1a4` and its overrides for `hit`.
     pub fn slot_1a4(&mut self, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+        game_sim::pt10_range(
+            12560,
+            12575,
+            &format!(
+                "hit target={:?} kind={:?} sub={:?} munition={} owner={} beam={} client={}",
+                cx.world.get(hit.target).map(|o| o.simple.id),
+                cx.world.get(hit.target).map(|o| o.kind),
+                hit.target_sub,
+                hit.munition,
+                hit.owner,
+                hit.beam,
+                cx.world
+                    .get(hit.target)
+                    .is_some_and(|o| cx.objects.find_by_handle(o.kind, hit.target).is_some())
+            ),
+        );
         let Some(o) = cx.world.get(hit.target) else {
             return;
         };
