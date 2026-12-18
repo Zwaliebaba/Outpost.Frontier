@@ -200,6 +200,25 @@ wait 60
 dump know-10-navmap
 command USER_CANCEL
 wait 30
+# Version 4's run (50201989148): the map stayed shut there, the cursor off and the pick blocked
+# after the info box (cmdgates at f11082 and f11142) while the scripts the Know's accept sent
+# (f10873) play; three later tries find where the block lifts and the map opens on the focus.
+wait 600
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap-a
+command USER_CANCEL
+wait 600
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap-b
+command USER_CANCEL
+wait 1200
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap-c
+command USER_CANCEL
+wait 30
 
 dump bar-end
 
