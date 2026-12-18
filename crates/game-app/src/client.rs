@@ -6411,6 +6411,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.layout
                     .push(crate::oracle::environment::player_ship_line(frame, &note));
             }
+            // The `debrislife` records of this frame's debris (PT48).
+            let lives = std::mem::take(&mut app.destruction.life_notes);
+            if let Some(run) = core.oracle.as_mut() {
+                let frame = run.script.frame();
+                for note in &lives {
+                    run.layout
+                        .push(crate::oracle::environment::debris_life_line(frame, note));
+                }
+            }
             // The port-only `shatter` records of this frame's shatters.
             let shatters = std::mem::take(&mut app.destruction.shatter_notes);
             if let Some(run) = core.oracle.as_mut() {
