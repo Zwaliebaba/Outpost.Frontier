@@ -426,7 +426,8 @@ pub struct FlareNote {
 /// are below a pixel; otherwise the bulb's quad and the glow's around the
 /// projected centre, each clipped to the viewport (`EnqueueFlareQuad`),
 /// with the frame's texture, additive (`ScreenQuadBeginBatchFrame(frame,
-/// 1)`: one, one).
+/// 1)`: one, one), at depth A (`1 - near / -z`), for the depth-tested
+/// flush of the effects list.
 fn enqueue_flare(
     camera: &mut dyn Camera,
     position: Vector,
@@ -463,12 +464,15 @@ fn enqueue_flare(
     let sx = r((half_x + e(cs.x) * e(scale_x) * e(inv_depth)) + f64::from(rect[0]));
     let half_y = f64::from(rect[3] - rect[1]) * 0.5;
     let sy = r((half_y + e(cs.y) * e(scale_y) * e(inv_depth)) + f64::from(rect[1]));
+    // depth A = 1 - near * InvDepth: the vertices' `Z` in the depth
+    // buffer, tested against the hulls drawn (less or equal).
+    let depth_a = r(1.0 - e(z_near) * e(inv_depth));
     let mut vertices = Vec::new();
     for (color, rx, ry) in [
         (bulb_color, bulb_rx, bulb_ry),
         (glow_color, glow_rx, glow_ry),
     ] {
-        flare_quad(&mut vertices, rect, color, rx, ry, sx, sy, uv);
+        flare_quad(&mut vertices, rect, color, rx, ry, sx, sy, uv, depth_a);
     }
     if vertices.is_empty() {
         return None;
@@ -484,7 +488,8 @@ fn enqueue_flare(
 /// `EnqueueFlareQuad`: nothing unless the horizontal radius is above 1;
 /// the colour's bytes (each `x * 255` truncated, its low byte kept),
 /// nothing when the three sum to 1 or less; the square clipped to the
-/// viewport's columns, then rows, with the UVs (`ScreenQuadClip1D`).
+/// viewport's columns, then rows, with the UVs (`ScreenQuadClip1D`);
+/// every vertex at the flare's depth A.
 #[allow(clippy::too_many_arguments)]
 fn flare_quad(
     out: &mut Vec<FanVertex>,
@@ -495,6 +500,7 @@ fn flare_quad(
     sx: f32,
     sy: f32,
     uv: [f32; 4],
+    depth: f32,
 ) {
     if rx <= 1.0 || rx.is_nan() {
         return;
@@ -550,7 +556,7 @@ fn flare_quad(
         (x1, y0, u1, v0),
     ] {
         out.push(FanVertex {
-            position: [x, y, 0.0],
+            position: [x, y, depth],
             color: rgba,
             uv: [u, v],
         });
@@ -710,6 +716,31 @@ mod tests {
         assert_eq!(light.blink_brightness, 0.0, "past the duty");
         light.tick(0.5);
         assert_eq!(light.blink_phase, 0.125, "wrapped");
+    }
+
+    /// `ScreenQuadEnqueueFlare`'s depth A, `1 - near / -z` with `z`
+    /// pulled in by a thousandth: every vertex of both quads carries it,
+    /// so the depth-tested flush hides a flare behind a nearer hull.
+    #[test]
+    fn a_flares_quads_carry_its_depth() {
+        let mut camera = neuron_client::ui::camera::Camera::default();
+        camera.set_viewport([0, 0, 640, 480]);
+        let near = camera.z_near;
+        let batch = enqueue_flare(
+            &mut camera,
+            Vector::new(0.0, 0.0, -100.0),
+            [1.0, 1.0, 1.0],
+            [0.5, 0.5, 0.5],
+            2.0,
+            8.0,
+            (7, [0.0, 0.0, 1.0, 1.0]),
+        )
+        .expect("a flare in front of the camera");
+        let depth = r(-100.0 - -100.0 * 0.001);
+        let expected = r(1.0 - e(near) * e(r(-1.0 / e(depth))));
+        assert_eq!(batch.vertices.len(), 8);
+        assert!(batch.vertices.iter().all(|v| v.position[2] == expected));
+        assert!(expected > 0.0 && expected < 1.0);
     }
 
     /// `ScreenQuadClip1D`: inside, a clipped edge with its UV, and outside.
