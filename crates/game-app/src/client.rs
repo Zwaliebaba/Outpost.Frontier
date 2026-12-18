@@ -3569,6 +3569,12 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .filter(|&id| id != 0);
         let out = run.out.clone();
         let oracle_frame = core.frame;
+        // The IClient log's frame is the new one from here on
+        // (`OracleFrameNumber`, which the tick advances first): the calls the
+        // script's lines make carry it. A resumed tick keeps its frame.
+        if !resume && let Some(log) = core.link.as_mut().and_then(|l| l.receiver.log.as_mut()) {
+            log.set_frame(run.script.frame().wrapping_add(1));
+        }
         let mut parts = RequestParts {
             link: &mut core.link,
             knowledge_map: core.knowledge_map.as_ref(),
@@ -5889,6 +5895,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             let mut events = cx.core.events.borrow_mut();
             events.unregister_handler(crate::hud_events::Handler::SpaceApp);
+        }
+        // The debris goes with the space state: each live piece's
+        // `debrislife` free (`~FClientDebrisGameobj`, PT48), written now.
+        if let (Some(app), Some(session)) = (self.app.as_mut(), cx.core.session.as_deref_mut()) {
+            app.destruction.free_all(session.world());
+            let lives = std::mem::take(&mut app.destruction.life_notes);
+            if let Some(run) = cx.core.oracle.as_mut() {
+                let frame = run.script.frame();
+                for note in &lives {
+                    run.layout
+                        .push(crate::oracle::environment::debris_life_line(frame, note));
+                }
+            }
         }
         // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {

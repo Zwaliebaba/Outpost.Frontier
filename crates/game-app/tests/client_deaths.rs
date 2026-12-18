@@ -922,6 +922,29 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
         &mut cx!(),
     );
     assert!(objects.get(second_key).is_none(), "the second vanished");
+    // The space state's teardown (`~FClientDebrisGameobj` for every live
+    // piece): one `free` note per piece, after its make, and no debris.
+    {
+        let mut torn = destruction.clone();
+        let before = torn.life_notes.len();
+        let live = torn.debris.len();
+        assert!(live > 0, "pieces are live");
+        torn.free_all(&world);
+        assert!(torn.debris.is_empty());
+        let freed: Vec<_> = torn.life_notes[before..].iter().collect();
+        assert_eq!(freed.len(), live);
+        for note in freed {
+            assert_eq!(note.event, "free");
+            assert!(note.sphere.is_none());
+            assert!(
+                torn.life_notes[..before]
+                    .iter()
+                    .any(|n| n.event == "make" && n.serial == note.serial),
+                "piece {} was made",
+                note.serial
+            );
+        }
+    }
     for frame in 0..3000 {
         if frame > 300 {
             for d in &mut destruction.debris {
