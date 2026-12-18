@@ -2219,6 +2219,16 @@ impl RequestParts<'_> {
         }
     }
 
+    /// The bar's pending-focus gate, at once (the reference's global, which
+    /// its map's `InitialShow` clears before the bar's next draw).
+    fn sync_navmap_requested(&self, ui: &mut Ui) {
+        crate::neuronet::main_button::set_navmap_requested(
+            ui,
+            self.nn_main_button,
+            self.panel_sources.navmap_request.is_some(),
+        );
+    }
+
     /// `NavMapRequestFocus(id, 1)`'s search: the first system (in the
     /// universe's order) with a zone whose id is `id`, with the zone's
     /// position; `None` for none or without the data.
@@ -2412,8 +2422,12 @@ impl RequestParts<'_> {
                     self.panel_sources.navmap_request = Some(system);
                     self.panel_sources.navmap_request_pos = pos;
                 }
+                self.sync_navmap_requested(ui);
             }
-            ClientRequest::NavMapFocusText(ref text) => self.navmap_focus_text(text),
+            ClientRequest::NavMapFocusText(ref text) => {
+                self.navmap_focus_text(text);
+                self.sync_navmap_requested(ui);
+            }
             ClientRequest::SpaceAppEvent { msg, key_down } => {
                 if self.space_app_event(ui, msg, key_down) {
                     ui.mark_event_taken();
@@ -2425,6 +2439,7 @@ impl RequestParts<'_> {
                     self.panel_sources.navmap_request = None;
                     self.panel_sources.navmap_request_pos = None;
                 }
+                self.sync_navmap_requested(ui);
             }
             ClientRequest::Jettison { item_id, count } => {
                 if let Some(link) = self.link.as_mut() {

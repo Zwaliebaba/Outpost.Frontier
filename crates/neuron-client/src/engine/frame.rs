@@ -340,10 +340,19 @@ pub(super) fn end_scene<B: Backend>(layer: &mut Win3dLayer, pipe: &mut FfPipelin
 /// lit as it was drawn (fog off, then `ApplyObjectLighting`'s fog
 /// enable, lights and ambient for the tagged object); then the sink
 /// off and the translucent bin out of the flush order.
+/// An entry of the room pass's layer walk: a room object or a listed
+/// character, by index.
+#[derive(Clone, Copy, Debug)]
+enum RoomEntry {
+    Object(usize),
+    Character(usize),
+}
+
 fn room_batcher_end<B: Backend + 'static>(
     lights: &mut super::lights::EngineLights,
     services: &mut StackAppearance<'_, B>,
     objects: &[super::RoomObjectDraw],
+    characters: &[super::RoomCharacterDraw],
     view: neuron_core::math::Transform,
 ) {
     use crate::render::material::MaterialServices;
@@ -352,6 +361,7 @@ fn room_batcher_end<B: Backend + 'static>(
     let tagged: Vec<(bool, Option<super::light::ModelLighting>)> = objects
         .iter()
         .map(|o| (o.fog, o.lighting.clone()))
+        .chain(characters.iter().map(|c| (c.fog, c.lighting.clone())))
         .collect();
     let registry = Rc::new(RefCell::new(std::mem::take(lights)));
     let hook_registry = Rc::clone(&registry);
@@ -763,7 +773,25 @@ impl<B: Backend + 'static> Engine<B> {
             // lights as the near pass sets a model's; then the states again,
             // a white ambient (`GfSetSceneAmbient(1, 1, 1)`) and no lights.
             let room_scene = std::mem::take(&mut *self.room_scene.borrow_mut());
-            room_drawn = !room_scene.objects.is_empty() || !room_scene.flashlights.is_empty();
+            // The room's characters (`FCharacterObject::DrawOpaque`): each
+            // listed body's levels set with the frame's time before the
+            // pass draws it.
+            let characters: &[super::RoomCharacterDraw] =
+                room_scene.characters.as_deref().unwrap_or(&[]);
+            {
+                let mut deformables = self.deformables.borrow_mut();
+                let rate = self.deform.rate;
+                for c in characters {
+                    if let (Some(lods), Some(Some(instance))) =
+                        (c.lods, deformables.get_mut(c.body.index()))
+                    {
+                        instance.set_lod(dt_f32, &lods, rate);
+                    }
+                }
+            }
+            room_drawn = !room_scene.objects.is_empty()
+                || !room_scene.flashlights.is_empty()
+                || !characters.is_empty();
             if room_drawn {
                 {
                     let shading = &mut services.stack.shading;
@@ -781,16 +809,81 @@ impl<B: Backend + 'static> Engine<B> {
                 }
                 let view = neuron_core::math::Transform::from_words(camera.view_transform());
                 let objects = &room_scene.objects;
-                let mut order: Vec<usize> = (0..objects.len()).collect();
-                order.sort_by_key(|&i| objects[i].layer);
+                // `RoomControlDraw`'s layer walk over `G_RoomObjects`: the
+                // props and ships and the characters drawn this frame (in
+                // view, and not an interface control's), by signed layer,
+                // then by their place in the list.
+                let mut walk: Vec<(i8, u64, RoomEntry)> = objects
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| (o.layer, o.order, RoomEntry::Object(i)))
+                    .chain(
+                        characters
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| {
+                                c.lods.is_some()
+                                    && !self.deform_host.ui_bodies.contains(&c.body.index())
+                            })
+                            .map(|(j, c)| (c.layer, c.order, RoomEntry::Character(j))),
+                    )
+                    .collect();
+                walk.sort_by_key(|&(layer, order, _)| (layer, order));
                 // `RoomBatcherBegin`: the translucent bin in the flush
-                // order; each object's queued records tagged with it.
+                // order; each object's queued records tagged with it (a
+                // character's after the objects').
                 let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, 1));
-                for &i in &order {
+                for &(_, _, entry) in &walk {
+                    let tag = match entry {
+                        RoomEntry::Object(i) => i + 1,
+                        RoomEntry::Character(j) => objects.len() + j + 1,
+                    };
                     let _ = services.stack.with_batcher(|b, _| {
-                        b.set_record_tag(i + 1);
+                        b.set_record_tag(tag);
                         b.set_record_tag_context(1)
                     });
+                    let i = match entry {
+                        RoomEntry::Object(i) => i,
+                        RoomEntry::Character(j) => {
+                            // `RoomControlLightObject`, then the body's
+                            // `Draw`.
+                            let c = &characters[j];
+                            if let Some(lighting) = &c.lighting {
+                                services.set_render_state(RS_FOGENABLE, u32::from(c.fog));
+                                let pipe = &mut services.stack.shading.device.lights;
+                                self.lights.clear_registered(pipe);
+                                for (key, data) in &lighting.lights {
+                                    pipe.set_light(*key, camera_rewrite(*data, &view));
+                                    self.lights.link(pipe, *key);
+                                }
+                                services.set_render_state(RS_AMBIENT, lighting.ambient);
+                                report.room_lit_characters += 1;
+                            }
+                            let mut deformables = self.deformables.borrow_mut();
+                            if let Some(Some(instance)) = deformables.get_mut(c.body.index()) {
+                                let (rank, triangles) = draw_deformable_counted(
+                                    instance,
+                                    &mut self.deform,
+                                    &mut MeshView(&mut *camera),
+                                    0,
+                                    0,
+                                    services.stack,
+                                    Some(&mut *services.manager),
+                                    None,
+                                    &mut self.deform_host,
+                                );
+                                report.deformables += 1;
+                                if rank >= 3 {
+                                    report.deformables_in_view += 1;
+                                }
+                                if triangles > 0 {
+                                    report.deformables_visible += 1;
+                                    report.deformable_triangles += u64::from(triangles);
+                                }
+                            }
+                            continue;
+                        }
+                    };
                     let object = &objects[i];
                     // `FObjectShip::DrawOpaque` and
                     // `FDealerShipObject::DrawOpaque`: the shadow first
@@ -888,7 +981,7 @@ impl<B: Backend + 'static> Engine<B> {
                     b.set_record_tag(0);
                     b.set_record_tag_context(0)
                 });
-                room_batcher_end(&mut self.lights, &mut services, objects, view);
+                room_batcher_end(&mut self.lights, &mut services, objects, characters, view);
                 {
                     let shading = &mut services.stack.shading;
                     // The "shine" and "bulb" records' frame 0, 0 for a
@@ -902,7 +995,10 @@ impl<B: Backend + 'static> Engine<B> {
                     let handles = (handle(shine), handle(bulb));
                     // The translucent pass, layer by layer: each object's
                     // flashlights (`FFlashLightSet::Draw`).
-                    for &i in &order {
+                    for &(_, _, entry) in &walk {
+                        let RoomEntry::Object(i) = entry else {
+                            continue;
+                        };
                         let flares = &objects[i].flares;
                         if flares.is_empty() {
                             continue;
@@ -948,59 +1044,23 @@ impl<B: Backend + 'static> Engine<B> {
             // The scene stays for the next frames until it is replaced.
             *self.room_scene.borrow_mut() = room_scene;
         }
-        // The room's characters (`FCharacterObject::DrawOpaque`): each
-        // listed body's levels set with the frame's time, then only those
-        // drawn; without a room every model is drawn as it is.
-        let listed: Option<Vec<super::RoomCharacterDraw>> =
-            self.room_scene.borrow().characters.clone();
-        let mut deformables = self.deformables.borrow_mut();
-        if let Some(listed) = &listed {
-            report.room_characters = listed.len();
-            let rate = self.deform.rate;
-            for c in listed {
-                if let (Some(lods), Some(Some(instance))) =
-                    (c.lods, deformables.get_mut(c.body.index()))
-                {
-                    instance.set_lod(dt_f32, &lods, rate);
-                }
-            }
+        // The deformable pass: without a room every body is drawn as it is;
+        // a room's listed characters are drawn by its pass above, and any
+        // other body is not.
+        let listed = self.room_scene.borrow().characters.as_ref().map(Vec::len);
+        if let Some(count) = listed {
+            report.room_characters = count;
         }
-        let character_view = neuron_core::math::Transform::from_words(camera.view_transform());
-        let mut character_lit = false;
+        let mut deformables = self.deformables.borrow_mut();
         for (index, slot) in deformables.iter_mut().enumerate() {
             let Some(instance) = slot.as_mut() else {
                 continue;
             };
             // A body an interface control draws is left to it.
-            if self.deform_host.ui_bodies.contains(&index) {
-                continue;
-            }
-            let entry = listed.as_ref().map(|l| {
-                l.iter()
-                    .find(|c| c.body.index() == index && c.lods.is_some())
-            });
-            if entry.is_some_and(|e| e.is_none()) {
+            if listed.is_some() || self.deform_host.ui_bodies.contains(&index) {
                 continue;
             }
             let RenderSide { stack, manager } = &mut *side;
-            // `RoomControlLightObject`: the character's fog enable, ambient
-            // and lights, rewritten into the camera's view as the room
-            // pass's are.
-            if let Some(Some(c)) = entry
-                && let Some(lighting) = &c.lighting
-            {
-                use crate::render::material::MaterialServices;
-                MaterialServices::set_render_state(stack, RS_FOGENABLE, u32::from(c.fog));
-                let pipe = &mut stack.shading.device.lights;
-                self.lights.clear_registered(pipe);
-                for (key, data) in &lighting.lights {
-                    pipe.set_light(*key, camera_rewrite(*data, &character_view));
-                    self.lights.link(pipe, *key);
-                }
-                MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
-                character_lit = true;
-                report.room_lit_characters += 1;
-            }
             let (rank, triangles) = draw_deformable_counted(
                 instance,
                 &mut self.deform,
@@ -1022,15 +1082,6 @@ impl<B: Backend + 'static> Engine<B> {
             }
         }
         drop(deformables);
-        // The room pass's lighting back for what follows: white ambient,
-        // no lights.
-        if character_lit {
-            use crate::render::material::MaterialServices;
-            let stack = &mut side.stack;
-            MaterialServices::set_render_state(stack, RS_AMBIENT, AMBIENT_WHITE);
-            self.lights
-                .clear_registered(&mut stack.shading.device.lights);
-        }
         drop(side);
         // The engine's own effects. In a frame whose owner draws its scene's
         // effects (the space state) every effect is the walk's, as every

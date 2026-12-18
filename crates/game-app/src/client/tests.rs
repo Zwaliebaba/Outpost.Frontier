@@ -1563,6 +1563,41 @@ fn the_mission_logs_open_reaches_the_bar_with_a_screen_up() {
     });
 }
 
+/// `NavMapPostPendingOpen`'s request, kept as the reference's global is:
+/// the bar sees a focus request as soon as it is served and stops seeing
+/// it as soon as the map shows the system (`InitialShow`'s clear), not
+/// at the next frame's gates. A stale flag made the bar post the map's open
+/// again on the frame the map first showed, and that post closed it
+/// (#873's bar Know, port-bk1).
+#[test]
+fn the_bar_sees_the_maps_focus_request_end_when_the_map_shows() {
+    use crate::neuronet::main_button;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        let ui = cx.interface.ui().unwrap();
+        crate::neuronet::register(&mut ui.factory);
+        main_button::system_init(ui, &mut cx.core.nn_main_button, true, true);
+        let bar = cx.core.nn_main_button;
+        cx.core.panel_sources.navmap_request = Some(7);
+        cx.core.sync_bar(cx.interface.ui().unwrap());
+        assert!(main_button::gates(&cx.interface, bar).navmap_requested);
+        // Another system shown: the request still waits.
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::NavMapShows(9)));
+        assert!(main_button::gates(&cx.interface, bar).navmap_requested);
+        // The requested one: consumed, and the bar knows at once.
+        let ui = cx.interface.ui().unwrap();
+        cx.core
+            .request_parts()
+            .serve(ui, None, Box::new(ClientRequest::NavMapShows(7)));
+        assert_eq!(cx.core.panel_sources.navmap_request, None);
+        assert!(!main_button::gates(&cx.interface, bar).navmap_requested);
+    });
+}
+
 /// `NnMainButtonOnUnclaimedMouse(WM_LBUTTONDOWN)` docked: with the bar up
 /// and nothing open, the rollover shows the click hint for eight seconds
 /// (0x3a0 in the base's Cityscape, else 0x45e) and the voice line is
