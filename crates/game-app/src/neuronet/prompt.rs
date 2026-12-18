@@ -704,27 +704,57 @@ fn mark_modal(ui: &mut Ui, id: NodeId, caller: ModalCaller) {
     }
 }
 
-/// An entry point's modal loop is running: the prompt (`NN_Prompt`, the
-/// loop's `Win3DFindByClassName`) is up and has a caller.
-#[must_use]
-pub fn modal_running(ui: &Ui) -> bool {
-    find(ui)
-        .and_then(|id| ui.widget::<NnPrompt>(id))
-        .is_some_and(|p| p.modal.is_some())
+thread_local! {
+    /// An entry point's prompt that answered and closed during its loop's
+    /// frame, whose caller the frame's end answers (the loop's test at the
+    /// end of its iteration).
+    static CLOSED: std::cell::Cell<Option<(ModalCaller, i32)>> = const { std::cell::Cell::new(None) };
 }
 
-/// The end of a modal loop's frame: a prompt that answered is deleted
-/// (`Close`, `Win3DDeleteTree`) and its caller gets the answer
+/// An entry point's modal loop is running: the prompt (`NN_Prompt`, the
+/// loop's `Win3DFindByClassName`) is up and has a caller, or it closed this
+/// frame and its caller has not had the answer yet.
+#[must_use]
+pub fn modal_running(ui: &Ui) -> bool {
+    CLOSED.with(std::cell::Cell::get).is_some()
+        || find(ui)
+            .and_then(|id| ui.widget::<NnPrompt>(id))
+            .is_some_and(|p| p.modal.is_some())
+}
+
+/// An entry point's prompt that answered is deleted at once (`Close`, which
+/// the reference makes inside the answering call); its caller gets the
+/// answer at the end of the loop's frame ([`finish_modal`]).
+pub fn close_answered(ui: &mut Ui) {
+    let Some(id) = find(ui) else {
+        return;
+    };
+    let Some((caller, answer)) = ui
+        .widget::<NnPrompt>(id)
+        .and_then(|p| Some((p.modal?, p.answer.clone()?)))
+    else {
+        return;
+    };
+    ui.delete_tree(id);
+    CLOSED.with(|c| c.set(Some((caller, answer.result))));
+}
+
+/// The end of a modal loop's frame (the loop finding no prompt): a prompt
+/// that answered is deleted, and its caller gets the answer
 /// ([`MSG_MODAL_ANSWER`]), the entry point returning into the caller's
 /// code, which may raise the next prompt. True when a caller was answered.
 pub fn finish_modal(ui: &mut Ui) -> bool {
-    let Some(id) = find(ui) else {
+    close_answered(ui);
+    let Some((caller, result)) = CLOSED.with(std::cell::Cell::take) else {
         return false;
     };
-    let answered = ui
-        .widget::<NnPrompt>(id)
-        .is_some_and(|p| p.modal.is_some() && p.answer.is_some());
-    answered && finish(ui, id).is_some()
+    ui.send_broadcast(
+        caller.owner,
+        MSG_MODAL_ANSWER,
+        caller.tag,
+        result.cast_unsigned(),
+    );
+    true
 }
 
 /// `NnPromptRunYesNo`'s result: yes only for 1.
