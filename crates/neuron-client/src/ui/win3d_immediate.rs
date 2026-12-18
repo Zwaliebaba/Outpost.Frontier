@@ -1303,6 +1303,39 @@ mod tests {
         assert_eq!(device.backend.draws[0].primitive_count, 2);
     }
 
+    /// The screen pass's depth: under `Win3DSetProjection` the vertex's
+    /// `z` reaches the projection through the modelview's z flip, so the
+    /// depth range `(0, -2)` gives a clip `z` equal to the vertex's (what
+    /// FVF 0x1c4's pre-transformed `Z` is to Direct3D), and `(0, 2)` its
+    /// negation, outside the depth range.
+    #[test]
+    fn the_screen_projection_passes_the_vertex_depth_through() {
+        fn clip(m: &[f32; 16], v: [f32; 4]) -> [f32; 4] {
+            let mut out = [0.0f32; 4];
+            for (c, o) in out.iter_mut().enumerate() {
+                *o = (0..4).map(|r| v[r] * m[r * 4 + c]).sum();
+            }
+            out
+        }
+        let mut device = Device::new(Defaults::builtin(), 64, 64, RecordingBackend::default());
+        let handles = HandleTable::new();
+        let mut l = Win3dLayer::new(64, 64);
+        let depth_of = |l: &mut Win3dLayer, device: &mut Device<RecordingBackend>, n, f| {
+            let mut p = FfPipeline {
+                device,
+                handles: &handles,
+            };
+            l.set_projection(&mut p, [0.0, 64.0, 64.0, 0.0, n, f]);
+            let t = &device.transforms;
+            let v = clip(t.world_matrix(), [16.0, 16.0, 0.75, 1.0]);
+            let v = clip(t.view_matrix(), v);
+            let v = clip(t.projection_matrix(), v);
+            v[2] / v[3]
+        };
+        assert_eq!(depth_of(&mut l, &mut device, 0.0, -2.0), 0.75);
+        assert_eq!(depth_of(&mut l, &mut device, 0.0, 2.0), -0.75);
+    }
+
     #[test]
     fn sphere_points_run_pole_to_pole() {
         let pts = sphere_points(2.0, 4, 3);
