@@ -35,11 +35,12 @@
 #
 # port-r1 plays the first base's dealer screens and bar (base_screens.txt) for its charpos
 # records beside the C++ run's (PT6, PT7): the bar's entry scene samples its characters every
-# 30 frames. Its session is judged to the commodity trader's close (commodity-trader-closed,
-# stream A's #927: the dealer opened through the bar's OpenPanel and deleted with the
-# inventory), past the prompts (#916), the load and save window's close (#920, #923) and the
-# pause menu; its trees carry the room's BaseWalk nodes, which the masks do not drop, so none
-# is judged here.
+# 30 frames. It is judged to its end (bar-button3-closed, f5863), every dump's tree with the
+# C++'s BaseWalkPanel taken out (D1231), with audio and mission: the prompts (#916), the load
+# and save window's close (#920, #923), the pause menu, and the dealers opened through the
+# bar's OpenPanel and deleted with the inventory (stream A's #927), the repair and the bar.
+# iclient is not judged: its seq 51 (SendCommonRequestRankLevel after RoomControl2's click)
+# comes a frame late in the port (C++ f2745, port f2746), open.
 #
 # port-j1 clicks the lady in the bar (bar_juni.txt, D1723) and is judged with iclient.jsonl to
 # her scene's start: the server's reply to the click (GFObjSelect).
@@ -61,7 +62,7 @@ port-e1    environment_visit.txt  e1  space  space,space-later  fade
 port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
 port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclient,fade
 port-v1    bar_screens.txt        v1  bar-entry  base  fade
-port-r1    base_screens.txt       r1  commodity-trader-closed  -  fade
+port-r1    base_screens.txt       r1  bar-button3-closed  exit,exit-closed,prompt-closed,base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo,nn-playerinfo-closed,nn-help,nn-help-closed,pause,loadsave-1,loadsave-1-closed,loadsave-2,loadsave-2-closed,confirm-quit,confirm-quit-closed,pause-closed,commodity-room,commodity-trader,commodity-trader-closed,equipment-room,equipment-dealer,equipment-dealer-closed,ship-room,ship-dealer,ship-dealer-closed,repair,repair-closed,bar-room,bar-room-later,bar-room-cancelled,bar-button1,bar-button1-closed,bar-button2,bar-button2-closed,bar-button3,bar-button3-closed  audio,mission,fade
 port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed  fade
 port-m1    menu_flash.txt         m1  options  -  fade
