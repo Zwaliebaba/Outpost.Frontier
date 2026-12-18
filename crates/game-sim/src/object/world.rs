@@ -799,6 +799,16 @@ impl World {
         self.instances.get(&instance).copied()
     }
 
+    /// TEMP (PT10 o1 f12533): an object's body pose as the physics has it,
+    /// and whether the body is among the moving ones.
+    #[must_use]
+    pub fn pt10_body_pose(&self, h: ObjHandle) -> Option<(Vector, bool)> {
+        let (system, body) = self.body(h)?;
+        let world = self.physics.world(system)?;
+        let (position, _) = world.transform(body)?;
+        Some((position, world.moving_objects().contains(&body)))
+    }
+
     /// `AllocateObjectID`: the next dynamic id.
     pub fn allocate_id(&mut self) -> u32 {
         self.id_alloc.allocate()

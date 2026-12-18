@@ -336,6 +336,18 @@ impl World {
                     target: shot.lock,
                     angular_velocity: Vector::ZERO,
                 };
+                if m.seeker != 0 {
+                    crate::pt10_range(
+                        12530,
+                        12560,
+                        &format!(
+                            "guided_launch owner={owner_id} muzzle=({:08x} {:08x} {:08x})",
+                            spawn.position.x.to_bits(),
+                            spawn.position.y.to_bits(),
+                            spawn.position.z.to_bits()
+                        ),
+                    );
+                }
                 let made = if m.seeker != 0 {
                     self.create_guided(system, &spawn)
                 } else {

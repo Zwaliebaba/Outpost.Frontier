@@ -712,6 +712,24 @@ pub fn guided_create_info(world: &World, h: ObjHandle) -> Option<GuidedCreateInf
         .target
         .and_then(|t| world.get(t))
         .map_or(0, |t| t.simple.id);
+    let bits = |v: Vector| {
+        format!(
+            "{:08x} {:08x} {:08x}",
+            v.x.to_bits(),
+            v.y.to_bits(),
+            v.z.to_bits()
+        )
+    };
+    game_sim::pt10_range(
+        12530,
+        12560,
+        &format!(
+            "guided_info id={} engine=({}) body={:?}",
+            o.simple.id,
+            bits(o.engine.position),
+            world.pt10_body_pose(h).map(|(p, moving)| (bits(p), moving))
+        ),
+    );
     Some(GuidedCreateInfo {
         obj_id: o.simple.id,
         position: o.engine.position,
