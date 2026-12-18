@@ -700,7 +700,8 @@ jobs:
           # every house at 0.5, drew only rumours and one mission). So BaseFreeSave with every
           # house at 0.7 (no bribe, every Know's feeling met), 20000 credits (every price) and
           # every rumour of the base's characters heard: a company character, with Know lines
-          # and no missions, can then only offer a Know. Twenty minutes: about 17000 frames.
+          # and no missions, can then only offer a Know: key 10 (INFO, run 50180772291), after key
+          # 9's mission. Twenty minutes: about 12000 frames.
           function BaseRumorIds([string]$Base) {
             $ids = @(); $inBase = $false; $section = ''
             foreach ($l in Get-Content "$env:GITHUB_WORKSPACE\outdir\data\MISSIONS\mbases.ini") {

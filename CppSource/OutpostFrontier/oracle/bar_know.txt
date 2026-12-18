@@ -5,7 +5,8 @@
 # every house at 0.7, 20000 credits and every rumour of Manhattan's characters heard (he01_01_Base,
 # no story mission): a character's offer is drawn among a mission, a bribe, a Know and its best
 # unheard rumour, so a company character (Know lines, no missions) can only offer a Know. A
-# discovery run (2026-12-17); keys 1 to 16 are clicked, and a key the room lacks only notes it.
+# The run clicks keys 1 to 9 as version 3 did (a key the room lacks only notes it; key 9 offers a
+# mission, accepted), then key 10, whose offer is the Know.
 # Version 1 (from v1's save, Mission_01a) met only rumours and bribes; version 2 (every house at
 # 0.5) met rumours at keys 2, 8, 11 and 12 and a mission at 10. After each
 # click: the offer dumped, its Accept clicked and dumped, the box's Close clicked and dumped, and
@@ -176,115 +177,27 @@ dump know-9-navmap
 command USER_CANCEL
 wait 30
 
-# Character 10.
+# Character 10, the Know (INFO, version 3's run 50180772291: its dialog up between f10572 and
+# f10812): the offer dumped once it shows, its Accept clicked, then the info box (kind 4,
+# ScriptSequence_InfoDialog, which raises the NeuroNet screen flag) dumped 3, 30 and 120 frames
+# after, its Close clicked and dumped, and the navigation map opened on the place the info names
+# (KnowledgeMapLookupFmtStr, NavMapRequestFocus) and dumped, then cancelled.
 clickchar 10
-wait 600
+wait 900
 dump know-10-offer
 clickat OfferDialogAcceptButton
-wait 240
-dump know-10-accepted
+wait 3
+dump know-10-info-3
+wait 27
+dump know-10-info-30
+wait 90
+dump know-10-info-120
 clickat OfferDialogCloseButton
 wait 90
 dump know-10-closed
 command USER_NAV_MAP
 wait 60
 dump know-10-navmap
-command USER_CANCEL
-wait 30
-
-# Character 11.
-clickchar 11
-wait 600
-dump know-11-offer
-clickat OfferDialogAcceptButton
-wait 240
-dump know-11-accepted
-clickat OfferDialogCloseButton
-wait 90
-dump know-11-closed
-command USER_NAV_MAP
-wait 60
-dump know-11-navmap
-command USER_CANCEL
-wait 30
-
-# Character 12.
-clickchar 12
-wait 600
-dump know-12-offer
-clickat OfferDialogAcceptButton
-wait 240
-dump know-12-accepted
-clickat OfferDialogCloseButton
-wait 90
-dump know-12-closed
-command USER_NAV_MAP
-wait 60
-dump know-12-navmap
-command USER_CANCEL
-wait 30
-
-# Character 13.
-clickchar 13
-wait 600
-dump know-13-offer
-clickat OfferDialogAcceptButton
-wait 240
-dump know-13-accepted
-clickat OfferDialogCloseButton
-wait 90
-dump know-13-closed
-command USER_NAV_MAP
-wait 60
-dump know-13-navmap
-command USER_CANCEL
-wait 30
-
-# Character 14.
-clickchar 14
-wait 600
-dump know-14-offer
-clickat OfferDialogAcceptButton
-wait 240
-dump know-14-accepted
-clickat OfferDialogCloseButton
-wait 90
-dump know-14-closed
-command USER_NAV_MAP
-wait 60
-dump know-14-navmap
-command USER_CANCEL
-wait 30
-
-# Character 15.
-clickchar 15
-wait 600
-dump know-15-offer
-clickat OfferDialogAcceptButton
-wait 240
-dump know-15-accepted
-clickat OfferDialogCloseButton
-wait 90
-dump know-15-closed
-command USER_NAV_MAP
-wait 60
-dump know-15-navmap
-command USER_CANCEL
-wait 30
-
-# Character 16.
-clickchar 16
-wait 600
-dump know-16-offer
-clickat OfferDialogAcceptButton
-wait 240
-dump know-16-accepted
-clickat OfferDialogCloseButton
-wait 90
-dump know-16-closed
-command USER_NAV_MAP
-wait 60
-dump know-16-navmap
 command USER_CANCEL
 wait 30
 
