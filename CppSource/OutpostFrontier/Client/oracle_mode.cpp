@@ -122,6 +122,7 @@
 #include "hud_contact_list.h"      // HudContactListOracleEntries (the contactview command)
 #include "input_manager.h"         // SetClientSoftwareCursor (the clickat command)
 #include "hud_target.h"           // HudIsMousePickBlocked (the command note)
+#include "nn_navmap.h"            // G_NavMapRequestedSystem (the command note)
 #include "menu_universe_base.h"   // IsClientLocationInTransition (the command note)
 #include "nn_modal.h"             // G_bNnScreenUp (the command note)
 #include "list_box.h"              // ListBox (the row command)
@@ -1137,6 +1138,9 @@ namespace
         Gates.Bool("transition", IsClientLocationInTransition());
         Gates.Bool("pickblocked", HudIsMousePickBlocked());
         Gates.Bool("focus", HudGetInputFocus() != nullptr);
+        // Oracle instrumentation (#873): the navigation map's pending focus, which
+        // NN_MainButton::Draw's NavMapPostPendingOpen posts the map's open (0x63) for.
+        Gates.Bool("navmapreq", G_NavMapRequestedSystem != 0);
         Session(Gates);
         *Note = Text;
         return true;

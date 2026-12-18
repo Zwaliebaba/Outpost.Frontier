@@ -203,7 +203,15 @@ wait 30
 # Version 4's run (50201989148): the map stayed shut there, the cursor off and the pick blocked
 # after the info box (cmdgates at f11082 and f11142) while the scripts the Know's accept sent
 # (f10873) play; three later tries find where the block lifts and the map opens on the focus.
-wait 600
+# Version 5's run (50219664453): the cancel at f11142 skipped the sequence (letterbox out by
+# f11152) and the gates were open at f11772 in both clients, but the C++'s USER_NAV_MAP there left
+# no map and its next cancel found nothing. NN_MainButton::Draw's NavMapPostPendingOpen posts the
+# map's open (0x63) each frame while the Know's focus is pending, so the C++ opens the map by
+# itself once the gates lift and the f11772 press closes it. know-10-after checks that; the
+# cmdgates records carry navmapreq, the pending focus. The tries keep their frames.
+wait 90
+dump know-10-after
+wait 510
 command USER_NAV_MAP
 wait 60
 dump know-10-navmap-a
