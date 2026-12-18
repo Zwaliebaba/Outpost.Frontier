@@ -376,12 +376,17 @@ impl ClientHost<'_> {
     /// interface: no cursor, no pause, blocked, no focus.
     fn cmd_gates(&mut self, id: u32) -> script::CmdGates {
         let focus = self.events.borrow().input_focus().is_some();
-        let (cursor, paused, pick_blocked) = match self.ui.as_deref_mut() {
-            Some(ui) => (i32::from(ui.cursor_drawn), self.server_tick_paused, {
+        let (cursor, paused, pick_blocked, navmap_requested) = match self.ui.as_deref_mut() {
+            Some(ui) => {
                 let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
-                crate::neuronet::main_button::mouse_pick_blocked(ui, bar)
-            }),
-            None => (0, false, true),
+                (
+                    i32::from(ui.cursor_drawn),
+                    self.server_tick_paused,
+                    crate::neuronet::main_button::mouse_pick_blocked(ui, bar),
+                    crate::neuronet::main_button::gates(ui, bar).navmap_requested,
+                )
+            }
+            None => (0, false, true, false),
         };
         script::CmdGates {
             id,
@@ -391,6 +396,7 @@ impl ClientHost<'_> {
             transition: self.in_transition,
             pick_blocked,
             focus,
+            navmap_requested,
         }
     }
 }

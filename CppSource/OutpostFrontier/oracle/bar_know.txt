@@ -1,0 +1,235 @@
+# Oracle script (P5.11, D2014): the first base's bar's characters clicked one by one and their
+# offers accepted, to reach a bar character's Know offer, whose accept plays an info entry (kind 4,
+# FGfScriptSequence's info box: KnowledgeMapLookupFmtStr and NavMapRequestFocus on its text, then
+# NN_OfferDialog "ScriptSequence_InfoDialog"). Run after the client-oracle job's BaseFreeSave with
+# every house at 0.7, 20000 credits and every rumour of Manhattan's characters heard (he01_01_Base,
+# no story mission): a character's offer is drawn among a mission, a bribe, a Know and its best
+# unheard rumour, so a company character (Know lines, no missions) can only offer a Know. A
+# The run clicks keys 1 to 9 as version 3 did (a key the room lacks only notes it; key 9 offers a
+# mission, accepted), then key 10, whose offer is the Know.
+# Version 1 (from v1's save, Mission_01a) met only rumours and bribes; version 2 (every house at
+# 0.5) met rumours at keys 2, 8, 11 and 12 and a mission at 10. After each
+# click: the offer dumped, its Accept clicked and dumped, the box's Close clicked and dumped, and
+# the navigation map opened (its focus) and dumped, then cancelled.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\bar_know.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+# Load Game, as load_game.txt: the newest save, the first base.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump base
+
+# The bar (ButtonControl2, bar.3db).
+clickat ButtonControl2
+wait 300
+dump bar-entry
+charpos
+
+# Character 1.
+clickchar 1
+wait 600
+dump know-1-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-1-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-1-closed
+command USER_NAV_MAP
+wait 60
+dump know-1-navmap
+command USER_CANCEL
+wait 30
+
+# Character 2.
+clickchar 2
+wait 600
+dump know-2-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-2-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-2-closed
+command USER_NAV_MAP
+wait 60
+dump know-2-navmap
+command USER_CANCEL
+wait 30
+
+# Character 3.
+clickchar 3
+wait 600
+dump know-3-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-3-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-3-closed
+command USER_NAV_MAP
+wait 60
+dump know-3-navmap
+command USER_CANCEL
+wait 30
+
+# Character 4.
+clickchar 4
+wait 600
+dump know-4-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-4-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-4-closed
+command USER_NAV_MAP
+wait 60
+dump know-4-navmap
+command USER_CANCEL
+wait 30
+
+# Character 5.
+clickchar 5
+wait 600
+dump know-5-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-5-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-5-closed
+command USER_NAV_MAP
+wait 60
+dump know-5-navmap
+command USER_CANCEL
+wait 30
+
+# Character 6.
+clickchar 6
+wait 600
+dump know-6-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-6-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-6-closed
+command USER_NAV_MAP
+wait 60
+dump know-6-navmap
+command USER_CANCEL
+wait 30
+
+# Character 7.
+clickchar 7
+wait 600
+dump know-7-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-7-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-7-closed
+command USER_NAV_MAP
+wait 60
+dump know-7-navmap
+command USER_CANCEL
+wait 30
+
+# Character 8.
+clickchar 8
+wait 600
+dump know-8-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-8-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-8-closed
+command USER_NAV_MAP
+wait 60
+dump know-8-navmap
+command USER_CANCEL
+wait 30
+
+# Character 9.
+clickchar 9
+wait 600
+dump know-9-offer
+clickat OfferDialogAcceptButton
+wait 240
+dump know-9-accepted
+clickat OfferDialogCloseButton
+wait 90
+dump know-9-closed
+command USER_NAV_MAP
+wait 60
+dump know-9-navmap
+command USER_CANCEL
+wait 30
+
+# Character 10, the Know (INFO, version 3's run 50180772291: its dialog up between f10572 and
+# f10812): the offer dumped once it shows, its Accept clicked, then the info box (kind 4,
+# ScriptSequence_InfoDialog, which raises the NeuroNet screen flag) dumped 3, 30 and 120 frames
+# after, its Close clicked and dumped, and the navigation map opened on the place the info names
+# (KnowledgeMapLookupFmtStr, NavMapRequestFocus) and dumped, then cancelled.
+clickchar 10
+wait 900
+dump know-10-offer
+clickat OfferDialogAcceptButton
+wait 3
+dump know-10-info-3
+wait 27
+dump know-10-info-30
+wait 90
+dump know-10-info-120
+clickat OfferDialogCloseButton
+wait 90
+dump know-10-closed
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap
+command USER_CANCEL
+wait 30
+# Version 4's run (50201989148): the map stayed shut there, the cursor off and the pick blocked
+# after the info box (cmdgates at f11082 and f11142) while the scripts the Know's accept sent
+# (f10873) play; three later tries find where the block lifts and the map opens on the focus.
+# Version 5's run (50219664453): the cancel at f11142 skipped the sequence (letterbox out by
+# f11152) and the gates were open at f11772 in both clients, but the C++'s USER_NAV_MAP there left
+# no map and its next cancel found nothing. NN_MainButton::Draw's NavMapPostPendingOpen posts the
+# map's open (0x63) each frame while the Know's focus is pending, so the C++ opens the map by
+# itself once the gates lift and the f11772 press closes it. know-10-after checks that; the
+# cmdgates records carry navmapreq, the pending focus. The tries keep their frames.
+# Version 6's run (50239682475) confirmed it: the C++ map was open at know-10-after; the port's
+# request was consumed by a map its stale bar gate then closed with a second post.
+wait 90
+dump know-10-after
+wait 510
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap-a
+command USER_CANCEL
+wait 600
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap-b
+command USER_CANCEL
+wait 1200
+command USER_NAV_MAP
+wait 60
+dump know-10-navmap-c
+command USER_CANCEL
+wait 30
+
+dump bar-end
+
+quit

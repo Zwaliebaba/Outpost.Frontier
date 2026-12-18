@@ -342,6 +342,9 @@ struct Model {
 pub struct RoomObjectDraw {
     pub root: InstanceId,
     pub layer: i8,
+    /// Its place in `G_RoomObjects`: the room pass walks its objects and
+    /// characters by signed layer, then by this.
+    pub order: u64,
     /// `FRoomObject::RenderMode`: 0 the instance's own draw, 1 a star
     /// sphere (`DrawStarsphere`), 2 a backdrop (`DrawBackdrop`).
     pub render: i32,
@@ -423,6 +426,11 @@ pub struct RoomFlare {
 pub struct RoomCharacterDraw {
     pub body: DeformableId,
     pub lods: Option<[i32; 4]>,
+    /// The character's layer and its place in `G_RoomObjects`: the room
+    /// pass draws it among the room's objects (`FCharacterObject` is a room
+    /// object).
+    pub layer: i8,
+    pub order: u64,
     /// `RoomControlLightObject` (`ApplyObjectLighting`) before the body's
     /// draw: its fog enable, then its ambient and lights; `None` leaves
     /// the room pass's white ambient and no lights.
@@ -1103,6 +1111,7 @@ impl<B: Backend + 'static> Engine<B> {
             made: Rc::clone(&ui_meshes),
             user_floats: render.borrow().stack.user_floats.clone(),
             cache: Vec::new(),
+            animation: Rc::clone(&animation),
         }));
 
         #[cfg_attr(not(windows), allow(unused_mut))]
@@ -2164,6 +2173,34 @@ impl<B: Backend + 'static> Engine<B> {
         };
         live.effect.compose(&mut self.particles, &mut services);
         live.effect.update(&mut self.particles, dt, &mut services);
+    }
+
+    /// `IFxEffect::Slot13(flags)` on an effect: its live nodes of the named
+    /// families submitted (1 stops its emitters).
+    pub fn dispatch_effect(&mut self, effect: EffectId, flags: u32) {
+        let Some(Some(live)) = self.effects.get_mut(effect.0) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &self.scene,
+            data: self.data.as_ref(),
+            meshes: Some(&mut self.fx_meshes),
+        };
+        live.effect
+            .dispatch(&mut self.particles, flags, &mut services);
+    }
+
+    /// `IFxEffect::Slot11(flags)`: whether the effect has finished (true for
+    /// one that is gone).
+    #[must_use]
+    pub fn effect_finished(&self, effect: EffectId, flags: u32) -> bool {
+        match self.effects.get(effect.0) {
+            Some(Some(live)) => live.effect.finished(&self.particles, flags),
+            _ => true,
+        }
     }
 
     /// An effect's outer time (`IFxEffect::Slot6`, a script particle

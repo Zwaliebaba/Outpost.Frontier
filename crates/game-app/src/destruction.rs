@@ -93,9 +93,69 @@ pub struct Destruction {
     /// The shatters since the oracle last took them (port-only `shatter`
     /// records).
     pub shatter_notes: Vec<crate::explosion::ShatterNote>,
+    /// The debris' lives since the oracle last took them (`debrislife`,
+    /// PT48 remainder (1)).
+    pub life_notes: Vec<DebrisLifeNote>,
+    /// Each live piece's make order, as the `debrislife` record keys it.
+    pub serials: std::collections::BTreeMap<crate::objects::GameobjKey, u32>,
+    /// The next piece's make order.
+    pub next_serial: u32,
+}
+
+/// The `debrislife` record (PT48 remainder (1)) of a piece's make
+/// (`FClientDebrisGameobj::Init`), the end of its countdown (`update`) or
+/// its free (the destructor): its make order, `Slot178`'s sphere (not at
+/// the free), its death method (0 exploding, 1 vanishing), lifetimes,
+/// countdown left and +0xbc flag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebrisLifeNote {
+    pub event: &'static str,
+    pub serial: u32,
+    pub sphere: Option<(f32, Vector)>,
+    pub method: i32,
+    pub min: f32,
+    pub max: f32,
+    pub remaining: f32,
+    pub near: bool,
 }
 
 impl Destruction {
+    /// A `debrislife` note of `piece` (the oracle writes it).
+    fn note_life(
+        &mut self,
+        event: &'static str,
+        piece: &DebrisObject,
+        world: &World,
+        sphere: bool,
+    ) {
+        let serial = match self.serials.get(&piece.key) {
+            Some(&s) => s,
+            None => {
+                let s = self.next_serial;
+                self.next_serial += 1;
+                self.serials.insert(piece.key, s);
+                s
+            }
+        };
+        self.life_notes.push(DebrisLifeNote {
+            event,
+            serial,
+            sphere: (sphere && world.get(piece.handle).is_some())
+                .then(|| world.physical_radius_r(piece.handle)),
+            method: match piece.death_method {
+                crate::debris_arch::DeathMethod::Exploding => 0,
+                crate::debris_arch::DeathMethod::Vanishing => 1,
+            },
+            min: piece.lifetime_min,
+            max: piece.lifetime_max,
+            remaining: piece.remaining,
+            near: piece.lod_near,
+        });
+        if event == "free" {
+            self.serials.remove(&piece.key);
+        }
+    }
+
     /// `Slot19c` of a queued death. Type 0 (`Slot15c(true)`): the object
     /// is done. Type 1, with `Slot1b0(nullptr)`: the explosion of the
     /// object's archetype at its position; without one the object is done.
@@ -346,6 +406,7 @@ impl Destruction {
             ),
         );
         let key = debris.key;
+        self.note_life("make", &debris, cx.world, true);
         self.debris.push(debris);
         move_part_effects(owner, piece, key, cx);
         if explosion == 0 {
@@ -423,17 +484,27 @@ impl Destruction {
         let mut kept = Vec::with_capacity(debris.len());
         for mut piece in debris.drain(..) {
             let outcome = piece.update(dt, cx.world);
+            if outcome.explode.is_some() || outcome.finished {
+                self.note_life("end", &piece, cx.world, true);
+            }
             if let Some((arch, at)) = outcome.explode {
                 piece.remaining = 0.0;
                 self.explode_piece(&piece, arch, at, cx);
                 kept.push(piece);
             } else if outcome.finished {
+                self.note_life("free", &piece, cx.world, false);
                 done(cx.world, cx.objects, Some(piece.key), piece.handle);
             } else {
                 kept.push(piece);
             }
         }
-        kept.retain(|p| cx.objects.get(p.key).is_some());
+        let (live, gone): (Vec<_>, Vec<_>) = kept
+            .into_iter()
+            .partition(|p| cx.objects.get(p.key).is_some());
+        for piece in &gone {
+            self.note_life("free", piece, cx.world, false);
+        }
+        let kept = live;
         self.debris.extend(kept);
     }
 
@@ -483,16 +554,8 @@ impl Destruction {
         outcome: ExplodeOutcome,
         cx: &mut DestructionCx<'_>,
     ) {
-        if !outcome.debris.is_empty() {
-            game_sim::pt10_range(
-                12940,
-                14400,
-                &format!(
-                    "explosion of {:?} makes {} debris",
-                    running.action.owner,
-                    outcome.debris.len()
-                ),
-            );
+        for piece in &outcome.debris {
+            self.note_life("make", piece, cx.world, true);
         }
         self.debris.extend(outcome.debris);
         self.shatter_notes.extend(outcome.shatter_note);
@@ -504,6 +567,15 @@ impl Destruction {
                     .map_or(0, |o| o.simple.id),
             );
             let key = running.key.take();
+            let finished: Vec<_> = self
+                .debris
+                .iter()
+                .filter(|p| Some(p.key) == key)
+                .cloned()
+                .collect();
+            for piece in &finished {
+                self.note_life("free", piece, cx.world, false);
+            }
             self.debris.retain(|p| Some(p.key) != key);
             done(cx.world, cx.objects, key, running.action.owner);
         }

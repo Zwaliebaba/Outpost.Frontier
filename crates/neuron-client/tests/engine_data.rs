@@ -434,6 +434,7 @@ fn the_engine_draws_frames_of_the_original_data() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root: ship_root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -457,6 +458,7 @@ fn the_engine_draws_frames_of_the_original_data() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root: ship_root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -483,6 +485,7 @@ fn the_engine_draws_frames_of_the_original_data() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root: ship_root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -1387,6 +1390,7 @@ fn an_envmapped_hull_draws_its_reflection() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -2049,6 +2053,7 @@ fn a_room_objects_batched_glass_draws_in_the_room_pass() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -2557,6 +2562,7 @@ fn a_room_flashlight_draws_its_shine_and_bulb() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -2586,4 +2592,260 @@ fn a_room_flashlight_draws_its_shine_and_bulb() {
         (false, false)
     );
     engine.set_room_scene(neuron_client::engine::RoomScene::default());
+}
+
+/// The effect pass's depth test: after the room pass (`RoomControlDraw`'s
+/// effects pass) the particles keep the room's `LESS`; in a frame without
+/// a room the pass sets `SpaceEffectsDrawFrame`'s `LESSEQUAL`. Both write
+/// no depth.
+#[test]
+fn the_effect_pass_keeps_the_rooms_depth_test() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let _ = engine.load_archive(b"FX\\ENGINES\\gf_br_csv_engine01.ale");
+    let _ = engine.load_archive(b"FX\\efx.txm");
+    let names = engine
+        .load_effects(b"FX\\ENGINES\\gf_br_csv_engine01.ale")
+        .expect("the engine effect");
+    let effect = engine
+        .create_effect(names.first().expect("an effect"))
+        .expect("the effect is made");
+    let mut at = [0.0f32; 12];
+    at[0] = 1.0;
+    at[4] = 1.0;
+    at[8] = 1.0;
+    at[11] = -20.0;
+    engine.set_effect_transform(effect, &at);
+    // The particles' draws: blended, without depth writes.
+    let compares = |engine: &mut Engine<RecordingBackend>| {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..10 {
+            let before = engine.device().backend.draws.len();
+            engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+            for d in &engine.device().backend.draws[before..] {
+                if d.key.blend.is_some()
+                    && let Some((compare, false)) = d.key.depth
+                {
+                    seen.insert(format!("{compare:?}"));
+                }
+            }
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    let without = compares(&mut engine);
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+    engine.set_model_visible(dome, false);
+    let root = engine.model_root(dome).expect("the dome's root");
+    // Any room object makes the room pass run.
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root,
+            layer: 0,
+            order: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+            shadow: None,
+            envmap: false,
+            glare: None,
+            flares: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let with = compares(&mut engine);
+    println!("without a room {without:?}, with one {with:?}");
+    assert_eq!(
+        without,
+        ["LessEqual"],
+        "no room: SpaceEffectsDrawFrame's LESSEQUAL"
+    );
+    assert_eq!(
+        with,
+        ["Less"],
+        "after the room pass the particles keep LESS"
+    );
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
+    engine.destroy_model(dome);
+}
+
+/// `RoomControlDraw`'s layer walk holds the characters (`FCharacterObject`
+/// is a room object): a listed character's body draws inside the room pass
+/// among the room's objects, by signed layer and then its place in
+/// `G_RoomObjects`, and the deformable pass leaves it alone. With the body
+/// placed after the dome in the list its first draw comes after the dome's
+/// first; placed before, before it; on a layer below, before it too.
+#[test]
+fn a_rooms_character_draws_in_the_layer_walk() {
+    let data = outdir().join("data");
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(outdir().join("NeuronComponents.ini")),
+        fs::read(outdir().join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir/ has no data: nothing to load");
+        return;
+    };
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    // The body's own materials (its `.dfm`'s library).
+    let _ = engine.load_archive(b"CHARACTERS\\BODIES\\br_bartender_body.dfm");
+    let meshes = [
+        Some(b"CHARACTERS\\BODIES\\br_bartender_body.dfm".to_vec()),
+        None,
+        None,
+        None,
+    ];
+    let body = engine
+        .create_character_deformable(&meshes, false)
+        .expect("the character body")
+        .id;
+    // In front of the frame's camera.
+    engine.set_deformable_transform(
+        body,
+        &neuron_core::math::Transform::new(
+            neuron_core::math::Matrix::IDENTITY,
+            neuron_core::math::Vector::new(0.0, -1.0, -5.0),
+        ),
+    );
+    engine
+        .load_archive(b"SOLAR\\freeport7.mat")
+        .expect("the dome's materials");
+    let dome = engine
+        .create_model(b"SOLAR\\MISC\\space_dome_dmg.cmp")
+        .expect("the dome");
+    engine.set_model_visible(dome, false);
+    let root = engine.model_root(dome).expect("the dome's root");
+    let dome_draw = |order| neuron_client::engine::RoomObjectDraw {
+        root,
+        layer: 0,
+        order,
+        render: 0,
+        fog: false,
+        lighting: None,
+        shadow: None,
+        envmap: false,
+        glare: None,
+        flares: Vec::new(),
+    };
+    let character = |layer, order| neuron_client::engine::RoomCharacterDraw {
+        body,
+        lods: Some([0, 0, 0, 0]),
+        layer,
+        order,
+        fog: false,
+        lighting: None,
+    };
+    // A frame's draws, each with its first texture, after a few frames
+    // that settle the body's levels.
+    let frame = |engine: &mut Engine<RecordingBackend>, scene: neuron_client::engine::RoomScene| {
+        engine.set_room_scene(scene);
+        for _ in 0..5 {
+            engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        }
+        let before = engine.device().backend.draws.len();
+        let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let textures: Vec<_> = engine.device().backend.draws[before..]
+            .iter()
+            .map(|d| format!("{:?}", d.textures[0]))
+            .collect();
+        (report, textures)
+    };
+    let only_body = frame(
+        &mut engine,
+        neuron_client::engine::RoomScene {
+            characters: Some(vec![character(0, 0)]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        (only_body.0.room_characters, only_body.0.deformables),
+        (1, 1),
+        "the room pass draws the listed body once"
+    );
+    let body_textures: std::collections::BTreeSet<_> = only_body
+        .1
+        .iter()
+        .filter(|t| t.as_str() != "None")
+        .cloned()
+        .collect();
+    assert!(!body_textures.is_empty(), "the body draws textured");
+    let only_dome = frame(
+        &mut engine,
+        neuron_client::engine::RoomScene {
+            objects: vec![dome_draw(0)],
+            characters: Some(Vec::new()),
+            ..Default::default()
+        },
+    );
+    let dome_textures: std::collections::BTreeSet<_> = only_dome
+        .1
+        .iter()
+        .filter(|t| t.as_str() != "None" && !body_textures.contains(*t))
+        .cloned()
+        .collect();
+    assert!(!dome_textures.is_empty(), "the dome draws its own textures");
+    // The first draw of each in a frame of both.
+    let firsts = |engine: &mut Engine<RecordingBackend>, dome_order, layer, body_order| {
+        let (_, draws) = frame(
+            engine,
+            neuron_client::engine::RoomScene {
+                objects: vec![dome_draw(dome_order)],
+                characters: Some(vec![character(layer, body_order)]),
+                ..Default::default()
+            },
+        );
+        let first = |set: &std::collections::BTreeSet<String>| {
+            draws.iter().position(|t| set.contains(t)).expect("drawn")
+        };
+        (first(&dome_textures), first(&body_textures))
+    };
+    let (dome_first, body_first) = firsts(&mut engine, 0, 0, 1);
+    assert!(
+        dome_first < body_first,
+        "after the dome in the list: drawn after it"
+    );
+    let (dome_first, body_first) = firsts(&mut engine, 1, 0, 0);
+    assert!(
+        body_first < dome_first,
+        "before the dome in the list: drawn before it"
+    );
+    let (dome_first, body_first) = firsts(&mut engine, 0, -1, 5);
+    assert!(body_first < dome_first, "on a lower layer: drawn before it");
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
+    engine.destroy_model(dome);
 }

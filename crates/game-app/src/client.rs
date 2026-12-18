@@ -2190,6 +2190,16 @@ impl RequestParts<'_> {
         }
     }
 
+    /// The bar's pending-focus gate, at once (the reference's global, which
+    /// its map's `InitialShow` clears before the bar's next draw).
+    fn sync_navmap_requested(&self, ui: &mut Ui) {
+        crate::neuronet::main_button::set_navmap_requested(
+            ui,
+            self.nn_main_button,
+            self.panel_sources.navmap_request.is_some(),
+        );
+    }
+
     /// `NavMapRequestFocus(id, 1)`'s search: the first system (in the
     /// universe's order) with a zone whose id is `id`, with the zone's
     /// position; `None` for none or without the data.
@@ -2383,8 +2393,12 @@ impl RequestParts<'_> {
                     self.panel_sources.navmap_request = Some(system);
                     self.panel_sources.navmap_request_pos = pos;
                 }
+                self.sync_navmap_requested(ui);
             }
-            ClientRequest::NavMapFocusText(ref text) => self.navmap_focus_text(text),
+            ClientRequest::NavMapFocusText(ref text) => {
+                self.navmap_focus_text(text);
+                self.sync_navmap_requested(ui);
+            }
             ClientRequest::SpaceAppEvent { msg, key_down } => {
                 if self.space_app_event(ui, msg, key_down) {
                     ui.mark_event_taken();
@@ -2396,6 +2410,7 @@ impl RequestParts<'_> {
                     self.panel_sources.navmap_request = None;
                     self.panel_sources.navmap_request_pos = None;
                 }
+                self.sync_navmap_requested(ui);
             }
             ClientRequest::Jettison { item_id, count } => {
                 if let Some(link) = self.link.as_mut() {
@@ -3525,6 +3540,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             && let Some(ship) = data.archetypes.ships.get(&arch)
         {
             model.legal = crate::neuronet::ship_hardpoints::legal_hardpoints(ship, &data.strings);
+            model.attachments =
+                std::rc::Rc::new(crate::neuronet::ship_hardpoints::ship_attachments(data));
             let root = &ship.eq_obj.root;
             mesh = Some(data.strings.get(root.da_archetype).to_vec());
             materials = root
@@ -6414,6 +6431,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.layout
                     .push(crate::oracle::environment::player_ship_line(frame, &note));
             }
+            // The `debrislife` records of this frame's debris (PT48).
+            let lives = std::mem::take(&mut app.destruction.life_notes);
+            if let Some(run) = core.oracle.as_mut() {
+                let frame = run.script.frame();
+                for note in &lives {
+                    run.layout
+                        .push(crate::oracle::environment::debris_life_line(frame, note));
+                }
+            }
             // The port-only `shatter` records of this frame's shatters.
             let shatters = std::mem::take(&mut app.destruction.shatter_notes);
             if let Some(run) = core.oracle.as_mut() {
@@ -6464,10 +6490,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                             app.nebulae.as_deref().unwrap_or_default(),
                         ));
                 }
+                // The end of `DrawScene`'s `fogclear` (D2037).
+                if let Some(note) = app.fog_clear_note.take() {
+                    run.layout
+                        .push(crate::oracle::environment::fog_clear_line(frame, &note));
+                }
             } else {
                 app.nebula_update_note = None;
                 app.dynast_notes.clear();
                 app.fields_note = None;
+                app.fog_clear_note = None;
             }
             // PT10: the danger scan's `musicscan` session record.
             if let Some(note) = app.music_scan_note.take()
@@ -6771,7 +6803,25 @@ fn with_location_host<I: Interface, C: Clock, R>(
                 _ => None,
             })
             .collect();
+        // `StartEngineEffects`: the first engine of the list, its
+        // companion's flame effect.
+        let flame = l
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .find(|e| {
+                game.archetypes
+                    .equipment
+                    .get(&e.arch_id)
+                    .is_some_and(|a| a.class() == 0xC)
+            })
+            .map(|e| match cli.equipment(e.arch_id) {
+                Some(crate::cli_arch::EqCompanion::Engine(c)) => c.flame_effect,
+                _ => 0,
+            });
         crate::base::location_host::EngineSounds {
+            flame,
             engines,
             nozzles: game
                 .archetypes

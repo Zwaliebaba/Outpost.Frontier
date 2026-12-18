@@ -200,6 +200,24 @@ pub fn nebula_update_line(frame: u32, camera: [f32; 3], cut: bool, dt: f32) -> S
     j.finish()
 }
 
+/// The `fogclear` record the end of `DrawScene` writes with a field
+/// controller (D2037): its fog amount, the background lightning's timer
+/// and flash as `FillFogRgb` left them, and the next frame's clear colour.
+#[must_use]
+pub fn fog_clear_line(frame: u32, note: &crate::space_state::FogClearNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "fogclear");
+    j.float("amount", note.amount)
+        .float("timer", note.timer)
+        .bool("flash", note.flash);
+    j.begin_array("clear");
+    for c in note.clear {
+        j.item_int(i32::from(c));
+    }
+    j.end_array();
+    j.finish()
+}
+
 /// The `spacefields` record `OracleOnSpaceFields` writes as the scene's
 /// draw begins: the draw camera, the field controller (its index in the
 /// nebula list, -1 for none), the enclosure and radius squared, and each
@@ -732,6 +750,29 @@ pub fn player_ship_line(frame: u32, note: &crate::receiver::PlayerShipNote) -> S
         .uint("items", u32::try_from(note.items).unwrap_or(u32::MAX))
         .uint("mounted", u32::try_from(note.mounted).unwrap_or(u32::MAX))
         .uint("lights", u32::try_from(note.lights).unwrap_or(u32::MAX));
+    j.finish()
+}
+
+/// The `debrislife` record (PT48 remainder (1)), as the C++'s
+/// `OracleOnDebrisLife` writes it: the event, the piece's make order,
+/// `Slot178`'s radius and centre (not at the free), the death method, the
+/// lifetimes, the countdown left and the +0xbc flag.
+#[must_use]
+pub fn debris_life_line(frame: u32, note: &crate::destruction::DebrisLifeNote) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "debrislife")
+        .str("event", note.event)
+        .uint("serial", note.serial);
+    if let Some((radius, c)) = note.sphere {
+        j.float("radius", radius)
+            .float_array("center", &[c.x, c.y, c.z]);
+    }
+    j.int("method", note.method)
+        .float("min", note.min)
+        .float("max", note.max)
+        .float("remaining", note.remaining)
+        .bool("near", note.near);
     j.finish()
 }
 

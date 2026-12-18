@@ -258,6 +258,9 @@ pub struct CmdGates {
     pub pick_blocked: bool,
     /// `HudGetInputFocus() != nullptr`.
     pub focus: bool,
+    /// `G_NavMapRequestedSystem != 0`: the navigation map has a pending
+    /// focus, which the bar's draw opens the map for.
+    pub navmap_requested: bool,
 }
 
 /// `isspace` in the "C" locale.
@@ -1197,7 +1200,8 @@ impl OracleScript {
                         .bool("paused", g.paused)
                         .bool("transition", g.transition)
                         .bool("pickblocked", g.pick_blocked)
-                        .bool("focus", g.focus);
+                        .bool("focus", g.focus)
+                        .bool("navmapreq", g.navmap_requested);
                     self.session.push(j.finish());
                 }
                 return result;
@@ -1710,7 +1714,7 @@ mod tests {
         // command that ran.
         assert_eq!(
             lines[0],
-            r#"{"frame":1,"rec":"cmdgates","id":15,"nnscreen":false,"cursor":1,"paused":false,"transition":false,"pickblocked":true,"focus":false}"#
+            r#"{"frame":1,"rec":"cmdgates","id":15,"nnscreen":false,"cursor":1,"paused":false,"transition":false,"pickblocked":true,"focus":false,"navmapreq":false}"#
         );
         assert_eq!(
             lines[1],

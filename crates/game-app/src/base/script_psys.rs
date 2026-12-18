@@ -22,6 +22,7 @@ use super::scene_components::PsysCommand;
 use crate::effect_arch::EffectArchDb;
 
 const SCRIPT_PSYS_CPP: &str = "Client\\GF\\ScriptPsys.cpp";
+const OBJECT_SHIP_CPP: &str = "Client\\Gf\\ObjectShip.cpp";
 
 /// The engine's particle effects as the scripts' particle systems use
 /// them.
@@ -42,6 +43,10 @@ pub trait PsysEngine {
     fn set_outer_time(&mut self, fx: usize, value: f32);
     /// `ParticleEffectCleanupParticleFx`.
     fn destroy(&mut self, fx: usize);
+    /// `IFxEffect::Slot13(flags)`.
+    fn dispatch(&mut self, fx: usize, flags: u32);
+    /// `IFxEffect::Slot11(flags)`: whether the effect has finished.
+    fn finished(&mut self, fx: usize, flags: u32) -> bool;
 }
 
 /// One component's visual effect and effect.
@@ -64,6 +69,12 @@ impl ScriptPsysRunner {
     #[must_use]
     pub fn effects(&self) -> usize {
         self.live.values().filter(|l| l.fx.is_some()).count()
+    }
+
+    /// Whether the particle system of `serial` has an effect.
+    #[must_use]
+    pub fn has_effect(&self, serial: u32) -> bool {
+        self.live.get(&serial).is_some_and(|l| l.fx.is_some())
     }
 
     /// The visual effects of the components with an effect.
@@ -145,6 +156,71 @@ impl ScriptPsysRunner {
                         engine.destroy(fx);
                     }
                 }
+                PsysCommand::Flame { serial, effect_id } => {
+                    // `FindEffectArch(flame)`, then `Particles.Create` on
+                    // its visual effect (which takes its reference).
+                    let Some(arch) = db.find(effect_id) else {
+                        diag::dump(
+                            DumpFlags::ERROR,
+                            &format!(
+                                "{OBJECT_SHIP_CPP}({}) : *** ERROR: Cannot load engine flame effect ID={effect_id}, name=\n",
+                                0x84
+                            ),
+                        );
+                        continue;
+                    };
+                    let vis = arch
+                        .vis_effect
+                        .as_deref()
+                        .and_then(|n| db.vis_effect(n))
+                        .map(crate::effect_spawn::particle_vis);
+                    let mut live = Live { vis, fx: None };
+                    if let (Some(vis), Some(engine)) = (&live.vis, engine.as_deref_mut()) {
+                        for report in engine.vis_add_ref(vis) {
+                            diag::dump(DumpFlags::ERROR, &report);
+                        }
+                        live.fx = engine.create(vis.effect_crc);
+                    }
+                    self.live.insert(serial, live);
+                }
+                PsysCommand::FlameTick { serial, xform, dt } => {
+                    if let (Some(fx), Some(engine)) = (
+                        self.live.get(&serial).and_then(|l| l.fx),
+                        engine.as_deref_mut(),
+                    ) {
+                        engine.place(fx, 0, &xform);
+                        engine.step(fx, dt);
+                    }
+                }
+                PsysCommand::Dispatch { serial, flags } => {
+                    if let (Some(fx), Some(engine)) = (
+                        self.live.get(&serial).and_then(|l| l.fx),
+                        engine.as_deref_mut(),
+                    ) {
+                        engine.dispatch(fx, flags);
+                    }
+                }
+                PsysCommand::Poll { serial, flags } => {
+                    let (Some(fx), Some(engine)) = (
+                        self.live.get(&serial).and_then(|l| l.fx),
+                        engine.as_deref_mut(),
+                    ) else {
+                        continue;
+                    };
+                    if engine.finished(fx, flags)
+                        && let Some(live) = self.live.remove(&serial)
+                    {
+                        engine.destroy(fx);
+                        if let Some(vis) = &live.vis {
+                            engine.vis_release(vis);
+                        }
+                    }
+                }
+                // The host's: turned into the flames' commands before the
+                // queue reaches the client.
+                PsysCommand::EngineStart
+                | PsysCommand::EngineStop
+                | PsysCommand::EngineSparam { .. } => {}
                 PsysCommand::Release { serial } => {
                     let Some(live) = self.live.remove(&serial) else {
                         continue;
@@ -193,6 +269,12 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> PsysEngine
     fn destroy(&mut self, fx: usize) {
         self.destroy_effect(neuron_client::engine::EffectId::from_index(fx));
     }
+    fn dispatch(&mut self, fx: usize, flags: u32) {
+        self.dispatch_effect(neuron_client::engine::EffectId::from_index(fx), flags);
+    }
+    fn finished(&mut self, fx: usize, flags: u32) -> bool {
+        self.effect_finished(neuron_client::engine::EffectId::from_index(fx), flags)
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +317,89 @@ mod tests {
         fn destroy(&mut self, fx: usize) {
             self.calls.push(format!("destroy {fx}"));
         }
+        fn dispatch(&mut self, fx: usize, flags: u32) {
+            self.calls.push(format!("dispatch {fx} {flags}"));
+        }
+        fn finished(&mut self, fx: usize, flags: u32) -> bool {
+            self.calls.push(format!("finished {fx} {flags}"));
+            self.calls.iter().any(|c| c.starts_with("dispatch"))
+        }
+    }
+
+    /// An engine flame's life (`FObjectShipEngineFx`): its archetype's
+    /// visual effect referenced and its effect made, placed through slot 0
+    /// and stepped, its emitters stopped (`Slot13(1)`), then destroyed with
+    /// its visual effect once `Slot11(4)` says it has finished; an unknown
+    /// archetype makes nothing.
+    #[test]
+    fn an_engine_flame_starts_ticks_stops_and_ends() {
+        let mut reader = neuron_core::ini::IniReader::new();
+        assert!(reader.open_memory(
+            b"[VisEffect]\nnickname = vfx_flame\nparticlefx = fx\\flame.ale\neffect_crc = 99\n\
+              [Effect]\nnickname = eng_flame\neffect_type = EFT_ENGINE_FLAME\nvis_effect = vfx_flame\n"
+        ));
+        let mut db = EffectArchDb::default();
+        db.read(
+            &mut reader,
+            &|_| false,
+            &mut game_sim::data::string_cache::StringCache::new(),
+        );
+        let flame = neuron_core::id::create_id(b"eng_flame");
+        let mut xform = [0.0; 12];
+        xform[9] = 5.0;
+        let mut engine = Log::default();
+        let mut runner = ScriptPsysRunner::default();
+        runner.apply(
+            vec![
+                PsysCommand::Flame {
+                    serial: 1,
+                    effect_id: flame,
+                },
+                PsysCommand::FlameTick {
+                    serial: 1,
+                    xform,
+                    dt: 0.0,
+                },
+                PsysCommand::Poll {
+                    serial: 1,
+                    flags: 4,
+                },
+                PsysCommand::Dispatch {
+                    serial: 1,
+                    flags: 1,
+                },
+                PsysCommand::Poll {
+                    serial: 1,
+                    flags: 4,
+                },
+                PsysCommand::FlameTick {
+                    serial: 1,
+                    xform,
+                    dt: 0.5,
+                },
+                PsysCommand::Flame {
+                    serial: 2,
+                    effect_id: 7,
+                },
+            ],
+            &db,
+            Some(&mut engine),
+        );
+        assert_eq!(
+            engine.calls,
+            [
+                "addref vfx_flame",
+                "create 0x63",
+                "place 0 0 5",
+                "step 0 0",
+                "finished 0 4",
+                "dispatch 0 1",
+                "finished 0 4",
+                "destroy 0",
+                "release vfx_flame",
+            ]
+        );
+        assert_eq!(runner.effects(), 0);
     }
 
     fn db() -> EffectArchDb {

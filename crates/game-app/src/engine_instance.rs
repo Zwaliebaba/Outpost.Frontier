@@ -121,6 +121,10 @@ pub trait InstanceEngine {
     fn hardpoints(&mut self, instance: Option<InstanceId>) -> HardpointSummary;
     /// `GetInstanceTransform`: the instance's world transform.
     fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform;
+    /// `GetInstanceName`: the instance's name, empty for none.
+    fn instance_name(&mut self, _instance: Option<InstanceId>) -> Vec<u8> {
+        Vec::new()
+    }
     /// `PlayScript(script, root, name, 0, 0)`: the playback, -1 (`None`)
     /// for a name the script lacks.
     fn play_script(
@@ -350,6 +354,13 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
         self.with_scene(|scene| out = scene.instance_transform(instance));
         out
     }
+    fn instance_name(&mut self, instance: Option<InstanceId>) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.with_scene(|scene| {
+            out = scene.instance_name(instance).0.unwrap_or_default().to_vec();
+        });
+        out
+    }
     fn play_script(
         &mut self,
         script: &Arc<AnimScript>,
@@ -456,6 +467,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn instance_transform(&mut self, instance: Option<InstanceId>) -> Transform {
         self.instances().instance_transform(instance)
+    }
+    fn instance_name(&mut self, instance: Option<InstanceId>) -> Vec<u8> {
+        self.instances().instance_name(instance)
     }
     fn play_script(
         &mut self,

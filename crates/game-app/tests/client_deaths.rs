@@ -957,6 +957,29 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
         }
     }
     assert!(destruction.debris.is_empty(), "every piece ended");
+    // The `debrislife` notes (PT48): each piece is made, ends and is freed
+    // once, in that order, under one make order.
+    let notes = &destruction.life_notes;
+    let made: Vec<u32> = notes
+        .iter()
+        .filter(|n| n.event == "make")
+        .map(|n| n.serial)
+        .collect();
+    assert!(!made.is_empty(), "the deaths made debris");
+    assert_eq!(
+        made,
+        (0..u32::try_from(made.len()).unwrap()).collect::<Vec<_>>()
+    );
+    for serial in made {
+        let events: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.serial == serial)
+            .map(|n| n.event)
+            .collect();
+        assert_eq!(events.first(), Some(&"make"), "piece {serial}");
+        assert_eq!(events.last(), Some(&"free"), "piece {serial}: {events:?}");
+        assert_eq!(events.iter().filter(|&&e| e == "free").count(), 1);
+    }
 }
 
 /// `FClientGuidedGameobj`'s type 1 death (la1, f3732 on in the C++): the

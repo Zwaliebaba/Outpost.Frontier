@@ -580,6 +580,15 @@ fn add_equipment_row(rows: &mut Vec<LoadoutRow>, row: LoadoutRow) {
     rows.push(row);
 }
 
+/// The list's items as `FEquipVisualSet::AttachAll` reads them: each
+/// archetype and its hardpoint (`None` in the cargo bay).
+fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
+    loadout
+        .iter()
+        .map(|row| (row.view.arch_id, row.hardpoint.clone()))
+        .collect()
+}
+
 fn attached_hardpoints(loadout: &[LoadoutRow]) -> impl Iterator<Item = &[u8]> {
     loadout.iter().filter_map(|row| {
         let attaches = row
@@ -2627,6 +2636,11 @@ impl NnInventory {
                 ui.with_widget(id, (), |w, ui| {
                     if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
                         view.load_ship(ui, ship, &model.mesh, &model.materials, true);
+                        view.load_equipment_models(
+                            ui,
+                            &equipment_items(loadout),
+                            &model.attachments,
+                        );
                         view.equipment_shown = true;
                     }
                 });
@@ -2695,7 +2709,7 @@ impl NnInventory {
         }
         add_equipment_row(&mut self.ship_loadout, added);
         let rows = self.ship_loadout.clone();
-        self.with_ship_view(ui, |view| view.load_equipment(attached_hardpoints(&rows)));
+        self.view_load_equipment(ui, &rows);
         true
     }
 
@@ -2719,7 +2733,7 @@ impl NnInventory {
             self.ship_loadout[index].count = (have - take).cast_signed();
         }
         let rows = self.ship_loadout.clone();
-        self.with_ship_view(ui, |view| view.load_equipment(attached_hardpoints(&rows)));
+        self.view_load_equipment(ui, &rows);
         true
     }
 
@@ -2882,13 +2896,28 @@ impl NnInventory {
         self.ship_loadout = self.sorted_loadout(ui, source);
     }
 
+    /// `ShipView->LoadEquipment(list)`: the list's items on their
+    /// hardpoints, and their models on the ship
+    /// ([`ShipViewControl::load_equipment_models`]).
+    fn view_load_equipment(&self, ui: &mut Ui, rows: &[LoadoutRow]) {
+        self.with_ship_view(ui, |view| view.load_equipment(attached_hardpoints(rows)));
+        let Some(id) = self.ship_view else {
+            return;
+        };
+        let attachments = Rc::clone(&self.input.ship_model.attachments);
+        let items = equipment_items(rows);
+        ui.with_widget(id, (), |w, ui| {
+            if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
+                view.load_equipment_models(ui, &items, &attachments);
+            }
+        });
+    }
+
     /// `ShipView->LoadEquipment(list)` after the player's list changed
     /// (a purchase, a sale): the items on their hardpoints again.
     fn load_equipment(&self, ui: &mut Ui) {
         let loadout = self.input.loadout.clone();
-        self.with_ship_view(ui, |view| {
-            view.load_equipment(attached_hardpoints(&loadout))
-        });
+        self.view_load_equipment(ui, &loadout);
     }
 
     // ---- the filter and the selection ---------------------------------------

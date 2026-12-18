@@ -955,14 +955,36 @@ pub fn next_clear_color(app: &mut SpaceApp) -> [u8; 3] {
     let Some(n) = controller.and_then(|i| app.nebulae.as_mut()?.get_mut(i)) else {
         return app.space_color;
     };
-    if n.fog_amount < 1.0 || n.fog_amount.is_nan() {
-        return app.space_color;
-    }
-    n.fill_fog_rgb(&mut app.rand).map(|c| {
-        let [low, ..] =
-            neuron_core::num::trunc_to_i32(f64::from(c) * f64::from(255.0f32)).to_le_bytes();
-        low
-    })
+    let clear = if n.fog_amount < 1.0 || n.fog_amount.is_nan() {
+        app.space_color
+    } else {
+        n.fill_fog_rgb(&mut app.rand).map(|c| {
+            let [low, ..] =
+                neuron_core::num::trunc_to_i32(f64::from(c) * f64::from(255.0f32)).to_le_bytes();
+            low
+        })
+    };
+    app.fog_clear_note = Some(FogClearNote {
+        amount: n.fog_amount,
+        timer: n.background_lightning.timer,
+        flash: n.flashing,
+        clear,
+    });
+    clear
+}
+
+/// What the oracle's `fogclear` record says of the end of a `DrawScene`
+/// with a field controller (D2037).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogClearNote {
+    /// The controller's fog amount (`+0x294`).
+    pub amount: f32,
+    /// The background lightning's timer (`+0x258`).
+    pub timer: f32,
+    /// The background lightning's flash this frame (`+0x26c`).
+    pub flash: bool,
+    /// The clear colour the next frame takes.
+    pub clear: [u8; 3],
 }
 
 /// The exteriors of the nebulae the system entry made (D1724): by zone,
@@ -1693,6 +1715,11 @@ pub struct SpaceApp {
     /// The draw camera's position at the frame's `SelectFieldControllers`
     /// with nebulae listed, for the oracle's `spacefields` record.
     pub fields_note: Option<[f32; 3]>,
+    /// The end of the last `DrawScene` with a field controller: its fog
+    /// amount, the background lightning's timer and flash as
+    /// `FillFogRgb` left them, and the clear colour, for the oracle's
+    /// `fogclear` record (D2037).
+    pub fog_clear_note: Option<FogClearNote>,
     /// The field controller of the frame (`SelectFieldControllers`).
     pub fields: SpaceFields,
     /// The `[EFFECTS]` and `NEBULA` options the caller sets.
@@ -1851,6 +1878,7 @@ impl SpaceApp {
             rock_effects: std::collections::BTreeMap::new(),
             music_scan_note: None,
             fields_note: None,
+            fog_clear_note: None,
             fields: SpaceFields::default(),
             field_options: FieldOptions {
                 effects: true,
@@ -3563,8 +3591,24 @@ mod tests {
         app.nebulae = Some(vec![n]);
         app.fields.controller = Some(0);
         assert_eq!(next_clear_color(&mut app), [10, 40, 80], "not in the core");
+        assert_eq!(
+            app.fog_clear_note.map(|n| (n.amount, n.flash, n.clear)),
+            Some((0.5, false, [10, 40, 80])),
+            "the fogclear note without FillFogRgb"
+        );
         app.nebulae.as_mut().unwrap()[0].fog_amount = 1.0;
         assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
+        assert_eq!(
+            app.fog_clear_note.map(|n| (n.amount, n.clear)),
+            Some((1.0, [127, 63, 31]))
+        );
+        let line =
+            crate::oracle::environment::fog_clear_line(7, &app.fog_clear_note.take().unwrap());
+        assert!(line.starts_with(r#"{"frame":7,"rec":"fogclear""#), "{line}");
+        assert!(
+            line.ends_with(r#""flash":false,"clear":[127,63,31]}"#),
+            "{line}"
+        );
     }
 
     /// PT77: the draw picks the field controller about the active camera

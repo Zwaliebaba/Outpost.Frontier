@@ -80,7 +80,8 @@ pub struct ScreenBatch {
     pub blend: (u32, u32),
     /// The primitive (`crate::ui::immediate::primitive`).
     pub primitive: u32,
-    /// The vertices, `z` 0 in the pixel box.
+    /// The vertices in the pixel box: `z` 0, or for
+    /// [`SceneDraw::draw_depth_tested_screen_batches`] the depth.
     pub vertices: Vec<FanVertex>,
 }
 
@@ -101,19 +102,24 @@ pub struct SceneDraw<'f, B: Backend + 'static> {
 
 /// The render states the particle pass saved.
 pub(super) struct PassStates {
-    z_func: u32,
+    z_func: Option<u32>,
     dither: u32,
 }
 
 impl<B: Backend + 'static> Engine<B> {
-    /// The particle pass's start: `ZFUNC` 4 and no dithering (the old values
-    /// kept), the batcher option, then `BeginDraw`. A failed `BeginDraw`
-    /// restores the states at once and answers `None`.
-    pub(super) fn particle_pass_begin(&mut self) -> Option<PassStates> {
+    /// The particle pass's start: `ZFUNC` set to `z_func` when one is given
+    /// (`SpaceEffectsDrawFrame`'s 4, where `RoomControlDraw`'s effects pass
+    /// leaves the room pass's) and no dithering (the old values kept), the
+    /// batcher option, then `BeginDraw`. A failed `BeginDraw` restores the
+    /// states at once and answers `None`.
+    pub(super) fn particle_pass_begin(&mut self, z_func: Option<u32>) -> Option<PassStates> {
         let mut side = self.render.borrow_mut();
         let RenderSide { stack, manager } = &mut *side;
-        let z_func = ParticleDraw::render_state(stack, RS_ZFUNC);
-        ParticleDraw::set_render_state(stack, RS_ZFUNC, 4);
+        let z_func = z_func.map(|value| {
+            let old = ParticleDraw::render_state(stack, RS_ZFUNC);
+            ParticleDraw::set_render_state(stack, RS_ZFUNC, value);
+            old
+        });
         let dither = ParticleDraw::render_state(stack, RS_DITHERENABLE);
         ParticleDraw::set_render_state(stack, RS_DITHERENABLE, 0);
         self.particles
@@ -129,7 +135,9 @@ impl<B: Backend + 'static> Engine<B> {
             Some(PassStates { z_func, dither })
         } else {
             ParticleDraw::set_render_state(stack, RS_DITHERENABLE, dither);
-            ParticleDraw::set_render_state(stack, RS_ZFUNC, z_func);
+            if let Some(old) = z_func {
+                ParticleDraw::set_render_state(stack, RS_ZFUNC, old);
+            }
             None
         }
     }
@@ -155,7 +163,9 @@ impl<B: Backend + 'static> Engine<B> {
             self.particles.end_draw(camera, &mut services);
         }
         ParticleDraw::set_render_state(stack, RS_DITHERENABLE, saved.dither);
-        ParticleDraw::set_render_state(stack, RS_ZFUNC, saved.z_func);
+        if let Some(old) = saved.z_func {
+            ParticleDraw::set_render_state(stack, RS_ZFUNC, old);
+        }
     }
 }
 
@@ -174,7 +184,7 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
             let mut side = self.engine.render.borrow_mut();
             let _ = side.stack.with_batcher(|b, _| b.set_bin_order(1, -1));
         }
-        let Some(saved) = self.engine.particle_pass_begin() else {
+        let Some(saved) = self.engine.particle_pass_begin(Some(4)) else {
             return false;
         };
         let drawn = {
@@ -233,6 +243,22 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
     /// off and the camera applied again (`Win3DApplyCamera`). Answers the
     /// batches drawn.
     pub fn draw_screen_batches(&mut self, batches: &[ScreenBatch]) -> usize {
+        self.draw_screen_pass(batches, false)
+    }
+
+    /// `ScreenQuadFlush` of the effects list in `SpaceEffectsDrawFrame`
+    /// (the equipment flares, `ScreenQuadEnqueueFlare`): the screen pass
+    /// with the depth test on, `ZFUNC` 4 (less or equal) and no depth
+    /// write, each vertex's `z` its depth in the buffer (FVF 0x1c4's
+    /// pre-transformed `Z`), so a hull drawn in front hides it. The
+    /// projection's depth range is `(0, -2)`, which through the modelview's
+    /// z flip passes `z` through as the clip depth (`(0, 2)` would give
+    /// `-z`, outside the depth range).
+    pub fn draw_depth_tested_screen_batches(&mut self, batches: &[ScreenBatch]) -> usize {
+        self.draw_screen_pass(batches, true)
+    }
+
+    fn draw_screen_pass(&mut self, batches: &[ScreenBatch], depth_tested: bool) -> usize {
         use crate::ui::immediate::capability;
         use crate::ui::win3d_immediate::FfPipeline;
         if batches.is_empty() {
@@ -248,10 +274,18 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
         let layer = &mut self.engine.win3d;
         layer.enable(&mut pipe, capability::BLEND);
         layer.disable(&mut pipe, capability::CULL_FACE);
-        layer.disable(&mut pipe, capability::DEPTH_TEST);
         #[allow(clippy::cast_precision_loss)]
         let [l, t, r, b] = viewport.map(|v| v as f32);
-        layer.set_projection(&mut pipe, [l, r, b, t, -1.0, 0.0]);
+        let saved_depth = (layer.depth_func, layer.depth_write);
+        if depth_tested {
+            layer.set_depth_func(&mut pipe, 4);
+            layer.set_depth_write(&mut pipe, 0);
+            layer.enable(&mut pipe, capability::DEPTH_TEST);
+            layer.set_projection(&mut pipe, [l, r, b, t, 0.0, -2.0]);
+        } else {
+            layer.disable(&mut pipe, capability::DEPTH_TEST);
+            layer.set_projection(&mut pipe, [l, r, b, t, -1.0, 0.0]);
+        }
         for batch in batches {
             layer.set_blend_func(&mut pipe, batch.blend.0, batch.blend.1);
             layer.bind_texture(batch.texture);
@@ -262,6 +296,10 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
                 layer.vertex(v.position[0], v.position[1], v.position[2]);
             }
             layer.end(&mut pipe);
+        }
+        if depth_tested {
+            layer.set_depth_func(&mut pipe, saved_depth.0);
+            layer.set_depth_write(&mut pipe, saved_depth.1);
         }
         layer.enable(&mut pipe, capability::DEPTH_TEST);
         layer.enable(&mut pipe, capability::CULL_FACE);

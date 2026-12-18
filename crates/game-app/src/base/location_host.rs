@@ -298,6 +298,10 @@ pub struct LocationParts {
 pub struct EngineSounds {
     pub engines: Vec<(u32, u32)>,
     pub nozzles: i32,
+    /// `StartEngineEffects`' engine: the first engine of the player's list
+    /// (`AClassEngine`), its companion's `flame_effect` (0 for none);
+    /// `None` without an engine.
+    pub flame: Option<u32>,
 }
 
 impl LocationParts {
@@ -1146,7 +1150,120 @@ impl ClientLocationHost<'_> {
         }
     }
 
+    /// The Gf ship's engine commands the scripts queued
+    /// (`FSceneScriptPlayerEnginePsys`), turned in place into its flames'
+    /// particle commands, as `StartEngineEffects`, `StopEngineEffects` and
+    /// `SetEngineSparam` call them.
+    fn expand_engine_commands(&mut self) {
+        use super::scene_components::PsysCommand as P;
+        let queue = self.sequences.psys.clone();
+        if !queue
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, P::EngineStart | P::EngineStop | P::EngineSparam { .. }))
+        {
+            return;
+        }
+        let commands = std::mem::take(&mut *queue.borrow_mut());
+        let mut out = Vec::with_capacity(commands.len());
+        for command in commands {
+            match command {
+                P::EngineStart => self.start_engine_effects(&mut out),
+                P::EngineStop => {
+                    // `StopEngineEffects`: `Slot13(1)` on each live effect,
+                    // each element stopping with no lifetime left.
+                    if let Some(ship) = self.gf_ship_mut() {
+                        for flame in &mut ship.flames {
+                            out.push(P::Dispatch {
+                                serial: flame.serial,
+                                flags: 1,
+                            });
+                            flame.stopping = true;
+                            flame.lifetime = 0.0;
+                        }
+                    }
+                }
+                P::EngineSparam { value } => {
+                    // `SetEngineSparam`: each live effect's `Slot6`.
+                    if let Some(ship) = self.gf_ship_mut() {
+                        for flame in &ship.flames {
+                            out.push(P::Sparam {
+                                serial: flame.serial,
+                                value,
+                            });
+                        }
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        *queue.borrow_mut() = out;
+    }
+
+    /// `GfObjectShip()`: the player's ship on a pad of a room runtime.
+    fn gf_ship_mut(&mut self) -> Option<&mut room_runtime::RoomShip> {
+        self.runtimes
+            .values_mut()
+            .find_map(|r| r.ships.iter_mut().find(|s| s.player))
+    }
+
+    /// `StartEngineEffects`: with an engine in the player's list, each
+    /// `HpEngine0N` hardpoint of the ship's summary (N from 1 to the
+    /// archetype's nozzles) starts its flame (`FObjectShipEngineFx::Start`
+    /// with lifetime -1): the hardpoint's last effect destroyed, the
+    /// engine's flame effect made, then placed at once (`Update(0)`).
+    fn start_engine_effects(&mut self, out: &mut Vec<super::scene_components::PsysCommand>) {
+        use super::scene_components::PsysCommand as P;
+        let Some(flame_effect) = self.engine_sounds.flame else {
+            return;
+        };
+        let nozzles = self.engine_sounds.nozzles;
+        let mut engine = self.engine.as_deref_mut();
+        let Some(ship) = self
+            .runtimes
+            .values_mut()
+            .find_map(|r| r.ships.iter_mut().find(|s| s.player))
+        else {
+            return;
+        };
+        for number in 1..=nozzles {
+            let name = format!("HpEngine0{number}");
+            let Some(index) = ship.equipment.summary.find_name(name.as_bytes()) else {
+                continue;
+            };
+            let entry = &ship.equipment.summary.entries[index];
+            if let Some(old) = ship.flames.iter().position(|f| f.hardpoint == index) {
+                // `Particles.Destroy()`.
+                out.push(P::Release {
+                    serial: ship.flames.remove(old).serial,
+                });
+            }
+            let flame = room_runtime::EngineFlame {
+                hardpoint: index,
+                serial: super::scene_components::next_psys_serial(),
+                instance: entry.instance,
+                local: neuron_core::math::Transform {
+                    rotation: entry.info.orientation(),
+                    translation: entry.info.position(),
+                },
+                stopping: false,
+                lifetime: -1.0,
+            };
+            if flame_effect != 0 {
+                out.push(P::Flame {
+                    serial: flame.serial,
+                    effect_id: flame_effect,
+                });
+            }
+            if let Some(engine) = engine.as_deref_mut() {
+                out.push(flame_tick(engine, &flame, 0.0));
+            }
+            ship.flames.push(flame);
+        }
+    }
+
     fn apply_sound_commands(&mut self) {
+        self.expand_engine_commands();
         let commands = std::mem::take(&mut self.sequences.sounds.borrow_mut().commands);
         for command in commands {
             match command {
@@ -1441,13 +1558,23 @@ impl LocationHost for ClientLocationHost<'_> {
     }
     /// `DestroyRoomRuntime`: `~FRoomRuntime` first deletes every script
     /// sequence, of any room (`G_GfScriptManager.DestroyAll()`), so a left
-    /// room's scenes stop with their sounds; then its props' instances and
-    /// material entries are given back to the engine.
+    /// room's scenes stop with their sounds; then its ships' engine flames
+    /// are released, and its props' instances and material entries are
+    /// given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
         self.destroy_all_sequences();
-        if let Some(mut runtime) = self.runtimes.remove(&room)
-            && let Some(engine) = self.engine.as_deref_mut()
-        {
+        let Some(mut runtime) = self.runtimes.remove(&room) else {
+            return;
+        };
+        // `~FObjectShip`'s `EngineFx` array: each flame's
+        // `Particles.Destroy()`.
+        let releases = runtime
+            .ships
+            .iter_mut()
+            .flat_map(|s| std::mem::take(&mut s.flames))
+            .map(|f| super::scene_components::PsysCommand::Release { serial: f.serial });
+        self.sequences.psys.borrow_mut().extend(releases);
+        if let Some(engine) = self.engine.as_deref_mut() {
             runtime.destroy(engine);
         }
     }
@@ -1902,7 +2029,7 @@ impl LocationHost for ClientLocationHost<'_> {
         // `OracleOnRoomLighting`'s lines, each with its object's layer:
         // `RoomControlDraw` lights the objects in its layer walk, so they
         // are written in that order below.
-        let mut room_notes: Vec<(u8, String)> = Vec::new();
+        let mut room_notes: Vec<(u8, u64, String)> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
             if flares_on {
@@ -1956,7 +2083,11 @@ impl LocationHost for ClientLocationHost<'_> {
                 .iter()
                 .zip(shown)
                 .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
-            for (prop, shown, shadow, flares) in props.chain(ships).chain(script) {
+            // `G_RoomObjects`' order across the kinds: the engine's stable
+            // sort on the layer keeps it within each layer.
+            let mut objects: Vec<_> = props.chain(ships).chain(script).collect();
+            objects.sort_by_key(|(prop, _, _, _)| prop.order);
+            for (prop, shown, shadow, flares) in objects {
                 let Some(root) = prop.instance() else {
                     continue;
                 };
@@ -1969,14 +2100,21 @@ impl LocationHost for ClientLocationHost<'_> {
                 });
                 let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
                 if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
+                    let name = self
+                        .engine
+                        .as_deref_mut()
+                        .map(|e| e.instance_name(Some(root)))
+                        .unwrap_or_default();
                     room_notes.push((
                         prop.layer,
+                        prop.order,
                         room_object_light_line(
                             frame,
                             &RoomLightNote {
                                 call: "draw",
                                 room,
                                 layer: prop.layer,
+                                name: &name,
                                 pos,
                                 fog: lit.fog,
                                 lit: prop.lit,
@@ -1990,6 +2128,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
                     root,
                     layer: prop.layer as i8,
+                    order: prop.order,
                     render: prop.render,
                     fog: lit.fog,
                     lighting: Some(lit.lighting),
@@ -2022,6 +2161,14 @@ impl LocationHost for ClientLocationHost<'_> {
                         let t = e.instance_transform(Some(root)).translation;
                         Some([t.x, t.y, t.z])
                     });
+                    let root_name = self
+                        .engine
+                        .as_deref_mut()
+                        .and_then(|e| {
+                            let root = shared.borrow().root(Some(&*e))?;
+                            Some(e.instance_name(Some(root)))
+                        })
+                        .unwrap_or_default();
                     if let Some(pos) = root_pos {
                         let (rect, offscreen) =
                             super::hotspot::character_screen_rect(&mut runtime.camera, pos);
@@ -2051,6 +2198,8 @@ impl LocationHost for ClientLocationHost<'_> {
                         list.push(neuron_client::engine::RoomCharacterDraw {
                             body,
                             lods: None,
+                            layer: character.layer.cast_signed(),
+                            order: character.order,
                             fog: false,
                             lighting: None,
                         });
@@ -2086,12 +2235,14 @@ impl LocationHost for ClientLocationHost<'_> {
                     if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
                         room_notes.push((
                             character.layer,
+                            character.order,
                             room_object_light_line(
                                 frame,
                                 &RoomLightNote {
                                     call: "light",
                                     room,
                                     layer: character.layer,
+                                    name: &root_name,
                                     pos: root_pos.unwrap_or([0.0; 3]),
                                     fog: lit.fog,
                                     lit: character.lit,
@@ -2105,6 +2256,8 @@ impl LocationHost for ClientLocationHost<'_> {
                     list.push(neuron_client::engine::RoomCharacterDraw {
                         body,
                         lods: Some(lods),
+                        layer: character.layer.cast_signed(),
+                        order: character.order,
                         fog: lit.fog,
                         lighting: Some(lit.lighting),
                     });
@@ -2413,6 +2566,43 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     fn update_props(&mut self, dt: f32) {
+        self.expand_engine_commands();
+        // `FObjectShip::Update` under `[OBJECTS]` and `SHIPS`: each flame
+        // (`FObjectShipEngineFx::Update`) placed at its hardpoint and
+        // stepped; a stopping one dropped once it has finished.
+        let ships_on = self.ui.as_deref_mut().is_some_and(|ui| {
+            ui.services.game_option(room_lights::OPT_OBJECTS) != 0
+                && ui.services.game_option(room_lights::OPT_SHIPS) != 0
+        });
+        if ships_on && let Some(engine) = self.engine.as_deref_mut() {
+            use super::scene_components::PsysCommand as P;
+            let mut out = Vec::new();
+            for runtime in self.runtimes.values_mut() {
+                for ship in &mut runtime.ships {
+                    for flame in &mut ship.flames {
+                        out.push(flame_tick(engine, flame, dt));
+                        if flame.stopping {
+                            out.push(P::Poll {
+                                serial: flame.serial,
+                                flags: 4,
+                            });
+                        } else if f64::from(flame.lifetime) >= 0.0 {
+                            let remaining = f64::from(flame.lifetime) - f64::from(dt);
+                            flame.lifetime = remaining as f32;
+                            if !(remaining > 0.0 || remaining.is_nan()) {
+                                out.push(P::Dispatch {
+                                    serial: flame.serial,
+                                    flags: 1,
+                                });
+                                flame.stopping = true;
+                                flame.lifetime = 0.0;
+                            }
+                        }
+                    }
+                }
+            }
+            self.sequences.psys.borrow_mut().extend(out);
+        }
         // `FObjectShip::Update`'s `Visuals.UpdateFlashLights(delta)` while
         // `Flag14` is set (a script's `running_lights`).
         if let Some(engine) = self.engine.as_deref_mut() {
@@ -3095,6 +3285,22 @@ impl ClientLocationHost<'_> {
 }
 
 /// A script sound's archetype as the sound calls take it.
+/// `FObjectShipEngineFx::Update(dt)`'s placing: the effect's frame the
+/// hardpoint's instance transform times its local frame (`MulTransform`),
+/// through slot 0, then composed and updated by `dt`.
+fn flame_tick(
+    engine: &mut (dyn InstanceEngine + '_),
+    flame: &room_runtime::EngineFlame,
+    dt: f32,
+) -> super::scene_components::PsysCommand {
+    let world = engine.instance_transform(flame.instance);
+    super::scene_components::PsysCommand::FlameTick {
+        serial: flame.serial,
+        xform: neuron_core::math::mul_transform(&world, &flame.local).to_words(),
+        dt,
+    }
+}
+
 fn arch_parts(arch: ScriptArch) -> (Option<u32>, Option<(u32, u32)>) {
     match arch {
         ScriptArch::Sound(id) => (Some(id), None),
@@ -3117,14 +3323,14 @@ fn room_nickname(game: &GameData, base: u32, room: u32) -> Vec<u8> {
 }
 
 /// `RoomControlDraw`'s layer walk over `objects`, each with its layer byte
-/// and in `G_RoomObjects`' order: the layers in signed order (the
-/// `std::set<signed char>`), so a background layer (128 to 255) comes
-/// before layer 0, and each layer's objects in their list order. The
-/// engine draws the room's props in the same order (its stable sort on
-/// the signed layer).
-fn layer_walk<T>(mut objects: Vec<(u8, T)>) -> impl Iterator<Item = T> {
-    objects.sort_by_key(|&(layer, _)| layer.cast_signed());
-    objects.into_iter().map(|(_, object)| object)
+/// and its place in `G_RoomObjects` (the order it was made in, across
+/// props, ships, script props and characters): the layers in signed order
+/// (the `std::set<signed char>`), so a background layer (128 to 255) comes
+/// before layer 0, and each layer's objects in the list's order. The
+/// engine draws the room's props in the same order.
+fn layer_walk<T>(mut objects: Vec<(u8, u64, T)>) -> impl Iterator<Item = T> {
+    objects.sort_by_key(|&(layer, order, _)| (layer.cast_signed(), order));
+    objects.into_iter().map(|(_, _, object)| object)
 }
 
 /// `OracleOnScriptSpawn`'s records of the sequence `id`'s current script,
@@ -3153,18 +3359,22 @@ mod tests {
     use super::*;
 
     /// `RoomControlDraw` walks the signed layers in order and each layer's
-    /// objects in list order: e1's room at f30 lights its layers 156, 176
-    /// and 236 (−100, −80, −20) before its layer-0 objects.
+    /// objects in `G_RoomObjects`' order across the kinds: e1's room at
+    /// f30 lights its layers 156, 176 and 236 (−100, −80, −20) before its
+    /// layer-0 objects; ng1 f2518's characters, made before the layer's
+    /// later props, light before them, and la1 f221's script prop before
+    /// the room's props made after it (run 50193273303).
     #[test]
     fn the_room_pass_walks_the_signed_layers_in_order() {
         let objects = vec![
-            (0, "prop a"),
-            (0, "prop b"),
-            (236, "far"),
-            (156, "sky"),
-            (2, "front"),
-            (176, "back"),
-            (0, "character"),
+            (0, 4, "prop a"),
+            (0, 6, "prop b"),
+            (236, 2, "far"),
+            (156, 0, "sky"),
+            (2, 3, "front"),
+            (176, 1, "back"),
+            (0, 5, "character"),
+            (0, 7, "script prop"),
         ];
         assert_eq!(
             layer_walk(objects).collect::<Vec<_>>(),
@@ -3173,8 +3383,9 @@ mod tests {
                 "back",
                 "far",
                 "prop a",
-                "prop b",
                 "character",
+                "prop b",
+                "script prop",
                 "front"
             ]
         );
@@ -3421,5 +3632,140 @@ mod tests {
         expected.update(0.125);
         assert_eq!(host.runtimes[&5].flashlights[0], expected);
         assert_eq!(expected.glow_color.x, 0.5);
+    }
+
+    /// `FSceneScriptPlayerEnginePsys` on the Gf ship (the room's player
+    /// ship, D1706): `Start` makes a flame on each `HpEngine0N` hardpoint
+    /// up to the ship's nozzles, `SetSparam` reaches each, `StopEffect`
+    /// stops their emitters and polls them each update, a second `Start`
+    /// destroys the hardpoint's flame first, and the room's destruction
+    /// releases them; the queue keeps the scripts' other commands in place.
+    #[test]
+    fn the_gf_ships_engine_flames_follow_the_scripts_commands() {
+        use super::super::room_runtime::{RoomShip, load_prop};
+        use super::super::scene_components::PsysCommand as P;
+        use game_sim::object::bounds::HardpointEntry;
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut reports = Reports::default();
+        let object = load_prop(
+            b"",
+            b"ship",
+            1,
+            &Frame::IDENTITY,
+            0,
+            &game,
+            None,
+            &mut reports,
+        );
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        host.engine_sounds = EngineSounds {
+            engines: Vec::new(),
+            nozzles: 2,
+            flame: Some(77),
+        };
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        let mut equipment = super::super::equip_visuals::EquipVisuals::default();
+        for name in [&b"HpMount"[..], b"HpEngine02", b"HpEngine03", b"HpEngine01"] {
+            equipment.summary.entries.push(HardpointEntry {
+                name: name.to_vec(),
+                info: neuron_core::scene::hardpoint::HardpointData::default(),
+                instance: None,
+            });
+        }
+        host.runtimes
+            .get_mut(&5)
+            .expect("the room")
+            .ships
+            .push(RoomShip {
+                pad: 0,
+                player: true,
+                archetype: 0,
+                shadow_height: 0.0,
+                object,
+                equipment,
+                flames: Vec::new(),
+            });
+        let queue = host.sequences.psys.clone();
+        queue.borrow_mut().extend([
+            P::Start { serial: 900 },
+            P::EngineStart,
+            P::EngineSparam { value: 0.5 },
+        ]);
+        host.apply_sound_commands();
+        let flames = host.runtimes[&5].ships[0].flames.clone();
+        assert_eq!(
+            flames.iter().map(|f| f.hardpoint).collect::<Vec<_>>(),
+            [3, 1],
+            "HpEngine01, then HpEngine02; the third is past the nozzles"
+        );
+        let (a, b) = (flames[0].serial, flames[1].serial);
+        assert_eq!(
+            *queue.borrow(),
+            [
+                P::Start { serial: 900 },
+                P::Flame {
+                    serial: a,
+                    effect_id: 77
+                },
+                P::Flame {
+                    serial: b,
+                    effect_id: 77
+                },
+                P::Sparam {
+                    serial: a,
+                    value: 0.5
+                },
+                P::Sparam {
+                    serial: b,
+                    value: 0.5
+                },
+            ]
+        );
+        queue.borrow_mut().clear();
+        queue.borrow_mut().push(P::EngineStop);
+        host.apply_sound_commands();
+        assert_eq!(
+            *queue.borrow(),
+            [
+                P::Dispatch {
+                    serial: a,
+                    flags: 1
+                },
+                P::Dispatch {
+                    serial: b,
+                    flags: 1
+                },
+            ]
+        );
+        assert!(host.runtimes[&5].ships[0].flames.iter().all(|f| f.stopping));
+        // A second start destroys each hardpoint's flame before its new one.
+        queue.borrow_mut().clear();
+        queue.borrow_mut().push(P::EngineStart);
+        host.apply_sound_commands();
+        let renewed = host.runtimes[&5].ships[0].flames.clone();
+        assert_eq!(queue.borrow()[0], P::Release { serial: a });
+        assert_eq!(queue.borrow()[2], P::Release { serial: b });
+        assert!(renewed.iter().all(|f| !f.stopping && f.lifetime == -1.0));
+        queue.borrow_mut().clear();
+        host.destroy_room_runtime(5);
+        let released: Vec<_> = queue
+            .borrow()
+            .iter()
+            .filter(|c| matches!(c, P::Release { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(
+            released,
+            renewed
+                .iter()
+                .map(|f| P::Release { serial: f.serial })
+                .collect::<Vec<_>>()
+        );
     }
 }
