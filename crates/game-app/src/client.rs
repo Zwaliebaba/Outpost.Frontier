@@ -5886,6 +5886,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let mut events = cx.core.events.borrow_mut();
             events.unregister_handler(crate::hud_events::Handler::SpaceApp);
         }
+        // The debris goes with the space state: each live piece's
+        // `debrislife` free (`~FClientDebrisGameobj`, PT48), written now.
+        if let (Some(app), Some(session)) = (self.app.as_mut(), cx.core.session.as_deref_mut()) {
+            app.destruction.free_all(session.world());
+            let lives = std::mem::take(&mut app.destruction.life_notes);
+            if let Some(run) = cx.core.oracle.as_mut() {
+                let frame = run.script.frame();
+                for note in &lives {
+                    run.layout
+                        .push(crate::oracle::environment::debris_life_line(frame, note));
+                }
+            }
+        }
         // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {
             cx.core.space_color = app.space_color;
