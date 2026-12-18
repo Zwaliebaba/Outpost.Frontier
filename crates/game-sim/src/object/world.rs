@@ -1203,6 +1203,30 @@ impl World {
     }
 
     fn remove_now(&mut self, h: ObjHandle) {
+        // `~CObject`'s `DestroyInstance` comes before its own body goes
+        // (`DeactivatePhysics`): the objects hanging off its instance tree
+        // (the damage objects `AttachDamageObjs` joined to it, its physical
+        // attachments) go with the tree, their bodies first (o1 f11989: the
+        // C++ frees 0x12's four damage caps, then its hull, in one
+        // `ClientObjDb_Reap`).
+        let attached: Vec<ObjHandle> = match self.objects.get(h).and_then(|o| o.engine.instance) {
+            Some(root) => {
+                let mut owners = Vec::new();
+                for i in self.instance_tree(Some(root)) {
+                    if let Some(&owner) = self.instances.get(&i)
+                        && owner != h
+                        && !owners.contains(&owner)
+                    {
+                        owners.push(owner);
+                    }
+                }
+                owners
+            }
+            None => Vec::new(),
+        };
+        for owner in attached {
+            self.remove_now(owner);
+        }
         let Some(obj) = self.objects.remove(h) else {
             return;
         };
