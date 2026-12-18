@@ -457,6 +457,13 @@ pub struct InventoryInput {
     /// its collision groups and the hull's health, times 0.8), 0 without.
     pub ship_trade_in: i32,
     pub ship_model: Rc<super::ship_hardpoints::ShipModel>,
+    /// The player's ship's destroyed collision groups
+    /// (`GetPlayerCollisionGroupList` on `GetPlayerShipArchetype`), which
+    /// the view shows when `LoadShip`'s flag is set.
+    pub ship_damage: Rc<crate::ship_damage::ShipDamage>,
+    /// The ship archetype and the collision groups' revision
+    /// (`GetPlayerCollisionRevision`) `ship_damage` was made from.
+    pub ship_damage_key: (u32, u32),
 }
 
 /// An item of the player's list as the inventory's rows read it.
@@ -582,7 +589,7 @@ fn add_equipment_row(rows: &mut Vec<LoadoutRow>, row: LoadoutRow) {
 
 /// The list's items as `FEquipVisualSet::AttachAll` reads them: each
 /// archetype and its hardpoint (`None` in the cargo bay).
-fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
+pub(crate) fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
     loadout
         .iter()
         .map(|row| (row.view.arch_id, row.hardpoint.clone()))
@@ -839,6 +846,9 @@ pub struct NnInventory {
     pub field_4e8: i32,
     pub field_4ec: i32,
     pub field_910: i32,
+    /// `+0x90c`: the collision groups' revision the view's hull last
+    /// showed, `None` for the constructor's -1.
+    pub field_90c: Option<u32>,
     /// `+0x914`: the jettison's pause.
     pub field_914: f32,
     /// `+0x3b8`, `+0x3b9`, `+0x3c0`, `+0x3c1`: a trade's flags.
@@ -2600,19 +2610,52 @@ impl NnInventory {
     fn load_ship(&mut self, ui: &mut Ui) {
         let model = Rc::clone(&self.input.ship_model);
         let loadout = self.input.loadout.clone();
-        self.load_ship_from(ui, &loadout, &model);
+        self.load_ship_from(ui, &loadout, &model, true);
+    }
+
+    /// `RefreshItemList`'s reload when the player's collision groups
+    /// changed since the view's hull last showed them (`+0x90c`, checked
+    /// with the loadout's change and a ship): the window's ship archetype
+    /// loaded again with the player's ship's damage (`LoadEquipment(null)`,
+    /// `SetInstance(-1)`, `LoadShip(ship, true, true)`).
+    fn reload_damaged_hull(&mut self, ui: &mut Ui) {
+        let revision = self.input.ship_damage_key.1;
+        if self.input.ship_arch_id == 0 || self.field_90c == Some(revision) {
+            return;
+        }
+        self.field_90c = Some(revision);
+        let ship = self.ship_arch_id;
+        let model = Rc::clone(&self.input.ship_model);
+        let damage = Rc::clone(&self.input.ship_damage);
+        let Some(id) = self
+            .ship_view
+            .filter(|_| ship != 0 && model.ship_arch_id == ship)
+        else {
+            return;
+        };
+        ui.with_widget(id, (), |w, ui| {
+            if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
+                view.load_ship(ui, ship, &model.mesh, &model.materials, true, Some(&damage));
+            }
+        });
     }
 
     /// `FInventoryShipModel::LoadShip(source)`: [`Self::load_ship`] with
     /// `source`'s items on the hull `model` (the window's `ShipArchId`'s;
-    /// another archetype's leaves the view empty).
+    /// another archetype's leaves the view empty), with the player's
+    /// ship's damage when `damaged` (`LoadShip`'s flag: set by the
+    /// window's open, its close, a sale and the ship dealer's
+    /// `RestorePlayerShipView`; clear for `TransferEquipmentFromDealer`
+    /// and `ShowShipPackage`).
     fn load_ship_from(
         &mut self,
         ui: &mut Ui,
         loadout: &[LoadoutRow],
         model: &Rc<super::ship_hardpoints::ShipModel>,
+        damaged: bool,
     ) {
         let ship = self.ship_arch_id;
+        let damage = damaged.then(|| Rc::clone(&self.input.ship_damage));
         self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
         if let Some(view) = self
             .ship_view
@@ -2635,7 +2678,14 @@ impl NnInventory {
             if let Some(id) = self.ship_view {
                 ui.with_widget(id, (), |w, ui| {
                     if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
-                        view.load_ship(ui, ship, &model.mesh, &model.materials, true);
+                        view.load_ship(
+                            ui,
+                            ship,
+                            &model.mesh,
+                            &model.materials,
+                            true,
+                            damage.as_deref(),
+                        );
                         view.load_equipment_models(
                             ui,
                             &equipment_items(loadout),
@@ -2761,7 +2811,7 @@ impl NnInventory {
         let mut loaded = None;
         ui.lend(id, self, |ui| {
             loaded = with_window(ui, Some(dealer), |d, ui, _| {
-                d.load_ship_from(ui, &player, &hull.model);
+                d.load_ship_from(ui, &player, &hull.model, false);
                 d.ship_loadout.clone()
             });
         });
@@ -5825,6 +5875,7 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
                 // in the player's own list with a ship, the list sorted
                 // from the player's (`SortFrom`).
                 let _ = with_window(ui, Some(id), |w, ui, _| {
+                    w.reload_damaged_hull(ui);
                     w.load_equipment(ui);
                     if !w.dealer_mode && w.ship_arch_id != 0 {
                         let source = w.input.loadout.clone();
@@ -6033,7 +6084,7 @@ pub fn set_ship_package(ui: &mut Ui, id: NodeId, package: ShipPackage) {
         }
         d.field_97c = package.good_id;
         d.ship_arch_id = package.ship_arch_id;
-        d.load_ship_from(ui, &package.addons, &package.model);
+        d.load_ship_from(ui, &package.addons, &package.model, false);
         d.field_9f8 = package.hull_price;
         d.package = Some(PackageHull {
             model: Rc::clone(&package.model),
@@ -6084,7 +6135,7 @@ pub fn restore_player_ship_view(ui: &mut Ui, dealer: NodeId) {
     let _ = with_window(ui, Some(partner), |p, ui, pid| {
         p.ship_arch_id = arch;
         if let Some(hull) = &package {
-            p.load_ship_from(ui, &rows, &hull.model);
+            p.load_ship_from(ui, &rows, &hull.model, true);
         }
         p.transfer_equipment_from_dealer(ui, pid);
         p.update(ui, pid);

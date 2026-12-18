@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::base::market::ClientMarket;
+use game_app::neuronet::ship_hardpoints::{self, ShipModel};
+use game_app::neuronet::ship_view::ShipViewControl;
 use game_app::neuronet::{self, market, ship_trader};
 use game_app::oracle::tree::dump_nodes;
 use game_sim::data::config::{DataConfig, GameData};
@@ -285,6 +287,7 @@ fn input(data: &GameData, base_id: u32) -> ship_trader::ShipTraderInput {
             .bases
             .get(&base_id)
             .map_or(0, |b| b.strid_name),
+        models: std::collections::BTreeMap::new(),
     }
 }
 
@@ -367,6 +370,86 @@ fn the_window_lists_the_markets_ships() {
     // 14 others.
     let icons = window.ship_meshes.iter().flatten().count();
     assert_eq!(ui.children(id).len(), 1 + 5 * rows + icons + 14);
+}
+
+/// The view's model of the ship archetype `arch`, as the client loads it
+/// (its `DA_archetype`, its companion's material files and the
+/// equipment's attachments; no hardpoint names, which need the engine).
+fn ship_model(data: &GameData, arch: u32) -> Rc<ShipModel> {
+    let ship = data.archetypes.ships.get(&arch).expect("the row's ship");
+    let root = &ship.eq_obj.root;
+    Rc::new(ShipModel {
+        ship_arch_id: arch,
+        mesh: data.strings.get(root.da_archetype).to_vec(),
+        materials: root
+            .material_paths
+            .iter()
+            .map(|&(p, _)| data.strings.get(p).to_vec())
+            .collect(),
+        attachments: Rc::new(ship_hardpoints::ship_attachments(data)),
+        ..ShipModel::default()
+    })
+}
+
+/// `SelectRow` loads the row's ship into the view (`LoadShip`) with the
+/// package's addons on its hardpoints (`LoadEquipment`) and sets the
+/// view's angle for the object and the drag.
+#[test]
+fn picking_a_row_shows_its_ship_in_the_view() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        return;
+    }
+    let data = game_data();
+    let base = a_base_with_ships(&data);
+    let mut input = input(&data, base);
+    let archs = input.ship_arch_ids();
+    assert!(!archs.is_empty(), "the rows' hulls");
+    input.models = archs.iter().map(|&a| (a, ship_model(&data, a))).collect();
+    let addons = input.rows[0].addons.clone();
+    let arch = input.rows[0].ship_arch_id;
+    let Some((mut engine, id)) = dealer_window(input, 1) else {
+        return;
+    };
+    let ui = engine.ui_mut().unwrap();
+    let view_id = ui
+        .widget::<ship_trader::NnShipTrader>(id)
+        .and_then(|w| w.ship_view)
+        .expect("the view");
+    assert!(
+        ui.widget::<ShipViewControl>(view_id)
+            .unwrap()
+            .ship
+            .is_none(),
+        "no ship before a row is picked"
+    );
+    ui.with_widget(id, (), |w, ui| {
+        w.as_any_mut()
+            .downcast_mut::<ship_trader::NnShipTrader>()
+            .expect("the window")
+            .select_row(ui, 0);
+    });
+    let view = ui.widget::<ShipViewControl>(view_id).unwrap();
+    assert_eq!(view.ship_arch_id, arch);
+    assert!(view.ship.is_some(), "the row's hull is shown");
+    assert!(view.equipment_shown);
+    let visuals = view.visuals.as_ref().expect("the package's addons");
+    let hung = addons
+        .iter()
+        .filter(|(a, hp)| {
+            hp.is_some()
+                && data
+                    .goods
+                    .find_by_archetype(*a)
+                    .is_some_and(|g| g.has_visual_attachment())
+        })
+        .count();
+    assert!(
+        hung > 0 && visuals.attached() > 0 && visuals.attached() <= hung,
+        "{} of {hung} addons hung",
+        visuals.attached()
+    );
+    assert_eq!(view.object_ypr, [162.581, -71.6442, 0.0]);
+    assert_eq!(view.drag_ypr, view.object_ypr);
 }
 
 #[test]

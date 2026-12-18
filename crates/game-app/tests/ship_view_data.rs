@@ -11,12 +11,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use game_app::neuronet::ship_view::{self, ShipViewControl, ShipViewInit};
+use game_app::ship_damage::ShipDamage;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::protocol::records::CollisionGroup;
 use neuron_client::engine::{Engine, EngineConfig, FrameInput};
 use neuron_client::render::appearance::Camera;
 use neuron_client::render::ff::device::{ClearFlags, RecordingBackend};
 use neuron_client::ui::tree::{ACTIVE, VISIBLE};
 use neuron_client::window::DisplayMode;
+use neuron_core::scene::InstanceId;
 use neuron_core::vfs::Host;
 
 fn outdir() -> PathBuf {
@@ -144,7 +147,7 @@ fn a_ship_is_framed_lit_and_drawn_in_its_screen_box() {
             .as_any_mut()
             .downcast_mut::<ShipViewControl>()
             .expect("the view");
-        v.load_ship(ui, arch, &mesh, &materials, true);
+        v.load_ship(ui, arch, &mesh, &materials, true, None);
     });
     {
         let v = ui.widget::<ShipViewControl>(view).expect("the view");
@@ -271,7 +274,7 @@ fn the_ship_views_items_hang_on_the_ships_hardpoints() {
             .as_any_mut()
             .downcast_mut::<ShipViewControl>()
             .expect("the view");
-        v.load_ship(ui, arch, &mesh, &materials, true);
+        v.load_ship(ui, arch, &mesh, &materials, true, None);
     });
     // The view's draws in a frame.
     let draws = |engine: &mut Engine<RecordingBackend>| {
@@ -369,4 +372,127 @@ fn the_ship_views_items_hang_on_the_ships_hardpoints() {
         v.reset_instance();
         assert!(v.visuals.is_none(), "the reset drops the models");
     });
+}
+
+/// `LoadShip` with the player's ship's damage
+/// (`GfShipApplyCollisionDamage`): ge_fighter with its port wing's group
+/// destroyed loses the `port_wing_lod1` part and gets
+/// `cv_dmg_port_wing01_cap`, joined to the ship's tree at `DpPort_Wing`;
+/// undamaged, the wing stays and no cap is made.
+#[test]
+fn a_destroyed_group_s_part_gives_way_to_its_damage_mesh() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("notice: outdir has no INI files: nothing to run");
+        return;
+    };
+    let data_dir = base.join("data");
+    if !data_dir.join("INTERFACE").is_dir() {
+        println!("notice: outdir/data is missing: nothing to run");
+        return;
+    }
+    let config =
+        DataConfig::read(&Host::new(base.clone()), b"OutpostFrontier.ini").expect("the ini");
+    let mut data = GameData::new();
+    data.load(&Host::new(data_dir.clone()), &config, None);
+    let arch = neuron_core::id::create_id(b"ge_fighter");
+    let ship = data.archetypes.ships.get(&arch).expect("Mission 1's ship");
+    let mesh = data.strings.get(ship.eq_obj.root.da_archetype).to_vec();
+    let materials: Vec<Vec<u8>> = ship
+        .eq_obj
+        .root
+        .material_paths
+        .iter()
+        .map(|&(p, _)| data.strings.get(p).to_vec())
+        .collect();
+    let groups: Vec<CollisionGroup> = ship
+        .eq_obj
+        .collision_groups
+        .iter()
+        .map(|g| CollisionGroup {
+            id: g.id,
+            health: if data.strings.get(g.obj) == b"port_wing_lod1" {
+                0.0
+            } else {
+                0.5
+            },
+        })
+        .collect();
+    let damage = ShipDamage::of(&data, arch, &groups);
+    assert_eq!(damage.groups.len(), 1, "{damage:#?}");
+    assert_eq!(damage.groups[0].obj, b"port_wing_lod1");
+    assert_eq!(damage.groups[0].parts.len(), 1);
+    assert_eq!(damage.groups[0].parts[0].hardpoint, b"DpPort_Wing");
+
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data_dir, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let ui = engine.ui_mut().expect("the engine's interface");
+    game_app::neuronet::register(&mut ui.factory);
+    let parent = ui.create_plain(None);
+    let view = ship_view::create_ship_view_control(
+        ui,
+        parent,
+        b"ShipView_Control",
+        &ShipViewInit {
+            offset: [0.0, 0.0, -1.0],
+            view_size: [0.13, -0.147, 0.0],
+            ..ShipViewInit::default()
+        },
+    )
+    .expect("the view");
+    // The part names of the ship's tree, and the damage mesh's distance
+    // from the hardpoint it hangs on.
+    let look = |ui: &mut neuron_client::ui::tree::Ui, damaged: bool| {
+        ui.with_widget(view, (false, usize::MAX, None::<bool>), |w, ui| {
+            let v = w
+                .as_any_mut()
+                .downcast_mut::<ShipViewControl>()
+                .expect("the view");
+            v.load_ship(
+                ui,
+                arch,
+                &mesh,
+                &materials,
+                true,
+                damaged.then_some(&damage),
+            );
+            let root = v
+                .ship
+                .as_ref()
+                .and_then(|s| s.engine_instance())
+                .map(InstanceId::from_index);
+            let child = v
+                .damage_parts
+                .first()
+                .and_then(|m| m.engine_instance())
+                .map(InstanceId::from_index);
+            let scene = ui
+                .mesh_loader
+                .as_ref()
+                .and_then(|l| l.scene_handle())
+                .expect("the scene");
+            let has_wing = scene
+                .with_scene(|e| e.find_first_name(root, b"port_wing_lod1"))
+                .is_some();
+            let joined = child.map(|c| scene.with_scene(|e| e.instance_root(Some(c))) == root);
+            (has_wing, v.damage_parts.len(), joined)
+        })
+    };
+    let (wing, parts, _) = look(ui, false);
+    assert!(wing && parts == 0, "undamaged: the wing and no damage mesh");
+    let (wing, parts, joined) = look(ui, true);
+    assert!(!wing, "the destroyed group's part is gone");
+    assert_eq!(parts, 1, "the damage mesh is kept");
+    assert_eq!(joined, Some(true), "the cap joined the ship's tree");
 }
