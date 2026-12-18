@@ -1254,6 +1254,7 @@ pub fn update_scene<T>(
         draw_range: app.draw_range,
         fields: app.effects.field_frame.as_ref(),
         pieces: &pieces,
+        pilots: Some(&*app.weapon_data.cli),
         jump_tunnel: in_tunnel.is_some(),
         frustum: view.zip(app.cameras.active_camera().map(|c| &c.camera)),
     };

@@ -598,6 +598,9 @@ pub struct CliArchDb {
     /// "DEFAULT_TEXTURE" without one), by the solar's nickname id: the nav
     /// map's object meshes (`CliSolarShapeName`).
     pub solar_shapes: BTreeMap<u32, Vec<u8>>,
+    /// The ships' `FCliShip` `pilot_mesh` (+0x64), the `[Simple]` archetype
+    /// by the ship archetype's nickname id, for those that name one.
+    pub ship_pilots: BTreeMap<u32, u32>,
     /// The dynamic asteroids' `FCliDynamicAsteroid::ParticleEffect`
     /// (`particle_effect`), by the archetype's nickname id, for those that
     /// name one (`bHasParticleEffect`).
@@ -619,6 +622,10 @@ impl CliArchDb {
                 && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
             {
                 db.read_solars(&mut reader);
+            } else if entry.key.eq_ignore_ascii_case(b"ships")
+                && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
+            {
+                db.read_ship_pilots(&mut reader);
             } else if entry.key.eq_ignore_ascii_case(b"asteroids")
                 && let Some(mut reader) = game_sim::data::open_ini(source, &entry.value)
             {
@@ -662,6 +669,34 @@ impl CliArchDb {
         }
     }
 
+    /// A ship file's `[Ship]` companions' `pilot_mesh` (`FCliShip::ReadUnknown`,
+    /// +0x64): set where a section names one, `inherit` taking the donor's;
+    /// a nickname an earlier section took keeps its first.
+    pub fn read_ship_pilots(&mut self, reader: &mut IniReader) {
+        while reader.read_header() {
+            if !reader.is_header(b"Ship") {
+                continue;
+            }
+            let mut nickname = 0;
+            let mut pilot = None;
+            while reader.read_value() {
+                if reader.is_value(b"nickname") {
+                    nickname = create_id(&reader.value_string());
+                } else if reader.is_value(b"inherit") {
+                    let donor = create_id(&reader.value_string());
+                    pilot = self.ship_pilots.get(&donor).copied();
+                } else if reader.is_value(b"pilot_mesh") {
+                    pilot = Some(create_id(&reader.value_string()));
+                }
+            }
+            if nickname != 0
+                && let Some(pilot) = pilot
+            {
+                self.ship_pilots.entry(nickname).or_insert(pilot);
+            }
+        }
+    }
+
     /// An asteroid file's `[DynamicAsteroid]` companions
     /// (`FCliDynamicAsteroid::ReadUnknown`): `particle_effect` sets the
     /// effect, `inherit` takes the donor's (`FCliDynamicAsteroid::Inherit`);
@@ -691,6 +726,12 @@ impl CliArchDb {
                     .or_insert(effect);
             }
         }
+    }
+
+    /// A ship archetype's `pilot_mesh`, `None` when it names none.
+    #[must_use]
+    pub fn ship_pilot(&self, nickname: u32) -> Option<u32> {
+        self.ship_pilots.get(&nickname).copied()
     }
 
     /// `CliDynamicAsteroidParticleEffect`: a dynamic asteroid's
@@ -789,6 +830,26 @@ impl CliArchDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FCliShip`'s `pilot_mesh`: set where a section names one, taken by
+    /// `inherit`, none otherwise, and the first definition of a nickname
+    /// kept.
+    #[test]
+    fn the_ships_keep_their_pilot_meshes() {
+        let mut reader = IniReader::new();
+        assert!(reader.open_memory(
+            b"[Ship]\nnickname = fighter\npilot_mesh = generic_pilot\n\
+              [Ship]\nnickname = freighter\n\
+              [Ship]\nnickname = variant\ninherit = fighter\n\
+              [Ship]\nnickname = fighter\npilot_mesh = other\n"
+        ));
+        let mut db = CliArchDb::default();
+        db.read_ship_pilots(&mut reader);
+        let pilot = create_id(b"generic_pilot");
+        assert_eq!(db.ship_pilot(create_id(b"fighter")), Some(pilot));
+        assert_eq!(db.ship_pilot(create_id(b"freighter")), None);
+        assert_eq!(db.ship_pilot(create_id(b"variant")), Some(pilot));
+    }
 
     /// `FCliDynamicAsteroid`'s `particle_effect` (neb1's
     /// `DAsteroid_badlands_small1` names `gf_blsmallasteroid`): set where a

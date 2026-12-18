@@ -734,8 +734,11 @@ as the instance value of a fading equipped object's instance
 1035 in C++ run bp1, the fighters decloaking), and hides it cloaked to 1
 (`FClientEquippedObj::Slot17c`). The space scene now does both, with the cloak
 material over a non-veilborn model, and the cloak's wrapper (`FCliCloakEquipFx`)
-plays its `cloakout_fx` and `cloakin_fx`. The pilot's copy of the value has no
-model to apply to: the port draws no ship's pilot mesh.
+plays its `cloakout_fx` and `cloakin_fx`. The pilot's copy of the value goes to
+the ship's pilot mesh, which the port draws since 2026-12-17 (stream C,
+`space_scene::make_pilot`: the companion's `pilot_mesh` at `HpPilot` less the
+mesh's `HpConnect`, drawn after a second lighting pass with `SHIPS` on and a
+near LOD, as `FClientShipGameobj::Slot188` does).
 
 D1436 (the space camera's clear colour) was removed on 2026-12-04 (stream B,
 G5.5; the ID is not reused): a camera's install takes the fog colour at its
