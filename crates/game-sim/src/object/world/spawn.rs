@@ -1724,6 +1724,21 @@ impl World {
         system: u32,
         s: &ProjectileSpawn,
     ) -> Result<ObjHandle, SpawnError> {
+        crate::pt10_range(
+            12550,
+            12570,
+            &format!(
+                "bullet owner={} arch={} pos=({:.3},{:.3},{:.3}) vel=({:.3},{:.3},{:.3})",
+                s.owner,
+                s.archetype,
+                s.position.x,
+                s.position.y,
+                s.position.z,
+                s.velocity.x,
+                s.velocity.y,
+                s.velocity.z
+            ),
+        );
         self.require_system(system)?;
         let arch = self
             .data

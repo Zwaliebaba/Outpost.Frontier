@@ -243,6 +243,15 @@ pub fn process_collisions(
 ) -> Vec<ClientMessage> {
     let mut out = Vec::new();
     for c in world.client_contacts(system) {
+        game_sim::pt10_range(
+            12560,
+            12575,
+            &format!(
+                "contact a={:?} b={:?}",
+                world.get(c.a).map(|o| (o.simple.id, o.kind, o.archetype)),
+                world.get(c.b).map(|o| (o.simple.id, o.kind, o.archetype))
+            ),
+        );
         let n = c.normal;
         let negated = Vector::new(-n.x, -n.y, -n.z);
         let sides = [
