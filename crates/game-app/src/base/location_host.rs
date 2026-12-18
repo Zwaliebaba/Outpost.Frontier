@@ -3022,6 +3022,15 @@ impl NavBarCalls for NavCalls<'_> {
 }
 
 impl ClientLocationHost<'_> {
+    /// The scene scripts' scene objects answer their reverb through the
+    /// engine's sound manager (`NeuronRuntime::Sound`), none without one.
+    pub fn bind_reverb(&mut self) {
+        let reverb = self.engine.as_deref().and_then(|e| e.scene_reverb());
+        self.sequences.pool.borrow_mut().reverb = reverb;
+    }
+}
+
+impl ClientLocationHost<'_> {
     /// `SelectRoomButton`'s `Rebuild` and `Refresh` of the bar
     /// ([`NavBar::rebuild_due`]) with the location's inputs, as its entry
     /// gives them.

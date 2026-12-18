@@ -15,8 +15,8 @@
 //! The scene object keeps its ambient colour and sets the room fog
 //! (`GfFog`, kept with the pool); a light (`SceneScript_Light`) holds an
 //! engine light in the script light registry, also kept with the pool,
-//! which the room draw reads. The scene's reverb and the particle effects
-//! are not the port's yet (divergence D1705).
+//! which the room draw reads, and answers the reverb events through the
+//! sound manager's reverb (`SetEaxPreview`, kept with the pool too).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -250,6 +250,10 @@ pub struct CameraPool {
     /// The script light registry (`G_GfLightRegistry`), which the LIGHT
     /// entities' lights fill; kept with the pool as the fog is.
     pub lights: GfLightRegistry,
+    /// The sound manager's reverb (`NeuronRuntime::Sound`'s
+    /// `SetEaxPreview` and `GetEaxPreview`), which a SCENE's reverb
+    /// control sets and reads; none without a sound manager.
+    pub reverb: Option<Rc<neuron_client::engine::sound::SharedReverb>>,
 }
 
 impl Default for CameraPool {
@@ -264,6 +268,7 @@ impl Default for CameraPool {
             writes: Vec::new(),
             fog: GfFog::default(),
             lights: GfLightRegistry::default(),
+            reverb: None,
         }
     }
 }
@@ -2004,7 +2009,7 @@ impl EntityControls for Controls {
             entity::COMPOUND => interface::GEO | interface::COMPOUND,
             entity::SOUND => interface::GEO | interface::SOUND,
             entity::DEFORMABLE => interface::GEO | interface::COMPOUND | interface::IK,
-            entity::SCENE => interface::FOG,
+            entity::SCENE => interface::FOG | interface::REVERB,
             entity::LIGHT => interface::GEO | interface::D3D_LIGHT,
             entity::PSYS => interface::GEO | interface::PSYS,
             _ => 0,
@@ -2081,6 +2086,29 @@ impl EntityControls for Controls {
     }
     fn fog_get_packed(&mut self, out: &mut [u32; 8]) {
         self.with(|_, pool| pool.fog.get_packed(out));
+    }
+
+    // `SceneScript_Scene`'s `IReverbControl`: with the sound manager, its
+    // `SetEaxPreview` and `GetEaxPreview`; without it nothing is set and
+    // the outputs are left as they are.
+    fn set_reverb(&mut self, environment: u32, volume: f32, decay: f32, damping: f32) {
+        self.with(|_, pool| {
+            if let Some(reverb) = &pool.reverb {
+                neuron_client::engine::sound::SceneReverb(Rc::clone(reverb)).set_reverb(
+                    environment,
+                    volume,
+                    decay,
+                    damping,
+                );
+            }
+        });
+    }
+    fn get_reverb(&mut self, out: &mut [u32; 4]) {
+        self.with(|_, pool| {
+            if let Some(reverb) = &pool.reverb {
+                neuron_client::engine::sound::SceneReverb(Rc::clone(reverb)).get_reverb(out);
+            }
+        });
     }
 
     // `SceneScript_Psys`'s `IPSysControl` (`gf_scenescript_psys.cpp`): the
@@ -2620,6 +2648,56 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A SCENE answers the reverb control through the sound manager's
+    /// reverb (`FSceneScript_Scene::SetReverb`, `GetReverb`): the set
+    /// values clamped and stored and marked for the device, the four words
+    /// read back; without a sound manager nothing is set and the outputs
+    /// are left alone.
+    #[test]
+    fn a_scene_sets_and_reads_the_sound_manager_s_reverb() {
+        use neuron_client::audio::reverb::{EaxPreview, EaxState};
+        use neuron_client::engine::sound::SharedReverb;
+        let scene = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Scene".to_vec()),
+            entity_type: entity::SCENE,
+            reference: false,
+            kind: ComponentKind::Scene { ambient: [0.0; 3] },
+        }));
+        let pool: SharedPool = Rc::default();
+        let mut controls = Controls {
+            component: scene,
+            pool: pool.clone(),
+            spawned: None,
+        };
+        assert_ne!(controls.interfaces() & interface::REVERB, 0);
+        let mut out = [7; 4];
+        controls.set_reverb(3, 0.5, 2.0, 1.0);
+        controls.get_reverb(&mut out);
+        assert_eq!(out, [7; 4], "no sound manager: nothing set or read");
+        let reverb = Rc::new(SharedReverb {
+            state: RefCell::new(EaxState {
+                preview: EaxPreview {
+                    environment: 0,
+                    volume: 0.0,
+                    decay_time: 1.0,
+                    damping: 1.0,
+                },
+                device: true,
+            }),
+            dirty: std::cell::Cell::new(false),
+        });
+        pool.borrow_mut().reverb = Some(reverb.clone());
+        controls.set_reverb(3, 1.5, 2.0, 0.25);
+        assert!(reverb.dirty.get(), "the device takes the new reverb");
+        controls.get_reverb(&mut out);
+        assert_eq!(
+            out,
+            [3, 1.0f32.to_bits(), 2.0f32.to_bits(), 0.25f32.to_bits()],
+            "the volume clamped to 1"
+        );
+    }
 
     #[test]
     fn the_pool_activates_by_priority_and_hands_over_on_free() {
