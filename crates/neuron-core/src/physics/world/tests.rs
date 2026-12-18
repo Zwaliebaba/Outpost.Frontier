@@ -946,3 +946,34 @@ fn a_body_beamed_into_another_takes_no_impact() {
         "the moving pair still collides"
     );
 }
+
+/// `PhySys_GetBodyRadius`: an attached phantom widens the core's radius
+/// but not the body's own, a polygon's surface radius about its mass
+/// centre (a guided munition's proximity fuse, PT48).
+#[test]
+fn a_phantom_widens_the_core_not_the_body() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let crate_body = world.create_body(BodyDesc {
+        user_key: 7,
+        geometry: Geometry::cuboid(Vector::new(-1.0, -1.0, -1.0), Vector::new(1.0, 1.0, 1.0)),
+        parms: parms(10.0, b"7"),
+        position: Vector::ZERO,
+        orientation: Matrix::IDENTITY,
+        pin_mass_center: false,
+    });
+    let own = world.body_radius(crate_body).unwrap();
+    assert!((own - 3.0f32.sqrt()).abs() < 1e-4, "{own}");
+    assert_eq!(world.core(crate_body).unwrap().upper_limit_radius, own);
+    assert!(!world.has_attached_phantom(crate_body));
+    let fuse = world.create_phantom(PhantomDesc {
+        geometry: Geometry::ball(4.0),
+        position: Vector::ZERO,
+        orientation: Matrix::IDENTITY,
+        name: Vec::new(),
+        listener: true,
+    });
+    assert!(world.attach_phantom(fuse, crate_body, Vector::ZERO));
+    assert!(world.has_attached_phantom(crate_body));
+    assert_eq!(world.core(crate_body).unwrap().upper_limit_radius, 4.0);
+    assert_eq!(world.body_radius(crate_body), Some(own));
+}

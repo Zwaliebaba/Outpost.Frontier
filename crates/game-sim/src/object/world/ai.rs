@@ -156,8 +156,8 @@ impl World {
         i32::from_ne_bytes(rank.to_ne_bytes())
     }
 
-    /// `PhySys::GetRadiusR(Object, false)` for a body without phantoms:
-    /// the core's radius and `PhySys::GetCenterOfMass` (the surface's mass
+    /// `PhySys::GetRadiusR(Object, false)`: the core's radius, or with a
+    /// phantom attached the body's own (`PhySys_GetBodyRadius`), and `PhySys::GetCenterOfMass` (the surface's mass
     /// centre through the body's object frame now, with the reference's
     /// roundings); the object's sphere without a body.
     pub(crate) fn physical_sphere(&self, h: ObjHandle) -> (f32, Vector) {
@@ -171,6 +171,14 @@ impl World {
             return self.body_sphere(h);
         };
         let center = super::turret::physics_center_of_mass(&m, t, o.physical.mass_center);
+        // With a phantom attached (a guided munition's proximity fuse) the
+        // body's own radius, not the core's, which the phantom widened
+        // (`PhySys_GetRadius`, mode 0).
+        if w.has_attached_phantom(body)
+            && let Some(radius) = w.body_radius(body)
+        {
+            return (radius, center);
+        }
         (core.upper_limit_radius, center)
     }
 

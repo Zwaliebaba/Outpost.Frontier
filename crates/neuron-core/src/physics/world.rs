@@ -631,6 +631,39 @@ impl PhysicsWorld {
         self.core_of(h)
     }
 
+    /// Whether a phantom is attached to the body (`CObject::Phantoms`
+    /// not empty, `PhySys::AttachPhantom`).
+    #[must_use]
+    pub fn has_attached_phantom(&self, h: BodyHandle) -> bool {
+        self.phantoms.indices().into_iter().any(|p| {
+            self.phantoms
+                .get(p)
+                .is_some_and(|ph| ph.attached == Some(h))
+        })
+    }
+
+    /// `PhySys_GetBodyRadius` (`common_physys_query.cpp`): the body's own
+    /// radius, without what its core gathered from attached bodies or
+    /// phantoms. A polygon's is its surface's radius about the surface's
+    /// mass centre; a ball's the length of its core shift
+    /// (`shift_core_f_object`). IVP's extra radius is 0 for every body the
+    /// game makes. `None` for an unknown handle.
+    #[must_use]
+    pub fn body_radius(&self, h: BodyHandle) -> Option<f32> {
+        let body = self.bodies.get(h.0)?;
+        Some(match body.geometry.kind {
+            crate::physics::shape::GeometryKind::Polygon => {
+                body.geometry
+                    .radius_and_deviation(body.geometry.mass_center)
+                    .0
+            }
+            _ => {
+                let [x, y, z] = body.shift_core_f_object.map(f64::from);
+                ((x * x + y * y) + z * z).sqrt() as f32
+            }
+        })
+    }
+
     /// `BuildIVP_Real` / `BuildIVP_Sphere` and IVP's object construction
     /// (`ivp_real_object.cpp:2370-2540`): a new core at rest, frozen until
     /// something wakes it.
