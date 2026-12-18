@@ -6439,6 +6439,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         .push(crate::oracle::environment::debris_life_line(frame, note));
                 }
             }
+            // The `physmerge` records of this frame's core merges (PT48);
+            // the physics keeps them only while the script asks.
+            if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut())
+            {
+                let merges = session
+                    .world()
+                    .take_merge_notes(run.script.watching_merges());
+                if run.script.records_merges() {
+                    let frame = run.script.frame();
+                    for (sides, note) in &merges {
+                        run.layout.push(crate::oracle::environment::phys_merge_line(
+                            frame, sides, note,
+                        ));
+                    }
+                }
+            }
             // The port-only `shatter` records of this frame's shatters.
             let shatters = std::mem::take(&mut app.destruction.shatter_notes);
             if let Some(run) = core.oracle.as_mut() {

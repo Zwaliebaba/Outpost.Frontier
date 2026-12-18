@@ -497,6 +497,26 @@ fn rays_do_not_hit_the_body_they_start_in() {
 }
 
 #[test]
+fn a_merge_is_noted_only_while_notes_are_on() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let parent = ball(&mut world, 1, 2.0, Vector::ZERO);
+    let child = ball(&mut world, 2, 0.5, Vector::new(0.0, 3.0, 0.0));
+    let other = ball(&mut world, 3, 0.5, Vector::new(0.0, -9.0, 0.0));
+    world.attach(parent, other);
+    assert!(world.take_merge_notes().is_empty(), "notes off");
+    world.set_merge_notes(true);
+    world.attach(parent, child);
+    let notes = world.take_merge_notes();
+    assert_eq!(notes.len(), 1);
+    let n = &notes[0];
+    assert_eq!((n.host_key, n.object_key), (1, 2));
+    assert_eq!((n.host_objects, n.old_objects), (2, 1));
+    assert_eq!(n.distance, 3.0);
+    assert_eq!(n.after, n.before.max(n.distance + n.old_limit));
+    assert!(world.take_merge_notes().is_empty());
+}
+
+#[test]
 fn attach_and_detach_rebuild_the_compound() {
     let mut world = PhysicsWorld::new(1, &constants());
     let mut random = IvpRandom::default();

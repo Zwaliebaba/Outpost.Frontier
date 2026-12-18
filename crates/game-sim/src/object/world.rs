@@ -1463,6 +1463,41 @@ impl World {
     /// physics records its units' PSIs, and the notes since the last call
     /// come back with their bodies' object ids (0 for a key with no
     /// object), system by system; off, none.
+    /// The core merges the physics made since the last call (PT48's
+    /// `physmerge`), each body as its object's class, id (a simple's, else
+    /// 0) and archetype; the physics keeps them only while `on`.
+    pub fn take_merge_notes(
+        &mut self,
+        on: bool,
+    ) -> Vec<([MergeSide; 2], neuron_core::physics::MergeNote)> {
+        let mut notes = Vec::new();
+        for (_, w) in self.physics.worlds_mut() {
+            w.set_merge_notes(on);
+            notes.extend(w.take_merge_notes());
+        }
+        let side = |key: u64| {
+            self.get(ObjHandle::from_key(key)).map_or(
+                MergeSide {
+                    class: -1,
+                    id: 0,
+                    archetype: 0,
+                },
+                |o| {
+                    let class = o.kind.class();
+                    MergeSide {
+                        class: i32::try_from(class).unwrap_or(-1),
+                        id: if class & 3 == 3 { o.simple.id } else { 0 },
+                        archetype: o.archetype,
+                    }
+                },
+            )
+        };
+        notes
+            .into_iter()
+            .map(|n| ([side(n.host_key), side(n.object_key)], n))
+            .collect()
+    }
+
     pub fn take_psi_notes(
         &mut self,
         on: bool,
@@ -1527,4 +1562,12 @@ impl World {
     pub(crate) fn always_update(&self) -> &[ObjHandle] {
         &self.always_update
     }
+}
+
+/// A body of a core merge as the `physmerge` record names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MergeSide {
+    pub class: i32,
+    pub id: u32,
+    pub archetype: u32,
 }

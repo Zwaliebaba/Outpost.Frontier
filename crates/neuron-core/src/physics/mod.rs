@@ -60,7 +60,7 @@ pub use systems::{PhysicsSystems, StepMode};
 pub use world::step::{BeamQuery, PhantomDesc};
 pub use world::{
     BodyDesc, BodyHandle, CONTROLLER_PRIORITY, ControllerContext, ControllerHandle, ControllerHost,
-    CreateParms, DetachParms, NoControllers, PhantomEvent, PhantomHandle, PhysicsWorld,
+    CreateParms, DetachParms, MergeNote, NoControllers, PhantomEvent, PhantomHandle, PhysicsWorld,
     PsiUnitNote, RayHit,
 };
 

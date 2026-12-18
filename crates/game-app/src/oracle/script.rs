@@ -398,6 +398,9 @@ pub struct OracleScript {
     /// The first and last frame whose physics the `psiunit` records cover
     /// (PT10), `(0, 0)` for none.
     psi_frames: (u32, u32),
+    /// The first and last frame (absolute) whose core merges the
+    /// `physmerge` records cover (PT48), `(0, 0)` for none.
+    merge_frames: (u32, u32),
     /// The simulation units' PSIs the previous frame's physics ran
     /// ([`Self::set_psi_units`]).
     psi_units: Vec<PsiUnit>,
@@ -606,6 +609,7 @@ impl OracleScript {
             ship_views: Vec::new(),
             debris_until: 0,
             psi_frames: (0, 0),
+            merge_frames: (0, 0),
             psi_units: Vec::new(),
             debris_views: Vec::new(),
             ai: Vec::new(),
@@ -837,6 +841,20 @@ impl OracleScript {
                 .uint("ivp_seed", v.ivp_seed);
             self.ai.push(j.finish());
         }
+    }
+
+    /// Whether the physics keeps its core merges: up to the last
+    /// `physmerge` frame.
+    #[must_use]
+    pub fn watching_merges(&self) -> bool {
+        self.merge_frames.1 != 0 && self.frame <= self.merge_frames.1
+    }
+
+    /// Whether this frame's core merges are written (`physmerge`).
+    #[must_use]
+    pub fn records_merges(&self) -> bool {
+        let (from, until) = self.merge_frames;
+        until != 0 && self.frame >= from && self.frame <= until
     }
 
     /// Whether the coming frame's start records the kind-10 objects.
@@ -1260,6 +1278,16 @@ impl OracleScript {
                 self.debris_until = self.frame.wrapping_add(frames);
             }
             // PT10: the simulation units' PSIs of the next `frames` frames.
+            "physmerge" => {
+                let usage = "usage: physmerge <from> <until>";
+                let (from, until) = rest.split_once(' ').ok_or(usage)?;
+                let from = parse_unsigned(from).ok_or(usage)?;
+                let until = parse_unsigned(until).ok_or(usage)?;
+                if until < from {
+                    return Err(usage.into());
+                }
+                self.merge_frames = (from, until);
+            }
             "psitrace" => {
                 let frames = parse_unsigned(rest).ok_or("usage: psitrace <frames>")?;
                 self.psi_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
@@ -1517,6 +1545,44 @@ mod tests {
         );
         assert!(!s.ai()[1].contains("ipos"), "no instance: {}", s.ai()[1]);
         assert!(!s.watching_debris());
+    }
+
+    /// PT48: `physmerge <from> <until>` keeps the core merges up to its
+    /// last frame and writes those of its frames, absolute.
+    #[test]
+    fn physmerge_covers_its_absolute_frames() {
+        let mut s = OracleScript::start(
+            "physmerge 2 3
+wait 100
+",
+            "t.txt",
+            "out",
+        );
+        let mut host = Host::default();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            s.frame_tick(&mut host);
+            seen.push((s.frame(), s.watching_merges(), s.records_merges()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (1, true, false),
+                (2, true, true),
+                (3, true, true),
+                (4, false, false),
+                (5, false, false)
+            ]
+        );
+        let mut bad = OracleScript::start(
+            "physmerge 5 4
+wait 10
+",
+            "t.txt",
+            "out",
+        );
+        bad.frame_tick(&mut host);
+        assert!(!bad.watching_merges());
     }
 
     /// PT10: `psitrace <frames>` records each simulation unit's PSI of the

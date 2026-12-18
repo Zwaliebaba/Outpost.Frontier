@@ -373,6 +373,9 @@ pub struct PhysicsWorld {
     /// The oracle's `psiunit` notes (PT10), while
     /// [`PhysicsWorld::set_psi_notes`] has them on.
     psi_notes: Option<Vec<PsiUnitNote>>,
+    /// The core merges since the oracle last took them, while
+    /// [`PhysicsWorld::set_merge_notes`] has them on (PT48).
+    merge_notes: Option<Vec<MergeNote>>,
 }
 
 /// One simulation unit's PSI as the oracle's `psiunit` record reads it
@@ -393,6 +396,25 @@ pub struct PsiUnitNote {
     pub last_long_motion: [f32; 2],
     pub now: [f32; 2],
     pub pos: [f32; 3],
+}
+
+/// A core merge (`World::attach`, `IVP_Merge_Object_Into_Core`) as the
+/// oracle's `physmerge` record (PT48) reads it: the two bodies' user keys,
+/// the objects in each core before the merge, the cores' positions
+/// extrapolated to now, the distance, the old core's limit and the host
+/// core's limit before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeNote {
+    pub host_key: u64,
+    pub object_key: u64,
+    pub host_objects: usize,
+    pub old_objects: usize,
+    pub host_pos: [f32; 3],
+    pub object_pos: [f32; 3],
+    pub distance: f32,
+    pub old_limit: f32,
+    pub before: f32,
+    pub after: f32,
 }
 
 /// A unit's core at the start and at the end of its PSI, and for a
@@ -458,6 +480,7 @@ impl PhysicsWorld {
             unit_trace: None,
             unit_core_trace: Vec::new(),
             psi_notes: None,
+            merge_notes: None,
         }
     }
 
@@ -472,6 +495,23 @@ impl PhysicsWorld {
     }
 
     /// The `psiunit` notes since the last call, in the order the units ran.
+    /// Starts (or stops) keeping the core merges ([`MergeNote`]).
+    pub fn set_merge_notes(&mut self, on: bool) {
+        match (on, self.merge_notes.is_some()) {
+            (true, false) => self.merge_notes = Some(Vec::new()),
+            (false, _) => self.merge_notes = None,
+            _ => {}
+        }
+    }
+
+    /// The core merges kept since the last call.
+    pub fn take_merge_notes(&mut self) -> Vec<MergeNote> {
+        self.merge_notes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     pub fn take_psi_notes(&mut self) -> Vec<PsiUnitNote> {
         self.psi_notes
             .as_mut()
@@ -1450,6 +1490,9 @@ impl PhysicsWorld {
         let distance = r(((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt());
         let (old_ulr, old_msd) = (old.core.upper_limit_radius, old.core.max_surface_deviation);
         let host_frozen = host.core.is_frozen();
+        let counts = (host.objects.len(), old.objects.len());
+        let before = host.core.upper_limit_radius;
+        let keys = (pb.user_key, cb.user_key);
         self.remove_object_from_core(old_core, child);
         self.moving.retain(|m| *m != child);
         let Some(host) = self.cores.get_mut(host_core) else {
@@ -1462,6 +1505,20 @@ impl PhysicsWorld {
         let limit = e(distance) + e(old_msd);
         if limit > e(host.core.max_surface_deviation) {
             host.core.max_surface_deviation = r(limit);
+        }
+        if let Some(notes) = self.merge_notes.as_mut() {
+            notes.push(MergeNote {
+                host_key: keys.0,
+                object_key: keys.1,
+                host_objects: counts.0,
+                old_objects: counts.1,
+                host_pos: a,
+                object_pos: b,
+                distance,
+                old_limit: old_ulr,
+                before,
+                after: host.core.upper_limit_radius,
+            });
         }
         host.objects.push(child);
         let core_m = host.core.calc_interpolated_transform(now);

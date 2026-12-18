@@ -776,6 +776,41 @@ pub fn debris_life_line(frame: u32, note: &crate::destruction::DebrisLifeNote) -
     j.finish()
 }
 
+/// `OracleCoreMerge`'s `physmerge` record (PT48) of a core merge: for the
+/// host and the merged body its object's class, id (a simple's, else 0),
+/// archetype, the objects in its core and the core's extrapolated position;
+/// then the distance, the old core's limit and the host's before and after.
+#[must_use]
+pub fn phys_merge_line(
+    frame: u32,
+    sides: &[game_sim::object::world::MergeSide; 2],
+    note: &neuron_core::physics::MergeNote,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame).str("rec", "physmerge");
+    let keys = [
+        ["hclass", "hid", "harch", "hcount", "hpos"],
+        ["oclass", "oid", "oarch", "ocount", "opos"],
+    ];
+    let counts = [note.host_objects, note.old_objects];
+    let positions = [note.host_pos, note.object_pos];
+    for side in 0..2 {
+        j.int(keys[side][0], sides[side].class)
+            .uint(keys[side][1], sides[side].id)
+            .uint(keys[side][2], sides[side].archetype)
+            .int(
+                keys[side][3],
+                i32::try_from(counts[side]).unwrap_or(i32::MAX),
+            )
+            .float_array(keys[side][4], &positions[side]);
+    }
+    j.float("distance", note.distance)
+        .float("oldlimit", note.old_limit)
+        .float("before", note.before)
+        .float("after", note.after);
+    j.finish()
+}
+
 /// The `shatter` record of an `Action_Explode::Shatter`: the owner's id,
 /// the pieces collected and, port-only, its items connected as it began
 /// and the pieces with a radius above 0; then each piece's instance name,
