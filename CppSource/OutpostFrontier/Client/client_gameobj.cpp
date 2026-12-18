@@ -296,28 +296,33 @@ FClientGameobj::FClientGameobj(EClientGameobjKind Kind)
 namespace
 {
     // TEMP trace (objfree, PT48 side observation: ship 25 in o1): the client objects released
-    // (destructor) or finished (Slot15c) in f12945..f12965, with their id and kind.
-    void OracleTempObjFree(FClientGameobj const* Go, char const* Caller, int Kind, unsigned Id)
+    // (destructor) or finished (Slot15c) in f12945..f12965. The window is tested first; the
+    // id is read only in Slot15c, where the object is whole (a destructor gives its pointer).
+    bool OracleTempObjFreeWindow()
     {
         if (!OracleModeActive())
-            return;
+            return false;
         unsigned const Frame = OracleFrameNumber();
-        if (Frame < 12945u || Frame > 12965u)
-            return;
+        return Frame >= 12945u && Frame <= 12965u;
+    }
+
+    void OracleTempObjFree(void const* Self, char const* Caller, int Kind, unsigned Id)
+    {
         FOracleJson J;
-        J.Uint("frame", Frame);
+        J.Uint("frame", OracleFrameNumber());
         J.Str("rec", "objfree");
         J.Str("caller", Caller);
         J.Uint("id", Id);
         J.Int("kind", Kind);
-        J.Bool("object", Go->GetObject() != nullptr);
+        J.Uint("ptr", static_cast<unsigned>(reinterpret_cast<uintptr_t>(Self)));
         OracleWriteRecord(kOracleLayout, J.Finish());
     }
 }
 
 FClientGameobj::~FClientGameobj()
 {
-    OracleTempObjFree(this, "dtor", ManagerKind, GetObject() != nullptr ? get_id() : 0u); // TEMP
+    if (OracleTempObjFreeWindow()) // TEMP
+        OracleTempObjFree(this, "dtor", ManagerKind, 0u);
     // (this = the CBase sub-object; the offsets below are the gameobj's).
     // the routine on the font string.
     FontStringClearContents(&Field_0x48);
@@ -398,8 +403,9 @@ bool FClientGameobj::Slot158() const
 
 void FClientGameobj::Slot15c(bool bValue)
 {
-    OracleTempObjFree(this, bValue ? "slot15c" : "slot15c0", ManagerKind,
-                      GetObject() != nullptr ? get_id() : 0u); // TEMP
+    if (OracleTempObjFreeWindow()) // TEMP
+        OracleTempObjFree(this, bValue ? "slot15c" : "slot15c0", ManagerKind,
+                          GetObject() != nullptr ? get_id() : 0u);
     // bit 0 = the argument; then the object's collisions go off whatever the
     // argument was (the tail JMP pushes 0 over it, 0x00539c2c).
     Flags = static_cast<unsigned char>((Flags & ~1u) | (static_cast<unsigned>(bValue) & 1u));
