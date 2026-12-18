@@ -5612,7 +5612,27 @@ impl Widget for NnInventory {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// `~NnInventory`: a dealer still attached is unlinked and deleted with
+    /// its subtree, and the NavBar's dealer tab comes back
+    /// (`NavBarShowDealerTab`); then the bar's panel 0x66 gets its origin
+    /// back, `{0, 0x3d9ba5e3, 0xbfa4dd2f}`; then `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(dealer) = self.dealer.take() {
+            if ui.contains(dealer) {
+                ui.reparent(dealer, None);
+                ui.delete_tree(dealer);
+            }
+            crate::base::nav_services::show_dealer_tab(ui);
+        }
+        super::main_button::set_panel_origin(
+            ui,
+            PANEL_ID,
+            Vector::new(
+                0.0,
+                f32::from_bits(0x3d9b_a5e3),
+                f32::from_bits(0xbfa4_dd2f),
+            ),
+        );
         base::on_delete(ui, id, &mut self.control);
     }
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
@@ -6297,7 +6317,8 @@ mod tests {
             ui.update_all(1.0 / 30.0);
         }
         assert!(!ui.contains(inventory), "the inventory closed");
-        assert!(ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0));
+        assert!(!ui.contains(dealer), "the dealer deleted with it");
+        assert_eq!(ui.find_by_name(DEALER), None);
     }
 
     /// A filter's own click (`ButtonControl::Activate` telling the window
