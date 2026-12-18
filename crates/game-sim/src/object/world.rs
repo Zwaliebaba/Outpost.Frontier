@@ -423,6 +423,9 @@ pub struct World {
     hand_over: std::collections::BTreeSet<ObjHandle>,
     /// The reaps' hand-overs not yet taken ([`World::take_handed_over`]).
     handed_over: Vec<(ObjHandle, ObjHandle)>,
+    /// The held objects to free after the frame's physics
+    /// ([`World::release_held_after_physics`]).
+    release_queue: Vec<ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
     /// The requests the AI made of the server since they were last handed
@@ -563,6 +566,7 @@ impl World {
             always_update: Vec::new(),
             hand_over: std::collections::BTreeSet::new(),
             handed_over: Vec::new(),
+            release_queue: Vec::new(),
             held: BTreeMap::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -1093,6 +1097,47 @@ impl World {
         true
     }
 
+    /// The client lets go of a held object in its delivery, before the
+    /// frame's step (`Slot15c(true)` marks the game object, whose
+    /// `ClientObjDb_Reap` at the frame's end deletes it): the object stays,
+    /// with its body in that frame's physics, and is freed once the frame's
+    /// physics have run ([`World::release_queued_held`]). An object still
+    /// to be handed over (its destroy reached the client before the reap,
+    /// [`World::hold_for_client`]) is handed over all the same and freed
+    /// then too. False for a handle neither held nor to be handed over.
+    pub fn release_held_after_physics(&mut self, h: ObjHandle) -> bool {
+        if !self.hand_over.contains(&h) && !self.held.values().any(|held| *held == h) {
+            return false;
+        }
+        if !self.release_queue.contains(&h) {
+            self.release_queue.push(h);
+        }
+        true
+    }
+
+    /// The releases [`World::release_held_after_physics`] queued for objects
+    /// of `system`, after that system's physics (single player's client
+    /// frame); the others wait for their system's. A queued object no reap
+    /// handed over is let go of as the client's `done` does: the next reap
+    /// frees it.
+    pub fn release_queued_held(&mut self, system: u32) {
+        let queue = std::mem::take(&mut self.release_queue);
+        for h in queue {
+            let in_system = self
+                .objects
+                .get(h)
+                .is_none_or(|o| o.physical.system == system);
+            if !in_system {
+                self.release_queue.push(h);
+            } else if !self.release_held(h) {
+                self.cancel_hand_over(h);
+                if self.get(h).is_some() {
+                    self.destroy(h, 0);
+                }
+            }
+        }
+    }
+
     /// The reap's hand-over (O64): the object leaves the server as
     /// [`World::remove_now`] takes it out (its id, controllers, phantom,
     /// ambient, lists and behaviour manager), but its body and instance tree
@@ -1141,6 +1186,11 @@ impl World {
         if let Some(world) = self.physics.world_mut(system) {
             for b in body.into_iter().chain(parts) {
                 world.set_user_key(b, new.to_key());
+            }
+        }
+        for queued in &mut self.release_queue {
+            if *queued == h {
+                *queued = new;
             }
         }
         self.held.insert(id, new);
