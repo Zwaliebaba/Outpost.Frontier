@@ -822,7 +822,9 @@ wait 300
 tree space-900
 wait 7
 scene pt34-11970
-wait 130
+wait 13
+psitrace 16
+wait 117
 scene pt34-12100
 wait 32
 shipview 33 25
