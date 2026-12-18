@@ -837,7 +837,8 @@ fn the_ship_rows_come_from_the_players_equipment() {
     ];
     let mut inventory = crate::neuronet::inventory::InventoryInput::default();
     super::fill_ship_rows(&mut inventory, &data, &records, None);
-    let got: Vec<(u16, u32, i32, bool, Option<Vec<u8>>)> = inventory
+    type Row = (u16, u32, i32, bool, Option<Vec<u8>>);
+    let got: Vec<Row> = inventory
         .loadout
         .iter()
         .map(|r| {
