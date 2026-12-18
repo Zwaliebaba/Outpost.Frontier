@@ -1082,6 +1082,12 @@ fn band_frame(
             }
         }
     }
+    // `DrawScene` walks the far helpers only outside a field's core
+    // (`G_FieldEnclosure != 2`): inside one the band is neither recorded
+    // nor drawn (neb1, from f220).
+    if app.fields.enclosure == 2 {
+        return;
+    }
     // The `band` record as the reference's draw writes it, in its far-piece
     // walk (`EnqueueAsteroidFarHelpers`: `[EFFECTS]` and `ASTEROID_EXT`),
     // for the field's own band.
@@ -3653,6 +3659,71 @@ mod tests {
         app.asteroid_options.dynamic = true;
         sweep_dynamic_rocks(&mut app, &fields, &mut fx);
         assert_eq!(flags(&app), [1, 0, 0]);
+    }
+
+    /// `DrawScene` walks the far helpers only outside a field's core
+    /// (`G_FieldEnclosure != 2`): a field's band is recorded there and not
+    /// inside one (neb1, where the port wrote 12 `band` rows and the C++
+    /// none, run 50131435075).
+    #[test]
+    fn a_band_is_recorded_only_outside_a_fields_core() {
+        struct NoModels;
+        impl crate::space_scene::SceneModels for NoModels {
+            fn create_model(&mut self, _: &[u8]) -> Option<usize> {
+                None
+            }
+            fn model_extent(&mut self, _: usize) -> (f32, neuron_core::math::Vector) {
+                (0.0, neuron_core::math::Vector::ZERO)
+            }
+            fn place_model(&mut self, _: usize, _: &neuron_core::math::Transform) {}
+            fn set_model_visible(&mut self, _: usize, _: bool) {}
+            fn destroy_model(&mut self, _: usize) {}
+            fn set_starspheres(&mut self, _: &[usize]) {}
+            fn set_model_lighting(
+                &mut self,
+                _: usize,
+                _: Option<neuron_client::engine::light::ModelLighting>,
+            ) {
+            }
+        }
+        let band = crate::environment::asteroid_field::Band {
+            render_parts: 2,
+            height: 100.0,
+            ..crate::environment::asteroid_field::Band::default()
+        };
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Ellipsoid;
+        zone.size = neuron_core::math::Vector::new(1000.0, 500.0, 1000.0);
+        let mut field = crate::environment::billboards::ClientAsteroidField {
+            path: b"f.ini".to_vec(),
+            zone: 4,
+            file: crate::environment::asteroid_field::AsteroidFieldFile::default(),
+            billboards: None,
+            exclusion: None,
+            exclusion_timer: 0.0,
+            dynamic: Vec::new(),
+            band: Some(crate::environment::band::BandRing::build(
+                &band, [1.0; 3], [1.0; 3], [0; 3], &zone,
+            )),
+            exclusion_bands: Vec::new(),
+            band_zone: None,
+        };
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.effects.band_notes = Some(Vec::new());
+        app.fields.enclosure = 2;
+        band_frame(&mut app, &mut field, &mut NoModels, [0.0; 3], 0.0);
+        assert_eq!(
+            app.effects.band_notes.as_ref().map(Vec::len),
+            Some(0),
+            "inside the core"
+        );
+        app.fields.enclosure = 1;
+        band_frame(&mut app, &mut field, &mut NoModels, [0.0; 3], 0.0);
+        assert_eq!(
+            app.effects.band_notes.as_ref().map(Vec::len),
+            Some(1),
+            "outside it"
+        );
     }
 
     /// D1436: a camera's install takes the fog colour at its position as

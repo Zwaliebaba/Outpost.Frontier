@@ -668,6 +668,11 @@ pub struct SceneDeformHost {
     /// through its scripts' `AdvanceTime` and the room's update), not the
     /// engine's frame.
     pub characters: BTreeSet<usize>,
+    /// The bodies an interface control draws in its own pass (the comm's
+    /// talking head, `FCommChannel::DrawPortrait`), which the frame's
+    /// deformable pass leaves out (port-only: the reference's bodies are
+    /// drawn only by their owners' calls).
+    pub ui_bodies: BTreeSet<usize>,
     current: Option<usize>,
     /// `rand()`'s state: the Microsoft C run time's linear congruential
     /// generator, its own and seeded with 1 (D456).
@@ -691,6 +696,7 @@ impl SceneDeformHost {
             scripts: Vec::new(),
             names: Names::default(),
             characters: BTreeSet::new(),
+            ui_bodies: BTreeSet::new(),
             current: None,
             seed: 1,
         }
