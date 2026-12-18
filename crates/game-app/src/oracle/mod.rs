@@ -474,6 +474,16 @@ impl script::OracleHost for ClientHost<'_> {
             Err("post failed".into())
         }
     }
+    fn prompt_modal(&mut self) -> bool {
+        self.ui
+            .as_deref()
+            .is_some_and(crate::neuronet::prompt::modal_running)
+    }
+    fn after_line(&mut self) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            crate::neuronet::prompt::close_answered(ui);
+        }
+    }
     fn click(&mut self, spec: &str) -> Result<String, String> {
         let answer = match self.ui.as_deref_mut() {
             Some(ui) => tree::click(ui, spec),
