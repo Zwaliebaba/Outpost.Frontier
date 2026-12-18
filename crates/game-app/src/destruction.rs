@@ -432,6 +432,18 @@ impl Destruction {
         at: Vector,
         cx: &mut DestructionCx<'_>,
     ) {
+        game_sim::pt10_range(
+            14000,
+            14400,
+            &format!(
+                "explode_piece {:?} obj_arch={} explosion={arch} at=({:.1},{:.1},{:.1})",
+                piece.handle,
+                cx.world.get(piece.handle).map_or(0, |o| o.archetype),
+                at.x,
+                at.y,
+                at.z
+            ),
+        );
         let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
             done(cx.world, cx.objects, Some(piece.key), piece.handle);
             return;
@@ -458,6 +470,17 @@ impl Destruction {
         outcome: ExplodeOutcome,
         cx: &mut DestructionCx<'_>,
     ) {
+        if !outcome.debris.is_empty() {
+            game_sim::pt10_range(
+                14000,
+                14400,
+                &format!(
+                    "explosion of {:?} makes {} debris",
+                    running.action.owner,
+                    outcome.debris.len()
+                ),
+            );
+        }
         self.debris.extend(outcome.debris);
         self.shatter_notes.extend(outcome.shatter_note);
         if outcome.finish_owner {

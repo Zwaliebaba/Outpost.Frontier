@@ -49,3 +49,11 @@ pub fn pt10_window(what: &str) {
         println!("pt10-obj frame={frame} {what}");
     }
 }
+
+/// TEMP (PT48 o1): prints `what` for frames `lo..=hi`.
+pub fn pt10_range(lo: u32, hi: u32, what: &str) {
+    let frame = PT10_FRAME.load(core::sync::atomic::Ordering::Relaxed);
+    if (lo..=hi).contains(&frame) {
+        println!("pt10-obj frame={frame} {what}");
+    }
+}
