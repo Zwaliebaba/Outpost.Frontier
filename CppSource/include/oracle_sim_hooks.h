@@ -26,6 +26,7 @@
 //                               (OnSimUnitPsi)
 //   IVP/ivp_physics/ivp_core.cpp IVP_Core::push_core_linear / _angular_ws / _angular_cs
 //                               (OnCorePush)
+//   IVP/ivp_physics/ivp_real_object.cpp IVP_Merge_Object_Into_Core (OnCoreMerge, PT48)
 //
 // The definitions and the readers below are in Common/oracle_sim_hooks.cpp.
 
@@ -210,6 +211,14 @@ struct FOracleSimHooks
                                        int Depth);
     // The deliveries in progress (FOracleSimDeliverScope).
     int DeliverDepth;
+    // PT48 (physmerge): IVP_Merge_Object_Into_Core after the host core's limit is grown, before
+    // the object moves over: both bodies' client data (their CObjects), the objects in each core,
+    // the two cores' positions extrapolated to now (null when the caller gave the distance), the
+    // distance, the old core's limit and the host's before and after.
+    void(__cdecl* OnCoreMerge)(void const* HostClient, void const* ObjectClient, int HostObjects,
+                               int OldObjects, float const* HostPos, float const* ObjectPos,
+                               float Distance, float OldLimit, float HostLimitBefore,
+                               float HostLimitAfter);
 };
 
 COMMON_API extern FOracleSimHooks GOracleSimHooks;

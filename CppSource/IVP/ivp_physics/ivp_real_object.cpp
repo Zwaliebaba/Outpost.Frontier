@@ -10,6 +10,7 @@
 #include "ivp_simulation_unit.h"      // cmn-phy6 block: disable_simulation
 #include "ivp_controller.h"           // cmn-phy6 block: IVP_Event_Sim
 #include "../../include/common_physys.h" // cmn-phy6 block: PhySys::BeamBodyToWorldPose (06343cc0)
+#include "../../include/oracle_sim_hooks.h" // Oracle instrumentation (PT48, physmerge): OnCoreMerge
 #include "ivp_cluster_manager.h"  // IVP_Cluster_Manager (add_object / remove_object / fire_event_*)
 #include <new>
 #include <cstring>
@@ -2754,6 +2755,9 @@ void IVP_Real_Object::beam_object_to_new_position(const IVP_U_Quat* RotationWs, 
 //   :06343930 IVP_RecalculateCoreValues(NewCore).
 void IVP_Merge_Object_Into_Core(IVP_Real_Object* Host, IVP_Real_Object* Object, float Distance)
 {
+    // Oracle instrumentation (PT48, physmerge): the positions the distance came from.
+    float OraclePos[2][3] = {};
+    const bool bOraclePos = !(Distance >= 0.0f);
     if (!(Distance >= 0.0f))
     {
         const IVP_Environment* const Env = Host->environment;
@@ -2774,6 +2778,9 @@ void IVP_Merge_Object_Into_Core(IVP_Real_Object* Host, IVP_Real_Object* Object, 
         const double Dy = Position[0][1] - Position[1][1];
         const double Dz = Position[0][2] - Position[1][2];
         Distance = (float)(std::sqrt((Dz * Dz + Dy * Dy) + Dx * Dx));
+        for (int32_t Side = 0; Side < 2; ++Side)
+            for (int32_t Axis = 0; Axis < 3; ++Axis)
+                OraclePos[Side][Axis] = (float)(Position[Side][Axis]);
     }
 
     const bool bHostSimulated = static_cast<int8_t>(Host->flags & 0xffu) < 8;
@@ -2792,9 +2799,19 @@ void IVP_Merge_Object_Into_Core(IVP_Real_Object* Host, IVP_Real_Object* Object, 
     Position.z = Slot->WorldTransform.vv.z;
 
     IVP_Core* const NewCore = Host->core;
+    const float OracleHostBefore = NewCore->UpperLimitRadius; // Oracle instrumentation (PT48)
     const double Radius = (double)(Distance) + OldCore->UpperLimitRadius;
     if (Radius > NewCore->UpperLimitRadius)
         NewCore->UpperLimitRadius = (float)(Radius);
+    // Oracle instrumentation (PT48, physmerge): record only.
+    if (GOracleSimHooks.OnCoreMerge != nullptr)
+        GOracleSimHooks.OnCoreMerge(Host->client_data, Object->client_data,
+                                    static_cast<int>(NewCore->Objects.n_elems),
+                                    static_cast<int>(OldCore->Objects.n_elems),
+                                    bOraclePos ? OraclePos[0] : nullptr,
+                                    bOraclePos ? OraclePos[1] : nullptr, Distance,
+                                    OldCore->UpperLimitRadius, OracleHostBefore,
+                                    NewCore->UpperLimitRadius);
     const double Limit = (double)(Distance) + OldCore->SpeedLimit;
     if (Limit > NewCore->SpeedLimit)
         NewCore->SpeedLimit = (float)(Limit);

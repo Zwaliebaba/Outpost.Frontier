@@ -264,6 +264,9 @@ namespace
         // psiunit records cover (0 for none), and the next record's number in its frame.
         unsigned PsiFrom;
         unsigned PsiUntil;
+        // PT48 (physmerge): the frames, absolute, whose core merges are recorded (0 for none).
+        unsigned MergeFrom;
+        unsigned MergeUntil;
         unsigned PsiN;
         unsigned PsiNFrame;
         // the latest screen change of each kind; -1 (all bits) before the first.
@@ -290,6 +293,11 @@ namespace
     // The psitrace command's OnSimUnitPsi (defined with the other per-frame records).
     void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
                                   int Phase, bool bMovementCheck);
+    // The physmerge command's OnCoreMerge (defined with the other per-frame records).
+    void __cdecl OracleCoreMerge(void const* HostClient, void const* ObjectClient, int HostObjects,
+                                 int OldObjects, float const* HostPos, float const* ObjectPos,
+                                 float Distance, float OldLimit, float HostLimitBefore,
+                                 float HostLimitAfter);
 
     // A node of a flattened Win3D tree: pre-order, roots in registry order.
     struct FNode
@@ -1438,6 +1446,24 @@ namespace
             GOracleSimHooks.OnSimUnitPsi = OracleSimUnitPsi;
             return true;
         }
+        // Oracle instrumentation (PT48, physmerge): the core merges of frames <from> to
+        // <until>, absolute frame numbers.
+        if (Command == "physmerge")
+        {
+            std::string::size_type const Space = Rest.find(' ');
+            unsigned From = 0;
+            unsigned Until = 0;
+            if (Space == std::string::npos || !ParseUnsigned(Rest.substr(0, Space), &From) ||
+                !ParseUnsigned(Rest.substr(Space + 1), &Until) || Until < From)
+            {
+                *Note = "usage: physmerge <from> <until>";
+                return false;
+            }
+            G.MergeFrom = From;
+            G.MergeUntil = Until;
+            GOracleSimHooks.OnCoreMerge = OracleCoreMerge;
+            return true;
+        }
         // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
         if (Command == "debrisview")
         {
@@ -2338,6 +2364,45 @@ namespace
         J.FloatArray("pos", CoreIn.Pos, 3);
         J.Int("class", GPsiObjects.empty() ? -1 : static_cast<int>(GPsiObjects[0]->ObjectClass));
         OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    // Oracle instrumentation (PT48, physmerge): IVP_Merge_Object_Into_Core's OnCoreMerge, one
+    // "physmerge" record in layout.jsonl per merge in the physmerge frames: for the host and the
+    // merged body, its object's class, id (a CSimple's, else 0) and archetype, the objects in its
+    // core and the core's extrapolated position (absent when the caller gave the distance); then
+    // the distance, the old core's limit and the host core's limit before and after.
+    void __cdecl OracleCoreMerge(void const* HostClient, void const* ObjectClient, int HostObjects,
+                                 int OldObjects, float const* HostPos, float const* ObjectPos,
+                                 float Distance, float OldLimit, float HostLimitBefore,
+                                 float HostLimitAfter)
+    {
+        if (G.MergeUntil == 0 || G.Frame < G.MergeFrom || G.Frame > G.MergeUntil)
+            return;
+        FOracleJson J;
+        Head(J, "physmerge");
+        void const* const Clients[2] = {HostClient, ObjectClient};
+        char const* const Keys[2][5] = {{"hclass", "hid", "harch", "hcount", "hpos"},
+                                        {"oclass", "oid", "oarch", "ocount", "opos"}};
+        int const Counts[2] = {HostObjects, OldObjects};
+        float const* const Positions[2] = {HostPos, ObjectPos};
+        for (int Side = 0; Side < 2; ++Side)
+        {
+            CObject const* const Obj = static_cast<CObject const*>(Clients[Side]);
+            unsigned const Class = Obj != nullptr ? static_cast<unsigned>(Obj->ObjectClass) : 0u;
+            J.Int(Keys[Side][0], Obj != nullptr ? static_cast<int>(Class) : -1);
+            J.Uint(Keys[Side][1],
+                   Obj != nullptr && (Class & 3u) == 3u ? static_cast<CSimple const*>(Obj)->Id : 0u);
+            J.Uint(Keys[Side][2],
+                   Obj != nullptr && Obj->Archetype != nullptr ? Obj->Archetype->get_id() : 0u);
+            J.Int(Keys[Side][3], Counts[Side]);
+            if (Positions[Side] != nullptr)
+                J.FloatArray(Keys[Side][4], Positions[Side], 3);
+        }
+        J.Float("distance", Distance);
+        J.Float("oldlimit", OldLimit);
+        J.Float("before", HostLimitBefore);
+        J.Float("after", HostLimitAfter);
+        OracleWriteRecord(kOracleLayout, J.Finish());
     }
 
     void OracleDebrisViews()
