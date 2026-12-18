@@ -1101,10 +1101,12 @@ impl World {
     /// frame's step (`Slot15c(true)` marks the game object, whose
     /// `ClientObjDb_Reap` at the frame's end deletes it): the object stays,
     /// with its body in that frame's physics, and is freed once the frame's
-    /// physics have run ([`World::release_queued_held`]). False for a
-    /// handle not held.
+    /// physics have run ([`World::release_queued_held`]). An object still
+    /// to be handed over (its destroy reached the client before the reap,
+    /// [`World::hold_for_client`]) is handed over all the same and freed
+    /// then too. False for a handle neither held nor to be handed over.
     pub fn release_held_after_physics(&mut self, h: ObjHandle) -> bool {
-        if !self.held.values().any(|held| *held == h) {
+        if !self.hand_over.contains(&h) && !self.held.values().any(|held| *held == h) {
             return false;
         }
         if !self.release_queue.contains(&h) {
@@ -1115,7 +1117,9 @@ impl World {
 
     /// The releases [`World::release_held_after_physics`] queued for objects
     /// of `system`, after that system's physics (single player's client
-    /// frame); the others wait for their system's.
+    /// frame); the others wait for their system's. A queued object no reap
+    /// handed over is let go of as the client's `done` does: the next reap
+    /// frees it.
     pub fn release_queued_held(&mut self, system: u32) {
         let queue = std::mem::take(&mut self.release_queue);
         for h in queue {
@@ -1123,10 +1127,13 @@ impl World {
                 .objects
                 .get(h)
                 .is_none_or(|o| o.physical.system == system);
-            if in_system {
-                self.release_held(h);
-            } else {
+            if !in_system {
                 self.release_queue.push(h);
+            } else if !self.release_held(h) {
+                self.cancel_hand_over(h);
+                if self.get(h).is_some() {
+                    self.destroy(h, 0);
+                }
             }
         }
     }
@@ -1179,6 +1186,11 @@ impl World {
         if let Some(world) = self.physics.world_mut(system) {
             for b in body.into_iter().chain(parts) {
                 world.set_user_key(b, new.to_key());
+            }
+        }
+        for queued in &mut self.release_queue {
+            if *queued == h {
+                *queued = new;
             }
         }
         self.held.insert(id, new);
