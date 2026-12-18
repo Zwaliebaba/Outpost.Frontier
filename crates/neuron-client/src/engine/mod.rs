@@ -357,6 +357,11 @@ pub struct RoomObjectDraw {
     /// override 4 (`EnvMapMaterial`), "envmapbasic" stored as the
     /// instance's value and the override passed to its draw.
     pub envmap: bool,
+    /// `RoomControlDrawObject`'s glare: with the `shadow_glare` slider and
+    /// the room's glare light, the direction and colour the appearance
+    /// takes for the object's draw (`SetDirectionalLight`); `None` turns
+    /// its directional light off (`SetDirectionalLightEnabled(0)`).
+    pub glare: Option<([f32; 3], [f32; 3])>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
