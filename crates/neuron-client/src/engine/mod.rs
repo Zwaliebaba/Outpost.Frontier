@@ -342,6 +342,9 @@ struct Model {
 pub struct RoomObjectDraw {
     pub root: InstanceId,
     pub layer: i8,
+    /// Its place in `G_RoomObjects`: the room pass walks its objects and
+    /// characters by signed layer, then by this.
+    pub order: u64,
     /// `FRoomObject::RenderMode`: 0 the instance's own draw, 1 a star
     /// sphere (`DrawStarsphere`), 2 a backdrop (`DrawBackdrop`).
     pub render: i32,
@@ -418,6 +421,11 @@ pub struct RoomFlare {
 pub struct RoomCharacterDraw {
     pub body: DeformableId,
     pub lods: Option<[i32; 4]>,
+    /// The character's layer and its place in `G_RoomObjects`: the room
+    /// pass draws it among the room's objects (`FCharacterObject` is a room
+    /// object).
+    pub layer: i8,
+    pub order: u64,
     /// `RoomControlLightObject` (`ApplyObjectLighting`) before the body's
     /// draw: its fog enable, then its ambient and lights; `None` leaves
     /// the room pass's white ambient and no lights.
