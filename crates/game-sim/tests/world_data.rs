@@ -2567,3 +2567,87 @@ fn a_blasts_impulse_skips_a_plain_object() {
     );
     assert!(speed(world.velocity(ship)) > 1.0, "the ship is");
 }
+
+/// `PhySys_SplitInstance` ends with `PhySys_LinkAllDirectChildren(New,
+/// New)`: an object under the split instance that is not the piece's (a
+/// damage cap an earlier group's destruction attached on one of its
+/// hardpoints) joins the piece's core, and the piece takes that core's
+/// limit with it (PT48: o1's ship 25, whose wreck is 150.82 across in the
+/// C++). The groups of an rh_cruiser are separated one by one; after each
+/// split every other object under the piece shares its core.
+#[test]
+fn a_split_piece_takes_the_objects_under_it_into_its_core() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no cruiser");
+        return;
+    };
+    let system = create_id(b"li01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"rh_cruiser"),
+        create_id(b"MSN01a_Donau"),
+        Vector::new(-35000.0, 0.0, -26600.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("rh_cruiser spawns");
+    let mut linked = 0;
+    // From the last group down, so the hull's caps (each destroyed
+    // group's parent damage objects) are on before group 4 splits off.
+    for group in (1..=24u16).rev() {
+        let list = DamageList {
+            entries: vec![DamageEntry {
+                sub_obj_id: group,
+                hit_pts: 0.0,
+                fate: Fate::Separated,
+            }],
+            ..DamageList::default()
+        };
+        world.apply_damage_list(ship, &list);
+        let (separations, _) = world.client_destroy_groups(ship, &list);
+        for s in separations {
+            let piece = world.get(s.piece).expect("the piece");
+            let root = piece.engine.instance;
+            let (psys, pbody) = world.body(s.piece).expect("the piece's body");
+            let physics = world.physics(psys).expect("its physics");
+            let core = physics.core(pbody).expect("its core");
+            if group == 4 {
+                // The hull's core (with its three caps, 88.7) and the
+                // distance to it: the C++'s wreck is 150.822 in o1.
+                assert!(
+                    (150.0..151.5).contains(&core.upper_limit_radius),
+                    "{}",
+                    core.upper_limit_radius
+                );
+            }
+            let mut stack: Vec<_> = root.into_iter().collect();
+            while let Some(i) = stack.pop() {
+                let mut cursor = None;
+                while let Some(c) = world.scene().related_instance(Some(i), 1, cursor) {
+                    cursor = Some(c);
+                    stack.push(c);
+                    let Some(other) = world.object_of_instance(c) else {
+                        continue;
+                    };
+                    if other == s.piece {
+                        continue;
+                    }
+                    let Some((_, body)) = world.body(other) else {
+                        continue;
+                    };
+                    let shares = physics.core(body).is_some_and(|c| std::ptr::eq(c, core));
+                    assert!(
+                        shares,
+                        "group {group}: {other:?} under the piece keeps its core"
+                    );
+                    linked += 1;
+                }
+            }
+        }
+    }
+    assert!(linked > 0, "no group's piece held another object");
+}
