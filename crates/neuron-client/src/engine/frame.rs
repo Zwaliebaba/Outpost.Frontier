@@ -283,6 +283,9 @@ pub struct FrameReport {
     pub room_shadows: usize,
     /// The room's flashlights whose flares were drawn.
     pub room_flares: usize,
+    /// The room objects' own flashlights drawn in the translucent pass
+    /// ([`RoomObjectDraw::flares`]).
+    pub room_object_flares: usize,
     /// The room's characters ([`RoomScene::characters`]), drawn or not.
     pub room_characters: usize,
     /// The room's characters drawn with their own lighting
@@ -978,17 +981,40 @@ impl<B: Backend + 'static> Engine<B> {
                 room_batcher_end(&mut self.lights, &mut services, objects, characters, view);
                 {
                     let shading = &mut services.stack.shading;
-                    // `DrawFlashlightFlares(Runtime->Flashlights, ...)`:
-                    // the "shine" and "bulb" records' frame 0, 0 for a
+                    // The "shine" and "bulb" records' frame 0, 0 for a
                     // record not loaded.
-                    if !room_scene.flashlights.is_empty() {
-                        let (shine, bulb) = self.flashlight_textures;
-                        let handle = |record: Option<u32>| {
-                            record.map_or(0, |r| {
-                                shading.textures.texture_frame(Some(r as usize), 0).1.handle
-                            })
+                    let (shine, bulb) = self.flashlight_textures;
+                    let handle = |record: Option<u32>| {
+                        record.map_or(0, |r| {
+                            shading.textures.texture_frame(Some(r as usize), 0).1.handle
+                        })
+                    };
+                    let handles = (handle(shine), handle(bulb));
+                    // The translucent pass, layer by layer: each object's
+                    // flashlights (`FFlashLightSet::Draw`).
+                    for &(_, _, entry) in &walk {
+                        let RoomEntry::Object(i) = entry else {
+                            continue;
                         };
-                        let handles = (handle(shine), handle(bulb));
+                        let flares = &objects[i].flares;
+                        if flares.is_empty() {
+                            continue;
+                        }
+                        let mut pipe = FfPipeline {
+                            device: &mut shading.device,
+                            handles: &shading.handles,
+                        };
+                        super::room_flares::draw_flashlight_flares(
+                            &mut self.win3d,
+                            &mut pipe,
+                            camera,
+                            flares,
+                            handles,
+                        );
+                        report.room_object_flares += flares.len();
+                    }
+                    // `DrawFlashlightFlares(Runtime->Flashlights, ...)`.
+                    if !room_scene.flashlights.is_empty() {
                         let mut pipe = FfPipeline {
                             device: &mut shading.device,
                             handles: &shading.handles,

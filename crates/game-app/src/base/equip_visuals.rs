@@ -67,8 +67,11 @@ pub struct EquipVisuals {
     pub entries: Vec<Option<MaterialEntry>>,
     /// `FlashLights`: the always-on lights `AddFlashLights` added, each
     /// with its hardpoint and the two draws of its constructor (the blink
-    /// period's jitter, then its phase). Not drawn yet (D1727).
+    /// period's jitter, then its phase).
     pub flash_lights: Vec<FlashSeed>,
+    /// The set's lights (`FFlashLight(companion)`), one per seed when
+    /// their light companions are known ([`EquipVisuals::make_flash_lights`]).
+    pub lights: Vec<crate::flash_light::FlashLight>,
 }
 
 /// One light of the set (`FFlashLightSet::Add`): its hardpoint index, its
@@ -161,6 +164,46 @@ impl EquipVisuals {
                 period_rand,
                 phase_rand,
             });
+        }
+    }
+
+    /// `FFlashLightSet::Add`'s lights: each seed's `FFlashLight` built from
+    /// its archetype's light companion (the defaults for one the
+    /// companions lack) and the draws it made.
+    pub fn make_flash_lights(&mut self, archs: &crate::equip_light::LightArchDb) {
+        self.lights = self
+            .flash_lights
+            .iter()
+            .map(|seed| {
+                let arch = archs
+                    .records
+                    .get(&seed.arch_id)
+                    .copied()
+                    .unwrap_or_default();
+                crate::flash_light::FlashLight::from_companion(
+                    &arch,
+                    seed.period_rand,
+                    seed.phase_rand,
+                )
+            })
+            .collect();
+    }
+
+    /// `UpdateFlashLights(delta)` (`FFlashLightSet::Update`): each light
+    /// placed at its hardpoint's frame (the hardpoint's transform in its
+    /// instance's world transform), then its blink advanced.
+    pub fn update_flash_lights(&mut self, engine: &mut (dyn InstanceEngine + '_), delta: f32) {
+        for (seed, light) in self.flash_lights.iter().zip(&mut self.lights) {
+            let Some(entry) = self.summary.entries.get(seed.hardpoint) else {
+                continue;
+            };
+            let world = engine.instance_transform(entry.instance);
+            let local = neuron_core::math::Transform {
+                rotation: entry.info.orientation(),
+                translation: entry.info.position(),
+            };
+            light.set_frame(&neuron_core::math::mul_transform(&world, &local));
+            light.update(delta);
         }
     }
 

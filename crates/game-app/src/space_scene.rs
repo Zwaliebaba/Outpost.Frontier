@@ -507,6 +507,25 @@ struct EquipmentDraw {
 /// looked at (the escorts' draw, D1435): its id, kind (1 ship, 2 solar),
 /// position, distance from the camera, whether it is drawn, its `LodPick`
 /// (-1 without) and whether it has a model.
+/// `SpaceObjDrawPass`'s far plane for the walk: `G_SpaceDrawFar` (the
+/// draw range plus 1000, `SpaceSetFarClip`), or with the camera fully
+/// inside a field (`G_FieldEnclosure == 2`) the controller's
+/// `FogFarClamp` when that is smaller.
+fn pass_far_plane(frame: &SceneFrame<'_>) -> f32 {
+    let far = frame.draw_range + 1000.0;
+    let Some(fields) = frame.fields else {
+        return far;
+    };
+    if fields.fields.enclosure != 2 {
+        return far;
+    }
+    let Some(nebula) = fields.fields.controller.and_then(|i| fields.nebulae.get(i)) else {
+        return far;
+    };
+    let clamp = nebula.fog_far_clamp();
+    if clamp > far { far } else { clamp }
+}
+
 /// The port-only `piecemodel` record (PT48): a piece split off an object
 /// as its entry is made, and how it found its model and LOD pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -915,6 +934,15 @@ impl SpaceScene {
         self.piece_notes.clear();
         self.debris_out_of_view.clear();
         self.effect_swept.clear();
+        // `SpaceObjDrawPass`'s camera for its walk (`CameraSetNearFar`): the
+        // far plane `G_SpaceDrawFar`, or inside a field's core the
+        // controller's `FogFarClamp` when that is smaller, which the LOD
+        // picks classify against.
+        let pass_camera = frame.frustum.map(|(view, camera)| {
+            let mut camera = *camera;
+            camera.z_far = pass_far_plane(frame);
+            (view, camera)
+        });
         for (key, object) in frame.objects.iter() {
             let ship = object.kind == ClientObjectKind::Ship;
             // The projectiles (manager kinds 4 to 6: missiles, mines and
@@ -1146,7 +1174,7 @@ impl SpaceScene {
                 && drawn
                 && !frame.jump_tunnel
                 && field_keeps(frame, &pose, true)
-                && let Some((view, camera)) = &frame.frustum
+                && let Some((view, camera)) = &pass_camera
             {
                 let centre = transform_xform(view, pose.position);
                 let low = camera.classify_sphere([centre.x, centre.y, centre.z], radius);
@@ -1188,12 +1216,12 @@ impl SpaceScene {
             // solar's against the 250000 far plane; the port's draw leaves
             // that cull to the engine.
             let queued = drawn
-                && frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                && pass_camera.as_ref().is_none_or(|(view, camera)| {
                     let far = frame.camera.is_some_and(|c| {
                         distance_sq(c, pose.position)
                             >= f64::from(frame.draw_range) * f64::from(frame.draw_range)
                     });
-                    let mut camera = **camera;
+                    let mut camera = *camera;
                     if far {
                         camera.z_far = FAR_SOLAR_Z_FAR;
                     }
@@ -1383,7 +1411,7 @@ impl SpaceScene {
                 // `GameobjSubmitDraw` lights (and the oracle's `objlight`
                 // records) only an object its LOD pick finds in the view
                 // (`ClassifySphere` at 3 or above).
-                let in_view = frame.frustum.as_ref().is_none_or(|(view, camera)| {
+                let in_view = pass_camera.as_ref().is_none_or(|(view, camera)| {
                     let centre = transform_xform(view, pick_centre);
                     camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
                 });
@@ -1990,6 +2018,48 @@ mod tests {
             jump_tunnel: false,
             frustum: None,
         }
+    }
+
+    /// `SpaceObjDrawPass`'s far plane: the draw range plus 1000, or fully
+    /// inside a field the controller's `FogFarClamp` when that is smaller
+    /// (the far plane the LOD picks classify against).
+    #[test]
+    fn a_fields_core_clamps_the_walks_far_plane() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        let objects = ClientObjects::default();
+        let view = View(Vec::new());
+        let mut f = frame(&objects, &view, ALL);
+        assert_eq!(pass_far_plane(&f), 21_000.0);
+        let mut nebula = SpaceNebula::new(game_sim::data::zone::Zone::new(0), 100.0, 0.0);
+        nebula.fog_far = 3000.0;
+        let mut fields = crate::space_effects::FieldFrame {
+            nebulae: vec![nebula],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure: 1,
+                radius_sq: 0.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        f.fields = Some(&fields);
+        assert_eq!(pass_far_plane(&f), 21_000.0, "partly inside: no clamp");
+        fields.fields.enclosure = 2;
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        assert_eq!(pass_far_plane(&f), 5000.0, "the 5000 floor");
+        fields.nebulae[0].fog_far = 30_000.0;
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        assert_eq!(pass_far_plane(&f), 21_000.0, "never past the draw far");
     }
 
     #[test]

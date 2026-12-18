@@ -366,6 +366,11 @@ pub struct RoomObjectDraw {
     /// takes for the object's draw (`SetDirectionalLight`); `None` turns
     /// its directional light off (`SetDirectionalLightEnabled(0)`).
     pub glare: Option<([f32; 3], [f32; 3])>,
+    /// `DrawTranslucent`'s flashlights (`FObjectShip`'s
+    /// `Visuals.DrawFlashLights` under `Flag14`): drawn after the batcher's
+    /// flush, layer by layer, each object's set through
+    /// `DrawFlashlightFlares`; empty for none.
+    pub flares: Vec<RoomFlare>,
 }
 
 /// The room fog's states (`GfFogApply`): `FOGCOLOR`, `FOGSTART`, `FOGEND`,
