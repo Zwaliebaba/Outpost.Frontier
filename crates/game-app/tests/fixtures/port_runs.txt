@@ -146,3 +146,8 @@ port-m13   mission_start.txt      m13  started started,later,last
 # the first offer selected and accepted, then dumped at the accept and 1, 5 and 60 frames
 # after, with iclient.jsonl (the MissionResponse and the server's acceptance) judged to the last.
 port-mv1   mission_board.txt      mv1  accept-60  board,board-selected,accept-0,accept-1,accept-5,accept-60  iclient,fade
+# port-bk1 clicks the bar's characters and accepts their offers (bar_know.txt, D2014) from bk1's
+# user-start (BaseFreeSave with every house at 0.7, 20000 credits and Manhattan's rumours heard):
+# key 9's mission and key 10's Know (INFO), whose info box and the navigation map's focus on the
+# place it names are judged, with the client's calls to the server, to the map's dump.
+port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-offer,know-1-accepted,know-1-navmap,know-2-offer,know-2-accepted,know-2-navmap,know-3-offer,know-3-accepted,know-3-navmap,know-4-offer,know-4-accepted,know-4-navmap,know-5-offer,know-5-accepted,know-5-navmap,know-6-offer,know-6-accepted,know-6-navmap,know-7-offer,know-7-accepted,know-7-navmap,know-8-offer,know-8-accepted,know-8-navmap,know-9-offer,know-9-accepted,know-9-navmap,know-10-offer,know-10-info-3,know-10-info-30,know-10-info-120,know-10-closed,know-10-navmap,know-10-after,know-10-navmap-a,know-10-navmap-b,know-10-navmap-c  iclient,fade

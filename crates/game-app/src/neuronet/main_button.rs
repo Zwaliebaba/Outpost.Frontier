@@ -1026,6 +1026,17 @@ pub fn set_gates(ui: &mut Ui, window: Option<NodeId>, gates: BarGates) {
     }
 }
 
+/// `G_NavMapRequestedSystem` changed between the frames' [`set_gates`]:
+/// the reference's global is set by `NavMapRequestFocus` and cleared by
+/// the map's `InitialShow` at once, so the bar's next draw posts the map's
+/// open (0x63) only while the request still waits. Without this, the frame
+/// the map first shows would post again and the post would close it.
+pub fn set_navmap_requested(ui: &mut Ui, window: Option<NodeId>, requested: bool) {
+    if let Some(bar) = window.and_then(|id| ui.widget_mut::<NnMainButton>(id)) {
+        bar.gates.navmap_requested = requested;
+    }
+}
+
 /// The owner's make of the panel windows.
 pub fn set_panel_maker(ui: &mut Ui, window: Option<NodeId>, maker: Box<dyn PanelMaker>) {
     if let Some(bar) = window.and_then(|id| ui.widget_mut::<NnMainButton>(id)) {

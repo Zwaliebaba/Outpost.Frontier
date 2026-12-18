@@ -58,7 +58,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t port-mv1' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t port-mv1' || '' }}
 
 jobs:
   client:
@@ -654,7 +654,9 @@ jobs:
           # base's save as v1 left it, with no story mission (StoryInfo Mission = No_Mission, as
           # FreeSave writes it) and the new player's ship and equipment from newplayer.fl, docked
           # at the base, so the base's mission vendor makes its offers. No save is committed (O15).
-          function BaseFreeSave {
+          # With -Rep every [Player] house line takes that feeling, with -Money the money line
+          # that amount and with -Rumors each id a heard rumour in [mPlayer] (bk1).
+          function BaseFreeSave([string]$Rep = '', [string]$Money = '', [string[]]$Rumors = @()) {
             $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
             if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "BaseFreeSave: no account folder or base save"; return }
             $ship = @()
@@ -671,7 +673,10 @@ jobs:
                 $section = $Matches[1]
               }
               if ($section -match $drop) { continue }
+              if ($section -eq 'mPlayer' -and $l -match '^\s*\[') { $l; foreach ($id in $Rumors) { "rumor = $id, 1" }; continue }
               if ($section -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { continue }
+              if ($section -eq 'Player' -and $Rep -and $l -match '^\s*house\s*=\s*[^,]+,\s*(\S+)') { "house = $Rep, $($Matches[1])"; continue }
+              if ($section -eq 'Player' -and $Money -and $l -match '^\s*money\s*=') { "money = $Money"; continue }
               $l
             }
             $lines += '[StoryInfo]'
@@ -683,11 +688,31 @@ jobs:
             $lines += ''
             Get-ChildItem $acctDir -Filter '*.fl' | Where-Object { $_.Name -ne 'Restart.fl' } | Remove-Item -Force
             $lines | Set-Content -Encoding ascii "$acctDir\AutoSave.fl"
-            Write-Host "BaseFreeSave: $acctDir\AutoSave.fl"
-            Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*(system|base|ship_archetype|Mission)\s*=' } | Write-Host
+            Write-Host "BaseFreeSave: $acctDir\AutoSave.fl ($(@(Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*rumor\s*=' }).Count) rumour lines)"
+            Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*(system|base|ship_archetype|Mission|money|house)\s*=' } | Write-Host
           }
           BaseFreeSave
           $result += RunOracle 'mv1' 'mission_board.txt' 'none'
+          # bk1: the bar's characters clicked and their offers accepted, to reach a Know offer's
+          # info box (bar_know.txt, D2014). A character's offer is drawn by weight among a
+          # mission (its misn lines), a bribe (a bribe group under 0.6), a Know (its level's
+          # feeling, 0.2 or 0.4 in Manhattan) and its best unheard rumour (bk1's version 2, with
+          # every house at 0.5, drew only rumours and one mission). So BaseFreeSave with every
+          # house at 0.7 (no bribe, every Know's feeling met), 20000 credits (every price) and
+          # every rumour of the base's characters heard: a company character, with Know lines
+          # and no missions, can then only offer a Know: key 10 (INFO, run 50180772291), after key
+          # 9's mission. Twenty minutes: about 12000 frames.
+          function BaseRumorIds([string]$Base) {
+            $ids = @(); $inBase = $false; $section = ''
+            foreach ($l in Get-Content "$env:GITHUB_WORKSPACE\outdir\data\MISSIONS\mbases.ini") {
+              if ($l -match '^\s*\[(.+)\]') { $section = $Matches[1]; continue }
+              if ($section -eq 'MBase' -and $l -match '^\s*nickname\s*=\s*(\S+)') { $inBase = ($Matches[1] -eq $Base) }
+              if ($inBase -and $section -eq 'GF_NPC' -and $l -match '^\s*rumor(_type2)?\s*=.*,\s*(\d+)\s*$') { $ids += $Matches[2] }
+            }
+            $ids | Select-Object -Unique
+          }
+          BaseFreeSave '0.7' '20000' (BaseRumorIds 'he01_01_Base')
+          $result += RunOracle 'bk1' 'bar_know.txt' 'none' 1200
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
           # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
           # saves change; the port's run starts from its user-start.
@@ -1096,7 +1121,7 @@ jobs:
             'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
             'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
             'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300; 'port-ng1t' = 300; 'port-mv1' = 300 }
+            'port-v1' = 370; 'port-j1' = 400; 'port-bk1' = 1500; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300; 'port-ng1t' = 300; 'port-mv1' = 300 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
