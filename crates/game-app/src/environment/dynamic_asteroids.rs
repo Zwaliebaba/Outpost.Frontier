@@ -29,7 +29,7 @@ const RAND_SCALE: f32 = 3.051_757_8e-5;
 /// `kRandScale2`, 1/16384.
 const RAND_SCALE2: f32 = 6.103_515_6e-5;
 /// `kVisibleAlpha`: the alpha above which a rock counts as visible.
-const VISIBLE_ALPHA: f32 = 0.005;
+pub const VISIBLE_ALPHA: f32 = 0.005;
 /// `kSpawnImmersion`: the zone immersion the spawn point must exceed.
 const SPAWN_IMMERSION: f32 = 0.001;
 /// `kFarFactor`: the recycle distance's factor on the squared radius.

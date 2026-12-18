@@ -1096,3 +1096,26 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         );
     }
 }
+
+/// PT42's open item: the ships' companions name their `pilot_mesh`
+/// (`FCliShip` +0x64), `generic_pilot`, a `[Simple]` the archetypes hold.
+#[test]
+fn the_ships_name_their_pilot_mesh() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was read");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let pilot = create_id(b"generic_pilot");
+    for ship in [b"he_fighter".as_slice(), b"he_elite", b"li_elite2"] {
+        assert_eq!(cli.ship_pilot(create_id(ship)), Some(pilot));
+    }
+    assert!(
+        data.archetypes.simples.contains_key(&pilot),
+        "generic_pilot is a [Simple]"
+    );
+}
