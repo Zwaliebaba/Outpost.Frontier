@@ -475,6 +475,11 @@ pub struct ClientReceiver {
     /// the server kept took away, for the space frame
     /// ([`crate::destruction::Destruction::vanish`]).
     pub vanished: Vec<crate::objects::GameobjKey>,
+    /// The ids of single-player destroys whose object the client no longer
+    /// has (a landed ship it reaped first): `connect(GetClientObjDb())`
+    /// never runs, so the world lets go of the object the server held for
+    /// the client (O64, [`Self::release_declined`]).
+    pub declined: Vec<u32>,
     /// The shots `SendCommonFireWeapon` queued for the space frame
     /// (`slot_34` in single player, [`crate::space_state::remote_fire`]).
     pub remote_fires: Vec<FireWeapon>,
@@ -529,6 +534,7 @@ impl ClientReceiver {
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
             vanished: Vec::new(),
+            declined: Vec::new(),
             remote_fires: Vec::new(),
             munitions_created: Vec::new(),
             fuse_messages: Vec::new(),
@@ -2456,13 +2462,18 @@ impl ClientReceiver {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
         let Some((key, _)) = self.objects.find(info.object_id, 0) else {
+            if self.single_player && info.object_id != self.player.character_id {
+                self.declined.push(info.object_id);
+            }
             return;
         };
         if info.object_id == self.player.character_id {
             self.unported_effect("SendServerDestroyObject(player)");
         } else if self.single_player
             && info.field_04 == 0
-            && world.is_some_and(|w| w.held_handle(info.object_id).is_none())
+            && world.is_some_and(|w| {
+                w.held_handle(info.object_id).is_none() && !w.handing_over(info.object_id)
+            })
             && self
                 .objects
                 .get(key)
@@ -2470,7 +2481,9 @@ impl ClientReceiver {
                 .is_some_and(|h| world.is_some_and(|w| w.get(h).is_some()))
         {
             // The server kept the object (a ship that left its system,
-            // `StarSystem::remove_ship`): the client's game object alone goes
+            // `StarSystem::remove_ship`; not one it destroyed and will hand
+            // over at its reap, O64, whose death waits below): the client's
+            // game object alone goes
             // (`Slot15c(true)`), and the world's object stays the server's.
             self.vanished.push(key);
             return;
@@ -2507,6 +2520,22 @@ impl ClientReceiver {
         self.unported_effect("SendServerDestroyObject");
         if !self.single_player && info.field_04 == 0 {
             let _ = self.objects.unregister(key);
+        }
+    }
+
+    /// The destroys the client had no object for ([`Self::declined`]):
+    /// the reference's server object loses its last reference and goes
+    /// with its physics, so the world frees an object it holds for the
+    /// client, or one it was to hand over at the next reap.
+    pub fn release_declined(&mut self, world: &mut World) {
+        for id in std::mem::take(&mut self.declined) {
+            if let Some(h) = world.held_handle(id) {
+                world.release_held(h);
+            } else if world.handing_over(id)
+                && let Some(h) = world.find(id)
+            {
+                world.cancel_hand_over(h);
+            }
         }
     }
 

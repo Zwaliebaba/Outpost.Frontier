@@ -217,7 +217,10 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
 /// and the action goes; any other ship's goes too and the ship leaves the
 /// client's records (`Slot15c(true)` marks it reaped, `ClientObjDb_Reap`
 /// removes it; its collisions are already off), the server destroying the
-/// ship (D1290). A ship that is gone takes its landing with it.
+/// ship (D1290). Deleting the game object releases the world's: one the
+/// server held for the client (O64) is freed with its body, and one it was
+/// to hand over is left to the server's reap. A ship that is gone takes its
+/// landing with it.
 pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
     let lands = std::mem::take(&mut receiver.lands);
     for (id, player) in lands {
@@ -240,6 +243,15 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
                     // end unregisters and deletes it: the landed ship
                     // leaves the client's records.
                     let _ = receiver.objects.unregister(key);
+                    world.end_land(h);
+                    // `ClientObjDb_Reap` deletes the game object, which
+                    // releases the world's object: one the server held for
+                    // the client (O64) goes with its body, and one it was
+                    // to hand over is freed by its reap instead.
+                    if !world.release_held(h) {
+                        world.cancel_hand_over(h);
+                    }
+                    continue;
                 }
                 world.end_land(h);
             }
@@ -2913,6 +2925,7 @@ fn delivered_destruction<T>(
         });
     }
     let vanished = std::mem::take(&mut link.receiver.vanished);
+    link.receiver.release_declined(world);
     link.receiver.resolve_pending_deaths(world);
     let deaths = std::mem::take(&mut link.receiver.deaths);
     if vanished.is_empty() && deaths.is_empty() {

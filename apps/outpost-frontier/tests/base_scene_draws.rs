@@ -26,6 +26,10 @@
 //! - `the_trader_rooms_conversation_is_heard`: with the sound tables
 //!   `run` loads, a click on Li01's trader-room character plays his
 //!   conversation's voice lines through his voice profile.
+//! - `the_intro_scenes_particle_effects_are_drawn` (P6.8, D1107): in the
+//!   intro behind the menu (frame 60, the `GasMiner3.thn` scene) the
+//!   scene's PSYS entities have made their effects (the gas miner's
+//!   exhausts, the ships' engine fires) and the frame draws every one.
 //!
 //! Without the data or the variable they print a notice.
 
@@ -60,6 +64,8 @@ const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 /// The first base's frame the scene is judged in (the landing enters the
 /// base at 2175; the script quits at 2326).
 const JUDGED_FRAME: u32 = 2300;
+/// A frame of `basic_play.txt` in the intro's scene, before NEW GAME.
+const INTRO_FRAME: u32 = 60;
 
 /// At least this many scene draws beyond the interface's.
 const MIN_ROOM_DRAWS: usize = 20;
@@ -1330,4 +1336,46 @@ fn a_nav_bar_icon_shows_its_rollover() {
         rollover.is_some_and(|f| f & VISIBLE != 0),
         "the rollover is up"
     );
+}
+
+#[test]
+fn the_intro_scenes_particle_effects_are_drawn() {
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("intro-effects");
+    let mut judged = None;
+    drive("basic_play.txt", &user, INTRO_FRAME, &mut |cx, drawn| {
+        if cx.core.frame != INTRO_FRAME {
+            return false;
+        }
+        let names: Vec<String> = cx
+            .core
+            .script_psys
+            .effect_names()
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
+        judged = Some((drawn.camera, names, drawn.report.effects));
+        true
+    });
+    let (camera, names, drawn) = judged.expect("the intro's frame was reached");
+    println!(
+        "intro frame {INTRO_FRAME}: {} script effects {names:?}, {drawn} drawn",
+        names.len()
+    );
+    assert!(camera, "the intro scene draws through its room camera");
+    // `GasMiner3.thn`'s PSYS entities: the gas miner's exhausts and the
+    // ships' engine fires, each its own effect.
+    assert!(
+        names.iter().filter(|n| *n == "gf_gasminer_exhaust").count() > 1,
+        "the gas miner's exhausts: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("_fire")),
+        "the ships' engine fires: {names:?}"
+    );
+    // The frame's effect pass draws every one (the engine's own effects,
+    // after the room pass and the characters).
+    assert_eq!(drawn, names.len(), "every script effect is drawn");
 }

@@ -116,7 +116,16 @@ impl Destruction {
             o.simple.hit_pts = 0.0;
         }
         if death.destroy_type == 0 {
-            done(cx.world, cx.objects, Some(death.key), death.handle);
+            // `Slot15c(true)` in the delivery: the record goes, and the
+            // world's object at the frame's end (`ClientObjDb_Reap`), after
+            // the step's physics.
+            let _ = cx.objects.unregister(death.key);
+            if !cx.world.release_held_after_physics(death.handle) {
+                cx.world.cancel_hand_over(death.handle);
+                if cx.world.get(death.handle).is_some() {
+                    cx.world.destroy(death.handle, 0);
+                }
+            }
             return;
         }
         // `FClientEquippedObj::Slot1b0`: the attached equipment comes off and
