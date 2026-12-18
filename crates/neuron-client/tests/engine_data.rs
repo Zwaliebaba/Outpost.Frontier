@@ -2562,6 +2562,7 @@ fn a_room_flashlight_draws_its_shine_and_bulb() {
         objects: vec![neuron_client::engine::RoomObjectDraw {
             root,
             layer: 0,
+            order: 0,
             render: 0,
             fog: false,
             lighting: None,
@@ -2658,6 +2659,7 @@ fn a_rooms_character_draws_in_the_layer_walk() {
         shadow: None,
         envmap: false,
         glare: None,
+        flares: Vec::new(),
     };
     let character = |layer, order| neuron_client::engine::RoomCharacterDraw {
         body,
