@@ -13,5 +13,6 @@ pub mod known_folder;
 pub mod locale;
 pub mod machine;
 pub mod media;
+pub mod process;
 pub mod registry;
 pub mod window;
