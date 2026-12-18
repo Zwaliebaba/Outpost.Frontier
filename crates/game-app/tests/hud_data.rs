@@ -1065,6 +1065,7 @@ fn the_contact_list_and_the_target_in_flight() {
                     voices: &mut Vec::new(),
                     toggles: &mut hud::status::StatusToggles::default(),
                     hud_request: &mut hud::maneuver_input::HudRequestSlot::default(),
+                    panel_inputs: None,
                 },
             );
             // The client's order: the interface's update, then the space

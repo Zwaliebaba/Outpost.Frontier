@@ -188,6 +188,7 @@ fn the_assign_keys_store_the_weapon_group_and_send_the_groups() {
             fires: &mut fires,
             toggles: &mut status::StatusToggles::default(),
             hud_request: &mut maneuver_input::HudRequestSlot::default(),
+            panel_inputs: None,
             voices: &mut Vec::new(),
         },
     );
@@ -247,6 +248,7 @@ fn the_toggles_outlive_the_status_panel() {
                 fires: &mut Vec::new(),
                 toggles: &mut toggles,
                 hud_request: &mut maneuver_input::HudRequestSlot::default(),
+                panel_inputs: None,
                 voices: &mut Vec::new(),
             },
         );
@@ -327,6 +329,7 @@ fn a_formation_the_same_frame_forms_on_the_row_just_clicked() {
             fires: &mut Vec::new(),
             toggles: &mut status::StatusToggles::default(),
             hud_request: &mut maneuver_input::HudRequestSlot::default(),
+            panel_inputs: None,
             voices: &mut Vec::new(),
         },
     );
