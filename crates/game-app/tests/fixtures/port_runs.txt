@@ -166,9 +166,8 @@ port-c1    hud_comm.txt           c1   comm-later  main-menu,space-start,comm-op
 # a commodity's trade routes from the own inventory, then the load and save window's error boxes
 # (cargo_screens.txt, P5.10). Every dump's tree is compared; the last ends the session comparison.
 port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
-# port-k1 is judged to error-closed with iclient: the port shard gives it k1's failed save (the
-# account folder's deny ACE), whose NN_Error box closes on its OK click (stream A's A1, #922);
-# iclient's frames follow A's #920. The load and save window's close after it (the save mode's
-# read-only edit box re-posting USER_CANCEL) is A's #923, which moves the line to
-# error-loadsave-closed; until then the rest is reported (port_run_reports.txt).
-port-k1    cargo_screens.txt      k1   error-closed  base,cargo-inventory,cargo-commodities,cargo-selected,commodity-by-base,commodity-by-base-closed,error-loadsave,error-save-failed,error-closed  iclient,fade
+# port-k1 is judged to error-loadsave-closed with iclient: the port shard gives it k1's failed save
+# (the account folder's deny ACE), whose NN_Error box closes on its OK click (stream A's A1, #922),
+# then the load and save window closes on USER_CANCEL through its read-only edit box (#923);
+# iclient's frames follow A's #920.
+port-k1    cargo_screens.txt      k1   error-loadsave-closed  base,cargo-inventory,cargo-commodities,cargo-selected,commodity-by-base,commodity-by-base-closed,error-loadsave,error-save-failed,error-closed,error-loadsave-closed  iclient,fade
