@@ -340,3 +340,57 @@ fn escape_at_the_main_menu_raises_the_exit_dialog_and_again_closes_it() {
     assert!(exit::find(&target.0).is_none());
     assert_eq!(events.borrow().input_focus(), None);
 }
+
+/// Command 4 (Multiplayer) runs the online-play notice as the column's
+/// modal prompt; accepted, the latch is set and the LAN or Internet choice
+/// follows; the choice closed starts nothing. Once accepted, the next
+/// click goes to the choice at once.
+#[test]
+fn multiplayer_runs_the_notice_then_the_choice() {
+    use crate::intro::type_select::{MSG_CLICK, notice_accepted};
+    use crate::neuronet::prompt::{self, PromptBox};
+    let (mut ui, mut nav, mut host) = start();
+    prompt::register(&mut ui.factory);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    let column = nav.column.unwrap();
+    assert!(!notice_accepted());
+    assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
+    assert!(prompt::modal_running(&ui), "the notice's loop");
+    let notice = prompt::find(&ui).unwrap();
+    assert_eq!(ui.widget::<prompt::NnPrompt>(notice).unwrap().mode, 1);
+    // The answer is recorded by the click; the loop's frame closes the
+    // prompt and returns into the column.
+    ui.property(
+        notice,
+        neuron_client::ui::tree::Property::FromChild {
+            msg: 0x26,
+            from: ui
+                .widget::<prompt::NnPrompt>(notice)
+                .unwrap()
+                .yes_box
+                .unwrap(),
+            value: 0,
+        },
+    );
+    assert!(prompt::modal_running(&ui), "up until the loop's frame ends");
+    assert!(prompt::finish_modal(&mut ui));
+    assert!(notice_accepted(), "the latch");
+    let choice = prompt::find(&ui).expect("the choice");
+    assert_ne!(choice, notice);
+    assert_eq!(ui.widget::<prompt::NnPrompt>(choice).unwrap().mode, 2);
+    assert!(prompt::click(&mut ui, choice, PromptBox::Exit).is_some());
+    assert!(
+        !prompt::finish_modal(&mut ui),
+        "closed by the click already"
+    );
+    assert!(prompt::find(&ui).is_none());
+    let c = ui.widget::<TypeSelect>(column).unwrap();
+    assert!(
+        !c.animating && c.next_state == 0,
+        "the choice starts nothing yet"
+    );
+    // Accepted once: the choice at once.
+    assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
+    let again = prompt::find(&ui).expect("the choice again");
+    assert_eq!(ui.widget::<prompt::NnPrompt>(again).unwrap().mode, 2);
+}

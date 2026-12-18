@@ -24,6 +24,10 @@ pub trait FrameHost: StateHost {
     /// script's lines make the client serve can fire through its weapons
     /// (decision O70, D1287).
     fn oracle_frame_tick(&mut self, space: Option<&mut crate::space_state::SpaceApp>);
+    /// `OracleFrameTick` going on after a script line's call, which raised a
+    /// prompt's modal loop, has returned: the line's record and the frame's
+    /// remaining lines. Nothing by default.
+    fn oracle_resume(&mut self, _space: Option<&mut crate::space_state::SpaceApp>) {}
     /// The state the oracle's tick asked for (`G_PendingClientStateId`,
     /// which `OracleFrameTick` sets for the script's `state` and its end),
     /// taken: the frame queues it on the state machine.
@@ -75,13 +79,41 @@ pub trait FrameHost: StateHost {
     /// After the states' update and any state change: what the frame's
     /// scene sequences asked of the engine's effects. Nothing by default.
     fn end_client_frame(&mut self) {}
+    /// A NeuroNet prompt's modal loop runs (`PumpWhilePromptUp`: the prompt
+    /// an entry point raised is up). False by default.
+    fn prompt_modal(&mut self) -> bool {
+        false
+    }
+    /// The end of the loop's frame: a prompt that answered is closed and its
+    /// caller gets the answer, which may raise the next prompt. Nothing by
+    /// default.
+    fn finish_prompt(&mut self) {}
 }
 
 /// The frame's own memory: the server of the previous frame
-/// (`G_FrameLastServer`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// (`G_FrameLastServer`), and the frame a prompt's modal loop suspended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameState {
     last_server: Option<u64>,
+    suspended: Option<Suspended>,
+}
+
+/// A frame that raised a prompt's modal loop: the reference's
+/// `TickClientFrame` waits inside the call that raised it until the loop
+/// returns, then goes on with its own frame time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Suspended {
+    dt: f64,
+    stage: Stage,
+}
+
+/// Where the frame waits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// Inside the oracle's tick: a script line's click raised it.
+    Oracle,
+    /// Inside `Win3DUpdateAll`: a window's update raised it.
+    Interface { server_changed: bool },
 }
 
 /// One client frame (`TickClientFrame(dt)`).
@@ -96,10 +128,34 @@ pub fn tick_client_frame<C: FrameHost>(
     if cx.modal_frame(dt) {
         return;
     }
+    if let Some(suspended) = frame.suspended {
+        prompt_loop_frame(frame, states, cx, dt, suspended);
+        return;
+    }
     cx.oracle_frame_tick(states.space_app());
     if let Some(id) = cx.take_pending_state() {
         states.set_pending(id);
     }
+    // A script line's click raised a prompt's modal loop inside the tick:
+    // the rest of the frame waits for it.
+    if cx.prompt_modal() {
+        frame.suspended = Some(Suspended {
+            dt,
+            stage: Stage::Oracle,
+        });
+        return;
+    }
+    after_oracle(frame, states, cx, dt);
+}
+
+/// The frame after the oracle's tick: the global time, the disconnect
+/// check, the interface update, then the rest of the frame.
+fn after_oracle<C: FrameHost>(
+    frame: &mut FrameState,
+    states: &mut ClientStates<C>,
+    cx: &mut C,
+    dt: f64,
+) {
     if !cx.skip_local_server_tick() {
         cx.update_global_time(dt);
     }
@@ -121,6 +177,73 @@ pub fn tick_client_frame<C: FrameHost>(
     }
 
     cx.update_interface(dt);
+    // A prompt's modal loop raised by the update (a caption's click): the
+    // rest of this frame waits for it.
+    if cx.prompt_modal() {
+        frame.suspended = Some(Suspended {
+            dt,
+            stage: Stage::Interface { server_changed },
+        });
+        return;
+    }
+    finish_frame(states, cx, dt, server_changed);
+}
+
+/// `PumpWhilePromptUp`'s iteration (`nn_prompt.cpp`), in place of the
+/// client's frame while a prompt's modal loop runs: the oracle's tick (the
+/// script runs under a prompt), `Win3DUpdateAll` and the current state's
+/// update (`CallClientStateUpdateSlot`, its next state ignored), with
+/// neither the global time, the local server's tick nor a state change.
+/// The prompt that answered returns into its caller, which may raise the
+/// next one; once none is up the suspended frame goes on with its own frame
+/// time: its server tick, a second update of the state and the state
+/// machine, as the reference's `TickClientFrame` does after the loop.
+fn prompt_loop_frame<C: FrameHost>(
+    frame: &mut FrameState,
+    states: &mut ClientStates<C>,
+    cx: &mut C,
+    dt: f64,
+    suspended: Suspended,
+) {
+    cx.oracle_frame_tick(states.space_app());
+    if let Some(id) = cx.take_pending_state() {
+        states.set_pending(id);
+    }
+    cx.update_interface(dt);
+    #[allow(clippy::cast_possible_truncation)]
+    let _ = states.update_current(cx, dt as f32);
+    cx.finish_prompt();
+    if cx.prompt_modal() {
+        cx.end_client_frame();
+        return;
+    }
+    frame.suspended = None;
+    match suspended.stage {
+        Stage::Oracle => {
+            cx.oracle_resume(states.space_app());
+            if let Some(id) = cx.take_pending_state() {
+                states.set_pending(id);
+            }
+            if cx.prompt_modal() {
+                frame.suspended = Some(suspended);
+                return;
+            }
+            after_oracle(frame, states, cx, suspended.dt);
+        }
+        Stage::Interface { server_changed } => {
+            finish_frame(states, cx, suspended.dt, server_changed);
+        }
+    }
+}
+
+/// The frame after its interface update: a queued load, the server's tick
+/// and the state machine.
+fn finish_frame<C: FrameHost>(
+    states: &mut ClientStates<C>,
+    cx: &mut C,
+    dt: f64,
+    server_changed: bool,
+) {
     if let Some((id, auto_save)) = cx.take_queued_load() {
         states.queue_load_game_character(cx, &id, auto_save);
     }
@@ -184,6 +307,14 @@ mod tests {
         skip: bool,
         answer: i32,
         queued_load: Option<(Vec<u8>, bool)>,
+        /// The next interface update raises a modal prompt.
+        raise_prompt: bool,
+        /// The next oracle tick (a script line's click) raises one.
+        raise_in_oracle: bool,
+        /// A prompt's modal loop runs; the loop's frames left before it
+        /// answers.
+        modal: bool,
+        frames_to_answer: u32,
     }
 
     impl StateHost for Host {
@@ -229,6 +360,12 @@ mod tests {
     impl FrameHost for Host {
         fn oracle_frame_tick(&mut self, _: Option<&mut crate::space_state::SpaceApp>) {
             self.log.push("oracle".into());
+            if std::mem::take(&mut self.raise_in_oracle) {
+                self.modal = true;
+            }
+        }
+        fn oracle_resume(&mut self, _: Option<&mut crate::space_state::SpaceApp>) {
+            self.log.push("resume".into());
         }
         fn skip_local_server_tick(&self) -> bool {
             self.skip
@@ -264,6 +401,20 @@ mod tests {
         }
         fn update_interface(&mut self, dt: f64) {
             self.log.push(format!("ui {dt}"));
+            if std::mem::take(&mut self.raise_prompt) {
+                self.modal = true;
+            }
+        }
+        fn prompt_modal(&mut self) -> bool {
+            self.modal
+        }
+        fn finish_prompt(&mut self) {
+            if self.frames_to_answer == 0 {
+                self.log.push("answered".into());
+                self.modal = false;
+            } else {
+                self.frames_to_answer -= 1;
+            }
         }
         fn take_queued_load(&mut self) -> Option<(Vec<u8>, bool)> {
             self.queued_load.take()
@@ -339,6 +490,85 @@ mod tests {
                 "enter 2",
                 "IntroFocus destroy",
                 "Space init"
+            ]
+        );
+    }
+
+    /// A prompt's modal loop raised by the interface update suspends the
+    /// frame after it; the loop's frames tick the oracle, update the
+    /// interface and the state, with no time, server or state change; once
+    /// the prompt has answered the suspended frame goes on with its own
+    /// frame time: the server's tick and the state's second update.
+    #[test]
+    fn a_prompts_modal_loop_runs_in_place_of_the_frame() {
+        let (mut f, mut s) = (FrameState::default(), states());
+        let mut h = Host {
+            single_player: true,
+            server: Some(1),
+            ..Host::default()
+        };
+        s.enter(&mut h, 6);
+        h.raise_prompt = true;
+        h.frames_to_answer = 1;
+        h.log.clear();
+        tick_client_frame(&mut f, &mut s, &mut h, 0.5);
+        assert_eq!(h.log, ["oracle", "time 0.5", "ui 0.5"], "suspended");
+        assert_eq!(
+            frame(&mut f, &mut s, &mut h),
+            ["oracle", "ui 0.25", "IntroFocus update 0.25"],
+            "the loop's frame, the prompt still up"
+        );
+        h.answer = 2;
+        assert_eq!(
+            frame(&mut f, &mut s, &mut h),
+            [
+                "oracle",
+                "ui 0.25",
+                "IntroFocus update 0.25",
+                "answered",
+                "server 0.5",
+                "IntroFocus update 0.5",
+                "enter 2",
+                "IntroFocus destroy",
+                "Space init"
+            ],
+            "the loop's last frame, then the suspended frame with its time"
+        );
+        assert_eq!(
+            frame(&mut f, &mut s, &mut h)[..3],
+            ["oracle", "time 0.25", "ui 0.25"],
+            "the frames go on"
+        );
+    }
+
+    /// A script line's click raising the loop inside the oracle's tick: the
+    /// frame waits right after the tick; once the loop ends the tick goes on
+    /// (`resume`), then the rest of the frame with its own time.
+    #[test]
+    fn a_modal_loop_raised_by_the_script_waits_inside_the_tick() {
+        let (mut f, mut s) = (FrameState::default(), states());
+        let mut h = Host {
+            single_player: true,
+            server: Some(1),
+            ..Host::default()
+        };
+        s.enter(&mut h, 6);
+        h.raise_in_oracle = true;
+        h.log.clear();
+        tick_client_frame(&mut f, &mut s, &mut h, 0.5);
+        assert_eq!(h.log, ["oracle"], "suspended inside the tick");
+        assert_eq!(
+            frame(&mut f, &mut s, &mut h),
+            [
+                "oracle",
+                "ui 0.25",
+                "IntroFocus update 0.25",
+                "answered",
+                "resume",
+                "time 0.5",
+                "ui 0.5",
+                "server 0.5",
+                "IntroFocus update 0.5"
             ]
         );
     }
