@@ -439,6 +439,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             lighting: None,
             shadow: None,
             envmap: false,
+            glare: None,
         }],
         fog: None,
         characters: None,
@@ -447,7 +448,33 @@ fn the_engine_draws_frames_of_the_original_data() {
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!((room.models, room.room_objects), (1, 1));
     assert_eq!(room.room_shadows, 0, "no shadow asked");
+    assert_eq!(room.room_glared_objects, 0, "no glare asked");
     let unshadowed = frame_packets(&mut engine);
+    // With the room's glare the appearance holds the object's directional
+    // light for its draw (`SetDirectionalLight`), off again after it.
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        objects: vec![neuron_client::engine::RoomObjectDraw {
+            root: ship_root,
+            layer: 0,
+            render: 0,
+            fog: false,
+            lighting: None,
+            shadow: None,
+            envmap: false,
+            glare: Some(([0.0, -1.0, 0.0], [0.5, 0.5, 0.25])),
+        }],
+        fog: None,
+        characters: None,
+        flashlights: Vec::new(),
+    });
+    let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(room.room_glared_objects, 1);
+    let light = engine.appearance().expect("the appearance").light();
+    assert_eq!(
+        (light.enabled, light.colour),
+        (0, [0.5, 0.5, 0.25]),
+        "the glare's light kept, turned off after the draw"
+    );
     // With a shadow height the object casts its blob shadow first
     // (`RoomControlDrawShadow`'s fading draw), then draws.
     engine.set_room_scene(neuron_client::engine::RoomScene {
@@ -459,6 +486,7 @@ fn the_engine_draws_frames_of_the_original_data() {
             lighting: None,
             shadow: Some(1.5),
             envmap: false,
+            glare: None,
         }],
         fog: None,
         characters: None,
@@ -1361,6 +1389,7 @@ fn an_envmapped_hull_draws_its_reflection() {
             lighting: None,
             shadow: None,
             envmap,
+            glare: None,
         }],
         fog: None,
         characters: None,
@@ -2021,6 +2050,7 @@ fn a_room_objects_batched_glass_draws_in_the_room_pass() {
             lighting: None,
             shadow: None,
             envmap: false,
+            glare: None,
         }],
         fog: None,
         characters: None,
