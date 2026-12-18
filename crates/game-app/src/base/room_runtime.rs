@@ -529,6 +529,9 @@ pub struct RuntimeInputs<'a> {
     /// The render surface's width and height (`RoomCameraCreate`'s
     /// viewport).
     pub surface: (u32, u32),
+    /// The light archetypes' client companions, which the player's ship's
+    /// running lights are made from; `None` makes none.
+    pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
 }
 
 /// `ResetRoomCamera`: at the origin, identity, 35 degrees, 0.25 to 1e6.
@@ -961,6 +964,9 @@ fn ship_objects(
             // `AttachAll`, with the slider (the player's ship only).
             if flash {
                 equipment.add_flash_lights(&items, game, rand);
+                if let Some(archs) = inputs.light_archs {
+                    equipment.make_flash_lights(archs);
+                }
             }
         }
         object.light_group = 3;
@@ -1531,6 +1537,7 @@ mod tests {
             player_ship_archetype: 5,
             player_equipment: &[],
             surface: (1024, 768),
+            light_archs: None,
         };
         let mut reports = Reports::default();
         let r = create(
@@ -1601,6 +1608,7 @@ mod tests {
             player_ship_archetype: 0,
             player_equipment: &[],
             surface: (1024, 768),
+            light_archs: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
