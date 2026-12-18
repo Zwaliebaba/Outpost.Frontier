@@ -396,6 +396,14 @@ fn on_event(
     if ui.widget::<NnPrompt>(node).is_some() {
         return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
     }
+    // `NnLoadSave::OnEvent`: only `USER_CANCEL`, taken either way; outside
+    // the story star's mode it closes the window.
+    if ui
+        .widget::<crate::neuronet::load_save::NnLoadSave>(node)
+        .is_some()
+    {
+        return msg == EVENT_CANCEL && crate::neuronet::load_save::cancel(ui, node);
+    }
     if let Some(page) = ui.widget_mut::<PageCharacterSelectSingle>(node) {
         return page.on_event(msg);
     }
@@ -1216,6 +1224,34 @@ mod tests {
         assert!(!events.borrow().main.quit_requested);
         assert!(dispatch(&mut ui, &events, USER_EXIT_GAME, 0));
         assert!(events.borrow().main.quit_requested);
+    }
+
+    /// `NN_LoadSave` registers `USER_CANCEL`; the event reaches its `OnEvent`,
+    /// which closes the window (outside the story star's mode) and takes it.
+    #[test]
+    fn user_cancel_closes_the_load_and_save_window() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+        let window = crate::neuronet::load_save::open(
+            &mut ui,
+            crate::neuronet::load_save::LoadSaveInput {
+                mode: 1,
+                ..Default::default()
+            },
+        )
+        .expect("NN_LoadSave");
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert!(ui.node(window).is_none(), "closed");
+        assert_eq!(crate::neuronet::load_save::find(&ui), None);
     }
 
     /// The space app's face asks the client for its five arms, with the

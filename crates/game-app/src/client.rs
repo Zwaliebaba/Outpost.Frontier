@@ -3569,6 +3569,12 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .filter(|&id| id != 0);
         let out = run.out.clone();
         let oracle_frame = core.frame;
+        // The IClient log's frame is the new one from here on
+        // (`OracleFrameNumber`, which the tick advances first): the calls the
+        // script's lines make carry it. A resumed tick keeps its frame.
+        if !resume && let Some(log) = core.link.as_mut().and_then(|l| l.receiver.log.as_mut()) {
+            log.set_frame(run.script.frame().wrapping_add(1));
+        }
         let mut parts = RequestParts {
             link: &mut core.link,
             knowledge_map: core.knowledge_map.as_ref(),
