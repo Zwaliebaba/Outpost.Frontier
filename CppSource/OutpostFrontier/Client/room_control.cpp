@@ -2767,8 +2767,14 @@ namespace
             return;
         void* const Instance = Object->GetEngineInstance();
         float Pos[3] = {0.0f, 0.0f, 0.0f};
+        std::string Name;
         if (Instance != kRoomObjectNoInstance)
         {
+            // the instance's name (PT49, o1 room 2384559942): which object a row is
+            FEngineName NameOut;
+            char const* const Text = NeuronRuntime::Engine->GetInstanceName(&NameOut, Instance)->Text;
+            if (Text != nullptr)
+                Name = Text;
             float const* const P = NeuronRuntime::Engine->GetInstancePosition(Instance);
             Pos[0] = P[0];
             Pos[1] = P[1];
@@ -2786,6 +2792,7 @@ namespace
         J.Str("call", Call);
         J.Uint("room", Room->Room != nullptr ? Room->Room->RoomId : 0u);
         J.Uint("layer", Object->Layer);
+        J.Str("name", Name.c_str());
         J.FloatArray("pos", Pos, 3);
         J.Bool("fog", Fog != 0);
         J.Uint("ambient", static_cast<unsigned>(Packed));

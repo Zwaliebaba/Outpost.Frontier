@@ -1918,12 +1918,18 @@ impl LocationHost for ClientLocationHost<'_> {
                 });
                 let lit = room_lights::object_lighting(runtime, prop, pos, lighting, fog_active);
                 if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
+                    let name = self
+                        .engine
+                        .as_deref_mut()
+                        .map(|e| e.instance_name(Some(root)))
+                        .unwrap_or_default();
                     room_notes.push(room_object_light_line(
                         frame,
                         &RoomLightNote {
                             call: "draw",
                             room,
                             layer: prop.layer,
+                            name: &name,
                             pos,
                             fog: lit.fog,
                             lit: prop.lit,
@@ -1966,6 +1972,14 @@ impl LocationHost for ClientLocationHost<'_> {
                         let t = e.instance_transform(Some(root)).translation;
                         Some([t.x, t.y, t.z])
                     });
+                    let root_name = self
+                        .engine
+                        .as_deref_mut()
+                        .and_then(|e| {
+                            let root = shared.borrow().root(Some(&*e))?;
+                            Some(e.instance_name(Some(root)))
+                        })
+                        .unwrap_or_default();
                     if let Some(pos) = root_pos {
                         let (rect, offscreen) =
                             super::hotspot::character_screen_rect(&mut runtime.camera, pos);
@@ -2034,6 +2048,7 @@ impl LocationHost for ClientLocationHost<'_> {
                                 call: "light",
                                 room,
                                 layer: character.layer,
+                                name: &root_name,
                                 pos: root_pos.unwrap_or([0.0; 3]),
                                 fog: lit.fog,
                                 lit: character.lit,
