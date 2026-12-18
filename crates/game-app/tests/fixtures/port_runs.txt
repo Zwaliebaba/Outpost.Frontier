@@ -160,3 +160,10 @@ port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-o
 port-h1    hud_panels.txt         h1   both-toggled  space,target-closed,target-open,target-view,formation-list,contact-list,status-closed,status-open,status-ship,status-weapons,both-toggled  iclient,fade
 port-n1    hud_scanner.txt        n1   scanner-closed  space,ships,target,scanner,scanner-closed  iclient,fade
 port-c1    hud_comm.txt           c1   comm-later  main-menu,space-start,comm-open,comm-later  iclient,fade
+# port-f1 and port-k1 (stream D, 2026-12-18, for streams B and A) put the two remaining scripts
+# without an executable port run through it: the player's guns fired twice from the space save
+# (weapons_fire.txt, P5.6; its bolts in effects.jsonl stay the client-oracle job's own check) and
+# a commodity's trade routes from the own inventory, then the load and save window's error boxes
+# (cargo_screens.txt, P5.10). Every dump's tree is compared; the last ends the session comparison.
+port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
+port-k1    cargo_screens.txt      k1   error-loadsave-closed  base,cargo-inventory,cargo-commodities,cargo-selected,commodity-by-base,commodity-by-base-closed,error-loadsave,error-save-failed,error-closed,error-loadsave-closed  iclient,fade
