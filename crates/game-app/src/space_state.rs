@@ -625,6 +625,59 @@ fn star_sys_asteroids<T>(
     }
 }
 
+/// `CliDynamicAsteroidDraw`'s effect part, in `CliAsteroidTickFields`'
+/// draw (`ASTEROIDS` on): with `DYN_ASTEROIDS` on, a camera and a manager
+/// with its slots and a visible rock, each active rock above the visible
+/// alpha sets its particle's intensity to its alpha (`ParticleSetIntensity`)
+/// and has its effect list swept (`GameobjSweepEffectList`: each live
+/// particle takes the head flag, `+0x08 |= 1`, and is linked). The rocks'
+/// mesh is not drawn (D1729), and the sweep's freeing of the nodes with
+/// nothing alive is not ported, as on the objects' lists (D1435).
+pub fn sweep_dynamic_rocks(
+    app: &mut SpaceApp,
+    fields: &crate::environment::entry::EntryFields,
+    fx: &mut dyn crate::fx_host::FxHost,
+) {
+    use crate::environment::dynamic_asteroids::VISIBLE_ALPHA;
+    use neuron_client::render::effects::set::SpaceEffect;
+    let options = app.asteroid_options;
+    if !options.asteroids || !options.dynamic || app.cameras.active_camera().is_none() {
+        return;
+    }
+    for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
+        let Some(slots) = &manager.slots else {
+            continue;
+        };
+        if !manager.any_visible {
+            continue;
+        }
+        for rock in slots.iter().flatten() {
+            if !rock.active || rock.alpha <= VISIBLE_ALPHA {
+                continue;
+            }
+            let Some((list, companion)) = app.rock_effects.get(&rock.handle) else {
+                continue;
+            };
+            if let Some(p) = companion
+                .particle
+                .and_then(|id| app.effects.particles.get_mut(id))
+            {
+                p.set_intensity(rock.alpha, fx);
+            }
+            for id in list.nodes.iter().filter_map(|node| node.particle) {
+                let Some(p) = app.effects.particles.get_mut(id) else {
+                    continue;
+                };
+                if p.base.dead() {
+                    continue;
+                }
+                p.base.flags |= 1;
+                app.effects.particles.link(id);
+            }
+        }
+    }
+}
+
 /// `CliDynamicAsteroidUpdate`'s effects for the rocks the update placed
 /// (P5.8, neb1 f220): each drops the effect of its last placement
 /// (`CliEffectListRemove`) and takes its archetype companion's
@@ -3525,6 +3578,88 @@ mod tests {
         assert!(app.effects.field_frame.is_some());
         select_draw_fields(&mut app, true);
         assert_eq!(app.fields.controller, None);
+    }
+
+    /// `CliDynamicAsteroidDraw`'s sweep (neb1 fxobj `flags` 1): an active
+    /// rock above the visible alpha has its live particles take the head
+    /// flag; a faded or inactive rock's, or any with `DYN_ASTEROIDS` off or
+    /// no camera, are left alone.
+    #[test]
+    fn a_drawn_dynamic_rock_sweeps_its_effect_list() {
+        use crate::effect_spawn::{Companion, EffectList};
+        use crate::environment::dynamic_asteroids::{DynamicAsteroidManager, DynamicRock};
+        use game_sim::object::ObjHandle;
+        use neuron_client::render::effects::particle::ParticleEffect;
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        let rock = |key: u64, active: bool, alpha: f32| DynamicRock {
+            handle: ObjHandle::from_key(key),
+            placed: true,
+            active,
+            alpha,
+        };
+        let rocks = [
+            rock(1, true, 0.5),
+            rock(2, true, 0.004),
+            rock(3, false, 1.0),
+        ];
+        let mut particles = Vec::new();
+        for r in &rocks {
+            let id = app.effects.particles.insert(ParticleEffect::new(23));
+            particles.push(id);
+            let node = Companion {
+                particle: Some(id),
+                ..Companion::default()
+            };
+            app.rock_effects
+                .insert(r.handle, (EffectList { nodes: vec![node] }, node));
+        }
+        let manager = DynamicAsteroidManager {
+            params: crate::environment::asteroid_field::DynamicAsteroids::default(),
+            archetype: None,
+            detail_scale: 1.0,
+            zone: None,
+            slots: Some(rocks.iter().copied().map(Some).collect()),
+            spawn_allowed: true,
+            any_visible: true,
+            note: None,
+            placed: Vec::new(),
+        };
+        let fields = crate::environment::entry::EntryFields {
+            fields: vec![crate::environment::billboards::ClientAsteroidField {
+                path: Vec::new(),
+                zone: 0,
+                file: crate::environment::asteroid_field::AsteroidFieldFile::default(),
+                billboards: None,
+                exclusion: None,
+                exclusion_timer: 0.0,
+                dynamic: vec![manager],
+                band: None,
+                exclusion_bands: Vec::new(),
+                band_zone: None,
+            }],
+            ..crate::environment::entry::EntryFields::default()
+        };
+        let flags = |app: &SpaceApp| -> Vec<u8> {
+            particles
+                .iter()
+                .map(|&id| {
+                    app.effects
+                        .particles
+                        .get(id)
+                        .map_or(0, |p| p.base.flags & 1)
+                })
+                .collect()
+        };
+        let mut fx = crate::fx_host::no_fx();
+        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        assert_eq!(flags(&app), [0, 0, 0], "no camera");
+        let _ = app.cameras.switch_mode(b"third_person");
+        app.asteroid_options.dynamic = false;
+        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        assert_eq!(flags(&app), [0, 0, 0], "DYN_ASTEROIDS off");
+        app.asteroid_options.dynamic = true;
+        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        assert_eq!(flags(&app), [1, 0, 0]);
     }
 
     /// `DrawScene` walks the far helpers only outside a field's core
