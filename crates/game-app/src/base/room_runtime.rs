@@ -65,10 +65,24 @@ const ROOM_DATA_CPP: &str = "Common\\RoomData.cpp";
 
 const ROOM_CONTROL_HOTSPOT_CPP: &str = "Client\\Gf\\RoomControlHotspot.cpp";
 
+/// `G_RoomObjects`' order: `FRoomObject`'s constructor appends each room
+/// object (prop, ship, script prop or character) to the one list, which
+/// `RoomControlDraw` walks layer by layer. Each takes the next number as
+/// it is made.
+static NEXT_ROOM_OBJECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next room object's place in `G_RoomObjects`.
+#[must_use]
+pub fn next_room_object() -> u64 {
+    NEXT_ROOM_OBJECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A room prop as `RoomControlLoadProps` made it (`FObjectProp` and its
 /// `FRoomObject` flags).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeProp {
+    /// Its place in `G_RoomObjects` ([`next_room_object`]).
+    pub order: u64,
     /// `+0x38`: the prop's name.
     pub name: Vec<u8>,
     /// The record's template (`FPropData::Template`).
@@ -825,6 +839,7 @@ pub fn load_prop(
         Some(loaded)
     });
     RuntimeProp {
+        order: next_room_object(),
         name: name.to_vec(),
         template: template.to_vec(),
         id,
@@ -1024,6 +1039,7 @@ fn load_ship_model(
     let env_map = loaded.as_ref().is_some_and(|l| l.instance.is_some())
         && root.is_some_and(|r| !game.strings.get(r.envmap_material).is_empty());
     RuntimeProp {
+        order: next_room_object(),
         name: name.to_vec(),
         template: Vec::new(),
         id: archetype,
