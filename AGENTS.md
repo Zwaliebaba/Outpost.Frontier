@@ -58,7 +58,8 @@ data root (O31) and the windowed reference client (O72).
   carries a `// SAFETY:` comment.
 - No legacy platform APIs (Direct3D 8/9, D3DX, DirectDraw, DirectPlay,
   DirectSound, DirectInput, DirectShow, ACM, winmm timers, GDI text) and no
-  inline assembly. `cargo xtask check-policy` scans for them.
+  inline assembly. `cargo xtask check-policy` scans the source for them, and
+  `cargo xtask check-imports` the release executables' import tables (P6.7).
 
 ## Naming and implementation
 
@@ -113,6 +114,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo build --locked --release --workspace --bins
 cargo xtask check-policy
+cargo xtask check-imports target/x86_64-pc-windows-msvc/release/OutpostFrontier.exe target/x86_64-pc-windows-msvc/release/OutpostServer.exe
 cargo deny check
 ```
 

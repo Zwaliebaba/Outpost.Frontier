@@ -3,6 +3,7 @@
 
 mod catalog;
 mod graph;
+mod imports;
 mod ini;
 mod lexer;
 mod scan;
@@ -23,7 +24,8 @@ commands:
 
 fn usage() -> String {
     format!(
-        "{USAGE}{}{}{}\n{}",
+        "{USAGE}{}{}{}{}\n{}",
+        imports::USAGE,
         catalog::USAGE,
         ini::USAGE,
         shaders::USAGE,
@@ -35,6 +37,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check-policy") if args.len() == 1 => check_policy(),
+        Some("check-imports") => imports::run(&args[1..]),
         Some("ini") => ini::run(&args[1..]),
         Some("catalog") => catalog::run(&args[1..], workspace_root()),
         Some("shaders") => shaders::run(&args[1..], workspace_root()),
