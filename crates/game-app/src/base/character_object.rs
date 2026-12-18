@@ -143,6 +143,9 @@ pub struct CharacterDesc<'a> {
 /// A room's character (`FCharacterObject`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterObject {
+    /// Its place in `G_RoomObjects`
+    /// ([`super::room_runtime::next_room_object`]).
+    pub order: u64,
     /// Its room (`Owner`).
     pub room: u32,
     /// `+0x154`: the server's record.
@@ -342,6 +345,7 @@ impl CharacterObject {
             CharacterLod::build(&parts, cx.game, cx.engine.as_deref_mut(), cx.reports)
         };
         let mut object = CharacterObject {
+            order: super::room_runtime::next_room_object(),
             room,
             placement: desc.placement.map(|(i, _)| i),
             placement_frame: desc.placement.map(|(_, p)| p.frame),
