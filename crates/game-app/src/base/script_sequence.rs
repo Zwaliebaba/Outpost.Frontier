@@ -1553,9 +1553,12 @@ impl GfScript {
                     if !on {
                         None
                     } else if eq_ignore_case(template, b"PlayerShipEngines") {
-                        // `SceneScript_PlayerEnginePsys`: the Gf ship's
-                        // engine effects, not ported (D1705).
-                        None
+                        // `SpawnPlayerEnginePsys`: the Gf ship's engine
+                        // flames, through the host.
+                        make(ComponentKind::PlayerEnginePsys {
+                            sparam: 0.0,
+                            queue: sc.psys.clone(),
+                        })
                     } else if eq_ignore_case(template, b"PlayerShipHover")
                         && sc.room.and_then(|r| sc.cx.rooms.player_ship(r)).is_none()
                     {

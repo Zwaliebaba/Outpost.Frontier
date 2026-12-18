@@ -403,6 +403,10 @@ pub enum ComponentKind {
     /// `SceneScript_Psys`: a particle effect of a visual effect, queued
     /// for the client.
     Psys(Box<ScriptPsys>),
+    /// `SceneScript_PlayerEnginePsys` (a "PlayerShipEngines" PSYS): the Gf
+    /// ship's engine flames (`StartEngineEffects`, `StopEngineEffects`,
+    /// `SetEngineSparam`), queued for the host; its `sparam` (`+0x6c`).
+    PlayerEnginePsys { sparam: f32, queue: SharedPsys },
 }
 
 /// `SceneScript_Psys` (`gf_scenescript_psys.cpp`): the transform it hands
@@ -424,8 +428,7 @@ impl ScriptPsys {
     /// effect `nickname`.
     #[must_use]
     pub fn bind(nickname: &[u8], queue: SharedPsys) -> Self {
-        static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let serial = next_psys_serial();
         queue.borrow_mut().push(PsysCommand::Bind {
             serial,
             nickname: nickname.to_vec(),
@@ -457,6 +460,13 @@ impl ScriptPsys {
     }
 }
 
+/// A new particle system's serial, unique in the process.
+#[must_use]
+pub fn next_psys_serial() -> u32 {
+    static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the scene scripts' particle systems ask of the client's particle
 /// system, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -480,6 +490,29 @@ pub enum PsysCommand {
     Stop { serial: u32 },
     /// The visual effect released (`VisEffectArchRelease`).
     Release { serial: u32 },
+    /// `FSceneScriptPlayerEnginePsys::Start`: the Gf ship's
+    /// `StartEngineEffects`, which the host turns into its flames' commands.
+    EngineStart,
+    /// `StopEffect`: the Gf ship's `StopEngineEffects`.
+    EngineStop,
+    /// `SetSparam`: the Gf ship's `SetEngineSparam`.
+    EngineSparam { value: f32 },
+    /// `FObjectShipEngineFx::Start`'s `Particles.Create(Arch->VisEffect)`:
+    /// the engine flame effect archetype's visual effect referenced and its
+    /// particle effect made (an archetype it lacks is reported).
+    Flame { serial: u32, effect_id: u32 },
+    /// `FObjectShipEngineFx::Update`: the effect placed through slot 0
+    /// (`Slot3(0, xform)`), then composed and updated by `dt`.
+    FlameTick {
+        serial: u32,
+        xform: [f32; 12],
+        dt: f32,
+    },
+    /// `IFxEffect::Slot13(flags)` (1: the emitters stopped).
+    Dispatch { serial: u32, flags: u32 },
+    /// `Slot11(flags)`, and a finished effect destroyed with its visual
+    /// effect (`Particles.Destroy`).
+    Poll { serial: u32, flags: u32 },
 }
 
 /// The particle systems' commands, shared by the scripts and drained by
@@ -1733,6 +1766,7 @@ impl SpawnRecord {
                 ComponentKind::Reference { .. }
                 | ComponentKind::Sound(_)
                 | ComponentKind::PlayerEngineSound { .. }
+                | ComponentKind::PlayerEnginePsys { .. }
                 | ComponentKind::Psys(_)
                 | ComponentKind::Light(_) => SpawnDetail::None,
             },
@@ -1792,6 +1826,10 @@ impl Component {
             ComponentKind::Deformable(d) => d.stop(),
             ComponentKind::Light(l) => l.stop(&mut pool.lights),
             ComponentKind::Psys(p) => p.stop(),
+            // `FSceneScriptPlayerEnginePsys::Stop`: `StopEffect`.
+            ComponentKind::PlayerEnginePsys { queue, .. } => {
+                queue.borrow_mut().push(PsysCommand::EngineStop);
+            }
             _ => {}
         }
     }
@@ -2048,18 +2086,22 @@ impl EntityControls for Controls {
     // `SceneScript_Psys`'s `IPSysControl` (`gf_scenescript_psys.cpp`): the
     // particle effect through the client.
     fn psys_start(&mut self) -> i32 {
-        self.with(|c, _| {
-            if let ComponentKind::Psys(p) = &c.kind {
-                p.push(PsysCommand::Start { serial: p.serial });
+        self.with(|c, _| match &c.kind {
+            ComponentKind::Psys(p) => p.push(PsysCommand::Start { serial: p.serial }),
+            ComponentKind::PlayerEnginePsys { queue, .. } => {
+                queue.borrow_mut().push(PsysCommand::EngineStart);
             }
+            _ => {}
         });
         0
     }
     fn psys_stop(&mut self) {
-        self.with(|c, _| {
-            if let ComponentKind::Psys(p) = &c.kind {
-                p.push(PsysCommand::Stop { serial: p.serial });
+        self.with(|c, _| match &c.kind {
+            ComponentKind::Psys(p) => p.push(PsysCommand::Stop { serial: p.serial }),
+            ComponentKind::PlayerEnginePsys { queue, .. } => {
+                queue.borrow_mut().push(PsysCommand::EngineStop);
             }
+            _ => {}
         });
     }
     /// `Tick(ms)`: the effect placed through slot 1 at the kept transform,
@@ -2080,21 +2122,26 @@ impl EntityControls for Controls {
         });
     }
     fn psys_set_sparam(&mut self, value: f32) {
-        self.with(|c, _| {
-            if let ComponentKind::Psys(p) = &mut c.kind {
+        self.with(|c, _| match &mut c.kind {
+            ComponentKind::Psys(p) => {
                 p.sparam = value;
                 p.push(PsysCommand::Sparam {
                     serial: p.serial,
                     value,
                 });
             }
+            ComponentKind::PlayerEnginePsys { sparam, queue } => {
+                *sparam = value;
+                queue.borrow_mut().push(PsysCommand::EngineSparam { value });
+            }
+            _ => {}
         });
     }
     fn psys_get_sparam(&mut self, out: &mut f32) {
-        self.with(|c, _| {
-            if let ComponentKind::Psys(p) = &c.kind {
-                *out = p.sparam;
-            }
+        self.with(|c, _| match &c.kind {
+            ComponentKind::Psys(p) => *out = p.sparam,
+            ComponentKind::PlayerEnginePsys { sparam, .. } => *out = *sparam,
+            _ => {}
         });
     }
 

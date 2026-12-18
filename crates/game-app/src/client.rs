@@ -6768,7 +6768,25 @@ fn with_location_host<I: Interface, C: Clock, R>(
                 _ => None,
             })
             .collect();
+        // `StartEngineEffects`: the first engine of the list, its
+        // companion's flame effect.
+        let flame = l
+            .receiver
+            .player
+            .equipment
+            .iter()
+            .find(|e| {
+                game.archetypes
+                    .equipment
+                    .get(&e.arch_id)
+                    .is_some_and(|a| a.class() == 0xC)
+            })
+            .map(|e| match cli.equipment(e.arch_id) {
+                Some(crate::cli_arch::EqCompanion::Engine(c)) => c.flame_effect,
+                _ => 0,
+            });
         crate::base::location_host::EngineSounds {
+            flame,
             engines,
             nozzles: game
                 .archetypes
