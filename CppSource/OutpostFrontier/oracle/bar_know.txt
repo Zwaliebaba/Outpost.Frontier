@@ -209,6 +209,8 @@ wait 30
 # map's open (0x63) each frame while the Know's focus is pending, so the C++ opens the map by
 # itself once the gates lift and the f11772 press closes it. know-10-after checks that; the
 # cmdgates records carry navmapreq, the pending focus. The tries keep their frames.
+# Version 6's run (50239682475) confirmed it: the C++ map was open at know-10-after; the port's
+# request was consumed by a map its stale bar gate then closed with a second post.
 wait 90
 dump know-10-after
 wait 510
