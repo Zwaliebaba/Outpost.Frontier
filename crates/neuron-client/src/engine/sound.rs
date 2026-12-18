@@ -540,6 +540,7 @@ impl<B: Backend + 'static> Engine<B> {
             super::instances::EngineInstances<'_, B>,
         ) -> R,
     ) -> R {
+        let reverb = Rc::clone(&self.sound.reverb);
         let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let ui = self.ui.as_mut();
         let env = SoundEnv {
@@ -551,6 +552,7 @@ impl<B: Backend + 'static> Engine<B> {
             attachments: &attachments,
         };
         let instances = super::instances::EngineInstances {
+            reverb,
             scene: &self.scene,
             links: &self.links,
             animation: &self.animation,
@@ -649,6 +651,13 @@ impl<B: Backend + 'static> Engine<B> {
     #[must_use]
     pub fn reverb(&self) -> EaxState {
         *self.sound.reverb.state.borrow()
+    }
+
+    /// The reverb the sound manager holds, shared: the game's scene
+    /// scripts' scene objects set and read it (`FSceneScript_Scene`).
+    #[must_use]
+    pub fn shared_reverb(&self) -> Rc<SharedReverb> {
+        Rc::clone(&self.sound.reverb)
     }
 
     /// `SetEaxPreview`: the reverb the scene scripts set, from code.
