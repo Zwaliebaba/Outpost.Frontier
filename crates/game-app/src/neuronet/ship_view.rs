@@ -14,9 +14,9 @@
 //! box), `HitTest` (the screen box) and `Draw` (the light rig, the camera
 //! in the screen box, the depth clear and the instance),
 //! `LoadEquipment`'s models on the ship's hardpoints (`FEquipVisualSet`),
-//! and the mouse's drag (`DragRotate`, `SetDragYpr`, `SetObjectYpr`). The
-//! mountpoint markers and the player's ship's damaged parts remain
-//! (D1143); the selected instance is never seen (D1148).
+//! the mouse's drag (`DragRotate`, `SetDragYpr`, `SetObjectYpr`) and the
+//! player's ship's damaged parts (`crate::ship_damage`). The mountpoint
+//! markers remain (D1143); the selected instance is never seen (D1148).
 
 use neuron_client::engine::light::EngineLight;
 use neuron_client::render::ff::lights::LightData;
@@ -164,6 +164,9 @@ pub struct ShipViewControl {
     pub ambient: [u8; 3],
     /// `Lights`: the three directional lights.
     pub lights: [(u64, LightData); 3],
+    /// The damage meshes hung on the ship (`GfShipApplyCollisionDamage`),
+    /// dropped before it.
+    pub damage_parts: Vec<Box<dyn ControlMesh>>,
     /// `DragLast`: the mouse's angles at the drag's last step.
     pub drag_last: [f32; 3],
     /// `DragYpr`: the angles the drag turns.
@@ -201,6 +204,7 @@ impl Default for ShipViewControl {
             attach_pos: [0.0; 3],
             ambient: [0; 3],
             lights: light_rig(),
+            damage_parts: Vec::new(),
             drag_last: [0.0; 3],
             drag_ypr: [0.0; 3],
         }
@@ -348,14 +352,15 @@ impl ShipViewControl {
     /// selection are the caller's).
     pub fn reset_instance(&mut self) {
         self.visuals = None;
+        self.damage_parts.clear();
         self.ship = None;
         self.sel_instance = -1;
     }
 
     /// `LoadShip(ship, fixed, dp)`: `LoadEquipment(null)`, then the
     /// archetype's mesh (`DaArchetype`) with its companion's material
-    /// files (`LoadMesh`). The player's ship's damaged parts
-    /// (`GfShipApplyCollisionDamage` when `dp`) are D1143's.
+    /// files (`LoadMesh`), with the player's ship's damage when `dp`
+    /// (`damage`).
     pub fn load_ship(
         &mut self,
         ui: &mut Ui,
@@ -363,10 +368,11 @@ impl ShipViewControl {
         mesh: &[u8],
         materials: &[Vec<u8>],
         fixed_distance: bool,
+        damage: Option<&crate::ship_damage::ShipDamage>,
     ) {
         self.equipment_shown = false;
         self.ship_arch_id = arch;
-        self.load_mesh(ui, mesh, materials, fixed_distance);
+        self.load_mesh(ui, mesh, materials, fixed_distance, damage);
     }
 
     /// `LoadMesh(path, 0, fixed, dp)`: with a path, the holder released and
@@ -380,14 +386,37 @@ impl ShipViewControl {
         path: &[u8],
         materials: &[Vec<u8>],
         fixed_distance: bool,
+        damage: Option<&crate::ship_damage::ShipDamage>,
     ) -> bool {
         if !path.is_empty() {
             self.visuals = None;
+            self.damage_parts.clear();
             self.ship = None;
             self.ship = ui
                 .mesh_loader
                 .as_mut()
                 .and_then(|l| l.load_with_libraries(path, materials));
+            // `GfShipApplyCollisionDamage` on the new instance, before it
+            // is framed.
+            if let Some(damage) = damage
+                && let Some(loader) = ui.mesh_loader.as_mut()
+                && let Some(scene) = loader.scene_handle()
+            {
+                let root = self
+                    .ship
+                    .as_ref()
+                    .and_then(|s| s.engine_instance())
+                    .map(neuron_core::scene::InstanceId::from_index);
+                self.damage_parts =
+                    crate::ship_damage::apply_collision_damage(&scene, root, damage, |mesh, m| {
+                        let model = loader.load_with_libraries(mesh, m);
+                        let child = model
+                            .as_ref()
+                            .and_then(|m| m.engine_instance())
+                            .map(neuron_core::scene::InstanceId::from_index);
+                        (child, model)
+                    });
+            }
             self.set_instance(fixed_distance);
             if let Some(ship) = self.ship.as_mut() {
                 let (_, centre) = ship.extent(0);

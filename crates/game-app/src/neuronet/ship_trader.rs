@@ -1065,7 +1065,7 @@ impl NnShipTrader {
         };
         ui.with_widget(id, (), |w, ui| {
             if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
-                view.load_ship(ui, arch, &model.mesh, &model.materials, true);
+                view.load_ship(ui, arch, &model.mesh, &model.materials, true, None);
                 view.load_equipment_models(ui, items, &model.attachments);
                 view.equipment_shown = true;
             }

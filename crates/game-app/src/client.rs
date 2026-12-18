@@ -1176,6 +1176,27 @@ impl<C: Clock> ClientCore<'_, C> {
         })
         .unwrap_or(0);
         self.panel_inputs.borrow_mut().inventory.ship_trade_in = trade_in;
+        // The player's ship's destroyed collision groups, made again when
+        // the ship or its groups change.
+        if let (Some(link), Some(session)) = (self.link.as_ref(), self.session.as_deref()) {
+            let player = &link.receiver.player;
+            let key = (player.ship_arch, player.collision_generation);
+            let mut inputs = self.panel_inputs.borrow_mut();
+            if inputs.inventory.ship_damage_key != key {
+                let groups = link
+                    .receiver
+                    .login
+                    .selected
+                    .as_ref()
+                    .map_or(&[][..], |r| &r.collision_groups);
+                inputs.inventory.ship_damage = Rc::new(crate::ship_damage::ShipDamage::of(
+                    session.world_ref().data(),
+                    player.ship_arch,
+                    groups,
+                ));
+                inputs.inventory.ship_damage_key = key;
+            }
+        }
         // In space, the ship's target for the information window's text
         // (`G_NnHelpPendingTargetId`): the target panel's view of it, lost
         // without its client object.
