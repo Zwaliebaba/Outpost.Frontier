@@ -40,3 +40,12 @@ pub fn pt10_trace(what: &str, id: u32) {
         );
     }
 }
+
+/// TEMP (PT10 o1 f11990): prints `what` for the frames around o1's f11989
+/// shatter, whatever the object.
+pub fn pt10_window(what: &str) {
+    let frame = PT10_FRAME.load(core::sync::atomic::Ordering::Relaxed);
+    if (11985..=11992).contains(&frame) {
+        println!("pt10-obj frame={frame} {what}");
+    }
+}

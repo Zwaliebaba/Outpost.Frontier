@@ -1021,6 +1021,18 @@ impl World {
     /// The end-of-tick reap: dead objects leave the lists, the id map, the
     /// physics and the instance tree; their handles read as gone.
     pub fn reap(&mut self) {
+        if crate::PT10_FRAME.load(core::sync::atomic::Ordering::Relaxed) == 11990 {
+            for (h, o) in self.objects.iter() {
+                if o.kind == super::ObjectKind::Object {
+                    crate::pt10_window(&format!(
+                        "object alive {h:?} arch={} body={} dead={}",
+                        o.archetype,
+                        o.physical.body.is_some(),
+                        o.dead
+                    ));
+                }
+            }
+        }
         let held: std::collections::BTreeSet<ObjHandle> = self.held.values().copied().collect();
         let dead: Vec<ObjHandle> = self
             .objects
@@ -1212,6 +1224,13 @@ impl World {
         let Some(obj) = self.objects.remove(h) else {
             return;
         };
+        if obj.kind == super::ObjectKind::Object {
+            crate::pt10_window(&format!(
+                "object remove_now {h:?} arch={} body={}",
+                obj.archetype,
+                obj.physical.body.is_some()
+            ));
+        }
         crate::pt10_trace(
             &format!("remove_now body={}", obj.physical.body.is_some()),
             obj.simple.id,

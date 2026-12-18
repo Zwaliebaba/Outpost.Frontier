@@ -1988,6 +1988,7 @@ impl World {
                 transit: None,
             };
             let h = self.insert(system, obj);
+            crate::pt10_window(&format!("dmgobj new {h:?} arch={}", info.arch));
             let constants = self.physics.constants().clone();
             let group = self
                 .body(target)
