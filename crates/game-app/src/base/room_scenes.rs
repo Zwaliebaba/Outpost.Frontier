@@ -476,6 +476,7 @@ mod tests {
             player_ship_archetype: 0,
             player_equipment: &[],
             surface: (1024, 768),
+            light_archs: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
@@ -576,6 +577,7 @@ mod tests {
             player_ship_archetype: 0,
             player_equipment: &[],
             surface: (1024, 768),
+            light_archs: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
