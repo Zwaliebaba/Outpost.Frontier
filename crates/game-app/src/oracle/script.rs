@@ -172,6 +172,15 @@ pub trait OracleHost {
     ///
     /// The note when the line did not run.
     fn click(&mut self, spec: &str) -> Result<String, String>;
+    /// A NeuroNet prompt's modal loop runs (`PumpWhilePromptUp`), which a
+    /// line that raises it does not return from until it ends. False by
+    /// default.
+    fn prompt_modal(&mut self) -> bool {
+        false
+    }
+    /// After each line: what the line answered closes as the reference's
+    /// call closed it (a prompt's `Close`). Nothing by default.
+    fn after_line(&mut self) {}
     /// `DoClickAt(spec)`: the cursor put over the target, then a click.
     ///
     /// # Errors
@@ -338,6 +347,10 @@ fn sanitize_label(label: &str) -> String {
 /// The oracle mode's state (`G`) and its `session.jsonl` lines.
 #[derive(Clone, Debug)]
 pub struct OracleScript {
+    /// A line whose call raised a prompt's modal loop: its row waits for the
+    /// call's return ([`OracleScript::resume_after_modal`]), as the
+    /// reference writes it after the line returns.
+    deferred: Option<(usize, String, Result<String, String>)>,
     script: Vec<String>,
     next_line: usize,
     frame: u32,
@@ -578,6 +591,7 @@ impl OracleScript {
         let mut s = Self {
             script,
             next_line: 0,
+            deferred: None,
             frame: 0,
             wait_until: 0,
             wait_screen: None,
@@ -1299,17 +1313,42 @@ impl OracleScript {
                 continue;
             }
             let (command, rest) = first_word(text);
+            let modal_before = host.prompt_modal();
             let result = self.execute(host, command, rest);
-            let mut j = self.head("script");
-            j.uint("line", u32::try_from(self.next_line).unwrap_or(u32::MAX))
-                .str("text", text)
-                .bool("ok", result.is_ok());
-            let (Ok(note) | Err(note)) = &result;
-            if !note.is_empty() {
-                j.str("note", note);
+            host.after_line();
+            // A line whose call raised a prompt's modal loop does not return
+            // until the loop ends: the next lines run under the prompt, in
+            // the loop's frames.
+            if !modal_before && host.prompt_modal() {
+                self.deferred = Some((self.next_line, text.to_owned(), result));
+                return;
             }
-            self.session.push(j.finish());
+            self.push_line(self.next_line, text, &result);
         }
+    }
+
+    /// A line's `script` record.
+    fn push_line(&mut self, line: usize, text: &str, result: &Result<String, String>) {
+        let mut j = self.head("script");
+        j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+            .str("text", text)
+            .bool("ok", result.is_ok());
+        let (Ok(note) | Err(note)) = result;
+        if !note.is_empty() {
+            j.str("note", note);
+        }
+        self.session.push(j.finish());
+    }
+
+    /// The modal loop a line raised has ended: the line returns, its record
+    /// is written at this frame, and the frame's script goes on
+    /// (`RunScript`'s loop after the call).
+    pub fn resume_after_modal(&mut self, host: &mut dyn OracleHost) {
+        let Some((line, text, result)) = self.deferred.take() else {
+            return;
+        };
+        self.push_line(line, &text, &result);
+        self.run(host);
     }
 
     /// Whether a dump may take a screenshot in one of the next `frames`
@@ -1574,6 +1613,8 @@ mod tests {
         calls: Vec<String>,
         pending: Option<u32>,
         shot_fails: bool,
+        /// A click on "MULTIPLAYER" raises a prompt's modal loop.
+        modal: bool,
     }
 
     impl OracleHost for Host {
@@ -1609,7 +1650,13 @@ mod tests {
         }
         fn click(&mut self, spec: &str) -> Result<String, String> {
             self.calls.push(format!("click {spec}"));
+            if spec == "text:MULTIPLAYER" {
+                self.modal = true;
+            }
             Ok("press=1 release=0".into())
+        }
+        fn prompt_modal(&mut self) -> bool {
+            self.modal
         }
         fn select(&mut self, nickname: &str) -> Result<String, String> {
             self.calls.push(format!("select {nickname}"));
@@ -1636,6 +1683,47 @@ mod tests {
                 ..CmdGates::default()
             })
         }
+    }
+
+    /// A line whose click raises a prompt's modal loop does not return until
+    /// the loop ends: the next line runs in the loop's first frame, and the
+    /// line's record is written when the loop has returned, at that frame,
+    /// before the frame's remaining lines.
+    #[test]
+    fn a_line_that_raises_a_modal_loop_returns_when_it_ends() {
+        let mut s = OracleScript::start(
+            "click text:MULTIPLAYER\nwait 2\nlog after\nwait 9\n",
+            "s",
+            "o",
+        );
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        let lines = |s: &OracleScript| {
+            s.session()
+                .iter()
+                .filter(|l| l.contains(r#""rec":"script""#))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert!(lines(&s).is_empty(), "the click has not returned");
+        s.frame_tick(&mut h);
+        assert_eq!(
+            lines(&s),
+            [r#"{"frame":2,"rec":"script","line":2,"text":"wait 2","ok":true}"#],
+            "the next line runs in the loop's first frame"
+        );
+        s.frame_tick(&mut h);
+        h.modal = false;
+        s.resume_after_modal(&mut h);
+        assert_eq!(
+            lines(&s)[1..],
+            [
+                r#"{"frame":3,"rec":"script","line":1,"text":"click text:MULTIPLAYER","ok":true,"note":"press=1 release=0"}"#
+            ],
+            "the click's record when the loop returns; the wait holds the rest"
+        );
+        s.frame_tick(&mut h);
+        assert!(lines(&s)[2].contains(r#""frame":4,"rec":"script","line":3,"text":"log after""#));
     }
 
     /// `OracleFade`: the first frame's fade, then only a changed one,
