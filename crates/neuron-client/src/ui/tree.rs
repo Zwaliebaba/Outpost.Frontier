@@ -753,6 +753,9 @@ pub struct Ui {
     /// of its own change, which the bar takes when the parent returns
     /// (divergence D561).
     scroll_values_back: Vec<(NodeId, f32)>,
+    /// `SetProperty(0xc)` (a button's selected bit) on a button whose own
+    /// method runs (D347): the button applies it as its parent returns.
+    button_selects_back: Vec<(NodeId, bool)>,
     /// Slot 23 messages that came while their receiver's own method ran (a
     /// scroll bar drawn in its window's draw), delivered when that method
     /// returns (divergence D561).
@@ -831,6 +834,7 @@ impl Ui {
             text_projection: None,
             scroll_v_serial: 1,
             scroll_values_back: Vec::new(),
+            button_selects_back: Vec::new(),
             pending_child_messages: Vec::new(),
             montage: super::montage::ButtonMontage::default(),
         }
@@ -1567,7 +1571,33 @@ impl Ui {
 
     /// Slot 42.
     pub fn property(&mut self, id: NodeId, property: Property<'_>) -> isize {
+        if let Property::Other(0x0C, a, _) = property
+            && self.node(id).is_some_and(|n| n.widget.is_none())
+        {
+            // The busy button's selected bit (a filter row's
+            // `UpdateFilterButtons` from the button's own click): kept for
+            // the button ([`Self::take_button_select`]); the reference's
+            // case answers 0.
+            self.button_selects_back.retain(|&(b, _)| b != id);
+            self.button_selects_back.push((id, a != 0));
+            return 0;
+        }
         self.with_widget(id, 0, |w, ui| w.property(ui, id, property))
+    }
+
+    /// The last selected bit kept for the busy button `id`
+    /// ([`Self::property`]), the others for it dropped.
+    pub fn take_button_select(&mut self, id: NodeId) -> Option<bool> {
+        let mut last = None;
+        self.button_selects_back.retain(|&(b, on)| {
+            if b == id {
+                last = Some(on);
+                false
+            } else {
+                true
+            }
+        });
+        last
     }
 
     /// The update of one object with its shift: slot 11 when active, else
