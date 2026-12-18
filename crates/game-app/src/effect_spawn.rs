@@ -168,6 +168,22 @@ impl EffectList {
         self.nodes.push(copy);
     }
 
+    /// Each node's particle that watches no object (a dynamic asteroid's,
+    /// D1729) taken off its instance. Such a particle never follows its
+    /// instance (`EffectGetWorldTransform` reads it only for a live watch)
+    /// and sits at its local frame; its kill's `EffectFreezeToWorld`, which
+    /// the reference makes on the object it watches, would find none
+    /// (D1404), so the caller detaches it before a remove or clear.
+    pub fn detach_unwatched(&self, effects: &mut SpaceEffects) {
+        for node in &self.nodes {
+            if let Some(p) = node.particle.and_then(|id| effects.particles.get_mut(id))
+                && p.base.watch.is_none()
+            {
+                p.base.instance = -1;
+            }
+        }
+    }
+
     /// `CliEffectListRemove`: the first node holding the same parts has its
     /// references released (the node itself stays, emptied), then
     /// `companion` is stopped and cleared. False when no node matches.
@@ -810,6 +826,91 @@ mod tests {
         assert_eq!(p.base.watch, Some(7));
         assert_eq!(list.nodes.len(), 1);
         assert_eq!(list.nodes[0].particle, Some(id));
+    }
+
+    /// D1729's rocks: a particle on an instance with no watched object is
+    /// removed without `EffectFreezeToWorld`'s panic once detached
+    /// (port-neb1's run 50182687549 panicked at the first re-placement).
+    #[test]
+    fn an_unwatched_particle_is_removed_once_detached() {
+        struct Gone;
+        impl EffectHost for Gone {
+            fn instance_transform(&self, _instance: i32) -> Transform {
+                Transform::IDENTITY
+            }
+            fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+                None
+            }
+            fn watched(&self, _watch: u32) -> bool {
+                false
+            }
+        }
+        let (db, arch) = db();
+        let mut effects = SpaceEffects::default();
+        let mut list = EffectList::default();
+        let placement = Placement::Attached {
+            owner: None,
+            engine_index: 3,
+            local: Transform::IDENTITY,
+        };
+        let mut companion = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            placement,
+            Some(&mut list),
+            ON,
+            true,
+            &Gone,
+            &mut no_fx(),
+        )
+        .expect("made")
+        .expect("the companion");
+        let id = companion.particle.expect("a particle");
+        assert_eq!(effects.particles.get(id).expect("live").base.instance, 3);
+        list.detach_unwatched(&mut effects);
+        assert_eq!(effects.particles.get(id).expect("live").base.instance, -1);
+        assert!(list.remove(&mut companion, &mut effects, &Gone, &mut no_fx()));
+    }
+
+    /// Without the detach, the kill's freeze finds no object (D1404).
+    #[test]
+    #[should_panic(expected = "EffectFreezeToWorld")]
+    fn an_unwatched_particle_on_an_instance_cannot_be_frozen() {
+        struct Gone;
+        impl EffectHost for Gone {
+            fn instance_transform(&self, _instance: i32) -> Transform {
+                Transform::IDENTITY
+            }
+            fn instance_velocity(&self, _instance: i32) -> Option<Vector> {
+                None
+            }
+            fn watched(&self, _watch: u32) -> bool {
+                false
+            }
+        }
+        let (db, arch) = db();
+        let mut effects = SpaceEffects::default();
+        let mut list = EffectList::default();
+        let placement = Placement::Attached {
+            owner: None,
+            engine_index: 3,
+            local: Transform::IDENTITY,
+        };
+        let mut companion = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            placement,
+            Some(&mut list),
+            ON,
+            true,
+            &Gone,
+            &mut no_fx(),
+        )
+        .expect("made")
+        .expect("the companion");
+        let _ = list.remove(&mut companion, &mut effects, &Gone, &mut no_fx());
     }
 
     /// A light-only archetype: radius 40, orange, with `lgt_effect` when

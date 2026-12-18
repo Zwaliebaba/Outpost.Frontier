@@ -659,6 +659,7 @@ fn rock_effects<T>(
                 .rock_effects
                 .entry(rock)
                 .or_insert_with(|| (EffectList::default(), Default::default()));
+            list.detach_unwatched(&mut app.effects);
             list.remove(companion, &mut app.effects, &host, weapons.fx);
             let Some(arch) = effect else {
                 continue;
@@ -684,6 +685,10 @@ fn rock_effects<T>(
             ) {
                 *companion = made;
             }
+            // Unwatched, it never follows the instance: off it at once, so
+            // no kill (a re-placement, the walk's end, the system's leave)
+            // freezes it without an object.
+            list.detach_unwatched(&mut app.effects);
         }
     }
     let gone: Vec<_> = app
@@ -694,6 +699,7 @@ fn rock_effects<T>(
         .collect();
     for h in gone {
         if let Some((mut list, _)) = app.rock_effects.remove(&h) {
+            list.detach_unwatched(&mut app.effects);
             list.clear(None, &mut app.effects, &host, weapons.fx);
         }
     }
