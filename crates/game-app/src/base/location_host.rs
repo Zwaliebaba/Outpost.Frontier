@@ -1882,10 +1882,11 @@ impl LocationHost for ClientLocationHost<'_> {
             characters: Some(Vec::new()),
             flashlights: Vec::new(),
         };
-        let shadow_glare = shadows_option
-            && self
-                .game
-                .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        // `RoomControlDrawObject`'s glare asks the slider alone.
+        let glare_slider = self
+            .game
+            .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        let shadow_glare = shadows_option && glare_slider;
         // `OracleRoomBegin` (PT49): `RoomControlDraw` starts the room
         // pass's records, which the next dump writes, only for a current
         // room with its runtime (`DrawClientLocation`); a frame without
@@ -1913,6 +1914,8 @@ impl LocationHost for ClientLocationHost<'_> {
                 neuron_core::math::Transform::from_words(runtime.camera.view_transform())
             });
             let shadows = shadow_glare && runtime.shadow_light;
+            let glare_light =
+                (glare_slider && runtime.glare_light.on).then(|| runtime.glare_light.clone());
             // `FObjectProp::DrawOpaque`: a type-5 prop casts its shadow at
             // height 0; the ships on the pads at their shadow height
             // (`FObjectShip` and `FDealerShipObject`, both made with their
@@ -1988,6 +1991,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     // `RoomControlDrawObject`: `bEnvMap` and perf slot 0
                     // above 0.
                     envmap: prop.env_map && self.envmap_slot > 0.0,
+                    glare: glare_light.as_ref().map(|g| room_lights::glare(g, pos)),
                     flares,
                 });
             }
