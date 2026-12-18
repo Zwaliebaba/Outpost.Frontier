@@ -246,11 +246,21 @@ pub trait InstanceEngine {
     /// The room the frames that follow draw
     /// ([`neuron_client::engine::Engine::set_room_scene`]).
     fn set_room_scene(&mut self, _scene: neuron_client::engine::RoomScene) {}
+    /// `LoadFlashlightTextures` and `ReleaseFlashlightTextures` (the
+    /// gameflow base's entry and exit).
+    fn load_flashlight_textures(&mut self) {}
+    fn release_flashlight_textures(&mut self) {}
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
         EngineInstances::set_room_scene(self, scene);
+    }
+    fn load_flashlight_textures(&mut self) {
+        EngineInstances::load_flashlight_textures(self);
+    }
+    fn release_flashlight_textures(&mut self) {
+        EngineInstances::release_flashlight_textures(self);
     }
     fn create_character(
         &mut self,

@@ -442,6 +442,7 @@ fn the_engine_draws_frames_of_the_original_data() {
         }],
         fog: None,
         characters: None,
+        flashlights: Vec::new(),
     });
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!((room.models, room.room_objects), (1, 1));
@@ -461,6 +462,7 @@ fn the_engine_draws_frames_of_the_original_data() {
         }],
         fog: None,
         characters: None,
+        flashlights: Vec::new(),
     });
     let room = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!(
@@ -1362,6 +1364,7 @@ fn an_envmapped_hull_draws_its_reflection() {
         }],
         fog: None,
         characters: None,
+        flashlights: Vec::new(),
     };
     engine.set_room_scene(room(false));
     let plain = frame_draws(&mut engine);
@@ -2021,6 +2024,7 @@ fn a_room_objects_batched_glass_draws_in_the_room_pass() {
         }],
         fog: None,
         characters: None,
+        flashlights: Vec::new(),
     });
     let before = engine.device().backend.draws.len();
     let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
@@ -2419,4 +2423,85 @@ fn an_interface_body_draws_in_the_interface_pass() {
     engine.instances().set_deformable_ui(body, false);
     let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     assert_eq!(report.deformables, 1);
+}
+
+/// `LoadFlashlightTextures` at the gameflow base's entry and
+/// `DrawFlashlightFlares` after the room's translucent pass: `fx\efx.txm`'s
+/// "shine" and "bulb" records are held, and a room flashlight with a glow
+/// draws two additive quads (its shine, then its bulb) over them, without
+/// depth writes; releasing them drops both records.
+#[test]
+fn a_room_flashlight_draws_its_shine_and_bulb() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    engine.load_flashlight_textures();
+    assert_eq!(
+        engine.instances().flashlight_textures_loaded(),
+        (true, true)
+    );
+    engine.set_room_scene(neuron_client::engine::RoomScene {
+        flashlights: vec![neuron_client::engine::RoomFlare {
+            pos: [0.0, 0.0, -10.0],
+            axis: [0.0, 0.0, 1.0],
+            glow: [1.0, 0.5, 0.25],
+            blend: [1.0, 1.0, 1.0],
+            glow_size: 2.0,
+            bulb_size: 0.5,
+            cone_outer: 0.0,
+            cone_inner: 0.0,
+        }],
+        ..Default::default()
+    });
+    let before = engine.device().backend.draws.len();
+    let report = engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+    assert_eq!(report.room_flares, 1);
+    let flares: Vec<_> = {
+        let device = engine.device();
+        device.backend.draws[before..]
+            .iter()
+            .filter(|d| format!("{:?}", d.key.blend).starts_with("Some((One, One"))
+            .map(|d| (d.key, d.textures))
+            .collect()
+    };
+    println!("{flares:?}");
+    assert_eq!(flares.len(), 2, "the shine and the bulb");
+    for (key, textures) in &flares {
+        assert!(
+            matches!(key.depth, Some((_, false))),
+            "a flare writes no depth: {key:?}"
+        );
+        assert!(textures[0].is_some(), "a flare is textured: {textures:?}");
+    }
+    assert_ne!(
+        flares[0].1[0], flares[1].1[0],
+        "the shine and bulb textures differ"
+    );
+    engine.release_flashlight_textures();
+    assert_eq!(
+        engine.instances().flashlight_textures_loaded(),
+        (false, false)
+    );
+    engine.set_room_scene(neuron_client::engine::RoomScene::default());
 }
