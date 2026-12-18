@@ -951,6 +951,17 @@ impl ClientLocationHost<'_> {
                 .iter_mut()
                 .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
                 .find(|p| p.instance() == Some(write.instance));
+            if let Some((lines, frame)) = self.layout.as_mut() {
+                lines.push(crate::oracle::room::room_write_line(
+                    *frame,
+                    write.room,
+                    write.instance.index(),
+                    write.flags.as_ref(),
+                    object
+                        .as_deref()
+                        .map(|p| (p.name.as_slice(), p.template.as_slice())),
+                ));
+            }
             if let Some(p) = object {
                 match write.flags {
                     Some(f) => {

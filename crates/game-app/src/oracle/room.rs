@@ -258,6 +258,47 @@ pub fn prop_load_lines(frame: u32, prop: &crate::base::room_runtime::RuntimeProp
     out
 }
 
+/// The port-only `roomwrite` trace (o1's grey shield generator): a
+/// compound's write to its room object as the frame applies it: the
+/// room, the instance, the flags (`null` for `Stop`'s reset), and the
+/// object it reached (its name and template), or none.
+#[must_use]
+pub fn room_write_line(
+    frame: u32,
+    room: u32,
+    instance: u32,
+    flags: Option<&crate::base::scene_components::RoomObjectFlags>,
+    target: Option<(&[u8], &[u8])>,
+) -> String {
+    let mut j = head(frame, "roomwrite");
+    j.uint("room", room).uint("instance", instance);
+    match flags {
+        Some(f) => {
+            j.begin_object("flags")
+                .uint("group", u32::from(f.light_group))
+                .uint("layer", u32::from(f.layer))
+                .int("render", f.render)
+                .bool("visible", f.visible)
+                .bool("lit", f.lit)
+                .bool("fog", f.fog)
+                .bool("running_lights", f.running_lights)
+                .end_object();
+        }
+        None => {
+            j.null("flags");
+        }
+    }
+    match target {
+        Some((name, template)) => {
+            j.str_bytes("name", name).str_bytes("template", template);
+        }
+        None => {
+            j.null("name");
+        }
+    }
+    j.finish()
+}
+
 /// The `roompads` record `FRoomShipPadTable::Build` writes: the player's
 /// pad and each pad's ships.
 #[must_use]
@@ -941,5 +982,33 @@ mod tests {
                 .unwrap_or_else(|| panic!("{field} after {at} in {line}"));
             at += found + field.len();
         }
+    }
+
+    /// `roomwrite`: a spawn's flags with the object reached, and a
+    /// reset that reached nothing.
+    #[test]
+    fn a_room_write_names_its_flags_and_target() {
+        let flags = crate::base::scene_components::RoomObjectFlags {
+            light_group: 3,
+            layer: 0,
+            render: 0,
+            visible: false,
+            lit: true,
+            fog: true,
+            running_lights: false,
+        };
+        let line = room_write_line(
+            9,
+            7,
+            42,
+            Some(&flags),
+            Some((b"Equip".as_slice(), b"t".as_slice())),
+        );
+        assert_eq!(
+            line,
+            r#"{"frame":9,"rec":"roomwrite","room":7,"instance":42,"flags":{"group":3,"layer":0,"render":0,"visible":false,"lit":true,"fog":true,"running_lights":false},"name":"Equip","template":"t"}"#
+        );
+        let reset = room_write_line(9, 7, 42, None, None);
+        assert!(reset.ends_with(r#""flags":null,"name":null}"#), "{reset}");
     }
 }
