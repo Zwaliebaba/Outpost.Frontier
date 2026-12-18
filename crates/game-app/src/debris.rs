@@ -17,7 +17,8 @@
 //!   vanishing one is finished.
 //!
 //! The LOD pick that lets a far vanishing piece go early (slot 0x17c, which
-//! clears +0xbc) is not ported: a vanishing piece runs its full countdown.
+//! clears +0xbc, [`DebrisObject::lod_near`]) is the space scene's: it notes
+//! the pieces `GameobjPickLod` finds out of view or past their `LodPick`.
 
 use game_sim::object::{ObjHandle, World};
 use neuron_core::math::{
