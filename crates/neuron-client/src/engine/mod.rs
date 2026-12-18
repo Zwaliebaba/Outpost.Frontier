@@ -2166,6 +2166,34 @@ impl<B: Backend + 'static> Engine<B> {
         live.effect.update(&mut self.particles, dt, &mut services);
     }
 
+    /// `IFxEffect::Slot13(flags)` on an effect: its live nodes of the named
+    /// families submitted (1 stops its emitters).
+    pub fn dispatch_effect(&mut self, effect: EffectId, flags: u32) {
+        let Some(Some(live)) = self.effects.get_mut(effect.0) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        let mut services = EffectServices {
+            stack: &mut side.stack,
+            manager: None,
+            scene: &self.scene,
+            data: self.data.as_ref(),
+            meshes: Some(&mut self.fx_meshes),
+        };
+        live.effect
+            .dispatch(&mut self.particles, flags, &mut services);
+    }
+
+    /// `IFxEffect::Slot11(flags)`: whether the effect has finished (true for
+    /// one that is gone).
+    #[must_use]
+    pub fn effect_finished(&self, effect: EffectId, flags: u32) -> bool {
+        match self.effects.get(effect.0) {
+            Some(Some(live)) => live.effect.finished(&self.particles, flags),
+            _ => true,
+        }
+    }
+
     /// An effect's outer time (`IFxEffect::Slot6`, a script particle
     /// system's `sparam`).
     pub fn set_effect_outer_time(&mut self, effect: EffectId, value: f32) {

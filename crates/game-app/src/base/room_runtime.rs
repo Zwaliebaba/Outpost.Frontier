@@ -288,6 +288,23 @@ pub struct RoomShip {
     /// equipment while the `ship_loadouts` slider is on, a package's
     /// addons always.
     pub equipment: EquipVisuals,
+    /// `EngineFx` (`+0xa0`): the engine flames `StartEngineEffects` made,
+    /// by hardpoint (the Gf ship's).
+    pub flames: Vec<EngineFlame>,
+}
+
+/// `FObjectShipEngineFx`: one hardpoint's engine flame, its particle
+/// system the client's (by `serial`); the hardpoint's frame in its
+/// instance, whether it is stopping (`+0x3c`) and its lifetime (`+0x40`,
+/// below 0 for endless).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineFlame {
+    pub hardpoint: usize,
+    pub serial: u32,
+    pub instance: Option<InstanceId>,
+    pub local: Transform,
+    pub stopping: bool,
+    pub lifetime: f32,
 }
 
 /// A room's runtime, its data side.
@@ -999,6 +1016,7 @@ fn ship_objects(
             shadow_height,
             object,
             equipment,
+            flames: Vec::new(),
         });
     }
     out

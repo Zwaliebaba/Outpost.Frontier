@@ -102,19 +102,24 @@ pub struct SceneDraw<'f, B: Backend + 'static> {
 
 /// The render states the particle pass saved.
 pub(super) struct PassStates {
-    z_func: u32,
+    z_func: Option<u32>,
     dither: u32,
 }
 
 impl<B: Backend + 'static> Engine<B> {
-    /// The particle pass's start: `ZFUNC` 4 and no dithering (the old values
-    /// kept), the batcher option, then `BeginDraw`. A failed `BeginDraw`
-    /// restores the states at once and answers `None`.
-    pub(super) fn particle_pass_begin(&mut self) -> Option<PassStates> {
+    /// The particle pass's start: `ZFUNC` set to `z_func` when one is given
+    /// (`SpaceEffectsDrawFrame`'s 4, where `RoomControlDraw`'s effects pass
+    /// leaves the room pass's) and no dithering (the old values kept), the
+    /// batcher option, then `BeginDraw`. A failed `BeginDraw` restores the
+    /// states at once and answers `None`.
+    pub(super) fn particle_pass_begin(&mut self, z_func: Option<u32>) -> Option<PassStates> {
         let mut side = self.render.borrow_mut();
         let RenderSide { stack, manager } = &mut *side;
-        let z_func = ParticleDraw::render_state(stack, RS_ZFUNC);
-        ParticleDraw::set_render_state(stack, RS_ZFUNC, 4);
+        let z_func = z_func.map(|value| {
+            let old = ParticleDraw::render_state(stack, RS_ZFUNC);
+            ParticleDraw::set_render_state(stack, RS_ZFUNC, value);
+            old
+        });
         let dither = ParticleDraw::render_state(stack, RS_DITHERENABLE);
         ParticleDraw::set_render_state(stack, RS_DITHERENABLE, 0);
         self.particles
@@ -130,7 +135,9 @@ impl<B: Backend + 'static> Engine<B> {
             Some(PassStates { z_func, dither })
         } else {
             ParticleDraw::set_render_state(stack, RS_DITHERENABLE, dither);
-            ParticleDraw::set_render_state(stack, RS_ZFUNC, z_func);
+            if let Some(old) = z_func {
+                ParticleDraw::set_render_state(stack, RS_ZFUNC, old);
+            }
             None
         }
     }
@@ -156,7 +163,9 @@ impl<B: Backend + 'static> Engine<B> {
             self.particles.end_draw(camera, &mut services);
         }
         ParticleDraw::set_render_state(stack, RS_DITHERENABLE, saved.dither);
-        ParticleDraw::set_render_state(stack, RS_ZFUNC, saved.z_func);
+        if let Some(old) = saved.z_func {
+            ParticleDraw::set_render_state(stack, RS_ZFUNC, old);
+        }
     }
 }
 
@@ -175,7 +184,7 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
             let mut side = self.engine.render.borrow_mut();
             let _ = side.stack.with_batcher(|b, _| b.set_bin_order(1, -1));
         }
-        let Some(saved) = self.engine.particle_pass_begin() else {
+        let Some(saved) = self.engine.particle_pass_begin(Some(4)) else {
             return false;
         };
         let drawn = {
