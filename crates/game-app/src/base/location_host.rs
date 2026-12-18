@@ -1858,10 +1858,11 @@ impl LocationHost for ClientLocationHost<'_> {
             fog: fog_state.apply(),
             characters: Some(Vec::new()),
         };
-        let shadow_glare = shadows_option
-            && self
-                .game
-                .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        // `RoomControlDrawObject`'s glare asks the slider alone.
+        let glare_slider = self
+            .game
+            .is_some_and(|g| g.rtc_slider.is_enabled(b"shadow_glare", self.reports));
+        let shadow_glare = shadows_option && glare_slider;
         // `OracleRoomBegin` (PT49): `RoomControlDraw` starts the room
         // pass's records, which the next dump writes, only for a current
         // room with its runtime (`DrawClientLocation`); a frame without
@@ -1874,7 +1875,10 @@ impl LocationHost for ClientLocationHost<'_> {
         } else {
             None
         };
-        let mut room_notes: Vec<String> = Vec::new();
+        // `OracleOnRoomLighting`'s lines, each with its object's layer:
+        // `RoomControlDraw` lights the objects in its layer walk, so they
+        // are written in that order below.
+        let mut room_notes: Vec<(u8, String)> = Vec::new();
         if let Some(runtime) = self.runtimes.get_mut(&room) {
             room_lights::collect_room_lights(runtime, lighting, &pool.borrow().lights);
             let oracle_view = oracle_frame.map(|_| {
@@ -1882,6 +1886,8 @@ impl LocationHost for ClientLocationHost<'_> {
                 neuron_core::math::Transform::from_words(runtime.camera.view_transform())
             });
             let shadows = shadow_glare && runtime.shadow_light;
+            let glare_light =
+                (glare_slider && runtime.glare_light.on).then(|| runtime.glare_light.clone());
             // `FObjectProp::DrawOpaque`: a type-5 prop casts its shadow at
             // height 0; the ships on the pads at their shadow height
             // (`FObjectShip` and `FDealerShipObject`, both made with their
@@ -1923,20 +1929,23 @@ impl LocationHost for ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| e.instance_name(Some(root)))
                         .unwrap_or_default();
-                    room_notes.push(room_object_light_line(
-                        frame,
-                        &RoomLightNote {
-                            call: "draw",
-                            room,
-                            layer: prop.layer,
-                            name: &name,
-                            pos,
-                            fog: lit.fog,
-                            lit: prop.lit,
-                            group: prop.light_group,
-                            lighting: &lit.lighting,
-                        },
-                        view,
+                    room_notes.push((
+                        prop.layer,
+                        room_object_light_line(
+                            frame,
+                            &RoomLightNote {
+                                call: "draw",
+                                room,
+                                layer: prop.layer,
+                                name: &name,
+                                pos,
+                                fog: lit.fog,
+                                lit: prop.lit,
+                                group: prop.light_group,
+                                lighting: &lit.lighting,
+                            },
+                            view,
+                        ),
                     ));
                 }
                 scene.objects.push(neuron_client::engine::RoomObjectDraw {
@@ -1949,6 +1958,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     // `RoomControlDrawObject`: `bEnvMap` and perf slot 0
                     // above 0.
                     envmap: prop.env_map && self.envmap_slot > 0.0,
+                    glare: glare_light.as_ref().map(|g| room_lights::glare(g, pos)),
                 });
             }
             // Each character's levels (`PickLods`) at its root bone's
@@ -2042,20 +2052,23 @@ impl LocationHost for ClientLocationHost<'_> {
                         fog_active,
                     );
                     if let (Some(frame), Some(view)) = (oracle_frame, oracle_view.as_ref()) {
-                        room_notes.push(room_object_light_line(
-                            frame,
-                            &RoomLightNote {
-                                call: "light",
-                                room,
-                                layer: character.layer,
-                                name: &root_name,
-                                pos: root_pos.unwrap_or([0.0; 3]),
-                                fog: lit.fog,
-                                lit: character.lit,
-                                group: character.light_group,
-                                lighting: &lit.lighting,
-                            },
-                            view,
+                        room_notes.push((
+                            character.layer,
+                            room_object_light_line(
+                                frame,
+                                &RoomLightNote {
+                                    call: "light",
+                                    room,
+                                    layer: character.layer,
+                                    name: &root_name,
+                                    pos: root_pos.unwrap_or([0.0; 3]),
+                                    fog: lit.fog,
+                                    lit: character.lit,
+                                    group: character.light_group,
+                                    lighting: &lit.lighting,
+                                },
+                                view,
+                            ),
                         ));
                     }
                     list.push(neuron_client::engine::RoomCharacterDraw {
@@ -2068,7 +2081,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
         }
         if let Some(oracle) = self.oracle.as_deref_mut() {
-            for line in room_notes {
+            for line in layer_walk(room_notes) {
                 oracle.room_record(line);
             }
         }
@@ -3061,6 +3074,17 @@ fn room_nickname(game: &GameData, base: u32, room: u32) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// `RoomControlDraw`'s layer walk over `objects`, each with its layer byte
+/// and in `G_RoomObjects`' order: the layers in signed order (the
+/// `std::set<signed char>`), so a background layer (128 to 255) comes
+/// before layer 0, and each layer's objects in their list order. The
+/// engine draws the room's props in the same order (its stable sort on
+/// the signed layer).
+fn layer_walk<T>(mut objects: Vec<(u8, T)>) -> impl Iterator<Item = T> {
+    objects.sort_by_key(|&(layer, _)| layer.cast_signed());
+    objects.into_iter().map(|(_, object)| object)
+}
+
 /// `OracleOnScriptSpawn`'s records of the sequence `id`'s current script,
 /// if its spawn is still to be written; the other spawns stay for
 /// `ClientLocationHost::write_spawns`.
@@ -3085,6 +3109,34 @@ fn write_spawn_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `RoomControlDraw` walks the signed layers in order and each layer's
+    /// objects in list order: e1's room at f30 lights its layers 156, 176
+    /// and 236 (−100, −80, −20) before its layer-0 objects.
+    #[test]
+    fn the_room_pass_walks_the_signed_layers_in_order() {
+        let objects = vec![
+            (0, "prop a"),
+            (0, "prop b"),
+            (236, "far"),
+            (156, "sky"),
+            (2, "front"),
+            (176, "back"),
+            (0, "character"),
+        ];
+        assert_eq!(
+            layer_walk(objects).collect::<Vec<_>>(),
+            [
+                "sky",
+                "back",
+                "far",
+                "prop a",
+                "prop b",
+                "character",
+                "front"
+            ]
+        );
+    }
 
     /// `CheckLaunchEquipment`'s refusal: the first missing item in the
     /// order engine, power plant, scanner is voiced (its

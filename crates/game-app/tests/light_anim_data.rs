@@ -79,3 +79,31 @@ fn every_effect_light_animation_is_defined() {
     }
     assert!(guns > 0, "no gun has a light animation");
 }
+
+/// PT75's rocks (neb1 f220, run 50131435075): the Badlands' dynamic
+/// asteroid names `gf_blsmallasteroid` as its `particle_effect`, an effect
+/// the effect database holds; the mineable one names none.
+#[test]
+fn the_badlands_dynamic_asteroid_has_its_particle_effect() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let cli = CliArchDb::from_config(&source, &config);
+    let effect = neuron_core::id::create_id(b"gf_blsmallasteroid");
+    assert_eq!(
+        cli.dynamic_asteroid_effect(neuron_core::id::create_id(b"DAsteroid_badlands_small1")),
+        Some(effect)
+    );
+    assert_eq!(
+        cli.dynamic_asteroid_effect(neuron_core::id::create_id(b"DAsteroid_mineable_small1")),
+        None
+    );
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    assert!(db.find(effect).is_some(), "gf_blsmallasteroid is an effect");
+}
