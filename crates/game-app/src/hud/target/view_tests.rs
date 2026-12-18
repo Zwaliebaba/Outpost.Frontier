@@ -319,6 +319,7 @@ fn apply(ui: &mut Ui, world: &mut World, me: ObjHandle) -> Vec<game_sim::protoco
             voices: &mut Vec::new(),
             toggles: &mut crate::hud::status::StatusToggles::default(),
             hud_request: &mut crate::hud::maneuver_input::HudRequestSlot::default(),
+            panel_inputs: None,
         },
     )
 }
