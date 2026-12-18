@@ -6550,6 +6550,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
                     app.effects.billboard_fans.clear();
+                    app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::draw_clouds(app, models, cut, &mut rng);

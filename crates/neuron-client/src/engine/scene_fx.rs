@@ -39,6 +39,19 @@ pub trait SceneEffects<B: Backend + 'static> {
         let _ = camera;
         Vec::new()
     }
+
+    /// The owner's field fans for this frame, drawn after the models'
+    /// passes ([`SceneFan`]), depth-tested against them without depth
+    /// writes, with no culling and under the fog given (`None` for none):
+    /// the nebula's cloud puffs (`NebulaDrawCloudsPanels` at the end of
+    /// `DrawScene`'s in-field path). `camera` is the frame's camera.
+    fn field_fans(
+        &mut self,
+        camera: &mut dyn Camera,
+    ) -> (Vec<SceneFan>, Option<super::light::ModelFog>) {
+        let _ = camera;
+        (Vec::new(), None)
+    }
 }
 
 /// A textured triangle fan in world space for the backdrop pass
