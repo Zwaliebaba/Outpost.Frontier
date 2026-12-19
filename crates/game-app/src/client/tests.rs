@@ -122,6 +122,7 @@ fn oracle(script: &str) -> OracleRun {
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
+        spill: None,
     }
 }
 

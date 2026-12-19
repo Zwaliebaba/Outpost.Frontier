@@ -17,7 +17,8 @@
 //! Beside the verdict the test prints the same figures for the bytes the
 //! oracle run holds until it writes its files (the record's `held`) and
 //! for the private bytes less those, the share that is the client's own,
-//! with the renderer's pipeline and texture counts at both ends. They split
+//! with the renderer's counts at both ends (pipelines, textures made and
+//! bytes uploaded; textures and buffers its backend and its model hold). They split
 //! a rise between the oracle's buffers and the client; the verdict is still
 //! on the private bytes.
 //!
@@ -69,6 +70,18 @@ fn sample_of(line: &str, key: &str) -> Option<(u32, u64)> {
     ))
 }
 
+/// The renderer's counts a `mem` line carries, as the split prints them.
+const COUNTS: [&str; 8] = [
+    "pipelines",
+    "textures",
+    "texture_bytes",
+    "live_textures",
+    "live_buffers",
+    "live_buffer_bytes",
+    "model_textures",
+    "model_texture_bytes",
+];
+
 /// The split of a rise: the held bytes' figures, the private bytes'
 /// less the held, and the renderer's counts at the first and last sample
 /// from `from` on; `None` for lines without `held`.
@@ -86,19 +99,20 @@ fn split(memory: &str, from: u32) -> Option<String> {
         .collect();
     let (h, o) = (figures(&held, from)?, figures(&own, from)?);
     let counts = |l: &str| {
-        ["pipelines", "textures", "texture_bytes"]
+        COUNTS
             .map(|k| field(l, k).unwrap_or(0))
             .map(|v| v.to_string())
             .join("/")
     };
     Some(format!(
-        "held {:.1} -> {:.1} MiB, slope {:.3} MiB a minute; private less held {:.1} -> {:.1} MiB, slope {:.3} MiB a minute; pipelines/textures/texture bytes {} -> {}",
+        "held {:.1} -> {:.1} MiB, slope {:.3} MiB a minute; private less held {:.1} -> {:.1} MiB, slope {:.3} MiB a minute; {} {} -> {}",
         h.first_mib,
         h.last_mib,
         h.slope_mib_per_minute,
         o.first_mib,
         o.last_mib,
         o.slope_mib_per_minute,
+        COUNTS.join("/"),
         counts(mem.first()?),
         counts(mem.last()?)
     ))
@@ -321,7 +335,7 @@ fn the_figures_and_the_gaps_read_the_samples() {
     assert_eq!(
         split(&memory, 600).as_deref(),
         Some(
-            "held 2.0 -> 3.0 MiB, slope 6.000 MiB a minute; private less held 302.0 -> 305.0 MiB, slope 18.000 MiB a minute; pipelines/textures/texture bytes 22/9/99 -> 22/9/99"
+            "held 2.0 -> 3.0 MiB, slope 6.000 MiB a minute; private less held 302.0 -> 305.0 MiB, slope 18.000 MiB a minute; pipelines/textures/texture_bytes/live_textures/live_buffers/live_buffer_bytes/model_textures/model_texture_bytes 22/9/99/0/0/0/0/0 -> 22/9/99/0/0/0/0/0"
         )
     );
     assert_eq!(

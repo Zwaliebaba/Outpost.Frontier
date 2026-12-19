@@ -10,8 +10,9 @@
 //!
 //! Each line also carries what splits a rise between its owners
 //! ([`MemExtra`]): the bytes of the lines the oracle run holds until it
-//! writes its files at the end, and the renderer's running counts of the
-//! pipeline states and textures it made.
+//! writes its files at the end, the renderer's running counts of the
+//! pipeline states and textures it made, the textures and buffers its
+//! backend holds now, and the textures the renderer's model holds now.
 
 use std::io::Write;
 
@@ -44,6 +45,16 @@ pub struct MemExtra {
     pub textures: u64,
     /// The texture bytes the renderer uploaded so far.
     pub texture_bytes: u64,
+    /// The textures the backend holds now.
+    pub live_textures: u64,
+    /// The vertex and index buffers the backend holds now.
+    pub live_buffers: u64,
+    /// Their bytes.
+    pub live_buffer_bytes: u64,
+    /// The textures the renderer's model holds now.
+    pub model_textures: u64,
+    /// Their levels' bytes in the model.
+    pub model_texture_bytes: u64,
 }
 
 /// The source of the samples: the platform's query, `None` when it cannot
@@ -91,17 +102,24 @@ impl MemoryProbe {
 }
 
 /// A sample's line: `{"frame":N,"rec":"mem","ws":W,"private":P,"held":H,
-/// "pipelines":S,"textures":T,"texture_bytes":B}`.
+/// "pipelines":S,"textures":T,"texture_bytes":B,"live_textures":LT,
+/// "live_buffers":LB,"live_buffer_bytes":LBB,"model_textures":MT,
+/// "model_texture_bytes":MTB}`.
 #[must_use]
 pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
     format!(
-        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{}}}",
+        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{}}}",
         sample.working_set,
         sample.private_bytes,
         extra.held,
         extra.pipelines,
         extra.textures,
-        extra.texture_bytes
+        extra.texture_bytes,
+        extra.live_textures,
+        extra.live_buffers,
+        extra.live_buffer_bytes,
+        extra.model_textures,
+        extra.model_texture_bytes
     )
 }
 
@@ -206,13 +224,20 @@ mod tests {
                     pipelines: 22,
                     textures: 5,
                     texture_bytes: 4096,
+                    live_textures: 4,
+                    live_buffers: 3,
+                    live_buffer_bytes: 300,
+                    model_textures: 2,
+                    model_texture_bytes: 64,
                 }
             });
         }
         assert_eq!(asked, [0, 3, 6], "the extra is asked for on samples only");
         let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
         let extra = |held: u32| {
-            format!(",\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096}}\n")
+            format!(
+                ",\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64}}\n"
+            )
         };
         assert_eq!(
             text,
