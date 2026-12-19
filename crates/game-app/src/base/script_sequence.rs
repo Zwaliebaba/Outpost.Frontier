@@ -236,11 +236,13 @@ fn resolve_character(
             ch.render_mode = 0;
         }
         let mark = deforms.borrow().len();
+        let trace_mark = crate::oracle::trace::mark();
         if let Some(id) = c.borrow_mut().take_over_for_script(keep_own) {
             leftovers.borrow_mut().doomed.push(Doomed {
                 id,
                 character: c.clone(),
                 mark,
+                trace_mark,
             });
         }
         Some(c)
@@ -660,13 +662,16 @@ pub struct SpawnNote {
 /// its DEFORMABLE's `Stop` resets the character (`ResetScriptState`)
 /// and stops its motions first. The manager destroys it after the step,
 /// so it puts those effects back in that order: the stops at `mark` in
-/// the deform queue, and the take's state over the reset's.
+/// the deform queue, its `gfseq` stop record at `trace_mark` in the
+/// oracle's trace, and the take's state over the reset's.
 #[derive(Debug)]
 pub struct Doomed {
     pub id: SequenceId,
     pub character: SharedCharacter,
     /// The deform queue's length at the take.
     pub mark: usize,
+    /// The oracle trace's place at the take (`trace::mark`).
+    pub trace_mark: u64,
 }
 
 /// The manager's leftovers, shared with its sequences.
@@ -2098,6 +2103,12 @@ impl ScriptSequence {
         self.setup(cx);
         self.start_entry(0, cx);
         self.active = true;
+        // The oracle's `gfseq` record of the start (seq 51).
+        crate::oracle::trace::note(crate::oracle::trace::Trace::GfSeq {
+            start: true,
+            name: self.name.clone().unwrap_or_default(),
+            skip: self.skip,
+        });
     }
 
     /// `Setup`: the room camera saved, the scripts' background audio
@@ -2515,6 +2526,12 @@ impl ScriptSequence {
             host.restore_room_camera(room, &self.camera);
         }
         self.stopped = true;
+        // The oracle's `gfseq` record of the stop (seq 51).
+        crate::oracle::trace::note(crate::oracle::trace::Trace::GfSeq {
+            start: false,
+            name: self.name.clone().unwrap_or_default(),
+            skip: self.skip,
+        });
         if self.rtc_id != 0 {
             host.rtc_done(self.rtc_id);
         }
@@ -2713,8 +2730,10 @@ impl ScriptManager {
     /// commands (its DEFORMABLE's motion stops) moved back to the take's
     /// place in the queue, the light group, layer and render mode the
     /// character had before the teardown (what the taking script set)
-    /// kept, and the take's state put over the reset's (no self-update,
-    /// state 1). The positions the destroyed sequences had, in order.
+    /// kept, its `gfseq` stop record moved back to the take's place in the
+    /// oracle's trace, and the take's state put over the reset's (no
+    /// self-update, state 1). The positions the destroyed sequences had,
+    /// in order.
     fn destroy_doomed(&mut self, host: &mut dyn SequenceHost) -> Vec<usize> {
         let mut doomed = std::mem::take(&mut self.leftovers.borrow_mut().doomed);
         let mut removed = Vec::new();
@@ -2727,9 +2746,13 @@ impl ScriptManager {
                 (c.light_group, c.layer, c.render_mode)
             };
             let before = self.deforms.borrow().len();
+            let traced = crate::oracle::trace::mark();
             let (_, mut sequence) = self.sequences.remove(p);
             sequence.release(host);
             removed.push(p);
+            let trace_mark = doomed[n].trace_mark.min(traced);
+            crate::oracle::trace::move_since(traced, trace_mark);
+            let trace_moved = crate::oracle::trace::mark() - traced;
             let mark = doomed[n].mark.min(before);
             let moved = {
                 let mut queue = self.deforms.borrow_mut();
@@ -2741,6 +2764,9 @@ impl ScriptManager {
             for later in &mut doomed[n + 1..] {
                 if later.mark >= mark {
                     later.mark += moved;
+                }
+                if later.trace_mark >= trace_mark {
+                    later.trace_mark += trace_moved;
                 }
             }
             let mut c = doomed[n].character.borrow_mut();

@@ -710,10 +710,16 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
+                     held: &dyn Fn() -> u64,
                      rasterized: bool,
                      loading_frames: u32| {
         if let Some(m) = memory.as_mut() {
-            m.end_frame(frame);
+            m.end_frame(frame, || oracle::memory::MemExtra {
+                held: held(),
+                pipelines: counters.pipelines,
+                textures: counters.textures,
+                texture_bytes: counters.texture_bytes,
+            });
         }
         if let Some(line) = timer
             .as_mut()
@@ -959,6 +965,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     &mut out,
                     cx.core.frame,
                     counters,
+                    &|| oracle_held_bytes(&cx.core),
                     false,
                     loading_frames,
                 );
@@ -1140,6 +1147,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 &mut out,
                 cx.core.frame,
                 counters,
+                &|| oracle_held_bytes(&cx.core),
                 rasterize,
                 loading_frames,
             );
@@ -1194,6 +1202,17 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             std::panic::resume_unwind(panic)
         }
     }
+}
+
+/// The bytes of the lines an oracle run holds until it writes its files
+/// at the end: its own streams and the IClient log (the `mem` record's
+/// `held`, P6.6).
+#[cfg(windows)]
+fn oracle_held_bytes<C: neuron_core::time::Clock>(core: &client::ClientCore<'_, C>) -> u64 {
+    core.oracle
+        .as_ref()
+        .map_or(0, oracle::OracleRun::held_bytes)
+        + core.iclient_held_bytes()
 }
 
 /// The apply of the performance option `index` at `value` on the engine

@@ -7,6 +7,11 @@
 //!
 //! The sample's source is the platform's (`neuron_client::platform::process`
 //! on Windows); elsewhere there is none and no line is written.
+//!
+//! Each line also carries what splits a rise between its owners
+//! ([`MemExtra`]): the bytes of the lines the oracle run holds until it
+//! writes its files at the end, and the renderer's running counts of the
+//! pipeline states and textures it made.
 
 use std::io::Write;
 
@@ -24,6 +29,21 @@ pub struct MemSample {
     pub working_set: u64,
     /// The private bytes (`PrivateUsage`), what a leak grows.
     pub private_bytes: u64,
+}
+
+/// What a line carries beside the process's counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemExtra {
+    /// The bytes of the lines the oracle run holds
+    /// ([`crate::oracle::OracleRun::held_bytes`] and the IClient log's).
+    pub held: u64,
+    /// The pipeline states the renderer made so far (its cache never
+    /// lets one go, so this is the cache's size).
+    pub pipelines: u64,
+    /// The textures the renderer made so far.
+    pub textures: u64,
+    /// The texture bytes the renderer uploaded so far.
+    pub texture_bytes: u64,
 }
 
 /// The source of the samples: the platform's query, `None` when it cannot
@@ -49,27 +69,39 @@ impl MemoryProbe {
         }
     }
 
+    /// Whether frame `frame` takes a sample.
+    #[must_use]
+    pub fn due(&self, frame: u32) -> bool {
+        frame.is_multiple_of(self.every)
+    }
+
     /// The end of client frame `frame`: on every `every`-th frame, a sample
-    /// and its line, flushed. A source without an answer, or a sink that
-    /// fails, writes nothing.
-    pub fn end_frame(&mut self, frame: u32) {
-        if !frame.is_multiple_of(self.every) {
+    /// and its line with `extra` (asked for only then), flushed. A source
+    /// without an answer, or a sink that fails, writes nothing.
+    pub fn end_frame(&mut self, frame: u32, extra: impl FnOnce() -> MemExtra) {
+        if !self.due(frame) {
             return;
         }
         let Some(sample) = (self.source)() else {
             return;
         };
-        let _ = writeln!(self.sink, "{}", line(frame, sample));
+        let _ = writeln!(self.sink, "{}", line(frame, sample, extra()));
         let _ = self.sink.flush();
     }
 }
 
-/// A sample's line: `{"frame":N,"rec":"mem","ws":W,"private":P}`.
+/// A sample's line: `{"frame":N,"rec":"mem","ws":W,"private":P,"held":H,
+/// "pipelines":S,"textures":T,"texture_bytes":B}`.
 #[must_use]
-pub fn line(frame: u32, sample: MemSample) -> String {
+pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
     format!(
-        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{}}}",
-        sample.working_set, sample.private_bytes
+        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{}}}",
+        sample.working_set,
+        sample.private_bytes,
+        extra.held,
+        extra.pipelines,
+        extra.textures,
+        extra.texture_bytes
     )
 }
 
@@ -106,15 +138,33 @@ mod tests {
             })
         });
         let mut probe = MemoryProbe::new(3, source, Box::new(sink.clone()));
+        let mut asked = Vec::new();
         for frame in 0..7 {
-            probe.end_frame(frame);
+            probe.end_frame(frame, || {
+                asked.push(frame);
+                MemExtra {
+                    held: u64::from(frame) * 100,
+                    pipelines: 22,
+                    textures: 5,
+                    texture_bytes: 4096,
+                }
+            });
         }
+        assert_eq!(asked, [0, 3, 6], "the extra is asked for on samples only");
         let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
+        let extra = |held: u32| {
+            format!(",\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096}}\n")
+        };
         assert_eq!(
             text,
-            "{\"frame\":0,\"rec\":\"mem\",\"ws\":1010,\"private\":2020}\n\
-             {\"frame\":3,\"rec\":\"mem\",\"ws\":1020,\"private\":2040}\n\
-             {\"frame\":6,\"rec\":\"mem\",\"ws\":1030,\"private\":2060}\n"
+            format!(
+                "{{\"frame\":0,\"rec\":\"mem\",\"ws\":1010,\"private\":2020{}\
+                 {{\"frame\":3,\"rec\":\"mem\",\"ws\":1020,\"private\":2040{}\
+                 {{\"frame\":6,\"rec\":\"mem\",\"ws\":1030,\"private\":2060{}",
+                extra(0),
+                extra(300),
+                extra(600)
+            )
         );
     }
 
@@ -123,7 +173,7 @@ mod tests {
         let sink = Shared::default();
         let mut probe = MemoryProbe::new(0, Box::new(|| None), Box::new(sink.clone()));
         for frame in 0..5 {
-            probe.end_frame(frame);
+            probe.end_frame(frame, MemExtra::default);
         }
         assert!(sink.0.borrow().is_empty());
     }

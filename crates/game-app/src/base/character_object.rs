@@ -1034,6 +1034,11 @@ pub fn slot12(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
     if host.any_captured() {
         return;
     }
+    // The oracle's `navclick` record of the character's click (seq 51).
+    crate::oracle::trace::note(crate::oracle::trace::Trace::NavClick {
+        call: "slot12",
+        kind: i64::from(character.borrow().role),
+    });
     slot11(character, host);
     let faction = character.borrow().props.faction_id;
     if faction != u32::MAX {
