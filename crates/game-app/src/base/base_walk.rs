@@ -111,6 +111,11 @@ impl Widget for BaseWalkPanel {
         let Some(button) = made else {
             return false;
         };
+        // `new FBaseWalkButton` outside the factory: the toggle has no
+        // class name (the oracle's tree writes null).
+        if let Some(n) = ui.node_mut(button) {
+            n.class_name = None;
+        }
         let has_tile = ui
             .widget_mut::<ButtonWidget>(button)
             .and_then(|b| b.button.montage_tile.as_mut())
@@ -352,6 +357,7 @@ mod tests {
         assert_eq!((node.draw_layer, node.draw_sub_layer), (0x6c, 6));
         assert_eq!(node.flags & (ACTIVE | VISIBLE), 0, "hidden: no NavBar");
         let button = ui.find_by_name(TOGGLE).expect("the toggle");
+        assert_eq!(ui.node(button).and_then(|n| n.class_name), None);
         let tile = ui
             .widget::<ButtonWidget>(button)
             .and_then(|b| b.button.montage_tile)
