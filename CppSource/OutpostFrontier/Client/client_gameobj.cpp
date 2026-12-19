@@ -1,6 +1,7 @@
 // Author: Giperion.
 
 #include "client_gameobj.h"
+void OracleClientHit(char const* Tag, FClientGameobj* Self, FClientGameobj* Other); // TEMP (PT10)
 
 #include "NeuronRuntime.h"
 #include "cli_projectile_fx.h"   // CliEffectListClear / FCliEquipFirePacket / fire-host ports
@@ -519,6 +520,7 @@ void FClientGameobj::Slot19c(int DestroyType)
 void FClientGameobj::Slot1a0(void const* Contact, void const* B, FClientGameobj* Other,
                              void const* D)
 {
+    OracleClientHit("gameobj.1a0", this, Other); // TEMP (PT10)
     // (RET 0x10). B and D are not read.
     (void)B;
     (void)D;
@@ -540,6 +542,7 @@ void FClientGameobj::Slot1a0(void const* Contact, void const* B, FClientGameobj*
 
 void FClientGameobj::Slot1a4(void const* A, void const* B, FClientGameobj* Munition)
 {
+    OracleClientHit("gameobj.1a4", this, Munition); // TEMP (PT10)
     // (RET 0xc). A points at the hit point and the surface normal (+0x0c); B is
     // not read.
     (void)B;
@@ -1417,6 +1420,7 @@ void FClientEquippedObj::Slot198(DamageList const& Damage)
 void FClientEquippedObj::Slot1a0(void const* Contact, void const* B, FClientGameobj* Other,
                                  void const* D)
 {
+    OracleClientHit("equipped.1a0", this, Other); // TEMP (PT10)
     // (RET 0x10). B is the hit sub-object id (its low word).
     unsigned short const SubObj = static_cast<unsigned short>(reinterpret_cast<uintptr_t>(B));
     // SubObjectID::IsShieldEquipID.
@@ -1446,6 +1450,7 @@ void FClientEquippedObj::Slot1a0(void const* Contact, void const* B, FClientGame
 
 void FClientEquippedObj::Slot1a4(void const* A, void const* B, FClientGameobj* Munition)
 {
+    OracleClientHit("equipped.1a4", this, Munition); // TEMP (PT10)
     // (RET 0xc). B is the hit sub-object id (its low word).
     unsigned short const SubObj = static_cast<unsigned short>(reinterpret_cast<uintptr_t>(B));
     // SubObjectID::IsShieldEquipID.
@@ -3410,6 +3415,7 @@ void FClientShipGameobj::Slot198(DamageList const& Damage)
 void FClientShipGameobj::Slot1a0(void const* Contact, void const* B, FClientGameobj* Other,
                                  void const* D)
 {
+    OracleClientHit("ship.1a0", this, Other); // TEMP (PT10)
     // (RET 0x10). 0x00545ea4..0x00545eaa: EquippedObj's slot 104 (the routine)
     // with the four arguments.
     FClientEquippedObj::Slot1a0(Contact, B, Other, D);
@@ -3425,6 +3431,7 @@ void FClientShipGameobj::Slot1a0(void const* Contact, void const* B, FClientGame
 
 void FClientShipGameobj::Slot1a4(void const* A, void const* B, FClientGameobj* Munition)
 {
+    OracleClientHit("ship.1a4", this, Munition); // TEMP (PT10)
     // (RET 0xc). 0x00545ee3..0x00545ee8: EquippedObj's slot 105 (the routine).
     FClientEquippedObj::Slot1a4(A, B, Munition);
 

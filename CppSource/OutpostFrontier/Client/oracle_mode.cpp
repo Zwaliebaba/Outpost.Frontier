@@ -3340,3 +3340,17 @@ void OracleOnRoomLoaded(RoomData const* Room)
         Layout(J);
     }
 }
+
+// TEMP (PT10 o1 f12568): a "clienthit" record per client hit-effect entry (Slot1a0, a collision;
+// Slot1a4, a munition) in f12555-f12580: the tag, this gameobj's id and the other's.
+void OracleClientHit(char const* Tag, FClientGameobj* Self, FClientGameobj* Other)
+{
+    if (G.Frame < 12555u || G.Frame > 12580u)
+        return;
+    FOracleJson J;
+    Head(J, "clienthit");
+    J.Str("tag", Tag);
+    J.Uint("self", Self != nullptr ? Self->get_id() : 0u);
+    J.Uint("other", Other != nullptr ? Other->get_id() : 0u);
+    OracleWriteRecord(kOracleAi, J.Finish());
+}
