@@ -28,6 +28,8 @@
 #include "nn_modal.h"               // NnMainButtonOnModalOpen (the routine), G_bNnScreenUp, NnFloatBits
 #include "nn_repair.h"              // NnRepair::PlayerNeedsRepair (the routine)
 #include "nn_tooltip.h"             // NnToolTipHideGlobal (the routine)
+#include "oracle_json.h"            // Oracle instrumentation (seq 51)
+#include "oracle_mode.h"            // Oracle instrumentation (seq 51)
 #include "room_control.h"
 #include "win3d.h"                  // Win3DFindByName (the routine), Win3DDeleteTree (the routine)
 #include "win_factory.h"            // WINFACTORY, WinFactoryCreate (the routine)
@@ -868,6 +870,17 @@ intptr_t NavBar::SetProperty(int Msg, uintptr_t A, uintptr_t /*B*/)
     }
     if (Button == nullptr)
         return 0;
+
+    // Oracle instrumentation (seq 51): the "navclick" record of the button's click.
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "navclick");
+        J.Str("call", "click");
+        J.Uint("type", Button->Type);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 
     // a dealer tab clicks its dealer character when the room has one.
     if (Button->bRoomSwitch == 0)

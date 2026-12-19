@@ -18,6 +18,7 @@ pub mod port_runs;
 pub mod room;
 pub mod script;
 pub mod timing;
+pub mod trace;
 pub mod tree;
 
 use std::cell::RefCell;
