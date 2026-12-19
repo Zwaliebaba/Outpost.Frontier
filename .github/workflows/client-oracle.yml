@@ -159,7 +159,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v5-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v5-neb1rt-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
 
       - name: Run the oracle scripts
@@ -488,6 +488,28 @@ jobs:
           # Zone_he01_Badlands_Nebula (-7460,0,63000; an ellipsoid of 55000, 20000, 35000).
           SpaceSave '-7460,0,63000'
           $result += RunOracle 'neb1' 'environment_visit.txt' 'none'
+          # TEMP (stream C, never merge): neb1 again through RenderTrace.dll (P0.5), every
+          # renderer call with its states and textures on the selected SwapBuffers frames, to
+          # find what draws the dark shards the C++ shows inside Badlands (D1724/D1729).
+          SpaceSave '-7460,0,63000'
+          $engIni = "$run\NeuronComponents.ini"
+          Copy-Item $engIni "$env:RUNNER_TEMP\NeuronComponents.ini.bak" -Force
+          $lines = Get-Content $engIni
+          $out2 = @()
+          foreach ($l in $lines) {
+            if ($l -match '^\s*DirectX8\b') { $out2 += 'RenderTrace' }
+            else { $out2 += $l }
+            if ($l -match '^\s*DX8RENDERER\.dll') { $out2 += 'RenderTrace.dll' }
+          }
+          $out2 | Set-Content $engIni
+          Select-String -Path $engIni -Pattern 'RenderTrace|DX8RENDERER|DirectX8' | ForEach-Object { Write-Host "neb1t ini: $($_.Line)" }
+          $env:OUTPOST_RENDER_TRACE_DIR = "$env:RUNNER_TEMP\oracle-out\neb1t-trace"
+          $env:OUTPOST_RENDER_TRACE_FRAMES = '300, 400, 450, 470, 480, 485, 488-495, 500, 520, 550, 600, 640-645, 700'
+          $result += RunOracle 'neb1t' 'environment_visit.txt' 'none'
+          Remove-Item Env:OUTPOST_RENDER_TRACE_DIR, Env:OUTPOST_RENDER_TRACE_FRAMES -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\NeuronComponents.ini.bak" $engIni -Force
+          Get-ChildItem "$env:RUNNER_TEMP\oracle-out\neb1t-trace" -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { Write-Host "neb1t trace: $($_.Name) $($_.Length)" }
+          Select-String -Path "$env:RUNNER_TEMP\oracle-out\neb1t\FLSpew.txt" -Pattern 'RenderTrace' -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { Write-Host "neb1t spew: $($_.Line)" }
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
           # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
           # them, and five units of commodity_water (in he01_01_Base's market); the base stays.
