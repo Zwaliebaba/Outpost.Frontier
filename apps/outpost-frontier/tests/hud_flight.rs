@@ -1347,7 +1347,9 @@ fn run_flight(spec: &FlightRun) {
 /// `navclick`; `game_app::oracle::trace`), which both clients write in
 /// the menu too (the intro scene's sequences), reported only.
 fn is_trace(line: &str) -> bool {
-    line.contains("\"rec\":\"gfseq\"") || line.contains("\"rec\":\"navclick\"")
+    ["gfseq", "navclick", "affect"]
+        .iter()
+        .any(|rec| line.contains(&format!("\"rec\":\"{rec}\"")))
 }
 
 /// A `rand.jsonl` record's frame and value.

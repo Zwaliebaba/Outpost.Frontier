@@ -306,11 +306,25 @@ fn a_dock_request_is_answered_and_queued() {
         Err(PubError::NOT_FOUND)
     );
 
-    // A cancel (`slot_60`) drops the request and tells the bus.
+    // A cancel (`slot_60`) drops the request and tells the bus; with the
+    // client oracle's notes on it is noted as it begins (`OnAffect` slot
+    // 24: the type, the target id and the third argument as bit patterns).
     assert_eq!(space_obj::dock_request(&mut cx, ship_id, station_id), 0);
     let _ = heard();
+    game_logic::affect_trace::start(cx.logic);
     assert_eq!(dock::cancel_request(&mut cx, ship, 0, station_id, 7), 0);
     assert_eq!(heard(), [format!("DockCancel {ship_id} {station_id} 7")]);
+    let notes = game_logic::affect_trace::take(cx.logic);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!((notes[0].id, notes[0].slot, notes[0].int), (ship_id, 24, 0));
+    let bits: Vec<u32> = notes[0]
+        .values
+        .iter()
+        .flatten()
+        .map(|v| v.to_bits())
+        .collect();
+    assert_eq!(bits, [station_id, 7]);
+    assert!(game_logic::affect_trace::take(cx.logic).is_empty());
     let entry = cx.logic.objects.get(ship).unwrap();
     assert!(!entry.ship.as_ref().unwrap().request_busy);
     assert!(
