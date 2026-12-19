@@ -710,15 +710,23 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     held: &dyn Fn() -> u64,
+                     held: &dyn Fn() -> (u64, (usize, usize)),
                      rasterized: bool,
                      loading_frames: u32| {
         if let Some(m) = memory.as_mut() {
-            m.end_frame(frame, || oracle::memory::MemExtra {
-                held: held(),
-                pipelines: counters.pipelines,
-                textures: counters.textures,
-                texture_bytes: counters.texture_bytes,
+            m.end_frame(frame, || {
+                let (held, (model_textures, model_texture_bytes)) = held();
+                oracle::memory::MemExtra {
+                    held,
+                    pipelines: counters.pipelines,
+                    textures: counters.textures,
+                    texture_bytes: counters.texture_bytes,
+                    live_textures: counters.live_textures,
+                    live_buffers: counters.live_buffers,
+                    live_buffer_bytes: counters.live_buffer_bytes,
+                    model_textures: model_textures as u64,
+                    model_texture_bytes: model_texture_bytes as u64,
+                }
             });
         }
         if let Some(line) = timer
@@ -965,7 +973,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     &mut out,
                     cx.core.frame,
                     counters,
-                    &|| oracle_held_bytes(&cx.core),
+                    &|| {
+                        (
+                            oracle_held_bytes(&cx.core),
+                            cx.interface.device().textures.live(),
+                        )
+                    },
                     false,
                     loading_frames,
                 );
@@ -1148,7 +1161,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 &mut out,
                 cx.core.frame,
                 counters,
-                &|| oracle_held_bytes(&cx.core),
+                &|| {
+                    (
+                        oracle_held_bytes(&cx.core),
+                        cx.interface.device().textures.live(),
+                    )
+                },
                 rasterize,
                 loading_frames,
             );

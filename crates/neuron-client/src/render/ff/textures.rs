@@ -129,6 +129,12 @@ impl Texture {
         self.levels.len() as u32
     }
 
+    /// The bytes of the levels as the model keeps them.
+    #[must_use]
+    pub fn stored_bytes(&self) -> usize {
+        self.levels.iter().map(Vec::len).sum()
+    }
+
     /// The layout of `level` (a cube face for a cube map).
     #[must_use]
     pub fn layout(&self, level: u32) -> Option<LevelLayout> {
@@ -369,6 +375,15 @@ impl Textures {
     pub fn iter(&self) -> impl Iterator<Item = (TextureHandle, &Texture)> {
         self.textures.iter()
     }
+
+    /// The live textures' count and the bytes of their levels as the model
+    /// keeps them (P6.6's memory record).
+    #[must_use]
+    pub fn live(&self) -> (usize, usize) {
+        self.textures.iter().fold((0, 0), |(n, bytes), (_, t)| {
+            (n + 1, bytes + t.stored_bytes())
+        })
+    }
 }
 
 fn texture_layout(format: PixelFormat, width: u32, height: u32, level: u32) -> Option<LevelLayout> {
@@ -496,6 +511,21 @@ mod tests {
         let d5 = level_layout(PixelFormat::DXT5, 1, 1).unwrap();
         assert_eq!(d5.bytes(), 16);
         assert!(level_layout(PixelFormat::DAOT, 4, 4).is_none());
+    }
+
+    #[test]
+    fn live_counts_the_textures_held_and_their_levels() {
+        let mut t = Textures::new();
+        assert_eq!(t.live(), (0, 0));
+        // 8x2 A8R8G8B8, full chain: 64 + 16 + 8 + 4 bytes.
+        let a = t.create(8, 2, PixelFormat::A8R8G8B8, 0, 0).unwrap();
+        let b = t.create(4, 4, PixelFormat::A8R8G8B8, 1, 0).unwrap();
+        assert_eq!(t.get(a).unwrap().stored_bytes(), 92);
+        assert_eq!(t.live(), (2, 92 + 64));
+        t.destroy(a).unwrap();
+        assert_eq!(t.live(), (1, 64));
+        t.destroy(b).unwrap();
+        assert_eq!(t.live(), (0, 0));
     }
 
     #[test]

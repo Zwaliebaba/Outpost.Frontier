@@ -1246,7 +1246,13 @@ impl Backend for D3d12Backend {
     }
 
     fn counters(&self) -> BackendCounters {
-        self.counters
+        let buffers = self.vbs.values().chain(self.ibs.values());
+        BackendCounters {
+            live_textures: (self.textures.len() + self.ex.live_textures()) as u64,
+            live_buffers: (self.vbs.len() + self.ibs.len()) as u64,
+            live_buffer_bytes: buffers.map(|b| b.size).sum(),
+            ..self.counters
+        }
     }
 }
 
