@@ -163,6 +163,8 @@ pub fn leave_gameflow_base(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
+    // `BaseWalkLeaveBase()` (`gameflow.cpp:772`): walk mode's panel deleted.
+    host.base_walk_leave();
     controller.leave_base(server, host);
     // `G_GfScriptManager.Shutdown()` (`gameflow.cpp:777`): every sequence
     // deleted, then `UnregisterEvent(0xf)` (O54 (1)).
@@ -409,6 +411,8 @@ pub(crate) fn tick_room_scene(
     host.update_scripts(ms, &*controller);
     let mission_briefing = stopped_sequences(controller, server, host);
     controller.tick(dt as f32, server, host);
+    // `BaseWalkTick(Dt)` (`gameflow.cpp:282`): walk mode's panel.
+    host.base_walk_tick();
     // The room objects' updates (`FRoomRuntime::Update`).
     // The callbacks of the moves that ended: `NavBar::ScriptDone`.
     for (_, done) in host.update_camera_moves(dt as f32) {
