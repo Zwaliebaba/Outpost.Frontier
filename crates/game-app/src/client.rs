@@ -5988,6 +5988,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
         }
+        // Deleting the game objects lets go of the last references on the
+        // objects the server handed over to the client (O64): the world
+        // frees them, and the physics world of a system the server
+        // unloaded under them (the landing ship and its dock, D2043).
+        if let Some(session) = cx.core.session.as_deref_mut() {
+            session.world().release_all_held();
+        }
         // The asteroid fields (their merged cube meshes released) and the
         // sound and voice preloads go with the system (`StarSysLeave`).
         let meshes: Vec<_> = cx
