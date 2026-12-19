@@ -1112,9 +1112,12 @@ impl World {
     /// and an unloaded system's physics world goes with the last.
     pub fn release_all_held(&mut self) {
         let held: Vec<ObjHandle> = self.held.values().copied().collect();
-        for h in held {
+        for &h in &held {
             self.release_held(h);
         }
+        // A release the frame's delivery queued for one of them
+        // ([`World::release_held_after_physics`]) has nothing left to free.
+        self.release_queue.retain(|h| !held.contains(h));
     }
 
     /// `PhySys::Shutdown` of a system the server unloaded while objects of
