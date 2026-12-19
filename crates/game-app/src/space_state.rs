@@ -943,16 +943,36 @@ pub fn draw_clouds(
             notes.push(c.note(zone_id, i, quads.len()));
         }
     }
+    let fog = nebula_fog(n);
+    app.effects.cloud_fans = (fans, Some(fog));
+}
+
+/// A nebula's fog as `FogApplyColorAndRange` sets it: the colour (each
+/// channel times 255, truncated and clamped), the frame's near and the
+/// far.
+fn nebula_fog(
+    n: &crate::environment::fields::SpaceNebula,
+) -> neuron_client::engine::light::ModelFog {
     let [r, g, b] = n.fog_color.map(|c| {
         u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
             .unwrap_or(0)
     });
-    let fog = neuron_client::engine::light::ModelFog {
+    neuron_client::engine::light::ModelFog {
         color: 0xff00_0000 | r << 16 | g << 8 | b,
         start: n.fog_near_now,
         end: n.fog_far,
-    };
-    app.effects.cloud_fans = (fans, Some(fog));
+    }
+}
+
+/// The fog the scene's draws leave set while the camera is in the field
+/// controller's nebula (enclosure above 0): that nebula's
+/// ([`nebula_fog`]); `None` outside every field.
+fn controller_fog(app: &SpaceApp) -> Option<neuron_client::engine::light::ModelFog> {
+    if app.fields.enclosure == 0 {
+        return None;
+    }
+    let index = app.fields.controller?;
+    app.nebulae.as_ref()?.get(index).map(nebula_fog)
 }
 
 /// `G_SpaceColor`'s initial value.
@@ -1312,6 +1332,7 @@ pub fn field_cubes(
         aspect: cam.aspect,
     };
     let cam_pos = cam.world_pos;
+    let fog = controller_fog(app);
     let back = {
         let o = cam.world.to_words();
         [o[2], o[5], o[8]]
@@ -1364,6 +1385,12 @@ pub fn field_cubes(
             .collect::<Vec<u8>>();
         lit.ambient =
             neuron_client::engine::light::ambient_bytes([raised[0], raised[1], raised[2]]);
+        // The fog: none from the ambient pass (no `contains_fog_zone`),
+        // but the device keeps the scene's, the controller nebula's
+        // linear table fog the models before set (run 50426260583's
+        // renderer trace at f500: `FOGTABLEMODE` 3, start 0, end 1000,
+        // the Badlands' colour).
+        lit.fog = fog;
         let ambient = if lighting.lighting && !fading {
             params.ambient
         } else {
