@@ -1273,6 +1273,19 @@ impl<C: Clock> ClientCore<'_, C> {
             .unwrap_or_default()
     }
 
+    /// The bytes of the IClient log's lines, held until the run writes
+    /// `iclient.jsonl` at its end (the `mem` record's `held`, P6.6).
+    #[must_use]
+    pub fn iclient_held_bytes(&self) -> u64 {
+        let bytes: usize = self
+            .link
+            .as_ref()
+            .and_then(|l| l.receiver.log.as_ref())
+            .or(self.iclient_log.as_ref())
+            .map_or(0, |log| log.lines().iter().map(String::len).sum());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
     /// The oracle's `unported.jsonl` (port only, no C++ counterpart): one
     /// line per message no receiver handler takes (`kind` "message") and per
     /// slot effect left unported (`kind` "effect"), with the run's count,
