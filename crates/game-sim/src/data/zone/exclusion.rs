@@ -219,6 +219,13 @@ impl AsteroidExclusionZoneMgr {
         self.max_cli_dist = dist * dist;
     }
 
+    /// `CliAsteroidApplyDetail`'s inlined setter of the same value: the
+    /// squared distance as the caller squared it (in double, stored as a
+    /// float).
+    pub fn set_max_cliasteroid_exclusion_distance_sq(&mut self, dist_sq: f32) {
+        self.max_cli_dist = dist_sq;
+    }
+
     /// `set_max_dynamicasteroid_exclusion_distance`.
     pub fn set_max_dynamicasteroid_exclusion_distance(&mut self, dist: f32) {
         self.max_dyn_dist = dist * dist;

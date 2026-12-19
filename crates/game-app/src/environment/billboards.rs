@@ -514,10 +514,14 @@ impl ClientAsteroidField {
             let far = (f64::from(file.field.cube_size) * 1.25 + f64::from(fill)) as f32;
             block.set_fade_planes(fill, far);
         }
-        // `CliAsteroidApplyDetail`'s setters: the dynamic asteroids'
-        // exclusion distance, 100.
+        // `CliAsteroidApplyDetail`'s setters: the client asteroids' and
+        // the dynamic asteroids' (100) exclusion distances.
         let mut exclusion = common.exclusion.take();
         if let Some(mgr) = exclusion.as_mut() {
+            // `SetMaxCliDist`, inlined: `fill_dist * scale * 1.25f`,
+            // squared on the FPU and stored as a float.
+            let cli = f64::from(file.field.fill_dist) * f64::from(scale) * f64::from(1.25_f32);
+            mgr.set_max_cliasteroid_exclusion_distance_sq((cli * cli) as f32);
             mgr.set_max_dynamicasteroid_exclusion_distance(100.0);
         }
         let dynamic = file
