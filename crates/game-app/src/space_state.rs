@@ -1185,7 +1185,7 @@ fn band_frame(
     if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
         notes.push(note);
     }
-    app.effects.billboard_fans.extend(fans);
+    app.effects.band_fans.extend(fans);
 }
 
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
@@ -1194,7 +1194,7 @@ fn band_frame(
 /// each block placed this frame, with a texture, the rocks' colours (with
 /// `LIGHTING` the system's ambient plus the `AMBIENT` option and the
 /// directional lights near the camera, else the tinted diffuse), its
-/// triangles and their fans for the backdrop pass.
+/// triangles and their fans for the billboard passes.
 pub fn billboard_fans(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
@@ -1203,7 +1203,8 @@ pub fn billboard_fans(
     now: f32,
 ) {
     use crate::environment::billboard_draw;
-    app.effects.billboard_fans.clear();
+    app.effects.band_fans.clear();
+    app.effects.field_billboards = neuron_client::engine::BillboardFans::default();
     let Some(camera) = app.cameras.active_camera() else {
         return;
     };
@@ -1265,9 +1266,10 @@ pub fn billboard_fans(
             note.blended = list.blended.len();
             note.center = colors.center;
             note.corner = colors.corners[0];
-            app.effects
-                .billboard_fans
-                .extend(billboard_draw::fans(&list, texture));
+            let fans = billboard_draw::fans(&list, texture);
+            let all = &mut app.effects.field_billboards;
+            all.opaque.extend(fans.opaque);
+            all.blended.extend(fans.blended);
         }
         if let Some(notes) = app.effects.billboard_notes.as_mut() {
             notes.push(note);
