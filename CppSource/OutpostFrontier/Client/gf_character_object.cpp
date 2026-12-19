@@ -1126,6 +1126,16 @@ void FCharacterObject::Slot12(unsigned long Cookie, int const* Point)
     // (RET 8). Not while a window holds the mouse.
     if (Win3DAnyCaptured())
         return;
+    // Oracle instrumentation (seq 51): the "navclick" record of the character's click.
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "navclick");
+        J.Str("call", "slot12");
+        J.Int("type", Role);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
     // the leave handling first (slot 11).
     Slot11(Cookie, Point);
 

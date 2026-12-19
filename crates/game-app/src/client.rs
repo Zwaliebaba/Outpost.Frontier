@@ -4577,6 +4577,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The particle commands the frame's sequences queued, applied to the
     /// engine's effects before the frame is drawn.
     fn end_client_frame(&mut self) {
+        // The frame's click and sequence trace (`gfseq`, `navclick`), dropped
+        // without the oracle.
+        let trace = crate::oracle::trace::take_lines();
+        if let Some(run) = self.core.oracle.as_mut() {
+            run.layout.extend(trace);
+        }
         let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
         if commands.is_empty() {
             return;

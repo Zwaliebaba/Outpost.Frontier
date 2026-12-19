@@ -1412,6 +1412,7 @@ impl OracleScript {
 
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
+        super::trace::set_frame(self.frame);
         self.note_ai();
         self.note_ship_views();
         self.note_debris_views();
