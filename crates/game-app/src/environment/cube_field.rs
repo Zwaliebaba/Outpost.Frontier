@@ -154,8 +154,10 @@ fn frequency(field: &WalkField<'_>, pos: Vector) -> (f32, bool) {
 }
 
 /// `CliAsteroidDrawNearField`'s walk (without its draw): the cubes to
-/// draw for `camera`, in the reference's order.
+/// draw for `camera`, in the reference's order. The negated comparisons
+/// keep the reference's tests, which pass an unordered value.
 #[must_use]
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn walk(field: &WalkField<'_>, camera: &WalkCamera) -> CubeWalk {
     let mut out = CubeWalk::default();
     let cube_size = field.cube_size;
