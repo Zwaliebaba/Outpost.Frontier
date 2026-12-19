@@ -412,10 +412,38 @@ impl ExplodeAction {
                 r(e(d.y) + e(scatter.y)),
                 r(e(d.z) + e(scatter.z)),
             );
+            let v0 = cx.world.velocity(piece);
             cx.world.add_to_velocity(piece, owner_velocity);
+            let v1 = cx.world.velocity(piece);
             if cx.world.body(piece).is_some() {
                 cx.world.linear_impulse(piece, d, 1.0);
             }
+            let v2 = cx.world.velocity(piece);
+            game_sim::pt10_range(
+                11989,
+                11989,
+                &format!(
+                    "piece {piece:?} arch={} radius={:.3} mass={:.3} owner_v=({:.2},{:.2},{:.2}) d=({:.2},{:.2},{:.2}) v0=({:.2},{:.2},{:.2}) v1=({:.2},{:.2},{:.2}) v2=({:.2},{:.2},{:.2})",
+                    cx.world.get(piece).map_or(0, |o| o.archetype),
+                    cx.world.object_radius_r(piece).0,
+                    cx.world.mass(piece),
+                    owner_velocity.x,
+                    owner_velocity.y,
+                    owner_velocity.z,
+                    d.x,
+                    d.y,
+                    d.z,
+                    v0.x,
+                    v0.y,
+                    v0.z,
+                    v1.x,
+                    v1.y,
+                    v1.z,
+                    v2.x,
+                    v2.y,
+                    v2.z
+                ),
+            );
             let spin = game_sim::object::csys::random_inside_sphere(2.0, cx.rng);
             cx.world.add_to_angular_velocity_os(piece, spin);
             out.debris.push(debris);

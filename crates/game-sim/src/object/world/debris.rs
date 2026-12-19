@@ -309,6 +309,11 @@ impl World {
             && let Some(world) = self.physics.world_mut(system)
         {
             let split = world.detach(body, &parms).unwrap_or(body);
+            crate::pt10_window(&format!(
+                "split_piece {piece:?} detached={} mass_parm={:.3}",
+                split != body,
+                parms.mass
+            ));
             world.set_collision_state(split, true);
             if let Some(o) = self.objects.get_mut(piece) {
                 o.physical.body = Some(split);
