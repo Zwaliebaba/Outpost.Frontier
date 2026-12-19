@@ -1856,4 +1856,81 @@ mod field_fan_tests {
         assert_ne!(after.key.cull, Cull::None, "culling back on");
         assert!(after.key.blend.is_none(), "blending off");
     }
+
+    /// `CliAsteroidDrawNearField`'s cube draws: one indexed draw per cube;
+    /// an opaque cube without blending at alpha reference 0x7f, a cube
+    /// below alpha 1 with the blend table at 5 (set once until an opaque
+    /// cube), and the two saved states back after the field.
+    #[test]
+    fn the_field_cubes_switch_tables_by_alpha() {
+        use super::super::field_mesh::{FIELD_STRIDE, FieldCubes, FieldMesh, FieldMeshId};
+        use crate::render::material::MaterialServices;
+        let dir = std::env::temp_dir().join(format!("outpost-field-cubes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mode = crate::window::DisplayMode {
+            width: 64,
+            height: 64,
+            fullscreen: false,
+        };
+        let mut config = super::super::EngineConfig::new(&dir, mode);
+        config.font_backend = Some(Box::new(crate::text::font::fake::FakeBackend::default()));
+        config.audio_device = false;
+        let engine: super::super::Engine<RecordingBackend> =
+            super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
+        let mut vertices = vec![0u8; FIELD_STRIDE * 3];
+        for (i, p) in [[0.0f32, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]]
+            .iter()
+            .enumerate()
+        {
+            for (k, w) in p.iter().enumerate() {
+                let at = i * FIELD_STRIDE + k * 4;
+                vertices[at..at + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        let mesh = FieldMesh {
+            vertices,
+            vertex_count: 3,
+            indices: vec![0, 1, 2],
+            material: None,
+            primitive: 4,
+            models: Vec::new(),
+        };
+        let identity = neuron_core::math::Transform::IDENTITY.to_words();
+        let field = FieldCubes {
+            mesh: FieldMeshId(0),
+            diffuse: [15.0 / 255.0; 3],
+            ambient: [15.0 / 255.0; 3],
+            fading: false,
+            cubes: vec![
+                (identity, 1.0),
+                (identity, 0.5),
+                (identity, 0.25),
+                (identity, 1.0),
+            ],
+            lighting: None,
+        };
+        let mut side = engine.render();
+        let stack = &mut side.stack;
+        MaterialServices::set_render_state(stack, 0x0F, 1);
+        MaterialServices::set_render_state(stack, 0x19, 5);
+        MaterialServices::set_render_state(stack, RS_ALPHAREF, 0x33);
+        let before = stack.shading.device.backend.draws.len();
+        let mut lights = super::super::lights::EngineLights::default();
+        let drawn = draw_field_cubes(stack, &mut lights, &mesh, &field, &identity);
+        assert_eq!(drawn, 4);
+        let draws = &stack.shading.device.backend.draws[before..];
+        assert_eq!(draws.len(), 4, "one draw per cube");
+        let refs: Vec<_> = draws
+            .iter()
+            .map(|d| d.constants.alpha_test.map(|(_, r)| r))
+            .collect();
+        assert_eq!(refs, [Some(0x7f), Some(5), Some(5), Some(0x7f)]);
+        let blended: Vec<bool> = draws.iter().map(|d| d.key.blend.is_some()).collect();
+        assert_eq!(blended, [false, true, true, false]);
+        assert_eq!(
+            MaterialServices::render_state(stack, RS_ALPHAREF),
+            0x33,
+            "put back"
+        );
+    }
 }

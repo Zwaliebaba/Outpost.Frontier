@@ -5959,8 +5959,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
         }
-        // The asteroid fields and the sound and voice preloads go with the
-        // system (`StarSysLeave`).
+        // The asteroid fields (their merged cube meshes released) and the
+        // sound and voice preloads go with the system (`StarSysLeave`).
+        let meshes: Vec<_> = cx
+            .core
+            .entry_fields
+            .fields
+            .iter()
+            .filter_map(|f| f.cube_mesh.flatten())
+            .collect();
+        if !meshes.is_empty() {
+            cx.interface.with_scene(&mut |models| {
+                for &mesh in &meshes {
+                    models.destroy_field_mesh(mesh);
+                }
+            });
+        }
         cx.core.entry_fields.clear();
         let system_preloads = &mut cx.core.system_preloads;
         cx.interface.with_sound(&mut |s| {

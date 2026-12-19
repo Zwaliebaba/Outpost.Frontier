@@ -72,6 +72,10 @@ pub trait SceneModels {
         let _ = (rocks, lod);
         None
     }
+    /// Releases a field mesh ([`SceneModels::create_field_mesh`]).
+    fn destroy_field_mesh(&mut self, mesh: neuron_client::engine::field_mesh::FieldMeshId) {
+        let _ = mesh;
+    }
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model.
     fn model_extent(&mut self, model: usize) -> (f32, Vector);
@@ -191,6 +195,9 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
         lod: i32,
     ) -> Option<neuron_client::engine::field_mesh::FieldMeshId> {
         neuron_client::engine::Engine::create_field_mesh(self, rocks, lod)
+    }
+    fn destroy_field_mesh(&mut self, mesh: neuron_client::engine::field_mesh::FieldMeshId) {
+        neuron_client::engine::Engine::destroy_field_mesh(self, mesh);
     }
     fn model_extent(&mut self, model: usize) -> (f32, Vector) {
         neuron_client::engine::Engine::model_extent(
