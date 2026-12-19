@@ -11,9 +11,9 @@
 //! The walk itself (the room camera, the player's character, the keys and
 //! the mouse look) is P6.3's; with no walk to stop, `ReleasePlayer` does
 //! nothing here and the interface is never drawn for a look
-//! (`BaseWalkShouldDrawInterface` answers false). The button's own tooltip
-//! (`FBaseWalkButton::ShowToolTip`, "Walk mode: ON" / "OFF") is not shown
-//! (D1309).
+//! (`BaseWalkShouldDrawInterface` answers false). The toggle's own tooltip
+//! (`FBaseWalkButton::ShowToolTip`, "Walk mode: ON" / "OFF") is the
+//! button's caption tooltip.
 
 use neuron_client::ui::children::{ButtonInit, create_button_control};
 use neuron_client::ui::control::{WinControl, base};
@@ -141,10 +141,20 @@ impl Widget for BaseWalkPanel {
 }
 
 impl BaseWalkPanel {
-    /// `RefreshSelection`: the toggle's property 0xc from the flag.
+    /// `RefreshSelection`: the toggle's property 0xc from the flag, and
+    /// its tooltip (`FBaseWalkButton::ShowToolTip`: "Walk mode: ON" with
+    /// the label id -100002, else "Walk mode: OFF" with -100001).
     fn refresh_selection(&self, ui: &mut Ui) {
         if let Some(button) = self.button {
             ui.property(button, Property::Other(0xc, usize::from(self.enabled), 0));
+            let (ids, caption) = if self.enabled {
+                (-100_002, "Walk mode: ON")
+            } else {
+                (-100_001, "Walk mode: OFF")
+            };
+            if let Some(b) = ui.widget_mut::<ButtonWidget>(button) {
+                b.button.caption_tooltip = Some((ids, caption.encode_utf16().collect()));
+            }
         }
     }
 }
@@ -328,8 +338,9 @@ mod tests {
     }
 
     /// `FBaseWalkPanel::Create`: the root at layer 0x6c / 6 with its toggle
-    /// on the shared tile at the compact scale, not selected; the toggle's
-    /// click turns walk mode on and selects it, a second turns it off.
+    /// on the shared tile at the compact scale, not selected, its tooltip
+    /// "Walk mode: OFF"; the toggle's click turns walk mode on, selects it
+    /// and makes the tooltip "Walk mode: ON", a second turns it off.
     /// Without the room's NavBar the tick hides the panel, and leaving the
     /// base deletes it.
     #[test]
@@ -351,6 +362,12 @@ mod tests {
                 .is_some_and(|b| b.button.bits & 0x40 != 0)
         };
         assert!(!selected(&ui));
+        let tip = |ui: &Ui| {
+            ui.widget::<ButtonWidget>(button)
+                .and_then(|b| b.button.caption_tooltip.clone())
+                .map(|(ids, caption)| (ids, String::from_utf16_lossy(&caption)))
+        };
+        assert_eq!(tip(&ui), Some((-100_001, "Walk mode: OFF".to_owned())));
         let click = |ui: &mut Ui| {
             ui.property(
                 panel,
@@ -364,6 +381,7 @@ mod tests {
         assert_eq!(click(&mut ui), 1);
         assert!(ui.widget::<BaseWalkPanel>(panel).is_some_and(|p| p.enabled));
         assert!(selected(&ui));
+        assert_eq!(tip(&ui), Some((-100_002, "Walk mode: ON".to_owned())));
         assert_eq!(click(&mut ui), 1);
         assert!(!ui.widget::<BaseWalkPanel>(panel).is_some_and(|p| p.enabled));
         assert!(!selected(&ui));
