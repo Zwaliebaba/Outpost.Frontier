@@ -1466,17 +1466,19 @@ fn draw_field_cubes<B: Backend + 'static>(
             }
         }
         MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
-        match lighting.fog {
-            Some(fog) => {
-                MaterialServices::set_render_state(stack, RS_FOGTABLEMODE, 0);
-                MaterialServices::set_render_state(stack, RS_FOGVERTEXMODE, 3);
-                MaterialServices::set_render_state(stack, RS_FOGCOLOR, fog.color);
-                MaterialServices::set_render_state(stack, RS_FOGSTART, fog.start.to_bits());
-                MaterialServices::set_render_state(stack, RS_FOGEND, fog.end.to_bits());
-                MaterialServices::set_render_state(stack, RS_FOGENABLE, 1);
-            }
-            None => MaterialServices::set_render_state(stack, RS_FOGENABLE, 0),
+    }
+    // The scene's fog the draw inherits: linear table fog (`FOGTABLEMODE`
+    // 3, `FOGVERTEXMODE` 0, as the reference's trace has it), or none.
+    match field.lighting.as_ref().and_then(|l| l.fog) {
+        Some(fog) => {
+            MaterialServices::set_render_state(stack, RS_FOGTABLEMODE, 3);
+            MaterialServices::set_render_state(stack, RS_FOGVERTEXMODE, 0);
+            MaterialServices::set_render_state(stack, RS_FOGCOLOR, fog.color);
+            MaterialServices::set_render_state(stack, RS_FOGSTART, fog.start.to_bits());
+            MaterialServices::set_render_state(stack, RS_FOGEND, fog.end.to_bits());
+            MaterialServices::set_render_state(stack, RS_FOGENABLE, 1);
         }
+        None => MaterialServices::set_render_state(stack, RS_FOGENABLE, 0),
     }
     // `AsteroidUploadMesh`.
     let Ok(mut lock) = MaterialServices::lock_vertex_memory(stack, FIELD_FVF, mesh.vertex_count)
@@ -1932,5 +1934,26 @@ mod field_fan_tests {
             0x33,
             "put back"
         );
+        // The scene's fog, when the field carries it.
+        let fogged = FieldCubes {
+            cubes: vec![(identity, 1.0)],
+            lighting: Some(super::super::light::ModelLighting {
+                ambient: 0xff0f_0a2d,
+                lights: Vec::new(),
+                fog: Some(super::super::light::ModelFog {
+                    color: 0xff0a_071e,
+                    start: 0.0,
+                    end: 1000.0,
+                }),
+            }),
+            ..field.clone()
+        };
+        let before = stack.shading.device.backend.draws.len();
+        assert_eq!(
+            draw_field_cubes(stack, &mut lights, &mesh, &fogged, &identity),
+            1
+        );
+        let draw = &stack.shading.device.backend.draws[before];
+        assert!(draw.constants.fog.is_some(), "fogged");
     }
 }
