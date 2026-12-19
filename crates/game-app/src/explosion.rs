@@ -335,6 +335,27 @@ impl ExplodeAction {
     /// flung from the object's centre of mass by `debris_impulse` with a
     /// random scatter of a quarter of it, and spun at random.
     fn shatter(&self, cx: &mut ExplodeCx<'_>, out: &mut ExplodeOutcome) {
+        {
+            let o = cx.world.get(self.owner);
+            let v = cx.world.velocity(self.owner);
+            let p = cx.world.center_of_mass(self.owner);
+            game_sim::pt10_range(
+                12420,
+                12500,
+                &format!(
+                    "explodeowner shatter id={} arch={} pos=({:.2},{:.2},{:.2}) vel=({:.4},{:.4},{:.4}) group={:?}",
+                    o.map_or(0, |o| o.simple.id),
+                    o.map_or(0, |o| o.archetype),
+                    p.x,
+                    p.y,
+                    p.z,
+                    v.x,
+                    v.y,
+                    v.z,
+                    String::from_utf8_lossy(&cx.world.collision_group(self.owner)),
+                ),
+            );
+        }
         let Some(db) = cx.debris else {
             return;
         };
@@ -421,7 +442,7 @@ impl ExplodeAction {
             let v2 = cx.world.velocity(piece);
             game_sim::pt10_range(
                 11989,
-                11989,
+                12500,
                 &format!(
                     "piece {piece:?} arch={} radius={:.3} mass={:.3} owner_v=({:.2},{:.2},{:.2}) d=({:.2},{:.2},{:.2}) v0=({:.2},{:.2},{:.2}) v1=({:.2},{:.2},{:.2}) v2=({:.2},{:.2},{:.2})",
                     cx.world.get(piece).map_or(0, |o| o.archetype),
@@ -458,6 +479,27 @@ impl ExplodeAction {
     /// offset at up to twice `debris_impulse` plus the object's velocity,
     /// and spun at random. No objects listed is reported and makes none.
     fn spawn_innards_debris(&self, cx: &mut ExplodeCx<'_>, out: &mut ExplodeOutcome) {
+        {
+            let o = cx.world.get(self.owner);
+            let v = cx.world.velocity(self.owner);
+            let p = cx.world.center_of_mass(self.owner);
+            game_sim::pt10_range(
+                12420,
+                12500,
+                &format!(
+                    "explodeowner innards id={} arch={} pos=({:.2},{:.2},{:.2}) vel=({:.4},{:.4},{:.4}) group={:?}",
+                    o.map_or(0, |o| o.simple.id),
+                    o.map_or(0, |o| o.archetype),
+                    p.x,
+                    p.y,
+                    p.z,
+                    v.x,
+                    v.y,
+                    v.z,
+                    String::from_utf8_lossy(&cx.world.collision_group(self.owner)),
+                ),
+            );
+        }
         let Some(db) = cx.debris else {
             return;
         };

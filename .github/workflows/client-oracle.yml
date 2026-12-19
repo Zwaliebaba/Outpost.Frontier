@@ -1613,7 +1613,7 @@ jobs:
             $ai = Join-Path $_.FullName 'ai.jsonl'
             if (Test-Path $ai) {
               $name = $_.Name
-              Select-String -Path $ai -Pattern '"rec":"(shipview|debrisview|psiunit|delbody|clienthit)"' | ForEach-Object { Write-Host "[$name] $($_.Line)" }
+              Select-String -Path $ai -Pattern '"rec":"(shipview|debrisview|psiunit|delbody|clienthit|explodeowner)"' | ForEach-Object { Write-Host "[$name] $($_.Line)" }
             }
           }
 

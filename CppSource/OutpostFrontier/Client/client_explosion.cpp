@@ -298,8 +298,11 @@ void Action_Explode::ApplyImpulse(FClientGameobj* Target)
         PhySys::AddImpulseAtPoint(Simple, Direction, Pos);
 }
 
+void OracleExplodeOwner(char const* Tag, FClientGameobj* Gameobj); // TEMP (PT10)
+
 void Action_Explode::Shatter()
 {
+    OracleExplodeOwner("shatter", Gameobj); // TEMP (PT10)
     // .
     // every piece of the Gameobj's instance tree, at most
     // num_child_pieces (the routine on get_index, vt+0x1c).
@@ -535,6 +538,7 @@ void Action_Explode::CollectChildPieces(long Instance, int MaxPieces,
 
 void Action_Explode::SpawnInnardsDebris()
 {
+    OracleExplodeOwner("innards", Gameobj); // TEMP (PT10)
     // .
     // the spawn radius -- innards_debris_radius when it is > 0, else
     // the Gameobj's physical radius (its object narrowed by class & 1, no null test).

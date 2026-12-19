@@ -3341,6 +3341,33 @@ void OracleOnRoomLoaded(RoomData const* Room)
     }
 }
 
+// TEMP (PT10 o1 f12460): an "explodeowner" record per Shatter / SpawnInnardsDebris in
+// f12420-f12500: the tag, the exploding gameobj's id, archetype, position, its get_velocity and
+// its object's.
+void OracleExplodeOwner(char const* Tag, FClientGameobj* Gameobj)
+{
+    if (G.Frame < 12420u || G.Frame > 12500u || Gameobj == nullptr)
+        return;
+    FOracleJson J;
+    Head(J, "explodeowner");
+    J.Str("tag", Tag);
+    J.Uint("id", Gameobj->get_id());
+    CObject* const Obj = Gameobj->GetObject();
+    Archetype::Root const* const Arch = Obj != nullptr ? Obj->get_archetype() : nullptr;
+    J.Uint("arch", Arch != nullptr ? Arch->get_id() : 0u);
+    J.FloatArray("pos", &Gameobj->get_position().x, 3);
+    Vector const Velocity = Gameobj->get_velocity();
+    J.FloatArray("vel", &Velocity.x, 3);
+    if (Obj != nullptr)
+    {
+        Vector const ObjVelocity = Obj->get_velocity();
+        J.FloatArray("obj_vel", &ObjVelocity.x, 3);
+        char const* const Group = PhySys::GetCollisionGroup(Obj);
+        J.Str("group", Group != nullptr ? Group : "");
+    }
+    OracleWriteRecord(kOracleAi, J.Finish());
+}
+
 // TEMP (PT10 o1 f12568): a "clienthit" record per client hit-effect entry (Slot1a0, a collision;
 // Slot1a4, a munition) in f12555-f12580: the tag, this gameobj's id and the other's.
 void OracleClientHit(char const* Tag, FClientGameobj* Self, FClientGameobj* Other)
