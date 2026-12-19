@@ -765,6 +765,20 @@ impl<B: Backend + 'static> Engine<B> {
                 };
                 apply_camera(&mut self.win3d, &mut pipe, camera);
             }
+            // The owner's field fans (the nebula's cloud puffs), after the
+            // models and tested against their depth.
+            if let Some(scene) = scene.as_deref_mut() {
+                let (fans, fog) = scene.field_fans(camera);
+                if !fans.is_empty() {
+                    let shading = &mut services.stack.shading;
+                    let mut pipe = FfPipeline {
+                        device: &mut shading.device,
+                        handles: &shading.handles,
+                    };
+                    draw_field_fans(&mut self.win3d, &mut pipe, &fans, fog);
+                    report.backdrop_fans += fans.len();
+                }
+            }
             // The room's objects (`RoomControlDraw`'s opaque pass), through
             // the frame's camera: its viewport and transforms, the pass's states (`LESS`, depth test and
             // write, back faces culled, `SRCALPHA` / `INVSRCALPHA` blending)
@@ -1339,6 +1353,50 @@ fn draw_backdrop_fans<B: Backend>(
     layer.enable(pipe, capability::CULL_FACE);
 }
 
+/// `NebulaDrawCloudsPanels` and `TexturePanelDrawClouds`' states around
+/// the field fans: no depth writes, the fog given (`FogApplyColorAndRange`:
+/// linear vertex fog of its colour and range) or none, no culling, the
+/// depth test on (`ZENABLE` 1) and blending; each fan with its blend
+/// factors and texture, through the frame's camera as it is; then culling,
+/// depth writes and the fog off again (`Win3DDisable(0xb60)`).
+fn draw_field_fans<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    fans: &[super::SceneFan],
+    fog: Option<super::light::ModelFog>,
+) {
+    use crate::ui::immediate::{capability, primitive};
+    layer.set_depth_write(pipe, 0);
+    match fog {
+        Some(fog) => {
+            pipe.set_render_state(RS_FOGTABLEMODE, 0);
+            pipe.set_render_state(RS_FOGVERTEXMODE, 3);
+            pipe.set_render_state(RS_FOGCOLOR, fog.color);
+            pipe.set_render_state(RS_FOGSTART, fog.start.to_bits());
+            pipe.set_render_state(RS_FOGEND, fog.end.to_bits());
+            pipe.set_render_state(RS_FOGENABLE, 1);
+        }
+        None => layer.disable(pipe, capability::FOG),
+    }
+    layer.disable(pipe, capability::CULL_FACE);
+    layer.enable(pipe, capability::DEPTH_TEST);
+    for fan in fans {
+        layer.enable(pipe, capability::BLEND);
+        layer.set_blend_func(pipe, fan.blend.0, fan.blend.1);
+        layer.bind_texture(fan.texture);
+        layer.begin(primitive::TRIANGLE_FAN);
+        for v in &fan.vertices {
+            layer.color4f(v.color[0], v.color[1], v.color[2], v.color[3]);
+            layer.tex_coord(v.uv[0], v.uv[1]);
+            layer.vertex(v.position[0], v.position[1], v.position[2]);
+        }
+        layer.end(pipe);
+    }
+    layer.enable(pipe, capability::CULL_FACE);
+    layer.set_depth_write(pipe, 1);
+    layer.disable(pipe, capability::FOG);
+}
+
 pub(super) fn apply_camera<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
@@ -1473,4 +1531,72 @@ pub(super) fn flush_quads<B: Backend>(
         quads.flush(&mut device, key);
     }
     keys.len()
+}
+
+#[cfg(test)]
+mod field_fan_tests {
+    use super::*;
+    use crate::render::ff::defaults::Defaults;
+    use crate::render::ff::device::{Device, RecordingBackend};
+    use crate::render::ff::state::Cull;
+    use crate::render::texture::device::HandleTable;
+
+    /// `NebulaDrawCloudsPanels`' states: the puffs are depth-tested against
+    /// the models without depth writes, unculled, blended and fogged with
+    /// the nebula's fog; culling, depth writes and the fog come back after.
+    #[test]
+    fn the_field_fans_are_depth_tested_fogged_and_unculled() {
+        let mut device = Device::new(Defaults::builtin(), 64, 64, RecordingBackend::default());
+        let handles = HandleTable::new();
+        let mut layer = Win3dLayer::new(64, 64);
+        let fan = super::super::SceneFan {
+            texture: 0,
+            blend: (5, 6),
+            vertices: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+                .map(|[x, y]| super::super::FanVertex {
+                    position: [x, y, -5.0],
+                    color: [1.0; 4],
+                    uv: [x, y],
+                })
+                .to_vec(),
+        };
+        let fog = super::super::light::ModelFog {
+            color: 0xff20_4060,
+            start: 10.0,
+            end: 200.0,
+        };
+        {
+            let mut pipe = FfPipeline {
+                device: &mut device,
+                handles: &handles,
+            };
+            draw_field_fans(&mut layer, &mut pipe, std::slice::from_ref(&fan), Some(fog));
+        }
+        let draw = device.backend.draws.last().expect("the fan is drawn");
+        assert!(
+            draw.key.depth.is_some_and(|(_, write)| !write),
+            "depth-tested without writes: {:?}",
+            draw.key.depth
+        );
+        assert_eq!(draw.key.cull, Cull::None);
+        assert!(draw.key.blend.is_some(), "blended");
+        assert!(draw.constants.fog.is_some(), "fogged");
+        // After the pass: the fog off and depth writes back on.
+        let mut pipe = FfPipeline {
+            device: &mut device,
+            handles: &handles,
+        };
+        layer.begin(crate::ui::immediate::primitive::TRIANGLE_FAN);
+        for v in &fan.vertices {
+            layer.vertex(v.position[0], v.position[1], v.position[2]);
+        }
+        layer.end(&mut pipe);
+        let after = device.backend.draws.last().expect("drawn");
+        assert!(after.constants.fog.is_none(), "the fog is off again");
+        assert!(
+            after.key.depth.is_some_and(|(_, write)| write),
+            "depth writes back on"
+        );
+        assert_ne!(after.key.cull, Cull::None, "culling back on");
+    }
 }

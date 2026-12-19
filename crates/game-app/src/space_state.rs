@@ -883,14 +883,18 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
 /// (enclosure 1 or 2), each of its `[Clouds]`' `TexturePanelDrawClouds`
 /// head: placed afresh on the camera's cut (`RegenExcluded`, from the
 /// shared `rand`), then the shown puffs' depth keys, which the next update
-/// sorts by, and the puffs' quads for the backdrop pass after the bands;
-/// the oracle's `clouds` record follows each. `cut` is the camera's cut as the draw began.
+/// sorts by, and the puffs' quads, drawn after the models and tested
+/// against their depth under the nebula's fog (`NebulaDrawCloudsPanels`'
+/// `FogApplyColorAndRange` of the fog colour, the frame's fog near distance
+/// and the fog far distance); the oracle's `clouds` record follows each.
+/// `cut` is the camera's cut as the draw began.
 pub fn draw_clouds(
     app: &mut SpaceApp,
     models: &mut dyn crate::space_scene::SceneModels,
     cut: bool,
     rand: &mut neuron_core::rng::CrtRand,
 ) {
+    app.effects.cloud_fans = (Vec::new(), None);
     if app.fields.enclosure == 0 {
         return;
     }
@@ -939,7 +943,16 @@ pub fn draw_clouds(
             notes.push(c.note(zone_id, i, quads.len()));
         }
     }
-    app.effects.billboard_fans.extend(fans);
+    let [r, g, b] = n.fog_color.map(|c| {
+        u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
+            .unwrap_or(0)
+    });
+    let fog = neuron_client::engine::light::ModelFog {
+        color: 0xff00_0000 | r << 16 | g << 8 | b,
+        start: n.fog_near_now,
+        end: n.fog_far,
+    };
+    app.effects.cloud_fans = (fans, Some(fog));
 }
 
 /// `G_SpaceColor`'s initial value.
