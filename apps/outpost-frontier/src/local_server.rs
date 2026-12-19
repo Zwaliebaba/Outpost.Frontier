@@ -154,6 +154,22 @@ impl Session for LocalSession {
         game_logic::content::mission::trace::take_live(&mut self.host.logic, frame)
     }
 
+    fn start_affect_trace(&mut self) {
+        game_logic::affect_trace::start(&mut self.host.logic);
+    }
+
+    fn take_affect_trace(&mut self) -> Vec<game_app::oracle::trace::Trace> {
+        game_logic::affect_trace::take(&mut self.host.logic)
+            .into_iter()
+            .map(|n| game_app::oracle::trace::Trace::Affect {
+                id: n.id,
+                slot: n.slot,
+                int: n.int,
+                values: n.values,
+            })
+            .collect()
+    }
+
     fn oracle_destroy_label(&mut self, label: &str) -> i32 {
         game_logic::content::mission::oracle::destroy_label(&mut self.host.cx(), label.as_bytes())
     }

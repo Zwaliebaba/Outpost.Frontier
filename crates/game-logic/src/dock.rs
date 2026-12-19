@@ -182,6 +182,17 @@ pub fn cancel_request(cx: &mut Cx<'_>, ship: ObjHandle, kind: i32, target: u32, 
     if !is_ship(cx, ship) {
         return -3;
     }
+    // Oracle instrumentation: `OnAffect(CancelRequest)` as the call begins.
+    crate::affect_trace::note(
+        cx,
+        ship,
+        crate::affect_trace::CANCEL_REQUEST,
+        kind,
+        Some(vec![
+            crate::affect_trace::id_value(target),
+            crate::affect_trace::id_value(arg.cast_unsigned()),
+        ]),
+    );
     if let Some(s) = crate::ship::ship_state(cx, ship) {
         s.request_callback = false;
         s.request_busy = false;

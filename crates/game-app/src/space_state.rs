@@ -2316,6 +2316,8 @@ where
         // at once: the reference's `LaneAction` calls the server's own
         // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
         session.serve_world_requests();
+        // The `affect` notes of the lane stops just served, in this frame.
+        crate::oracle::trace::note_all(session.take_affect_trace());
         world = session.world();
         // The effects on the objects the step ended (a munition on its
         // hit, whose client record lives on to the sweep) leave their

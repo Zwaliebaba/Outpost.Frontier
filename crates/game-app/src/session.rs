@@ -57,6 +57,17 @@ pub trait Session {
         Vec::new()
     }
 
+    /// Turns the server's `affect` notes on for a `+oracle` run
+    /// ([`crate::oracle::trace::Trace::Affect`]); nothing on a server
+    /// without them.
+    fn start_affect_trace(&mut self) {}
+
+    /// The server's `affect` notes since the last call, in order; none on
+    /// a server without them.
+    fn take_affect_trace(&mut self) -> Vec<crate::oracle::trace::Trace> {
+        Vec::new()
+    }
+
     /// The `+oracle` script's `destroy <label>` (oracle instrumentation,
     /// PT10, decision O73): every live object a story mission keeps under
     /// `label` destroyed as `Act_Destroy`'s `EXPLODE` destroys one. The

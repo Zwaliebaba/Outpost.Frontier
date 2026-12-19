@@ -359,6 +359,9 @@ pub struct Logic {
     pub motd: Vec<u16>,
     /// The server's counters (`GServerStats`).
     pub stats: ServerStats,
+    /// The client oracle's `affect` notes, while it records them
+    /// ([`crate::affect_trace`]).
+    pub affect_trace: Option<Vec<crate::affect_trace::AffectNote>>,
 }
 
 /// The 4096-bit map of player vibe ids (`g_VibeBitmap`, `g_VibeBitmapHint`,
@@ -456,6 +459,7 @@ impl Logic {
             content: crate::content::Content::new(),
             motd: Vec::new(),
             stats: ServerStats::default(),
+            affect_trace: None,
         }
     }
 }

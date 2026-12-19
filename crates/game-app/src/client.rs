@@ -3437,6 +3437,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             if let Some(session) = core.session.as_deref_mut() {
                 run.mission
                     .extend(session.take_mission_trace(run.script.frame()));
+                crate::oracle::trace::note_all(session.take_affect_trace());
             }
             // The bolts the last frame made, at that frame (`OracleOnBoltFired`
             // writes each as it is made); the first tick in space starts the
@@ -4901,6 +4902,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             session.start_mission_trace();
             run.mission
                 .extend(session.take_mission_trace(run.script.frame()));
+            // The server's `affect` notes of the tick, at this frame
+            // (`layout.jsonl`, reported only).
+            session.start_affect_trace();
+            crate::oracle::trace::note_all(session.take_affect_trace());
         }
         // `SetFadeImmediate` from the delivery (`RequestLand`'s cut).
         if let Some(level) = link.receiver.player.fade_immediate.take() {

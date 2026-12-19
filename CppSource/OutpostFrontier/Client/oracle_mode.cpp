@@ -1937,6 +1937,34 @@ namespace
     }
 }
 
+namespace
+{
+    // Oracle instrumentation (o1d's lane exit at f2893, record-only): the server's
+    // Ship::slot_60 (a request's cancel), go_tradelane and stop_tradelane as they begin, which
+    // Server.dll reports through GOracleSimHooks.OnAffect (slots 24, 25 and 26,
+    // include/oracle_sim_hooks.h): one "affect" record each into layout.jsonl with the frame,
+    // the object's id, the slot, the int argument and the values as passed (the ids as float
+    // bit patterns), or null. The other slots are not written.
+    void __cdecl OracleOnAffect(unsigned int ObjectId, int Slot, int IntArg, float const* Values,
+                                int Count)
+    {
+        if (Slot != OracleSimAffectCancelRequest && Slot != OracleSimAffectGoTradeLane &&
+            Slot != OracleSimAffectStopTradeLane)
+            return;
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "affect");
+        J.Uint("id", ObjectId);
+        J.Int("slot", Slot);
+        J.Int("i", IntArg);
+        if (Values != nullptr)
+            J.FloatArray("v", Values, static_cast<unsigned>(Count));
+        else
+            J.Null("v");
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
+}
+
 void OracleSeedRandom()
 {
     if (!G.bActive)
@@ -1949,8 +1977,10 @@ void OracleSeedRandom()
     // fixed frame to the server time instead of the real clock's delta, IServerImpl::Startup
     // seeds rand() from StartupSeed instead of timeGetTime() (twice, as for the harness), and
     // the server's damage times read ClockSeconds (server_gameobject.cpp). The hooks' callbacks
-    // stay null. OracleFrameTick advances ClockSeconds.
+    // stay null but OnAffect's, which only writes records (OracleOnAffect). OracleFrameTick
+    // advances ClockSeconds.
     GOracleSimHooks.bFixedClock = true;
+    GOracleSimHooks.OnAffect = OracleOnAffect;
     GOracleSimHooks.StartupSeed = kOracleRandSeed;
     GOracleSimHooks.FrameSeconds = kOracleFrameSeconds;
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart;
