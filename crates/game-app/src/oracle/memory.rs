@@ -105,6 +105,65 @@ pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
     )
 }
 
+/// The run's file of `tex` lines (port only, P6.6): read by the soak's
+/// test, by none of the compared files' comparisons.
+pub const TEXTURE_FILE: &str = "textures.jsonl";
+
+/// The renderer model's live textures, followed frame by frame: whenever
+/// their count changes, a `tex` line with the frame, the count, the
+/// textures added (`WxH/format/levels`, `/cube` for a cube map) and how
+/// many went, flushed at once. A change that keeps the count is seen at
+/// the next one.
+pub struct TextureProbe {
+    /// The live textures last seen, by handle key, with their descriptions.
+    seen: std::collections::BTreeMap<u64, String>,
+    sink: Box<dyn Write>,
+}
+
+impl TextureProbe {
+    /// A probe writing to `sink`, with no texture seen yet.
+    #[must_use]
+    pub fn new(sink: Box<dyn Write>) -> Self {
+        Self {
+            seen: std::collections::BTreeMap::new(),
+            sink,
+        }
+    }
+
+    /// The end of client frame `frame` with `count` live textures; `live`
+    /// (asked for only when the count changed) lists them by key with
+    /// their descriptions.
+    pub fn end_frame(
+        &mut self,
+        frame: u32,
+        count: usize,
+        live: impl FnOnce() -> Vec<(u64, String)>,
+    ) {
+        if count == self.seen.len() {
+            return;
+        }
+        let now: std::collections::BTreeMap<u64, String> = live().into_iter().collect();
+        let added: Vec<&String> = now
+            .iter()
+            .filter(|(k, _)| !self.seen.contains_key(k))
+            .map(|(_, d)| d)
+            .collect();
+        let removed = self.seen.keys().filter(|k| !now.contains_key(k)).count();
+        let list = added
+            .iter()
+            .map(|d| format!("\"{d}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = writeln!(
+            self.sink,
+            "{{\"frame\":{frame},\"rec\":\"tex\",\"live\":{},\"added\":[{list}],\"removed\":{removed}}}",
+            now.len()
+        );
+        let _ = self.sink.flush();
+        self.seen = now;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -165,6 +224,32 @@ mod tests {
                 extra(300),
                 extra(600)
             )
+        );
+    }
+
+    #[test]
+    fn a_tex_line_when_the_count_changes() {
+        let sink = Shared::default();
+        let mut probe = TextureProbe::new(Box::new(sink.clone()));
+        let tex = |k: u64, d: &str| (k, d.to_owned());
+        probe.end_frame(1, 2, || {
+            vec![tex(1, "64x64/A8R8G8B8/7"), tex(2, "32x32/DXT1/1")]
+        });
+        probe.end_frame(2, 2, || panic!("not asked when the count holds"));
+        probe.end_frame(3, 2 + 1, || {
+            vec![
+                tex(1, "64x64/A8R8G8B8/7"),
+                tex(2, "32x32/DXT1/1"),
+                tex(9, "256x256/A8R8G8B8/9"),
+            ]
+        });
+        probe.end_frame(4, 1, || vec![tex(9, "256x256/A8R8G8B8/9")]);
+        let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
+        assert_eq!(
+            text,
+            "{\"frame\":1,\"rec\":\"tex\",\"live\":2,\"added\":[\"64x64/A8R8G8B8/7\",\"32x32/DXT1/1\"],\"removed\":0}\n\
+             {\"frame\":3,\"rec\":\"tex\",\"live\":3,\"added\":[\"256x256/A8R8G8B8/9\"],\"removed\":0}\n\
+             {\"frame\":4,\"rec\":\"tex\",\"live\":1,\"added\":[],\"removed\":2}\n"
         );
     }
 

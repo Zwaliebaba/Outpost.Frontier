@@ -21,6 +21,10 @@
 //! a rise between the oracle's buffers and the client; the verdict is still
 //! on the private bytes.
 //!
+//! It also prints the renderer model's texture changes after the warm-up
+//! (the run's port-only `textures.jsonl`), each with the script command
+//! before it, so that a screen that keeps its textures shows by name.
+//!
 //! `OUTPOST_SOAK_DIR` names the run's folder; without it the test prints a
 //! notice and returns.
 
@@ -163,6 +167,48 @@ fn gaps(samples: &[(u32, u64)]) -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// A string field of a line, without unescaping; `None` when missing.
+fn text_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let at = line.find(&format!("\"{key}\":\""))? + key.len() + 4;
+    let rest = &line[at..];
+    let mut end = 0;
+    let bytes = rest.as_bytes();
+    while end < bytes.len() && bytes[end] != b'"' {
+        end += if bytes[end] == b'\\' { 2 } else { 1 };
+    }
+    rest.get(..end)
+}
+
+/// The texture changes from frame `from` on (`tex` lines), each with the
+/// last script command at or before its frame (its waits left out).
+fn texture_changes(textures: &str, session: &str, from: u32) -> Vec<String> {
+    let commands: Vec<(u32, &str)> = session
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"script\""))
+        .filter_map(|l| Some((sample_frame(l)?, text_field(l, "text")?)))
+        .filter(|(_, t)| !t.starts_with("wait"))
+        .collect();
+    textures
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"tex\""))
+        .filter_map(|l| {
+            let frame = sample_frame(l)?;
+            (frame >= from).then_some(())?;
+            let added = l[l.find("\"added\":[")? + 9..].split(']').next()?;
+            let removed = field(l, "removed")?;
+            let live = field(l, "live")?;
+            let before = commands
+                .iter()
+                .rev()
+                .find(|(f, _)| *f <= frame)
+                .map_or_else(|| "-".to_owned(), |(f, t)| format!("f{f} {t}"));
+            Some(format!(
+                "f{frame} after {before}: live {live}, added [{added}], removed {removed}"
+            ))
+        })
+        .collect()
+}
+
 /// The verdict on the run in `dir`; the problems, empty when it passes.
 fn verdict(dir: &Path) -> Vec<String> {
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
@@ -184,6 +230,13 @@ fn verdict(dir: &Path) -> Vec<String> {
         return problems;
     };
     let from = space + MINUTE;
+    let changes = texture_changes(&read("textures.jsonl"), &session, from);
+    for line in changes.iter().take(80) {
+        println!("soak texture: {line}");
+    }
+    if changes.len() > 80 {
+        println!("soak texture: {} more", changes.len() - 80);
+    }
     match figures(&samples, from) {
         Some(f) => {
             println!(
@@ -240,6 +293,18 @@ fn the_figures_and_the_gaps_read_the_samples() {
         Some((600, 7))
     );
     assert_eq!(sample(r#"{"frame":600,"rec":"dump"}"#), None);
+    let session = "{\"frame\":100,\"rec\":\"script\",\"line\":5,\"text\":\"command USER_INVENTORY\",\"ok\":true}\n\
+                   {\"frame\":100,\"rec\":\"script\",\"line\":6,\"text\":\"wait 120\",\"ok\":true}\n";
+    let textures = "{\"frame\":90,\"rec\":\"tex\",\"live\":3,\"added\":[\"8x8/21/4\"],\"removed\":0}\n\
+                    {\"frame\":130,\"rec\":\"tex\",\"live\":4,\"added\":[\"256x256/21/9\"],\"removed\":0}\n";
+    assert_eq!(
+        texture_changes(textures, session, 50),
+        [
+            "f90 after -: live 3, added [\"8x8/21/4\"], removed 0",
+            "f130 after f100 command USER_INVENTORY: live 4, added [\"256x256/21/9\"], removed 0",
+        ]
+    );
+    assert_eq!(texture_changes(textures, session, 100).len(), 1);
     let line = |f: u32, p: u64, h: u64, s: u32| {
         format!(
             r#"{{"frame":{f},"rec":"mem","ws":1,"private":{},"held":{},"pipelines":{s},"textures":9,"texture_bytes":99}}"#,
