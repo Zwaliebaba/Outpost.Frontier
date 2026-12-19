@@ -3708,6 +3708,11 @@ mod tests {
                 band: None,
                 exclusion_bands: Vec::new(),
                 band_zone: None,
+                common: game_sim::object::field::FieldRuntime::new(
+                    game_sim::data::asteroid_field::AsteroidField::default(),
+                ),
+                field_zone: None,
+                detail_scale: 1.0,
             }],
             ..crate::environment::entry::EntryFields::default()
         };
@@ -3780,6 +3785,11 @@ mod tests {
             )),
             exclusion_bands: Vec::new(),
             band_zone: None,
+            common: game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            ),
+            field_zone: None,
+            detail_scale: 1.0,
         };
         let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
         app.effects.band_notes = Some(Vec::new());

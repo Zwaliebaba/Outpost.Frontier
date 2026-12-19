@@ -435,6 +435,15 @@ pub struct ClientAsteroidField {
     /// The field's zone, which the exclusion bands' fraction
     /// (`near_field_fraction`) reads; `None` without exclusion bands.
     pub band_zone: Option<game_sim::data::zone::Zone>,
+    /// The common field (`+0x04`, `CAsteroidField`) without its exclusion
+    /// manager ([`Self::exclusion`]): the grid, rotations and `[Cube]`
+    /// rocks the near-field walk reads ([`super::cube_field`]).
+    pub common: game_sim::object::field::FieldRuntime,
+    /// The field's zone (`+0x1c`), which the near-field walk tests the
+    /// cubes against; `None` when the system has no such zone.
+    pub field_zone: Option<game_sim::data::zone::Zone>,
+    /// `+0x230`, `CliAsteroidApplyDetail`'s scale of the fill distance.
+    pub detail_scale: f32,
 }
 
 /// What the fields of one system entry share: the world's data source and
@@ -507,7 +516,7 @@ impl ClientAsteroidField {
         }
         // `CliAsteroidApplyDetail`'s setters: the dynamic asteroids'
         // exclusion distance, 100.
-        let mut exclusion = common.exclusion;
+        let mut exclusion = common.exclusion.take();
         if let Some(mgr) = exclusion.as_mut() {
             mgr.set_max_dynamicasteroid_exclusion_distance(100.0);
         }
@@ -571,6 +580,9 @@ impl ClientAsteroidField {
             exclusion,
             exclusion_timer: 100.0,
             dynamic,
+            common: game_sim::object::field::FieldRuntime::new(common),
+            field_zone: cx.universe.zones.get(&zone).cloned(),
+            detail_scale: scale,
         })
     }
 }

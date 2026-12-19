@@ -207,3 +207,95 @@ fn he01s_rocks_and_clouds_draw_as_the_oracle_draws() {
     );
     assert_eq!(port, cpp, "the rocks' and clouds' draws at system entry");
 }
+
+/// neb1's camera inside he01's Badlands asteroid field (run 50426260583,
+/// the C++ client's renderer trace at frame 500): `CliAsteroidDrawNearField`
+/// draws the field's cube mesh 20 times, at view offsets on the field's
+/// 355-unit grid (x in {-528, -173, 182, 537}, y in {-550, -195, 161, 516},
+/// z in {-737, -382, -27}) from the camera at (-7460.0, 17.23, 63040.4),
+/// looking down -z with a horizontal half angle of 35 degrees at 4:3. The
+/// port's walk keeps the same number of cubes on the same grid.
+#[test]
+fn neb1s_badlands_cubes_are_the_cpp_clients() {
+    use game_app::environment::cube_field::{WalkCamera, WalkField, walk};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    fields.set_details(Some(0.0), Some(0.0));
+    let file = game_app::star_system::enter_system(
+        &mut world,
+        &mut objects,
+        &mut fields,
+        create_id(b"he01"),
+    );
+    assert!(file.is_some(), "he01's file");
+    let field = fields
+        .fields
+        .iter()
+        .find(|f| f.zone == create_id(b"Zone_he01_Badlands_Asteroids"))
+        .expect("the Badlands asteroid field");
+    let zone = field.field_zone.as_ref().expect("its zone");
+    let params = &field.file.field;
+    let walk_field = WalkField {
+        common: &field.common,
+        zone,
+        exclusion: field.exclusion.as_ref(),
+        cube_size: params.cube_size,
+        fill_dist: params.fill_dist,
+        detail_scale: std::env::var("CUBE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(field.detail_scale),
+        empty_cube_frequency: params.empty_cube_frequency,
+        max_alpha: params.max_alpha,
+    };
+    let aspect = 4.0_f32 / 3.0;
+    let half_fov_y = (35.0_f64.to_radians().tan() / f64::from(aspect))
+        .atan()
+        .to_degrees() as f32;
+    let camera = WalkCamera {
+        orientation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        position: [-7460.0, 17.23, 63040.4],
+        half_fov_y_deg: half_fov_y,
+        aspect,
+    };
+    let out = walk(&walk_field, &camera);
+    let offsets: Vec<[i32; 3]> = out
+        .cubes
+        .iter()
+        .map(|c| {
+            let t = c.transform.translation;
+            [
+                (t.x - camera.position[0]).round() as i32,
+                (t.y - camera.position[1]).round() as i32,
+                (t.z - camera.position[2]).round() as i32,
+            ]
+        })
+        .collect();
+    println!(
+        "Badlands: visited {}, drawn {}: {offsets:?}",
+        out.visited,
+        out.cubes.len()
+    );
+    let near = |v: i32, grid: &[i32]| grid.iter().any(|g| (v - g).abs() <= 1);
+    for o in &offsets {
+        assert!(
+            near(o[0], &[-528, -173, 182, 537])
+                && near(o[1], &[-550, -195, 161, 516])
+                && near(o[2], &[-737, -382, -27]),
+            "{o:?} is not on the C++ client's grid"
+        );
+    }
+    assert_eq!(out.cubes.len(), 20, "the C++ client draws 20 cubes");
+}
