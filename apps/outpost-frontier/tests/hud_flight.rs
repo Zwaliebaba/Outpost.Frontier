@@ -1088,11 +1088,17 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
 
     // The menu frames write no audio or layout records, as the C++
     // client's (its first audio after frame 0 is at 119 or later in every
-    // run; its layout records are frame 0's and the base's).
+    // run; its layout records are frame 0's and the base's), but for both
+    // clients' click and sequence trace (`is_trace`).
     let in_menu = |l: &&String| frame_of(l).is_some_and(|f| (1..NEW_GAME_FRAME).contains(&f));
     let audio: Vec<&String> = run.audio.iter().filter(in_menu).collect();
     assert!(audio.is_empty(), "{audio:#?}");
-    let layout: Vec<&String> = run.layout.iter().filter(in_menu).collect();
+    let layout: Vec<&String> = run
+        .layout
+        .iter()
+        .filter(in_menu)
+        .filter(|l| !is_trace(l))
+        .collect();
     assert!(layout.is_empty(), "{layout:#?}");
 
     // The intro scene's tick and draw (D1107, `menu_enter_state.cpp`): a
@@ -1227,7 +1233,11 @@ fn the_intro_scene_runs_behind_the_load_game_page() {
         ("audio", &run.audio),
         ("layout", &run.layout),
     ] {
-        let menu: Vec<&String> = lines.iter().filter(before_load).collect();
+        let menu: Vec<&String> = lines
+            .iter()
+            .filter(before_load)
+            .filter(|l| !is_trace(l))
+            .collect();
         assert!(menu.is_empty(), "{name}: {menu:#?}");
     }
     for name in ["rand.jsonl", "audio.jsonl"] {
@@ -1331,6 +1341,13 @@ fn run_flight(spec: &FlightRun) {
         judge_rand(&run_dir, &run.rand, until);
     }
     compare_flight(spec, &run_dir, &run.session, &run.tree);
+}
+
+/// A `layout.jsonl` record of seq 51's click and sequence trace (`gfseq`,
+/// `navclick`; `game_app::oracle::trace`), which both clients write in
+/// the menu too (the intro scene's sequences), reported only.
+fn is_trace(line: &str) -> bool {
+    line.contains("\"rec\":\"gfseq\"") || line.contains("\"rec\":\"navclick\"")
 }
 
 /// A `rand.jsonl` record's frame and value.
