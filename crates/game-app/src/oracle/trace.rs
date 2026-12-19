@@ -29,6 +29,8 @@ pub enum Trace {
 thread_local! {
     static PENDING: RefCell<Vec<(u32, Trace)>> = const { RefCell::new(Vec::new()) };
     static FRAME: Cell<u32> = const { Cell::new(0) };
+    /// How many records the client has taken so far.
+    static TAKEN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The oracle's frame from now on (`OracleFrameNumber`), which the records
@@ -43,11 +45,40 @@ pub fn note(trace: Trace) {
     PENDING.with(|p| p.borrow_mut().push((frame, trace)));
 }
 
+/// How many records have been noted so far: a place in the trace that
+/// [`move_since`] can move later records back to.
+#[must_use]
+pub fn mark() -> u64 {
+    TAKEN.with(Cell::get) + PENDING.with(|p| p.borrow().len()) as u64
+}
+
+/// Moves the records noted since `from` back to the place `to`
+/// (`to <= from`, both from [`mark`]), keeping their order and frames:
+/// for an effect the port runs later than the reference does. A place
+/// already taken leaves them where they are.
+pub fn move_since(from: u64, to: u64) {
+    let taken = TAKEN.with(Cell::get);
+    let (Some(from), Some(to)) = (from.checked_sub(taken), to.checked_sub(taken)) else {
+        return;
+    };
+    PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+            return;
+        };
+        if to < from && from <= p.len() {
+            let later = p.len() - from;
+            p[to..].rotate_right(later);
+        }
+    });
+}
+
 /// The records noted since the last call, as `layout.jsonl` lines.
 #[must_use]
 pub fn take_lines() -> Vec<String> {
-    PENDING
-        .with(|p| std::mem::take(&mut *p.borrow_mut()))
+    let taken = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    TAKEN.with(|t| t.set(t.get() + taken.len() as u64));
+    taken
         .into_iter()
         .map(|(frame, t)| line(frame, &t))
         .collect()
@@ -110,5 +141,41 @@ mod tests {
             ]
         );
         assert!(take_lines().is_empty());
+    }
+
+    fn start(name: &[u8]) -> Trace {
+        Trace::GfSeq {
+            start: true,
+            name: name.to_vec(),
+            skip: false,
+        }
+    }
+
+    /// The records noted since a mark go back to an earlier mark, in their
+    /// order; a mark the client already took moves nothing.
+    #[test]
+    fn later_records_move_back_to_a_mark() {
+        let _ = take_lines();
+        set_frame(7);
+        note(start(b"a"));
+        let to = mark();
+        note(start(b"b"));
+        let from = mark();
+        note(start(b"c"));
+        note(start(b"d"));
+        move_since(from, to);
+        let lines = take_lines();
+        let order: Vec<&str> = lines
+            .iter()
+            .filter_map(|l| {
+                ["a", "b", "c", "d"]
+                    .into_iter()
+                    .find(|n| l.contains(&format!(r#""name":"{n}""#)))
+            })
+            .collect();
+        assert_eq!(order, ["a", "c", "d", "b"], "{lines:?}");
+        note(start(b"e"));
+        move_since(mark(), from);
+        assert_eq!(take_lines().len(), 1);
     }
 }
