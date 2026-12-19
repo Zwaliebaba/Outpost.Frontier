@@ -916,6 +916,11 @@ impl Widget for NavBar {
                 return 0;
             };
             self.clicked = Some(index);
+            // The oracle's `navclick` record of the button's click (seq 51).
+            crate::oracle::trace::note(crate::oracle::trace::Trace::NavClick {
+                call: "click",
+                kind: i64::from(self.buttons[index].kind),
+            });
             return 1;
         }
         base::property(ui, id, self, property)

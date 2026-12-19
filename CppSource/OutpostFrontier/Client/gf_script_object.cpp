@@ -811,6 +811,17 @@ void FGfScriptSequence::Play()
     Setup();
     StartEntry(0);
     bActive = 1;
+    // Oracle instrumentation (seq 51): the "gfseq" record of the sequence's start.
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "gfseq");
+        J.Str("call", "start");
+        J.Str("name", Name != nullptr ? Name : "");
+        J.Uint("skip", bSkip != 0 ? 1u : 0u);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
 }
 
 // (RET 4).
@@ -1139,6 +1150,17 @@ void FGfScriptSequence::StopPlayback(unsigned char bArg)
     }
 
     bStopped = 1;
+    // Oracle instrumentation (seq 51): the "gfseq" record of the sequence's stop.
+    if (OracleModeActive())
+    {
+        FOracleJson J;
+        J.Uint("frame", OracleFrameNumber());
+        J.Str("rec", "gfseq");
+        J.Str("call", "stop");
+        J.Str("name", Name != nullptr ? Name : "");
+        J.Uint("skip", bSkip != 0 ? 1u : 0u);
+        OracleWriteRecord(kOracleLayout, J.Finish());
+    }
     // +0x24 non-zero -> IServer slot 69 RTCDone(the field, +0x24)
     // on the field (not null-tested).
     if (RtcId != 0)

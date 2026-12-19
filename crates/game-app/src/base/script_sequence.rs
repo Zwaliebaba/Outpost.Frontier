@@ -2098,6 +2098,12 @@ impl ScriptSequence {
         self.setup(cx);
         self.start_entry(0, cx);
         self.active = true;
+        // The oracle's `gfseq` record of the start (seq 51).
+        crate::oracle::trace::note(crate::oracle::trace::Trace::GfSeq {
+            start: true,
+            name: self.name.clone().unwrap_or_default(),
+            skip: self.skip,
+        });
     }
 
     /// `Setup`: the room camera saved, the scripts' background audio
@@ -2515,6 +2521,12 @@ impl ScriptSequence {
             host.restore_room_camera(room, &self.camera);
         }
         self.stopped = true;
+        // The oracle's `gfseq` record of the stop (seq 51).
+        crate::oracle::trace::note(crate::oracle::trace::Trace::GfSeq {
+            start: false,
+            name: self.name.clone().unwrap_or_default(),
+            skip: self.skip,
+        });
         if self.rtc_id != 0 {
             host.rtc_done(self.rtc_id);
         }
