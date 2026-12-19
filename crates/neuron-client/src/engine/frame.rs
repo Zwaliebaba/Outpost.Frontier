@@ -781,6 +781,20 @@ impl<B: Backend + 'static> Engine<B> {
                     report.backdrop_fans += billboards.len();
                 }
             }
+            // The owner's asteroid field cubes (`CliAsteroidDrawNearField`),
+            // after the billboards.
+            if let Some(scene) = scene.as_deref_mut() {
+                let fields = scene.field_cubes(camera);
+                let view = camera.view_transform();
+                for field in &fields {
+                    let Some(mesh) = self.field_meshes.get(field.mesh.0).and_then(Option::as_ref)
+                    else {
+                        continue;
+                    };
+                    report.models +=
+                        draw_field_cubes(services.stack, &mut self.lights, mesh, field, &view);
+                }
+            }
             // The owner's field fans (the nebula's cloud puffs), after the
             // models and tested against their depth.
             if let Some(scene) = scene.as_deref_mut() {
@@ -1411,6 +1425,108 @@ fn draw_field_fans<B: Backend>(
     layer.enable(pipe, capability::CULL_FACE);
     layer.set_depth_write(pipe, 1);
     layer.disable(pipe, capability::FOG);
+}
+
+/// `CliAsteroidDrawNearField`'s draw of one field's cubes: the ALPHAREF
+/// and depth-write states saved; a fading field draws without depth
+/// writes, lights and with a white ambient, any other with its ambient
+/// pass's lights; the mesh uploaded once, the material bound
+/// (`Bind(nullptr)`), the cull table and the opaque or blend table; then
+/// each cube under the view times its frame with its material block,
+/// switching tables by its alpha; then the two states back. The cubes
+/// drawn.
+fn draw_field_cubes<B: Backend + 'static>(
+    stack: &mut crate::render::stack::RenderStack<B>,
+    lights: &mut super::lights::EngineLights,
+    mesh: &super::field_mesh::FieldMesh,
+    field: &super::field_mesh::FieldCubes,
+    view: &[f32; 12],
+) -> usize {
+    use super::field_mesh::{FIELD_FVF, RS_CULL, cube_states, material_block, upload_states};
+    use crate::render::material::MaterialServices;
+    if field.cubes.is_empty() || mesh.vertex_count == 0 {
+        return 0;
+    }
+    let saved_ref = MaterialServices::render_state(stack, RS_ALPHAREF);
+    let saved_write = MaterialServices::render_state(stack, RS_ZWRITEENABLE);
+    let view_t = neuron_core::math::Transform::from_words(*view);
+    {
+        let pipe = &mut stack.shading.device.lights;
+        lights.clear_registered(pipe);
+    }
+    if field.fading {
+        MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, 0);
+        MaterialServices::set_render_state(stack, RS_AMBIENT, 0xffff_ffff);
+    } else if let Some(lighting) = &field.lighting {
+        {
+            let pipe = &mut stack.shading.device.lights;
+            for (key, data) in &lighting.lights {
+                pipe.set_light(*key, super::light::camera_rewrite(*data, &view_t));
+                lights.link(pipe, *key);
+            }
+        }
+        MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
+        match lighting.fog {
+            Some(fog) => {
+                MaterialServices::set_render_state(stack, RS_FOGTABLEMODE, 0);
+                MaterialServices::set_render_state(stack, RS_FOGVERTEXMODE, 3);
+                MaterialServices::set_render_state(stack, RS_FOGCOLOR, fog.color);
+                MaterialServices::set_render_state(stack, RS_FOGSTART, fog.start.to_bits());
+                MaterialServices::set_render_state(stack, RS_FOGEND, fog.end.to_bits());
+                MaterialServices::set_render_state(stack, RS_FOGENABLE, 1);
+            }
+            None => MaterialServices::set_render_state(stack, RS_FOGENABLE, 0),
+        }
+    }
+    // `AsteroidUploadMesh`.
+    let Ok(mut lock) = MaterialServices::lock_vertex_memory(stack, FIELD_FVF, mesh.vertex_count)
+    else {
+        MaterialServices::set_render_state(stack, RS_ALPHAREF, saved_ref);
+        MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, saved_write);
+        return 0;
+    };
+    let source = mesh.source();
+    let fvf = lock.listing.fvf;
+    MaterialServices::copy_vertex_data(stack, &mut lock.bytes, fvf, &source, 0, mesh.vertex_count);
+    let (buffer, base) = (lock.listing.vertex_buffer, lock.listing.base_vertex);
+    MaterialServices::unlock_vertex_memory(stack, lock);
+    if let Some(material) = mesh.material {
+        stack.bind_material(material);
+    }
+    let (table, alpha_ref) = upload_states(field.fading);
+    for &(state, value) in RS_CULL.iter().chain(table) {
+        MaterialServices::set_render_state(stack, state, value);
+    }
+    MaterialServices::set_render_state(stack, RS_ALPHAREF, alpha_ref);
+    let mut blending = field.fading;
+    let mut drawn = 0;
+    for (world, alpha) in &field.cubes {
+        let world_t = neuron_core::math::Transform::from_words(*world);
+        let modelview = neuron_core::math::mul_transform(&view_t, &world_t).to_words();
+        crate::render::material::batcher::BatchDevice::set_modelview(stack, &modelview);
+        if let Some((table, alpha_ref)) = cube_states(*alpha, &mut blending) {
+            for &(state, value) in table {
+                MaterialServices::set_render_state(stack, state, value);
+            }
+            MaterialServices::set_render_state(stack, RS_ALPHAREF, alpha_ref);
+        }
+        MaterialServices::set_material(
+            stack,
+            &material_block(field.diffuse, field.ambient, *alpha),
+        );
+        MaterialServices::draw_indexed_vb(
+            stack,
+            mesh.primitive,
+            buffer,
+            base,
+            mesh.vertex_count,
+            &mesh.indices,
+        );
+        drawn += 1;
+    }
+    MaterialServices::set_render_state(stack, RS_ALPHAREF, saved_ref);
+    MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, saved_write);
+    drawn
 }
 
 /// `BillboardDraw`'s states around the asteroid billboards: no culling,

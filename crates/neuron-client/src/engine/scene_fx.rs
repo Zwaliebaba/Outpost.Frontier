@@ -61,6 +61,15 @@ pub trait SceneEffects<B: Backend + 'static> {
         let _ = camera;
         BillboardFans::default()
     }
+
+    /// The owner's asteroid field cubes for this frame
+    /// ([`super::field_mesh::FieldCubes`]), drawn after the billboards as
+    /// `CliAsteroidDrawNearField` draws them from `CliAsteroidTickFields`.
+    /// `camera` is the frame's camera.
+    fn field_cubes(&mut self, camera: &mut dyn Camera) -> Vec<super::field_mesh::FieldCubes> {
+        let _ = camera;
+        Vec::new()
+    }
 }
 
 /// The asteroid billboards' two passes (`BillboardDraw`), each fan a rock's
