@@ -3352,5 +3352,24 @@ void OracleClientHit(char const* Tag, FClientGameobj* Self, FClientGameobj* Othe
     J.Str("tag", Tag);
     J.Uint("self", Self != nullptr ? Self->get_id() : 0u);
     J.Uint("other", Other != nullptr ? Other->get_id() : 0u);
+    // TEMP (PT10): each side's archetype, position, velocity and collision group.
+    FClientGameobj* const Sides[2] = {Self, Other};
+    static char const* const kArch[2] = {"self_arch", "other_arch"};
+    static char const* const kPos[2] = {"self_pos", "other_pos"};
+    static char const* const kVel[2] = {"self_vel", "other_vel"};
+    static char const* const kGroup[2] = {"self_group", "other_group"};
+    for (int Side = 0; Side < 2; ++Side)
+    {
+        CObject* const Obj = Sides[Side] != nullptr ? Sides[Side]->GetObject() : nullptr;
+        if (Obj == nullptr)
+            continue;
+        Archetype::Root const* const Arch = Obj->get_archetype();
+        J.Uint(kArch[Side], Arch != nullptr ? Arch->get_id() : 0u);
+        J.FloatArray(kPos[Side], &Obj->get_position().x, 3);
+        Vector const Velocity = Obj->get_velocity();
+        J.FloatArray(kVel[Side], &Velocity.x, 3);
+        char const* const Group = PhySys::GetCollisionGroup(Obj);
+        J.Str(kGroup[Side], Group != nullptr ? Group : "");
+    }
     OracleWriteRecord(kOracleAi, J.Finish());
 }

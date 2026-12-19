@@ -824,6 +824,7 @@ wait 7
 scene pt34-11970
 wait 13
 psitrace 16
+debrisview 16
 wait 117
 scene pt34-12100
 wait 32
@@ -837,6 +838,7 @@ wait 43
 tree space-1500
 shipview 26 50
 shipview player 50
+debrisview 8
 wait 271
 dump banner-21830
 tree save-32005
