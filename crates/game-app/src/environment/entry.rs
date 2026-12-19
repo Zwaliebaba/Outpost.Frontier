@@ -276,6 +276,8 @@ mod tests {
             ),
             field_zone: None,
             detail_scale: 1.0,
+            cube_rocks: Vec::new(),
+            cube_mesh: None,
         }
     }
 

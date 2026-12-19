@@ -6551,9 +6551,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 if in_tunnel {
                     app.effects.band_fans.clear();
                     app.effects.field_billboards = Default::default();
+                    app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::field_cubes(app, fields, models, lighting, now);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });

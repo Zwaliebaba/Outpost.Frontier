@@ -338,3 +338,63 @@ fn neb1s_badlands_cubes_are_the_cpp_clients() {
         );
     }
 }
+
+/// The low-density Badlands field's merged cube mesh (run 50426260583, the
+/// C++ client's renderer trace at frame 500): `CliAsteroidMergeCubeMesh`
+/// merges its three `[Cube]` rocks (badlands_medium2 and badlands_small1
+/// twice) into one mesh of 282 vertices, drawn with a 128 x 128 texture.
+#[test]
+fn the_low_density_badlands_mesh_has_the_cpp_clients_vertices() {
+    use neuron_client::engine::{Engine, EngineConfig};
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::window::DisplayMode;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut world = World::new(Arc::new(data), WorldConfig::default())
+        .with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    fields.set_details(Some(0.0), Some(0.0));
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut objects,
+        &mut fields,
+        create_id(b"he01"),
+    );
+    let field = fields
+        .fields
+        .iter()
+        .find(|f| f.zone == create_id(b"Zone_he01_Badlands_low_density_asteroids"))
+        .expect("the low-density field");
+    assert_eq!(field.cube_rocks.len(), 3, "its three rocks");
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut engine_config = EngineConfig::new(root.join("data"), mode);
+    engine_config.engine_ini = std::fs::read(root.join("NeuronComponents.ini")).ok();
+    engine_config.client_ini = std::fs::read(root.join("OutpostFrontier.ini")).ok();
+    engine_config.audio_device = false;
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(engine_config, RecordingBackend::default()).expect("the engine");
+    let id = engine
+        .create_field_mesh(&field.cube_rocks, field.file.field.lod)
+        .expect("the merged mesh");
+    let mesh = engine.field_mesh(id).expect("kept");
+    println!(
+        "low density: {} vertices, {} indices, primitive {}, material {:?}",
+        mesh.vertex_count,
+        mesh.indices.len(),
+        mesh.primitive,
+        mesh.material
+    );
+    assert_eq!(mesh.vertex_count, 282, "the C++ client's vertex count");
+    assert!(mesh.material.is_some(), "face group 0's material");
+}

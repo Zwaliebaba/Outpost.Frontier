@@ -62,6 +62,16 @@ pub trait SceneModels {
         let _ = materials;
         self.create_model(path)
     }
+    /// `CliAsteroidMergeCubeMesh`: an asteroid field's merged cube mesh
+    /// from its `[Cube]` rocks at `lod` (D1724); `None` without one.
+    fn create_field_mesh(
+        &mut self,
+        rocks: &[neuron_client::engine::field_mesh::FieldMeshRock],
+        lod: i32,
+    ) -> Option<neuron_client::engine::field_mesh::FieldMeshId> {
+        let _ = (rocks, lod);
+        None
+    }
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model.
     fn model_extent(&mut self, model: usize) -> (f32, Vector);
@@ -174,6 +184,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
         neuron_client::engine::Engine::create_model_with_materials(self, path, materials)
             .ok()
             .map(neuron_client::engine::ModelId::index)
+    }
+    fn create_field_mesh(
+        &mut self,
+        rocks: &[neuron_client::engine::field_mesh::FieldMeshRock],
+        lod: i32,
+    ) -> Option<neuron_client::engine::field_mesh::FieldMeshId> {
+        neuron_client::engine::Engine::create_field_mesh(self, rocks, lod)
     }
     fn model_extent(&mut self, model: usize) -> (f32, Vector) {
         neuron_client::engine::Engine::model_extent(
