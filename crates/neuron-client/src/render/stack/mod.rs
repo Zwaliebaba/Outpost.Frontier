@@ -278,6 +278,14 @@ impl<B: Backend + 'static> RenderStack<B> {
             .unwrap_or(GR_GENERIC)
     }
 
+    /// `IMaterial::Bind(nullptr)` on a material of the library (the
+    /// asteroid field's draw binds its material without a context);
+    /// `GR_GENERIC` for a handle that names nothing.
+    pub fn bind_material(&mut self, id: MaterialId) -> i32 {
+        self.with_material(id, |object, services| object.bind(services, None))
+            .unwrap_or(GR_GENERIC)
+    }
+
     /// Runs `f` on a material taken out of the arena; `None` for a handle
     /// that names nothing or a material already out (divergence D359).
     fn with_material<R>(
