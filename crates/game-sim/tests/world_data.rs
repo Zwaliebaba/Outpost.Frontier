@@ -1623,6 +1623,57 @@ fn the_near_solar_pass_caps_and_deduplicates_the_scan_list() {
     assert_eq!(frame(&mut world, Some(Vec::new())), (0, 1, 0));
 }
 
+/// The player's landing ship and its dock outlive the server's unload of
+/// their system in single player (O64, D2043): the reference's unload
+/// deletes only the server's wrappers, and the client runs `Action_Land`
+/// on its own `CObject`s. Marked objects are handed over with their bodies
+/// under new handles, the others go, and the system's physics world stays
+/// until the client lets go of the last held one.
+#[test]
+fn a_marked_ship_and_dock_are_handed_over_at_the_unload() {
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to unload");
+        return;
+    };
+    let system = create_id(b"he01");
+    let ring = create_id(b"he01_02_dock_ring");
+    world.load_system_solars_where(system, |s| s.nickname == ring);
+    let dock = world.find(ring).expect("he01_02_dock_ring spawns");
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let other = fighter(&mut world, system, Vector::new(16000.0, 3000.0, -25000.0));
+    let ship_id = world.get(ship).expect("the ship").simple.id;
+    world.hold_for_client(ship);
+    world.hold_for_client(dock);
+
+    assert_eq!(world.unload_system(system), 3);
+    assert!(!world.system_loaded(system));
+    assert!(world.get(ship).is_none() && world.find(ship_id).is_none());
+    assert!(world.get(other).is_none(), "an unmarked object goes");
+    let held_ship = world.held_handle(ship_id).expect("the ship is held");
+    let held_dock = world.held_handle(ring).expect("the dock is held");
+    assert!(world.body(held_ship).is_some() && world.body(held_dock).is_some());
+    assert!(
+        world.physics(system).is_some(),
+        "the physics stay with them"
+    );
+    let mut handed = world.take_handed_over();
+    handed.sort();
+    let mut want = vec![(dock, held_dock), (ship, held_ship)];
+    want.sort();
+    assert_eq!(handed, want, "the client's records can follow them");
+
+    assert!(world.release_held(held_ship));
+    assert!(world.physics(system).is_some(), "the dock is still held");
+    world.release_all_held();
+    assert!(world.get(held_dock).is_none());
+    assert!(world.physics(system).is_none(), "gone with the last");
+}
+
 /// The client's release in its delivery waits for the frame's physics
 /// (O64, `ClientObjDb_Reap`): the queued object keeps its body until
 /// `release_queued_held` runs for its system, which frees it; another
