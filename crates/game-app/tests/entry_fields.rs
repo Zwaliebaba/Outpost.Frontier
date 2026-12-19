@@ -208,16 +208,40 @@ fn he01s_rocks_and_clouds_draw_as_the_oracle_draws() {
     assert_eq!(port, cpp, "the rocks' and clouds' draws at system entry");
 }
 
-/// neb1's camera inside he01's Badlands asteroid field (run 50426260583,
-/// the C++ client's renderer trace at frame 500): `CliAsteroidDrawNearField`
-/// draws the field's cube mesh 20 times, at view offsets on the field's
-/// 355-unit grid (x in {-528, -173, 182, 537}, y in {-550, -195, 161, 516},
-/// z in {-737, -382, -27}) from the camera at (-7460.0, 17.23, 63040.4),
-/// looking down -z with a horizontal half angle of 35 degrees at 4:3. The
-/// port's walk keeps the same number of cubes on the same grid.
+/// neb1's camera inside he01's Badlands asteroid fields (run 50426260583,
+/// the C++ client's renderer trace at frame 500): the camera at
+/// (-7460.0, 17.23, 63040.4), looking down -z with a horizontal half angle
+/// of 35 degrees at 4:3, sits in both `Zone_he01_Badlands_Asteroids` and
+/// `Zone_he01_Badlands_low_density_asteroids`. The first field excludes the
+/// second's zone, so once its exclusion zones are sorted about the camera
+/// every cube near it is excluded; `CliAsteroidDrawNearField` draws the
+/// low-density field's cube mesh 20 times, at these view offsets and
+/// material alphas, in this order (x, then y, then z).
 #[test]
 fn neb1s_badlands_cubes_are_the_cpp_clients() {
     use game_app::environment::cube_field::{WalkCamera, WalkField, walk};
+    const CPP: [([i32; 3], f32); 20] = [
+        ([-528, -195, -737], 0.972),
+        ([-528, -195, -382], 1.0),
+        ([-528, 161, -737], 0.972),
+        ([-173, -550, -737], 0.972),
+        ([-173, -195, -737], 0.972),
+        ([-173, -195, -27], 1.0),
+        ([-173, 161, -737], 0.972),
+        ([-173, 161, -382], 1.0),
+        ([-173, 161, -27], 1.0),
+        ([182, -550, -737], 0.972),
+        ([182, -195, -737], 0.972),
+        ([182, -195, -27], 1.0),
+        ([182, 161, -737], 0.972),
+        ([182, 161, -382], 1.0),
+        ([182, 161, -27], 1.0),
+        ([537, -550, -737], 0.972),
+        ([537, -195, -382], 1.0),
+        ([537, 161, -737], 0.972),
+        ([537, 161, -382], 1.0),
+        ([537, 516, -737], 0.972),
+    ];
     let root = outdir();
     let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
         println!("notice: outdir/ has no data; nothing was run");
@@ -243,23 +267,6 @@ fn neb1s_badlands_cubes_are_the_cpp_clients() {
         create_id(b"he01"),
     );
     assert!(file.is_some(), "he01's file");
-    let field = fields
-        .fields
-        .iter()
-        .find(|f| f.zone == create_id(b"Zone_he01_Badlands_Asteroids"))
-        .expect("the Badlands asteroid field");
-    let zone = field.field_zone.as_ref().expect("its zone");
-    let params = &field.file.field;
-    let walk_field = WalkField {
-        common: &field.common,
-        zone,
-        exclusion: field.exclusion.as_ref(),
-        cube_size: params.cube_size,
-        fill_dist: params.fill_dist,
-        detail_scale: std::env::var("CUBE_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(field.detail_scale),
-        empty_cube_frequency: params.empty_cube_frequency,
-        max_alpha: params.max_alpha,
-    };
     let aspect = 4.0_f32 / 3.0;
     let half_fov_y = (35.0_f64.to_radians().tan() / f64::from(aspect))
         .atan()
@@ -270,32 +277,64 @@ fn neb1s_badlands_cubes_are_the_cpp_clients() {
         half_fov_y_deg: half_fov_y,
         aspect,
     };
-    let out = walk(&walk_field, &camera);
-    let offsets: Vec<[i32; 3]> = out
-        .cubes
+    let observer = neuron_core::math::Vector::new(-7460.0, 17.23, 63040.4);
+    let mut drawn = Vec::new();
+    for zone in [
+        b"Zone_he01_Badlands_Asteroids".as_slice(),
+        b"Zone_he01_Badlands_low_density_asteroids".as_slice(),
+    ] {
+        let field = fields
+            .fields
+            .iter_mut()
+            .find(|f| f.zone == create_id(zone))
+            .expect("a Badlands field");
+        if let Some(mgr) = field.exclusion.as_mut() {
+            mgr.sort(observer);
+        }
+        let params = &field.file.field;
+        let walk_field = WalkField {
+            common: &field.common,
+            zone: field.field_zone.as_ref().expect("its zone"),
+            exclusion: field.exclusion.as_ref(),
+            cube_size: params.cube_size,
+            fill_dist: params.fill_dist,
+            detail_scale: field.detail_scale,
+            empty_cube_frequency: params.empty_cube_frequency,
+            max_alpha: params.max_alpha,
+        };
+        let out = walk(&walk_field, &camera);
+        println!(
+            "{}: visited {}, drawn {}",
+            String::from_utf8_lossy(zone),
+            out.visited,
+            out.cubes.len()
+        );
+        drawn.push(out.cubes);
+    }
+    assert!(
+        drawn[0].is_empty(),
+        "the large field is excluded about the camera"
+    );
+    let got: Vec<([i32; 3], f32)> = drawn[1]
         .iter()
         .map(|c| {
             let t = c.transform.translation;
-            [
-                (t.x - camera.position[0]).round() as i32,
-                (t.y - camera.position[1]).round() as i32,
-                (t.z - camera.position[2]).round() as i32,
-            ]
+            (
+                [
+                    (t.x - camera.position[0]).round() as i32,
+                    (t.y - camera.position[1]).round() as i32,
+                    (t.z - camera.position[2]).round() as i32,
+                ],
+                c.alpha,
+            )
         })
         .collect();
-    println!(
-        "Badlands: visited {}, drawn {}: {offsets:?}",
-        out.visited,
-        out.cubes.len()
-    );
-    let near = |v: i32, grid: &[i32]| grid.iter().any(|g| (v - g).abs() <= 1);
-    for o in &offsets {
+    assert_eq!(got.len(), CPP.len(), "{got:?}");
+    for ((o, a), (co, ca)) in got.iter().zip(CPP) {
+        assert_eq!(*o, co, "{got:?}");
         assert!(
-            near(o[0], &[-528, -173, 182, 537])
-                && near(o[1], &[-550, -195, 161, 516])
-                && near(o[2], &[-737, -382, -27]),
-            "{o:?} is not on the C++ client's grid"
+            (a - ca).abs() < 1e-3,
+            "{o:?}: alpha {a} against the C++'s {ca}"
         );
     }
-    assert_eq!(out.cubes.len(), 20, "the C++ client draws 20 cubes");
 }
