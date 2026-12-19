@@ -1273,6 +1273,16 @@ impl<C: Clock> ClientCore<'_, C> {
             .unwrap_or_default()
     }
 
+    /// The IClient log's lines so far, taken (`OracleRun::spill`).
+    pub fn take_iclient_lines(&mut self) -> Vec<String> {
+        self.link
+            .as_mut()
+            .and_then(|l| l.receiver.log.as_mut())
+            .or(self.iclient_log.as_mut())
+            .map(crate::oracle::iclient::IClientLog::take_lines)
+            .unwrap_or_default()
+    }
+
     /// The bytes of the IClient log's lines, held until the run writes
     /// `iclient.jsonl` at its end (the `mem` record's `held`, P6.6).
     #[must_use]
@@ -5977,6 +5987,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // under the same id among them) are the only ones (PT59).
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
+        }
+        // Deleting the game objects lets go of the last references on the
+        // objects the server handed over to the client (O64): the world
+        // frees them, and the physics world of a system the server
+        // unloaded under them (the landing ship and its dock, D2043).
+        if let Some(session) = cx.core.session.as_deref_mut() {
+            session.world().release_all_held();
         }
         // The asteroid fields (their cube and dynamic rock meshes released) and the
         // sound and voice preloads go with the system (`StarSysLeave`).

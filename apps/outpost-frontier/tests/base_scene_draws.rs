@@ -278,6 +278,7 @@ fn drive_with(
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
+        spill: None,
     };
     oracle.script.note_seed(RAND_SEED, 1000.0);
     let mut cx = ClientContext::new(

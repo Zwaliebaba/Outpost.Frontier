@@ -710,15 +710,23 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     held: &dyn Fn() -> u64,
+                     held: &dyn Fn() -> (u64, (usize, usize)),
                      rasterized: bool,
                      loading_frames: u32| {
         if let Some(m) = memory.as_mut() {
-            m.end_frame(frame, || oracle::memory::MemExtra {
-                held: held(),
-                pipelines: counters.pipelines,
-                textures: counters.textures,
-                texture_bytes: counters.texture_bytes,
+            m.end_frame(frame, || {
+                let (held, (model_textures, model_texture_bytes)) = held();
+                oracle::memory::MemExtra {
+                    held,
+                    pipelines: counters.pipelines,
+                    textures: counters.textures,
+                    texture_bytes: counters.texture_bytes,
+                    live_textures: counters.live_textures,
+                    live_buffers: counters.live_buffers,
+                    live_buffer_bytes: counters.live_buffer_bytes,
+                    model_textures: model_textures as u64,
+                    model_texture_bytes: model_texture_bytes as u64,
+                }
             });
         }
         if let Some(line) = timer
@@ -965,10 +973,16 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     &mut out,
                     cx.core.frame,
                     counters,
-                    &|| oracle_held_bytes(&cx.core),
+                    &|| {
+                        (
+                            oracle_held_bytes(&cx.core),
+                            cx.interface.device().textures.live(),
+                        )
+                    },
                     false,
                     loading_frames,
                 );
+                spill_oracle(&mut cx.core)?;
                 continue;
             }
             let mut input = FrameInput {
@@ -1147,10 +1161,16 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 &mut out,
                 cx.core.frame,
                 counters,
-                &|| oracle_held_bytes(&cx.core),
+                &|| {
+                    (
+                        oracle_held_bytes(&cx.core),
+                        cx.interface.device().textures.live(),
+                    )
+                },
                 rasterize,
                 loading_frames,
             );
+            spill_oracle(&mut cx.core)?;
             // Every space effect goes through the walk: an engine-made effect
             // in a space frame is neither stepped nor drawn (D1405). Warned
             // whenever the count rises from the frame before; an oracle run
@@ -1213,6 +1233,22 @@ fn oracle_held_bytes<C: neuron_core::time::Clock>(core: &client::ClientCore<'_, 
         .as_ref()
         .map_or(0, oracle::OracleRun::held_bytes)
         + core.iclient_held_bytes()
+}
+
+/// Port only (P6.6): an oracle run's lines of the frame appended to their
+/// files ([`oracle::OracleRun::spill`]), so that the run holds no more
+/// than a frame of them.
+#[cfg(windows)]
+fn spill_oracle<C: neuron_core::time::Clock>(
+    core: &mut client::ClientCore<'_, C>,
+) -> io::Result<()> {
+    if core.oracle.is_none() {
+        return Ok(());
+    }
+    let iclient = core.take_iclient_lines();
+    core.oracle
+        .as_mut()
+        .map_or(Ok(()), |run| run.spill(iclient))
 }
 
 /// The apply of the performance option `index` at `value` on the engine

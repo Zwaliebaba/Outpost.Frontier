@@ -279,6 +279,7 @@ fn menu_walk_runs_through_the_context() {
             effects: Vec::new(),
             rand: Vec::new(),
             mission: Vec::new(),
+            spill: None,
         }),
         &mut start,
         LocalServerRequest {

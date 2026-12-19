@@ -107,6 +107,7 @@ impl PhaseTimer {
                 .texture_bytes
                 .saturating_sub(self.counted.texture_bytes),
             gpu_waits: counters.gpu_waits.saturating_sub(self.counted.gpu_waits),
+            ..BackendCounters::default()
         };
         self.counted = counters;
         let busy: Duration = self.current[1..].iter().sum();
@@ -212,6 +213,7 @@ mod tests {
             textures,
             texture_bytes: textures * 4096,
             gpu_waits: 1,
+            ..BackendCounters::default()
         };
         // A quick frame: no line, the counters taken.
         t.add(0, Duration::from_millis(500));

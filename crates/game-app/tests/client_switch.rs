@@ -29,6 +29,12 @@ fn outdir() -> PathBuf {
 }
 
 fn world() -> Option<(World, u32)> {
+    world_with(false)
+}
+
+/// The test world, with single player's hand-over of objects to the client
+/// (O64) on or off.
+fn world_with(client_hand_over: bool) -> Option<(World, u32)> {
     let root = outdir();
     let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
     let mut data = GameData::new();
@@ -36,6 +42,7 @@ fn world() -> Option<(World, u32)> {
     let wc = WorldConfig {
         single_player: true,
         server_physics: false,
+        client_hand_over,
         ..WorldConfig::default()
     };
     let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
@@ -349,6 +356,94 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
         "the action went"
     );
     assert!(r.objects.find(id, 1).is_some(), "the player's ship stays");
+}
+
+/// D2043: the server's unload of the system the player's ship docks out
+/// of comes before the client's `SendServerLand`, and in single player the
+/// world hands the ship and its dock over to the client there (O64), as the
+/// reference's unload deletes only the server's wrappers. The land follows
+/// the held handles: `Action_Land` runs on the ship in the unloaded
+/// system's physics, which stays, and asks for the dock's base after its
+/// 3 s run, not at once. The client's teardown lets go of both
+/// and the physics world goes with them.
+#[test]
+fn a_land_after_the_unload_runs_on_the_handed_over_ship_and_dock() {
+    use game_sim::protocol::to_client::Land;
+    let Some((mut world, system)) = world_with(true) else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let ring = create_id(b"he01_02_dock_ring");
+    world.load_system_solars_where(system, |s| s.nickname == ring);
+    let dock = world.find(ring).expect("he01_02_dock_ring spawns");
+    let base = world
+        .get(dock)
+        .and_then(|o| o.as_equipped())
+        .map(|e| e.docking_point_base)
+        .expect("its base");
+    let (_, at, _) = world.launch_pos(dock, 0);
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(at.x + 300.0, at.y, at.z),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship");
+    let id = world.get(ship).expect("ship").simple.id;
+    let mut r = ClientReceiver::new(true);
+    r.objects.physics_active = true;
+    r.player.character_id = id;
+    for (oid, kind, h) in [
+        (id, ClientObjectKind::Ship, ship),
+        (ring, ClientObjectKind::Solar, dock),
+    ] {
+        r.objects.register(
+            ClientObject {
+                id: oid,
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    // The server's landing: the ship and the dock marked for the client,
+    // then the system unloaded.
+    world.hold_for_client(ship);
+    world.hold_for_client(dock);
+    world.unload_system(system);
+    let held = world.held_handle(id).expect("the ship is held");
+    let land = Land {
+        field_00: id,
+        field_04: ring,
+        field_08: base,
+    };
+    r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
+    assert_eq!(r.lands, [(id, true)]);
+    assert_eq!(
+        r.objects.find(id, 1).and_then(|(_, o)| o.handle),
+        Some(held),
+        "the record follows the held ship"
+    );
+    assert!(world.land_state(held).is_some(), "Action_Land on the ship");
+    assert!(
+        matches!(r.docking_camera, Some(Some(_))),
+        "the docking camera on the held dock's HPDockCamA"
+    );
+    assert_eq!(r.player.pending_land_base, 0, "not at once");
+    let mut frames = 0;
+    while r.player.pending_land_base == 0 && frames < 200 {
+        world.step_physics(system, 1.0 / 30.0);
+        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        frames += 1;
+    }
+    assert_eq!(r.player.pending_land_base, base);
+    // 1/30 s steps summed in `f32` reach 3.0 on the 90th or the 91st.
+    assert!((90..=91).contains(&frames), "after the 3 s run: {frames}");
+    world.release_all_held();
+    assert!(world.get(held).is_none());
+    assert!(world.physics(system).is_none());
 }
 
 /// D1290: another ship's landing at a dock ends (here at once: the first

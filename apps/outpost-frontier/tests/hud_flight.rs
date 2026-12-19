@@ -1647,6 +1647,7 @@ fn run_client_script(
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
+        spill: None,
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
@@ -2097,6 +2098,7 @@ fn fly_probe_with(
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
+        spill: None,
     };
     oracle.script.note_seed(seed, 1000.0);
     let mut probe_engine = engine();
