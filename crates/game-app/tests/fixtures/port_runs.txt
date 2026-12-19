@@ -175,3 +175,8 @@ port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
 # then the load and save window closes on USER_CANCEL through its read-only edit box (#923);
 # iclient's frames follow A's #920.
 port-k1    cargo_screens.txt      k1   error-loadsave-closed  base,cargo-inventory,cargo-commodities,cargo-selected,commodity-by-base,commodity-by-base-closed,error-loadsave,error-save-failed,error-closed,error-loadsave-closed  iclient,fade
+# port-soak is P6.6's single-player soak (soak.txt, decision O65 (4)): hud_scanner.txt's opening
+# from n1's user folder, judged against n1 to its `space` dump, then five minute-long cycles of
+# the HUD's and the NeuroNet's commands; tests/soak_data.rs (the compare job's "Judge the soak")
+# judges its memory record. The two-hour soak_long.txt is the dispatch-only job port-soak-long.
+port-soak  soak.txt               n1   space  space  iclient,fade

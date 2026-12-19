@@ -1,0 +1,195 @@
+//! The single-player soak's verdict (P6.6, decision O65 (4)): the port's
+//! run of `soak.txt` (port-soak, in the port shards) or `soak_long.txt` (the
+//! dispatch-only `port-soak-long` job) judged by its memory record
+//! (`memory.jsonl`, `game_app::oracle::memory`) and its session.
+//!
+//! The run must reach its `quit`, sample at the probe's cadence, and, after
+//! the space load and a minute's warm-up, keep its private bytes under a
+//! ceiling and their least-squares slope under a limit. The soak's cycle has
+//! no combat, so the whole stretch is a quiet one (the combat runs' rise, the
+//! conductor's read of 2026-12-18, is not a soak bound).
+//!
+//! The bounds are provisional: [`CEILING_MIB`] and [`SLOPE_MIB_PER_MINUTE`]
+//! are generous first values that catch a gross leak; the first measured runs'
+//! figures, which the test prints, go to the owner for the bounds that replace
+//! them (as P6.2 does for the server).
+//!
+//! `OUTPOST_SOAK_DIR` names the run's folder; without it the test prints a
+//! notice and returns.
+
+use std::fs;
+use std::path::Path;
+
+/// The probe's cadence (`oracle::memory::EVERY`).
+const EVERY: u32 = 300;
+/// The oracle's frames a minute.
+const MINUTE: u32 = 1800;
+/// Provisional: the private bytes' ceiling after the warm-up, in MiB.
+const CEILING_MIB: f64 = 1024.0;
+/// Provisional: the private bytes' slope limit after the warm-up, in MiB a
+/// minute.
+const SLOPE_MIB_PER_MINUTE: f64 = 16.0;
+/// Samples the verdict needs after the warm-up.
+const MIN_SAMPLES: usize = 10;
+
+const MIB: f64 = 1_048_576.0;
+
+/// A `mem` line's frame and private bytes.
+fn sample(line: &str) -> Option<(u32, u64)> {
+    let field = |key: &str| -> Option<u64> {
+        let at = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+        let digits: String = line[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    };
+    line.contains("\"rec\":\"mem\"").then_some(())?;
+    Some((u32::try_from(field("frame")?).ok()?, field("private")?))
+}
+
+/// The frame of the session's `dump` labelled `label`.
+fn dump_frame(session: &str, label: &str) -> Option<u32> {
+    let tag = format!("\"label\":\"{label}\"");
+    session
+        .lines()
+        .find(|l| l.contains("\"rec\":\"dump\"") && l.contains(&tag))
+        .and_then(sample_frame)
+}
+
+fn sample_frame(line: &str) -> Option<u32> {
+    let at = line.find("\"frame\":")? + 8;
+    line[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+/// The verdict's figures over the samples from `from` on.
+#[derive(Debug, PartialEq)]
+struct Figures {
+    samples: usize,
+    first_mib: f64,
+    last_mib: f64,
+    peak_mib: f64,
+    slope_mib_per_minute: f64,
+}
+
+/// The figures of `samples` (frame, private bytes) from frame `from` on;
+/// `None` with fewer than two.
+fn figures(samples: &[(u32, u64)], from: u32) -> Option<Figures> {
+    let kept: Vec<(f64, f64)> = samples
+        .iter()
+        .filter(|(f, _)| *f >= from)
+        .map(|&(f, p)| (f64::from(f) / f64::from(MINUTE), p as f64 / MIB))
+        .collect();
+    if kept.len() < 2 {
+        return None;
+    }
+    let n = kept.len() as f64;
+    let mean_x = kept.iter().map(|k| k.0).sum::<f64>() / n;
+    let mean_y = kept.iter().map(|k| k.1).sum::<f64>() / n;
+    let covariance: f64 = kept.iter().map(|k| (k.0 - mean_x) * (k.1 - mean_y)).sum();
+    let variance: f64 = kept.iter().map(|k| (k.0 - mean_x) * (k.0 - mean_x)).sum();
+    Some(Figures {
+        samples: kept.len(),
+        first_mib: kept[0].1,
+        last_mib: kept[kept.len() - 1].1,
+        peak_mib: kept.iter().map(|k| k.1).fold(f64::MIN, f64::max),
+        slope_mib_per_minute: covariance / variance,
+    })
+}
+
+/// The cadence's gaps: each pair of consecutive samples not `EVERY` apart.
+fn gaps(samples: &[(u32, u64)]) -> Vec<(u32, u32)> {
+    samples
+        .windows(2)
+        .filter(|w| w[1].0 - w[0].0 != EVERY)
+        .map(|w| (w[0].0, w[1].0))
+        .collect()
+}
+
+/// The verdict on the run in `dir`; the problems, empty when it passes.
+fn verdict(dir: &Path) -> Vec<String> {
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let memory = read("memory.jsonl");
+    let session = read("session.jsonl");
+    let mut problems = Vec::new();
+    if !session.contains("\"rec\":\"quit\"") {
+        problems.push("the run did not reach its quit".to_string());
+    }
+    let samples: Vec<(u32, u64)> = memory.lines().filter_map(sample).collect();
+    if let Some(gap) = gaps(&samples).first() {
+        problems.push(format!(
+            "the samples skip from frame {} to {}",
+            gap.0, gap.1
+        ));
+    }
+    let Some(space) = dump_frame(&session, "space") else {
+        problems.push("no `space` dump".to_string());
+        return problems;
+    };
+    let from = space + MINUTE;
+    match figures(&samples, from) {
+        Some(f) => {
+            println!(
+                "soak from frame {from}: {} samples, private {:.1} -> {:.1} MiB, peak {:.1} MiB, slope {:.3} MiB a minute",
+                f.samples, f.first_mib, f.last_mib, f.peak_mib, f.slope_mib_per_minute
+            );
+            if f.samples < MIN_SAMPLES {
+                problems.push(format!("{} samples after the warm-up", f.samples));
+            }
+            if f.peak_mib > CEILING_MIB {
+                problems.push(format!("private bytes peak {:.1} MiB", f.peak_mib));
+            }
+            if f.slope_mib_per_minute > SLOPE_MIB_PER_MINUTE {
+                problems.push(format!(
+                    "private bytes rise {:.3} MiB a minute",
+                    f.slope_mib_per_minute
+                ));
+            }
+        }
+        None => problems.push("too few samples after the warm-up".to_string()),
+    }
+    problems
+}
+
+#[test]
+fn the_soak_keeps_its_memory_bounded() {
+    let Some(dir) = std::env::var_os("OUTPOST_SOAK_DIR") else {
+        println!("OUTPOST_SOAK_DIR is unset: no soak run to judge");
+        return;
+    };
+    let problems = verdict(Path::new(&dir));
+    assert!(problems.is_empty(), "the soak: {problems:#?}");
+}
+
+#[test]
+fn the_figures_and_the_gaps_read_the_samples() {
+    let mib = |m: u64| m << 20;
+    let samples: Vec<(u32, u64)> = [(300, 300), (600, 310), (900, 400), (1200, 402), (1500, 404)]
+        .iter()
+        .map(|&(f, m)| (f, mib(m)))
+        .collect();
+    let f = figures(&samples, 900).expect("three samples");
+    assert_eq!(f.samples, 3);
+    assert_eq!((f.first_mib, f.last_mib, f.peak_mib), (400.0, 404.0, 404.0));
+    // 2 MiB every 300 frames is 12 MiB a minute.
+    assert!((f.slope_mib_per_minute - 12.0).abs() < 1e-9);
+    assert!(gaps(&samples).is_empty());
+    assert_eq!(gaps(&[(300, 0), (900, 0)]), [(300, 900)]);
+    assert_eq!(
+        sample(r#"{"frame":600,"rec":"mem","ws":5,"private":7}"#),
+        Some((600, 7))
+    );
+    assert_eq!(sample(r#"{"frame":600,"rec":"dump"}"#), None);
+    assert_eq!(
+        dump_frame(
+            "{\"frame\":12,\"rec\":\"dump\",\"label\":\"space\"}\n",
+            "space"
+        ),
+        Some(12)
+    );
+}
