@@ -1273,6 +1273,16 @@ impl<C: Clock> ClientCore<'_, C> {
             .unwrap_or_default()
     }
 
+    /// The IClient log's lines so far, taken (`OracleRun::spill`).
+    pub fn take_iclient_lines(&mut self) -> Vec<String> {
+        self.link
+            .as_mut()
+            .and_then(|l| l.receiver.log.as_mut())
+            .or(self.iclient_log.as_mut())
+            .map(crate::oracle::iclient::IClientLog::take_lines)
+            .unwrap_or_default()
+    }
+
     /// The bytes of the IClient log's lines, held until the run writes
     /// `iclient.jsonl` at its end (the `mem` record's `held`, P6.6).
     #[must_use]
