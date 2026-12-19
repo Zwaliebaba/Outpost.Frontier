@@ -5959,14 +5959,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
         }
-        // The asteroid fields (their merged cube meshes released) and the
+        // The asteroid fields (their cube and dynamic rock meshes released) and the
         // sound and voice preloads go with the system (`StarSysLeave`).
         let meshes: Vec<_> = cx
             .core
             .entry_fields
             .fields
             .iter()
-            .filter_map(|f| f.cube_mesh.flatten())
+            .flat_map(|f| {
+                f.cube_mesh
+                    .flatten()
+                    .into_iter()
+                    .chain(f.dynamic.iter().filter_map(|m| m.mesh.flatten()))
+            })
             .collect();
         if !meshes.is_empty() {
             cx.interface.with_scene(&mut |models| {
@@ -6569,7 +6574,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
-                    space_state::field_cubes(app, fields, models, lighting, now);
+                    space_state::field_cubes(app, fields, world, models, lighting, now);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });

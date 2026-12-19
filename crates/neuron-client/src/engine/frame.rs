@@ -1442,7 +1442,9 @@ fn draw_field_cubes<B: Backend + 'static>(
     field: &super::field_mesh::FieldCubes,
     view: &[f32; 12],
 ) -> usize {
-    use super::field_mesh::{FIELD_FVF, RS_CULL, cube_states, material_block, upload_states};
+    use super::field_mesh::{
+        DYNAMIC_STATES, FIELD_FVF, RS_CULL, cube_states, material_block, upload_states,
+    };
     use crate::render::material::MaterialServices;
     if field.cubes.is_empty() || mesh.vertex_count == 0 {
         return 0;
@@ -1493,12 +1495,17 @@ fn draw_field_cubes<B: Backend + 'static>(
     if let Some(material) = mesh.material {
         stack.bind_material(material);
     }
-    let (table, alpha_ref) = upload_states(field.fading);
-    for &(state, value) in RS_CULL.iter().chain(table) {
+    let (table, alpha_ref) = if field.dynamic {
+        DYNAMIC_STATES
+    } else {
+        upload_states(field.fading)
+    };
+    let cull: &[(u32, u32)] = if field.dynamic { &[] } else { RS_CULL };
+    for &(state, value) in cull.iter().chain(table) {
         MaterialServices::set_render_state(stack, state, value);
     }
     MaterialServices::set_render_state(stack, RS_ALPHAREF, alpha_ref);
-    let mut blending = field.fading;
+    let mut blending = field.fading && !field.dynamic;
     let mut drawn = 0;
     for (world, alpha) in &field.cubes {
         let world_t = neuron_core::math::Transform::from_words(*world);
@@ -1908,6 +1915,7 @@ mod field_fan_tests {
                 (identity, 1.0),
             ],
             lighting: None,
+            dynamic: false,
         };
         let mut side = engine.render();
         let stack = &mut side.stack;
@@ -1932,5 +1940,24 @@ mod field_fan_tests {
             0x33,
             "put back"
         );
+        // `CliDynamicAsteroidDraw`: the same switch by each rock's alpha.
+        let rocks = FieldCubes {
+            cubes: vec![(identity, 0.5), (identity, 1.0)],
+            dynamic: true,
+            ..field
+        };
+        let before = stack.shading.device.backend.draws.len();
+        assert_eq!(
+            draw_field_cubes(stack, &mut lights, &mesh, &rocks, &identity),
+            2
+        );
+        let draws = &stack.shading.device.backend.draws[before..];
+        let refs: Vec<_> = draws
+            .iter()
+            .map(|d| d.constants.alpha_test.map(|(_, r)| r))
+            .collect();
+        assert_eq!(refs, [Some(5), Some(0x7f)]);
+        let blended: Vec<bool> = draws.iter().map(|d| d.key.blend.is_some()).collect();
+        assert_eq!(blended, [true, false]);
     }
 }
