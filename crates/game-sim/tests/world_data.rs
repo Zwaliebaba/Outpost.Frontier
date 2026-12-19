@@ -456,6 +456,75 @@ fn an_objects_damage_caps_go_with_it() {
     }
 }
 
+/// `PhySys_GetRadius` of a body welded into another object's core (control
+/// mode 2, `PhySys::Attach`) is the body's own radius, not the shared
+/// core's: a `dm_elite`'s damage caps measure their own size while merged
+/// into the hull, so the shatter splits each off (`PhySys::Detach`) with
+/// its own mass of 200 per unit of radius. o1 f11989: the C++ client's
+/// caps are radius 2.4987, 1.5346 and 2.4682 (its `shatter` records) and
+/// fly off 5-7 times faster than the port's did with the whole ship's
+/// radius (10.9, mass 2183.6 each).
+#[test]
+fn a_welded_damage_cap_measures_and_splits_at_its_own_size() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to shatter");
+        return;
+    };
+    let system = create_id(b"rh01");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::new(1000.0, 0.0, 1000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("dm_elite spawns");
+    let plain = |world: &game_sim::object::World| {
+        world
+            .objects_in(system)
+            .into_iter()
+            .filter(|&h| world.get(h).is_some_and(|o| o.kind == ObjectKind::Object))
+            .collect::<Vec<_>>()
+    };
+    let before = plain(&world);
+    let _ = world.client_explode_equipped(ship);
+    let caps: Vec<_> = plain(&world)
+        .into_iter()
+        .filter(|h| !before.contains(h))
+        .collect();
+    assert_eq!(caps.len(), 3, "its three damage caps");
+    let (ship_radius, _) = world.object_radius_r(ship);
+    let radii: Vec<f32> = caps.iter().map(|&c| world.object_radius_r(c).0).collect();
+    for &r in &radii {
+        assert!(
+            r > 0.0 && r < ship_radius * 0.5,
+            "a cap's own radius: {r} (ship {ship_radius})"
+        );
+    }
+    let pieces = world.collect_shatter_pieces(ship, 20);
+    for (&c, &r) in caps.iter().zip(&radii) {
+        assert!(pieces.contains(&c), "the cap is a piece");
+        let mass = world.mass(c);
+        let want = (f64::from(r) * 200.0) as f32;
+        assert!(
+            (mass - want).abs() <= want * 1e-5,
+            "mass {mass} against {want}"
+        );
+    }
+    let mut sorted = radii.clone();
+    sorted.sort_by(f32::total_cmp);
+    let expect = [1.5346f32, 2.4682, 2.4987];
+    for (got, want) in sorted.iter().zip(expect) {
+        assert!(
+            (got - want).abs() < 1e-3,
+            "radius {got} against the C++'s {want}"
+        );
+    }
+}
+
 #[test]
 fn a_simple_object_spawns_with_a_body() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {

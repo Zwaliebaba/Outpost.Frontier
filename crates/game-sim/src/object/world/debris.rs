@@ -312,6 +312,10 @@ impl World {
             world.set_collision_state(split, true);
             if let Some(o) = self.objects.get_mut(piece) {
                 o.physical.body = Some(split);
+                // `PhySys::Detach` of a welded body ends at mode 0.
+                if o.physical.control_mode == 2 {
+                    o.physical.control_mode = 0;
+                }
             }
         }
         Some(piece)
