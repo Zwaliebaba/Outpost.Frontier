@@ -943,16 +943,36 @@ pub fn draw_clouds(
             notes.push(c.note(zone_id, i, quads.len()));
         }
     }
+    let fog = nebula_fog(n);
+    app.effects.cloud_fans = (fans, Some(fog));
+}
+
+/// A nebula's fog as `FogApplyColorAndRange` sets it: the colour (each
+/// channel times 255, truncated and clamped), the frame's near and the
+/// far.
+fn nebula_fog(
+    n: &crate::environment::fields::SpaceNebula,
+) -> neuron_client::engine::light::ModelFog {
     let [r, g, b] = n.fog_color.map(|c| {
         u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
             .unwrap_or(0)
     });
-    let fog = neuron_client::engine::light::ModelFog {
+    neuron_client::engine::light::ModelFog {
         color: 0xff00_0000 | r << 16 | g << 8 | b,
         start: n.fog_near_now,
         end: n.fog_far,
-    };
-    app.effects.cloud_fans = (fans, Some(fog));
+    }
+}
+
+/// The fog the scene's draws leave set while the camera is in the field
+/// controller's nebula (enclosure above 0): that nebula's
+/// ([`nebula_fog`]); `None` outside every field.
+fn controller_fog(app: &SpaceApp) -> Option<neuron_client::engine::light::ModelFog> {
+    if app.fields.enclosure == 0 {
+        return None;
+    }
+    let index = app.fields.controller?;
+    app.nebulae.as_ref()?.get(index).map(nebula_fog)
 }
 
 /// `G_SpaceColor`'s initial value.
@@ -1274,6 +1294,120 @@ pub fn billboard_fans(
         if let Some(notes) = app.effects.billboard_notes.as_mut() {
             notes.push(note);
         }
+    }
+}
+
+/// The asteroid fields' near-field cubes (D1724, `CliAsteroidTickOne`'s
+/// `CliAsteroidDrawNearField`): with `ASTEROIDS` and `[OBJECTS]` on, each
+/// field with a common field near the camera (`near_field`) and without
+/// `test_asteroid_placement` makes its merged cube mesh the first time,
+/// walks its cubes ([`crate::environment::cube_field::walk`]) and, with
+/// any cube, lights them through its ambient pass
+/// (`CliAsteroidAmbientPass`: `StarSysApplyObjectLighting` 100 behind the
+/// camera along its back axis with radius 250, the ambient raised by
+/// `ambient_increase`, each channel capped at 255).
+pub fn field_cubes(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
+) {
+    use crate::environment::cube_field::{WalkCamera, WalkField, walk};
+    use neuron_client::engine::field_mesh::FieldCubes;
+    app.effects.field_cubes.clear();
+    let options = app.asteroid_options;
+    if !options.asteroids || !options.objects {
+        return;
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let cam = &camera.camera;
+    let walk_camera = WalkCamera {
+        orientation: cam.world.to_words(),
+        position: cam.world_pos.to_words(),
+        half_fov_y_deg: cam.fov_y_deg,
+        aspect: cam.aspect,
+    };
+    let cam_pos = cam.world_pos;
+    let fog = controller_fog(app);
+    let back = {
+        let o = cam.world.to_words();
+        [o[2], o[5], o[8]]
+    };
+    for field in &mut fields.fields {
+        let params = field.file.field.clone();
+        if params.test_asteroid_placement {
+            continue;
+        }
+        let Some(zone) = field.field_zone.as_ref() else {
+            continue;
+        };
+        if !field.common.near_field(Some(zone), cam_pos) {
+            continue;
+        }
+        let walk_field = WalkField {
+            common: &field.common,
+            zone,
+            exclusion: field.exclusion.as_ref(),
+            cube_size: params.cube_size,
+            fill_dist: params.fill_dist,
+            detail_scale: field.detail_scale,
+            empty_cube_frequency: params.empty_cube_frequency,
+            max_alpha: params.max_alpha,
+        };
+        let cubes = walk(&walk_field, &walk_camera);
+        if cubes.cubes.is_empty() {
+            continue;
+        }
+        let mesh = *field
+            .cube_mesh
+            .get_or_insert_with(|| models.create_field_mesh(&field.cube_rocks, params.lod));
+        let Some(mesh) = mesh else {
+            continue;
+        };
+        let fading = params.max_alpha < 1.0;
+        // `CliAsteroidAmbientPass(field, camera, 100)`.
+        let point = [0, 1, 2].map(|i| back[i] * 100.0 + cam_pos.to_words()[i]);
+        let base = app.scene.base_ambient();
+        let mut lit = app
+            .scene
+            .lights
+            .object_lighting(point, 250.0, true, base, lighting, now);
+        let raised = [16u32, 8, 0]
+            .iter()
+            .zip(params.ambient_increase)
+            .map(|(shift, inc)| {
+                let c = (lit.ambient >> shift) & 0xff;
+                u8::try_from((c + u32::from(inc)).min(0xff)).unwrap_or(0xff)
+            })
+            .collect::<Vec<u8>>();
+        lit.ambient =
+            neuron_client::engine::light::ambient_bytes([raised[0], raised[1], raised[2]]);
+        // The fog: none from the ambient pass (no `contains_fog_zone`),
+        // but the device keeps the scene's, the controller nebula's
+        // linear table fog the models before set (run 50426260583's
+        // renderer trace at f500: `FOGTABLEMODE` 3, start 0, end 1000,
+        // the Badlands' colour).
+        lit.fog = fog;
+        let ambient = if lighting.lighting && !fading {
+            params.ambient
+        } else {
+            params.diffuse
+        };
+        app.effects.field_cubes.push(FieldCubes {
+            mesh,
+            diffuse: params.diffuse,
+            ambient,
+            fading,
+            cubes: cubes
+                .cubes
+                .iter()
+                .map(|c| (c.transform.to_words(), c.alpha))
+                .collect(),
+            lighting: Some(lit),
+        });
     }
 }
 
@@ -3710,6 +3844,13 @@ mod tests {
                 band: None,
                 exclusion_bands: Vec::new(),
                 band_zone: None,
+                common: game_sim::object::field::FieldRuntime::new(
+                    game_sim::data::asteroid_field::AsteroidField::default(),
+                ),
+                field_zone: None,
+                detail_scale: 1.0,
+                cube_rocks: Vec::new(),
+                cube_mesh: None,
             }],
             ..crate::environment::entry::EntryFields::default()
         };
@@ -3782,6 +3923,13 @@ mod tests {
             )),
             exclusion_bands: Vec::new(),
             band_zone: None,
+            common: game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            ),
+            field_zone: None,
+            detail_scale: 1.0,
+            cube_rocks: Vec::new(),
+            cube_mesh: None,
         };
         let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
         app.effects.band_notes = Some(Vec::new());

@@ -141,6 +141,28 @@ impl OracleRun {
         }
     }
 
+    /// The bytes of the lines the run holds until [`Self::write`] at the
+    /// end: the `mem` record's share of the private bytes that is the
+    /// oracle's own (P6.6). The IClient log's are the client's
+    /// ([`crate::client::ClientCore::iclient_held_bytes`]).
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let streams: [&[String]; 10] = [
+            self.script.session(),
+            self.script.tree(),
+            self.script.ai(),
+            self.script.scene_dumps(),
+            &self.keymap,
+            &self.layout,
+            &self.audio.lines,
+            &self.effects,
+            &self.rand,
+            &self.mission,
+        ];
+        let bytes: usize = streams.iter().flat_map(|s| s.iter()).map(String::len).sum();
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
     /// The ten files written, each line ended by `\n`.
     ///
     /// # Errors

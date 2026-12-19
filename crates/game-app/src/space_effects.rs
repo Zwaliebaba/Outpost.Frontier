@@ -94,6 +94,9 @@ pub struct SpaceEffects {
     /// [`crate::environment::billboard_draw`]), drawn after the models,
     /// tested against their depth, in their opaque and blended passes.
     pub field_billboards: neuron_client::engine::BillboardFans,
+    /// The asteroid fields' cubes this frame (D1724,
+    /// [`crate::environment::cube_field`]), drawn after the billboards.
+    pub field_cubes: Vec<neuron_client::engine::field_mesh::FieldCubes>,
     /// The field controller's cloud puffs this frame (D1724,
     /// [`crate::environment::clouds::fans`]) and their nebula's fog, drawn
     /// after the models and tested against their depth.
@@ -474,6 +477,7 @@ impl Default for SpaceEffects {
             exterior_notes: None,
             band_fans: Vec::new(),
             field_billboards: neuron_client::engine::BillboardFans::default(),
+            field_cubes: Vec::new(),
             cloud_fans: (Vec::new(), None),
             billboard_notes: None,
             band_notes: None,
@@ -937,6 +941,12 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     ) -> neuron_client::engine::BillboardFans {
         self.field_billboards.clone()
     }
+    fn field_cubes(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::engine::field_mesh::FieldCubes> {
+        self.field_cubes.clone()
+    }
 }
 
 /// The frame's space effects with the client's objects they follow: what
@@ -981,6 +991,12 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         _camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> neuron_client::engine::BillboardFans {
         self.effects.field_billboards.clone()
+    }
+    fn field_cubes(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::engine::field_mesh::FieldCubes> {
+        self.effects.field_cubes.clone()
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
@@ -1139,6 +1155,15 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         match self {
             Frame::Free(effects) => effects.field_billboards.clone(),
             Frame::Objects(space) => space.effects.field_billboards.clone(),
+        }
+    }
+    fn field_cubes(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::engine::field_mesh::FieldCubes> {
+        match self {
+            Frame::Free(effects) => effects.field_cubes.clone(),
+            Frame::Objects(space) => space.effects.field_cubes.clone(),
         }
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
