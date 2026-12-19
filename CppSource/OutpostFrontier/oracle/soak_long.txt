@@ -1,18 +1,17 @@
-# Oracle script (P6.6, decision O65 (4); stream D): the single-player soak. From the space save
-# hud_scanner.txt starts from (n1's user folder: he01, newplayer.fl's ship about 1 km from the
-# parked ships), the opening as hud_scanner.txt has it to `dump space`, then the same cycle of the
-# HUD's and the NeuroNet's commands, 120 times: the contact list's filters, targets and
-# subtargets, the target view, the cargo scanner opened and closed, the target and status
-# panels, the own inventory and the navigation map opened and cancelled, then a rest that makes
-# the cycle 1800 frames (a minute at the oracle's 1/30 s). The port's run writes its memory every
-# 300 frames to memory.jsonl (game_app::oracle::memory); the soak's test judges those samples
-# against fixed bounds. Every cycle's lines are the same (crates/game-app/tests/soak_script.rs
-# checks the file); the C++ client could run it too, but no C++ job does.
+# Oracle script (P6.6, decision O65 (4); stream D): the single-player soak, the cycle 120 times. The opening
+# below is hud_scanner.txt's, command for command on the same lines, so that the run is judged
+# against n1 to `dump space` (port-soak); then the same minute-long cycle (1800 frames at the
+# oracle's 1/30 s) of the HUD's and the NeuroNet's commands: the contact list's filters, targets
+# and subtargets, the target view, the cargo scanner opened and closed, the target and status
+# panels, the own inventory and the navigation map opened and cancelled, then a rest. No weapon is
+# fired. The port's run writes its memory every 300 frames to memory.jsonl; tests/soak_data.rs
+# judges it and tests/soak_script.rs checks this file. The C++ client could run it; no job does.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\soak_long.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
 waitscreen menu 1 900
 wait 90
+
 click text:LOAD GAME
 waitscreen menu 18 300
 wait 60

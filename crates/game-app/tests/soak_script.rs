@@ -80,15 +80,31 @@ fn both_soaks_repeat_one_minute_long_cycle() {
     }
 }
 
+/// The commands with their line numbers, to `dump space` inclusive: the
+/// session's `script` records carry the line, so the judged opening must
+/// keep hud_scanner.txt's numbering.
+fn numbered_opening(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        out.push((i + 1, line));
+        if line == "dump space" {
+            break;
+        }
+    }
+    out
+}
+
 #[test]
-fn the_opening_is_hud_scanners_to_its_space_dump() {
+fn the_opening_is_hud_scanners_line_for_line() {
     let scanner = script("hud_scanner.txt");
-    let scanner = commands(&scanner);
-    let at = scanner
-        .iter()
-        .position(|l| *l == "dump space")
-        .expect("hud_scanner.txt's space dump");
-    let soak = script("soak.txt");
-    let (opening, _, _) = parts(&soak);
-    assert_eq!(opening, scanner[..=at]);
+    let expected = numbered_opening(&scanner);
+    assert_eq!(expected.last().map(|l| l.1), Some("dump space"));
+    for name in ["soak.txt", "soak_long.txt"] {
+        let soak = script(name);
+        assert_eq!(numbered_opening(&soak), expected, "{name}");
+    }
 }
