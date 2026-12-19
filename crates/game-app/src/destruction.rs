@@ -156,6 +156,16 @@ impl Destruction {
         }
     }
 
+    /// The space state's teardown: every live piece goes (its
+    /// destructor's `debrislife` free, in make order), with the debris
+    /// list.
+    pub fn free_all(&mut self, world: &World) {
+        let debris = std::mem::take(&mut self.debris);
+        for piece in &debris {
+            self.note_life("free", piece, world, false);
+        }
+    }
+
     /// `Slot19c` of a queued death. Type 0 (`Slot15c(true)`): the object
     /// is done. Type 1, with `Slot1b0(nullptr)`: the explosion of the
     /// object's archetype at its position; without one the object is done.

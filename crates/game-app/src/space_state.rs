@@ -884,14 +884,18 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
 /// (enclosure 1 or 2), each of its `[Clouds]`' `TexturePanelDrawClouds`
 /// head: placed afresh on the camera's cut (`RegenExcluded`, from the
 /// shared `rand`), then the shown puffs' depth keys, which the next update
-/// sorts by, and the puffs' quads for the backdrop pass after the bands;
-/// the oracle's `clouds` record follows each. `cut` is the camera's cut as the draw began.
+/// sorts by, and the puffs' quads, drawn after the models and tested
+/// against their depth under the nebula's fog (`NebulaDrawCloudsPanels`'
+/// `FogApplyColorAndRange` of the fog colour, the frame's fog near distance
+/// and the fog far distance); the oracle's `clouds` record follows each.
+/// `cut` is the camera's cut as the draw began.
 pub fn draw_clouds(
     app: &mut SpaceApp,
     models: &mut dyn crate::space_scene::SceneModels,
     cut: bool,
     rand: &mut neuron_core::rng::CrtRand,
 ) {
+    app.effects.cloud_fans = (Vec::new(), None);
     if app.fields.enclosure == 0 {
         return;
     }
@@ -940,7 +944,16 @@ pub fn draw_clouds(
             notes.push(c.note(zone_id, i, quads.len()));
         }
     }
-    app.effects.billboard_fans.extend(fans);
+    let [r, g, b] = n.fog_color.map(|c| {
+        u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
+            .unwrap_or(0)
+    });
+    let fog = neuron_client::engine::light::ModelFog {
+        color: 0xff00_0000 | r << 16 | g << 8 | b,
+        start: n.fog_near_now,
+        end: n.fog_far,
+    };
+    app.effects.cloud_fans = (fans, Some(fog));
 }
 
 /// `G_SpaceColor`'s initial value.
@@ -1173,7 +1186,7 @@ fn band_frame(
     if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
         notes.push(note);
     }
-    app.effects.billboard_fans.extend(fans);
+    app.effects.band_fans.extend(fans);
 }
 
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
@@ -1182,7 +1195,7 @@ fn band_frame(
 /// each block placed this frame, with a texture, the rocks' colours (with
 /// `LIGHTING` the system's ambient plus the `AMBIENT` option and the
 /// directional lights near the camera, else the tinted diffuse), its
-/// triangles and their fans for the backdrop pass.
+/// triangles and their fans for the billboard passes.
 pub fn billboard_fans(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
@@ -1191,7 +1204,8 @@ pub fn billboard_fans(
     now: f32,
 ) {
     use crate::environment::billboard_draw;
-    app.effects.billboard_fans.clear();
+    app.effects.band_fans.clear();
+    app.effects.field_billboards = neuron_client::engine::BillboardFans::default();
     let Some(camera) = app.cameras.active_camera() else {
         return;
     };
@@ -1253,9 +1267,10 @@ pub fn billboard_fans(
             note.blended = list.blended.len();
             note.center = colors.center;
             note.corner = colors.corners[0];
-            app.effects
-                .billboard_fans
-                .extend(billboard_draw::fans(&list, texture));
+            let fans = billboard_draw::fans(&list, texture);
+            let all = &mut app.effects.field_billboards;
+            all.opaque.extend(fans.opaque);
+            all.blended.extend(fans.blended);
         }
         if let Some(notes) = app.effects.billboard_notes.as_mut() {
             notes.push(note);

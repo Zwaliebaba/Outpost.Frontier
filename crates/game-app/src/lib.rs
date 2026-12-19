@@ -68,6 +68,7 @@ pub mod scene_lights;
 pub mod screen_shot;
 pub mod session;
 pub mod session_flags;
+pub mod ship_damage;
 pub mod space_camera;
 pub mod space_camera_docking;
 pub mod space_camera_first;
@@ -679,15 +680,41 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let _ = std::fs::write(dir.join(oracle::timing::FILE), text);
         }
     };
+    // P6.6 (decision O65 (4)): in an oracle run, the process's memory every
+    // `oracle::memory::EVERY` frames, in the run's port-only `memory.jsonl`
+    // (no comparison reads it).
+    let mut memory = cx
+        .core
+        .oracle
+        .as_ref()
+        .and_then(|run| std::fs::File::create(run.out.join(oracle::memory::FILE)).ok())
+        .map(|file| {
+            oracle::memory::MemoryProbe::new(
+                oracle::memory::EVERY,
+                Box::new(|| {
+                    neuron_client::platform::process::memory_counters().map(
+                        |(working_set, private_bytes)| oracle::memory::MemSample {
+                            working_set,
+                            private_bytes,
+                        },
+                    )
+                }),
+                Box::new(std::io::BufWriter::new(file)),
+            )
+        });
     // The end of a frame for the timer: its line, printed when slow.
     // The loading screen's frames presented up to the last frame's end.
     let mut loading_frames_seen = 0_u32;
     let end_frame = |timer: &mut Option<oracle::timing::PhaseTimer>,
+                     memory: &mut Option<oracle::memory::MemoryProbe>,
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
                      rasterized: bool,
                      loading_frames: u32| {
+        if let Some(m) = memory.as_mut() {
+            m.end_frame(frame);
+        }
         if let Some(line) = timer
             .as_mut()
             .and_then(|t| t.end_frame(frame, counters, rasterized, loading_frames))
@@ -748,6 +775,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         nn_voice_requests: &mut cx.core.nn_voice_requests,
                         rand: &mut cx.core.location_parts.rand,
                         ship_packages: &mut cx.core.ship_packages,
+                        ship_trader_views: &mut cx.core.ship_trader_views,
                         panel_inputs: &cx.core.panel_inputs,
                         panel_sources: &mut cx.core.panel_sources,
                     };
@@ -927,6 +955,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 loading_frames_seen = presented;
                 end_frame(
                     &mut timer,
+                    &mut memory,
                     &mut out,
                     cx.core.frame,
                     counters,
@@ -1107,6 +1136,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             loading_frames_seen = presented;
             end_frame(
                 &mut timer,
+                &mut memory,
                 &mut out,
                 cx.core.frame,
                 counters,

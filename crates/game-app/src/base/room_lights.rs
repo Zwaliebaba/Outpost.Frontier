@@ -224,8 +224,8 @@ pub struct ObjectLighting {
 /// `ApplyObjectLighting(room, object)` (`room_control.cpp:2652-2694`) for a
 /// room prop at `pos` (its engine instance's position): the fog enable;
 /// the ambient (`GfSetSceneAmbient`: black for a prop whose `IsVisible`
-/// answers false, else the frame's ambient; a room prop has no ambient
-/// source); then a lit prop's lights (`GfLightsApplyNearest`: the best four
+/// answers false, else its ambient source's words, the scene of the
+/// script whose compound made it, or the frame's ambient); then a lit prop's lights (`GfLightsApplyNearest`: the best four
 /// frame lights of its group, scored at `pos`, applied by
 /// `EngineLightApplyList`), an unlit one's list cleared.
 ///
@@ -239,19 +239,23 @@ pub fn object_lighting(
     lighting: bool,
     fog_active: bool,
 ) -> ObjectLighting {
-    apply_object_lighting(
-        runtime,
-        &LitObject {
-            visible: prop.visible,
-            lit: prop.lit,
-            fog: prop.fog,
-            light_group: prop.light_group,
-            ambient_override: None,
-        },
-        pos,
-        lighting,
-        fog_active,
-    )
+    apply_object_lighting(runtime, &prop_lit_object(prop), pos, lighting, fog_active)
+}
+
+/// What `ApplyObjectLighting` reads of a room prop: its flags and its
+/// ambient source's words.
+#[must_use]
+pub fn prop_lit_object(prop: &RuntimeProp) -> LitObject {
+    LitObject {
+        visible: prop.visible,
+        lit: prop.lit,
+        fog: prop.fog,
+        light_group: prop.light_group,
+        ambient_override: prop
+            .ambient_source
+            .as_ref()
+            .map(super::character_object::AmbientSource::words),
+    }
 }
 
 /// What `ApplyObjectLighting` reads of a room object.
@@ -428,6 +432,54 @@ mod tests {
         // `LIT_DYNAMIC` alone: lit, not "visible".
         object.visible = false;
         assert_eq!(object_ambient(&object, room), [0.0; 3]);
+        assert_eq!(
+            scene_ambient(object_ambient(&object, room), true),
+            0xff00_0000
+        );
+    }
+
+    #[test]
+    fn a_script_props_scene_ambient_overrides_the_rooms() {
+        use super::super::character_object::AmbientSource;
+        use super::super::scene_components::{Component, ComponentKind};
+        let scene = std::rc::Rc::new(std::cell::RefCell::new(Component {
+            frame: super::super::scene_components::Frame::IDENTITY,
+            name: None,
+            entity_type: 9,
+            reference: false,
+            kind: ComponentKind::Scene { ambient: [0.0; 3] },
+        }));
+        let mut prop = RuntimeProp {
+            order: 0,
+            name: b"Equip_ge_gun02".to_vec(),
+            template: Vec::new(),
+            id: 0,
+            found: false,
+            mesh: None,
+            materials: Vec::new(),
+            category: 4,
+            main: false,
+            visible: true,
+            lit: true,
+            fog: true,
+            running_lights: false,
+            light_group: 3,
+            layer: 0,
+            render: 0,
+            env_map: false,
+            loaded: None,
+            scripts: Default::default(),
+            entries: Vec::new(),
+            ambient_source: None,
+        };
+        let room = [0.0588, 0.0588, 0.0588];
+        // A room's own prop: the frame's ambient.
+        assert_eq!(object_ambient(&prop_lit_object(&prop), room), room);
+        // `li_01_equipment_ambi_s005_ship_01`'s gun, visible (flags 6) in a
+        // scene of `ambient = { 0, 0, 0 }`: black, as the reference draws it.
+        prop.ambient_source = Some(AmbientSource::new(&scene));
+        let object = prop_lit_object(&prop);
+        assert_eq!(object.ambient_override, Some([0; 3]));
         assert_eq!(
             scene_ambient(object_ambient(&object, room), true),
             0xff00_0000

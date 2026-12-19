@@ -1137,6 +1137,9 @@ impl GfScript {
         let mut spawned: Vec<Option<SharedComponent>> = vec![None; count.max(0) as usize];
         // `LastScene`: the last SCENE entity's object, made or not.
         let mut last_scene: Option<SharedComponent> = None;
+        // The compounds' own props, in spawn order, and whether each went
+        // to the room's list (else the sequence's).
+        let mut scene_props: Vec<(i32, bool)> = Vec::new();
         let file = self.script_file.clone().unwrap_or_default();
         self.prop_loads.clear();
         self.scene = sc.cx.engine.as_deref().and_then(|e| e.scene_handle());
@@ -1410,6 +1413,9 @@ impl GfScript {
                         // (`Sequence->AddProp`), unless the script's `+0x5c`
                         // gives it to the room (`RoomControlAddProp`), where
                         // it stays after the script.
+                        if prop.is_some() {
+                            scene_props.push((index, self.props_to_room && sc.room.is_some()));
+                        }
                         match (self.props_to_room, sc.room) {
                             (true, Some(room)) => sc
                                 .room_props
@@ -1589,6 +1595,22 @@ impl GfScript {
                 d.character.borrow_mut().ambient_source = last_scene
                     .as_ref()
                     .map(super::character_object::AmbientSource::new);
+            }
+        }
+        // A compound's own prop takes it too (`bUseScene`); a referenced
+        // prop and the Gf ship keep theirs.
+        if let Some(scene) = last_scene.as_ref() {
+            let mut room_changes = sc.room_props.borrow_mut();
+            let (mut own, mut given) = (self.props.len(), room_changes.props.len());
+            for &(_, to_room) in scene_props.iter().rev() {
+                let prop = if to_room {
+                    given -= 1;
+                    &mut room_changes.props[given].1
+                } else {
+                    own -= 1;
+                    &mut self.props[own]
+                };
+                prop.ambient_source = Some(super::character_object::AmbientSource::new(scene));
             }
         }
         // `SetSpawnTable`: each voice line finds its speaker's character
@@ -2076,6 +2098,12 @@ impl ScriptSequence {
         self.setup(cx);
         self.start_entry(0, cx);
         self.active = true;
+        // The oracle's `gfseq` record of the start (seq 51).
+        crate::oracle::trace::note(crate::oracle::trace::Trace::GfSeq {
+            start: true,
+            name: self.name.clone().unwrap_or_default(),
+            skip: self.skip,
+        });
     }
 
     /// `Setup`: the room camera saved, the scripts' background audio
@@ -2493,6 +2521,12 @@ impl ScriptSequence {
             host.restore_room_camera(room, &self.camera);
         }
         self.stopped = true;
+        // The oracle's `gfseq` record of the stop (seq 51).
+        crate::oracle::trace::note(crate::oracle::trace::Trace::GfSeq {
+            start: false,
+            name: self.name.clone().unwrap_or_default(),
+            skip: self.skip,
+        });
         if self.rtc_id != 0 {
             host.rtc_done(self.rtc_id);
         }

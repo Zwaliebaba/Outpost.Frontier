@@ -35,8 +35,12 @@
 #
 # port-r1 plays the first base's dealer screens and bar (base_screens.txt) for its charpos
 # records beside the C++ run's (PT6, PT7): the bar's entry scene samples its characters every
-# 30 frames. It is judged only to the main menu's exit dumps (exit-closed), before the
-# multiplayer prompt, which the port does not open yet (P6.1).
+# 30 frames. It is judged to its end (bar-button3-closed, f5863), every dump's tree with the
+# C++'s BaseWalkPanel taken out (D1231), with audio and mission: the prompts (#916), the load
+# and save window's close (#920, #923), the pause menu, and the dealers opened through the
+# bar's OpenPanel and deleted with the inventory (stream A's #927), the repair and the bar.
+# iclient is not judged: its seq 51 (SendCommonRequestRankLevel after RoomControl2's click)
+# comes a frame late in the port (C++ f2745, port f2746), open.
 #
 # port-j1 clicks the lady in the bar (bar_juni.txt, D1723) and is judged with iclient.jsonl to
 # her scene's start: the server's reply to the click (GFObjSelect).
@@ -58,7 +62,7 @@ port-e1    environment_visit.txt  e1  space  space,space-later  fade
 port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
 port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclient,fade
 port-v1    bar_screens.txt        v1  bar-entry  base  fade
-port-r1    base_screens.txt       r1  exit-closed  -  fade
+port-r1    base_screens.txt       r1  bar-button3-closed  exit,exit-closed,prompt-closed,base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo,nn-playerinfo-closed,nn-help,nn-help-closed,pause,loadsave-1,loadsave-1-closed,loadsave-2,loadsave-2-closed,confirm-quit,confirm-quit-closed,pause-closed,commodity-room,commodity-trader,commodity-trader-closed,equipment-room,equipment-dealer,equipment-dealer-closed,ship-room,ship-dealer,ship-dealer-closed,repair,repair-closed,bar-room,bar-room-later,bar-room-cancelled,bar-button1,bar-button1-closed,bar-button2,bar-button2-closed,bar-button3,bar-button3-closed  audio,mission,fade
 port-j1    bar_juni.txt           j1  juni-scene  base  iclient,fade
 port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-closed,nn-inventory,nn-inventory-closed,nn-missionlog,nn-missionlog-closed,nn-playerinfo-closed,nn-help,nn-help-closed  fade
 port-m1    menu_flash.txt         m1  options  -  fade
@@ -151,3 +155,28 @@ port-mv1   mission_board.txt      mv1  accept-60  board,board-selected,accept-0,
 # key 9's mission and key 10's Know (INFO), whose info box and the navigation map's focus on the
 # place it names are judged, with the client's calls to the server, to the map's dump.
 port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-offer,know-1-accepted,know-1-navmap,know-2-offer,know-2-accepted,know-2-navmap,know-3-offer,know-3-accepted,know-3-navmap,know-4-offer,know-4-accepted,know-4-navmap,know-5-offer,know-5-accepted,know-5-navmap,know-6-offer,know-6-accepted,know-6-navmap,know-7-offer,know-7-accepted,know-7-navmap,know-8-offer,know-8-accepted,know-8-navmap,know-9-offer,know-9-accepted,know-9-navmap,know-10-offer,know-10-info-3,know-10-info-30,know-10-info-120,know-10-closed,know-10-navmap,know-10-after,know-10-navmap-a,know-10-navmap-b,know-10-navmap-c  iclient,fade
+# port-h1, port-n1 and port-c1 (stream D, 2026-12-18) put the HUD scripts that cargo test judges
+# through the client's context (hud_data.rs, outpost-frontier's hud_flight.rs) through the
+# executable: the target and status panels' commands in flight (hud_panels.txt), the cargo
+# scanner NN_Scanner opened and closed by USER_SCAN_CARGO (hud_scanner.txt) and the HUD comm
+# receiver's window in a new game's opening (hud_comm.txt); every dump's tree is compared and
+# the last ends the session comparison.
+port-h1    hud_panels.txt         h1   both-toggled  space,target-closed,target-open,target-view,formation-list,contact-list,status-closed,status-open,status-ship,status-weapons,both-toggled  iclient,fade
+port-n1    hud_scanner.txt        n1   scanner-closed  space,ships,target,scanner,scanner-closed  iclient,fade
+port-c1    hud_comm.txt           c1   comm-later  main-menu,space-start,comm-open,comm-later  iclient,fade
+# port-f1 and port-k1 (stream D, 2026-12-18, for streams B and A) put the two remaining scripts
+# without an executable port run through it: the player's guns fired twice from the space save
+# (weapons_fire.txt, P5.6; its bolts in effects.jsonl stay the client-oracle job's own check) and
+# a commodity's trade routes from the own inventory, then the load and save window's error boxes
+# (cargo_screens.txt, P5.10). Every dump's tree is compared; the last ends the session comparison.
+port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
+# port-k1 is judged to error-loadsave-closed with iclient: the port shard gives it k1's failed save
+# (the account folder's deny ACE), whose NN_Error box closes on its OK click (stream A's A1, #922),
+# then the load and save window closes on USER_CANCEL through its read-only edit box (#923);
+# iclient's frames follow A's #920.
+port-k1    cargo_screens.txt      k1   error-loadsave-closed  base,cargo-inventory,cargo-commodities,cargo-selected,commodity-by-base,commodity-by-base-closed,error-loadsave,error-save-failed,error-closed,error-loadsave-closed  iclient,fade
+# port-soak is P6.6's single-player soak (soak.txt, decision O65 (4)): hud_scanner.txt's opening
+# from n1's user folder, judged against n1 to its `space` dump, then five minute-long cycles of
+# the HUD's and the NeuroNet's commands; tests/soak_data.rs (the compare job's "Judge the soak")
+# judges its memory record. The two-hour soak_long.txt is the dispatch-only job port-soak-long.
+port-soak  soak.txt               n1   space  space  iclient,fade

@@ -379,32 +379,33 @@ pub struct BillboardNote {
 /// `D3DBLEND_SRCALPHA` and `D3DBLEND_INVSRCALPHA`.
 const BLEND: (u32, u32) = (5, 6);
 
-/// The draw list as the backdrop pass's fans: each triangle a three-vertex
-/// fan with its vertices' colours, the opaque ones first, all blended by
-/// alpha (the pass has no alpha test or depth write: D1724).
+/// The draw list as the billboard passes' fans
+/// ([`neuron_client::engine::BillboardFans`]): each triangle a three-vertex
+/// fan with its vertices' colours, the opaque ones in the opaque pass and
+/// the fading ones blended by alpha.
 #[must_use]
-pub fn fans(list: &BillboardDrawList, texture: u32) -> Vec<neuron_client::engine::SceneFan> {
+pub fn fans(list: &BillboardDrawList, texture: u32) -> neuron_client::engine::BillboardFans {
     let unpack = |c: u32| {
         let [b, g, r, a] = c.to_le_bytes();
         [r, g, b, a].map(|v| f32::from(v) / 255.0)
     };
-    list.opaque
-        .iter()
-        .chain(&list.blended)
-        .map(|t| neuron_client::engine::SceneFan {
-            texture,
-            blend: BLEND,
-            vertices: t
-                .vertices
-                .iter()
-                .map(|v| neuron_client::engine::FanVertex {
-                    position: v.position,
-                    color: unpack(v.color),
-                    uv: v.uv,
-                })
-                .collect(),
-        })
-        .collect()
+    let fan = |t: &RockTriangle| neuron_client::engine::SceneFan {
+        texture,
+        blend: BLEND,
+        vertices: t
+            .vertices
+            .iter()
+            .map(|v| neuron_client::engine::FanVertex {
+                position: v.position,
+                color: unpack(v.color),
+                uv: v.uv,
+            })
+            .collect(),
+    };
+    neuron_client::engine::BillboardFans {
+        opaque: list.opaque.iter().map(fan).collect(),
+        blended: list.blended.iter().map(fan).collect(),
+    }
 }
 
 #[cfg(test)]

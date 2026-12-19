@@ -958,6 +958,7 @@ pub fn apply_panel_commands(
         voices,
         toggles: toggles_state,
         hud_request: _,
+        panel_inputs,
     } = client;
     let mut out = Vec::new();
     // `GetAimPoint` of the targetable objects, where the fire commands aim.
@@ -1195,13 +1196,23 @@ pub fn apply_panel_commands(
         {
             common_client(&mut out, scanned.message);
             if let Some((cargo, archetype)) = scanned.cargo {
-                // Out of a base.
-                let inventory = crate::neuronet::inventory::InventoryInput {
-                    credits: credits.cast_signed(),
-                    ship_arch_id: ship_arch,
-                    single_player,
-                    max_player_ammo: world.data().constants.general.max_player_ammo,
-                    ..Default::default()
+                // Out of a base. `NnScanner::Create` runs
+                // `NnInventory::Create`, which binds the player's ship: its
+                // hardpoint and loadout rows, which the commodity filter
+                // then hides (the client's inventory input, whose ship model
+                // and loadout the NeuroNet panels share).
+                let inventory = match panel_inputs {
+                    Some(inputs) => crate::neuronet::inventory::InventoryInput {
+                        market: None,
+                        ..inputs.borrow().inventory.clone()
+                    },
+                    None => crate::neuronet::inventory::InventoryInput {
+                        credits: credits.cast_signed(),
+                        ship_arch_id: ship_arch,
+                        single_player,
+                        max_player_ammo: world.data().constants.general.max_player_ammo,
+                        ..Default::default()
+                    },
                 };
                 let input = crate::neuronet::scanner::scanner_input(
                     world.data(),
@@ -1416,6 +1427,9 @@ pub struct PlayerCommandState<'a> {
     /// The player's ship's request callback while it is the maneuver
     /// bar's (the receiver's [`crate::receiver::PlayerState::hud_request`]).
     pub hud_request: &'a mut maneuver_input::HudRequestSlot,
+    /// The client's NeuroNet panel inputs (`None` in tests): the cargo
+    /// scanner's inventory binds the player's ship from them.
+    pub panel_inputs: Option<&'a std::cell::RefCell<crate::neuronet::PanelInputs>>,
 }
 
 /// `HUD_Status::OnEvent`'s nanobot (`repair`) or battery test with

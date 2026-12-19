@@ -672,7 +672,7 @@ fn hud_scanner_runs_through_the_whole_client_in_flight() {
         run: "n1",
         user: "user",
         windows: SCANNER_WINDOWS,
-        masks: SCANNER_MASKS,
+        masks: &[],
         judged: &[],
         shared_rand: None,
     });
@@ -1088,11 +1088,17 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
 
     // The menu frames write no audio or layout records, as the C++
     // client's (its first audio after frame 0 is at 119 or later in every
-    // run; its layout records are frame 0's and the base's).
+    // run; its layout records are frame 0's and the base's), but for both
+    // clients' click and sequence trace (`is_trace`).
     let in_menu = |l: &&String| frame_of(l).is_some_and(|f| (1..NEW_GAME_FRAME).contains(&f));
     let audio: Vec<&String> = run.audio.iter().filter(in_menu).collect();
     assert!(audio.is_empty(), "{audio:#?}");
-    let layout: Vec<&String> = run.layout.iter().filter(in_menu).collect();
+    let layout: Vec<&String> = run
+        .layout
+        .iter()
+        .filter(in_menu)
+        .filter(|l| !is_trace(l))
+        .collect();
     assert!(layout.is_empty(), "{layout:#?}");
 
     // The intro scene's tick and draw (D1107, `menu_enter_state.cpp`): a
@@ -1227,7 +1233,11 @@ fn the_intro_scene_runs_behind_the_load_game_page() {
         ("audio", &run.audio),
         ("layout", &run.layout),
     ] {
-        let menu: Vec<&String> = lines.iter().filter(before_load).collect();
+        let menu: Vec<&String> = lines
+            .iter()
+            .filter(before_load)
+            .filter(|l| !is_trace(l))
+            .collect();
         assert!(menu.is_empty(), "{name}: {menu:#?}");
     }
     for name in ["rand.jsonl", "audio.jsonl"] {
@@ -1287,33 +1297,6 @@ const COMM_WINDOWS: &[&str] = &[
     "HUD_CruiseProgress",
 ];
 
-/// The scanner run's masks. The C++ scanner's bind lists the player's own
-/// ship's loadout first (`RefreshItemList` over `Ship.Loadout`: the guns,
-/// the empty mounts and the dropper, with their hardpoint texts and icons)
-/// and the commodity filter then hides those rows; the port's inventory has
-/// no ship loadout rows yet (D1148), so the hidden rows' texts and icons
-/// are masked in the scanner's dump (counted).
-const SCANNER_MASKS: &[(&str, &str, &str, &str)] = &[
-    ("scanner", "ItemName01", "text", "D1148"),
-    ("scanner", "ItemName02", "text", "D1148"),
-    ("scanner", "ItemName03", "text", "D1148"),
-    ("scanner", "ItemName04", "text", "D1148"),
-    ("scanner", "ItemName05", "text", "D1148"),
-    ("scanner", "ItemQuantity01", "text", "D1148"),
-    ("scanner", "ItemQuantity02", "text", "D1148"),
-    ("scanner", "ItemQuantity03", "text", "D1148"),
-    ("scanner", "ItemQuantity04", "text", "D1148"),
-    ("scanner", "ItemQuantity05", "text", "D1148"),
-    ("scanner", "ItemPrice01", "text", "D1148"),
-    ("scanner", "ItemPrice02", "text", "D1148"),
-    ("scanner", "ItemPrice03", "text", "D1148"),
-    ("scanner", "ItemPrice04", "text", "D1148"),
-    ("scanner", "ItemPrice05", "text", "D1148"),
-    ("scanner", "ItemMesh1", "mesh", "D1148"),
-    ("scanner", "ItemMesh2", "mesh", "D1148"),
-    ("scanner", "ItemMesh5", "mesh", "D1148"),
-];
-
 /// The scanner run's judged windows: the scanner and the HUD's.
 const SCANNER_WINDOWS: &[&str] = &[
     "NN_Scanner",
@@ -1358,6 +1341,13 @@ fn run_flight(spec: &FlightRun) {
         judge_rand(&run_dir, &run.rand, until);
     }
     compare_flight(spec, &run_dir, &run.session, &run.tree);
+}
+
+/// A `layout.jsonl` record of seq 51's click and sequence trace (`gfseq`,
+/// `navclick`; `game_app::oracle::trace`), which both clients write in
+/// the menu too (the intro scene's sequences), reported only.
+fn is_trace(line: &str) -> bool {
+    line.contains("\"rec\":\"gfseq\"") || line.contains("\"rec\":\"navclick\"")
 }
 
 /// A `rand.jsonl` record's frame and value.
@@ -2492,6 +2482,7 @@ fn fly_probe_with(
                 nn_voice_requests: &mut cx.core.nn_voice_requests,
                 rand: &mut cx.core.location_parts.rand,
                 ship_packages: &mut cx.core.ship_packages,
+                ship_trader_views: &mut cx.core.ship_trader_views,
                 panel_inputs: &cx.core.panel_inputs,
                 panel_sources: &mut cx.core.panel_sources,
             };

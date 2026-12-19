@@ -559,14 +559,7 @@ pub fn open_ship_dealer(ui: &mut Ui, index: i32, input: &neuronet::inventory::In
     let (Some(package), Some(button)) = (package, ui.find_by_name(b"NNInventoryButton")) else {
         return;
     };
-    if let Some(window) = neuronet::inventory::open_dealer(ui, button, 2, package, input) {
-        neuronet::inventory::panel_opened(
-            ui,
-            button,
-            neuronet::inventory::DEALER_PANEL_ORIGIN,
-            window,
-        );
-    }
+    let _ = neuronet::inventory::open_dealer(ui, button, 2, package, input);
 }
 
 /// `NnInventoryOpenShipDealer`'s package: of the market's ship packages

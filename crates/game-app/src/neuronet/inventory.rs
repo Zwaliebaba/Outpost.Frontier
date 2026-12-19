@@ -457,6 +457,13 @@ pub struct InventoryInput {
     /// its collision groups and the hull's health, times 0.8), 0 without.
     pub ship_trade_in: i32,
     pub ship_model: Rc<super::ship_hardpoints::ShipModel>,
+    /// The player's ship's destroyed collision groups
+    /// (`GetPlayerCollisionGroupList` on `GetPlayerShipArchetype`), which
+    /// the view shows when `LoadShip`'s flag is set.
+    pub ship_damage: Rc<crate::ship_damage::ShipDamage>,
+    /// The ship archetype and the collision groups' revision
+    /// (`GetPlayerCollisionRevision`) `ship_damage` was made from.
+    pub ship_damage_key: (u32, u32),
 }
 
 /// An item of the player's list as the inventory's rows read it.
@@ -582,7 +589,7 @@ fn add_equipment_row(rows: &mut Vec<LoadoutRow>, row: LoadoutRow) {
 
 /// The list's items as `FEquipVisualSet::AttachAll` reads them: each
 /// archetype and its hardpoint (`None` in the cargo bay).
-fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
+pub(crate) fn equipment_items(loadout: &[LoadoutRow]) -> Vec<(u32, Option<Vec<u8>>)> {
     loadout
         .iter()
         .map(|row| (row.view.arch_id, row.hardpoint.clone()))
@@ -839,6 +846,9 @@ pub struct NnInventory {
     pub field_4e8: i32,
     pub field_4ec: i32,
     pub field_910: i32,
+    /// `+0x90c`: the collision groups' revision the view's hull last
+    /// showed, `None` for the constructor's -1.
+    pub field_90c: Option<u32>,
     /// `+0x914`: the jettison's pause.
     pub field_914: f32,
     /// `+0x3b8`, `+0x3b9`, `+0x3c0`, `+0x3c1`: a trade's flags.
@@ -2600,19 +2610,52 @@ impl NnInventory {
     fn load_ship(&mut self, ui: &mut Ui) {
         let model = Rc::clone(&self.input.ship_model);
         let loadout = self.input.loadout.clone();
-        self.load_ship_from(ui, &loadout, &model);
+        self.load_ship_from(ui, &loadout, &model, true);
+    }
+
+    /// `RefreshItemList`'s reload when the player's collision groups
+    /// changed since the view's hull last showed them (`+0x90c`, checked
+    /// with the loadout's change and a ship): the window's ship archetype
+    /// loaded again with the player's ship's damage (`LoadEquipment(null)`,
+    /// `SetInstance(-1)`, `LoadShip(ship, true, true)`).
+    fn reload_damaged_hull(&mut self, ui: &mut Ui) {
+        let revision = self.input.ship_damage_key.1;
+        if self.input.ship_arch_id == 0 || self.field_90c == Some(revision) {
+            return;
+        }
+        self.field_90c = Some(revision);
+        let ship = self.ship_arch_id;
+        let model = Rc::clone(&self.input.ship_model);
+        let damage = Rc::clone(&self.input.ship_damage);
+        let Some(id) = self
+            .ship_view
+            .filter(|_| ship != 0 && model.ship_arch_id == ship)
+        else {
+            return;
+        };
+        ui.with_widget(id, (), |w, ui| {
+            if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
+                view.load_ship(ui, ship, &model.mesh, &model.materials, true, Some(&damage));
+            }
+        });
     }
 
     /// `FInventoryShipModel::LoadShip(source)`: [`Self::load_ship`] with
     /// `source`'s items on the hull `model` (the window's `ShipArchId`'s;
-    /// another archetype's leaves the view empty).
+    /// another archetype's leaves the view empty), with the player's
+    /// ship's damage when `damaged` (`LoadShip`'s flag: set by the
+    /// window's open, its close, a sale and the ship dealer's
+    /// `RestorePlayerShipView`; clear for `TransferEquipmentFromDealer`
+    /// and `ShowShipPackage`).
     fn load_ship_from(
         &mut self,
         ui: &mut Ui,
         loadout: &[LoadoutRow],
         model: &Rc<super::ship_hardpoints::ShipModel>,
+        damaged: bool,
     ) {
         let ship = self.ship_arch_id;
+        let damage = damaged.then(|| Rc::clone(&self.input.ship_damage));
         self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
         if let Some(view) = self
             .ship_view
@@ -2635,7 +2678,14 @@ impl NnInventory {
             if let Some(id) = self.ship_view {
                 ui.with_widget(id, (), |w, ui| {
                     if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
-                        view.load_ship(ui, ship, &model.mesh, &model.materials, true);
+                        view.load_ship(
+                            ui,
+                            ship,
+                            &model.mesh,
+                            &model.materials,
+                            true,
+                            damage.as_deref(),
+                        );
                         view.load_equipment_models(
                             ui,
                             &equipment_items(loadout),
@@ -2761,7 +2811,7 @@ impl NnInventory {
         let mut loaded = None;
         ui.lend(id, self, |ui| {
             loaded = with_window(ui, Some(dealer), |d, ui, _| {
-                d.load_ship_from(ui, &player, &hull.model);
+                d.load_ship_from(ui, &player, &hull.model, false);
                 d.ship_loadout.clone()
             });
         });
@@ -5510,6 +5560,12 @@ impl NnInventory {
             self.transfer = d.transfer;
         }
         self.refresh_item_list(ui);
+        // `HudPostCommand(0x66, 0)` with a parent: the bar's `OnEvent`
+        // opens the panel (`OpenPanel` with the info-card layout), served
+        // as the call returns.
+        if ui.parent(id).is_some() {
+            ui.post_command(PANEL_ID.cast_unsigned());
+        }
     }
 }
 
@@ -5556,7 +5612,27 @@ impl Widget for NnInventory {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// `~NnInventory`: a dealer still attached is unlinked and deleted with
+    /// its subtree, and the NavBar's dealer tab comes back
+    /// (`NavBarShowDealerTab`); then the bar's panel 0x66 gets its origin
+    /// back, `{0, 0x3d9ba5e3, 0xbfa4dd2f}`; then `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        if let Some(dealer) = self.dealer.take() {
+            if ui.contains(dealer) {
+                ui.reparent(dealer, None);
+                ui.delete_tree(dealer);
+            }
+            crate::base::nav_services::show_dealer_tab(ui);
+        }
+        super::main_button::set_panel_origin(
+            ui,
+            PANEL_ID,
+            Vector::new(
+                0.0,
+                f32::from_bits(0x3d9b_a5e3),
+                f32::from_bits(0xbfa4_dd2f),
+            ),
+        );
         base::on_delete(ui, id, &mut self.control);
     }
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
@@ -5825,6 +5901,7 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
                 // in the player's own list with a ship, the list sorted
                 // from the player's (`SortFrom`).
                 let _ = with_window(ui, Some(id), |w, ui, _| {
+                    w.reload_damaged_hull(ui);
                     w.load_equipment(ui);
                     if !w.dealer_mode && w.ship_arch_id != 0 {
                         let source = w.input.loadout.clone();
@@ -5893,8 +5970,10 @@ fn set_input(ui: &mut Ui, id: NodeId, input: &InventoryInput) {
 /// the dealer next to it in `trade_mode` (1 commodities, 2 ships, 3
 /// equipment), both bound and opened; then the dealer shows the ship
 /// package `package` (property 0x13, the ship dealer's only). `None` when a dealer is up or a window cannot be made.
-/// The panel's origin ([`DEALER_PANEL_ORIGIN`]) and the info-card layout
-/// are the bar's (D1135). Each window gets `input` as the factory makes it.
+/// The bar takes the panel's origin ([`DEALER_PANEL_ORIGIN`]) and the
+/// info-card layout, and the inventory's open posts 0x66, which the bar's
+/// `OnEvent` answers with its animated open of the panel. Each window gets
+/// `input` as the factory makes it.
 pub fn open_dealer(
     ui: &mut Ui,
     panel_button: NodeId,
@@ -5921,6 +6000,9 @@ pub fn open_dealer(
         }
     };
     set_input(ui, inventory, input);
+    // `NnMainButtonSetPanelOrigin(0x66, ...)`, `SetInfoCardLayout`: the bar's
+    // open of the panel, which the window's open posts (0x66), takes them.
+    super::main_button::set_dealer_layout(ui, PANEL_ID, DEALER_PANEL_ORIGIN);
     let parent = ui.node(inventory).and_then(|n| n.parent());
     if let Some(dealer) = ui.create_by_class(Some(DEALER), DEALER, parent, &mut Payload::None) {
         set_input(ui, dealer, input);
@@ -6033,7 +6115,7 @@ pub fn set_ship_package(ui: &mut Ui, id: NodeId, package: ShipPackage) {
         }
         d.field_97c = package.good_id;
         d.ship_arch_id = package.ship_arch_id;
-        d.load_ship_from(ui, &package.addons, &package.model);
+        d.load_ship_from(ui, &package.addons, &package.model, false);
         d.field_9f8 = package.hull_price;
         d.package = Some(PackageHull {
             model: Rc::clone(&package.model),
@@ -6084,7 +6166,7 @@ pub fn restore_player_ship_view(ui: &mut Ui, dealer: NodeId) {
     let _ = with_window(ui, Some(partner), |p, ui, pid| {
         p.ship_arch_id = arch;
         if let Some(hull) = &package {
-            p.load_ship_from(ui, &rows, &hull.model);
+            p.load_ship_from(ui, &rows, &hull.model, true);
         }
         p.transfer_equipment_from_dealer(ui, pid);
         p.update(ui, pid);
@@ -6173,6 +6255,112 @@ mod tests {
                 value: 0,
             },
         )
+    }
+
+    /// `NnInventoryOpenDealer` as r1's commodity trader opens it: the bar
+    /// takes the panel's origin and the info-card layout, the inventory's
+    /// open posts 0x66, and the bar's `OpenPanel` slides the inventory icon
+    /// to the info card's target (C++ r1 `bd999998` for -0.075), then opens the
+    /// windows; the cancel stack's 0x10 closes them again.
+    #[test]
+    fn the_dealer_opens_through_the_bars_panel() {
+        use super::super::main_button::{self, NnMainButton};
+        use neuron_client::ui::tree::PostedCommand;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        main_button::system_init(&mut ui, &mut bar, true, true);
+        let bar = ui.find_by_name(main_button::CLASS).expect("the bar");
+        ui.cursor_drawn = true;
+        let mut gates = main_button::gates(&ui, Some(bar));
+        gates.docked = true;
+        main_button::set_gates(&mut ui, Some(bar), gates);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let to_bar = |ui: &mut Ui, msg: u32| {
+            ui.with_widget(bar, false, |w, ui| {
+                w.as_any_mut()
+                    .downcast_mut::<NnMainButton>()
+                    .expect("the bar")
+                    .on_event(ui, bar, msg)
+            })
+        };
+        let inventory =
+            open_dealer(&mut ui, button, 1, 0, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        let mut posted = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(p) = r.downcast::<PostedCommand>() {
+                posted.push(p.command);
+            }
+        });
+        assert_eq!(posted, [0x66], "the inventory's open posts 0x66");
+        assert!(to_bar(&mut ui, 0x66), "the bar opens the panel");
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        let offset = ui.win_control(button).expect("the button").offset;
+        assert_eq!(
+            [offset.x, offset.y, offset.z].map(f32::to_bits),
+            [0, 0xbd99_9998, 0xbfa0_0000],
+            "the info card's target as the slide leaves it (r1's commodity-trader)"
+        );
+        assert_eq!(
+            ui.node(button).map(|n| n.position),
+            Some(DEALER_PANEL_ORIGIN),
+            "at the panel's origin"
+        );
+        assert!(ui.node(dealer).is_some_and(|n| n.flags & VISIBLE != 0));
+        assert!(to_bar(&mut ui, 0x10), "the cancel stack's close");
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        assert!(!ui.contains(inventory), "the inventory closed");
+        assert!(!ui.contains(dealer), "the dealer deleted with it");
+        assert_eq!(ui.find_by_name(DEALER), None);
+    }
+
+    /// A filter's own click (`ButtonControl::Activate` telling the window
+    /// 0x26 while the button's method runs): `UpdateFilterButtons` selects
+    /// the clicked filter (bit 0x40) and clears the others, as the
+    /// reference's `SetProperty(0xc)` does inside the call (port-k1's
+    /// `cargo-commodities`, D347).
+    #[test]
+    fn a_filters_own_click_selects_it() {
+        use neuron_client::ui::controls::button::ButtonWidget;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let input = InventoryInput {
+            ship_arch_id: 1,
+            ..InventoryInput::default()
+        };
+        let inventory = open_own(&mut ui, button, &input).expect("NN_Inventory");
+        open_window(&mut ui, inventory);
+        let bits = |ui: &Ui, n: Option<NodeId>| {
+            n.and_then(|n| ui.node(n)?.widget()?.button_control().map(|b| b.bits))
+        };
+        let window = ui.widget::<NnInventory>(inventory).unwrap();
+        assert_eq!(window.mode, 0);
+        let (commodity, weapons) = (window.filter_commodity, window.filter_weapons);
+        assert_eq!(bits(&ui, weapons), Some(0x48));
+        assert_eq!(bits(&ui, commodity), Some(0x08));
+        let id = commodity.expect("the commodity filter");
+        ui.with_widget(id, (), |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<ButtonWidget>()
+                .expect("a button")
+                .button
+                .activate(ui, id);
+        });
+        assert_eq!(ui.widget::<NnInventory>(inventory).unwrap().mode, 4);
+        assert_eq!(bits(&ui, commodity), Some(0x48), "selected");
+        assert_eq!(bits(&ui, weapons), Some(0x08));
     }
 
     /// The inventory's filter sets both windows' mode (the equipment

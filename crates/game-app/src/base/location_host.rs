@@ -2981,8 +2981,8 @@ impl NavBarCalls for NavCalls<'_> {
             .push(super::location_controller::VisitMark::Faction(faction));
     }
     /// `NnInventoryOpenDealer` under the NeuroNet bar's inventory button
-    /// (`NnMainButtonGetPanelButton(0x66)`), then the bar's re-open of the
-    /// panel (D1135) stood in by [`inventory::panel_opened`] at once.
+    /// (`NnMainButtonGetPanelButton(0x66)`); the bar opens the panel when
+    /// the inventory's posted 0x66 reaches it.
     /// `CheckLaunchEquipment` and the player's ship archetype: with both,
     /// the launch is asked for. The first missing item (engine, power
     /// plant, scanner) is voiced (`NnVoiceEnqueue`, its
@@ -3015,9 +3015,16 @@ impl NavBarCalls for NavCalls<'_> {
             return;
         };
         let input = self.dealer_input.cloned().unwrap_or_default();
-        if let Some(window) = inventory::open_dealer(ui, button, trade_mode, 0, &input) {
-            inventory::panel_opened(ui, button, inventory::DEALER_PANEL_ORIGIN, window);
-        }
+        let _ = inventory::open_dealer(ui, button, trade_mode, 0, &input);
+    }
+}
+
+impl ClientLocationHost<'_> {
+    /// The scene scripts' scene objects answer their reverb through the
+    /// engine's sound manager (`NeuronRuntime::Sound`), none without one.
+    pub fn bind_reverb(&mut self) {
+        let reverb = self.engine.as_deref().and_then(|e| e.scene_reverb());
+        self.sequences.pool.borrow_mut().reverb = reverb;
     }
 }
 

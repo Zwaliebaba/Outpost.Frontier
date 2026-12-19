@@ -13,10 +13,12 @@ pub mod iclient;
 pub mod json;
 pub mod keymap;
 pub mod layout;
+pub mod memory;
 pub mod port_runs;
 pub mod room;
 pub mod script;
 pub mod timing;
+pub mod trace;
 pub mod tree;
 
 use std::cell::RefCell;
@@ -248,7 +250,9 @@ pub struct ClientHost<'a> {
     pub in_transition: bool,
     /// `IsClientServerTickPaused()` (the pause depth above zero, in any
     /// mode), for the `cmdgates` record.
-    pub server_tick_paused: bool,
+    /// Kept by the client as the requests a line's handlers make are
+    /// served: a command's gates read it after its dispatch.
+    pub server_tick_paused: std::rc::Rc<std::cell::Cell<bool>>,
     /// The gates the last `command` left.
     pub gates: Option<script::CmdGates>,
     /// The Gf ship's instance on its pad (`GfObjectShip`), for the
@@ -370,7 +374,8 @@ impl ClientHost<'_> {
 impl ClientHost<'_> {
     /// `DoCommand`'s gates after its dispatches. The pause is
     /// `IsClientServerTickPaused` (the depth above zero, in any mode) as
-    /// the client left it before the script, and the pick blocking is
+    /// the requests the dispatches made leave it (a window the command
+    /// opened, as `NN_Exit`'s `NnModalPauseGame`), and the pick blocking is
     /// `HudIsMousePickBlocked` over the NeuroNet bar's gates, which the
     /// client sets before the script (blocked without a bar). Without an
     /// interface: no cursor, no pause, blocked, no focus.
@@ -381,7 +386,7 @@ impl ClientHost<'_> {
                 let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
                 (
                     i32::from(ui.cursor_drawn),
-                    self.server_tick_paused,
+                    self.server_tick_paused.get(),
                     crate::neuronet::main_button::mouse_pick_blocked(ui, bar),
                     crate::neuronet::main_button::gates(ui, bar).navmap_requested,
                 )
@@ -469,6 +474,16 @@ impl script::OracleHost for ClientHost<'_> {
             Ok("posted".into())
         } else {
             Err("post failed".into())
+        }
+    }
+    fn prompt_modal(&mut self) -> bool {
+        self.ui
+            .as_deref()
+            .is_some_and(crate::neuronet::prompt::modal_running)
+    }
+    fn after_line(&mut self) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            crate::neuronet::prompt::close_answered(ui);
         }
     }
     fn click(&mut self, spec: &str) -> Result<String, String> {
@@ -631,7 +646,7 @@ mod tests {
             fire: &mut fire,
             nn_screen_up: false,
             in_transition: false,
-            server_tick_paused: false,
+            server_tick_paused: std::rc::Rc::default(),
             gates: None,
             room_ship: None,
             serve: None,

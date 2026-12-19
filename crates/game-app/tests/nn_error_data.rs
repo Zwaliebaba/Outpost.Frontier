@@ -375,6 +375,15 @@ fn every_dismissal_tells_the_parent_and_closes_the_box() {
     assert!(error::click_okay(ui, id));
     closed(ui, id, &events);
 
+    // A real click: the OK button's press and release, the button sending
+    // `SetProperty(0x26, box)` to the box, whose `Dismiss` deletes it
+    // inside the call.
+    let id = error::open(ui, 0x5cd, Some(owner)).unwrap();
+    let note = game_app::oracle::tree::click_at(ui, "ErrorOkayButton", &mut |_| {})
+        .expect("the OK button");
+    assert!(note.starts_with("press=1 release=1 "), "{note}");
+    closed(ui, id, &events);
+
     let id = error::open(ui, 0x5cd, Some(owner)).unwrap();
     assert!(!error::key_event(ui, id, 0x1b, KeyMods(KeyMods::UP)));
     assert!(!error::key_event(ui, id, 0x20, KeyMods(KeyMods::DOWN)));
@@ -386,5 +395,5 @@ fn every_dismissal_tells_the_parent_and_closes_the_box() {
     assert!(error::key_event(ui, id, 0x0d, KeyMods(KeyMods::DOWN)));
     closed(ui, id, &events);
 
-    assert_eq!(*received.borrow(), vec![(error::MSG_DISMISSED, 0, 0); 5]);
+    assert_eq!(*received.borrow(), vec![(error::MSG_DISMISSED, 0, 0); 6]);
 }

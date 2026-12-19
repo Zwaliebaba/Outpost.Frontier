@@ -30,7 +30,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::message::{ButtonAction, Input, KeyMods, MouseButton};
 use neuron_client::ui::services::{HudRecord, ImeBox, MontageTile, SystemCursor, UiServices};
 use neuron_client::ui::tree::{NodeId, Ui};
@@ -396,6 +396,14 @@ fn on_event(
     if ui.widget::<NnPrompt>(node).is_some() {
         return crate::neuronet::prompt::on_event(ui, node, msg).is_some();
     }
+    // `NnLoadSave::OnEvent`: only `USER_CANCEL`, taken either way; outside
+    // the story star's mode it closes the window.
+    if ui
+        .widget::<crate::neuronet::load_save::NnLoadSave>(node)
+        .is_some()
+    {
+        return msg == EVENT_CANCEL && crate::neuronet::load_save::cancel(ui, node);
+    }
     if let Some(page) = ui.widget_mut::<PageCharacterSelectSingle>(node) {
         return page.on_event(msg);
     }
@@ -428,9 +436,17 @@ fn on_event(
         let blocked = crate::neuronet::commodity_by_base::mouse_pick_blocked(ui, node);
         return crate::neuronet::commodity_by_base::on_event(ui, node, msg, blocked);
     }
+    // The edit box's face, a `UITextEdit`'s included (`NN_LoadSave`'s
+    // `LoadSave_Edit2`, read-only, so its `USER_CANCEL` posts the command
+    // again in mode 0, which reaches the window).
     ui.with_widget(node, false, |w, ui| {
-        w.as_any_mut()
-            .downcast_mut::<RichTextEditWin>()
+        let any = w.as_any_mut();
+        if any.is::<UiTextEdit>() {
+            return any
+                .downcast_mut::<UiTextEdit>()
+                .is_some_and(|t| t.edit.on_event(ui, node, msg, record));
+        }
+        any.downcast_mut::<RichTextEditWin>()
             .is_some_and(|edit| edit.on_event(ui, node, msg, record))
     })
 }
@@ -1055,6 +1071,58 @@ mod tests {
         assert!(!dispatch(&mut ui, &events, EVENT_CANCEL, 1));
     }
 
+    /// A page edit box (`UITextEdit`, read-only, `NN_LoadSave`'s
+    /// `LoadSave_Edit2`) holding the input focus: its `USER_CANCEL` from a
+    /// key (a raw message in the record) is taken and posted again
+    /// (`HudPostCommand(0xf, 0)`), which reaches the window in mode 0.
+    #[test]
+    fn a_page_edit_boxs_cancel_is_posted_again() {
+        use neuron_client::ui::controls::rich_text_edit::UiTextEdit;
+        use neuron_client::ui::page::EntryPayload;
+        use neuron_client::ui::tree::{Payload, PostedCommand};
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = Rc::new(RefCell::new(HudEvents::default()));
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+        let payload = EntryPayload::Text {
+            right: 0.5,
+            bottom: 0.04,
+            caption: Vec::new(),
+        };
+        let edit = ui
+            .create_by_class(
+                Some(b"LoadSave_Edit2"),
+                b"UITextEdit",
+                None,
+                &mut Payload::Page(&payload),
+            )
+            .expect("the edit box");
+        ui.with_widget(edit, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiTextEdit>().unwrap();
+            t.edit.activate(ui, edit);
+        });
+        assert_eq!(events.borrow().input_focus(), Some(edit));
+        events.borrow_mut().record = HudRecord {
+            message: WM_KEYDOWN,
+            down: true,
+            ..HudRecord::default()
+        };
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        let mut posted = Vec::new();
+        ui.drain_requests(&mut |_, request| {
+            if let Ok(p) = request.downcast::<PostedCommand>() {
+                posted.push((p.command, p.skip_mods));
+            }
+        });
+        assert_eq!(posted, [(EVENT_CANCEL, false)]);
+    }
+
     /// Decision O70 (4): a request served after a handler may take the
     /// handler's event (the targetable objects' pick), and the dispatch
     /// stops there; without a server the request stays queued.
@@ -1216,6 +1284,34 @@ mod tests {
         assert!(!events.borrow().main.quit_requested);
         assert!(dispatch(&mut ui, &events, USER_EXIT_GAME, 0));
         assert!(events.borrow().main.quit_requested);
+    }
+
+    /// `NN_LoadSave` registers `USER_CANCEL`; the event reaches its `OnEvent`,
+    /// which closes the window (outside the story star's mode) and takes it.
+    #[test]
+    fn user_cancel_closes_the_load_and_save_window() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
+        let inner = std::mem::replace(
+            &mut ui.services,
+            Box::new(neuron_client::ui::services::NoServices),
+        );
+        ui.services = Box::new(EventServices {
+            inner,
+            events: Rc::clone(&events),
+        });
+        let window = crate::neuronet::load_save::open(
+            &mut ui,
+            crate::neuronet::load_save::LoadSaveInput {
+                mode: 1,
+                ..Default::default()
+            },
+        )
+        .expect("NN_LoadSave");
+        assert!(dispatch(&mut ui, &events, EVENT_CANCEL, 1));
+        assert!(ui.node(window).is_none(), "closed");
+        assert_eq!(crate::neuronet::load_save::find(&ui), None);
     }
 
     /// The space app's face asks the client for its five arms, with the

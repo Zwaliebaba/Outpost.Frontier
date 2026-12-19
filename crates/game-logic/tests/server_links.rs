@@ -562,13 +562,19 @@ fn a_blast_damages_loot_and_munitions() {
         })
         .collect();
     println!("destroyed (id, killer): {killed:?}; mine, counter-measure, missile: {ids:?}");
-    // In the system's order the missile goes first, by the inflictor; its
-    // own blast (`Guided::destroy`, from its owner, none) destroys the
-    // mine inside the pass, as the reference's nested `explode` does; the
-    // counter-measure is the blast's.
+    // In the system's order the missile goes first, by the inflictor. Its
+    // own blast (`Guided::destroy`, radius 16, 20 units from the mine)
+    // misses the mine: the mine carries its proximity phantom, so its
+    // physical sphere is its body's own (`PhySys_GetRadius`, mode 0, PT48),
+    // not the 4.0 the phantom widens its core to. The mine and the
+    // counter-measure are the inflictor's blast's.
     assert_eq!(
         killed,
-        [(ids[2], inflictor), (ids[0], 0), (ids[1], inflictor)]
+        [
+            (ids[2], inflictor),
+            (ids[0], inflictor),
+            (ids[1], inflictor)
+        ]
     );
 }
 

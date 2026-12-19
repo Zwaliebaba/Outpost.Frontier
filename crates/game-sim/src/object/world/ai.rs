@@ -6,6 +6,7 @@
 //! the world.
 
 use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::scene::InstanceId;
 
 use crate::ai::behavior::DirectiveOp;
 use crate::ai::fp::{e, r};
@@ -156,8 +157,8 @@ impl World {
         i32::from_ne_bytes(rank.to_ne_bytes())
     }
 
-    /// `PhySys::GetRadiusR(Object, false)` for a body without phantoms:
-    /// the core's radius and `PhySys::GetCenterOfMass` (the surface's mass
+    /// `PhySys::GetRadiusR(Object, false)`: the core's radius, or with a
+    /// phantom attached the body's own (`PhySys_GetBodyRadius`), and `PhySys::GetCenterOfMass` (the surface's mass
     /// centre through the body's object frame now, with the reference's
     /// roundings); the object's sphere without a body.
     pub(crate) fn physical_sphere(&self, h: ObjHandle) -> (f32, Vector) {
@@ -171,7 +172,55 @@ impl World {
             return self.body_sphere(h);
         };
         let center = super::turret::physics_center_of_mass(&m, t, o.physical.mass_center);
+        // A body welded into another object's core (control mode 2,
+        // `PhySys::Attach`): its own radius, widened by the objects hanging
+        // off its instance (`PhySys_GetRadius` with the hull slot set and
+        // `PhySys_GetChildrenRadius`), not the shared core's.
+        if o.physical.control_mode == 2 {
+            let own = w.body_radius(body).unwrap_or(0.0);
+            let children = self.children_radius(center, h, o.engine.instance);
+            return (if children > own { children } else { own }, center);
+        }
+        // With a phantom attached (a guided munition's proximity fuse) the
+        // body's own radius, not the core's, which the phantom widened
+        // (`PhySys_GetRadius`, mode 0).
+        if w.has_attached_phantom(body)
+            && let Some(radius) = w.body_radius(body)
+        {
+            return (radius, center);
+        }
         (core.upper_limit_radius, center)
+    }
+
+    /// `PhySys_GetChildrenRadius(center, owner, instance)`: the largest
+    /// `radius + distance(child centre, center)` over the instance's
+    /// children that another object owns (their [`World::physical_sphere`]),
+    /// descending into the owner's own; 0 without any.
+    fn children_radius(
+        &self,
+        center: Vector,
+        owner: ObjHandle,
+        instance: Option<InstanceId>,
+    ) -> f32 {
+        let mut max = 0.0f32;
+        let mut cursor = None;
+        while let Some(child) = self.scene.related_instance(instance, 1, cursor) {
+            cursor = Some(child);
+            let candidate = match self.instances.get(&child) {
+                Some(&o) if o != owner => {
+                    let (radius, c) = self.physical_sphere(o);
+                    let dx = f64::from(c.x) - f64::from(center.x);
+                    let dy = f64::from(c.y) - f64::from(center.y);
+                    let dz = f64::from(c.z) - f64::from(center.z);
+                    f64::from(radius) + ((dz * dz + dx * dx) + dy * dy).sqrt()
+                }
+                _ => f64::from(self.children_radius(center, owner, Some(child))),
+            };
+            if candidate > f64::from(max) {
+                max = candidate as f32;
+            }
+        }
+        max
     }
 
     /// `get_archetype_extents` (`CObject::get_surface_extents`): the

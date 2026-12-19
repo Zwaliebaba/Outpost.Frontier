@@ -572,7 +572,8 @@ impl NebulaClouds {
     }
 }
 
-/// The puffs' quads as the backdrop pass's fans (D1724): each corner back
+/// The puffs' quads as the engine's field fans (D1724, drawn after the
+/// models and tested against their depth): each corner back
 /// in the world through the camera, `U0 V0`, `U1 V0`, `U1 V1`, `U0 V1`, the
 /// diffuse word's colour over 255, blended by source alpha with an alpha
 /// texture, else (`ONE`, then `INVSRCCOLOR` named as the source blend) as

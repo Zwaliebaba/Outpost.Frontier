@@ -780,6 +780,10 @@ impl World {
             && let Some(world) = self.physics.world_mut(system)
         {
             world.attach(parent, child);
+            // `PhySys_LinkBodies`: the child's control mode becomes 2.
+            if let Some(o) = self.objects.get_mut(h) {
+                o.physical.control_mode = 2;
+            }
         }
         h
     }
