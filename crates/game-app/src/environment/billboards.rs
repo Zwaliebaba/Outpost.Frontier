@@ -435,6 +435,22 @@ pub struct ClientAsteroidField {
     /// The field's zone, which the exclusion bands' fraction
     /// (`near_field_fraction`) reads; `None` without exclusion bands.
     pub band_zone: Option<game_sim::data::zone::Zone>,
+    /// The common field (`+0x04`, `CAsteroidField`) without its exclusion
+    /// manager ([`Self::exclusion`]): the grid, rotations and `[Cube]`
+    /// rocks the near-field walk reads ([`super::cube_field`]).
+    pub common: game_sim::object::field::FieldRuntime,
+    /// The field's zone (`+0x1c`), which the near-field walk tests the
+    /// cubes against; `None` when the system has no such zone.
+    pub field_zone: Option<game_sim::data::zone::Zone>,
+    /// `+0x230`, `CliAsteroidApplyDetail`'s scale of the fill distance.
+    pub detail_scale: f32,
+    /// The `[Cube]` rocks' models, orientations and offsets, in order, for
+    /// the merged cube mesh (`CliAsteroidMergeCubeMesh`); a rock whose
+    /// archetype the data does not have is left out.
+    pub cube_rocks: Vec<neuron_client::engine::field_mesh::FieldMeshRock>,
+    /// The merged cube mesh: `None` until the first drawn frame makes it,
+    /// then `Some(None)` when no rock's mesh was found.
+    pub cube_mesh: Option<Option<neuron_client::engine::field_mesh::FieldMeshId>>,
 }
 
 /// What the fields of one system entry share: the world's data source and
@@ -505,10 +521,36 @@ impl ClientAsteroidField {
             let far = (f64::from(file.field.cube_size) * 1.25 + f64::from(fill)) as f32;
             block.set_fade_planes(fill, far);
         }
-        // `CliAsteroidApplyDetail`'s setters: the dynamic asteroids'
-        // exclusion distance, 100.
-        let mut exclusion = common.exclusion;
+        // The `[Cube]` rocks for the merged mesh: each archetype's
+        // `DA_archetype` and `material_library` files.
+        let strings = cx.world.strings();
+        let cube_rocks = common
+            .arch_list
+            .iter()
+            .filter_map(|rock| {
+                let root = &data.archetypes.asteroids.get(&rock.arch)?.root;
+                let materials = root
+                    .material_paths
+                    .iter()
+                    .map(|(path, _)| strings.get(*path).to_vec())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                Some(neuron_client::engine::field_mesh::FieldMeshRock {
+                    path: strings.get(root.da_archetype).to_vec(),
+                    materials,
+                    orient: rock.orient,
+                    offset: rock.extent,
+                })
+            })
+            .collect();
+        // `CliAsteroidApplyDetail`'s setters: the client asteroids' and
+        // the dynamic asteroids' (100) exclusion distances.
+        let mut exclusion = common.exclusion.take();
         if let Some(mgr) = exclusion.as_mut() {
+            // `SetMaxCliDist`, inlined: `fill_dist * scale * 1.25f`,
+            // squared on the FPU and stored as a float.
+            let cli = f64::from(file.field.fill_dist) * f64::from(scale) * f64::from(1.25_f32);
+            mgr.set_max_cliasteroid_exclusion_distance_sq((cli * cli) as f32);
             mgr.set_max_dynamicasteroid_exclusion_distance(100.0);
         }
         let dynamic = file
@@ -571,6 +613,11 @@ impl ClientAsteroidField {
             exclusion,
             exclusion_timer: 100.0,
             dynamic,
+            common: game_sim::object::field::FieldRuntime::new(common),
+            field_zone: cx.universe.zones.get(&zone).cloned(),
+            detail_scale: scale,
+            cube_rocks,
+            cube_mesh: None,
         })
     }
 }

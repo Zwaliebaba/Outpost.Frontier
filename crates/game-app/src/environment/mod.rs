@@ -6,6 +6,7 @@ pub mod band;
 pub mod billboard_draw;
 pub mod billboards;
 pub mod clouds;
+pub mod cube_field;
 pub mod dust;
 pub mod dynamic_asteroids;
 pub mod entry;
