@@ -52,6 +52,42 @@ pub trait SceneEffects<B: Backend + 'static> {
         let _ = camera;
         (Vec::new(), None)
     }
+
+    /// The owner's asteroid billboards for this frame ([`BillboardFans`]),
+    /// drawn after the models' passes and before the field fans, as
+    /// `BillboardDraw` draws them from `CliAsteroidTickFields` in
+    /// `DrawScene`'s depth-tested drain. `camera` is the frame's camera.
+    fn field_billboards(&mut self, camera: &mut dyn Camera) -> BillboardFans {
+        let _ = camera;
+        BillboardFans::default()
+    }
+}
+
+/// The asteroid billboards' two passes (`BillboardDraw`), each fan a rock's
+/// triangle, drawn through the frame's camera with depth testing and no
+/// culling: the `opaque` rocks without blending, alpha-tested at `0x80`
+/// and writing depth; then the `blended` ones (alpha between 0.02 and 1)
+/// blended by their factors, alpha-tested at 5, without depth writes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BillboardFans {
+    /// The rocks drawn whole.
+    pub opaque: Vec<SceneFan>,
+    /// The rocks fading in or out.
+    pub blended: Vec<SceneFan>,
+}
+
+impl BillboardFans {
+    /// Whether neither pass has a rock.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.opaque.is_empty() && self.blended.is_empty()
+    }
+
+    /// How many rocks the two passes draw.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.opaque.len() + self.blended.len()
+    }
 }
 
 /// A textured triangle fan in world space for the backdrop pass

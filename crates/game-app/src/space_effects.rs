@@ -86,10 +86,14 @@ pub struct SpaceEffects {
     /// The nebulae's exteriors drawn this frame, for the oracle's
     /// `nebext` records; `None` outside an oracle run.
     pub exterior_notes: Option<Vec<crate::environment::exterior::ExteriorNote>>,
+    /// The asteroid fields' bands this frame (D1724,
+    /// [`crate::environment::band`]), drawn in the backdrop pass after the
+    /// nebulae's exteriors.
+    pub band_fans: Vec<SceneFan>,
     /// The asteroid billboards' rocks this frame (D1724,
-    /// [`crate::environment::billboard_draw`]), drawn in the backdrop pass
-    /// after the nebulae's exteriors.
-    pub billboard_fans: Vec<SceneFan>,
+    /// [`crate::environment::billboard_draw`]), drawn after the models,
+    /// tested against their depth, in their opaque and blended passes.
+    pub field_billboards: neuron_client::engine::BillboardFans,
     /// The field controller's cloud puffs this frame (D1724,
     /// [`crate::environment::clouds::fans`]) and their nebula's fog, drawn
     /// after the models and tested against their depth.
@@ -468,7 +472,8 @@ impl Default for SpaceEffects {
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
             exterior_notes: None,
-            billboard_fans: Vec::new(),
+            band_fans: Vec::new(),
+            field_billboards: neuron_client::engine::BillboardFans::default(),
             cloud_fans: (Vec::new(), None),
             billboard_notes: None,
             band_notes: None,
@@ -914,7 +919,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     ) -> Vec<SceneFan> {
         let mut fans = self.star_fans(camera);
         fans.extend(self.exterior_fans(camera));
-        fans.extend(self.billboard_fans.iter().cloned());
+        fans.extend(self.band_fans.iter().cloned());
         fans
     }
     fn field_fans(
@@ -925,6 +930,12 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
         Option<neuron_client::engine::light::ModelFog>,
     ) {
         self.cloud_fans.clone()
+    }
+    fn field_billboards(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> neuron_client::engine::BillboardFans {
+        self.field_billboards.clone()
     }
 }
 
@@ -953,7 +964,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     ) -> Vec<SceneFan> {
         let mut fans = self.effects.star_fans(camera);
         fans.extend(self.effects.exterior_fans(camera));
-        fans.extend(self.effects.billboard_fans.iter().cloned());
+        fans.extend(self.effects.band_fans.iter().cloned());
         fans
     }
     fn field_fans(
@@ -964,6 +975,12 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         Option<neuron_client::engine::light::ModelFog>,
     ) {
         self.effects.cloud_fans.clone()
+    }
+    fn field_billboards(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> neuron_client::engine::BillboardFans {
+        self.effects.field_billboards.clone()
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
@@ -1100,7 +1117,7 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         };
         let mut fans = effects.star_fans(camera);
         fans.extend(effects.exterior_fans(camera));
-        fans.extend(effects.billboard_fans.iter().cloned());
+        fans.extend(effects.band_fans.iter().cloned());
         fans
     }
     fn field_fans(
@@ -1113,6 +1130,15 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         match self {
             Frame::Free(effects) => effects.cloud_fans.clone(),
             Frame::Objects(space) => space.effects.cloud_fans.clone(),
+        }
+    }
+    fn field_billboards(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> neuron_client::engine::BillboardFans {
+        match self {
+            Frame::Free(effects) => effects.field_billboards.clone(),
+            Frame::Objects(space) => space.effects.field_billboards.clone(),
         }
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
