@@ -573,6 +573,31 @@ On a branch the trial runs the subset of port runs `OUTPOST_PORT_RUNS` names
 port-o1c (the convoy's lane cut and the ambush); port-o1b and port-o1d, the long
 ones, run on main and on a manual run only.
 
+From 2026-12-21 (the owner's go-ahead) the C++ runs no longer run in one job. The
+step took 81 of its 85 minutes in main's run
+[50476327359](https://github.com/Zwaliebaba/Outpost.Frontier/actions/runs/50476327359)
+whenever CppSource changed. The job `cpp-build` builds and caches the reference
+solution. The job `cpp-runs` runs the one oracle script in four groups on their own
+runners, each cached on its own key:
+
+| Group | Its runs | About |
+| --- | --- | --- |
+| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, k1, c1 | 21 min |
+| 2 | o1, la1, o1b, o1c, o1d | 33 min |
+| 3 | m01a to m13, mp1 | 29 min |
+| 4 | sn1, mv1, bk1 | 21 min |
+
+A group first runs again, in the script's order, the earlier runs whose user folders
+its own runs start from (groups 2 to 4: w to j1, and nb1 for groups 3 and 4), into a
+folder that is not kept. A recipe used only by a run outside the group is skipped. A
+port run still starts from its own C++ run's `user-start`. The job `client` (the
+port's client and the stage) joins the groups' outputs. The port's data tests, which
+took 14 minutes before the shards could start, run in their own job `client-data`
+beside the shards. The port runs go over six shards, balanced by the seconds of that
+main run. The same change removed runs b, c and d (run 6 above answered their
+question), l2, ng1t (PT9, fixed) and o2 and o3 with port-o2 and port-o3 (PT2,
+closed by the owner).
+
 ### Owner check (decision O53 (5))
 
 On 2026-11-26 the owner's machine repeated run 6's seven runs (w, a, b, c, d
