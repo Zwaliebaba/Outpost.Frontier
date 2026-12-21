@@ -580,18 +580,22 @@ whenever CppSource changed. The job `cpp-build` builds and caches the reference
 solution. The job `cpp-runs` runs the one oracle script in four groups on their own
 runners, each cached on its own key:
 
-| Group | Its runs | About |
+| Group | Its runs | Trial run 50744156884 |
 | --- | --- | --- |
-| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, k1, c1 | 21 min |
-| 2 | o1, la1, o1b, o1c, o1d | 33 min |
-| 3 | m01a to m13, mp1 | 29 min |
+| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, k1, c1 | 22 min |
+| 2 | o1, la1, o1b, o1c, o1d | 34 min |
+| 3 | m01a to m13, mp1 | 30 min |
 | 4 | sn1, mv1, bk1 | 21 min |
 
 A group first runs again, in the script's order, the earlier runs whose user folders
 its own runs start from (groups 2 to 4: w to j1, and nb1 for groups 3 and 4), into a
 folder that is not kept. A recipe used only by a run outside the group is skipped. A
 port run still starts from its own C++ run's `user-start`. The job `client` (the
-port's client and the stage) joins the groups' outputs. The port's data tests, which
+port's client and the stage) joins the groups' outputs. Each group's output travels
+as a tar, because an artifact does not keep the files' times and the tests that take a
+run's newest save go by them (v1 has `AutoSave.fl` without a ship and `Restart.fl` with
+one); `client-data` unpacks the tars over its copy of `client-oracle-runs` for the same
+reason. The port's data tests, which
 took 14 minutes before the shards could start, run in their own job `client-data`
 beside the shards. The port runs go over six shards, balanced by the seconds of that
 main run. The same change removed runs b, c and d (run 6 above answered their

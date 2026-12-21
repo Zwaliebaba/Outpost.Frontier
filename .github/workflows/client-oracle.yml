@@ -773,12 +773,25 @@ jobs:
         with:
           key: ${{ steps.cpp-runs.outputs.cache-primary-key }}
           path: ${{ runner.temp }}/oracle-out
+      - name: Pack the group's runs
+        # In a tar, which keeps the files' times: an artifact does not, and the tests that take
+        # a run's newest save (bar_vendors_data among them) go by them. Windows' own tar, not
+        # Git's.
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\oracle-out"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -cf "$env:RUNNER_TEMP\client-oracle-cpp-$env:ORACLE_GROUP.tar" -C $out .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        env:
+          ORACLE_GROUP: ${{ matrix.group }}
       - name: Upload the group's runs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: client-oracle-cpp-${{ matrix.group }}
-          path: ${{ runner.temp }}/oracle-out
+          path: ${{ runner.temp }}/client-oracle-cpp-${{ matrix.group }}.tar
           retention-days: 1
           if-no-files-found: warn
 
@@ -846,13 +859,18 @@ jobs:
         with:
           pattern: client-oracle-cpp-*
           merge-multiple: true
-          path: ${{ runner.temp }}/oracle-out
-      - name: Join the groups' exit lists
+          path: ${{ runner.temp }}/cpp-tars
+      - name: Join the groups' runs and exit lists
         # The summary's table (the compare job) reads exit.csv, in the groups' order.
         shell: pwsh
         run: |
           $root = "$env:RUNNER_TEMP\oracle-out"
           New-Item -ItemType Directory -Force $root | Out-Null
+          foreach ($tar in Get-ChildItem "$env:RUNNER_TEMP\cpp-tars" -Filter '*.tar') {
+            & "$env:SystemRoot\System32\tar.exe" -xf $tar.FullName -C $root
+            if ($LASTEXITCODE -ne 0) { Write-Host "$($tar.Name): tar exit code $LASTEXITCODE"; exit 1 }
+            Write-Host "$($tar.Name): unpacked"
+          }
           @(1..4 | ForEach-Object { Get-Content "$root\exit-$_.csv" -ErrorAction SilentlyContinue }) | Set-Content "$root\exit.csv"
           Get-Content "$root\exit.csv" | Write-Host
 
@@ -1042,6 +1060,23 @@ jobs:
         with:
           name: client-oracle-runs
           path: ${{ runner.temp }}/oracle-out
+      - name: Download the C++ runs with their times
+        uses: actions/download-artifact@v4
+        with:
+          pattern: client-oracle-cpp-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/cpp-tars
+      - name: Unpack the C++ runs over the artifact's copy
+        # The groups' tars keep the files' times, which the artifact above lost: the tests
+        # that take a run's newest save go by them (bar_vendors_data on v1's AutoSave.fl and
+        # Restart.fl).
+        shell: pwsh
+        run: |
+          foreach ($tar in Get-ChildItem "$env:RUNNER_TEMP\cpp-tars" -Filter '*.tar') {
+            & "$env:SystemRoot\System32\tar.exe" -xf $tar.FullName -C "$env:RUNNER_TEMP\oracle-out"
+            if ($LASTEXITCODE -ne 0) { Write-Host "$($tar.Name): tar exit code $LASTEXITCODE"; exit 1 }
+            Write-Host "$($tar.Name): unpacked"
+          }
       - name: Prepare Rust
         run: rustup toolchain install
       - name: Cache the Rust build
