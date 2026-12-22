@@ -721,9 +721,10 @@ fn the_wait_for_a_silent_server_shows_its_window_and_can_be_cancelled() {
 
 #[test]
 fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
-    let remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "");
+    let identity = ServerIdentity::generate().unwrap();
+    let remote = Remote::start(any_port(), identity.clone(), "");
     let address = remote.host.borrow().local_address();
-    run("certificate", remote, |game, _| {
+    run("certificate", remote, |game, paths| {
         to_the_server_page(game);
         game.choose_server();
         // Another server at the address once the status is known; the first
@@ -742,6 +743,13 @@ fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
         game.click(server_select::CMD_CONNECT);
         let warning = game.dismiss_error("warning");
         assert_eq!(warning, game_app::remote::CERTIFICATE_CHANGED);
+        // The first certificate stays the one the client accepts, and the
+        // new server heard of no player.
+        let book = fs::read_to_string(paths.file("servers.toml")).unwrap();
+        assert!(book.contains(&identity.fingerprint().to_string()), "{book}");
+        let remote = game.remote.as_ref().unwrap();
+        assert_eq!(remote.host.borrow().connection_count(), 0);
+        assert_eq!(remote.left, 0, "nobody was admitted");
         assert!(game.on_server_page());
         assert!(game.remote.as_ref().unwrap().logins.is_empty());
     });
