@@ -97,13 +97,12 @@ pub struct SpaceEffects {
     /// The dust of the rings the camera is in this frame (D1730), drawn
     /// outside every nebula between the near models and the fields.
     pub ring_dust: Vec<SceneFan>,
-    /// The asteroid billboards' rocks this frame (D1724,
-    /// [`crate::environment::billboard_draw`]), drawn after the models,
-    /// tested against their depth, in their opaque and blended passes.
-    pub field_billboards: neuron_client::engine::BillboardFans,
-    /// The asteroid fields' cubes this frame (D1724,
-    /// [`crate::environment::cube_field`]), drawn after the billboards.
-    pub field_cubes: Vec<neuron_client::engine::field_mesh::FieldCubes>,
+    /// The asteroid fields this frame (D1724), one entry per client field
+    /// in the system file's order: its billboards' rocks
+    /// ([`crate::environment::billboard_draw`]), its cubes
+    /// ([`crate::environment::cube_field`]) and its dynamic asteroids, each
+    /// field drawn whole before the next.
+    pub asteroid_fields: Vec<neuron_client::engine::field_mesh::AsteroidFieldDraw>,
     /// The model of the exclusion zone's shell the camera is in this frame
     /// ([`crate::space_scene::SpaceScene::place_shell`]).
     pub exclusion_shell: Option<usize>,
@@ -494,8 +493,7 @@ impl Default for SpaceEffects {
             ring_pieces: Vec::new(),
             ring_dust: Vec::new(),
             exclusion_shell: None,
-            field_billboards: neuron_client::engine::BillboardFans::default(),
-            field_cubes: Vec::new(),
+            asteroid_fields: Vec::new(),
             cloud_fans: (Vec::new(), None),
             billboard_notes: None,
             band_notes: None,
@@ -1063,17 +1061,11 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     ) {
         self.cloud_fans.clone()
     }
-    fn field_billboards(
+    fn asteroid_fields(
         &mut self,
         _camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> neuron_client::engine::BillboardFans {
-        self.field_billboards.clone()
-    }
-    fn field_cubes(
-        &mut self,
-        _camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<neuron_client::engine::field_mesh::FieldCubes> {
-        self.field_cubes.clone()
+    ) -> Vec<neuron_client::engine::field_mesh::AsteroidFieldDraw> {
+        self.asteroid_fields.clone()
     }
 }
 
@@ -1121,17 +1113,11 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     ) {
         self.effects.cloud_fans.clone()
     }
-    fn field_billboards(
+    fn asteroid_fields(
         &mut self,
         _camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> neuron_client::engine::BillboardFans {
-        self.effects.field_billboards.clone()
-    }
-    fn field_cubes(
-        &mut self,
-        _camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<neuron_client::engine::field_mesh::FieldCubes> {
-        self.effects.field_cubes.clone()
+    ) -> Vec<neuron_client::engine::field_mesh::AsteroidFieldDraw> {
+        self.effects.asteroid_fields.clone()
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         // `SpaceObjDrawPass`'s jump arm: the tunnel before the effects.
@@ -1330,22 +1316,13 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
             Frame::Objects(space) => space.effects.cloud_fans.clone(),
         }
     }
-    fn field_billboards(
+    fn asteroid_fields(
         &mut self,
         _camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> neuron_client::engine::BillboardFans {
+    ) -> Vec<neuron_client::engine::field_mesh::AsteroidFieldDraw> {
         match self {
-            Frame::Free(effects) => effects.field_billboards.clone(),
-            Frame::Objects(space) => space.effects.field_billboards.clone(),
-        }
-    }
-    fn field_cubes(
-        &mut self,
-        _camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<neuron_client::engine::field_mesh::FieldCubes> {
-        match self {
-            Frame::Free(effects) => effects.field_cubes.clone(),
-            Frame::Objects(space) => space.effects.field_cubes.clone(),
+            Frame::Free(effects) => effects.asteroid_fields.clone(),
+            Frame::Objects(space) => space.effects.asteroid_fields.clone(),
         }
     }
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {

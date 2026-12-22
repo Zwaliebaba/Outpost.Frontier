@@ -7531,14 +7531,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.effects.ring_pieces.clear();
                     app.effects.ring_dust.clear();
                     app.effects.exclusion_shell = None;
-                    app.effects.field_billboards = Default::default();
-                    app.effects.field_cubes.clear();
+                    app.effects.asteroid_fields.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
+                    space_state::load_field_meshes(fields, models);
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::ring_pieces(app, fields, models);
                     space_state::ring_dust(app, fields, models);
-                    space_state::field_cubes(app, fields, world, models, lighting, now);
+                    space_state::field_cubes(app, fields, world, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
