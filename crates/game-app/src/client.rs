@@ -2320,6 +2320,9 @@ pub enum ClientRequest {
         system: u32,
         player_system: u32,
     },
+    /// The navigation map's `IServer::RequestGroupPositions` with one zero
+    /// word.
+    NavMapGroupPositions,
     /// The inventory's trade-route button: `NN_CommodityByBase` made with
     /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
     /// the universe's bases, their markets and the player's visit map).
@@ -3053,6 +3056,13 @@ impl RequestParts<'_> {
                         crate::best_path::best_path_request(spawn, from, player_system, to, system);
                     link.send(ToServer::Common(CommonMessage::RequestBestPath(
                         game_sim::protocol::common::RequestBestPath { data },
+                    )));
+                }
+            }
+            ClientRequest::NavMapGroupPositions => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Common(CommonMessage::RequestGroupPositions(
+                        game_sim::protocol::common::RequestGroupPositions { data: vec![0; 4] },
                     )));
                 }
             }

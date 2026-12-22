@@ -281,6 +281,10 @@ pub(super) struct MapState {
     /// `bPathChanged`: a best-path marker was made or moved since the
     /// window last looked (`RefreshMissionZones` follows).
     pub path_changed: bool,
+    /// `GroupMarkerMesh`, loaded at its first draw.
+    group_marker: Option<Box<dyn ControlMesh>>,
+    /// The members of the player's group in the open system.
+    pub group: Vec<super::GroupMember>,
     /// `MapZones`: the open system's zones the map draws (indices into
     /// [`NavMapInput::zones`]), in `BuildMapZones`' order.
     pub map_zones: Vec<usize>,
@@ -342,6 +346,8 @@ impl Default for MapState {
             zone_shade: None,
             route_input: routes::RouteInput::default(),
             path_changed: false,
+            group_marker: None,
+            group: Vec::new(),
             shade: shading::ShadeCache::default(),
             terrain: terrain::TerrainCache::default(),
             map_zones: Vec::new(),
@@ -1098,7 +1104,7 @@ impl MapState {
     /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. In a
     /// system the zones' shading, the terrain patches and the trade lanes
     /// come between the map and the markers, and the route lines after
-    /// them in both views. The legend and the group markers are the
+    /// them in both views; the group's markers come last. The legend is the
     /// follow-ups'.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -1137,6 +1143,9 @@ impl MapState {
             self.draw_route_lines(ui, host, view_mode, drawn_once);
             if host.game_option(OPT_MAP_MARKERS) != 0 {
                 self.draw_items(host, view_mode, transition, drawn_once, target_id);
+            }
+            if view_mode != 0 {
+                self.draw_group(ui, host, transition);
             }
         } else if let Some(mesh) = self.zoomed.as_deref_mut() {
             let saved = mesh.transform();
@@ -1249,6 +1258,7 @@ impl MapState {
 }
 
 mod cursor;
+mod group;
 mod labels;
 mod lanes;
 pub mod routes;

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::{ClientLink, ClientReceiver};
 use game_app::session::{Session, tick_local_server};
-use game_app::space_frame::{FrameHits, simulate};
+use game_app::space_frame::{FrameHits, LocalPlayer, simulate};
 use game_logic::events::ControllerMessage;
 use game_logic::startup::LocalStartupInfo;
 use game_logic::{ship as server_ship, world as server_world};
@@ -116,7 +116,10 @@ fn the_players_launch_ends_on_the_server() {
             session.world(),
             &link.receiver.objects,
             he01,
-            PLAYER,
+            LocalPlayer {
+                connection: PLAYER,
+                ..LocalPlayer::default()
+            },
             FRAME,
             &mut hits,
         );

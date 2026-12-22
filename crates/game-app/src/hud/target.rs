@@ -28,8 +28,7 @@
 //! ([`view_camera`]), and the update's clear of a cloaked target or one
 //! beyond 10 km. Still to come (divergence D1125): the target view's 3D
 //! draw itself (the wire sphere, the part cache, the scan sweep and the
-//! sub-target's bracket) and with it the rank line's text; other players'
-//! display names are D2004's, multiplayer's group and trades P6.1's.
+//! sub-target's bracket) and with it the rank line's text.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, create_button_control, create_static_control,
