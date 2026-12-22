@@ -18,8 +18,6 @@ use std::collections::BTreeMap;
 use neuron_client::engine::AnimationsId;
 use neuron_core::id::create_id;
 
-use crate::engine_instance::InstanceEngine;
-
 /// `kCharacterInfoCpp`.
 const CHARACTER_INFO: &str = "Client\\gf\\CharacterInfo.cpp";
 
@@ -33,6 +31,9 @@ struct CharacterScript {
     /// `RefCount`.
     refs: u32,
 }
+
+/// `OpenScript`'s answer: the script and its animations' names.
+pub type OpenedAnimations = (AnimationsId, Vec<Vec<u8>>);
 
 /// `FCharacterInfoDb`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,7 +54,12 @@ impl CharacterInfoDb {
     /// `Load`: every file of `files` (the costumes' `[Animations] anim`)
     /// once, its animations added by name (`AddScript`: a name already
     /// known keeps its first file); a file that does not open is reported.
-    pub fn load(&mut self, files: &[Vec<u8>], engine: &mut dyn InstanceEngine) {
+    /// `open` is `OpenScript`: a file's script and its animations' names.
+    pub fn load(
+        &mut self,
+        files: &[Vec<u8>],
+        open: &mut dyn FnMut(&[u8]) -> Option<OpenedAnimations>,
+    ) {
         self.loaded = true;
         let mut seen: Vec<&[u8]> = Vec::new();
         for file in files {
@@ -61,7 +67,7 @@ impl CharacterInfoDb {
                 continue;
             }
             seen.push(file);
-            let Some((animations, names)) = engine.load_character_animations(file) else {
+            let Some((animations, names)) = open(file) else {
                 neuron_core::diag::dump(
                     neuron_core::diag::DumpFlags::WARNING,
                     &format!(

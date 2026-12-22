@@ -1012,7 +1012,11 @@ impl<B: Backend + 'static> Engine<B> {
                             .enumerate()
                             .filter(|(_, c)| {
                                 c.lods.is_some()
-                                    && !self.deform_host.ui_bodies.contains(&c.body.index())
+                                    && !self
+                                        .deform_host
+                                        .borrow()
+                                        .ui_bodies
+                                        .contains(&c.body.index())
                             })
                             .map(|(j, c)| (c.layer, c.order, RoomEntry::Character(j))),
                     )
@@ -1070,7 +1074,7 @@ impl<B: Backend + 'static> Engine<B> {
                                     services.stack,
                                     Some(&mut *services.manager),
                                     None,
-                                    &mut self.deform_host,
+                                    &mut *self.deform_host.borrow_mut(),
                                 );
                                 report.deformables += 1;
                                 if rank >= 3 {
@@ -1257,7 +1261,7 @@ impl<B: Backend + 'static> Engine<B> {
                 continue;
             };
             // A body an interface control draws is left to it.
-            if listed.is_some() || self.deform_host.ui_bodies.contains(&index) {
+            if listed.is_some() || self.deform_host.borrow().ui_bodies.contains(&index) {
                 continue;
             }
             let RenderSide { stack, manager } = &mut *side;
@@ -1270,7 +1274,7 @@ impl<B: Backend + 'static> Engine<B> {
                 stack,
                 Some(manager),
                 None,
-                &mut self.deform_host,
+                &mut *self.deform_host.borrow_mut(),
             );
             report.deformables += 1;
             if rank >= 3 {
@@ -1357,6 +1361,7 @@ impl<B: Backend + 'static> Engine<B> {
         if let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) {
             let RenderSide { stack, manager } = &mut *side;
             let camera = ui.camera;
+            let mut deform_host = self.deform_host.borrow_mut();
             let mut host = UiHost::new(
                 stack,
                 manager,
@@ -1372,7 +1377,7 @@ impl<B: Backend + 'static> Engine<B> {
                     deform: Some(super::ui_host::UiDeform {
                         deformables: &self.deformables,
                         module: &mut self.deform,
-                        host: &mut self.deform_host,
+                        host: &mut deform_host,
                     }),
                 },
             );

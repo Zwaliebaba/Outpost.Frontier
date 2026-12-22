@@ -27,7 +27,6 @@ use neuron_core::scene::{Animation, InstanceId};
 use crate::render::deformable::instance::ListPayload;
 use crate::render::deformable::{AimDesc, DeformInstance, DeformServices};
 use crate::render::ff::device::Backend;
-use crate::render::stack::StackDeform;
 
 use super::{
     AnimationsId, DeformableEvent, DeformableId, Engine, EngineError, lossy, sink_token,
@@ -98,14 +97,7 @@ impl<B: Backend + 'static> Engine<B> {
         id: DeformableId,
         f: impl FnOnce(&mut DeformInstance, &mut dyn DeformServices) -> R,
     ) -> Option<R> {
-        let mut models = self.deformables.borrow_mut();
-        let instance = models.get_mut(id.0)?.as_mut()?;
-        let mut side = self.render.borrow_mut();
-        self.deform_host.set_current(Some(id.0));
-        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-        let out = f(instance, &mut services);
-        self.deform_host.set_current(None);
-        Some(out)
+        self.instances().bodies().with_model(id, f)
     }
 
     fn script_and_name(
@@ -114,12 +106,13 @@ impl<B: Backend + 'static> Engine<B> {
         name: &[u8],
     ) -> Result<(u32, u32), EngineError> {
         let script = u32::try_from(animations.0).unwrap_or(0);
-        if self.deform_host.script(script).is_none() {
+        let mut host = self.deform_host.borrow_mut();
+        if host.script(script).is_none() {
             return Err(EngineError::Animation(
                 "no such animation script".to_owned(),
             ));
         }
-        Ok((script, self.deform_host.names.intern(name)))
+        Ok((script, host.names.intern(name)))
     }
 
     /// `IDeformable::Play` (`PlayInstanceAnim`): the animation `name` of
@@ -243,12 +236,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// `IAnimation2::RegisterHandle` (`on`) or `HasAnyHandle` of a part: it
     /// is blocked against aims, or no longer.
     pub fn block_animation_part(&mut self, part: InstanceId, on: bool) {
-        let mut animation = self.animation.borrow_mut();
-        if on {
-            animation.register_handle(part.index());
-        } else {
-            animation.has_any_handle(part.index());
-        }
+        self.instances().block_animation_part(part, on);
     }
 
     /// `IDeformable::StartAim`: an aim event on the model's chain from
@@ -265,12 +253,7 @@ impl<B: Backend + 'static> Engine<B> {
         desc: &AimDesc,
         play_extra: u32,
     ) -> Result<u32, EngineError> {
-        let node = self
-            .with_model(id, |instance, services| {
-                instance.start_aim(desc, play_extra, services)
-            })
-            .ok_or_else(|| EngineError::Animation("no such deformable model".to_owned()))?;
-        u32::try_from(node).map_err(|_| EngineError::Animation("the aim did not start".to_owned()))
+        self.instances().start_deformable_aim(id, desc, play_extra)
     }
 
     /// The targets of an aim event (the floats the reference's aim
@@ -328,7 +311,7 @@ impl<B: Backend + 'static> Engine<B> {
             &self.scene,
             &self.animation,
             &self.deformables,
-            &mut self.deform_host.names,
+            &mut self.deform_host.borrow_mut().names,
             &mut self.deformable_events,
             id.0,
             dt,
@@ -354,14 +337,14 @@ impl<B: Backend + 'static> Engine<B> {
                 .get(index)
                 .and_then(Option::as_ref)
                 .is_some_and(|i| !i.list.is_empty());
-            if !listed || self.deform_host.characters.contains(&index) {
+            if !listed || self.deform_host.borrow().characters.contains(&index) {
                 continue;
             }
             walk_deformable(
                 &self.scene,
                 &self.animation,
                 &self.deformables,
-                &mut self.deform_host.names,
+                &mut self.deform_host.borrow_mut().names,
                 &mut self.deformable_events,
                 index,
                 dt,

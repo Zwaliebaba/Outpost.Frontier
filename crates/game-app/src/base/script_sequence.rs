@@ -36,6 +36,7 @@ use neuron_core::hash::{c_str, eq_ignore_case};
 use neuron_core::num::trunc_to_i32;
 use neuron_core::rng::CrtRand;
 
+use super::body_calls::SharedBodies;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
 };
@@ -43,10 +44,9 @@ use super::room_camera::CameraDone;
 use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, LoadoutInputs, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptLight, ScriptPsys, ScriptSound, SharedBlocks, SharedComponent, SharedDeforms, SharedPool,
-    SharedSoundEvents, SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
-    release_aim_blocks,
+    Component, ComponentKind, Compound, Controls, Deformable, Frame, ScriptArch, ScriptLight,
+    ScriptPsys, ScriptSound, SharedComponent, SharedPool, SharedSoundEvents, SharedSounds,
+    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -220,7 +220,7 @@ fn resolve_character(
     room: Option<u32>,
     characters: &SharedSequenceCharacters,
     leftovers: &SharedLeftovers,
-    (deforms, blocks): (&SharedDeforms, &SharedBlocks),
+    bodies: &SharedBodies,
     bind_mode: i32,
     keep_own: bool,
     template: &[u8],
@@ -235,17 +235,13 @@ fn resolve_character(
             ch.light_group = 0;
             ch.layer = 0;
             ch.render_mode = 0;
-            if let Some(body) = ch.lod.body {
-                release_aim_blocks(blocks, body);
-            }
         }
-        let mark = deforms.borrow().len();
         let trace_mark = crate::oracle::trace::mark();
         if let Some(id) = c.borrow_mut().take_over_for_script(keep_own) {
+            bodies.retire(id);
             leftovers.borrow_mut().doomed.push(Doomed {
                 id,
                 character: c.clone(),
-                mark,
                 trace_mark,
             });
         }
@@ -668,15 +664,14 @@ pub struct SpawnNote {
 /// reference destroys inside the take, before the character is taken:
 /// its DEFORMABLE's `Stop` resets the character (`ResetScriptState`)
 /// and stops its motions first. The manager destroys it after the step,
-/// so it puts those effects back in that order: the stops at `mark` in
-/// the deform queue, its `gfseq` stop record at `trace_mark` in the
-/// oracle's trace, and the take's state over the reset's.
+/// so the take stops those motions itself ([`super::body_calls::BodyCalls::retire`]), and the
+/// late teardown puts its other effects back in that order: its `gfseq`
+/// stop record at `trace_mark` in the oracle's trace, and the take's state
+/// over the reset's.
 #[derive(Debug)]
 pub struct Doomed {
     pub id: SequenceId,
     pub character: SharedCharacter,
-    /// The deform queue's length at the take.
-    pub mark: usize,
     /// The oracle trace's place at the take (`trace::mark`).
     pub trace_mark: u64,
 }
@@ -713,8 +708,9 @@ struct SpawnCx<'b, 'a> {
     sounds: &'b SharedSounds,
     characters: &'b SharedSequenceCharacters,
     leftovers: &'b SharedLeftovers,
-    deforms: &'b SharedDeforms,
-    blocks: &'b SharedBlocks,
+    bodies: &'b SharedBodies,
+    /// The sequence the script belongs to.
+    sequence: SequenceId,
     room_props: &'b SharedRoomProps,
     psys: &'b super::scene_components::SharedPsys,
 }
@@ -1269,7 +1265,7 @@ impl GfScript {
                         sc.room,
                         sc.characters,
                         sc.leftovers,
-                        (sc.deforms, sc.blocks),
+                        sc.bodies,
                         self.bind_mode,
                         self.field_55,
                         snap.template_name.unwrap_or_default(),
@@ -1312,9 +1308,8 @@ impl GfScript {
                             name.clone(),
                             self.field_55,
                             self.scene.clone(),
-                            sc.deforms.clone(),
-                            sc.blocks.clone(),
-                            (sc.room, &file),
+                            sc.bodies.clone(),
+                            (Some(sc.sequence), sc.room, &file),
                         );
                         if actor.as_deref() == Some(b"player") {
                             let frame = deformable
@@ -2014,10 +2009,8 @@ pub struct ScriptSequence {
     pub characters: SharedSequenceCharacters,
     /// The manager's leftovers.
     leftovers: SharedLeftovers,
-    /// The manager's deformable commands.
-    deforms: SharedDeforms,
-    /// The parts the characters' motions and aims block.
-    blocks: SharedBlocks,
+    /// The manager's body calls.
+    bodies: SharedBodies,
     /// The manager's props for the rooms.
     room_props: SharedRoomProps,
     psys: super::scene_components::SharedPsys,
@@ -2036,8 +2029,7 @@ impl ScriptSequence {
             sounds: SharedSounds::default(),
             characters: SharedSequenceCharacters::default(),
             leftovers: SharedLeftovers::default(),
-            deforms: SharedDeforms::default(),
-            blocks: SharedBlocks::default(),
+            bodies: SharedBodies::default(),
             room_props: SharedRoomProps::default(),
             psys: super::scene_components::SharedPsys::default(),
             id,
@@ -2230,8 +2222,8 @@ impl ScriptSequence {
                 sounds: &self.sounds,
                 characters: &self.characters,
                 leftovers: &self.leftovers,
-                deforms: &self.deforms,
-                blocks: &self.blocks,
+                bodies: &self.bodies,
+                sequence: self.id,
                 room_props: &self.room_props,
                 psys: &self.psys,
             };
@@ -2536,25 +2528,8 @@ impl ScriptSequence {
         {
             let mut c = save.character.borrow_mut();
             if let Some(body) = c.lod.body {
-                let mut deforms = self.deforms.borrow_mut();
-                deforms.push(DeformCommand {
-                    body,
-                    pos: Some(save.frame.pos),
-                    orient: Some(save.frame.orient),
-                    height: None,
-                    motion: None,
-                    source: None,
-                });
-                deforms.push(DeformCommand {
-                    body,
-                    pos: None,
-                    orient: None,
-                    height: Some(save.height),
-                    motion: None,
-                    source: Some(Rc::new(super::scene_components::PoseSource::Restore {
-                        pos: save.frame.pos,
-                    })),
-                });
+                self.bodies
+                    .restore(body, save.frame.pos, save.frame.orient, save.height);
             }
             c.height = save.height;
         }
@@ -2634,7 +2609,7 @@ impl ScriptSequence {
 
 /// A sequence's handle in the manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SequenceId(u32);
+pub struct SequenceId(pub(super) u32);
 
 /// The script manager (`FGfScriptManager`): its sequences in order.
 #[derive(Default)]
@@ -2648,10 +2623,8 @@ pub struct ScriptManager {
     pub sounds: SharedSounds,
     /// The scripts' leftovers.
     leftovers: SharedLeftovers,
-    /// The scripts' deformable commands, for the host.
-    pub deforms: SharedDeforms,
-    /// The parts the characters' motions and aims block.
-    blocks: SharedBlocks,
+    /// The scripts' calls on their characters' bodies.
+    pub bodies: SharedBodies,
     /// The props the scripts gave to their rooms, for the host.
     pub room_props: SharedRoomProps,
     /// The scripts' particle systems' commands, for the client.
@@ -2668,8 +2641,7 @@ impl ScriptManager {
             ScriptSequence::new(id, room, findable, self.pool.clone(), self.created.clone());
         sequence.sounds = self.sounds.clone();
         sequence.leftovers = self.leftovers.clone();
-        sequence.deforms = self.deforms.clone();
-        sequence.blocks = self.blocks.clone();
+        sequence.bodies = self.bodies.clone();
         sequence.room_props = self.room_props.clone();
         sequence.psys = self.psys.clone();
         self.sequences.push((id, sequence));
@@ -2795,9 +2767,8 @@ impl ScriptManager {
     }
 
     /// The own scripts the take-overs let go, destroyed as the reference
-    /// destroys them inside the take (`Doomed`): each one's deform
-    /// commands (its DEFORMABLE's motion stops) moved back to the take's
-    /// place in the queue, the light group, layer, render mode and ambient
+    /// destroys them inside the take (`Doomed`), which has stopped what
+    /// they played: the light group, layer, render mode and ambient
     /// source the character had before the teardown (what the taking script
     /// set) kept, its `gfseq` stop record moved back to the take's place in the
     /// oracle's trace, and the take's state put over the reset's (no
@@ -2819,7 +2790,6 @@ impl ScriptManager {
                     c.ambient_source.clone(),
                 )
             };
-            let before = self.deforms.borrow().len();
             let traced = crate::oracle::trace::mark();
             let (_, mut sequence) = self.sequences.remove(p);
             sequence.release(host);
@@ -2827,18 +2797,7 @@ impl ScriptManager {
             let trace_mark = doomed[n].trace_mark.min(traced);
             crate::oracle::trace::move_since(traced, trace_mark);
             let trace_moved = crate::oracle::trace::mark() - traced;
-            let mark = doomed[n].mark.min(before);
-            let moved = {
-                let mut queue = self.deforms.borrow_mut();
-                let stops: Vec<_> = queue.drain(before..).collect();
-                let count = stops.len();
-                queue.splice(mark..mark, stops);
-                count
-            };
             for later in &mut doomed[n + 1..] {
-                if later.mark >= mark {
-                    later.mark += moved;
-                }
                 if later.trace_mark >= trace_mark {
                     later.trace_mark += trace_moved;
                 }
@@ -3247,9 +3206,8 @@ mod tests {
             None,
             false,
             None,
-            SharedDeforms::default(),
-            SharedBlocks::default(),
-            (Some(1), b"own.thn"),
+            SharedBodies::default(),
+            (None, Some(1), b"own.thn"),
         );
         let mut script = GfScript::new();
         script.spawned = vec![Some(Rc::new(RefCell::new(Component {
@@ -3308,7 +3266,6 @@ mod tests {
         manager.leftovers.borrow_mut().doomed.push(Doomed {
             id,
             character: character.clone(),
-            mark: 0,
             trace_mark: 0,
         });
         manager.reap(&mut Log::default());

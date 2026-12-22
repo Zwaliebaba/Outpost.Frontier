@@ -29,6 +29,7 @@ use neuron_client::scene_script::ScriptModule;
 use neuron_client::ui::tree::{NodeId, Property, Ui};
 use neuron_core::rng::CrtRand;
 
+use super::body_calls::PoseSource;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter, set_own_script,
     start_own_script, update_character,
@@ -42,9 +43,7 @@ use super::room_data::{Frame, RoomData};
 use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{
-    CameraWrite, DeformCommand, MotionCommand, PoseSource, ScriptArch, SharedPool, SoundCommand,
-};
+use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
     runtime_player_ship, runtime_player_ship_summary,
@@ -171,14 +170,6 @@ pub struct ClientLocationHost<'a> {
     pub sequences: &'a mut ScriptManager,
     /// `G_SharedCharacterLod`: the body every pc character shares.
     pub shared_character: &'a mut CharacterLod,
-    /// `G_CharacterInfoDb`: the characters' animations.
-    pub character_info: &'a mut super::character_info::CharacterInfoDb,
-    /// The scripts' characters' motions playing: by the DEFORMABLE's slot,
-    /// the body and its playback (none when the animation did not start).
-    pub motions: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
-    /// Their aims, by the DEFORMABLE's aim slot: the body and the aim's
-    /// node, `None` for one that did not start.
-    pub aims: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -281,12 +272,6 @@ pub struct LocationParts {
     pub sequences: ScriptManager,
     /// `G_SharedCharacterLod`.
     pub shared_character: CharacterLod,
-    /// `G_CharacterInfoDb`.
-    pub character_info: super::character_info::CharacterInfoDb,
-    /// The scripts' characters' motions playing.
-    pub motions: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
-    /// Their aims.
-    pub aims: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
     /// The Gf ship's engine sounds' sources (`+0xa4`, `+0xa8`), by
@@ -340,9 +325,6 @@ impl LocationParts {
             script_sources: &mut self.script_sources,
             sequences: &mut self.sequences,
             shared_character: &mut self.shared_character,
-            character_info: &mut self.character_info,
-            motions: &mut self.motions,
-            aims: &mut self.aims,
             landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
@@ -944,7 +926,66 @@ impl ClientLocationHost<'_> {
         }
     }
 
-    fn apply_deform_commands(&mut self) {
+    /// The scripts' body calls go to the engine of this step, made at once
+    /// ([`super::body_calls::BodyCalls`]).
+    fn begin_body_calls(&mut self) {
+        // `FCharacterObject::Update` walks nothing with the OBJECTS or the
+        // CHARACTERS option off.
+        let walks = self.ui.as_deref_mut().is_none_or(|ui| {
+            ui.services.game_option(GAME_OPT_OBJECTS) != 0
+                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
+        });
+        self.sequences.bodies.begin(
+            self.engine.as_deref().and_then(|e| e.scene_handle()),
+            walks,
+            self.layout.is_some(),
+            self.game.map(|g| &g.costumes.animation_names[..]),
+        );
+    }
+
+    /// `OracleOnPlayerPose`: the body calls of a DEFORMABLE whose character
+    /// is its script room's player character (`RoomControlPlayerCharacter`,
+    /// so not while `Load` runs, before the room holds it), and a
+    /// sequence's restore.
+    fn write_pose_notes(&mut self) {
+        let notes = self.sequences.bodies.take_notes();
+        let Some((lines, frame)) = self.layout.as_mut() else {
+            return;
+        };
+        for n in notes {
+            let (script, actor): (&[u8], &[u8]) = match &*n.source {
+                PoseSource::Deformable {
+                    room,
+                    script,
+                    actor,
+                    character,
+                } => {
+                    let player = room.and_then(|r| self.runtimes.get(&r)).and_then(|r| {
+                        r.find_character(
+                            CharacterFind::Player,
+                            &mut game_sim::data::Reports::default(),
+                        )
+                    });
+                    if !player.is_some_and(|p| Rc::ptr_eq(&p, character)) {
+                        continue;
+                    }
+                    (script, actor)
+                }
+                PoseSource::Restore => (b"", b""),
+            };
+            lines.push(crate::oracle::room::player_pose_line(
+                *frame,
+                script,
+                actor,
+                n.call,
+                n.anim.as_deref(),
+                &n.value,
+                n.root,
+            ));
+        }
+    }
+
+    fn apply_room_changes(&mut self) {
         self.write_spawns();
         // `RoomControlAddProp`: the props the scripts gave to their rooms,
         // added after the room's own; one for a room out of the map (being
@@ -1011,153 +1052,11 @@ impl ClientLocationHost<'_> {
         {
             crate::neuronet::arrival_text::show_raw(ui, window, f32::from_bits(delay), ids);
         }
-        let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
-        // `FCharacterObject::Update` walks nothing with the OBJECTS or the
-        // CHARACTERS option off.
-        let walks = self.ui.as_deref_mut().is_none_or(|ui| {
-            ui.services.game_option(GAME_OPT_OBJECTS) != 0
-                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
-        });
+        self.write_pose_notes();
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
         };
-        let layout = &mut self.layout;
-        let runtimes = &*self.runtimes;
-        // `OracleOnPlayerPose`: a DEFORMABLE's write or motion start when
-        // its character is its script room's player character
-        // (`RoomControlPlayerCharacter`, so not while `Load` runs, before
-        // the room holds it), and a sequence's restore.
-        let mut player_pose = |engine: &mut dyn InstanceEngine,
-                               c: &DeformCommand,
-                               call: &str,
-                               anim: Option<&[u8]>,
-                               value: &[f32]| {
-            let Some((lines, frame)) = layout.as_mut() else {
-                return;
-            };
-            let (script, actor, call, value): (&[u8], &[u8], &str, &[f32]) =
-                match c.source.as_deref() {
-                    Some(PoseSource::Deformable {
-                        room,
-                        script,
-                        actor,
-                        character,
-                    }) => {
-                        let player = room.and_then(|r| runtimes.get(&r)).and_then(|r| {
-                            r.find_character(
-                                CharacterFind::Player,
-                                &mut game_sim::data::Reports::default(),
-                            )
-                        });
-                        if !player.is_some_and(|p| Rc::ptr_eq(&p, character)) {
-                            return;
-                        }
-                        (script, actor, call, value)
-                    }
-                    Some(PoseSource::Restore { pos }) => (b"", b"", "restore", pos),
-                    None => return,
-                };
-            let root = engine
-                .character_root(c.body)
-                .zip(engine.scene_handle())
-                .map(|(r, s)| {
-                    let p = s.instance_position(Some(r));
-                    let o = s.instance_orientation(Some(r)).m;
-                    (
-                        [p.x, p.y, p.z],
-                        [
-                            o[0][0], o[0][1], o[0][2], o[1][0], o[1][1], o[1][2], o[2][0], o[2][1],
-                            o[2][2],
-                        ],
-                    )
-                });
-            lines.push(crate::oracle::room::player_pose_line(
-                *frame, script, actor, call, anim, value, root,
-            ));
-        };
-        for c in commands {
-            match c.motion.clone() {
-                None => {
-                    engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
-                    match (c.pos, c.orient, c.height) {
-                        (Some(p), Some(_), _) => player_pose(engine, &c, "transform", None, &p),
-                        (Some(p), None, _) => player_pose(engine, &c, "pos", None, &p),
-                        (None, Some(o), _) => player_pose(engine, &c, "orient", None, &o),
-                        (None, None, Some(h)) => player_pose(engine, &c, "floor", None, &[h]),
-                        (None, None, None) => {}
-                    }
-                }
-                Some(MotionCommand::Start {
-                    slot,
-                    script,
-                    animation,
-                    play,
-                    locked,
-                }) => {
-                    if !self.character_info.is_loaded()
-                        && let Some(game) = self.game
-                    {
-                        self.character_info
-                            .load(&game.costumes.animation_names, &mut *engine);
-                    }
-                    let Some((animations, name)) = self.character_info.acquire(script) else {
-                        neuron_core::diag::dump(
-                            neuron_core::diag::DumpFlags::WARNING,
-                            &format!(
-                                "{}(331) : *** WARNING: Animation ({}) does not exist, skipping\n",
-                                super::scene_components::SCRIPT_DEFORMABLE,
-                                String::from_utf8_lossy(&animation)
-                            ),
-                        );
-                        continue;
-                    };
-                    let handle = engine.play_character_motion(c.body, animations, &name, &play);
-                    self.motions.insert(slot, (c.body, handle));
-                    player_pose(
-                        engine,
-                        &c,
-                        "motion",
-                        Some(&animation),
-                        &[play.time, play.twist],
-                    );
-                    if let Some(part) = locked {
-                        engine.block_part(part, true);
-                    }
-                }
-                Some(MotionCommand::Unlock { part }) => engine.block_part(part, false),
-                Some(MotionCommand::StartAim {
-                    slot,
-                    desc,
-                    transition,
-                }) => {
-                    let node = engine.start_character_aim(c.body, &desc, transition);
-                    self.aims.insert(slot, (c.body, node));
-                }
-                Some(MotionCommand::AimTargets { slot, pos, orient }) => {
-                    if let Some(&(body, Some(node))) = self.aims.get(&slot) {
-                        engine.set_character_aim(body, node, pos, orient);
-                    }
-                }
-                Some(MotionCommand::StopAim { slot }) => {
-                    if let Some((body, Some(node))) = self.aims.remove(&slot) {
-                        engine.stop_character_aim(body, node);
-                    }
-                }
-                Some(MotionCommand::Stop { slot, script }) => {
-                    if let Some((body, Some(handle))) = self.motions.remove(&slot) {
-                        engine.stop_character_motion(body, handle);
-                    }
-                    self.character_info.release(script);
-                }
-                Some(MotionCommand::Advance { seconds }) => {
-                    if walks {
-                        let _ = engine.walk_character(c.body, seconds);
-                    }
-                    player_pose(engine, &c, "advance", None, &[seconds]);
-                }
-            }
-        }
         for character in dead {
             character.borrow_mut().destroy(engine);
         }
@@ -1473,6 +1372,7 @@ impl ClientLocationHost<'_> {
     /// leave, `LeaveIntroBase`): every sequence stopped and deleted, then
     /// the writes, sounds and characters their release queued.
     pub fn destroy_all_sequences(&mut self) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -1490,7 +1390,7 @@ impl ClientLocationHost<'_> {
         self.sequences.destroy_all(&mut host);
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 
     /// The interface's window `name`, when there is one.
@@ -1633,6 +1533,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// mode the new character's `charobj` record and the `roomcharupd`
     /// record.
     fn update_room_character(&mut self, props: &CharacterProperties, rooms: &dyn RoomSource) {
+        self.begin_body_calls();
         let room = props.room_id;
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
@@ -1645,7 +1546,7 @@ impl LocationHost for ClientLocationHost<'_> {
         // script on before the room's slot holds it: its writes are made
         // while it is not yet the room's player character.
         if matches!(update, Some(CharacterUpdate::New { .. })) {
-            self.apply_deform_commands();
+            self.apply_room_changes();
         }
         self.runtimes.insert(room, runtime);
         if let Some(update) = update
@@ -1655,12 +1556,13 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
     /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
     /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`:
     /// the bar, laid out for the room (`OnLocationEntered`).
     fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb) {
+        self.begin_body_calls();
         let player_ship = self
             .runtimes
             .values()
@@ -1740,7 +1642,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             self.apply_camera_writes();
             self.apply_sound_commands();
-            self.apply_deform_commands();
+            self.apply_room_changes();
         }
         if let Some(ui) = self.ui.as_deref_mut()
             && let Some(bar) = nav_bar::ensure(ui)
@@ -1906,6 +1808,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// The scene sequences advanced; what they do to the rest of the
     /// client is not the host's yet (divergence D1705).
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -1946,12 +1849,13 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
     /// The boxes' answers through the same calls as the scripts' update:
     /// the boxes closed, the letterbox and the cursor, the responses kept
     /// for the server.
     fn poll_offer_dialogs(&mut self) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -1974,7 +1878,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
     /// `RoomControlDraw`'s room for the frames that follow: the frame's
     /// lights (`CollectRoomLights`), the room's fog (`GfFogApply`), and each
@@ -2410,7 +2314,7 @@ impl LocationHost for ClientLocationHost<'_> {
             setpoints,
             fade_duration,
             fades: Vec::new(),
-            deforms: self.sequences.deforms.clone(),
+            bodies: self.sequences.bodies.clone(),
         };
         let needs_repair = self.player_needs_repair;
         ui.with_widget(bar, (), |w, ui| {
@@ -2700,6 +2604,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
     }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource, dt: f64) {
+        self.begin_body_calls();
         let requested: Vec<u32> = self
             .runtimes
             .iter()
@@ -2815,14 +2720,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 // Then its body walked by the frame's time, in order with
                 // what the restarted script asked of it.
                 if options_on && let Some(body) = character.borrow().lod.body {
-                    self.sequences.deforms.borrow_mut().push(DeformCommand {
-                        body,
-                        pos: None,
-                        orient: None,
-                        height: None,
-                        motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
-                        source: None,
-                    });
+                    self.sequences.bodies.advance(body, dt as f32, None);
                 }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
                 // made spawned (a live one's `RestartCurrent` spawns
@@ -2849,7 +2747,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 }
 
@@ -2886,9 +2784,8 @@ struct NavCalls<'b> {
     fade_duration: f32,
     /// The bar's `SetFadeTarget` calls, in order, made after its step.
     fades: Vec<(f32, f32)>,
-    /// The script manager's pose writes, which `PlacePlayerAtSetpoint`
-    /// joins.
-    deforms: super::scene_components::SharedDeforms,
+    /// The body calls, which `PlacePlayerAtSetpoint` makes.
+    bodies: super::body_calls::SharedBodies,
 }
 
 /// A sequence a NavBar step started (D1721).
@@ -2947,9 +2844,8 @@ impl NavBarCalls for NavCalls<'_> {
         r.camera_move.snap(&mut r.camera, self.cameras, name)
     }
     /// The setpoint's frame to the player character's body
-    /// (`IDeformable::SetPosePos`, `SetPoseOri`, with the script
-    /// manager's pose writes after the step) and its height
-    /// (`SetFloat1C`) at once.
+    /// (`IDeformable::SetPosePos`, `SetPoseOri`) and its height
+    /// (`SetFloat1C`).
     fn place_player_at_setpoint(&mut self, name: &[u8]) {
         let Some(setpoint) = self.setpoints.iter().find(|p| {
             p.name.as_deref().is_some_and(|n| {
@@ -2968,16 +2864,13 @@ impl NavBarCalls for NavCalls<'_> {
         };
         let mut c = player.borrow_mut();
         if let Some(body) = c.lod.body {
-            self.deforms
-                .borrow_mut()
-                .push(super::scene_components::DeformCommand {
-                    body,
-                    pos: Some(setpoint.frame.pos),
-                    orient: Some(setpoint.frame.orient),
-                    height: None,
-                    motion: None,
-                    source: None,
-                });
+            self.bodies.set_pose(
+                body,
+                Some(setpoint.frame.pos),
+                Some(setpoint.frame.orient),
+                None,
+                None,
+            );
         }
         c.height = setpoint.frame.pos[1];
     }
@@ -3173,6 +3066,7 @@ impl ClientLocationHost<'_> {
         letterbox: bool,
         rooms: &dyn RoomSource,
     ) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -3226,7 +3120,7 @@ impl ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 
     /// `FObjectShip::PlayLaunchScript` on `room`: a sequence with the
@@ -3235,6 +3129,7 @@ impl ClientLocationHost<'_> {
     /// `+0x16` set, and `OnScriptStopped` (script state 1) at its stop;
     /// then what the start did applied, as after [`Self::play_nav_script`].
     fn play_launch_script(&mut self, room: u32, name: &[u8], rooms: &dyn RoomSource) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -3289,7 +3184,7 @@ impl ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 
     /// A clicked character's `StartCharacterBehaviorScript` on its room
@@ -3305,6 +3200,7 @@ impl ClientLocationHost<'_> {
         db: &LocationDb,
         rooms: &dyn RoomSource,
     ) {
+        self.begin_body_calls();
         // The start only reads the runtime (its characters are shared),
         // so a copy of it runs it while the scripts reach the rooms.
         let Some(runtime) = self.runtimes.get(&room).cloned() else {
@@ -3357,7 +3253,7 @@ impl ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 }
 
@@ -3491,7 +3387,7 @@ mod tests {
             setpoints: &[],
             fade_duration: 0.0,
             fades: Vec::new(),
-            deforms: crate::base::scene_components::SharedDeforms::default(),
+            bodies: crate::base::body_calls::SharedBodies::default(),
         };
         for (equipment, line) in [
             (

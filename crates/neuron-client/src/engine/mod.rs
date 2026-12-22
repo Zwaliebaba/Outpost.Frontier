@@ -41,6 +41,7 @@
 //! camera is any [`Camera`](crate::render::appearance::Camera);
 //! [`camera::ViewCamera`] is a perspective one.
 
+pub mod bodies;
 pub mod camera;
 pub mod deform_anim;
 mod effects;
@@ -127,8 +128,8 @@ pub use scene_fx::{
 };
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
-    SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
-    sink_token, typed_id, walk_deformable,
+    SharedAnimation, SharedDeformHost, SharedDeformables, SharedLinks, SharedScene, channel_key,
+    pull_bones, sink_token, typed_id, walk_deformable,
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
@@ -645,7 +646,7 @@ pub struct Engine<B: Backend + 'static> {
     /// The animation system.
     animation: SharedAnimation,
     deform: Deformable,
-    deform_host: SceneDeformHost,
+    deform_host: SharedDeformHost,
     /// What the deformable models' caller sinks received, oldest first.
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
@@ -940,12 +941,12 @@ impl<B: Backend + 'static> Engine<B> {
             ini.section(b"Deformable")
                 .and_then(|s| s.value(b"DeformRate")),
         );
-        let deform_host = SceneDeformHost::new(
+        let deform_host: SharedDeformHost = Rc::new(RefCell::new(SceneDeformHost::new(
             Rc::clone(&scene),
             Rc::clone(&links),
             Rc::clone(&animation),
             &deformables,
-        );
+        )));
         log(Stage::Deformable);
         let (plugins, faces) = render_plugins::<B>(&ini, &registry, &mut notices);
         let mut manager = RenderManager::new(plugins);
@@ -2477,12 +2478,13 @@ impl<B: Backend + 'static> Engine<B> {
         let index = self.deformables.borrow().len();
         let made = {
             let mut side = self.render.borrow_mut();
-            self.deform_host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
+            let mut host = self.deform_host.borrow_mut();
+            host.set_current(Some(index));
+            let mut services = StackDeform::new(&mut side.stack, &mut *host);
             self.deform
                 .create(&mut desc, 0, 0, &mut open, &mut services)
         };
-        self.deform_host.set_current(None);
+        self.deform_host.borrow_mut().set_current(None);
         self.links.borrow_mut().take_made();
         apply_extents(&self.scene, &self.links);
         let instance = made.map_err(|_| EngineError::Deformable(lossy(path)))?;
@@ -2707,11 +2709,12 @@ impl<B: Backend + 'static> Engine<B> {
         for (index, instance) in models.into_iter().enumerate() {
             let Some(instance) = instance else { continue };
             let mut side = self.render.borrow_mut();
-            self.deform_host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
+            let mut host = self.deform_host.borrow_mut();
+            host.set_current(Some(index));
+            let mut services = StackDeform::new(&mut side.stack, &mut *host);
             self.deform.destroy(instance, &mut services);
         }
-        self.deform_host.set_current(None);
+        self.deform_host.borrow_mut().set_current(None);
         for id in 0..self.models.len() {
             self.destroy_model(ModelId(id));
         }
