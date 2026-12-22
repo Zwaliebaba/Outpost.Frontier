@@ -150,6 +150,11 @@ port-m13   mission_start.txt      m13  started started,later,last
 # the first offer selected and accepted, then dumped at the accept and 1, 5 and 60 frames
 # after, with iclient.jsonl (the MissionResponse and the server's acceptance) judged to the last.
 port-mv1   mission_board.txt      mv1  accept-60  board,board-selected,accept-0,accept-1,accept-5,accept-60  iclient,fade
+# port-lb1 launches Mission_01b from the first base (launch_complete.txt, PT86): the client tells
+# the server that the player's launch is over, `launch_complete_RTC` (Cnd_LaunchComplete = Player)
+# fires and `main_scenescript` starts. mission.jsonl is judged with iclient.jsonl and the fades to
+# the end of the run, 900 frames into space.
+port-lb1   launch_complete.txt    lb1  space-900  loaded,cityscape,briefing,space-60,space-300,space-900  iclient,fade,mission
 # port-bk1 clicks the bar's characters and accepts their offers (bar_know.txt, D2014) from bk1's
 # user-start (BaseFreeSave with every house at 0.7, 20000 credits and Manhattan's rumours heard):
 # key 9's mission and key 10's Know (INFO), whose info box and the navigation map's focus on the
