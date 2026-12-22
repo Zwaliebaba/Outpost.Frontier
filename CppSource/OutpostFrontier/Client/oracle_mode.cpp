@@ -23,6 +23,9 @@
 //   waitscreen <kind> <id> <frames>    continue once the latest screen change of <kind>
 //                                      (client, menu or room) has <id>, at once if it already
 //                                      has; give up after <frames> frames (result "timeout")
+//   waitframe <frame>                  (D1724) continue at the tick of that frame, at once when it
+//                                      is past: a dump after a wait of unknown length keeps its
+//                                      frame
 //   waitflash <frames>                 (D1724) continue once a frame was drawn with a nebula's
 //                                      lightning light lit (NebulaAmbientTick) and one of its
 //                                      colour's bytes at least 64, so that the next line's dump
@@ -1473,6 +1476,18 @@ namespace
             G.WaitId = Id;
             G.WaitDeadline = G.Frame + Max;
             G.WaitLine = static_cast<unsigned>(G.NextLine);
+            return true;
+        }
+        // Oracle instrumentation (D1724, waitframe)
+        if (Command == "waitframe")
+        {
+            unsigned Frame = 0;
+            if (!ParseUnsigned(Rest, &Frame))
+            {
+                *Note = "usage: waitframe <frame>";
+                return false;
+            }
+            G.WaitUntil = Frame;
             return true;
         }
         // Oracle instrumentation (D1724, waitflash)

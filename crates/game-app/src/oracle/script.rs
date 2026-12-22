@@ -1161,6 +1161,10 @@ impl OracleScript {
                     self.next_line,
                 ));
             }
+            // D1724: a frame's tick, whatever was waited for before.
+            "waitframe" => {
+                self.wait_until = parse_unsigned(rest).ok_or("usage: waitframe <frame>")?;
+            }
             // D1724: a nebula's lightning, for the next line's dump.
             "waitflash" => {
                 let frames = parse_unsigned(rest).ok_or("usage: waitflash <frames>")?;
@@ -1448,6 +1452,11 @@ impl OracleScript {
                         at = at.saturating_add(n);
                     }
                 }
+                "waitframe" => {
+                    if let Some(n) = parse_unsigned(rest) {
+                        at = at.max(n);
+                    }
+                }
                 "quit" => return false,
                 _ => {}
             }
@@ -1466,7 +1475,10 @@ impl OracleScript {
             if word == command {
                 return true;
             }
-            if matches!(word, "wait" | "waitscreen" | "waitflash" | "quit") {
+            if matches!(
+                word,
+                "wait" | "waitframe" | "waitscreen" | "waitflash" | "quit"
+            ) {
                 return false;
             }
         }
@@ -2297,8 +2309,11 @@ wait 1
     /// scene the next line's dump shows; a faint one is passed over.
     #[test]
     fn a_wait_for_a_flash_dumps_the_frame_that_drew_it() {
-        let mut s =
-            OracleScript::start("waitflash 20\ndump flash\nwait 1\nwaitflash 2\n", "s", "o");
+        let mut s = OracleScript::start(
+            "waitflash 20\ndump flash\nwaitframe 5\nwaitflash 2\n",
+            "s",
+            "o",
+        );
         let mut h = Host::default();
         s.frame_tick(&mut h); // frame 1: waits
         s.note_nebula_flash(63);

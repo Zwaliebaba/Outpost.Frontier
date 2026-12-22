@@ -1,0 +1,31 @@
+# Oracle script (D1724, decision O76): environment_visit.txt inside he01's Badlands nebula (run
+# neb1), with one dump more: the first frame the nebula's lightning lights brightly enough, which
+# lights the ships and rocks for about 12 frames every second or so. It comes before `space`,
+# since the pirates there shoot the player down soon after it. `space` and `space-later` stay on
+# environment_visit.txt's frames.
+# Run after load_game.txt from SpaceSave's save at the nebula's centre (.github/workflows/
+# client-oracle.yml, step "Run the oracle scripts"). No such save is committed (AGENTS.md, O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\nebula_visit.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# Load Game as load_game.txt does; the save has no base, so the client enters space (client
+# state 2) and loads the system's fields and nebulae there.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+dump load-page
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 60
+waitflash 180
+dump space-flash
+waitframe 491
+dump space
+wait 150
+dump space-later
+
+quit

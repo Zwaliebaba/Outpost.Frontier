@@ -347,6 +347,7 @@ hex after `0x`.
 | --- | --- |
 | `wait <frames>` | continue that many frames later |
 | `waitscreen <kind> <id> <frames>` | continue once the latest screen change of `client`, `menu` or `room` has that id (at once if it already has); after `<frames>` frames continue anyway with result `timeout` |
+| `waitframe <frame>` | (D1724) continue at the tick of that frame, at once when it is past, so that a dump after a wait of unknown length keeps its frame |
 | `waitflash <frames>` | (D1724) continue in the frame after one drawn with a nebula's lightning light lit and one of its colour's bytes at least 64, so that the next line's `dump` shows it; after `<frames>` frames continue anyway with result `timeout` |
 | `dump [label]` | interface tree and screenshot now |
 | `tree [label]`, `shot [label]` | only one of the two |
@@ -399,6 +400,8 @@ Examples: `menu_walk.txt` (main menu, Load Game, back, Options),
 whose asteroid fields and nebulae the client then reads; the job edits the
 runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
 scene leaves the player without one, and commits no save, decision O15),
+`nebula_visit.txt` (the same load inside the Badlands nebula, a dump of its
+lightning more, D1724),
 `nebula_edge.txt` (the same load, in the fringe of the Badlands nebula, in
 its clear pocket around `he01_04`, D1724, and in `or03` above a planet's ring and
 in it, D1730),
