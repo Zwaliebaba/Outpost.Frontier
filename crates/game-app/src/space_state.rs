@@ -3836,23 +3836,21 @@ pub fn delivered<T>(
     }
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+    hear_doors(app, link, world, weapons);
 }
 
-/// What the local server's pump did to the objects the client shares with
-/// it, heard before the server's frame: a shield the pump's damage took
-/// down plays its collapse sound, whose random pitch the reference draws
-/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
-/// ahead of the server's shots (dr1 f307). Nothing without an active
-/// camera, as [`delivered`].
-pub fn server_pumped<T>(
+/// The doors that moved since the last call, heard by the client's ships
+/// and solars ([`crate::doors::hear`], PT108): after the delivery, after the
+/// local server's pump and its frame, and after the client's own updates.
+/// Nothing without an active camera, as [`delivered`].
+pub fn hear_doors<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
-    world: &World,
+    world: &mut World,
     weapons: WeaponsFrame<'_>,
-) where
-    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
-{
-    if app.cameras.active().is_none() {
+) {
+    let notices = world.take_door_notices();
+    if notices.is_empty() || app.cameras.active().is_none() {
         return;
     }
     let data = app.weapon_data.clone();
@@ -3869,7 +3867,42 @@ pub fn server_pumped<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
+    crate::doors::hear(&notices, &mut cx);
+}
+
+/// What the local server's pump did to the objects the client shares with
+/// it, heard before the server's frame: a shield the pump's damage took
+/// down plays its collapse sound, whose random pitch the reference draws
+/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
+/// ahead of the server's shots (dr1 f307). Nothing without an active
+/// camera, as [`delivered`].
+pub fn server_pumped<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active().is_none() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut cx = crate::equip_fx::EquipFxCx {
+        world: &*world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        options: weapons.options,
+        fx: &mut *weapons.fx,
+        dt: 0.0,
+        player_id: link.receiver.player.character_id,
+        voices: &mut link.receiver.player.nn_voice_requests,
+        audio: app.audio_option,
+    };
     app.equip_fx.hear_shields(None, &mut cx);
+    hear_doors(app, link, world, weapons);
 }
 
 /// The objects the server's reap handed over (O64) since the last frame:
@@ -4677,6 +4710,16 @@ pub fn sweep_weapons<T, S>(
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
     }
+    // The doors the client's own update of its objects moved.
+    hear_doors(
+        app,
+        link,
+        session.world(),
+        WeaponsFrame {
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        },
+    );
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;
