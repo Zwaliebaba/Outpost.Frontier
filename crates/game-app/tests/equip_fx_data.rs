@@ -22,7 +22,7 @@ use game_app::effect_arch::EffectArchDb;
 use game_app::effect_spawn::SpawnOptions;
 use game_app::equip_fx::{EquipFx, EquipFxCx, EquipFxWrapper};
 use game_app::fx_host::{Hosts, RecordingSounds};
-use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects, ObjectView};
 use game_app::space_effects::SpaceEffects;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
@@ -30,6 +30,7 @@ use game_sim::object::{ObjHandle, World};
 use neuron_client::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
+use neuron_core::scene::InstanceId;
 use neuron_core::vfs::Host;
 
 fn outdir() -> PathBuf {
@@ -674,7 +675,9 @@ fn a_jettison_plays_the_cargo_sound_at_the_bay() {
 /// instances stand, so each of its equipment's effects (contrails, the
 /// thruster, the engine's exhausts) is killed and frozen to the world at
 /// its pose, far from the origin, and runs out there; the record goes, its
-/// wrappers end, and the world's ship stays.
+/// wrappers end, and the world's ship stays. While the ship flies, each of
+/// its parts answers its velocity, its equipment's too, which an effect
+/// frozen to the world drifts on with.
 #[test]
 fn a_ship_leaving_its_system_lets_its_trails_run_out_in_the_world() {
     let root = outdir();
@@ -746,6 +749,17 @@ fn a_ship_leaving_its_system_lets_its_trails_run_out_in_the_world() {
         .map_or(0, |l| l.nodes.len());
     assert!(listed > 0, "the fighter's equipment started its effects");
     assert!(effects.particles.iter().all(|(_, p)| p.base.instance != -1));
+    world.add_to_velocity(fighter, Vector::new(150.0, -73.0, 202.0));
+    world.step(create_id(b"he01"), 1.0 / 30.0);
+    let velocity = world.velocity(fighter);
+    assert!(velocity.x > 100.0, "the ship flies: {velocity:?}");
+    let mut parts = 0;
+    for (_, p) in effects.particles.iter() {
+        let instance = InstanceId::from_index(u32::try_from(p.base.instance).expect("set"));
+        assert_eq!(world.instance_object_velocity(instance), Some(velocity));
+        parts += usize::from(world.object_of_instance(instance).is_none());
+    }
+    assert!(parts > 0, "effects on parts, not on the root alone");
 
     // The server's `remove_ship`: in transit, announced with type 0.
     let _ = world.leave_system(fighter).expect("in transit");
