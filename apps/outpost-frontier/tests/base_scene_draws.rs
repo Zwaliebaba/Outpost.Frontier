@@ -1357,10 +1357,11 @@ fn the_intro_scenes_particle_effects_are_drawn() {
             .effect_names()
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .collect();
-        judged = Some((drawn.camera, names, drawn.report.effects));
+        let listed = cx.core.location_parts.sequences.psys_draws.len();
+        judged = Some((drawn.camera, names, listed, drawn.report.effects));
         true
     });
-    let (camera, names, drawn) = judged.expect("the intro's frame was reached");
+    let (camera, names, listed, drawn) = judged.expect("the intro's frame was reached");
     println!(
         "intro frame {INTRO_FRAME}: {} script effects {names:?}, {drawn} drawn",
         names.len()
@@ -1376,7 +1377,10 @@ fn the_intro_scenes_particle_effects_are_drawn() {
         names.iter().any(|n| n.ends_with("_fire")),
         "the ships' engine fires: {names:?}"
     );
-    // The frame's effect pass draws every one (the engine's own effects,
-    // after the room pass and the characters).
-    assert_eq!(drawn, names.len(), "every script effect is drawn");
+    // The room's effects pass asks each to draw (`FGfScriptManager::DrawEffects`),
+    // and `FLightsCameraParticles::Draw` draws those in the camera's view: at
+    // this frame nine engine fires lie past the view's right edge, and the
+    // trail has no particle yet.
+    assert_eq!(listed, names.len(), "every script effect is listed");
+    assert_eq!(drawn, names.len() - 10, "those in the view are drawn");
 }
