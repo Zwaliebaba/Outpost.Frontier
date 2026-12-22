@@ -101,6 +101,22 @@ pub trait MenuHost {
         let _ = (ui, id);
         false
     }
+    /// State 19, back from the game on the same server: the character list
+    /// asked for again; false without a server. The answer comes from
+    /// [`Self::take_characters`].
+    fn ask_characters_again(&mut self, ui: &mut Ui) -> bool {
+        let _ = ui;
+        false
+    }
+    /// The answer to [`Self::ask_characters_again`], once it is there.
+    fn take_characters(&mut self) -> Option<bool> {
+        None
+    }
+    /// The character played last (`GetPlayerCharacterNamebaseline`), by its
+    /// `CHARACTER_ID`.
+    fn last_character(&self) -> Option<Vec<u8>> {
+        None
+    }
     /// State 14: the creation page (`PageCharacterCreate`) made and shown
     /// for the first faction's pick; its node, `None` when the page did not
     /// load.
@@ -313,6 +329,13 @@ impl MenuNav {
                     None => self.current = 9,
                 }
             }
+            // Back from the game (latch 2 or 4): the list again, answered
+            // in the state's poll.
+            0x13 => {
+                if !host.ask_characters_again(ui) {
+                    self.current = 5;
+                }
+            }
             // New Game: the restart character chosen, then state 12; none
             // (`FDUMP` "New game character file not found") goes back to 1.
             16 => match host.restart_character() {
@@ -385,6 +408,27 @@ impl MenuNav {
         if p.result != 0 {
             self.current = p.result;
             self.remote_character = p.selected.clone().unwrap_or_default();
+        }
+    }
+
+    /// State 19's answers. With the list there, latch 2 shows the character
+    /// page; latch 4 selects the character played last and goes back into
+    /// the game. A failure leads to the server page, where the reference
+    /// stays in the state (D1313).
+    fn poll_back_from_the_game(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) {
+        if let Some(listed) = host.take_characters() {
+            if !listed {
+                self.current = 5;
+            } else if host.intro_mode_latch() == 2 {
+                self.current = 9;
+            } else {
+                let last = host.last_character();
+                if !last.is_some_and(|id| host.select_remote_character(ui, &id)) {
+                    self.current = 5;
+                }
+            }
+        } else if let Some(selected) = host.take_answer() {
+            self.current = if selected { 0x14 } else { 5 };
         }
     }
 
@@ -465,6 +509,7 @@ impl MenuNav {
                     self.current = if selected { 0x14 } else { 5 };
                 }
             }
+            0x13 => self.poll_back_from_the_game(ui, host),
             // Poll index 1: the server page's result, cleared once taken;
             // before it `ConnectToServer`, whose answer the page waits for
             // in the reference.

@@ -2176,6 +2176,12 @@ pub enum ClientRequest {
     /// The forced mission log's main menu: `SetClientQuitRequested(true)`,
     /// which the client takes after the interface update.
     QuitRequested,
+    /// `MenuNavSetIntroModeRequest(mode)`: where the menu starts after the
+    /// `USER_EXIT_GAME` that follows.
+    IntroMode(i32),
+    /// The forced mission log's respawn: `G_bNnStoryStarKeepPending = 1`,
+    /// the objectives still to be shown survive the way back into the game.
+    KeepObjectives,
     /// `NN_Help::Create`'s goods (`NnHelpAppendBaseGoods`): the base's
     /// market drawn (`ClientMarketFill`, a `rand` per good) and the
     /// sections handed to the window ([`crate::neuronet::help::set_goods`]).
@@ -3402,6 +3408,10 @@ impl RequestParts<'_> {
             ClientRequest::QuitRequested => {
                 self.services.borrow_mut().quit_requested = true;
             }
+            ClientRequest::IntroMode(mode) => {
+                self.services.borrow_mut().intro_mode_request = Some(mode);
+            }
+            ClientRequest::KeepObjectives => self.story_star.keep_pending = true,
             ClientRequest::QueueLoadGame {
                 character_id,
                 auto_save,
@@ -3807,6 +3817,18 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.delete_failed = false;
         self.ask_characters(ui);
         Some(page)
+    }
+    fn ask_characters_again(&mut self, ui: &mut Ui) -> bool {
+        self.character_answer = None;
+        self.ask_characters(ui);
+        self.link.is_some()
+    }
+    fn take_characters(&mut self) -> Option<bool> {
+        let (_, result) = self.character_answer.take()?;
+        Some(result == 1)
+    }
+    fn last_character(&self) -> Option<Vec<u8>> {
+        self.chat_character.clone()
     }
     fn select_remote_character(&mut self, ui: &mut Ui, id: &[u8]) -> bool {
         self.remote_answer = None;
@@ -5652,6 +5674,11 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(ui) = self.interface.ui() {
             self.core.send_trade(ui);
         }
+        // The mode a window left for the menu.
+        let mode = self.core.services.borrow_mut().intro_mode_request.take();
+        if let Some(mode) = mode {
+            self.core.intro_mode_request = mode;
+        }
         // A window's `SetClientQuitRequested(true)` (the forced mission
         // log's main menu), served in the update or the dispatch before it.
         if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
@@ -6579,6 +6606,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 single_player,
             );
             cx.core.install_panel_maker(ui);
+            // `NnSystemInit`'s `G_bNnStoryStarKeepPending = 0`.
+            cx.core.story_star.keep_pending = false;
         }
         // `RegisterAcceleratorGroup("IDR_SPACE")` (the map was loaded at
         // start-up: no file is read).
@@ -8252,6 +8281,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     single_player,
                 );
                 cx.core.install_panel_maker(ui);
+                // `NnSystemInit`'s `G_bNnStoryStarKeepPending = 0`.
+                cx.core.story_star.keep_pending = false;
             }
             let (base, mut location) = cx
                 .core
@@ -8448,6 +8479,8 @@ impl MissionBriefing {
                 single_player,
             );
             cx.core.install_panel_maker(ui);
+            // `NnSystemInit`'s `G_bNnStoryStarKeepPending = 0`.
+            cx.core.story_star.keep_pending = false;
         }
         let base = cx.core.gameflow_location_base;
         set_player_base(cx, base);
