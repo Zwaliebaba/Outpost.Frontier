@@ -283,6 +283,9 @@ pub struct PlayerState {
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship whose hull warning was spoken and has not recovered since
+    /// (`FClientShipGameobj` +0x154).
+    pub hull_warned: Option<game_sim::object::ObjHandle>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -475,6 +478,10 @@ pub struct ClientReceiver {
     /// The ships whose bays jettisons opened (`FClientShipGameobj` +0xe4,
     /// +0xe8): the seconds until they close, and how often they opened.
     pub open_bays: BTreeMap<u32, (f32, u32)>,
+    /// The player's ship's destroy, by its type, for the space frame: the
+    /// hull's report (type 1) and `SpaceAppArmDeathCamera`, before the
+    /// ship's death in [`Self::deaths`] (PT85).
+    pub player_death: Option<u8>,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -551,6 +558,7 @@ impl ClientReceiver {
             docking_camera: None,
             sub_targets: BTreeMap::new(),
             open_bays: BTreeMap::new(),
+            player_death: None,
             deaths: Vec::new(),
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
@@ -2767,10 +2775,13 @@ impl ClientReceiver {
             return;
         }
         let world = world.as_deref();
-        if info.object_id == self.player.character_id {
-            self.player_ship_destroyed(info.field_04);
+        let players_ship = info.object_id == self.player.character_id;
+        if players_ship {
+            // The hull's report and the death camera, before the ship's
+            // own death (PT85).
+            self.player_death = Some(info.field_04);
         }
-        if self.single_player
+        if !players_ship
             && info.field_04 == 0
             && world.is_some_and(|w| {
                 w.held_handle(info.object_id).is_none() && !w.handing_over(info.object_id)
@@ -2821,22 +2832,9 @@ impl ClientReceiver {
         self.unported_effect("SendServerDestroyObject");
     }
 
-    /// The player's ship in `SendServerDestroyObject`: a zero hull asked for
-    /// on type 1 (`ReqPlayerHullStatus`), and the death camera armed
-    /// (`SpaceAppArmDeathCamera`), queued with the space camera's requests.
-    fn player_ship_destroyed(&mut self, destroy_type: u8) {
-        if destroy_type == 1 {
-            self.outbox.push(ToServer::Client(
-                game_sim::protocol::to_server::ReqHullStatus { value: 0.0 }.into(),
-            ));
-        }
-        self.player
-            .space_scripts
-            .push(crate::space_camera_script::SpaceCameraRequest::Death);
-    }
-
-    /// [`Self::destroy_object`] on a remote server: the player's ship is
-    /// [`Self::player_ship_destroyed`]'s; any other object becomes this connection's, so that its updates are the
+    /// [`Self::destroy_object`] on a remote server: the player's ship's
+    /// is told to the space frame ([`Self::player_death`]); any other object
+    /// becomes this connection's, so that its updates are the
     /// client's while it dies. Then its death is queued for the space
     /// frame; type 0 (`Slot15c(true)`, then the record and the object
     /// deleted) is the death that ends at once.
@@ -2853,7 +2851,8 @@ impl ClientReceiver {
         let id = info.object_id;
         self.sub_targets.retain(|&(object, _), _| object != id);
         if info.object_id == self.player.character_id {
-            self.player_ship_destroyed(info.field_04);
+            // The zero hull and the death camera (PT85).
+            self.player_death = Some(info.field_04);
         } else if let Some(o) = handle.and_then(|h| world?.get_mut(h)) {
             o.simple.owner_player = self.login.connection_id;
         }
@@ -2919,9 +2918,11 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage slot's groups ([`Self::queue_damage`]; the
-    /// rest of `Slot198` is not ported yet), then for the player's ship its
-    /// records ([`Self::player_damage_records`]).
+    /// the object. Its damage slot: a cruise disruptor's list on the
+    /// player's ship ends its cruise ([`damage::stop_player_cruise`]), the
+    /// groups ([`Self::queue_damage`]; D1429), the player's hull warning
+    /// ([`Self::hull_warning`]). Then for the player's ship its records
+    /// ([`Self::player_damage_records`]).
     fn damage_object(
         &mut self,
         world: Option<&mut World>,
@@ -2943,11 +2944,16 @@ impl ClientReceiver {
         {
             damage::write_entries(world, handle, damage);
         }
-        self.queue_damage(object_id, damage);
-        if object_id == self.player.character_id
-            && let (Some(world), Some(handle)) = (world, handle)
+        let own = handle.filter(|_| object_id == self.player.character_id);
+        if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
+            && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
         {
-            self.player_damage_records(world, handle, damage);
+            damage::stop_player_cruise(world, ship);
+        }
+        self.queue_damage(object_id, damage);
+        if let (Some(world), Some(ship)) = (world, own) {
+            self.hull_warning(world, ship, damage.destroyed != 0);
+            self.player_damage_records(world, ship, damage);
         }
     }
 

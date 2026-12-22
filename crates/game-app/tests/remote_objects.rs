@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::ClientReceiver;
-use game_app::space_camera_script::SpaceCameraRequest;
 use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
@@ -303,20 +302,14 @@ fn dropped_munitions_and_missiles_outlive_their_lifetime_until_the_server_ends_t
 }
 
 #[test]
-fn the_players_ship_asks_for_a_zero_hull_as_it_dies() {
+fn the_players_death_is_told_to_the_space_frame() {
     let mut c = client!();
     c.deliver(DestroyObject {
         object_id: SHIP,
         field_04: 1,
     });
-    let zero = |m: &ToServer| matches!(m, ToServer::Client(ClientMessage::ReqHullStatus(h)) if h.value == 0.0);
-    assert!(
-        c.r.outbox.iter().any(zero),
-        "the zero hull: {:?}",
-        c.r.outbox
-    );
+    assert_eq!(c.r.player_death, Some(1), "the zero hull and the camera");
     assert_eq!(c.r.deaths.len(), 1);
-    assert_eq!(c.r.player.space_scripts, [SpaceCameraRequest::Death]);
 }
 
 #[test]
@@ -676,32 +669,4 @@ fn another_ships_switches_are_the_servers() {
         "{:?}",
         c.r.unported_effects
     );
-}
-
-#[test]
-fn the_death_camera_drifts_on_with_the_ship() {
-    use game_app::space_camera_death::DeathCamera;
-    let mut c = client!();
-    let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
-    let mut camera = game_app::space_camera::GameCamera::new(surface);
-    let at = Vector::new(0.0, 5000.0, 0.0);
-    for (id, speed) in [(0x111, 60.0), (0x112, 300.0)] {
-        let ship = c.moving_ship(id, 0, at, Vector::new(0.0, 0.0, -speed));
-        c.frame();
-        let velocity = c.world.velocity(ship);
-        let mut death = DeathCamera::default();
-        death.arm(&mut camera, Matrix::IDENTITY, at, true);
-        death.attach(&mut camera, &c.world, Some(ship));
-        let drift = death.drift_direction;
-        if speed < 100.0 {
-            assert!(velocity.z < -50.0, "it flies: {velocity:?}");
-            assert_eq!(drift, velocity);
-        } else {
-            assert!((drift.z + 100.0).abs() < 0.01, "the limit: {drift:?}");
-        }
-    }
-    // Without a ship it backs off along -X.
-    let mut death = DeathCamera::default();
-    death.attach(&mut camera, &c.world, None);
-    assert_eq!(death.drift_direction, Vector::new(-1.0, 0.0, 0.0));
 }

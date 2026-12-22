@@ -664,15 +664,22 @@ pub struct NebulaFile {
     pub exclusion_sections: Vec<Vec<ExclusionLine>>,
 }
 
-/// A line of an `[Exclusion Zones]` section the fog reads.
+/// A line of an `[Exclusion Zones]` section the fog and the zones' shells
+/// read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExclusionLine {
     /// `exclusion`: a zone's nickname.
     Zone(Vec<u8>),
     /// `fog_far`.
     FogFar(f32),
-    /// `zone_shell`: the shell's name.
+    /// `zone_shell`: the shell's name, its model file.
     Shell(Vec<u8>),
+    /// `shell_scalar`.
+    ShellScalar(f32),
+    /// `max_alpha`: the shell's.
+    ShellMaxAlpha(f32),
+    /// `exclusion_tint`: the shell's, as bytes.
+    ShellTint([f32; 3]),
 }
 
 impl NebulaFile {
@@ -766,6 +773,14 @@ impl NebulaFile {
                         lines.push(ExclusionLine::FogFar(float(reader, 0)));
                     } else if reader.is_value(b"zone_shell") {
                         lines.push(ExclusionLine::Shell(reader.value_string()));
+                    } else if reader.is_value(b"shell_scalar") {
+                        lines.push(ExclusionLine::ShellScalar(float(reader, 0)));
+                    } else if reader.is_value(b"max_alpha") {
+                        lines.push(ExclusionLine::ShellMaxAlpha(float(reader, 0)));
+                    } else if reader.is_value(b"exclusion_tint") {
+                        lines.push(ExclusionLine::ShellTint(
+                            [0, 1, 2].map(|i| float(reader, i)),
+                        ));
                     }
                 }
                 self.exclusion_sections.push(lines);

@@ -267,9 +267,6 @@ pub struct CommInbox {
 pub struct CommInboxes {
     pub player: CommInbox,
     pub other: CommInbox,
-    /// The talking heads' bodies (`G_EngineCharacterCache`), by costume,
-    /// and the characters' animations they play.
-    pub portraits: PortraitBodies,
 }
 
 /// One body of the character cache (`FEngineCharacterBody`): its costume,
@@ -390,12 +387,36 @@ fn hang_portrait_accessories(
     out
 }
 
-/// The character cache (`G_EngineCharacterCache`) and the characters'
-/// animations (`G_CharacterInfoDb`).
+/// The character cache (`G_EngineCharacterCache`), by costume, and the
+/// characters' animations its bodies play (`G_CharacterInfoDb`). The client
+/// keeps one for the whole run, as the reference's globals are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PortraitBodies {
     pub bodies: Vec<PortraitBody>,
     pub character_info: crate::base::character_info::CharacterInfoDb,
+}
+
+impl PortraitBodies {
+    /// `FEngineCharacterCache::DeleteAll` (`~HUD_Receiver`): every body's
+    /// animations stopped, its accessories' instances and materials given
+    /// back, then the body destroyed (`FEngineCharacterBody::Reset`). The
+    /// animations' database stays.
+    pub fn delete_all(&mut self, engine: &mut dyn crate::engine_instance::InstanceEngine) {
+        for body in self.bodies.drain(..) {
+            for handle in body.anims.into_iter().flatten() {
+                engine.stop_character_motion(body.body, handle);
+            }
+            for accessory in body.accessories {
+                if let Some(instance) = accessory.instance {
+                    engine.destroy_instance(instance);
+                }
+                if let Some(entry) = accessory.material {
+                    engine.release_material_entry(entry);
+                }
+            }
+            engine.destroy_character(body.body);
+        }
+    }
 }
 
 impl CommInboxes {
@@ -1596,7 +1617,7 @@ pub struct ClientComm<'a> {
     /// The costumes' data (single player's world), `None` without it.
     pub game: Option<&'a game_sim::data::config::GameData>,
     /// The character cache's bodies (`G_EngineCharacterCache`), by costume,
-    /// kept for the session.
+    /// kept until the HUD goes ([`PortraitBodies::delete_all`]).
     pub portraits: &'a mut PortraitBodies,
 }
 
