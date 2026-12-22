@@ -141,6 +141,21 @@ impl Default for NebulaAmbientLight {
 const FOG_FAR_CLAMP_FLOOR: f32 = 5000.0;
 
 impl SpaceNebula {
+    /// `FNebulaEffect::Detail(detail)` when the `Nebula` option is applied
+    /// (`NebulaApplyGlobalDetail`): each `[Clouds]`' puffs rebuilt at the
+    /// detail (`LocalNebulaCloudsApplyDetail`), then the exterior's anchors
+    /// (`NebulaRebuild`), their draws from `rand`.
+    pub fn apply_detail(&mut self, detail: f32, rand: &mut neuron_core::rng::CrtRand) {
+        for clouds in &mut self.clouds {
+            clouds.apply_detail(detail, rand);
+        }
+        if let Some(exterior) = self.exterior.as_mut() {
+            exterior.rebuild(detail, &self.zone, rand);
+        }
+    }
+}
+
+impl SpaceNebula {
     /// `FNebulaEffect::FogFarClamp`, which `SpaceObjDrawPass` takes as its
     /// walk's far plane with the camera in the nebula's core: its fog far
     /// distance plus 500 (the sum compared unrounded), at least `+0x2bc`

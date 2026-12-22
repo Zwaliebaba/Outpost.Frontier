@@ -29,9 +29,11 @@
 //!   towards it in the vibe store (in single player the world's, which
 //!   the client shares with the server as Common's globals are).
 //!
+//! - the mission log's best path: the first route's markers
+//!   (`G_BestPaths`), resolved as `StoryStarResolveIds` does.
+//!
 //! What the client cannot source yet stays the inputs' default (D1260): the
-//! waypoints and the best path, the forced log, the inventory's last
-//! filter and a multiplayer player's affiliation. The mission briefing's
+//! inventory's last filter and a multiplayer player's affiliation. The mission briefing's
 //! flag (`IsMissionBriefingNavMapUp`) is 0 whenever the bar makes a panel:
 //! the briefing sets it only around its own navigation map's create.
 
@@ -446,6 +448,25 @@ impl PanelSources {
             }
         }
         inputs.story_star.single_player = single_player;
+        // The first best path's markers (`BestPathGetWaypoint`), through
+        // `StoryStarResolveIds`, and whether `G_BestPaths` holds one.
+        let route = player.and_then(|p| p.best_paths.first());
+        inputs.story_star.has_best_path = route.is_some();
+        inputs.story_star.best_path = route.map_or_else(Vec::new, |r| {
+            r.waypoints
+                .iter()
+                .map(|w| {
+                    let mut marker = w.marker.clone();
+                    crate::story_star_model::resolve_ids_with(&mut marker, &mut |tag, id| {
+                        data.map_or(Some(0), |d| {
+                            let vibes = frame.vibes.map(|(v, _)| v);
+                            crate::story_star_model::resolve_name(d, vibes, tag, id)
+                        })
+                    });
+                    marker
+                })
+                .collect()
+        });
 
         let info = &mut inputs.player_info;
         info.single_player = single_player;

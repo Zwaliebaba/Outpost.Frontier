@@ -1243,6 +1243,9 @@ impl<C: Clock> ClientCore<'_, C> {
                 .map_or(0, |view| view.id)
         };
         crate::neuronet::navmap::refresh_input(ui, &self.panel_inputs.borrow().navmap);
+        // The open mission log reads the history and the best path as its
+        // text is rebuilt.
+        crate::neuronet::story_star::refresh_input(ui, &self.panel_inputs.borrow().story_star);
     }
 
     /// The current room's camera (`FRoomRuntime::Camera`), when a room's
@@ -6144,8 +6147,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if std::mem::take(&mut core.space_perf_due) {
             apply_space_perf(app, &core.preferences.perf);
             let perf = &core.preferences.perf;
-            core.entry_fields
-                .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+            space_state::apply_field_details(
+                app,
+                link,
+                core.session.as_deref_mut().map(|s| s.world()),
+                &mut core.entry_fields,
+                perf.applied(b"Asteroids"),
+                perf.applied(b"Nebula"),
+            );
         }
         // In single player the client's asteroid fields are the ones the
         // server's walk fills (the shared `CmnAsteroid` registry): their common
@@ -7743,39 +7752,10 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
         }
     }
     fn resolve(&mut self, tag: u16, id: u32) -> Option<u32> {
-        let Some(world) = self.world.as_deref_mut() else {
+        let Some(world) = self.world.as_deref() else {
             return Some(0);
         };
-        let bits = |v: i32| v.cast_unsigned();
-        if tag == 0x52 {
-            #[allow(clippy::cast_possible_wrap)]
-            return Some(
-                world
-                    .vibes()
-                    .0
-                    .name(id as i32)
-                    .map_or(0, |(name1, _, _)| name1.mad_lib_id),
-            );
-        }
-        let data = world.data();
-        match tag {
-            0x53 => Some(
-                data.universe
-                    .systems
-                    .get(&id)
-                    .map_or(0, |s| bits(s.strid_name)),
-            ),
-            0x42 => Some(
-                data.universe
-                    .bases
-                    .get(&id)
-                    .map_or(0, |b| bits(b.strid_name)),
-            ),
-            0x47 => Some(data.goods.find_by_id(id).map_or(0, |g| bits(g.ids_name))),
-            0x46 => Some(data.reputation.get_name(id)),
-            0x5a => data.universe.zones.get(&id).map(|z| bits(z.ids_name)),
-            _ => None,
-        }
+        crate::story_star_model::resolve_name(world.data(), Some(world.vibe_store().0), tag, id)
     }
     fn send_mission_log(&mut self, block: Vec<u8>) {
         self.sends.push(block);
