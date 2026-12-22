@@ -26,6 +26,7 @@
 # On 2026-12-22 (run 50961735053) the nebula (0.246 %, D2037 removed), four approach shots
 # (0.016 to 0.404 %) and the explosion's last two (0.402 and 0.438 %) went to judged; the
 # explosion's 1770, 1830 and 1860 pass too close to the limit (0.488 to 0.496 %) and stay reported.
+# The nebula's edge and its later shot (run 50975945148: 0.438 % both) are judged from the start.
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
@@ -83,7 +84,7 @@ explosion-1980 port-bp1   bp1   explosion-1980  judged
 nebula        port-neb1  neb1  space       judged
 # The Badlands' fringe, the camera partly in the field (the fog overlay, D1724): compare each
 # shot's fog amount and enclosure (layout.jsonl's spacefields) before its picture.
-nebula-edge   port-neb2  neb2  nebula-edge        D1724
-nebula-edge-later port-neb2 neb2 nebula-edge-later D1724
+nebula-edge   port-neb2  neb2  nebula-edge        judged
+nebula-edge-later port-neb2 neb2 nebula-edge-later judged
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending
