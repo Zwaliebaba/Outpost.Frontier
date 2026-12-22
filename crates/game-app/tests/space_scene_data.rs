@@ -427,12 +427,12 @@ fn every_database_of_the_characters_animations_shares_the_scripts() {
     assert!(!files.is_empty(), "bodyparts.ini names the animation files");
     let mut engine = engine(&root);
     let mut bases = CharacterInfoDb::default();
-    bases.load(files, &mut engine);
+    bases.load(files, &mut |file| engine.load_animations(file).ok());
     assert_ne!(bases, CharacterInfoDb::default());
     // The first connection's comm, then the second's.
     for game in 1..=2 {
         let mut comm = CharacterInfoDb::default();
-        comm.load(files, &mut engine);
+        comm.load(files, &mut |file| engine.load_animations(file).ok());
         assert!(comm.is_loaded());
         // Every animation by name, in the script the bases' database has.
         assert!(comm == bases, "game {game} loaded scripts of its own");

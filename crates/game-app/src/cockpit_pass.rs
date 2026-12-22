@@ -295,6 +295,7 @@ mod tests {
                 ambient: ambient_bytes([15, 25, 35]),
                 lights: Vec::new(),
                 fog: None,
+                unlit: false,
             })
         );
         assert_eq!(

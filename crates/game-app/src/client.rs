@@ -5244,16 +5244,25 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(run) = self.core.oracle.as_mut() {
             run.layout.extend(trace);
         }
-        let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
-        if commands.is_empty() {
-            return;
-        }
-        let effects = self.core.weapon_data().effects;
+        let sequences = &self.core.location_parts.sequences;
+        let commands = std::mem::take(&mut *sequences.psys.borrow_mut());
+        let effects = (!commands.is_empty()).then(|| self.core.weapon_data().effects);
         let runner = &mut self.core.script_psys;
+        let serials = &self.core.location_parts.sequences.psys_draws;
         let mut commands = Some(commands);
-        self.interface.with_script_psys(&mut |engine| {
-            if let Some(commands) = commands.take() {
-                runner.apply(commands, &effects, engine);
+        self.interface.with_script_psys(&mut |mut engine| {
+            if let (Some(commands), Some(effects)) = (commands.take(), &effects) {
+                runner.apply(
+                    commands,
+                    effects,
+                    match engine.as_mut() {
+                        Some(engine) => Some(&mut **engine),
+                        None => None,
+                    },
+                );
+            }
+            if let Some(engine) = engine {
+                engine.set_draws(runner.draws(serials));
             }
         });
     }
