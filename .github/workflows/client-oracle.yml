@@ -56,13 +56,14 @@ env:
   # subset on branches"): the short runs, basic play, the bar's characters (port-v1) and
   # three story missions, about a third of the run time. port-r1 gives the bar entry scene's
   # charpos samples (PT6, PT7). port-sn1 is the scan notice's run (D2023). port-ng1 is NEW GAME's opening (PT9). port-neb1, a short run, gives
-  # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch. Main and a manual run take every
+  # Gate G5.4's nebula shot, so every scene of the screenshot set is compared on a branch, and
+  # port-neb2, as short, the nebula's fringe (the fog overlay, D1724). Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ng1 port-mv1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ng1 port-mv1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -251,6 +252,8 @@ jobs:
         #          first-person view and the chase camera again, for the port run port-fp1 (D2046)
         #   neb1   environment_visit.txt after SpaceSave has put the player inside he01's
         #          Badlands nebula: Gate G5.4's nebula shot (decision O62)
+        #   neb2   nebula_edge.txt after SpaceSave has put the player in that nebula's fringe,
+        #          looking out: the fog overlay and the draw's order there (D1724)
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
         #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
         #          notice (D2023)
@@ -357,7 +360,7 @@ jobs:
           # outside the group's set is skipped, and so is a recipe that only one skipped run uses.
           $group = $env:ORACLE_GROUP
           $owned = @{
-            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 k1 c1'
+            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 k1 c1'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
             '4' = 'sn1 mv1 bk1'
@@ -539,6 +542,11 @@ jobs:
           # Zone_he01_Badlands_Nebula (-7460,0,63000; an ellipsoid of 55000, 20000, 35000).
           SpaceSave '-7460,0,63000'
           $result += RunOracle 'neb1' 'environment_visit.txt' 'none'
+          # D1724's fog overlay: SpaceSave with the player about 460 of the fog's 1000 inside the
+          # same nebula's surface, facing out of it to he01_09 (-35488,-300,28321) and the trade
+          # lane's ring 134 (-34808,0,29961): the third-person camera sits at about half the fog.
+          SpaceSave '-34000,0,32800'
+          $result += RunOracle 'neb2' 'nebula_edge.txt' 'none'
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
           # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
           # them, and five units of commodity_water (in he01_01_Base's market); the base stays.
@@ -1335,7 +1343,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

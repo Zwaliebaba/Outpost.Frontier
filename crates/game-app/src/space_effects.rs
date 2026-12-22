@@ -11,7 +11,9 @@
 //! near and far planes, the jump tunnel's two typed calls) is P5.4's and
 //! not ported (D1405).
 
-use neuron_client::engine::{SceneDraw, SceneEffects, SceneFan};
+use neuron_client::engine::{
+    FanFog, FanRun, QueuedFans, SceneDrain, SceneDraw, SceneEffects, SceneFan,
+};
 use neuron_client::render::effects::batch::EffectVertexBatch;
 use neuron_client::render::effects::beam::BeamEffect;
 use neuron_client::render::effects::particle::ParticleEffect;
@@ -86,10 +88,9 @@ pub struct SpaceEffects {
     /// The nebulae's exteriors drawn this frame, for the oracle's
     /// `nebext` records; `None` outside an oracle run.
     pub exterior_notes: Option<Vec<crate::environment::exterior::ExteriorNote>>,
-    /// The asteroid fields' bands this frame (D1724,
-    /// [`crate::environment::band`]), drawn in the backdrop pass after the
-    /// nebulae's exteriors.
-    pub band_fans: Vec<SceneFan>,
+    /// The pieces of the asteroid fields' bands this frame (D1724,
+    /// [`crate::environment::band`]), queued among the models.
+    pub band_pieces: Vec<QueuedFans>,
     /// The asteroid billboards' rocks this frame (D1724,
     /// [`crate::environment::billboard_draw`]), drawn after the models,
     /// tested against their depth, in their opaque and blended passes.
@@ -369,6 +370,8 @@ pub struct FieldFrame {
     /// The nebulae `SelectFieldControllers` queued for the far pass
     /// (`PushNebulaZItem`), with their scores.
     pub queue: Vec<(f32, usize)>,
+    /// The controller's `DrawFogOverlay` this frame.
+    pub overlay: Option<[f32; 4]>,
 }
 
 /// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
@@ -478,7 +481,7 @@ impl Default for SpaceEffects {
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
             exterior_notes: None,
-            band_fans: Vec::new(),
+            band_pieces: Vec::new(),
             field_billboards: neuron_client::engine::BillboardFans::default(),
             field_cubes: Vec::new(),
             cloud_fans: (Vec::new(), None),
@@ -821,38 +824,116 @@ impl SpaceEffects {
 }
 
 impl SpaceEffects {
-    /// The nebulae's exteriors (D1724): the far pass's nebulae, farthest
-    /// first (`SortBucketNodes`' descending scores), then the field
-    /// controller unless it fully encloses the camera, each drawn as
-    /// `FZItemNebula::Draw` draws it: `DrawFogShell`'s fill sheets
-    /// (`NebulaUpdateBoltCamera`), then `DrawBoltsPass`' exterior
-    /// billboards (`NebulaDrawBolts`), both only before the camera is fully
-    /// inside the fog. The quads go to the backdrop pass as fans.
-    pub fn exterior_fans(
-        &mut self,
+    /// The camera is in the field controller's nebula (`G_FieldEnclosure`
+    /// 1 or 2).
+    fn in_field(&self) -> bool {
+        self.field_frame
+            .as_ref()
+            .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some())
+    }
+
+    /// The suns' billboards for the backdrop pass: outside every field.
+    /// In one `DrawScene` draws them after its fog overlay
+    /// ([`Self::drain`]).
+    fn backdrop_stars(
+        &self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
+        if self.in_field() {
+            return Vec::new();
+        }
+        self.star_fans(camera)
+    }
+
+    /// The suns' own draws in a field (`FClientSolarGameobj::Slot188`'s
+    /// `DrawSimple`, whole and at full strength), each at its solar's node:
+    /// partly inside a nebula a far sun is drawn in the far bucket, under
+    /// the fog overlay, and again by the star list after it.
+    fn own_stars(
+        &self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<QueuedFans> {
+        let position = camera.position();
+        let orientation = camera.orientation();
+        self.star_billboards
+            .iter()
+            .filter_map(|b| {
+                let (pass, key) = b.node?;
+                Some(QueuedFans {
+                    pass,
+                    key,
+                    runs: vec![FanRun {
+                        fans: b.fans(position, orientation, 1.0, 1.0),
+                        fog: FanFog::Keep,
+                        alpha_ref: None,
+                    }],
+                })
+            })
+            .collect()
+    }
+
+    /// The owner's part of `DrawScene`'s drain (D1724): the nebulae's
+    /// exteriors, the asteroid fields' band pieces, and in a field the
+    /// suns' own draws, the fog overlay and the star list's suns.
+    pub fn drain(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> SceneDrain {
+        let in_field = self.in_field();
+        let (mut queued, shell, bolts) = self.exteriors(camera);
+        if in_field {
+            queued.extend(self.own_stars(camera));
+        }
+        queued.extend(self.band_pieces.iter().cloned());
+        SceneDrain {
+            in_field,
+            queued,
+            shell,
+            overlay: self.field_frame.as_ref().and_then(|f| f.overlay),
+            stars: if in_field {
+                self.star_fans(camera)
+            } else {
+                Vec::new()
+            },
+            bolts,
+        }
+    }
+
+    /// The nebulae's exteriors (D1724): the far pass's nebulae, each a node
+    /// by its score, then the field controller's unless it fully encloses
+    /// the camera, each `DrawFogShell`'s fill sheets
+    /// (`NebulaUpdateBoltCamera`), under the fog the draw before left, then
+    /// `DrawBoltsPass`' exterior billboards (`NebulaDrawBolts`) under the
+    /// nebula's own fog at alpha reference 4, both only before the camera
+    /// is fully inside the fog. The nodes, the controller's shell and its
+    /// billboards.
+    fn exteriors(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> (Vec<QueuedFans>, Option<FanRun>, Option<FanRun>) {
         use crate::environment::exterior::{ExteriorNote, NebulaExterior};
         let Some(frame) = self.field_frame.as_ref() else {
-            return Vec::new();
+            return (Vec::new(), None, None);
         };
         if !frame.options.effects || !frame.options.nebula {
-            return Vec::new();
+            return (Vec::new(), None, None);
         }
         let mut queue = frame.queue.clone();
         queue.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut order: Vec<usize> = queue.into_iter().map(|(_, i)| i).collect();
+        let mut order: Vec<(Option<f32>, usize)> =
+            queue.into_iter().map(|(key, i)| (Some(key), i)).collect();
         if frame.fields.enclosure != 2
             && let Some(c) = frame.fields.controller
         {
-            order.push(c);
+            order.push((None, c));
         }
         let block = camera.orientation_block();
         let cam_t = neuron_core::math::Transform::from_words(block);
         let cam = [block[9], block[10], block[11]];
         let mut notes = Vec::new();
-        let mut quads = Vec::new();
-        for i in order {
+        let mut queued = Vec::new();
+        let (mut shell, mut bolts) = (None, None);
+        for (key, i) in order {
             let Some(n) = frame.nebulae.get(i) else {
                 continue;
             };
@@ -864,12 +945,10 @@ impl SpaceEffects {
                 .as_ref()
                 .map_or((&[][..], None), |(s, f)| (s.as_slice(), *f));
             // `DrawFogShell`: only before the camera is fully inside.
-            let faces = if n.fog_amount < 1.0 {
-                let (sheets, faces) = NebulaExterior::sheets(&n.zone, cam, n.fog_color, fill);
-                quads.extend(sheets);
-                faces
+            let (sheets, faces) = if n.fog_amount < 1.0 {
+                NebulaExterior::sheets(&n.zone, cam, n.fog_color, fill)
             } else {
-                None
+                (Vec::new(), None)
             };
             // `NebulaDrawBolts` classifies the zone only with anchors and
             // before the camera is fully inside.
@@ -885,7 +964,7 @@ impl SpaceEffects {
                 bolts: Vec::new(),
             };
             let fog_span = n.fog_near_now - n.fog_near;
-            quads.extend(x.bolts(
+            let quads = x.bolts(
                 &n.zone,
                 &cam_t,
                 n.fog_amount,
@@ -893,27 +972,50 @@ impl SpaceEffects {
                 in_view,
                 &|j| shapes.get(j).copied().flatten(),
                 Some(&mut note),
-            ));
+            );
             notes.push(note);
+            let sheets = FanRun {
+                fans: quad_fans(sheets),
+                fog: FanFog::Keep,
+                alpha_ref: None,
+            };
+            let billboards = FanRun {
+                fans: quad_fans(quads),
+                fog: FanFog::Linear(n.exterior_fog()),
+                alpha_ref: Some(4),
+            };
+            match key {
+                Some(key) => queued.push(QueuedFans {
+                    pass: neuron_client::engine::ModelPass::Far,
+                    key,
+                    runs: vec![sheets, billboards],
+                }),
+                None => (shell, bolts) = (Some(sheets), Some(billboards)),
+            }
         }
         if let Some(out) = self.exterior_notes.as_mut() {
             *out = notes;
         }
-        quads
-            .into_iter()
-            .map(|q| SceneFan {
-                texture: q.texture,
-                blend: q.blend,
-                vertices: (0..4)
-                    .map(|k| neuron_client::engine::FanVertex {
-                        position: q.corners[k],
-                        color: q.color,
-                        uv: q.uvs[k],
-                    })
-                    .collect(),
-            })
-            .collect()
+        (queued, shell, bolts)
     }
+}
+
+/// An exterior's quads as fans.
+fn quad_fans(quads: Vec<crate::environment::exterior::ExteriorQuad>) -> Vec<SceneFan> {
+    quads
+        .into_iter()
+        .map(|q| SceneFan {
+            texture: q.texture,
+            blend: q.blend,
+            vertices: (0..4)
+                .map(|k| neuron_client::engine::FanVertex {
+                    position: q.corners[k],
+                    color: q.color,
+                    uv: q.uvs[k],
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
@@ -925,10 +1027,13 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        let mut fans = self.star_fans(camera);
-        fans.extend(self.exterior_fans(camera));
-        fans.extend(self.band_fans.iter().cloned());
-        fans
+        self.backdrop_stars(camera)
+    }
+    fn scene_drain(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> SceneDrain {
+        self.drain(camera)
     }
     fn field_fans(
         &mut self,
@@ -976,10 +1081,17 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        let mut fans = self.effects.star_fans(camera);
-        fans.extend(self.effects.exterior_fans(camera));
-        fans.extend(self.effects.band_fans.iter().cloned());
-        fans
+        self.effects.backdrop_stars(camera)
+    }
+    fn scene_drain(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> SceneDrain {
+        // The jump arm draws none of it.
+        if self.in_tunnel {
+            return SceneDrain::default();
+        }
+        self.effects.drain(camera)
     }
     fn field_fans(
         &mut self,
@@ -1173,15 +1285,19 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> Vec<SceneFan> {
-        // The suns' billboards, then the nebulae's exteriors (D1724).
-        let effects = match self {
-            Frame::Free(effects) => &mut **effects,
-            Frame::Objects(space) => &mut *space.effects,
-        };
-        let mut fans = effects.star_fans(camera);
-        fans.extend(effects.exterior_fans(camera));
-        fans.extend(effects.band_fans.iter().cloned());
-        fans
+        match self {
+            Frame::Free(effects) => effects.backdrop_stars(camera),
+            Frame::Objects(space) => space.effects.backdrop_stars(camera),
+        }
+    }
+    fn scene_drain(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> SceneDrain {
+        match self {
+            Frame::Free(effects) => effects.drain(camera),
+            Frame::Objects(space) => SceneEffects::<B>::scene_drain(space, camera),
+        }
     }
     fn field_fans(
         &mut self,
@@ -1492,7 +1608,7 @@ mod tests {
     }
 
     /// D1724: the run loop's frame draws the nebulae's exteriors in its
-    /// backdrop pass, as the space state's own effects do: the field
+    /// drain, as the space state's own effects do: the field
     /// controller's fill sheets and its `nebext` note, with the second
     /// sheet's alpha the refined `FaceB`, unclamped above 1.
     #[test]
@@ -1537,14 +1653,16 @@ mod tests {
             },
             camera: Vector::ZERO,
             queue: Vec::new(),
+            overlay: None,
         });
         effects.exterior_notes = Some(Vec::new());
         let mut camera = crate::cameras::StillCamera::new((640, 480));
-        let fans = SceneEffects::<RecordingBackend>::backdrop_fans(
+        let drain = SceneEffects::<RecordingBackend>::scene_drain(
             &mut Frame::Free(&mut effects),
             &mut camera,
         );
-        assert_eq!(fans.len(), 2, "both sheets");
+        assert!(!drain.in_field && drain.queued.is_empty());
+        assert_eq!(drain.shell.unwrap().fans.len(), 2, "both sheets");
         let notes = effects.exterior_notes.take().unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].zone, 7);
@@ -1554,6 +1672,52 @@ mod tests {
         assert!(face_a > 0.0 && face_a < 1.0, "{face_a}");
         assert_eq!(face_b, 4.0);
         assert!(!notes[0].in_view, "no anchors");
+
+        // A far sun: outside the field its solar's draw alone, in the
+        // backdrop; partly inside, at its node under the overlay and again
+        // by the star list, with the controller's factors.
+        let shape = neuron_client::engine::StarShape {
+            texture: 1,
+            has_alpha: false,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        };
+        let far = neuron_client::engine::ModelPass::Far;
+        effects.star_billboards = vec![crate::star_sphere::StarBillboard {
+            position: [0.0, 0.0, -50000.0],
+            star: crate::star_sphere::StarSphere {
+                radius: 100.0,
+                glow: crate::star_sphere::StarGlowDesc {
+                    scale: 2.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            glow_shape: Some(shape),
+            center_shape: None,
+            node: Some((far, 2.5e9)),
+        }];
+        effects.star_factors = (0.25, 1.75);
+        let mut frame = |effects: &mut SpaceEffects, enclosure| {
+            effects.field_frame.as_mut().unwrap().fields.enclosure = enclosure;
+            SceneEffects::<RecordingBackend>::scene_drain(&mut Frame::Free(effects), &mut camera)
+        };
+        let drain = frame(&mut effects, 0);
+        assert!(drain.queued.is_empty() && drain.stars.is_empty());
+        let drain = frame(&mut effects, 1);
+        assert_eq!(drain.queued.len(), 1);
+        assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));
+        let own = &drain.queued[0].runs[0].fans[0].vertices;
+        let list = &drain.stars[0].vertices;
+        assert_eq!((own[0].color[3], list[0].color[3]), (1.0, 0.25));
+        let reach = |v: &[neuron_client::engine::FanVertex]| {
+            v.iter().map(|v| v.position[0].abs()).fold(0.0, f32::max)
+        };
+        assert!(reach(list) > reach(own) * 1.7, "the list's is larger");
+        // Its solar not drawn (`SUN` off): the list alone.
+        effects.star_billboards[0].node = None;
+        let drain = frame(&mut effects, 1);
+        assert!(drain.queued.is_empty());
+        assert_eq!(drain.stars.len(), 1);
     }
 
     /// A host whose objects are all gone.
