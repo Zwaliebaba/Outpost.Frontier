@@ -1370,16 +1370,30 @@ impl<B: Backend + 'static> Engine<B> {
             drop(side);
             self.particle_pass_end(camera, saved, true);
         }
-        // The frame owner's scene effects (`SpaceEffectsDrawFrame`).
+        // The frame owner's scene effects (`SpaceEffectsDrawFrame`), back
+        // to the near pass's far plane (`CameraSetNearFar` before it, and
+        // in the jump tunnel): their depths are tested against its models'.
         if let Some(scene) = scene {
+            let planes = self.scene_planes;
+            let mut clipped = ClippedCamera {
+                inner: &mut *camera,
+                near: None,
+                far: planes.map(|p| p.near_pass),
+            };
+            if planes.is_some() {
+                self.apply_scene_camera(&mut clipped);
+            }
             let mut draw = SceneDraw {
                 engine: self,
-                camera,
+                camera: &mut clipped,
                 dt: dt_f32,
                 drawn: 0,
             };
             scene.draw_phase(&mut draw);
             report.effects += draw.drawn;
+            if planes.is_some() {
+                self.apply_scene_camera(camera);
+            }
         }
         let render = Rc::clone(&self.render);
         let mut side = render.borrow_mut();
@@ -2544,9 +2558,11 @@ mod field_fan_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The asteroid billboards and the cloud puffs draw through the near
-    /// pass's far plane (`G_DrawCtxZFar`), as the models in it, so their
-    /// depths compare; a puff's alpha is tested at 5.
+    /// The asteroid billboards, the cloud puffs and the owner's effects
+    /// draw through the near pass's far plane (`G_DrawCtxZFar`), as the
+    /// models in it, so their depths compare; a puff's alpha is tested at
+    /// 5. The effects phase starts with that camera applied, and what
+    /// follows it has the frame's own again.
     #[test]
     fn the_field_stages_draw_through_the_near_passs_planes() {
         use super::super::{
@@ -2568,9 +2584,26 @@ mod field_fan_tests {
                     .to_vec(),
             }
         }
+        /// A triangle through the camera the layer has.
+        fn triangle(engine: &mut super::super::Engine<RecordingBackend>) {
+            use crate::ui::immediate::primitive;
+            let mut side = engine.render.borrow_mut();
+            let shading = &mut side.stack.shading;
+            let mut pipe = FfPipeline {
+                device: &mut shading.device,
+                handles: &shading.handles,
+            };
+            engine.win3d.begin(primitive::TRIANGLES);
+            for [x, y, z] in CORNERS {
+                engine.win3d.vertex(x, y, z);
+            }
+            engine.win3d.end(&mut pipe);
+        }
         struct Fields;
         impl SceneEffects<RecordingBackend> for Fields {
-            fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+            fn draw_phase(&mut self, scene: &mut SceneDraw<'_, RecordingBackend>) {
+                triangle(scene.engine);
+            }
             fn asteroid_fields(
                 &mut self,
                 _: &mut dyn Camera,
@@ -2615,6 +2648,7 @@ mod field_fan_tests {
             let before = engine.render().stack.shading.device.backend.draws.len();
             let mut camera = super::super::ViewCamera::new((64, 64), 35.0, 2.0, z_far);
             engine.frame_scene(FrameInput::idle(0.0), &mut camera, None, Some(&mut Fields));
+            triangle(&mut engine);
             engine.render().stack.shading.device.backend.draws[before..].to_vec()
         };
         let near = frame(21_000.0, None);
@@ -2626,11 +2660,15 @@ mod field_fan_tests {
             }),
         );
         let whole = frame(250_000.0, None);
-        assert_eq!((near.len(), scene.len(), whole.len()), (2, 2, 2));
-        for ((near, scene), whole) in near.iter().zip(&scene).zip(&whole) {
+        assert_eq!((near.len(), scene.len(), whole.len()), (4, 4, 4));
+        for ((near, scene), whole) in near.iter().zip(&scene).zip(&whole).take(3) {
             assert_eq!(scene.constants.projection, near.constants.projection);
             assert_ne!(scene.constants.projection, whole.constants.projection);
         }
+        assert_eq!(
+            scene[3].constants.projection, whole[3].constants.projection,
+            "after the effects, the frame's own camera"
+        );
         assert!(scene[1].constants.alpha_test.is_some_and(|(_, r)| r == 5));
         std::fs::remove_dir_all(&dir).ok();
     }

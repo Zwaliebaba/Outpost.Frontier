@@ -341,6 +341,17 @@ pub(super) struct PassStates {
 }
 
 impl<B: Backend + 'static> Engine<B> {
+    /// The camera applied to the Win3D layer outside a pass of the frame's.
+    pub(super) fn apply_scene_camera(&mut self, camera: &mut dyn Camera) {
+        let mut side = self.render.borrow_mut();
+        let shading = &mut side.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        apply_camera(&mut self.win3d, &mut pipe, camera);
+    }
+
     /// The particle pass's start: `ZFUNC` set to `z_func` when one is given
     /// (`SpaceEffectsDrawFrame`'s 4, where `RoomControlDraw`'s effects pass
     /// leaves the room pass's) and no dithering (the old values kept), the
