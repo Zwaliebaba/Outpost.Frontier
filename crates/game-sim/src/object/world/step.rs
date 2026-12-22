@@ -947,9 +947,15 @@ impl World {
         if obj.dead {
             // A dying ship the client has taken (`client_takes`) updates
             // until it is let go of. Its behaviour manager went with the
-            // server's destroy (`CEqObj::disconnect`).
+            // server's destroy (`CEqObj::disconnect`), unless it is the
+            // player's (`EqObj::destroy_notify`).
             if obj.kind == crate::object::ObjectKind::Ship && self.client_took(h) {
-                self.update_ship(h, dt, flags | update_flags::NO_BEHAVIOR, hooks);
+                let flags = if self.behavior_manager(h).is_some() {
+                    flags
+                } else {
+                    flags | update_flags::NO_BEHAVIOR
+                };
+                self.update_ship(h, dt, flags, hooks);
             }
             return;
         }
@@ -978,16 +984,24 @@ impl World {
                     world.set_collision_group(body, &name);
                 }
             }
-            crate::object::ObjectKind::Guided => self.update_guided(h, dt, hooks),
+            crate::object::ObjectKind::Guided => self.update_guided(h, dt, flags, hooks),
             crate::object::ObjectKind::Asteroid => self.update_field_mine(h, dt, hooks),
             crate::object::ObjectKind::Beam
             | crate::object::ObjectKind::Mine
-            | crate::object::ObjectKind::CounterMeasure => self.update_projectile(h, dt, hooks),
+            | crate::object::ObjectKind::CounterMeasure => {
+                self.update_projectile(h, dt, flags, hooks);
+            }
             _ => {}
         }
     }
 
-    fn update_projectile(&mut self, h: ObjHandle, dt: f32, hooks: &mut dyn ServerHooks) {
+    fn update_projectile(
+        &mut self,
+        h: ObjHandle,
+        dt: f32,
+        flags: u32,
+        hooks: &mut dyn ServerHooks,
+    ) {
         let Some(o) = self.objects.get_mut(h) else {
             return;
         };
@@ -1009,7 +1023,14 @@ impl World {
                 }
             }
         }
-        if !alive {
+        // A client's shot ends with its lifetime, anything else at the
+        // server's next update.
+        let own = flags & update_flags::CLIENT == 0
+            || self
+                .objects
+                .get(h)
+                .is_some_and(|o| o.kind == crate::object::ObjectKind::Beam);
+        if !alive && own {
             // The server's projectile wrappers answer false once the
             // lifetime ran out; the step deletes them.
             self.destroy_hooked(h, 0, 0, hooks);

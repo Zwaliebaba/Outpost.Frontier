@@ -2134,6 +2134,23 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `SetInstanceUserData(root, floats)`: the five floats the model's
+    /// materials read from its root (`ExclusionZoneMaterial`'s colour and
+    /// opacity).
+    pub fn set_model_user_floats(&mut self, model: ModelId, floats: [f32; 5]) {
+        let Some(root) = self.model_root(model) else {
+            return;
+        };
+        self.render
+            .borrow()
+            .stack
+            .user_floats
+            .borrow_mut()
+            .entry(root.index() as usize)
+            .or_default()
+            .set(floats);
+    }
+
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model's instance tree; -1 and the origin for a model
     /// that is gone.
@@ -2164,6 +2181,12 @@ impl<B: Backend + 'static> Engine<B> {
             .shading
             .values
             .remove(m.root.index().cast_signed());
+        self.render
+            .borrow()
+            .stack
+            .user_floats
+            .borrow_mut()
+            .remove(&(m.root.index() as usize));
         let mut instances = self.instances();
         for entry in m.materials {
             instances.release_material_entry(entry);
