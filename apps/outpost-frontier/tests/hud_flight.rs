@@ -3506,9 +3506,9 @@ fn a_shot_asteroid_gives_loot() {
     assert!((1..40).contains(&mined), "{mined} crates: {:?}", run.loot);
 }
 
-/// The oracle's `mine_rock.txt` (PT94) shoots all fifteen rocks, one at each
-/// `rock` line but the last, and gets ore, so its run beside the C++ client
-/// compares loot rolls that give something.
+/// The oracle's `mine_rock.txt` (PT94) shoots all fifteen rocks down and gets
+/// ore, so its run beside the C++ client compares loot rolls that give
+/// something.
 #[test]
 fn the_rock_script_gives_loot() {
     let script = include_str!("../../../CppSource/OutpostFrontier/oracle/mine_rock.txt");
@@ -3521,11 +3521,11 @@ fn the_rock_script_gives_loot() {
         .iter()
         .map(|l| (field(l, "zone").to_owned(), slot(l)))
         .collect();
-    let (last, shot) = slots.split_last().expect("the rock lines");
-    assert_eq!((shot.len(), last.1), (15, -1), "{slots:?}");
-    // A rock missed would be the first active one again.
-    let hit: std::collections::BTreeSet<_> = shot.iter().filter(|s| s.1 >= 0).collect();
-    assert_eq!(hit.len(), 15, "{slots:?}");
+    // A rock still up is the first active one again (a crate of an earlier
+    // rock can take the shot), and the last line finds none: all are down.
+    let held: std::collections::BTreeSet<_> = slots.iter().filter(|s| s.1 >= 0).collect();
+    assert_eq!(held.len(), 15, "{slots:?}");
+    assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
     assert!(!run.loot.is_empty(), "no crate");
 }
 
