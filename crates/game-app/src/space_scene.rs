@@ -732,6 +732,8 @@ pub struct SpaceScene {
     /// The stars this frame, drawn or not (the star list), for their
     /// effects.
     pub sun_frame: Vec<crate::space_effects::SunFrame>,
+    /// The first-person view's cockpit mesh.
+    pub cockpit: crate::cockpit_pass::CockpitMesh,
 }
 
 impl Default for SpaceScene {
@@ -768,6 +770,7 @@ impl Default for SpaceScene {
             star_factors: (1.0, 1.0),
             sun_effects: BTreeMap::new(),
             sun_frame: Vec::new(),
+            cockpit: crate::cockpit_pass::CockpitMesh::default(),
         }
     }
 }
@@ -1369,6 +1372,18 @@ impl SpaceScene {
                     && frame
                         .fields
                         .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
+                // Its solar's own node (a star takes nothing off the key).
+                let node = frame.camera.filter(|_| drawn && options.sun).map(|camera| {
+                    let raw = distance_sq(camera, pose.position);
+                    let key = narrow_f32(raw);
+                    let range = f64::from(frame.draw_range);
+                    let pass = if raw >= range * range {
+                        neuron_client::engine::ModelPass::Far
+                    } else {
+                        near_pass(frame, &pose, key, false)
+                    };
+                    (pass, key)
+                });
                 if (drawn && options.sun) || enclosed {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {
@@ -1381,6 +1396,7 @@ impl SpaceScene {
                             star,
                             glow_shape,
                             center_shape,
+                            node,
                         });
                 }
                 if let Some(entry) = self.objects.get_mut(&key)
@@ -1476,7 +1492,7 @@ impl SpaceScene {
                     physical.map_or(entry.extent, |(r, _)| r)
                 };
                 let pos = pose.position.to_words();
-                let nebula = object_nebula(frame, pos);
+                let nebula = object_nebula(frame, pos, pos);
                 let lighting = self.lights.object_lighting_in(
                     pos,
                     light_radius,
@@ -1631,6 +1647,7 @@ impl SpaceScene {
         }
         self.current_quality = 0;
         self.release_shells(models);
+        self.cockpit.release(models);
         for (_, mut entry) in std::mem::take(&mut self.objects) {
             if let Some(m) = entry.model {
                 models.destroy_model(m);
@@ -1867,11 +1884,12 @@ fn destroy_equipment(models: &mut dyn SceneModels, items: &mut Vec<EquipmentDraw
 /// `StarSysFindNebula` at an object's position (its +0x38 and +0x3c) and
 /// what `StarSysApplyObjectLighting` takes from the nebula: its ambient
 /// bytes, the object's depth, and its fog (`FogApplyColorAndRange` of the
-/// fog colour, the frame's fog start and `FogFactor` at the object). None
-/// outside every nebula, or without the frame's fields.
-fn object_nebula(
+/// fog colour, the frame's fog start and `FogFactor` at the point `fogged`,
+/// the lit sphere's centre). None outside every nebula, or without the frame's fields.
+pub(crate) fn object_nebula(
     frame: &SceneFrame<'_>,
     pos: [f32; 3],
+    fogged: [f32; 3],
 ) -> Option<crate::scene_lights::ObjectNebula> {
     let fields = frame.fields?;
     let (found, depth) =
@@ -1887,7 +1905,7 @@ fn object_nebula(
         fog: Some(neuron_client::engine::light::ModelFog {
             color: 0xff00_0000 | r << 16 | g << 8 | b,
             start: n.fog_near_now,
-            end: n.fog_end_at(pos),
+            end: n.fog_end_at(fogged),
         }),
     })
 }

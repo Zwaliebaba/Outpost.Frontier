@@ -11,6 +11,8 @@
 //!   frame through a space camera draws the two layers and every model the
 //!   scene shows. Its `[LightSource]` lights load with their curves from
 //!   `igraph.ini`, and the cruiser is lit by one.
+//! - `the_cockpit_is_drawn_behind_what_follows_it` (D2046): the first
+//!   person's cockpit mesh of the civilian ships.
 //!
 //! Without the data it prints a notice.
 
@@ -402,5 +404,147 @@ fn innards_debris_takes_its_simples_model() {
         engine.create_model(&file).is_ok(),
         "{} loads",
         String::from_utf8_lossy(&file)
+    );
+}
+
+/// `FirstPersonCameraSceneDraw` (D2046): with the `cockpit` option on, the
+/// civilian ships' cockpit is drawn after the scene, over a cleared depth
+/// buffer, in the depth range 0.75 to 1; the interface then has the whole
+/// range back. The scene's own passes leave the mesh, and with the option
+/// off, or from another camera, nothing of it is drawn.
+#[test]
+fn the_cockpit_is_drawn_behind_what_follows_it() {
+    use game_app::cockpit_pass::{CockpitInputs, FirstPersonDraw};
+    use game_app::space_effects::{Frame, SpaceEffects, SpaceScene as Effects};
+    use game_sim::data::DataSource;
+    use neuron_client::render::ff::device::ClearFlags;
+    use neuron_core::math::Transform;
+    let root = outdir();
+    let ini = Host::new(root.join("data"));
+    let Some(contents) = ini.read(br"cockpits\civilian\civilian.ini") else {
+        println!("notice: outdir/ has no data; nothing was drawn");
+        return;
+    };
+    let fov = game_app::cockpit_load::Fov {
+        half_x_deg: 35.0,
+        y_deg: 27.7,
+    };
+    let cockpit =
+        game_app::cockpit_load::load(b"civilian.ini", Some(&contents), fov, fov, &mut |_| {});
+    let mesh = cockpit.mesh.as_deref().expect("the cockpit's mesh");
+    let mut engine = engine(&root);
+    let mut scene = SpaceScene::default();
+    scene
+        .cockpit
+        .load(&mut engine, Some(mesh), &cockpit.material_library);
+    let model = scene.cockpit.model().expect("the mesh loads");
+
+    let world = World::new(Arc::new(GameData::new()), WorldConfig::default());
+    let objects = ClientObjects::default();
+    let frame = SceneFrame {
+        options: SceneOptions {
+            background: false,
+            stars: false,
+            objects: false,
+            ships: false,
+            projectiles: false,
+            debris: false,
+            solar: false,
+            planets: false,
+            sun: false,
+        },
+        objects: &objects,
+        view: &world,
+        player: None,
+        first_person: true,
+        camera: Some(Vector::ZERO),
+        lighting: LightingOptions {
+            lighting: true,
+            ambient: 0,
+        },
+        now: 0.0,
+        draw_range: 20_000.0,
+        fields: None,
+        pieces: &[],
+        pilots: None,
+        jump_tunnel: false,
+        frustum: None,
+    };
+    let mut camera = Camera::new(Surface::default());
+    camera.world_pos = Vector::ZERO;
+    let mut run = |engine: &mut Engine<RecordingBackend>, first: Option<FirstPersonDraw>| {
+        let mut effects = SpaceEffects {
+            first_person: first,
+            ..SpaceEffects::default()
+        };
+        let mut space = Frame::Objects(Effects {
+            effects: &mut effects,
+            objects: &objects,
+            view: &world,
+            tunnel: None,
+            in_tunnel: false,
+        });
+        let draws = engine.device().backend.draws.len();
+        let clears = engine.device().backend.clears.len();
+        let report =
+            engine.frame_scene(FrameInput::idle(0.016), &mut camera, None, Some(&mut space));
+        assert_eq!(report.models, 0, "the scene's passes leave the mesh");
+        let device = engine.device();
+        let left = device.viewport();
+        assert_eq!((left.min_z, left.max_z), (0.0, 1.0), "the range put back");
+        let backend = &device.backend;
+        let ranges: Vec<_> = backend.draws[draws..]
+            .iter()
+            .map(|d| (d.viewport.min_z, d.viewport.max_z))
+            .collect();
+        let depth = backend.clears[clears..]
+            .iter()
+            .filter(|c| c.flags.0 & ClearFlags::DEPTH != 0)
+            .count();
+        (ranges, depth)
+    };
+    let mut inputs = CockpitInputs {
+        pose: Transform::IDENTITY,
+        option: 1.0,
+        effect_perf_one_minus: 0.0,
+        ship: None,
+        tunnel: None,
+        base_ambient: [40; 3],
+    };
+    let draw = scene
+        .cockpit
+        .draw(&mut engine, &mut scene.lights, &frame, &inputs);
+    let (ranges, depth) = run(&mut engine, Some(draw));
+    let cockpit = ranges.iter().filter(|r| **r == (0.75, 1.0)).count();
+    println!("{cockpit} cockpit draws of {} in the frame", ranges.len());
+    assert!(cockpit > 0, "the cockpit is drawn: {ranges:?}");
+    assert!(
+        ranges.iter().all(|r| *r == (0.75, 1.0) || *r == (0.0, 1.0)),
+        "the rest has the whole range: {ranges:?}"
+    );
+    assert_eq!(
+        depth, 3,
+        "the frame's clear, the cockpit's, the interface's"
+    );
+
+    // The option off: the HUD option's clear only.
+    inputs.option = 0.0;
+    let draw = scene
+        .cockpit
+        .draw(&mut engine, &mut scene.lights, &frame, &inputs);
+    let (ranges, depth) = run(&mut engine, Some(draw));
+    assert!(ranges.iter().all(|r| *r == (0.0, 1.0)), "{ranges:?}");
+    assert_eq!(depth, 3);
+    // Another camera: no clear of its own.
+    let (ranges, depth) = run(&mut engine, None);
+    assert!(ranges.iter().all(|r| *r == (0.0, 1.0)), "{ranges:?}");
+    assert_eq!(depth, 2);
+
+    scene.release(&mut engine);
+    assert!(
+        engine
+            .model_root(neuron_client::engine::ModelId::from_index(model))
+            .is_none(),
+        "the mesh goes with the space state"
     );
 }

@@ -83,12 +83,12 @@ use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 
 /// `D3DRS_DITHERENABLE`.
 /// `D3DRS_AMBIENT`.
-const RS_AMBIENT: u32 = 0x8B;
+pub(super) const RS_AMBIENT: u32 = 0x8B;
 /// `D3DRS_LIGHTING` and `D3DRS_CULLMODE`.
 const RS_LIGHTING: u32 = 0x89;
 const RS_CULLMODE: u32 = 0x16;
 /// `D3DRS_ZENABLE`.
-const RS_ZENABLE: u32 = 7;
+pub(super) const RS_ZENABLE: u32 = 7;
 /// `D3DRS_FOGENABLE`.
 const RS_FOGENABLE: u32 = 28;
 /// `D3DRS_FOGCOLOR`, `FOGTABLEMODE`, `FOGSTART`, `FOGEND` and
@@ -108,7 +108,7 @@ const BLEND_INV_SRC_ALPHA: u32 = 6;
 /// `D3DRS_ALPHAREF`.
 const RS_ALPHAREF: u32 = 0x18;
 /// `D3DRS_ZWRITEENABLE`.
-const RS_ZWRITEENABLE: u32 = 14;
+pub(super) const RS_ZWRITEENABLE: u32 = 14;
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
 const TSS_MIPFILTER: u32 = 18;
@@ -756,6 +756,7 @@ impl<B: Backend + 'static> Engine<B> {
                         };
                         let mut clipped = ClippedCamera {
                             inner: &mut *camera,
+                            near: None,
                             far: planes.map(|p| p.near_pass),
                         };
                         {
@@ -787,6 +788,7 @@ impl<B: Backend + 'static> Engine<B> {
                             };
                             let mut clipped = ClippedCamera {
                                 inner: &mut *camera,
+                                near: None,
                                 far: Some(p.near_pass),
                             };
                             apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
@@ -833,6 +835,7 @@ impl<B: Backend + 'static> Engine<B> {
                 }
                 let mut clipped = ClippedCamera {
                     inner: &mut *camera,
+                    near: None,
                     far: plane,
                 };
                 if plane.is_some() {
@@ -869,26 +872,7 @@ impl<B: Backend + 'static> Engine<B> {
                         continue;
                     };
                     if let Some(lighting) = &model.lighting {
-                        let pipe = &mut services.stack.shading.device.lights;
-                        self.lights.clear_registered(pipe);
-                        for (key, data) in &lighting.lights {
-                            pipe.set_light(*key, camera_rewrite(*data, &view));
-                            self.lights.link(pipe, *key);
-                        }
-                        services.set_render_state(RS_AMBIENT, lighting.ambient);
-                        // `StarSysApplyObjectLighting`: fog off, then the
-                        // object's nebula fog (`FogApplyColorAndRange`).
-                        match lighting.fog {
-                            Some(fog) => {
-                                services.set_render_state(RS_FOGTABLEMODE, 0);
-                                services.set_render_state(RS_FOGVERTEXMODE, 3);
-                                services.set_render_state(RS_FOGCOLOR, fog.color);
-                                services.set_render_state(RS_FOGSTART, fog.start.to_bits());
-                                services.set_render_state(RS_FOGEND, fog.end.to_bits());
-                                services.set_render_state(RS_FOGENABLE, 1);
-                            }
-                            None => services.set_render_state(RS_FOGENABLE, 0),
-                        }
+                        apply_model_lighting(&mut self.lights, services.stack, lighting, &view);
                     }
                     // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
                     // render manager's rank 3 and up flushes the batcher, so
@@ -924,6 +908,7 @@ impl<B: Backend + 'static> Engine<B> {
                     };
                     let mut clipped = ClippedCamera {
                         inner: &mut *camera,
+                        near: None,
                         far: planes.map(|p| p.near_pass),
                     };
                     apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
@@ -1318,6 +1303,9 @@ impl<B: Backend + 'static> Engine<B> {
         let ui_draws_before = side.stack.shading.device.draw_count;
         {
             let shading = &mut side.stack.shading;
+            // `ClearWin3DBuffers` puts the whole depth range back before
+            // it clears (the cockpit pass leaves `[0, 0.75]`).
+            shading.device.set_depth_range(0.0, 1.0);
             shading.device.clear(ClearFlags::DEPTH, None);
             let mut pipe = FfPipeline {
                 device: &mut shading.device,
@@ -1426,9 +1414,22 @@ impl<B: Backend + 'static> Engine<B> {
 /// with the pipeline's view-space lights off, an identity view and the
 /// camera's view as the world.
 /// The frame's camera with another far plane (`CameraSetNearFar`).
-struct ClippedCamera<'c> {
-    inner: &'c mut dyn Camera,
-    far: Option<f32>,
+pub(super) struct ClippedCamera<'c> {
+    pub(super) inner: &'c mut dyn Camera,
+    /// The near plane instead of the camera's (`CameraSetNearFar`).
+    pub(super) near: Option<f32>,
+    /// The far plane instead of the camera's.
+    pub(super) far: Option<f32>,
+}
+
+impl ClippedCamera<'_> {
+    /// The scale over the near plane, for this camera's near plane.
+    fn over_near(&mut self, inner: f64) -> f64 {
+        match self.near {
+            Some(near) => inner * f64::from(self.inner.z_near()) / f64::from(near),
+            None => inner,
+        }
+    }
 }
 
 impl Camera for ClippedCamera<'_> {
@@ -1448,7 +1449,7 @@ impl Camera for ClippedCamera<'_> {
         self.inner.fov_y_deg()
     }
     fn z_near(&mut self) -> f32 {
-        self.inner.z_near()
+        self.near.unwrap_or_else(|| self.inner.z_near())
     }
     fn z_far(&mut self) -> f32 {
         self.far.unwrap_or_else(|| self.inner.z_far())
@@ -1457,10 +1458,12 @@ impl Camera for ClippedCamera<'_> {
         self.inner.aspect()
     }
     fn x_scale_over_near(&mut self) -> f64 {
-        self.inner.x_scale_over_near()
+        let inner = self.inner.x_scale_over_near();
+        self.over_near(inner)
     }
     fn y_scale_over_near(&mut self) -> f64 {
-        self.inner.y_scale_over_near()
+        let inner = self.inner.y_scale_over_near();
+        self.over_near(inner)
     }
     fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
         self.inner.project(world, out)
@@ -1492,6 +1495,7 @@ fn draw_backdrop_fans<B: Backend>(
     layer.set_depth_write(pipe, 0);
     let mut far = ClippedCamera {
         inner: &mut *camera,
+        near: None,
         far: Some(super::BACKDROP_FAR),
     };
     apply_camera(layer, pipe, &mut far);
@@ -1896,6 +1900,38 @@ fn draw_fan<B: Backend>(
         layer.vertex(v.position[0], v.position[1], v.position[2]);
     }
     layer.end(pipe);
+}
+
+/// `StarSysApplyObjectLighting`'s result on the pipeline: the registered
+/// list cleared, the lights set in the camera's `view` and linked, the
+/// `AMBIENT` state, then fog off or the object's nebula's
+/// (`FogApplyColorAndRange`).
+pub(super) fn apply_model_lighting<B: Backend + 'static>(
+    lights: &mut super::lights::EngineLights,
+    stack: &mut crate::render::stack::RenderStack<B>,
+    lighting: &super::light::ModelLighting,
+    view: &neuron_core::math::Transform,
+) {
+    use crate::render::material::MaterialServices;
+    let pipe = &mut stack.shading.device.lights;
+    lights.clear_registered(pipe);
+    for (key, data) in &lighting.lights {
+        pipe.set_light(*key, camera_rewrite(*data, view));
+        lights.link(pipe, *key);
+    }
+    let mut set = |state, value| MaterialServices::set_render_state(stack, state, value);
+    set(RS_AMBIENT, lighting.ambient);
+    match lighting.fog {
+        Some(fog) => {
+            set(RS_FOGTABLEMODE, 0);
+            set(RS_FOGVERTEXMODE, 3);
+            set(RS_FOGCOLOR, fog.color);
+            set(RS_FOGSTART, fog.start.to_bits());
+            set(RS_FOGEND, fog.end.to_bits());
+            set(RS_FOGENABLE, 1);
+        }
+        None => set(RS_FOGENABLE, 0),
+    }
 }
 
 pub(super) fn apply_camera<B: Backend>(

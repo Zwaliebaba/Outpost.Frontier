@@ -67,6 +67,10 @@ pub const VERSION_FORMAT_IDS: u32 = 0x4f7;
 /// `kFrontButtonMesh`.
 pub const BUTTON_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\FRONT_button.cmp";
 
+/// The menu's command once the LAN/Internet choice is made: the server page
+/// (state 4).
+const MULTIPLAYER: i32 = 4;
+
 const SLIDE_X: f32 = -0.455;
 const COLUMN_TOP_Y: f32 = 0.172_5;
 const COLUMN_STEP_Y: f32 = 0.082_2;
@@ -279,10 +283,10 @@ impl TypeSelect {
     /// A modal prompt of command 4 answered (the entry point returning into
     /// `Slot23`): the notice declined starts nothing and leaves the latch
     /// clear; accepted, the latch is set and the choice follows. The choice
-    /// made (`G_bEnumerateLanHosts`, `G_bInternetServerList`,
-    /// `ResetServerLists` and the slide-out to the server list) is P6.1's
-    /// multiplayer client: it starts nothing yet (D1102).
-    fn modal_answer(ui: &mut Ui, id: NodeId, tag: u32, result: i32) {
+    /// made slides the column out to the server page (state 4); whether it
+    /// was LAN or Internet is not kept, as neither list is there (O8,
+    /// D1102).
+    fn modal_answer(&mut self, ui: &mut Ui, id: NodeId, tag: u32, result: i32) {
         let answer = crate::neuronet::prompt::PromptAnswer { result, text: None };
         match tag {
             TAG_NOTICE => {
@@ -292,7 +296,10 @@ impl TypeSelect {
                 }
             }
             TAG_CHOICE => {
-                let _ = crate::neuronet::prompt::choice_result(&answer, -1);
+                let choice = crate::neuronet::prompt::choice_result(&answer, -1);
+                if choice.is_some() {
+                    self.start_slide_out(MULTIPLAYER);
+                }
             }
             _ => {}
         }
@@ -431,7 +438,7 @@ impl Widget for TypeSelect {
     /// `TypeSelect::Slot23`: a caption's click.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
         if msg == crate::neuronet::prompt::MSG_MODAL_ANSWER {
-            Self::modal_answer(ui, id, a, b.cast_signed());
+            self.modal_answer(ui, id, a, b.cast_signed());
             return true;
         }
         if msg != MSG_CLICK {
@@ -582,15 +589,28 @@ pub fn build_column(ui: &mut Ui, column: NodeId, single_precision: bool) {
         }
     }
 
+    let version = version_label(ui, column, box_height);
+
+    if let Some(c) = ui.widget_mut::<TypeSelect>(column) {
+        c.statics = statics;
+        c.buttons = buttons;
+        c.version = version;
+        c.anim_time = -2.0;
+    }
+}
+
+/// The "Version" text of `parent`'s corner, `height` high: the client's
+/// version word in the format 0x4f7.
+fn version_label(ui: &mut Ui, parent: NodeId, height: f32) -> Option<NodeId> {
     let version = create_text_control(
         ui,
-        column,
+        parent,
         b"Version",
         &TextInit {
             style: Some(b"Normal"),
             position: Vector::new(0.32, -0.35, -1.0),
             width: BOX_WIDTH,
-            height: box_height,
+            height,
             justification: 1,
             ..TextInit::default()
         },
@@ -601,13 +621,16 @@ pub fn build_column(ui: &mut Ui, column: NodeId, single_precision: bool) {
         let text = format_version(&format, (word >> 8) & 0xff, word & 0xff);
         ui.property(v, Property::SetText(Some(&text)));
     }
+    version
+}
 
-    if let Some(c) = ui.widget_mut::<TypeSelect>(column) {
-        c.statics = statics;
-        c.buttons = buttons;
-        c.version = version;
-        c.anim_time = -2.0;
-    }
+/// The version text of a page (`PageServerSelect::Create`): the "Normal"
+/// font's line height * 0.002, in double precision.
+pub fn create_version_label(ui: &mut Ui, parent: NodeId) -> Option<NodeId> {
+    let height = f64::from(line_height(ui, b"Normal")) * f64::from(FONT_LINE_SCALE);
+    #[allow(clippy::cast_possible_truncation)]
+    let height = height as f32;
+    version_label(ui, parent, height)
 }
 
 /// The column's node: made once, without a class name, as the reference's

@@ -208,6 +208,10 @@ pub struct StarBillboard {
     pub glow_shape: Option<StarShape>,
     /// The centre's shape.
     pub center_shape: Option<StarShape>,
+    /// The bucket and the sort key its solar is queued at
+    /// (`EnqueueObject`); `None` when the solar is not drawn itself and
+    /// only `DrawScene`'s star list draws the star.
+    pub node: Option<(neuron_client::engine::ModelPass, f32)>,
 }
 
 impl StarBillboard {
@@ -422,6 +426,7 @@ mod tests {
             star,
             glow_shape: Some(shape),
             center_shape: None,
+            node: None,
         };
         let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
         let fans = b.fans([0.0; 3], identity, 1.0, 1.0);

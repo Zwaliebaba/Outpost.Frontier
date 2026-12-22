@@ -9,6 +9,7 @@ struct Host {
     screens: Vec<i32>,
     settled: u32,
     page: bool,
+    servers: bool,
     left_base: u32,
     loading_screens: u32,
     /// What `select_character` and `select_auto_save` answer, and the
@@ -34,6 +35,10 @@ impl MenuHost for Host {
     }
     fn enter_load_game(&mut self, ui: &mut Ui) -> Option<NodeId> {
         self.page.then(|| ui.create_plain(None))
+    }
+    fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        self.servers
+            .then(|| crate::intro::server_select::make_page(ui))
     }
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId {
         let page = crate::intro::options::make_page(ui);
@@ -240,7 +245,30 @@ fn state_twelve_without_a_chosen_character_takes_the_autosave_or_goes_to_five() 
     assert_eq!(nav.driver_update(&mut ui, &mut host, &mut |_, _| false), 0);
     assert_eq!(host.selected, [-1]);
     assert_eq!(host.left_base, 0, "latch 4 keeps the intro base");
-    assert_eq!(nav.current, 5, "nothing was selected");
+    assert_eq!(nav.current, 1, "no server page: back to the main menu");
+    assert_eq!(host.screens, [1, 12, 5, 1]);
+}
+
+#[test]
+fn multiplayer_goes_through_state_four_to_the_server_page_and_back() {
+    let (mut ui, mut nav, mut host) = start();
+    host.servers = true;
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    nav.current = 4;
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    assert_eq!(host.screens, [1, 4, 5]);
+    let page = nav.active_page.expect("the server page");
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    assert_eq!(nav.current, 5, "the page has no result yet");
+    ui.widget_mut::<crate::intro::server_select::PageServerSelect>(page)
+        .unwrap()
+        .result = 1;
+    // The poll takes the result, the next call enters the main menu.
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    assert_eq!(nav.current, 1);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    assert_eq!(host.screens, [1, 4, 5, 1]);
+    assert_eq!(nav.active_page, nav.column);
 }
 
 /// The interface at the main menu as the input router's target.
@@ -387,10 +415,21 @@ fn multiplayer_runs_the_notice_then_the_choice() {
     let c = ui.widget::<TypeSelect>(column).unwrap();
     assert!(
         !c.animating && c.next_state == 0,
-        "the choice starts nothing yet"
+        "the X box starts nothing"
     );
     // Accepted once: the choice at once.
     assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
     let again = prompt::find(&ui).expect("the choice again");
     assert_eq!(ui.widget::<prompt::NnPrompt>(again).unwrap().mode, 2);
+    // LAN or Internet: the column slides out to the server page.
+    assert!(prompt::click(&mut ui, again, PromptBox::No).is_some());
+    assert!(ui.widget::<TypeSelect>(column).unwrap().animating);
+    host.servers = true;
+    let mut frames = 0;
+    while nav.current != 5 && frames < 120 {
+        ui.update_all(1.0 / 30.0);
+        nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+        frames += 1;
+    }
+    assert_eq!(host.screens, [1, 4, 5]);
 }

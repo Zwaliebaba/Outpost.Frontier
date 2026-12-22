@@ -145,6 +145,9 @@ pub struct SpaceEffects {
     pub game_lights: crate::game_light::GameLights,
     /// The light animations (`fx\lightanim.ini`).
     pub light_anims: Option<std::rc::Rc<crate::game_light::LightAnimDb>>,
+    /// The first-person view's draw this frame, with an object watched;
+    /// `None` from every other camera.
+    pub first_person: Option<crate::cockpit_pass::FirstPersonDraw>,
 }
 
 /// One sun of the frame: where its solar is and what its draw reads
@@ -501,6 +504,7 @@ impl Default for SpaceEffects {
             player: None,
             game_lights: crate::game_light::GameLights::default(),
             light_anims: None,
+            first_person: None,
         }
     }
 }
@@ -845,15 +849,45 @@ impl SpaceEffects {
         self.star_fans(camera)
     }
 
+    /// The suns' own draws in a field (`FClientSolarGameobj::Slot188`'s
+    /// `DrawSimple`, whole and at full strength), each at its solar's node:
+    /// partly inside a nebula a far sun is drawn in the far bucket, under
+    /// the fog overlay, and again by the star list after it.
+    fn own_stars(
+        &self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<QueuedFans> {
+        let position = camera.position();
+        let orientation = camera.orientation();
+        self.star_billboards
+            .iter()
+            .filter_map(|b| {
+                let (pass, key) = b.node?;
+                Some(QueuedFans {
+                    pass,
+                    key,
+                    runs: vec![FanRun {
+                        fans: b.fans(position, orientation, 1.0, 1.0),
+                        fog: FanFog::Keep,
+                        alpha_ref: None,
+                    }],
+                })
+            })
+            .collect()
+    }
+
     /// The owner's part of `DrawScene`'s drain (D1724): the nebulae's
-    /// exteriors, the asteroid fields' band pieces, and in a field the fog
-    /// overlay and the suns.
+    /// exteriors, the asteroid fields' band pieces, and in a field the
+    /// suns' own draws, the fog overlay and the star list's suns.
     pub fn drain(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> SceneDrain {
         let in_field = self.in_field();
         let (mut queued, shell, bolts) = self.exteriors(camera);
+        if in_field {
+            queued.extend(self.own_stars(camera));
+        }
         queued.extend(self.band_pieces.iter().cloned());
         SceneDrain {
             in_field,
@@ -1129,33 +1163,57 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
             }
             self.effects.field_frame = frame;
             self.effects.draw_lights(scene, self.objects, self.view);
+            // The first-person view's own draw runs the suns' effects in
+            // the tunnel too.
+            if self.effects.first_person.is_some() {
+                self.effects.draw_after_scene(scene, self.view);
+            }
             return;
         }
         self.effects.sweep_object_lists();
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
         self.effects.draw_lights(scene, self.objects, self.view);
-        self.effects.draw_suns(scene, self.view);
+        self.effects.draw_after_scene(scene, self.view);
     }
 }
 
 impl SpaceEffects {
-    /// `GameCamera::ScaleEnvironmentEffects`' first half
-    /// (`SpaceEnvFxBeginCockpitPass`): with the options 0x25, 0x24 and
+    /// What a camera draws over the scene. `GameCamera`'s
+    /// `ScaleEnvironmentEffects`: the suns' effects, then their flares. The
+    /// first-person camera's is empty; its scene draw
+    /// (`FirstPersonCameraSceneDraw`) clears the depth buffer, with the
+    /// `cockpit` option on or the HUD's, then draws the suns' effects, the
+    /// cockpit mesh and the flares over it.
+    fn draw_after_scene<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        view: &dyn ObjectView,
+    ) {
+        let first_person = self.first_person.take();
+        let cockpit = first_person.as_ref().and_then(|f| f.cockpit.as_ref());
+        if first_person.is_some() && (cockpit.is_some() || scene.game_option(OPT_HUD) != 0) {
+            scene.clear_depth();
+        }
+        self.draw_suns(scene, view);
+        if let Some(cockpit) = cockpit {
+            scene.cockpit_pass(cockpit);
+        }
+        self.draw_sun_flares(scene);
+        self.first_person = first_person;
+    }
+
+    /// `SpaceEnvFxBeginCockpitPass`: with the options 0x25, 0x24 and
     /// 0x28 on, every sun's `Draw`, or fully inside a field its zone
     /// occlusion set to 1; each `Draw` returns at once without a positive
-    /// sun-effect quality; then (`SpaceEnvFxEndCockpitPass`) every sun's
-    /// `DrawFlare`. The batches go through the engine's screen pass.
+    /// sun-effect quality. The batches go through the engine's screen pass.
     pub fn draw_suns<B: Backend + 'static>(
         &mut self,
         scene: &mut SceneDraw<'_, B>,
         view: &dyn ObjectView,
     ) {
-        use crate::sun_effect::{OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS, SunWorld};
-        if scene.game_option(OPT_EFFECTS_GROUP) == 0
-            || scene.game_option(OPT_SUN) == 0
-            || scene.game_option(OPT_SUN_EFFECTS) == 0
-        {
+        use crate::sun_effect::SunWorld;
+        if !sun_effects_on(scene) {
             return;
         }
         let inputs = self.sun_inputs;
@@ -1184,7 +1242,15 @@ impl SpaceEffects {
             batches.extend(effect.draw(scene.camera(), &mut world));
         }
         scene.draw_screen_batches(&batches);
-        // `SpaceEnvFxEndCockpitPass`: every sun's `DrawFlare(cam, 1)`.
+    }
+
+    /// `SpaceEnvFxEndCockpitPass`: with the same options, every sun's
+    /// `DrawFlare(cam, 1)`.
+    pub fn draw_sun_flares<B: Backend + 'static>(&mut self, scene: &mut SceneDraw<'_, B>) {
+        if !sun_effects_on(scene) {
+            return;
+        }
+        let inputs = self.sun_inputs;
         let viewport = scene.camera().viewport();
         let flares: Vec<_> = self
             .sun_frame
@@ -1196,6 +1262,17 @@ impl SpaceEffects {
             .collect();
         scene.draw_screen_batches(&flares);
     }
+}
+
+/// `kGameOptHud`.
+const OPT_HUD: u32 = 0xa;
+
+/// The options 0x25, 0x24 and 0x28 the suns' effects need.
+fn sun_effects_on<B: Backend + 'static>(scene: &SceneDraw<'_, B>) -> bool {
+    use crate::sun_effect::{OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS};
+    [OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS]
+        .iter()
+        .all(|&o| scene.game_option(o) != 0)
 }
 
 /// The effect types the jump arm draws, in order
@@ -1603,6 +1680,52 @@ mod tests {
         assert!(face_a > 0.0 && face_a < 1.0, "{face_a}");
         assert_eq!(face_b, 4.0);
         assert!(!notes[0].in_view, "no anchors");
+
+        // A far sun: outside the field its solar's draw alone, in the
+        // backdrop; partly inside, at its node under the overlay and again
+        // by the star list, with the controller's factors.
+        let shape = neuron_client::engine::StarShape {
+            texture: 1,
+            has_alpha: false,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        };
+        let far = neuron_client::engine::ModelPass::Far;
+        effects.star_billboards = vec![crate::star_sphere::StarBillboard {
+            position: [0.0, 0.0, -50000.0],
+            star: crate::star_sphere::StarSphere {
+                radius: 100.0,
+                glow: crate::star_sphere::StarGlowDesc {
+                    scale: 2.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            glow_shape: Some(shape),
+            center_shape: None,
+            node: Some((far, 2.5e9)),
+        }];
+        effects.star_factors = (0.25, 1.75);
+        let mut frame = |effects: &mut SpaceEffects, enclosure| {
+            effects.field_frame.as_mut().unwrap().fields.enclosure = enclosure;
+            SceneEffects::<RecordingBackend>::scene_drain(&mut Frame::Free(effects), &mut camera)
+        };
+        let drain = frame(&mut effects, 0);
+        assert!(drain.queued.is_empty() && drain.stars.is_empty());
+        let drain = frame(&mut effects, 1);
+        assert_eq!(drain.queued.len(), 1);
+        assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));
+        let own = &drain.queued[0].runs[0].fans[0].vertices;
+        let list = &drain.stars[0].vertices;
+        assert_eq!((own[0].color[3], list[0].color[3]), (1.0, 0.25));
+        let reach = |v: &[neuron_client::engine::FanVertex]| {
+            v.iter().map(|v| v.position[0].abs()).fold(0.0, f32::max)
+        };
+        assert!(reach(list) > reach(own) * 1.7, "the list's is larger");
+        // Its solar not drawn (`SUN` off): the list alone.
+        effects.star_billboards[0].node = None;
+        let drain = frame(&mut effects, 1);
+        assert!(drain.queued.is_empty());
+        assert_eq!(drain.stars.len(), 1);
     }
 
     /// A host whose objects are all gone.
