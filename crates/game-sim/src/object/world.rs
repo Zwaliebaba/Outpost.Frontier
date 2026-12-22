@@ -464,6 +464,9 @@ pub struct World {
     /// What the equipment of the objects a single-player client updates told
     /// its listeners, for the server's ([`World::leave_equip_event`]).
     client_equip_events: Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)>,
+    /// The reports of the players' ships (`IObjAffect::slot_6c`), for their
+    /// client ([`World::take_ship_reports`]).
+    ship_reports: Vec<(ObjHandle, i64)>,
     /// The events of the server's phantoms that a single-player client's
     /// physics steps found, with their system
     /// ([`World::take_left_phantom_events`]).
@@ -596,6 +599,7 @@ impl World {
             fire_log: None,
             guided_trace: None,
             client_equip_events: Vec::new(),
+            ship_reports: Vec::new(),
             left_phantom_events: Vec::new(),
         }
     }
@@ -716,6 +720,47 @@ impl World {
     /// Takes the events since the last call.
     pub fn take_events(&mut self) -> Vec<WorldEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// `IObjAffect::slot_6c(code, _)` of the ship `h`, which only a client's
+    /// player's ship answers (`FClientShipGameobj::slot_6c`): 0 a dock out
+    /// of reach, 1 a trade lane cut, 5 the formation lost.
+    pub(crate) fn report_ship(&mut self, h: ObjHandle, code: i64) {
+        if self.ship_data(h).is_some_and(|s| s.is_player) {
+            self.ship_reports.push((h, code));
+        }
+    }
+
+    /// The wrapper's word on `is_death_fuse_burning` for the object `h`,
+    /// whose fuses it keeps: the server's, or the client's in its own world.
+    pub fn set_death_fuse_burning(&mut self, h: ObjHandle, burning: bool) {
+        if let Some(eq) = self.get_mut(h).and_then(|o| o.equipped.as_deref_mut()) {
+            eq.death_fuse_burning = burning;
+        }
+    }
+
+    /// Drops the players' ships' reports: a multiplayer server's, whose
+    /// clients hear their own ships' in their own worlds.
+    pub fn drop_ship_reports(&mut self) {
+        self.ship_reports.clear();
+    }
+
+    /// Takes the reports of the ship `h` since the last call, its lane
+    /// action's last.
+    pub fn take_ship_reports(&mut self, h: ObjHandle) -> Vec<i64> {
+        let lane = self
+            .ship_data_mut(h)
+            .and_then(|s| s.lane.as_deref_mut())
+            .is_some_and(|l| std::mem::take(&mut l.cut));
+        if lane {
+            self.ship_reports.push((h, 1));
+        }
+        let (own, others) = std::mem::take(&mut self.ship_reports)
+            .into_iter()
+            .partition(|r| r.0 == h);
+        self.ship_reports = others;
+        let own: Vec<(ObjHandle, i64)> = own;
+        own.into_iter().map(|r| r.1).collect()
     }
 
     /// The event `equip` of the shared object `h` raised in the client's

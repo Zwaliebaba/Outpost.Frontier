@@ -232,8 +232,10 @@ pub struct PartCacheEntry {
 /// A room object's ambient source (`FRoomObject::AmbientSource`): the
 /// script scene whose ambient words (`+0x6c`) `GetAmbientOverride` hands
 /// `ApplyObjectLighting`, which reads them as ints. The scene's spawn
-/// stores the script's ints there; a scene the script has let go keeps
-/// the words it last had (the reference reads the freed scene).
+/// stores the script's ints there, and the script's teardown takes the
+/// source away (`SetScene(0)`). A script deleted without a teardown
+/// (`FGfScriptEntry::Create` over an old one) leaves the words its scene
+/// last had, where the reference reads the freed scene.
 #[derive(Clone, Debug)]
 pub struct AmbientSource {
     scene: std::rc::Weak<std::cell::RefCell<super::scene_components::Component>>,

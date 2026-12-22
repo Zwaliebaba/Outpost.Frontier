@@ -63,6 +63,12 @@ pub struct EffectCamera {
     pub plane_x: [f32; 3],
     /// +0x8c, `normalise(0, 1, 0.75 tan(half_fov_x))`.
     pub plane_y: [f32; 3],
+    /// The camera's world position (slot 0x0c).
+    pub position: Vector,
+    /// It is one of the in-flight controller's first-person, third-person
+    /// or turret cameras, the only ones a tunnel effect shows in
+    /// (`FParticleTunnel::UpdateVisibility`).
+    pub flight_view: bool,
 }
 
 /// An effect type's numbers that the walk and the kinds read
@@ -579,6 +585,8 @@ mod tests {
         z_near: 1.0,
         plane_x: [0.70710677, 0.0, 0.70710677],
         plane_y: [0.0, 0.8, 0.6],
+        position: Vector::ZERO,
+        flight_view: true,
     };
 
     fn beam_at(z: f32) -> BeamEffect {

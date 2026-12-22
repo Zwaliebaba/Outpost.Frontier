@@ -1,0 +1,45 @@
+# Oracle script (PT86): Mission_01b from its start save in the first base, launched from the
+# base's dock. The save is the client-oracle job's: MissionSave's (the first base's save without
+# its mission sections, [StoryInfo] naming the mission) with the new player's ship, so the
+# mission's `space_enter` runs at the launch and `launch_complete_RTC` (Cnd_LaunchComplete =
+# Player) once the client says that the launch is over (3 s in), which starts `main_scenescript`
+# 1.5 s later. No other run reaches a launch's end: M01A waits for none.
+# The Cityscape (ButtonControl1), the launch (RoomControl2), the briefing (client state 8) and its
+# Continue as in mission_offer.txt, then 900 frames of space. The clicks on MissionCloseButton
+# close a pop-up when there is one ("not found" otherwise).
+# No save is committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\launch_complete.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump loaded
+clickat MissionCloseButton
+wait 60
+clickat ButtonControl1
+wait 600
+dump cityscape
+clickat MissionCloseButton
+wait 60
+clickat RoomControl2
+waitscreen client 8 1800
+wait 120
+dump briefing
+clickat NavMapContinueButton
+waitscreen client 2 1800
+wait 60
+dump space-60
+wait 240
+dump space-300
+wait 600
+dump space-900
+
+quit

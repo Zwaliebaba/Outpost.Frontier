@@ -51,6 +51,9 @@ pub struct Inspect {
     pub ship: Option<ShipInspect>,
     /// The object is marked dead (still readable until the reap).
     pub dead: bool,
+    /// `is_dying`: a death fuse burns. An object marked dead counts too, as
+    /// the reference has freed it by then.
+    pub is_dying: bool,
 }
 
 /// The ship part of [`Inspect`].
@@ -176,6 +179,7 @@ impl World {
             power: o.equipped.as_deref().map(|e| e.power),
             ship,
             dead: o.dead,
+            is_dying: o.dead || o.equipped.as_deref().is_some_and(|e| e.death_fuse_burning),
         })
     }
 
