@@ -21,6 +21,7 @@ pub mod client_fuse;
 pub mod client_services;
 pub mod client_state;
 pub mod cockpit_load;
+pub mod cockpit_pass;
 pub mod debris;
 pub mod debris_arch;
 pub mod destruction;
