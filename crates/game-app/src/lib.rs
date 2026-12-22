@@ -64,6 +64,7 @@ pub mod player_tractor;
 pub mod preferences;
 pub mod profile;
 pub mod receiver;
+pub mod remote;
 pub mod render_mode;
 pub mod scene_lights;
 pub mod screen_shot;

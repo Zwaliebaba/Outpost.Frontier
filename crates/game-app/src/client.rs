@@ -78,7 +78,8 @@ use crate::nn_preferences::PreferencesContext;
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::{ClientHost, OracleRun};
 use crate::receiver::{ClientLink, ClientReceiver};
-use crate::session::{self, LocalClientEnd, LocalServerRequest, Session, StartLocalServer};
+use crate::remote::ClientEnd;
+use crate::session::{self, LocalServerRequest, Session, StartLocalServer};
 use crate::space_state::{self, SpaceEntry};
 use crate::timing::ClientTiming;
 
@@ -462,7 +463,7 @@ pub struct ClientCore<'a, C: Clock> {
     pub session: Option<Box<dyn Session>>,
     /// The client's end of the session's transport and its receiver
     /// (`G_LoginMgr`'s and the event interface's state), beside the session.
-    pub link: Option<ClientLink<LocalClientEnd>>,
+    pub link: Option<ClientLink<ClientEnd>>,
     /// The oracle mode's run (decision O53 (2)).
     pub oracle: Option<OracleRun>,
     /// `G_KeyMap`.
@@ -1390,7 +1391,7 @@ impl<C: Clock> ClientCore<'_, C> {
         });
         receiver.startup(STARTUP.0, STARTUP.1);
         self.session = Some(session);
-        let link = self.link.insert(ClientLink::new(client, receiver));
+        let link = self.link.insert(ClientLink::new(client.into(), receiver));
         let result = login::connect(link, self.session.as_deref_mut(), &mut *self.now);
         if result == 1 {
             return true;
@@ -1893,7 +1894,7 @@ pub type ServeFx<'a> =
 /// caller can lend them beside the ones it keeps (the input router's key
 /// route, the oracle's script host).
 pub struct RequestParts<'p> {
-    pub link: &'p mut Option<ClientLink<LocalClientEnd>>,
+    pub link: &'p mut Option<ClientLink<ClientEnd>>,
     /// The KnowledgeMap (`G_KnowledgeMap`), once made.
     pub knowledge_map: Option<&'p crate::neuronet::knowledge_map::KnowledgeMap>,
     pub session: &'p mut Option<Box<dyn Session>>,
@@ -3040,7 +3041,7 @@ impl RequestParts<'_> {
 
 /// `G_LoginMgr.SaveFailureCount`: the character list's count of the saves
 /// that failed while away, 0 without a list.
-fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
+fn save_failures(link: Option<&ClientLink<ClientEnd>>) -> u32 {
     link.and_then(|l| l.receiver.login.characters.as_ref())
         .map_or(0, |c| c.save_failure_count)
 }
@@ -3051,7 +3052,7 @@ fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
 /// (the system locale's, D1301) and its ship's and system's names those
 /// `ShowDetails` writes, from the session's game data.
 fn roster_rows(
-    link: Option<&ClientLink<LocalClientEnd>>,
+    link: Option<&ClientLink<ClientEnd>>,
     data: Option<&game_sim::data::config::GameData>,
     ui: &Ui,
 ) -> Vec<RosterRow> {
@@ -3118,7 +3119,7 @@ fn roster_rows(
 /// `G_LoginMgr` for the Load Game page's delete, over the client's link and
 /// server.
 struct PageLoginMgr<'l> {
-    link: &'l mut ClientLink<LocalClientEnd>,
+    link: &'l mut ClientLink<ClientEnd>,
     session: Option<&'l mut (dyn Session + 'static)>,
     now: &'l mut dyn FnMut() -> f64,
 }
@@ -7863,7 +7864,7 @@ fn oracle_contact_entries(ui: &Ui) -> Vec<crate::oracle::script::ContactEntryVie
 }
 
 fn oracle_contact_views(
-    link: Option<&ClientLink<LocalClientEnd>>,
+    link: Option<&ClientLink<ClientEnd>>,
     session: Option<&dyn Session>,
 ) -> Vec<crate::oracle::script::ContactView> {
     use crate::objects::ClientObjectKind;
@@ -7898,7 +7899,7 @@ fn oracle_contact_views(
 /// (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in
 /// bucket and link order, with their world pose from the shared world.
 fn oracle_obj_views(
-    link: Option<&ClientLink<LocalClientEnd>>,
+    link: Option<&ClientLink<ClientEnd>>,
     session: Option<&dyn Session>,
 ) -> Vec<crate::oracle::script::ObjView> {
     use crate::objects::ClientObjectKind;

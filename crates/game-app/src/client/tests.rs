@@ -169,7 +169,7 @@ fn run_with_prefs(
 
 fn starter(
     calls: &Calls,
-) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
+) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, crate::session::LocalClientEnd)> {
     starter_with(calls, 3)
 }
 
@@ -177,7 +177,7 @@ fn starter(
 fn starter_with(
     calls: &Calls,
     login_status: u8,
-) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
+) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, crate::session::LocalClientEnd)> {
     let calls = Rc::clone(calls);
     move |_| {
         calls.borrow_mut().push("start".into());
