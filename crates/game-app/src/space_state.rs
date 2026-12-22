@@ -1309,6 +1309,7 @@ pub fn billboard_fans(
 pub fn field_cubes(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
+    world: &game_sim::object::World,
     models: &mut dyn crate::space_scene::SceneModels,
     lighting: crate::scene_lights::LightingOptions,
     now: f32,
@@ -1317,7 +1318,7 @@ pub fn field_cubes(
     use neuron_client::engine::field_mesh::FieldCubes;
     app.effects.field_cubes.clear();
     let options = app.asteroid_options;
-    if !options.asteroids || !options.objects {
+    if !options.asteroids {
         return;
     }
     let Some(camera) = app.cameras.active_camera() else {
@@ -1338,35 +1339,34 @@ pub fn field_cubes(
     };
     for field in &mut fields.fields {
         let params = field.file.field.clone();
-        if params.test_asteroid_placement {
+        // The cubes: `[OBJECTS]`, `near_field` and no
+        // `test_asteroid_placement` (`CliAsteroidDrawNearField`'s `+0x00`).
+        let cubes = match field.field_zone.as_ref() {
+            Some(zone)
+                if options.objects
+                    && !params.test_asteroid_placement
+                    && field.common.near_field(Some(zone), cam_pos) =>
+            {
+                walk(
+                    &WalkField {
+                        common: &field.common,
+                        zone,
+                        exclusion: field.exclusion.as_ref(),
+                        cube_size: params.cube_size,
+                        fill_dist: params.fill_dist,
+                        detail_scale: field.detail_scale,
+                        empty_cube_frequency: params.empty_cube_frequency,
+                        max_alpha: params.max_alpha,
+                    },
+                    &walk_camera,
+                )
+            }
+            _ => crate::environment::cube_field::CubeWalk::default(),
+        };
+        let rocks = dynamic_rocks(field, world, options.dynamic);
+        if cubes.cubes.is_empty() && rocks.is_empty() {
             continue;
         }
-        let Some(zone) = field.field_zone.as_ref() else {
-            continue;
-        };
-        if !field.common.near_field(Some(zone), cam_pos) {
-            continue;
-        }
-        let walk_field = WalkField {
-            common: &field.common,
-            zone,
-            exclusion: field.exclusion.as_ref(),
-            cube_size: params.cube_size,
-            fill_dist: params.fill_dist,
-            detail_scale: field.detail_scale,
-            empty_cube_frequency: params.empty_cube_frequency,
-            max_alpha: params.max_alpha,
-        };
-        let cubes = walk(&walk_field, &walk_camera);
-        if cubes.cubes.is_empty() {
-            continue;
-        }
-        let mesh = *field
-            .cube_mesh
-            .get_or_insert_with(|| models.create_field_mesh(&field.cube_rocks, params.lod));
-        let Some(mesh) = mesh else {
-            continue;
-        };
         let fading = params.max_alpha < 1.0;
         // `CliAsteroidAmbientPass(field, camera, 100)`.
         let point = [0, 1, 2].map(|i| back[i] * 100.0 + cam_pos.to_words()[i]);
@@ -1396,19 +1396,100 @@ pub fn field_cubes(
         } else {
             params.diffuse
         };
-        app.effects.field_cubes.push(FieldCubes {
-            mesh,
-            diffuse: params.diffuse,
-            ambient,
-            fading,
-            cubes: cubes
-                .cubes
-                .iter()
-                .map(|c| (c.transform.to_words(), c.alpha))
-                .collect(),
-            lighting: Some(lit),
-        });
+        if !cubes.cubes.is_empty()
+            && let Some(mesh) = *field
+                .cube_mesh
+                .get_or_insert_with(|| models.create_field_mesh(&field.cube_rocks, params.lod))
+        {
+            app.effects.field_cubes.push(FieldCubes {
+                mesh,
+                diffuse: params.diffuse,
+                ambient,
+                fading,
+                cubes: cubes
+                    .cubes
+                    .iter()
+                    .map(|c| (c.transform.to_words(), c.alpha))
+                    .collect(),
+                lighting: Some(lit.clone()),
+                dynamic: false,
+            });
+        }
+        // `CliDynamicAsteroidDraw` for each manager with a visible rock:
+        // its mesh made the first time (the archetype's at level 0), the
+        // tints the field's times its `color_shift` (each clamped to 1),
+        // the rocks' frames and alphas.
+        for (index, frames) in rocks {
+            let manager = &mut field.dynamic[index];
+            let Some(model) = manager.model.clone() else {
+                continue;
+            };
+            let Some(mesh) = *manager
+                .mesh
+                .get_or_insert_with(|| models.create_field_mesh(std::slice::from_ref(&model), 0))
+            else {
+                continue;
+            };
+            let shift = manager.params.color_shift;
+            let tint = |a: [f32; 3]| [0, 1, 2].map(|i| (a[i] * shift[i]).min(1.0));
+            let diffuse = tint(params.diffuse);
+            let tinted_ambient = tint(params.ambient);
+            app.effects.field_cubes.push(FieldCubes {
+                mesh,
+                diffuse,
+                ambient: if lighting.lighting {
+                    tinted_ambient
+                } else {
+                    diffuse
+                },
+                fading: false,
+                cubes: frames,
+                lighting: Some(lit.clone()),
+                dynamic: true,
+            });
+        }
     }
+}
+
+/// A manager's index in its field and its visible rocks' world frames
+/// (12 words) and alphas.
+type ManagerRocks = (usize, Vec<([f32; 12], f32)>);
+
+/// Each dynamic asteroid manager of `field` with a visible rock
+/// (`CliDynamicAsteroidDraw`'s gates: `DYN_ASTEROIDS`, a slot array, a
+/// visible rock), with its active rocks above the visible alpha: their
+/// frames in the shared world and their alphas, in slot order.
+fn dynamic_rocks(
+    field: &crate::environment::billboards::ClientAsteroidField,
+    world: &game_sim::object::World,
+    enabled: bool,
+) -> Vec<ManagerRocks> {
+    use crate::environment::dynamic_asteroids::VISIBLE_ALPHA;
+    if !enabled {
+        return Vec::new();
+    }
+    field
+        .dynamic
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.any_visible)
+        .filter_map(|(index, manager)| {
+            let frames: Vec<_> = manager
+                .slots
+                .as_ref()?
+                .iter()
+                .flatten()
+                .filter(|rock| rock.active && rock.alpha > VISIBLE_ALPHA)
+                .filter_map(|rock| {
+                    let o = world.get(rock.handle)?;
+                    let t =
+                        neuron_core::math::Transform::new(o.engine.orientation, o.engine.position);
+                    Some((t.to_words(), rock.alpha))
+                })
+                .collect();
+            (!frames.is_empty()).then_some((index, frames))
+        })
+        .collect()
 }
 
 /// The space camera's scene (P5.4c, [`crate::space_scene`]): the system's
@@ -3824,6 +3905,8 @@ mod tests {
         let manager = DynamicAsteroidManager {
             params: crate::environment::asteroid_field::DynamicAsteroids::default(),
             archetype: None,
+            model: None,
+            mesh: None,
             detail_scale: 1.0,
             zone: None,
             slots: Some(rocks.iter().copied().map(Some).collect()),

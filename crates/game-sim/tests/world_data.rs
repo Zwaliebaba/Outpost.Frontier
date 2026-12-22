@@ -1738,7 +1738,14 @@ fn a_marked_ship_and_dock_are_handed_over_at_the_unload() {
 
     assert!(world.release_held(held_ship));
     assert!(world.physics(system).is_some(), "the dock is still held");
+    // A release queued in the frame's delivery goes with the teardown's.
+    assert!(world.release_held_after_physics(held_dock));
     world.release_all_held();
+    assert!(
+        !world.release_held_after_physics(held_dock),
+        "nothing left to release"
+    );
+    world.release_queued_held(system);
     assert!(world.get(held_dock).is_none());
     assert!(world.physics(system).is_none(), "gone with the last");
 }

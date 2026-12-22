@@ -702,6 +702,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 Box::new(std::io::BufWriter::new(file)),
             )
         });
+    // P6.6: in an oracle run, the renderer model's live textures, a line
+    // in the run's port-only `textures.jsonl` whenever their count changes.
+    let mut texture_probe = cx
+        .core
+        .oracle
+        .as_ref()
+        .and_then(|run| std::fs::File::create(run.out.join(oracle::memory::TEXTURE_FILE)).ok())
+        .map(|file| oracle::memory::TextureProbe::new(Box::new(std::io::BufWriter::new(file))));
     // The end of a frame for the timer: its line, printed when slow.
     // The loading screen's frames presented up to the last frame's end.
     let mut loading_frames_seen = 0_u32;
@@ -982,6 +990,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     false,
                     loading_frames,
                 );
+                if let Some(probe) = texture_probe.as_mut() {
+                    let device = cx.interface.device();
+                    probe.end_frame(cx.core.frame, device.textures.iter().count(), || {
+                        oracle_texture_list(&device.textures)
+                    });
+                }
                 spill_oracle(&mut cx.core)?;
                 continue;
             }
@@ -1170,6 +1184,12 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 rasterize,
                 loading_frames,
             );
+            if let Some(probe) = texture_probe.as_mut() {
+                let device = cx.interface.device();
+                probe.end_frame(cx.core.frame, device.textures.iter().count(), || {
+                    oracle_texture_list(&device.textures)
+                });
+            }
             spill_oracle(&mut cx.core)?;
             // Every space effect goes through the walk: an engine-made effect
             // in a space frame is neither stepped nor drawn (D1405). Warned
@@ -1222,6 +1242,32 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             std::panic::resume_unwind(panic)
         }
     }
+}
+
+/// The renderer model's live textures for the texture probe, keyed by
+/// handle: `WxH/format/levels` (the format its D3D code), with `/cube`
+/// for a cube map (P6.6).
+#[cfg(windows)]
+fn oracle_texture_list(
+    textures: &neuron_client::render::ff::textures::Textures,
+) -> Vec<(u64, String)> {
+    textures
+        .iter()
+        .map(|(h, t)| {
+            let key = (u64::from(h.index()) << 32) | u64::from(h.generation());
+            let cube = if t.cube { "/cube" } else { "" };
+            (
+                key,
+                format!(
+                    "{}x{}/{}/{}{cube}",
+                    t.width,
+                    t.height,
+                    t.format.0,
+                    t.level_count()
+                ),
+            )
+        })
+        .collect()
 }
 
 /// The bytes of the lines an oracle run holds until it writes its files
