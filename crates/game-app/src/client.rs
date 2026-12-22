@@ -6805,6 +6805,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let now = (core.now)();
             core.loading_screen.reset(interface.ui(), now);
         }
+        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
+        // log in the frame that posts it.
+        cx.apply_story_events();
         next
     }
 }
@@ -6880,6 +6883,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_main_button,
             &mut cx.core.nn_arrival_text,
         );
+        // What the bar's windows asked for as they went: the forced
+        // mission log resumes the game it paused.
+        cx.core.serve_step_requests(ui);
     }
     // `KnowledgeMapDestroy`, `InfocardMapDestroy`.
     cx.core.knowledge_map = None;

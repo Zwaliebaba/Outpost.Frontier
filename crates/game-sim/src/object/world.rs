@@ -1207,8 +1207,8 @@ impl World {
 
     /// The reap's hand-over (O64): the object leaves the server as
     /// [`World::remove_now`] takes it out (its id, phantom, ambient, lists
-    /// and behaviour manager, and its controllers unless it is a destroyed
-    /// ship), but its body and instance tree stay, and it
+    /// and behaviour manager, the player's ship's excepted, and its
+    /// controllers unless it is a destroyed ship), but its body and instance tree stay, and it
     /// goes back into the arena under a new handle, so every handle the
     /// server kept reads as gone. Its instances, bodies and controllers are
     /// pointed at the new handle.
@@ -1247,10 +1247,19 @@ impl World {
             }
         }
         self.always_update.retain(|x| *x != h);
-        self.behavior_managers.remove(&h);
+        // `EqObj::destroy_notify` disconnects the manager unless the object
+        // is a player's in single player: the player's dying ship keeps
+        // its own until the client lets go of it (PT85).
+        let manager = self
+            .behavior_managers
+            .remove(&h)
+            .filter(|_| self.config.single_player && obj.simple.owner_player != 0);
         let body = obj.physical.body;
         let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
         let new = self.objects.insert(obj);
+        if let Some(manager) = manager {
+            self.behavior_managers.insert(new, manager);
+        }
         for (owner, _) in self.controllers.values_mut() {
             if *owner == h {
                 *owner = new;

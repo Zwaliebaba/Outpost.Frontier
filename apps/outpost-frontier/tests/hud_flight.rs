@@ -1060,18 +1060,15 @@ fn the_players_death_ends_in_the_mission_log() {
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(KILL_PLAYER_AFTER.get(), None, "the ship was destroyed");
 
-    // The death camera from the chase camera, the ship still there, and the
-    // ship gone when its explosion has shattered it.
+    // The death camera from the chase camera, and the ship gone when its
+    // explosion has shattered it, at once or within the explosion's random
+    // lifetime.
     println!("views: {:?}; log: {:?}", run.views, run.story_log);
-    let [
-        ..,
-        (_, (Some(SpaceCameraMode::ThirdPerson), true)),
-        (armed, (Some(SpaceCameraMode::Death), true)),
-        (gone, (Some(SpaceCameraMode::Death), false)),
-    ] = run.views[..]
-    else {
-        panic!("the views: {:?}", run.views);
-    };
+    let first = |view: SpaceView| run.views.iter().find(|(_, v)| *v == view).map(|(f, _)| *f);
+    let gone = first((Some(SpaceCameraMode::Death), false)).expect("the ship goes");
+    let armed = first((Some(SpaceCameraMode::Death), true)).unwrap_or(gone);
+    let chase = first((Some(SpaceCameraMode::ThirdPerson), true)).expect("the chase camera");
+    assert!(chase < armed, "{chase} to {armed}");
     assert!(gone - armed <= 30, "the ship goes: {armed} to {gone}");
     assert_eq!(
         run.iclient
@@ -1094,10 +1091,29 @@ fn the_players_death_ends_in_the_mission_log() {
     let [(opened, _)] = dead[..] else {
         panic!("the log: {:?}", run.story_log);
     };
-    assert!(
-        (44..=47).contains(&(opened - armed)),
-        "armed at {armed}, the log at {opened}"
+    assert_eq!(
+        opened - armed,
+        45,
+        "the log in the frame the camera is finished, as in the C++ (x-e1)"
     );
+    // The open log pauses the game's sounds, and resumes them as the exit
+    // takes it down.
+    let frames = |method: &str| -> Vec<_> {
+        let method = format!(r#""m":"{method}""#);
+        run.audio
+            .iter()
+            .filter(|l| l.contains(&method))
+            .filter_map(|l| frame_of(l))
+            .filter(|f| f >= opened)
+            .collect()
+    };
+    println!(
+        "pauses {:?} {:?}",
+        frames("PauseAllClientSounds"),
+        frames("ResumePausedClientSounds")
+    );
+    assert_eq!(frames("PauseAllClientSounds"), [opened + 17]);
+    assert_eq!(frames("ResumePausedClientSounds").len(), 1);
     for name in ["LoadAutosaveButton", "LoadSavegameButton", "MainMenuButton"] {
         let name = format!(r#""name":"{name}""#);
         assert!(
