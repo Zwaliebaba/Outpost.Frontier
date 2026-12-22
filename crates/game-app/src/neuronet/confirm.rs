@@ -79,8 +79,6 @@ pub struct NnConfirm {
     pub yes_text: Option<NodeId>,
     /// `+0x344` "Confirm_delBtnNoText".
     pub no_text: Option<NodeId>,
-    /// The answer given (`Answer`'s argument); the box deletes itself after it.
-    pub answer: Option<u32>,
 }
 
 #[derive(Default)]
@@ -286,30 +284,26 @@ impl Widget for NnConfirm {
                 );
                 return 0;
             };
-            self.answer = Some(answer);
-            answer_close(ui, id, &mut self.control, answer);
+            self.answer(ui, id, answer);
         }
         0
     }
 }
 
-/// `Answer(yes)`: the parent's slot 23 with `(0x3006, yes, 0)` when there
-/// is a parent, the mouse released; the box is deleted with its children
-/// right after (`delete this`, see [`finish_answer`]).
-fn answer_close(ui: &mut Ui, id: NodeId, control: &mut WinControl, answer: u32) {
-    if let Some(parent) = ui.parent(id) {
-        let _ = ui.send_broadcast(parent, MSG_ANSWER, answer, 0);
+impl NnConfirm {
+    /// `Answer(yes)`: the parent's slot 23 with `(0x3006, yes, 0)` when
+    /// there is a parent, the mouse released, then every child deleted,
+    /// `Destroy` and the box's deletion (`Win3DDeleteTree`'s order).
+    fn answer(&mut self, ui: &mut Ui, id: NodeId, answer: u32) {
+        if let Some(parent) = ui.parent(id) {
+            let _ = ui.send_broadcast(parent, MSG_ANSWER, answer, 0);
+        }
+        if self.control.captured {
+            self.control.captured = false;
+            ui.remove_capture(id);
+        }
+        ui.lend(id, self, |ui| ui.delete_tree(id));
     }
-    if control.captured {
-        control.captured = false;
-        ui.remove_capture(id);
-    }
-}
-
-/// The rest of `Answer` once the widget is back in the tree: every child
-/// deleted, `Destroy` and the box's deletion (`Win3DDeleteTree`'s order).
-fn finish_answer(ui: &mut Ui, id: NodeId) {
-    ui.delete_tree(id);
 }
 
 /// `NN_Confirm::OnEvent` (the `Event::Handler` face): 0xf and 0x12 say no,
@@ -322,16 +316,14 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     };
     ui.with_widget(id, (), |w, ui| {
         if let Some(c) = w.as_any_mut().downcast_mut::<NnConfirm>() {
-            c.answer = Some(answer);
-            answer_close(ui, id, &mut c.control, answer);
+            c.answer(ui, id, answer);
         }
     });
-    finish_answer(ui, id);
     true
 }
 
 /// A click on the box `id`'s yes (`true`) or no button, as the button sends
-/// it (`SetProperty(0x26, box)`), then the box deleted. The answer.
+/// it (`SetProperty(0x26, box)`), which deletes the box. The answer.
 pub fn click(ui: &mut Ui, id: NodeId, yes: bool) -> Option<u32> {
     let from = {
         let c = ui.widget::<NnConfirm>(id)?;
@@ -345,11 +337,7 @@ pub fn click(ui: &mut Ui, id: NodeId, yes: bool) -> Option<u32> {
             value: 0,
         },
     );
-    let answer = ui.widget::<NnConfirm>(id).and_then(|c| c.answer);
-    if answer.is_some() {
-        finish_answer(ui, id);
-    }
-    answer
+    (!ui.contains(id)).then_some(u32::from(yes))
 }
 
 /// `WINFACTORY<NN_Confirm>`.

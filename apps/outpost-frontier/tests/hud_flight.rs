@@ -3673,6 +3673,375 @@ fn an_asteroid_shot_by_another_gives_nothing() {
     assert!(run.loot.is_empty(), "{:?}", run.loot);
 }
 
+type GameCx<'a> = ClientContext<'a, Engine<RecordingBackend>, ManualClock>;
+
+/// The game as a player has it, without a script: clicks and keys go through
+/// the window's router.
+struct Played<'g, 'a> {
+    states: &'g mut game_app::client_state::ClientStates<GameCx<'a>>,
+    cx: &'g mut GameCx<'a>,
+    frame: FrameState,
+}
+
+impl Played<'_, '_> {
+    fn ui(&mut self) -> &mut Ui {
+        self.cx.interface.ui_mut().expect("the interface")
+    }
+
+    fn frames(&mut self, count: u32) {
+        for _ in 0..count {
+            tick_client_frame(&mut self.frame, self.states, self.cx, FRAME_SECONDS);
+            let sounds_ticked = std::mem::take(&mut self.cx.core.sounds_ticked);
+            let input = FrameInput {
+                ui_updated: true,
+                sounds_ticked,
+                materials_ticked_by_states: true,
+                ..FrameInput::idle(FRAME_SECONDS)
+            };
+            let _ = self.cx.interface.frame(input, &mut Viewer);
+            drop_recorded_draws(&self.cx.interface);
+        }
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        for _ in 0..1500 {
+            if done(self) {
+                return;
+            }
+            self.frames(1);
+        }
+        panic!("no {what}");
+    }
+
+    /// Whether a control of this name, or with this text, shows.
+    fn shows(&mut self, spec: &str) -> bool {
+        use game_app::oracle::tree;
+        let ui = self.ui();
+        let Ok(target) = tree::resolve_target(ui, spec) else {
+            return false;
+        };
+        tree::flatten_all(ui)
+            .iter()
+            .any(|n| n.id == target && n.visible)
+    }
+
+    /// The window's router over the cursor, with the requests served.
+    fn route(&mut self, f: &mut dyn FnMut(&mut game_app::input_router::GameRouter<'_>)) {
+        let cursor = self.ui().cursor;
+        let cx = &mut *self.cx;
+        let mut ime = neuron_client::text_input::ime::NoIme;
+        cx.core.publish_script_events();
+        let route = game_app::input_router::KeyRoute {
+            events: &cx.core.events,
+            keymap: &cx.core.keymap,
+            held: &mut cx.core.held_keys,
+        };
+        let mut now = || 0.0;
+        let mut parts = game_app::client::RequestParts {
+            link: &mut cx.core.link,
+            knowledge_map: cx.core.knowledge_map.as_ref(),
+            session: &mut cx.core.session,
+            now: &mut now,
+            nn_screen_up: &mut cx.core.nn_screen_up,
+            cursor_drawn: &mut cx.core.cursor_drawn,
+            clock: &mut cx.core.clock,
+            multiplayer: cx.core.multiplayer,
+            scan_notice: &mut cx.core.scan_notice,
+            scan_notice_good: cx.core.scan_notice_good,
+            story_star: &mut cx.core.story_star,
+            nn_main_button: cx.core.nn_main_button,
+            nn_arrival_text: cx.core.nn_arrival_text,
+            space: self.states.space_app(),
+            hud_fires: &mut cx.core.hud_fires,
+            status_toggles: &mut cx.core.status_toggles,
+            services: &cx.core.services,
+            events: &cx.core.events,
+            location: (cx.core.location.current_base, cx.core.location.current_room),
+            nn_voice_requests: &mut cx.core.nn_voice_requests,
+            rand: &mut cx.core.location_parts.rand,
+            ship_packages: &mut cx.core.ship_packages,
+            ship_trader_views: &mut cx.core.ship_trader_views,
+            panel_inputs: &cx.core.panel_inputs,
+            panel_sources: &mut cx.core.panel_sources,
+        };
+        let mut serve = |ui: &mut Ui,
+                         fx: Option<&mut dyn game_app::fx_host::FxHost>,
+                         request: Box<dyn std::any::Any>| {
+            parts.serve(ui, fx, request);
+        };
+        f(&mut game_app::input_router::GameRouter::new(
+            &mut cx.interface,
+            &mut ime,
+            route,
+            cursor,
+            0,
+        )
+        .serving(&mut serve));
+        cx.core.apply_script_events();
+    }
+
+    /// The left button pressed and released on a control, the pointer moved
+    /// there first.
+    fn click(&mut self, spec: &str) {
+        use neuron_client::input::mouse::MouseEvent;
+        self.until(spec, |g| g.shows(spec));
+        // The window's slide or growth over.
+        self.frames(30);
+        let ui = self.ui();
+        let at = game_app::oracle::tree::aim_at(ui, spec).expect(spec);
+        ui.cursor = at;
+        self.route(&mut |router| router.mouse_event(MouseEvent::Moved));
+        self.frames(2);
+        for down in [true, false] {
+            self.route(&mut |router| {
+                router.mouse_event(MouseEvent::Button {
+                    index: 0,
+                    down,
+                    double_click: false,
+                });
+            });
+            self.frames(1);
+        }
+        self.frames(5);
+    }
+
+    /// A command's key pressed and released.
+    fn key(&mut self, command: u32) {
+        use neuron_client::input::keyboard::{
+            KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP,
+        };
+        let commands = &self.cx.core.keymap.commands;
+        let binding = commands
+            .iter()
+            .find(|c| c.nickname_id == command)
+            .and_then(|c| c.bindings.first())
+            .expect("a key");
+        let (key, modifiers) = (binding.virtual_key.cast_unsigned(), binding.modifiers);
+        for down in [true, false] {
+            self.route(&mut |router| {
+                router.key_event(&KeyEvent {
+                    kind: KeyEventKind::Key,
+                    key,
+                    down,
+                    repeat: false,
+                    modifiers: Modifiers(modifiers),
+                    message: if down { WM_KEYDOWN } else { WM_KEYUP },
+                    wparam: key,
+                    lparam: 0,
+                });
+            });
+        }
+        self.frames(5);
+    }
+
+    fn kind(&self) -> Option<game_app::client_state::EnvironmentKind> {
+        self.states.current()
+    }
+
+    /// The save of the Load Game page's first row loaded into its base (the
+    /// menu's own controls pressed as a script does).
+    fn load_the_first(&mut self) {
+        use game_app::oracle::tree;
+        tree::click(self.ui(), "text:LOAD GAME").expect("the button");
+        self.until("the list", |g| g.shows("CharSelDesc"));
+        self.frames(60);
+        tree::row(self.ui(), "CharSelDesc 0").expect("the row");
+        tree::click(self.ui(), "LoadCharacter").expect("the button");
+        self.in_the_base();
+    }
+
+    /// The base with its server running.
+    fn in_the_base(&mut self) {
+        self.until("the base", |g| {
+            g.kind() == Some(game_app::client_state::EnvironmentKind::Gameflow)
+                && g.cx.core.location.current_room != 0
+        });
+        self.frames(60);
+        assert!(!self.cx.core.clock.server_tick_paused());
+    }
+
+    /// The pause menu by its key.
+    fn pause(&mut self) {
+        self.until("the pause menu", |g| {
+            g.key(game_app::hud_events::USER_PAUSE);
+            g.shows("PauseButtonBox0")
+        });
+        assert!(self.cx.core.clock.server_tick_paused());
+    }
+
+    /// The game goes on: no window, the server's tick runs.
+    fn goes_on(&mut self, window: &str) {
+        assert!(!self.shows(window), "{window} still shows");
+        assert!(!self.cx.core.clock.server_tick_paused());
+        assert_eq!(
+            self.kind(),
+            Some(game_app::client_state::EnvironmentKind::Gameflow)
+        );
+    }
+
+    /// The save window's row pressed.
+    fn pick(&mut self, row: i32) {
+        use neuron_client::ui::controls::list_box::ListBox;
+        let window = b"NN_LoadSave";
+        let ui = self.ui();
+        let list = game_app::oracle::tree::flatten_all(ui)
+            .iter()
+            .map(|n| n.id)
+            .find(|&n| {
+                let parent = ui.parent(n).and_then(|p| ui.node(p));
+                parent.is_some_and(|p| p.name() == window) && ui.widget::<ListBox>(n).is_some()
+            })
+            .expect("the saves' list");
+        ui.widget_mut::<ListBox>(list).unwrap().hover_index = row;
+        ui.mouse_event(list, neuron_client::ui::message::MouseButton::LEFT_DOWN);
+        self.frames(2);
+    }
+
+    /// The main menu, with a server of its own.
+    fn at_the_menu(&mut self) {
+        self.until("the main menu", |g| {
+            g.kind() == Some(game_app::client_state::EnvironmentKind::IntroFocus)
+                && g.shows("text:LOAD GAME")
+        });
+        assert!(!self.cx.core.quit_posted);
+        assert!(!self.cx.core.clock.server_tick_paused());
+        self.frames(60);
+    }
+}
+
+/// PT111: every button of the pause menu and of the save window, pressed
+/// with the mouse in a game without a script, and what follows.
+#[test]
+fn the_pause_menu_and_the_save_window_work_without_a_script() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-played-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let servers = std::cell::Cell::new(0);
+    let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
+        servers.set(servers.get() + 1);
+        let info = LocalStartupInfo {
+            install_dir: request.install_dir.clone(),
+            user_data: request.user_data.clone(),
+            seed: request.seed,
+        };
+        let (session, client) =
+            start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
+        Some((Box::new(session), client))
+    };
+    let mut t = 0.0;
+    let mut cx = ClientContext::new(
+        engine(),
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        None,
+        &mut start,
+        LocalServerRequest {
+            install_dir: outdir(),
+            user_data: made.clone(),
+            seed: RAND_SEED,
+            oracle: false,
+        },
+        Box::new(move || {
+            t += 0.001;
+            t
+        }),
+    );
+    let mut states = client_states();
+    states.enter(&mut cx, ClientStateId::Intro.raw());
+    let ui = cx.interface.ui_mut().expect("the interface");
+    let group = cx.core.keymap.register_group(
+        b"IDR_ALWAYS_PRESENT",
+        &mut KeyMapData(ui.services.as_mut()),
+        &mut |_, _, _| {},
+    );
+    assert_eq!(group, GroupResult::Done);
+    let mut game = Played {
+        states: &mut states,
+        cx: &mut cx,
+        frame: FrameState::default(),
+    };
+    let saves = || {
+        let folder = fs::read_dir(made.join("Accts").join("SinglePlayer")).expect("the saves");
+        folder.count()
+    };
+    game.at_the_menu();
+    game.load_the_first();
+
+    // The pause menu: resume, save, load, options, quit.
+    game.pause();
+    game.click("PauseButtonBox0");
+    game.goes_on("PauseButtonBox0");
+    for (row, button) in [(1, "LoadSave_SaveGame"), (2, "LoadSave_LoadGame")] {
+        game.pause();
+        game.click(&format!("PauseButtonBox{row}"));
+        assert!(game.shows(button), "row {row}");
+        assert!(game.cx.core.clock.server_tick_paused());
+        game.click("LoadSave_ResumeGame");
+        game.goes_on("LoadSave_ResumeGame");
+    }
+    game.pause();
+    game.click("PauseButtonBox3");
+    assert!(game.shows("AudioButton"), "the options");
+    // The column's last button leads back into the game.
+    game.click("MainMenuButton");
+    game.until("the game", |g| !g.shows("AudioButton"));
+    game.goes_on("AudioButton");
+    game.pause();
+    game.click("PauseButtonBox4");
+    game.click("Confirm_delBtnNo");
+    assert!(!game.shows("Confirm_delBtnNo"));
+    assert!(game.shows("PauseButtonBox4"), "a no keeps the menu");
+    game.click("PauseButtonBox4");
+    game.click("Confirm_delBtnYes");
+    game.at_the_menu();
+
+    // The save window: save, delete, load, main menu.
+    game.load_the_first();
+    let before = saves();
+    game.pause();
+    game.click("PauseButtonBox1");
+    game.click("LoadSave_SaveGame");
+    game.until("the new save", |_| saves() == before + 1);
+    if game.shows("LoadSave_ResumeGame") {
+        game.click("LoadSave_ResumeGame");
+    }
+    game.goes_on("LoadSave_ResumeGame");
+    game.pause();
+    game.click("PauseButtonBox1");
+    game.pick(0);
+    game.click("LoadSave_Delete");
+    game.click("Confirm_delBtnYes");
+    game.until("the save's end", |_| saves() == before);
+    game.click("LoadSave_ResumeGame");
+    game.goes_on("LoadSave_ResumeGame");
+    let before = servers.get();
+    game.pause();
+    game.click("PauseButtonBox2");
+    game.pick(0);
+    game.click("LoadSave_LoadGame");
+    game.until("another server", |_| servers.get() != before);
+    game.in_the_base();
+    for yes in [false, true] {
+        game.pause();
+        game.click("PauseButtonBox1");
+        game.click("LoadSave_MainMenu");
+        game.click(if yes {
+            "Confirm_delBtnYes"
+        } else {
+            "Confirm_delBtnNo"
+        });
+        if !yes {
+            assert!(game.shows("LoadSave_MainMenu"), "a no keeps the window");
+            game.click("LoadSave_ResumeGame");
+            game.goes_on("LoadSave_ResumeGame");
+        }
+    }
+    game.at_the_menu();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The jettison run's name.
 const JETTISON_RUN: &str = "m01-jettison";
 /// The goods it drops: the first from the inventory, the second as the scan
