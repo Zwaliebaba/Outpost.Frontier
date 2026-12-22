@@ -85,6 +85,10 @@ port-rg2   nebula_edge.txt        rg2   main-menu  main-menu  fade
 # port-dr1 shoots the drifting asteroids for ore in he01's debris field (mine_rock.txt, PT94),
 # judged to the main menu until its first run is read; its two dumps are reported.
 port-dr1   mine_rock.txt          dr1   main-menu  main-menu  fade
+# port-jg1 is Gate G5.4's jump tunnel (screenshot_set.txt): the player's ship through he01's jump
+# gate to he03 (jump_gate.txt, D1425), judged to the main menu until its first run is read; its
+# space dumps are reported.
+port-jg1   jump_gate.txt          jg1   main-menu  main-menu  fade
 # port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
 # (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
 # button as it goes (MissionLogMoveToNNWindow).

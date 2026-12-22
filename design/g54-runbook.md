@@ -82,8 +82,9 @@ options (`owner_perf_options.ini`) as a stand-in for default detail. Here
 `bp1` already runs at this machine's default detail, so its `approach-1` to
 `approach-4` are the scenes to look at.
 
-The jump tunnel's scene is pending (stream B's jump stack). The report lists
-it as such.
+The jump tunnel's scenes (`jump-gate` to `jump-arrival`) come from the run
+`port-jg1` (`jump_gate.txt`) and are reported under D1425 until its first run
+is read.
 
 ## 3. When the seed writes no options
 

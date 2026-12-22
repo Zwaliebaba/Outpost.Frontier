@@ -61,3 +61,5 @@ port-ast1  asteroid_shot.txt      ast1  rock-hit-later  space,rock-hit,rock-hit-
 # PT94 (stream D, 2026-12-22): port-dr1 to the end of mine_rock.txt, 24 shots at drifting
 # asteroids, with iclient.jsonl: the server's SendServerCreateLoot follows the client's loot roll.
 port-dr1   mine_rock.txt          dr1   mined  space,mined  iclient,fade
+# D1425 (stream B, 2026-12-22): port-jg1 to the end of jump_gate.txt, the jump from he01 to he03.
+port-jg1   jump_gate.txt          jg1   jump-arrival  space,jump-gate,jump-tunnel,jump-tunnel-later,jump-tunnel-in,jump-arrival  iclient,fade
