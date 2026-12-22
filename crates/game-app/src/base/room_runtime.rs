@@ -145,6 +145,9 @@ pub struct RuntimeProp {
 pub struct LoadoutInputs<'a> {
     /// The light archetypes' client companions; `None` makes no light.
     pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
+    /// The archetypes' level of detail companions, whose ranges go onto the
+    /// models as they load; `None` leaves the models' own.
+    pub lods: Option<&'a crate::arch_lod::ArchLods>,
     /// The C runtime's `rand`, which each light draws twice; without it
     /// there are no lights.
     pub rand: Option<&'a mut neuron_core::rng::CrtRand>,
@@ -189,9 +192,14 @@ impl RuntimeProp {
             .map(|d| LoadoutItem::from_desc(d, game))
             .collect();
         self.loadout.summary = engine.hardpoints(self.instance());
-        self.loadout_loads =
-            self.loadout
-                .attach_equipment(&items, game, engine, &mut self.entries, reports);
+        self.loadout_loads = self.loadout.attach_equipment(
+            &items,
+            game,
+            engine,
+            inputs.lods,
+            &mut self.entries,
+            reports,
+        );
         if let Some(rand) = inputs.rand {
             self.loadout.add_flash_lights(&items, game, rand);
         }
@@ -665,6 +673,9 @@ pub struct RuntimeInputs<'a> {
     /// of the player's ship and the ship props are made from; `None` makes
     /// none.
     pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
+    /// The archetypes' level of detail companions, whose ranges go onto the
+    /// models as they load; `None` leaves the models' own.
+    pub lods: Option<&'a crate::arch_lod::ArchLods>,
 }
 
 /// `ResetRoomCamera`: at the origin, identity, 35 degrees, 0.25 to 1e6.
@@ -912,6 +923,7 @@ fn props(
             base,
             game,
             engine.as_deref_mut(),
+            inputs.lods,
             reports,
         );
         prop.load_loadout(
@@ -921,6 +933,7 @@ fn props(
             engine.as_deref_mut(),
             LoadoutInputs {
                 light_archs: inputs.light_archs,
+                lods: inputs.lods,
                 rand: Some(&mut *rand),
             },
             reports,
@@ -940,7 +953,8 @@ fn props(
 
 /// `new FObjectProp(room, data)` and its `Load`: the template resolved by
 /// category, its engine instance loaded (with its script set and material
-/// entries) and placed at `frame`, when found and there is an engine. The
+/// entries), given its archetype companion's level of detail ranges and
+/// placed at `frame`, when found and there is an engine. The
 /// record's flags start as the constructor leaves them (visible, lit,
 /// fogged; light group 0, layer 0, render 0); the room's props then take
 /// their record's.
@@ -953,6 +967,7 @@ pub fn load_prop(
     base: u32,
     game: &GameData,
     engine: Option<&mut (dyn InstanceEngine + '_)>,
+    lods: Option<&crate::arch_lod::ArchLods>,
     reports: &mut Reports,
 ) -> RuntimeProp {
     let (id, found, mesh, materials, env_map) = resolve_prop(template, category, base, game);
@@ -967,6 +982,10 @@ pub fn load_prop(
             Some(&mut entries),
             reports,
         );
+        // `RecomputeCompanionLod`, for the props of an archetype.
+        if let Some(lods) = lods.filter(|_| matches!(category, 1..=4)) {
+            lods.apply(engine, loaded.archetype, id);
+        }
         engine.place_instance(loaded.instance, &instance_matrix(frame.pos, frame.orient));
         Some(loaded)
     });
@@ -1121,12 +1140,14 @@ fn ship_objects(
                         ship.equipment.populate(engine, instance);
                         ship.equipment.attach_all(&items, game, engine, reports);
                     }
+                    ship.apply_lods(inputs.lods, engine);
                 }
                 None => {
                     ship.loadout = inputs.player_equipment.to_vec();
                     ship.fit_player_model(
                         inputs.player_collision_groups,
                         inputs.light_archs,
+                        inputs.lods,
                         game,
                         engine,
                         reports,
@@ -1141,6 +1162,18 @@ fn ship_objects(
 }
 
 impl RoomShip {
+    /// `RecomputeShipCompanionLod`: the ship companion's level of detail
+    /// ranges onto the loaded model's parts.
+    fn apply_lods(
+        &self,
+        lods: Option<&crate::arch_lod::ArchLods>,
+        engine: &mut (dyn InstanceEngine + '_),
+    ) {
+        if let (Some(lods), Some(loaded)) = (lods, &self.object.loaded) {
+            lods.apply(engine, loaded.archetype, self.archetype);
+        }
+    }
+
     /// `FObjectShip::RebuildModel` after the model's load: the player's
     /// destroyed collision groups taken from it
     /// (`GfShipApplyCollisionDamage`), the model placed on the pad, its
@@ -1152,6 +1185,7 @@ impl RoomShip {
         &mut self,
         groups: &[game_sim::protocol::records::CollisionGroup],
         light_archs: Option<&crate::equip_light::LightArchDb>,
+        lods: Option<&crate::arch_lod::ArchLods>,
         game: &GameData,
         engine: &mut (dyn InstanceEngine + '_),
         reports: &mut Reports,
@@ -1160,6 +1194,7 @@ impl RoomShip {
         let Some(instance) = self.object.instance() else {
             return;
         };
+        self.apply_lods(lods, engine);
         let damage = crate::ship_damage::ShipDamage::of(game, self.archetype, groups);
         if !damage.is_empty()
             && let Some(scene) = engine.scene_handle()
@@ -1197,6 +1232,7 @@ impl RoomShip {
         &mut self,
         groups: &[game_sim::protocol::records::CollisionGroup],
         light_archs: Option<&crate::equip_light::LightArchDb>,
+        lods: Option<&crate::arch_lod::ArchLods>,
         game: &GameData,
         engine: &mut (dyn InstanceEngine + '_),
         reports: &mut Reports,
@@ -1220,7 +1256,7 @@ impl RoomShip {
         if object.instance().is_some() {
             object.env_map = new.env_map;
         }
-        self.fit_player_model(groups, light_archs, game, engine, reports, rand);
+        self.fit_player_model(groups, light_archs, lods, game, engine, reports, rand);
     }
 
     /// `FObjectShip::MountEquipment`: the item's model on its hardpoint,
@@ -1838,6 +1874,7 @@ mod tests {
             player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
+            lods: None,
         };
         let mut reports = Reports::default();
         let r = create(
@@ -1910,6 +1947,7 @@ mod tests {
             player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
+            lods: None,
         };
         let mut reports = Reports::default();
         let mut r = create(

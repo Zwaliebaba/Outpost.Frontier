@@ -102,6 +102,7 @@ fn a_talk_uses_the_rooms_marks_and_cameras() {
             engine: None,
             rand: None,
             light_archs: None,
+            lods: None,
         };
         let sequence = manager.sequence_mut(id).expect("listed");
         sequence.set_name(Some(character));

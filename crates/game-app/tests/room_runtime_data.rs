@@ -226,6 +226,7 @@ fn room_runtime_records_equal_the_cpp_client() {
             player_collision_groups: &[],
             surface,
             light_archs: None,
+            lods: None,
         };
         let mut runtime = room_runtime::create(
             id,
@@ -388,6 +389,7 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
         player_collision_groups: &[],
         surface: (1024, 768),
         light_archs: None,
+        lods: None,
     };
     let mut engine = engine(&root, (1024, 768));
     let mut runtime = room_runtime::create(
@@ -497,6 +499,7 @@ fn the_cityscape_pad_holds_the_players_ship_and_its_launching_script() {
         player_collision_groups: &[],
         surface: (1024, 768),
         light_archs: None,
+        lods: None,
     };
     let mut engine = engine(&root, (1024, 768));
     let runtime = room_runtime::create(
@@ -586,6 +589,7 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
             player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: Some(&archs),
+            lods: None,
         };
         let mut runtime = room_runtime::create(
             CITYSCAPE,
@@ -757,6 +761,7 @@ fn a_damaged_ship_on_its_pad_has_lost_its_parts_until_repaired() {
         player_collision_groups: &groups(0.0),
         surface: (1024, 768),
         light_archs: Some(&archs),
+        lods: None,
     };
     let mut runtime = room_runtime::create(
         CITYSCAPE,
@@ -804,6 +809,7 @@ fn a_damaged_ship_on_its_pad_has_lost_its_parts_until_repaired() {
     ship.rebuild_model(
         &groups(1.0),
         Some(&archs),
+        None,
         &data,
         &mut engine,
         &mut reports,
@@ -855,6 +861,7 @@ fn a_damaged_ship_on_its_pad_has_lost_its_parts_until_repaired() {
     ship.rebuild_model(
         &[],
         Some(&archs),
+        None,
         &data,
         &mut engine,
         &mut reports,
@@ -865,6 +872,72 @@ fn a_damaged_ship_on_its_pad_has_lost_its_parts_until_repaired() {
     assert_eq!(ship.equipment.models().count(), 0);
     assert!(ship.equipment.lights.is_empty());
     runtime.destroy(&mut engine);
+}
+
+/// `RecomputeCompanionLod` of a prop: a ship's mesh parts take the switch
+/// distances of its archetype's `LODranges`, each scaled by 0.700208, in
+/// place of its model file's, and pick their level by their own distance;
+/// a prop of the PetalDB keeps its file's.
+#[test]
+fn a_ship_props_levels_switch_at_its_archetypes_ranges() {
+    use game_app::arch_lod::{ArchLodDb, ArchLods};
+    use game_app::base::room_data::Frame;
+    use game_app::base::room_runtime::load_prop;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let mut reports = Reports::default();
+    let lods = ArchLods {
+        db: std::rc::Rc::new(ArchLodDb::from_config(&host, &config)),
+        globals: (false, 1.0),
+    };
+    let ranges = |lods: Option<&ArchLods>, reports: &mut Reports| {
+        let mut engine = engine(&root, (1024, 768));
+        let prop = load_prop(
+            b"ge_fighter",
+            b"Ship",
+            1,
+            &Frame::IDENTITY,
+            0,
+            &data,
+            Some(&mut engine),
+            lods,
+            reports,
+        );
+        let archetype = prop.loaded.and_then(|l| l.archetype).expect("its model");
+        engine
+            .archetype_lod_parts(archetype)
+            .into_iter()
+            .map(|(name, handle, count)| {
+                let ranges: Vec<_> = (0..count)
+                    .filter_map(|level| engine.archetype_lod_range(handle, level))
+                    .collect();
+                (name, ranges)
+            })
+            .collect::<Vec<_>>()
+    };
+    let own = ranges(None, &mut reports);
+    let given = ranges(Some(&lods), &mut reports);
+    println!("the model's own: {own:?}");
+    println!("the archetype's: {given:?}");
+    let node = &lods.db.archetypes[&neuron_core::id::create_id(b"ge_fighter")].nodes[0];
+    assert_eq!(node.obj_crc, 0, "for the whole model");
+    let mut switched = 0;
+    for ((name, own), (_, given)) in own.iter().zip(&given) {
+        for (level, range) in given.iter().enumerate() {
+            let far = (f64::from(node.ranges[level + 1]) * 0.700_208) as f32;
+            if node.ranges[level + 1] >= 0.0 {
+                assert_eq!(range.1, far, "{} {level}", String::from_utf8_lossy(name));
+            }
+        }
+        switched += usize::from(own != given);
+    }
+    assert!(switched > 0, "the archetype's ranges replace the file's");
 }
 
 /// `FObjectProp::LoadLoadout`: a ship prop with the first mission's
@@ -909,6 +982,7 @@ fn a_ship_prop_wears_its_loadout() {
             0,
             &data,
             Some(&mut engine),
+            None,
             &mut reports,
         );
         prop.load_loadout(
@@ -918,6 +992,7 @@ fn a_ship_prop_wears_its_loadout() {
             Some(&mut engine),
             LoadoutInputs {
                 light_archs: Some(&archs),
+                lods: None,
                 rand: Some(&mut rand),
             },
             &mut reports,
@@ -1038,6 +1113,7 @@ fn the_launch_offset_is_the_hulls_mount_not_an_attached_items() {
         player_collision_groups: &[],
         surface: (1024, 768),
         light_archs: None,
+        lods: None,
     };
     let mut runtime = room_runtime::create(
         CITYSCAPE,

@@ -486,6 +486,9 @@ pub struct ScriptCx<'a> {
     /// The light archetypes' client companions, for the running lights of
     /// the scripts' ships; `None` makes none.
     pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
+    /// The archetypes' level of detail companions, whose ranges go onto the
+    /// models as they load; `None` leaves the models' own.
+    pub lods: Option<&'a crate::arch_lod::ArchLods>,
 }
 
 /// The rooms' data by id (`GetRoomRuntimeRoomData`).
@@ -1519,6 +1522,7 @@ impl GfScript {
                                 base,
                                 game,
                                 sc.cx.engine.as_deref_mut(),
+                                sc.cx.lods,
                                 sc.cx.reports,
                             )
                         });
@@ -1535,6 +1539,7 @@ impl GfScript {
                                     sc.cx.engine.as_deref_mut(),
                                     LoadoutInputs {
                                         light_archs: sc.cx.light_archs,
+                                        lods: sc.cx.lods,
                                         rand: sc.cx.rand.as_deref_mut(),
                                     },
                                     sc.cx.reports,
@@ -3076,6 +3081,7 @@ mod tests {
                 engine: None,
                 rand: None,
                 light_archs: None,
+                lods: None,
             };
             let s = manager.sequence_mut(id).expect("listed");
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
@@ -3371,6 +3377,7 @@ mod tests {
             0,
             &GameData::default(),
             None,
+            None,
             &mut Reports::default(),
         );
         prop.entries = vec![None, Some(entry)];
@@ -3481,6 +3488,7 @@ mod tests {
                 engine: None,
                 rand: None,
                 light_archs: None,
+                lods: None,
             };
             script.apply_special_marker(name, &mut controls, &mut cx, Some(1), &frame);
             let ComponentKind::Marker { world } = marker.borrow().kind.clone() else {
