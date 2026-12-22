@@ -355,6 +355,9 @@ pub struct PlayerState {
     /// The player's equipment (`G_PlayerEquipDescList`: `SendServerSetEquipment`,
     /// and the list routines of [`player_equipment`]).
     pub equipment: Vec<EquipRecord>,
+    /// The ships of the player's group in formation, the first its leader
+    /// (`baselineU32QueuePushBack`, slot 120).
+    pub formation: Vec<u32>,
     /// The trade's messages since the client last took them.
     pub trades: Vec<game_sim::protocol::common::PlayerTrade>,
     /// `G_EquipListGeneration`: bumped by each change of `equipment`
@@ -1559,7 +1562,7 @@ impl ClientReceiver {
                 }
                 a.end_array();
             });
-            self.unported_effect("SendServerMiscObjUpdateFormation");
+            self.player.formation.clone_from(&m.ids);
         }
     }
 
@@ -2998,8 +3001,15 @@ impl ClientReceiver {
         let own = handle.filter(|_| object_id == self.player.character_id);
         if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
             && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
+            && damage::stop_player_cruise(world, ship)
+            && !self.single_player
         {
-            damage::stop_player_cruise(world, ship);
+            let stopped = CommonMessage::ActivateCruise(ActivateCruise {
+                object_id,
+                active: 0,
+                field_05: 1,
+            });
+            self.outbox.push(ToServer::Common(stopped));
         }
         if !self.single_player
             && let (Some(world), Some(handle)) = (world.as_deref_mut(), handle)

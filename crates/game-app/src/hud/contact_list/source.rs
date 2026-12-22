@@ -138,6 +138,7 @@ impl WorldContacts {
         objects: &ClientObjects,
         visited: &BTreeMap<u32, u8>,
         ship: Option<ObjHandle>,
+        group: &[u32],
         paused: bool,
     ) -> Self {
         let mut out = Self {
@@ -202,10 +203,15 @@ impl WorldContacts {
                 .and_then(|e| e.equipment.first(types::SCANNER))
                 .map(|s| s.id)
                 .and_then(|id| world.radar_range(h, id));
-            // The formation list's ships (single player's): the leader,
-            // then its followers, each with its client object (`AddShipEntry`
-            // of `ClientObjDb_FindObject(id, 1)`) and a ship.
-            let members = crate::player_behavior::formation_members(world, Some(h));
+            // The formation list's ships: the leader, then its followers,
+            // or on a remote server the player's group, each with its
+            // client object (`AddShipEntry` of `ClientObjDb_FindObject(id,
+            // 1)`) and a ship.
+            let members = if world.config().single_player {
+                crate::player_behavior::formation_members(world, Some(h))
+            } else {
+                crate::player_behavior::group_members(world, Some(h), objects, group)
+            };
             let formation = members
                 .into_iter()
                 .filter_map(|m| {
@@ -470,7 +476,7 @@ pub fn read_looks(
 mod tests {
     use super::*;
     use crate::objects::{ClientObject, ObjectPose, ObjectView};
-    use crate::player_behavior::formation_tests::{formation, ship, world};
+    use crate::player_behavior::formation_tests::{formation, ship, world, world_of};
 
     struct NoPose;
     impl ObjectView for NoPose {
@@ -494,7 +500,7 @@ mod tests {
     }
 
     fn formation_ids(world: &mut World, objects: &ClientObjects, me: ObjHandle) -> Vec<u32> {
-        let contacts = WorldContacts::read(world, objects, &BTreeMap::new(), Some(me), false);
+        let contacts = WorldContacts::read(world, objects, &BTreeMap::new(), Some(me), &[], false);
         contacts
             .player()
             .unwrap()
@@ -528,12 +534,47 @@ mod tests {
         }
         assert_eq!(formation_ids(&mut world, &no_leader, me), vec![3, 2]);
 
-        // The rebuild lists them only on the formation list, in single
-        // player.
-        let contacts = WorldContacts::read(&mut world, &objects, &BTreeMap::new(), Some(me), false);
-        let rows = super::super::rebuild::rebuild(&contacts, 0, 2, true).unwrap();
+        // The rebuild lists them only on the formation list.
+        let contacts =
+            WorldContacts::read(&mut world, &objects, &BTreeMap::new(), Some(me), &[], false);
+        let rows = super::super::rebuild::rebuild(&contacts, 0, 2).unwrap();
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 3, 2]);
-        let rows = super::super::rebuild::rebuild(&contacts, 0, 2, false).unwrap();
-        assert!(rows.is_empty());
+    }
+
+    /// On a remote server the player's group is the formation: listed in
+    /// its order with client objects, while the player's ship has a leader
+    /// or heads the group; the panel's button needs two of its ships.
+    #[test]
+    fn the_players_group_is_a_remote_servers_formation() {
+        use crate::player_behavior::formation_available;
+
+        let mut world = world_of(false);
+        let me = ship(&mut world, 1);
+        let other = ship(&mut world, 2);
+        let mut objects = ClientObjects::default();
+        register(&mut objects, &world, me);
+        let listed = |world: &mut World, objects: &ClientObjects, group: &[u32]| {
+            let read =
+                WorldContacts::read(world, objects, &BTreeMap::new(), Some(me), group, false);
+            let rows = &read.player().unwrap().formation;
+            let ids = rows.iter().map(|c| c.id).collect::<Vec<_>>();
+            (
+                ids,
+                formation_available(world, Some(me), Some(objects), group),
+            )
+        };
+        assert_eq!(listed(&mut world, &objects, &[]), (vec![], false));
+        assert_eq!(listed(&mut world, &objects, &[1, 2]), (vec![1], false));
+        register(&mut objects, &world, other);
+        assert_eq!(listed(&mut world, &objects, &[1, 0, 2]), (vec![1, 2], true));
+        // Another's group shows once the player's ship follows it.
+        assert_eq!(listed(&mut world, &objects, &[2, 1]), (vec![], false));
+        world
+            .get_mut(me)
+            .and_then(|o| o.as_ship_mut())
+            .unwrap()
+            .formation_leader = Some(other);
+        assert_eq!(listed(&mut world, &objects, &[2, 1]), (vec![2, 1], true));
+        assert_eq!(listed(&mut world, &objects, &[2, 3]), (vec![2], false));
     }
 }

@@ -7242,6 +7242,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }),
                 world: core.session.as_deref_mut().map(|s| s.world()),
                 ship,
+                group: &link.receiver.player.formation,
+                name: link
+                    .receiver
+                    .login
+                    .selected
+                    .as_ref()
+                    .map_or(&[], |s| s.name.as_slice()),
                 session_flags: link.receiver.player.session_flags,
                 status_latches: Some(core.status_latches),
                 connection_id: link.receiver.login.connection_id,
