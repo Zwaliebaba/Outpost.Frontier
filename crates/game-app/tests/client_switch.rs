@@ -51,6 +51,36 @@ fn world_with(client_hand_over: bool) -> Option<(World, u32)> {
     Some((world, system))
 }
 
+/// The frame's end of a landed ship `id`: it is marked done, stays in the
+/// client's records for the draw, and goes in the reap after it.
+fn reap_landed(
+    r: &mut ClientReceiver,
+    world: &mut World,
+    id: u32,
+    landed: &[(game_app::objects::GameobjKey, ObjHandle)],
+) {
+    let mut destruction = game_app::destruction::Destruction::default();
+    for &(key, h) in landed {
+        destruction.landed(key, h, &mut r.objects);
+        assert!(r.objects.is_done(key) && r.objects.get(key).is_some());
+    }
+    let mut rng = neuron_core::rng::CrtRand::default();
+    destruction.reap(&mut game_app::destruction::DestructionCx {
+        world,
+        objects: &mut r.objects,
+        effects: &mut game_app::space_effects::SpaceEffects::default(),
+        db: &Default::default(),
+        fx: &mut game_app::fx_host::no_fx(),
+        options: game_app::effect_spawn::SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        player: None,
+        rng: &mut rng,
+    });
+    assert!(r.objects.find(id, 1).is_none(), "reaped after the draw");
+}
+
 #[test]
 fn an_airlock_arrival_puts_the_ship_at_the_pose() {
     let Some((mut world, system)) = world() else {
@@ -347,7 +377,8 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     let mut frames = 0;
     while r.player.pending_land_base == 0 && frames < 200 {
         world.step(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        let landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        assert!(landed.is_empty(), "the player's ship stays");
         frames += 1;
     }
     assert_eq!(r.player.pending_land_base, base, "after {frames} frames");
@@ -435,7 +466,8 @@ fn a_land_after_the_unload_runs_on_the_handed_over_ship_and_dock() {
     let mut frames = 0;
     while r.player.pending_land_base == 0 && frames < 200 {
         world.step_physics(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        let landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        assert!(landed.is_empty(), "the player's ship stays");
         frames += 1;
     }
     assert_eq!(r.player.pending_land_base, base);
@@ -509,15 +541,13 @@ fn another_ships_landing_ends_with_it_reaped() {
     assert_eq!(r.lands, [(id, false)]);
     assert!(r.docking_camera.is_none(), "no camera for another ship");
     let mut frames = 0;
-    while r.objects.find(id, 1).is_some() && frames < 200 {
+    let mut landed = Vec::new();
+    while landed.is_empty() && frames < 200 {
         world.step(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
         frames += 1;
     }
-    assert!(
-        r.objects.find(id, 1).is_none(),
-        "reaped after {frames} frames"
-    );
+    reap_landed(&mut r, &mut world, id, &landed);
     assert_eq!(r.player.pending_land_base, 0);
     assert!(r.lands.is_empty() && world.land_state(ship).is_none());
 }
@@ -732,15 +762,13 @@ fn a_held_ship_that_lands_is_released_with_its_body() {
     r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
     assert_eq!(r.lands, [(id, false)]);
     let mut frames = 0;
-    while r.objects.find(id, 1).is_some() && frames < 200 {
+    let mut landed = Vec::new();
+    while landed.is_empty() && frames < 200 {
         world.step(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
         frames += 1;
     }
-    assert!(
-        r.objects.find(id, 1).is_none(),
-        "reaped after {frames} frames"
-    );
+    reap_landed(&mut r, &mut world, id, &landed);
     assert_eq!(world.held_handle(id), None, "no longer held");
     assert!(world.get(held).is_none(), "the world's object went");
 }
