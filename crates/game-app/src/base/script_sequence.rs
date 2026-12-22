@@ -2962,18 +2962,6 @@ impl ScriptManager {
         std::mem::take(&mut self.leftovers.borrow_mut().spawns)
     }
 
-    /// How many spawns are not yet taken, for [`Self::take_spawns_since`].
-    #[must_use]
-    pub fn spawns_made(&self) -> usize {
-        self.leftovers.borrow().spawns.len()
-    }
-
-    /// The spawns made since [`Self::spawns_made`] answered `made`, taken.
-    pub fn take_spawns_since(&mut self, made: usize) -> Vec<SpawnNote> {
-        let spawns = &mut self.leftovers.borrow_mut().spawns;
-        spawns.split_off(made.min(spawns.len()))
-    }
-
     /// The first spawn not yet taken of the script `file`, taken.
     pub fn take_spawn_of(&mut self, file: Option<&[u8]>) -> Option<SpawnNote> {
         let mut leftovers = self.leftovers.borrow_mut();

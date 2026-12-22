@@ -1,0 +1,31 @@
+# Strings whose glyphs Oracle.exe gdi-fonts draws with GDI into gdi_glyphs.jsonl
+# (CppSource/Oracle/oracle_gdi_fonts.cpp), for tests/gdi_glyphs.rs:
+# face|lfHeight|lfWeight|lfItalic|colour RRGGBB|text. The faces and heights are those the mission
+# log, the dealers and the load and save windows use at 1024 x 768 (rich_fonts.ini's heights times
+# 768 / 600, truncated, and fonts.ini's); white is what the font atlas draws in, the other colours
+# are rich text's, which GDI blends itself.
+Agency FB|38|400|0|ffffff|ACCEPT
+Agency FB|38|400|0|ffffff|Quartz glyphs
+Agency FB|38|700|0|ffffff|ACCEPT
+Agency FB|38|700|0|ffffff|Quartz glyphs
+Agency FB|43|400|0|ffffff|ACCEPT
+Agency FB|43|400|0|ffffff|Jumbled fox
+Agency FB|30|400|0|ffffff|ACCEPT
+Agency FB|30|400|0|ffffff|Pack my box, 1 & 2
+Agency FB|27|400|0|ffffff|ACCEPT
+Agency FB|27|400|0|ffffff|Sphinx of black $507
+Agency FB|23|400|0|ffffff|ACCEPT
+Agency FB|23|400|0|ffffff|Judge my vow: 34,689 k
+Arial Unicode MS|33|400|0|ffffff|ACCEPT
+Arial Unicode MS|33|400|0|ffffff|Five wizards
+Arial Unicode MS|28|400|0|ffffff|ACCEPT
+Arial Unicode MS|28|400|0|ffffff|Jump quickly 0.25
+Arial Unicode MS|28|700|0|ffffff|Jump quickly 0.25
+Arial Unicode MS|19|400|0|ffffff|ACCEPT
+Arial Unicode MS|19|400|0|ffffff|The lazy dog has 1,204 bones
+Agency FB|38|400|0|87c3e0|ACCEPT
+Agency FB|38|400|0|87c3e0|Quartz glyphs
+Agency FB|38|700|0|87c3e0|Quartz glyphs
+Arial Unicode MS|28|400|0|87c3e0|Jump quickly 0.25
+Arial Unicode MS|28|400|0|f5ea52|Jump quickly 0.25
+Arial Unicode MS|28|400|0|b6b6b6|Jump quickly 0.25

@@ -86,34 +86,20 @@ pub trait Session {
 /// server's messages (`deliver`, rpclocal's client-bound drain), the
 /// server's pump and the server's frame, in that order.
 pub fn tick_local_server<S: Session + ?Sized>(
-    mut session: Option<&mut S>,
+    session: Option<&mut S>,
     skip: bool,
     dt: f32,
     deliver: impl FnOnce(&mut S),
 ) {
-    deliver_to_client(session.as_deref_mut(), skip, deliver);
-    run_local_server(session, skip, dt);
-}
-
-/// [`tick_local_server`]'s first half, the delivery: the caller runs what
-/// the handlers do with more than the session before
-/// [`run_local_server`].
-pub fn deliver_to_client<S: Session + ?Sized>(
-    session: Option<&mut S>,
-    skip: bool,
-    deliver: impl FnOnce(&mut S),
-) {
-    if let Some(session) = session.filter(|_| !skip) {
-        deliver(session);
+    let Some(session) = session else {
+        return;
+    };
+    if skip {
+        return;
     }
-}
-
-/// Its second half: the server's pump and frame.
-pub fn run_local_server<S: Session + ?Sized>(session: Option<&mut S>, skip: bool, dt: f32) {
-    if let Some(session) = session.filter(|_| !skip) {
-        session.update();
-        session.elapse_time(dt);
-    }
+    deliver(session);
+    session.update();
+    session.elapse_time(dt);
 }
 
 /// What one modal frame does with the server (`NnErrorRunModal`'s loop,

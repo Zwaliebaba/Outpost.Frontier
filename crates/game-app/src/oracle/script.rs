@@ -23,6 +23,9 @@ pub const RAND_SEED: u32 = 0x4f52_4143;
 /// (`kOracleSettleFrames`).
 pub const SETTLE_FRAMES: u32 = 30;
 
+/// `kOracleFlashByte`: the least brightest byte `waitflash` takes.
+const FLASH_BYTE: u8 = 64;
+
 /// `RunRelativePath(path)`: `path` without the working directory `cwd`
 /// (`GetCurrentDirectoryA`, `None` when it failed or did not fit in
 /// `MAX_PATH`) when it starts with it, compared without regard to ASCII
@@ -231,6 +234,16 @@ pub trait OracleHost {
         let _ = arg;
         Err("not ported yet".into())
     }
+    /// `DoRock(arg)` (PT94): the first active drifting asteroid put at
+    /// rest ahead of the player's ship. The note either way.
+    ///
+    /// # Errors
+    ///
+    /// The note when the line did not run.
+    fn rock(&mut self, arg: &str) -> Result<String, String> {
+        let _ = arg;
+        Err("not ported yet".into())
+    }
     /// `DoSelect(nickname)` (PT10, o1d): the select-target command 0x1c
     /// for the object with the nickname's id, as the contact list's
     /// `SelectEntry` sends a row's; the note gives the id.
@@ -356,6 +369,11 @@ pub struct OracleScript {
     frame: u32,
     wait_until: u32,
     wait_screen: Option<(String, u32, u32, usize)>,
+    /// `waitflash`'s last frame and its line.
+    wait_flash: Option<(u32, usize)>,
+    /// The last frame a nebula's lightning light was lit in, with its
+    /// colour's brightest byte.
+    flash: (u32, u8),
     done: bool,
     auto_dump: Option<(u32, String)>,
     last_client: u32,
@@ -603,6 +621,8 @@ impl OracleScript {
             frame: 0,
             wait_until: 0,
             wait_screen: None,
+            wait_flash: None,
+            flash: (0, 0),
             done: false,
             auto_dump: None,
             last_client: u32::MAX,
@@ -981,6 +1001,12 @@ impl OracleScript {
         self.auto_dump = Some((self.frame + SETTLE_FRAMES, format!("{kind}-{id}")));
     }
 
+    /// `OracleNoteNebulaFlash`: this frame lit a nebula's lightning light,
+    /// its colour's brightest byte `byte`.
+    pub fn note_nebula_flash(&mut self, byte: u8) {
+        self.flash = (self.frame, byte);
+    }
+
     /// `Dump(label, tree, shot, cause)`.
     fn dump(
         &mut self,
@@ -1135,6 +1161,15 @@ impl OracleScript {
                     self.next_line,
                 ));
             }
+            // D1724: a frame's tick, whatever was waited for before.
+            "waitframe" => {
+                self.wait_until = parse_unsigned(rest).ok_or("usage: waitframe <frame>")?;
+            }
+            // D1724: a nebula's lightning, for the next line's dump.
+            "waitflash" => {
+                let frames = parse_unsigned(rest).ok_or("usage: waitflash <frames>")?;
+                self.wait_flash = Some((self.frame.wrapping_add(frames), self.next_line));
+            }
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
@@ -1240,6 +1275,7 @@ impl OracleScript {
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
+            "rock" => return host.rock(rest),
             "select" => {
                 if rest.is_empty() {
                     return Err("usage: select <nickname>".into());
@@ -1314,6 +1350,24 @@ impl OracleScript {
                 let mut j = self.head("waitscreen");
                 j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
                     .str("result", if matched { "matched" } else { "timeout" });
+                self.session.push(j.finish());
+            }
+            if let Some((deadline, line)) = self.wait_flash {
+                let (at, byte) = self.flash;
+                let byte = if at.wrapping_add(1) == self.frame {
+                    byte
+                } else {
+                    0
+                };
+                let lit = byte >= FLASH_BYTE;
+                if !lit && self.frame < deadline {
+                    return;
+                }
+                self.wait_flash = None;
+                let mut j = self.head("waitflash");
+                j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+                    .str("result", if lit { "lit" } else { "timeout" })
+                    .uint("byte", u32::from(byte));
                 self.session.push(j.finish());
             }
             let Some(line) = self.script.get(self.next_line).cloned() else {
@@ -1398,6 +1452,11 @@ impl OracleScript {
                         at = at.saturating_add(n);
                     }
                 }
+                "waitframe" => {
+                    if let Some(n) = parse_unsigned(rest) {
+                        at = at.max(n);
+                    }
+                }
                 "quit" => return false,
                 _ => {}
             }
@@ -1416,7 +1475,10 @@ impl OracleScript {
             if word == command {
                 return true;
             }
-            if matches!(word, "wait" | "waitscreen" | "quit") {
+            if matches!(
+                word,
+                "wait" | "waitframe" | "waitscreen" | "waitflash" | "quit"
+            ) {
                 return false;
             }
         }
@@ -2239,6 +2301,41 @@ wait 1
                 format!(
                     r#"{{"frame":1,"rec":"script","line":2,"text":"select he01_Trade_Lane_Ring_34","ok":true,"note":"id={id}"}}"#
                 ),
+            ]
+        );
+    }
+
+    /// D1724: `waitflash` goes on in the frame after a bright flash, whose
+    /// scene the next line's dump shows; a faint one is passed over.
+    #[test]
+    fn a_wait_for_a_flash_dumps_the_frame_that_drew_it() {
+        let mut s = OracleScript::start(
+            "waitflash 20\ndump flash\nwaitframe 5\nwaitflash 2\n",
+            "s",
+            "o",
+        );
+        let mut h = Host::default();
+        s.frame_tick(&mut h); // frame 1: waits
+        s.note_nebula_flash(63);
+        s.frame_tick(&mut h); // frame 2: too faint
+        s.frame_tick(&mut h); // frame 3: none
+        s.note_nebula_flash(64);
+        s.frame_tick(&mut h); // frame 4: the dump
+        s.frame_tick(&mut h); // frame 5: the second wait
+        s.frame_tick(&mut h);
+        s.frame_tick(&mut h); // frame 7: given up
+        let kept: Vec<_> = s
+            .session()
+            .iter()
+            .filter(|l| l.contains("\"rec\":\"waitflash\"") || l.contains("\"rec\":\"dump\""))
+            .map(|l| l.split(",\"cause\"").next().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                r#"{"frame":4,"rec":"waitflash","line":1,"result":"lit","byte":64}"#,
+                r#"{"frame":4,"rec":"dump","dump":1"#,
+                r#"{"frame":7,"rec":"waitflash","line":4,"result":"timeout","byte":0}"#,
             ]
         );
     }

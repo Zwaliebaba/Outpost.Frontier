@@ -20,6 +20,7 @@ use game_sim::object::World;
 use game_sim::object::world::{Assets, WorldConfig};
 use neuron_core::account::MachineIdentity;
 use neuron_core::ini::IniReader;
+use neuron_core::physics::StepMode;
 use neuron_core::vfs::Host;
 use neuron_server::account::{AccountsRoot, ServerAccount, ServerAccountSeed, init_server_account};
 
@@ -287,6 +288,24 @@ fn read_ini(install_dir: &Path) -> Result<(Vec<u8>, PathBuf), StartupError> {
     Ok((ini, ini_path(install_dir, &data_path)))
 }
 
+/// How the server's world steps. Single player's client takes over the
+/// objects the server announces as destroyed (decision O64), so its death
+/// explodes them, and its physics takes one step per frame
+/// (`PhysicalSystem::Update`'s `SinglePlayer()` branch, PT100).
+fn world_config(seed: u32, single_player: bool) -> WorldConfig {
+    WorldConfig {
+        seed,
+        single_player,
+        step_mode: if single_player {
+            StepMode::SinglePlayer
+        } else {
+            StepMode::Multiplayer
+        },
+        client_hand_over: single_player,
+        ..WorldConfig::default()
+    }
+}
+
 /// `DataConfig::startup`, `Server_LoadInitialDlls`, `Server_LoadWorldState`
 /// (multiplayer only) and `Server_PlayerSubsystemInit`, shared by both
 /// forms of `IServerImpl::Startup`.
@@ -310,14 +329,7 @@ fn start_world(
         data.load(&Host::new(data_dir), &config, None);
     }
     logic.reports.0.append(&mut data.reports.0);
-    // Single player's client takes over the objects the server announces
-    // as destroyed (decision O64), so its death explodes them.
-    let config = WorldConfig {
-        seed,
-        single_player,
-        client_hand_over: single_player,
-        ..WorldConfig::default()
-    };
+    let config = world_config(seed, single_player);
     let mut world = World::new(Arc::new(data), config).with_assets(Assets::new(data_dir));
 
     {
@@ -348,6 +360,50 @@ fn start_world(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PT100: `PhysicalSystem::Update` (`common_physicalsystem.cpp:356`). In
+    /// single player every frame is one step of 5 ms at least and 99.9 ms at
+    /// most; the multiplayer server gathers the time, steps only over
+    /// 5.1 ms and then takes all of it. A ship at 100 m/s, how far it goes
+    /// in one frame.
+    #[test]
+    fn single_player_steps_its_physics_once_a_frame() {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::object::world::ShipSpawn;
+        use neuron_core::math::{Matrix, Vector};
+
+        const SYSTEM: u32 = 7;
+        let distance = |single_player: bool, frame: f32| {
+            let mut data = GameData::default();
+            let mut ship = Ship::new(&mut data.strings);
+            ship.linear_drag = 0.0;
+            data.archetypes.ships.insert(0x1234, ship);
+            data.constants.phy_sys.default_linear_damping = 0.0;
+            let config = world_config(5, single_player);
+            assert_eq!(config.client_hand_over, single_player);
+            let mut world = World::new(Arc::new(data), config);
+            world.load_system(SYSTEM);
+            let mut spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+            spawn.velocity = Vector::new(100.0, 0.0, 0.0);
+            let ship = world.spawn_ship(SYSTEM, &spawn).expect("the ship");
+            let x = |world: &World| f64::from(world.get(ship).expect("the ship").engine.position.x);
+            for _ in 0..3 {
+                world.step_physics(SYSTEM, 0.01);
+            }
+            let before = x(&world);
+            world.step_physics(SYSTEM, frame);
+            x(&world) - before
+        };
+        for (frame, single, server) in [
+            (0.002, 0.5, 0.0),
+            (1.0 / 30.0, 10.0 / 3.0, 10.0 / 3.0),
+            (0.15, 9.99, 15.0),
+        ] {
+            let (s, m) = (distance(true, frame), distance(false, frame));
+            assert!((s - single).abs() < 0.02, "single player, {frame}: {s}");
+            assert!((m - server).abs() < 0.02, "multiplayer, {frame}: {m}");
+        }
+    }
 
     #[test]
     fn the_data_path_is_the_last_one() {

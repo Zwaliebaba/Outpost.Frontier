@@ -743,18 +743,21 @@ impl SpaceNebula {
     /// direction, then switched off (four shared draws); otherwise, once
     /// the timer is above 0, a flicker of `ambient_intensity` (plus
     /// `intensity_increase` while the background lightning flashes) times
-    /// its `color` (two draws), then switched on.
-    pub fn tick_ambient_light(&mut self, camera: [f32; 3], rand: &mut neuron_core::rng::CrtRand) {
+    /// its `color` (two draws), then switched on. The colour of a flicker
+    /// comes back.
+    pub fn tick_ambient_light(
+        &mut self,
+        camera: [f32; 3],
+        rand: &mut neuron_core::rng::CrtRand,
+    ) -> Option<[u8; 3]> {
         const SCALE: f64 = 3.051_757_812_5e-5;
         if e(self.fog_amount) < 1.0 || self.fog_amount.is_nan() {
-            return;
+            return None;
         }
-        let Some(light) = self.ambient_light.as_mut() else {
-            return;
-        };
+        let light = self.ambient_light.as_mut()?;
         let d = &self.dynamic_lightning;
         if d.duration <= 0.0 {
-            return;
+            return None;
         }
         light.position = camera;
         let prev = self.ambient_timer;
@@ -773,10 +776,10 @@ impl SpaceNebula {
                 let inv = r(1.0 / (x * x + y * y + z * z).sqrt());
                 light.direction = Some([r(z * e(inv)), r(y * e(inv)), r(e(r(x)) * e(inv))]);
                 light.lit = false;
-                return;
+                return None;
             }
         } else if acc <= 0.0 || acc.is_nan() {
-            return;
+            return None;
         }
         let mut intensity = d.ambient_intensity;
         if self.flashing {
@@ -800,6 +803,7 @@ impl SpaceNebula {
             byte(blue * 255.0),
         ];
         light.lit = true;
+        Some(light.color)
     }
 
     /// The ambient light's calls on its game light (`+0x270`): made the

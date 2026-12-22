@@ -1172,6 +1172,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     for note in billboards.iter().flatten() {
                         run.script
                             .scene_record(oracle::environment::billboard_draw_line(at, note));
+                        // `OracleWriteBillboardLight` (`bblight`).
+                        if let Some(line) = oracle::environment::billboard_light_line(at, note) {
+                            run.script.scene_record(line);
+                        }
                     }
                     effects.billboard_notes = Some(Vec::new());
                     // D1724, PT42: the fields' bands (`band`).
@@ -1197,6 +1201,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         .room_record(oracle::environment::particle_draw_line(at, note));
                 }
             }
+            // `UpdateSpaceState`'s end: the objects done go after the draw.
+            states.after_draw_current(&mut cx);
             // The audio device's failed calls, the first of each (the console
             // is the only place they show).
             if let Some(device) = cx.interface.audio_device_mut() {

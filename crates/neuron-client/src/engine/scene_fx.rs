@@ -68,20 +68,14 @@ pub trait SceneEffects<B: Backend + 'static> {
         (Vec::new(), None)
     }
 
-    /// The owner's asteroid billboards for this frame ([`BillboardFans`]),
-    /// drawn after the models' passes and before the field fans, as
-    /// `BillboardDraw` draws them from `CliAsteroidTickFields` in
-    /// `DrawScene`'s depth-tested drain. `camera` is the frame's camera.
-    fn field_billboards(&mut self, camera: &mut dyn Camera) -> BillboardFans {
-        let _ = camera;
-        BillboardFans::default()
-    }
-
-    /// The owner's asteroid field cubes for this frame
-    /// ([`super::field_mesh::FieldCubes`]), drawn after the billboards as
-    /// `CliAsteroidDrawNearField` draws them from `CliAsteroidTickFields`.
-    /// `camera` is the frame's camera.
-    fn field_cubes(&mut self, camera: &mut dyn Camera) -> Vec<super::field_mesh::FieldCubes> {
+    /// The owner's asteroid fields for this frame
+    /// ([`super::field_mesh::AsteroidFieldDraw`]), each drawn whole before
+    /// the next, as `CliAsteroidTickFields` walks them in `DrawScene`'s
+    /// depth-tested drain. `camera` is the frame's camera.
+    fn asteroid_fields(
+        &mut self,
+        camera: &mut dyn Camera,
+    ) -> Vec<super::field_mesh::AsteroidFieldDraw> {
         let _ = camera;
         Vec::new()
     }

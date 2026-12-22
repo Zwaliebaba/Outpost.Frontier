@@ -11,6 +11,7 @@ pub mod dust;
 pub mod dynamic_asteroids;
 pub mod entry;
 pub mod exterior;
+pub mod field_rocks;
 pub mod fields;
 pub mod gate_tunnel;
 pub mod nebula;
