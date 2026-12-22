@@ -966,24 +966,8 @@ fn a_launch_from_a_base_fades_into_space() {
     );
 }
 
-/// `weapons_fire.txt` with one shot, from a save in space.
-const ROCK_SHOT_SCRIPT: &str = "\
-waitscreen menu 1 900
-wait 90
-click text:LOAD GAME
-waitscreen menu 18 300
-wait 60
-row CharSelDesc 0
-click LoadCharacter
-waitscreen client 2 900
-wait 60
-fire
-wait 40
-quit
-";
-
 /// PT97: the player in he01's Badlands with a rock of the asteroid field
-/// 300 ahead (`minedout_asteroid60`'s size) shoots it. The rocks of the
+/// 300 ahead shoots it (`asteroid_shot.txt`, the run ast1). The rocks of the
 /// cubes about the ship are the client's objects, the bolts end on the rock
 /// and their splashes show there.
 #[test]
@@ -1009,7 +993,7 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
         made.join(game_app::perf_options::FILE_NAME),
     )
     .expect("the options");
-    let run = run_client_script("rock.txt", ROCK_SHOT_SCRIPT, "rock", &made, None);
+    let run = run_client("asteroid_shot.txt", "rock", &made);
     let _ = fs::remove_dir_all(&dir);
     println!("{:?} {:?}", run.field_rocks, run.rock_effects);
     // The first space frame has the rocks of the cubes the server filled.
