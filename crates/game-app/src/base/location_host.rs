@@ -729,6 +729,7 @@ impl ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
+                    light_archs: self.light_archs.as_deref(),
                 };
                 set_own_script(
                     &shared,
@@ -791,6 +792,7 @@ impl ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
+                    light_archs: self.light_archs.as_deref(),
                 };
                 let shared = Rc::new(RefCell::new(object));
                 start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
@@ -1606,6 +1608,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .as_deref_mut()
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
+                light_archs: self.light_archs.as_deref(),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.sequences.reap(cx.host);
@@ -1835,6 +1838,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         self.sequences.update(ms, &mut cx);
         // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
@@ -1894,8 +1898,8 @@ impl LocationHost for ClientLocationHost<'_> {
         // `FLASHLIGHTS` above 0.
         let flares_on =
             option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) > 0;
-        // `FObjectShip::DrawTranslucent`'s `Visuals.DrawFlashLights`:
-        // `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
+        // The flashlights of `FObjectShip::DrawTranslucent` and
+        // `FObjectProp::DrawTranslucent`: `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
         let ship_flares_on =
             option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) != 0;
         // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
@@ -2017,7 +2021,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .iter()
                 .copied()
                 .zip(script_shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+                .map(|(p, shown)| (p, shown, prop_shadow(p), p.flares(ship_flares_on)));
             // `FObjectShip::DrawTranslucent`: `[OBJECTS]`, `SHIPS` and
             // `Flag14`, then at most 32 of the set's lights
             // (`FFlashLightSet::Draw`).
@@ -2043,7 +2047,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .props
                 .iter()
                 .zip(shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+                .map(|(p, shown)| (p, shown, prop_shadow(p), p.flares(ship_flares_on)));
             // `G_RoomObjects`' order across the kinds: the engine's stable
             // sort on the layer keeps it within each layer.
             let mut objects: Vec<_> = props.chain(ships).chain(script).collect();
@@ -2582,21 +2586,21 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
             return;
         };
-        let runtime_props = self
-            .runtimes
-            .values()
-            .flat_map(|r| r.props.iter().map(room_runtime::RuntimeProp::instance));
+        // `FObjectProp::Update` of each: its flashlights, `MixerWalk` and
+        // `UpdateInstance`.
+        let runtime_props = self.runtimes.values_mut().flat_map(|r| r.props.iter_mut());
         let script_props = self
             .sequences
-            .sequences()
-            .flat_map(|(_, s)| s.entries.iter())
-            .filter_map(|e| e.script.as_ref())
-            .flat_map(|script| script.props.iter().map(room_runtime::RuntimeProp::instance));
-        let instances: Vec<neuron_core::scene::InstanceId> =
-            runtime_props.chain(script_props).flatten().collect();
-        for instance in instances {
-            scene.mixer_walk(Some(instance), dt);
-            scene.update_instance(Some(instance), 2);
+            .scripts_mut()
+            .flat_map(|script| script.props.iter_mut());
+        for prop in runtime_props.chain(script_props) {
+            if let Some(engine) = self.engine.as_deref_mut() {
+                prop.update_flash_lights(engine, dt);
+            }
+            if let Some(instance) = prop.instance() {
+                scene.mixer_walk(Some(instance), dt);
+                scene.update_instance(Some(instance), 2);
+            }
         }
     }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource, dt: f64) {
@@ -2647,6 +2651,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             .as_deref_mut()
                             .map(|e| -> &mut dyn InstanceEngine { e }),
                         rand: Some(self.rand),
+                        light_archs: self.light_archs.as_deref(),
                     };
                     let _ = runtime.start_behavior_script(
                         character,
@@ -2707,6 +2712,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .as_deref_mut()
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
+                light_archs: self.light_archs.as_deref(),
             };
             for character in &characters {
                 let before = character.borrow().own_script;
@@ -3090,6 +3096,7 @@ impl ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3152,6 +3159,7 @@ impl ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3227,6 +3235,7 @@ impl ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         let _ = runtime.start_behavior_script(
             character,

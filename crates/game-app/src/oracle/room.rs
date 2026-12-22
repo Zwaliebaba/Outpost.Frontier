@@ -239,7 +239,8 @@ pub fn room_prop_load_line(frame: u32, prop: &crate::base::room_runtime::Runtime
 }
 
 /// A prop's `FObjectProp::Load` records: a PetalDB prop's (category 0,
-/// 5 or 6) `engineinst` before its `roompropload`, an archetype's after.
+/// 5 or 6) `engineinst` before its `roompropload`, an archetype's after,
+/// then its attached equipment's.
 #[must_use]
 pub fn prop_load_lines(frame: u32, prop: &crate::base::room_runtime::RuntimeProp) -> Vec<String> {
     let instance = prop.loaded.as_ref().map(|l| {
@@ -255,6 +256,9 @@ pub fn prop_load_lines(frame: u32, prop: &crate::base::room_runtime::RuntimeProp
     if !petal && let Some(l) = instance {
         out.push(l);
     }
+    out.extend(prop.loadout_loads.iter().map(|(mesh, loaded)| {
+        crate::oracle::engine::engine_instance_line(frame, mesh, loaded, None, true)
+    }));
     out
 }
 
