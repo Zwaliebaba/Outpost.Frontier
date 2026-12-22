@@ -527,6 +527,21 @@ impl ClientFuses {
         } else {
             self.unburn(message.key, info, cx);
         }
+        let handle = cx.objects.get(message.key).and_then(|o| o.handle);
+        self.note_death_fuse(message.key, handle, cx.world);
+    }
+
+    /// `FClientEquippedObj::is_dying`, left on the object of a remote
+    /// server's client; in single player the server's fuses say it.
+    fn note_death_fuse(&self, key: GameobjKey, handle: Option<ObjHandle>, world: &mut World) {
+        if world.config().single_player {
+            return;
+        }
+        let list = self.lists.get(&key).map_or(&[][..], Vec::as_slice);
+        let burning = list.iter().any(|f| f.death_fuse && !f.is_spent());
+        if let Some(h) = handle {
+            world.set_death_fuse_burning(h, burning);
+        }
     }
 
     /// `HostIgniteFuse` (`FClientEquippedObj::Slot1c0`): false when the
@@ -616,6 +631,7 @@ impl ClientFuses {
             for fuse in list.iter_mut() {
                 burn_fuse(fuse, key, handle, dt, cx);
             }
+            self.note_death_fuse(key, handle, cx.world);
         }
     }
 

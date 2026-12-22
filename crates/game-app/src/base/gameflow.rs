@@ -382,11 +382,8 @@ fn stopped_sequences(
     if let Some(location) = host.take_location_change() {
         if location == neuron_core::id::create_id(b"Spaceflight") {
             mission_briefing = true;
-        } else if controller.room(location).is_some() {
-            controller.apply_audio(location, host);
-            controller.queue_change(location, 0.0, false);
         } else {
-            controller.queue_change(location, 0.0, true);
+            controller.sequence_move(location, host);
         }
     }
     mission_briefing

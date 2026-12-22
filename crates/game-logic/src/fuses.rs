@@ -618,6 +618,13 @@ fn group_hit_pts(world: &World, h: ObjHandle, group: SubObjId) -> Option<f32> {
         .map(|g| g.hit_pts)
 }
 
+/// Leaves [`is_death_fuse_burning`]'s answer on the shared object, where the
+/// ships' AI and the client ask for it (`is_dying`).
+fn note_death_fuse(cx: &mut Cx<'_>, h: ObjHandle) {
+    let burning = is_death_fuse_burning(&cx.logic.objects, h);
+    cx.world.set_death_fuse_burning(h, burning);
+}
+
 /// `EqObj::is_death_fuse_burning`: a death fuse of the object is lit and
 /// not spent.
 #[must_use]
@@ -701,6 +708,7 @@ pub fn light_fuse(
     lifetime: f32,
 ) -> bool {
     let lit = eq_obj_light_fuse(cx, h, source, fuse, sub_obj, at_t, lifetime);
+    note_death_fuse(cx, h);
     if lit && fuse == death_comm_fuse() {
         death_comm_to_followers(cx, h);
     }
@@ -865,6 +873,7 @@ pub fn unlight_fuse(
     if let Some(f) = fuse_mut(cx, h, index) {
         f.fuse.finish_unburn(&walk);
     }
+    note_death_fuse(cx, h);
     fuse_notice(cx, h, 0, fuse, sub_obj, at_t, -1.0, false);
     true
 }
@@ -904,6 +913,9 @@ pub fn burn_fuses(cx: &mut Cx<'_>, h: ObjHandle, dt: f32) {
     {
         burn_fuse(cx, h, index, dt);
         index += 1;
+    }
+    if index > 0 {
+        note_death_fuse(cx, h);
     }
 }
 
