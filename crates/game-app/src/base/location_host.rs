@@ -2184,18 +2184,18 @@ impl LocationHost for ClientLocationHost<'_> {
                     // sphere at the root bone through the room camera.
                     // (`GetEngineInstance`: the body's first bone, asked
                     // each time.)
+                    let root = self
+                        .engine
+                        .as_deref_mut()
+                        .and_then(|e| shared.borrow().root(Some(&*e)));
                     let root_pos = self.engine.as_deref_mut().and_then(|e| {
-                        let root = shared.borrow().root(Some(&*e))?;
-                        let t = e.instance_transform(Some(root)).translation;
+                        let t = e.instance_transform(Some(root?)).translation;
                         Some([t.x, t.y, t.z])
                     });
                     let root_name = self
                         .engine
                         .as_deref_mut()
-                        .and_then(|e| {
-                            let root = shared.borrow().root(Some(&*e))?;
-                            Some(e.instance_name(Some(root)))
-                        })
+                        .and_then(|e| Some(e.instance_name(Some(root?))))
                         .unwrap_or_default();
                     if let Some(pos) = root_pos {
                         let (rect, offscreen) =
@@ -2228,6 +2228,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             lods: None,
                             layer: character.layer.cast_signed(),
                             order: character.order,
+                            shadow: None,
                             fog: false,
                             lighting: None,
                         });
@@ -2286,6 +2287,9 @@ impl LocationHost for ClientLocationHost<'_> {
                         lods: Some(lods),
                         layer: character.layer.cast_signed(),
                         order: character.order,
+                        shadow: root
+                            .filter(|_| shadows)
+                            .map(|root| (root, character.height)),
                         fog: lit.fog,
                         lighting: Some(lit.lighting),
                     });

@@ -297,13 +297,15 @@ impl<B: Backend + 'static> Engine<B> {
         std::mem::take(&mut self.deformable_events)
     }
 
-    /// `FCharacterObject::Update`'s walk of a character's body: with
-    /// something on its list (its motions and aims), the mixer walked under
-    /// its root bone by `dt` seconds, its tree updated and its bound bones
-    /// handed their world transforms, then the list's sweep. The engine's
-    /// frame does not walk character bodies (D1712): their owners call this,
-    /// from their scripts' `AdvanceTime` with the script time and from the
-    /// room's update with the frame's. False when nothing was walked.
+    /// `FCharacterObject::Update`'s walk of a character's body: the mixer
+    /// walked under its root bone by `dt` seconds, its tree updated and its
+    /// bound bones handed their world transforms, then the sweep of its
+    /// list, when something is on it (its motions and aims). The reference
+    /// asks whether the character has motions, aims or a moved pose, but
+    /// its first update marks the pose moved and nothing clears the mark
+    /// (`bPoseDirty`), so it always walks. The engine's frame does not walk
+    /// character bodies: their owners call this, from their scripts' `AdvanceTime` with the script time and from the
+    /// room's update with the frame's. False without the model.
     pub fn walk_character(&mut self, id: DeformableId, dt: f32) -> bool {
         let listed = self
             .deformables
@@ -311,10 +313,7 @@ impl<B: Backend + 'static> Engine<B> {
             .get(id.0)
             .and_then(Option::as_ref)
             .is_some_and(|i| !i.list.is_empty());
-        if !listed {
-            return false;
-        }
-        walk_deformable(
+        let walked = walk_deformable(
             &self.scene,
             &self.animation,
             &self.deformables,
@@ -323,8 +322,10 @@ impl<B: Backend + 'static> Engine<B> {
             id.0,
             dt,
         );
-        let _ = self.with_model(id, |instance, services| instance.list_count(services));
-        true
+        if listed {
+            let _ = self.with_model(id, |instance, services| instance.list_count(services));
+        }
+        walked
     }
 
     /// `FEngineCharacterBody::Advance(dt)` for every model with something on
