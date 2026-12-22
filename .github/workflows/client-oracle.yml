@@ -221,7 +221,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v7-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v8-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
       - name: Run the oracle scripts
         if: ${{ steps.cpp-runs.outputs.cache-hit != 'true' }}
