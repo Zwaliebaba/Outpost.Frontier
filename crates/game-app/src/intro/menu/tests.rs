@@ -395,11 +395,11 @@ fn escape_at_the_main_menu_raises_the_exit_dialog_and_again_closes_it() {
 }
 
 /// Command 4 (Multiplayer) runs the online-play notice as the column's
-/// modal prompt; accepted, the latch is set and the LAN or Internet choice
-/// follows; the choice closed starts nothing. Once accepted, the next
-/// click goes to the choice at once.
+/// modal prompt; declined it starts nothing; accepted, the latch is set and
+/// the column slides out to the server page. Once accepted, the next click
+/// does so at once.
 #[test]
-fn multiplayer_runs_the_notice_then_the_choice() {
+fn multiplayer_runs_the_notice_and_goes_to_the_server_page() {
     use crate::intro::type_select::{MSG_CLICK, notice_accepted};
     use crate::neuronet::prompt::{self, PromptBox};
     let (mut ui, mut nav, mut host) = start();
@@ -407,6 +407,17 @@ fn multiplayer_runs_the_notice_then_the_choice() {
     nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     let column = nav.column.unwrap();
     assert!(!notice_accepted());
+    assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
+    let notice = prompt::find(&ui).unwrap();
+    assert!(prompt::click(&mut ui, notice, PromptBox::No).is_some());
+    assert!(
+        !prompt::finish_modal(&mut ui),
+        "closed by the click already"
+    );
+    let c = ui.widget::<TypeSelect>(column).unwrap();
+    assert!(!c.animating && c.next_state == 0, "No starts nothing");
+    assert!(!notice_accepted());
+
     assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
     assert!(prompt::modal_running(&ui), "the notice's loop");
     let notice = prompt::find(&ui).unwrap();
@@ -428,26 +439,7 @@ fn multiplayer_runs_the_notice_then_the_choice() {
     assert!(prompt::modal_running(&ui), "up until the loop's frame ends");
     assert!(prompt::finish_modal(&mut ui));
     assert!(notice_accepted(), "the latch");
-    let choice = prompt::find(&ui).expect("the choice");
-    assert_ne!(choice, notice);
-    assert_eq!(ui.widget::<prompt::NnPrompt>(choice).unwrap().mode, 2);
-    assert!(prompt::click(&mut ui, choice, PromptBox::Exit).is_some());
-    assert!(
-        !prompt::finish_modal(&mut ui),
-        "closed by the click already"
-    );
-    assert!(prompt::find(&ui).is_none());
-    let c = ui.widget::<TypeSelect>(column).unwrap();
-    assert!(
-        !c.animating && c.next_state == 0,
-        "the X box starts nothing"
-    );
-    // Accepted once: the choice at once.
-    assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
-    let again = prompt::find(&ui).expect("the choice again");
-    assert_eq!(ui.widget::<prompt::NnPrompt>(again).unwrap().mode, 2);
-    // LAN or Internet: the column slides out to the server page.
-    assert!(prompt::click(&mut ui, again, PromptBox::No).is_some());
+    assert_eq!(prompt::find(&ui), None, "no LAN or Internet choice");
     assert!(ui.widget::<TypeSelect>(column).unwrap().animating);
     host.servers = true;
     let mut frames = 0;
@@ -457,4 +449,13 @@ fn multiplayer_runs_the_notice_then_the_choice() {
         frames += 1;
     }
     assert_eq!(host.screens, [1, 4, 5]);
+
+    // Accepted once: no notice.
+    let (mut ui, mut nav, mut host) = start();
+    prompt::register(&mut ui.factory);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    let column = nav.column.unwrap();
+    assert!(ui.send_broadcast(column, MSG_CLICK, 4, 0));
+    assert_eq!(prompt::find(&ui), None);
+    assert!(ui.widget::<TypeSelect>(column).unwrap().animating);
 }

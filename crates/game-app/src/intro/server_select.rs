@@ -17,6 +17,10 @@
 //! Set Filter opens the filter box ([`super::server_filter_dialog`]); the
 //! page takes its choice in each update and deletes it once it has closed.
 //!
+//! Any row can be selected; Connect is live for a server that can be
+//! joined. Add server... and Remove, the port's own, stand in the place of
+//! the reference's status line (D1311).
+//!
 //! Connect and a double click ask a locked server's password and leave the
 //! rest to the client ([`PageServerSelect::connect_requested`]).
 
@@ -29,7 +33,7 @@ use neuron_client::text::rdl::{
 use neuron_client::ui::controls::fast_table::TableEdges;
 use neuron_client::ui::controls::scroll::UiScroll;
 use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
-use neuron_client::ui::page::{MasterWin, PageDesc};
+use neuron_client::ui::page::{EntryPayload, MasterWin, PageDesc, Style, WidgetEntry};
 use neuron_client::ui::pulse::HUD_CHROME_RGBA;
 use neuron_client::ui::tree::{
     ACTIVE, ChildMessage, DrawHost, NodeId, Payload, Property, Ui, Widget,
@@ -46,7 +50,7 @@ use super::type_select::{PACKED_VERSION, create_version_label};
 use crate::address_book::{Column, Entry, EntryId, State};
 use crate::login_history::LoginHistory;
 use crate::neuronet::prompt::{self, ModalCaller};
-use crate::remote::JoinTarget;
+use crate::remote::{CERTIFICATE_CHANGED, JoinTarget};
 
 /// The page file (`EnterMenuState` case 5).
 pub const PAGE_FILE: &[u8] = b"Interface\\intro\\PAGE_ServerSelect.page";
@@ -60,39 +64,46 @@ pub const CMD_MAIN_MENU: u32 = 0x3e9;
 pub const CMD_SET_FILTER: u32 = 0x3ea;
 pub const CMD_REFRESH: u32 = 0x3eb;
 pub const CMD_CONNECT: u32 = 0x3003;
+/// The commands of the port's own Add server... and Remove.
+pub const CMD_ADD: u32 = 0x3ec;
+pub const CMD_REMOVE: u32 = 0x3ed;
 /// The password prompt: its text, its OK box's tool tip and its tag.
 const PASSWORD_IDS: u32 = 0x6_0071;
 const PASSWORD_TIP: i32 = 0xd48;
 const TAG_PASSWORD: u32 = 1;
+/// The question for a new server's address, and its tag.
+const ADD_TEXT: &str = "Type the address of the server: a name or an IP address, with a colon \
+     and the port if it is not 14041.";
+const TAG_ADD: u32 = 2;
+/// The tag of the question before a server is removed.
+const TAG_REMOVE: u32 = 3;
 /// `USER_CANCEL`'s HUD event.
 const EVENT_CANCEL: u32 = 0xf;
 /// `ui_motion_swish`'s UI sound slot.
 const SWISH_SLOT: u32 = 0x1b;
 
 /// The columns, in the table's order.
-const COLUMNS: [Column; 8] = [
+const COLUMNS: [Column; 7] = [
     Column::Name,
     Column::Address,
     Column::KnownLogin,
     Column::Ping,
     Column::Players,
     Column::Version,
-    Column::Listed,
     Column::Lock,
 ];
 /// `kColumnHeaderIds`, `kColumnHeaderTipIds`.
-const HEADER_IDS: [u32; 8] = [0x747, 0x745, 0x746, 0x748, 0x749, 0x74a, 0x74b, 0x74c];
-const HEADER_TIP_IDS: [i32; 8] = [0xac0, 0xabe, 0xabf, 0xac1, 0xac2, 0xac3, 0xac4, 0xac5];
-/// `kDefaultColumnEdges`.
+const HEADER_IDS: [u32; 7] = [0x747, 0x745, 0x746, 0x748, 0x749, 0x74a, 0x74c];
+const HEADER_TIP_IDS: [i32; 7] = [0xac0, 0xabe, 0xabf, 0xac1, 0xac2, 0xac3, 0xac5];
+/// `kDefaultColumnEdges`, without the LAN column's.
 #[allow(clippy::excessive_precision)]
-const DEFAULT_COLUMN_EDGES: [f32; 8] = [
+const DEFAULT_COLUMN_EDGES: [f32; 7] = [
     0.0,
     0.371_596_009,
     0.553_894_997,
     0.664_525_986,
     0.756_824_017,
     0.875_788_987,
-    0.992_121_994,
     1.064_419_98,
 ];
 
@@ -180,14 +191,16 @@ impl ServerRow {
                 row.new_players = a.status.new_players;
                 row.description.clone_from(&a.status.description);
             }
-            State::Unreachable | State::CertificateChanged | State::Refused(_) => {}
+            State::CertificateChanged => CERTIFICATE_CHANGED.clone_into(&mut row.description),
+            State::Unreachable | State::Refused(_) => {}
         }
         row
     }
 
-    /// Whether the server runs the client's version: only then the row can
-    /// be selected.
-    fn same_version(&self) -> bool {
+    /// Whether the server answered and runs the client's version: only then
+    /// it can be joined.
+    #[must_use]
+    pub fn joinable(&self) -> bool {
         self.version == PACKED_VERSION
     }
 }
@@ -218,7 +231,7 @@ pub struct TableView {
     /// `+0x298`.
     pub sort_column: usize,
     /// `+0x29c`: per column.
-    pub ascending: [bool; 8],
+    pub ascending: [bool; 7],
 }
 
 impl Default for TableView {
@@ -227,7 +240,7 @@ impl Default for TableView {
         Self {
             choice: FilterChoice::default(),
             sort_column: 2,
-            ascending: [true; 8],
+            ascending: [true; 7],
         }
     }
 }
@@ -253,6 +266,16 @@ pub trait ServerList {
     fn target(&self, _server: EntryId) -> Option<JoinTarget> {
         None
     }
+    /// A server the player names added to the list, or the one that is
+    /// there; what to tell the player when it cannot be.
+    ///
+    /// # Errors
+    /// Why the server was not added.
+    fn add(&mut self, _address: &str) -> Result<EntryId, String> {
+        Err(String::new())
+    }
+    /// A server taken off the list, with its certificate.
+    fn remove(&mut self, _server: EntryId) {}
     /// A server joined under `certificate`: the first one is kept.
     fn joined(&mut self, _server: EntryId, _certificate: CertificateFingerprint) {}
     /// `CLoginMgr::SaveLogin`: the login kept in the history.
@@ -279,6 +302,8 @@ struct Widgets {
     scroll: NodeId,
     details: NodeId,
     status: NodeId,
+    add: NodeId,
+    remove: NodeId,
     refresh: NodeId,
     title: NodeId,
     info_box: NodeId,
@@ -290,7 +315,7 @@ struct Widgets {
 /// The lists `Create` loads.
 #[derive(Clone, Debug, Default)]
 struct Texts {
-    headers: [Rc<RenderDisplayList>; 8],
+    headers: [Rc<RenderDisplayList>; 7],
     yes: Rc<RenderDisplayList>,
     no: Rc<RenderDisplayList>,
     details: Rc<RenderDisplayList>,
@@ -316,6 +341,8 @@ pub struct PageServerSelect {
     pub connect_requested: Option<ConnectRequest>,
     /// The locked server whose password is being asked.
     asking: Option<EntryId>,
+    /// The server the player is asked to remove.
+    removing: Option<EntryId>,
     /// `+0x108`: -1.5 to 0 sliding in, 2 at rest, 0 to -1.5 leaving.
     pub slide_t: f64,
     /// `+0x110`.
@@ -344,22 +371,18 @@ impl PageServerSelect {
 
     /// `GetSelectedServer`: the selected row's server (a row without one
     /// gives none), else the remembered one while the list has it.
-    fn selected_server(&self, ui: &mut Ui) -> Option<EntryId> {
+    fn selected_server(&self, ui: &mut Ui) -> Option<Rc<ServerRow>> {
         let id = self.widgets?.table;
         let selected = table(ui, id, |t| {
             let row = t.selected_row()?;
-            Some(t.row_mut(row).and_then(|r| row_server(r).map(|s| s.id)))
+            Some(t.row_mut(row).and_then(|r| row_server(r)))
         })?;
         match selected {
             Some(server) => server,
             None => {
                 let remembered = self.selected?;
-                let list = self.list.as_ref()?.borrow();
-                let all = TableView::default();
-                list.rows(&all)
-                    .iter()
-                    .any(|r| r.id == remembered)
-                    .then_some(remembered)
+                let rows = self.list.as_ref()?.borrow().rows(&TableView::default());
+                rows.into_iter().find(|r| r.id == remembered).map(Rc::new)
             }
         }
     }
@@ -482,14 +505,15 @@ impl PageServerSelect {
         });
     }
 
-    /// `FillRow`: a server of another version is grey and inert.
+    /// `FillRow`: a server that cannot be joined is grey. The reference's
+    /// is inert as well; here it can be selected, and so removed.
     fn fill_row(&self, ui: &mut Ui, row: u32, server: &Rc<ServerRow>) {
         let Some(w) = self.widgets else { return };
-        let same = server.same_version();
+        let same = server.joinable();
         let selected = self.selected == Some(server.id);
         let style = match (same, selected) {
-            (false, _) => ROW_OTHER_VERSION_STYLE,
-            (true, true) => ROW_SELECTED_STYLE,
+            (_, true) => ROW_SELECTED_STYLE,
+            (false, false) => ROW_OTHER_VERSION_STYLE,
             (true, false) => ROW_STYLE,
         };
         let answer = |yes: bool| {
@@ -524,14 +548,13 @@ impl PageServerSelect {
             }
         }
         let players = format!("{}/{}", server.players, server.max_players);
-        let cells: [Vec<RdlNode>; 8] = [
+        let cells: [Vec<RdlNode>; 7] = [
             vec![text(&server.name)],
             vec![text(&server.address)],
             answer(server.known),
             vec![text(&ping)],
             vec![text(&players)],
             version,
-            answer(false),
             icons,
         ];
         for (column, content) in cells.iter().enumerate() {
@@ -540,8 +563,8 @@ impl PageServerSelect {
         let payload = Rc::clone(server);
         table(ui, w.table, |t| {
             if let Some(r) = t.row_mut(row) {
-                r.selectable = same;
-                r.hoverable = same;
+                r.selectable = true;
+                r.hoverable = true;
                 r.payload = Some(payload);
             }
         });
@@ -620,7 +643,9 @@ impl PageServerSelect {
 
     /// The widgets shown at rest only, the scroll bar aside.
     fn table_side(&self, w: &Widgets) -> Vec<NodeId> {
-        let mut side = vec![w.table, w.legend, w.details, w.title, w.subtitle, w.status];
+        let mut side = vec![
+            w.table, w.legend, w.details, w.title, w.subtitle, w.status, w.add, w.remove,
+        ];
         side.extend(self.version);
         side
     }
@@ -711,9 +736,75 @@ impl PageServerSelect {
                 self.connect(ui, id);
                 return true;
             }
+            CMD_ADD => {
+                let caller = ModalCaller {
+                    owner: id,
+                    tag: TAG_ADD,
+                };
+                let _ = prompt::run_text_entry_text(ui, ADD_TEXT, caller);
+                return true;
+            }
+            CMD_REMOVE => {
+                self.ask_remove(ui, id);
+                return true;
+            }
             _ => {}
         }
         false
+    }
+
+    /// The address typed: OK adds the server and selects it.
+    fn add_answer(&mut self, ui: &mut Ui, result: u32) {
+        let text = prompt::take_entered_text().unwrap_or_default();
+        let text = String::from_utf16_lossy(&text);
+        if result != 1 || text.trim().is_empty() {
+            return;
+        }
+        let Some(added) = self.list.as_ref().map(|l| l.borrow_mut().add(&text)) else {
+            return;
+        };
+        match added {
+            Ok(server) => {
+                self.selected = Some(server);
+                self.rebuild_table(ui);
+            }
+            Err(why) => {
+                let _ = crate::neuronet::error::open_message(ui, why.as_bytes());
+            }
+        }
+    }
+
+    /// Remove asks first.
+    fn ask_remove(&mut self, ui: &mut Ui, id: NodeId) {
+        let Some(server) = self.selected_server(ui) else {
+            return;
+        };
+        let question = format!(
+            "Remove {} from the list? The client forgets its certificate. Your characters stay \
+             on the server.",
+            server.name
+        );
+        let caller = ModalCaller {
+            owner: id,
+            tag: TAG_REMOVE,
+        };
+        let style = super::type_select::PROMPT_STYLE;
+        self.removing = prompt::run_yes_no_text(ui, &question, style, caller).map(|_| server.id);
+    }
+
+    /// The question answered: yes takes the server off the list.
+    fn remove_answer(&mut self, ui: &mut Ui, result: u32) {
+        let Some(server) = self.removing.take().filter(|_| result == 1) else {
+            return;
+        };
+        if let Some(list) = &self.list {
+            list.borrow_mut().remove(server);
+        }
+        if self.selected == Some(server) {
+            self.selected = None;
+            self.reset_details(ui);
+        }
+        self.rebuild_table(ui);
     }
 
     /// Set Filter: the tool tips off and the filter box up
@@ -752,14 +843,11 @@ impl PageServerSelect {
         if self.leaving {
             return;
         }
-        let Some(server) = self.selected_server(ui) else {
+        let Some(chosen) = self.selected_server(ui).filter(|s| s.joinable()) else {
             return;
         };
-        let locked = self.list.as_ref().is_some_and(|list| {
-            let rows = list.borrow().rows(&TableView::default());
-            rows.iter().any(|r| r.id == server && r.password)
-        });
-        if !locked {
+        let server = chosen.id;
+        if !chosen.password {
             let password = String::new();
             self.connect_requested = Some(ConnectRequest { server, password });
             return;
@@ -855,6 +943,8 @@ impl PageServerSelect {
             scroll: page.find(b"ServerScroll")?,
             details: page.find(b"ServerDetails")?,
             status: page.find(b"ListServerStatus")?,
+            add: page.find(ADD_NAME)?,
+            remove: page.find(REMOVE_NAME)?,
             refresh: page.find(b"Refresh")?,
             title: page.find(b"Title")?,
             info_box: page.find(b"ServerInfoBox")?,
@@ -883,7 +973,9 @@ impl PageServerSelect {
         let saved = self
             .list
             .as_ref()
-            .and_then(|l| l.borrow().edges(TABLE_NAME));
+            .and_then(|l| l.borrow().edges(TABLE_NAME))
+            // Not the reference's, with the LAN column.
+            .filter(|e| e.cols.len() == COLUMNS.len());
         table(ui, w.table, |t| {
             t.set_tip_mode(w.table, 3);
             for (column, ids) in (0u32..).zip(HEADER_TIP_IDS) {
@@ -981,6 +1073,7 @@ impl Widget for PageServerSelect {
         self.selected = None;
         self.connect_requested = None;
         self.asking = None;
+        self.removing = None;
         self.result = 0;
         self.widgets = self.find_widgets();
         let Some(w) = self.widgets else { return false };
@@ -1060,16 +1153,18 @@ impl Widget for PageServerSelect {
             if changed {
                 self.rebuild_table(ui);
             }
-            let row = table(ui, w.table, |t| t.selected_row()).flatten();
-            let live = row.is_some() || self.selected.is_some();
-            if let Some(n) = ui.node_mut(w.connect) {
-                if live {
-                    n.flags |= ACTIVE;
-                } else {
-                    n.flags &= !ACTIVE;
+            let chosen = self.selected_server(ui);
+            let joinable = chosen.as_ref().is_some_and(|s| s.joinable());
+            for (button, live) in [(w.connect, joinable), (w.remove, chosen.is_some())] {
+                if let Some(n) = ui.node_mut(button) {
+                    if live {
+                        n.flags |= ACTIVE;
+                    } else {
+                        n.flags &= !ACTIVE;
+                    }
                 }
+                set_interactive(ui, button, live);
             }
-            set_interactive(ui, w.connect, live);
             let notice = self
                 .list
                 .as_ref()
@@ -1113,8 +1208,13 @@ impl Widget for PageServerSelect {
 
     /// `Slot23`: the buttons' clicks.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
-        if msg == prompt::MSG_MODAL_ANSWER && a == TAG_PASSWORD {
-            self.password_answer(b);
+        if msg == prompt::MSG_MODAL_ANSWER {
+            match a {
+                TAG_PASSWORD => self.password_answer(b),
+                TAG_ADD => self.add_answer(ui, b),
+                TAG_REMOVE => self.remove_answer(ui, b),
+                _ => return false,
+            }
             return true;
         }
         msg == MSG_CLICK && self.click(ui, id, a)
@@ -1154,6 +1254,51 @@ pub fn make_page(ui: &mut Ui) -> NodeId {
     ui.alloc(Some(Box::new(PageServerSelect::new())))
 }
 
+/// The names of the port's own buttons.
+const ADD_NAME: &[u8] = b"AddServer";
+const REMOVE_NAME: &[u8] = b"RemoveServer";
+
+/// The page file's widgets as the port shows them: the table without the
+/// LAN column, and Add server... and Remove in the place of the status
+/// line, which has nothing to say without a list server (D1311).
+fn with_own_widgets(mut desc: PageDesc) -> PageDesc {
+    for e in &mut desc.entries {
+        if e.name == TABLE_NAME.as_bytes()
+            && let EntryPayload::Table { int6, .. } = &mut e.payload
+        {
+            *int6 = 7;
+        }
+    }
+    for (name, caption, command, left, width) in [
+        (ADD_NAME, "Add server...", CMD_ADD, 0.130_859_38, 0.25),
+        (
+            REMOVE_NAME,
+            "Remove",
+            CMD_REMOVE,
+            0.380_859_38,
+            0.215_494_79,
+        ),
+    ] {
+        desc.entries.push(WidgetEntry {
+            type_name: b"UITextMsgButton".to_vec(),
+            name: name.to_vec(),
+            left,
+            top: 0.307_291_67,
+            right: width,
+            bottom: 0.071_625,
+            payload: EntryPayload::TextMsgButton {
+                right: width,
+                bottom: 0.071_625,
+                caption: caption.encode_utf16().collect(),
+                extra_int: command.cast_signed(),
+                extra_id: 0,
+                style: Style::None,
+            },
+        });
+    }
+    desc
+}
+
 /// `EnterMenuState` case 5's page part: the list reset, the page file
 /// loaded and the page created over `list`. False when the file does not
 /// load or a widget is missing.
@@ -1166,6 +1311,7 @@ pub fn enter_server_page(ui: &mut Ui, page: NodeId, list: Rc<RefCell<dyn ServerL
     let Some(desc) = desc.filter(|d| d.ok) else {
         return false;
     };
+    let desc = with_own_widgets(desc);
     if let Some(p) = ui.widget_mut::<PageServerSelect>(page) {
         p.master = MasterWin::new(&desc);
         p.list = Some(list);

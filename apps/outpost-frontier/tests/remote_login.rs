@@ -22,6 +22,7 @@ use game_app::client_state::ClientStates;
 use game_app::frame::{FrameState, tick_client_frame};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
+use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::{self, error, network_operation, prompt};
@@ -354,7 +355,9 @@ impl Game<'_, '_> {
         self.until("row of the server", |g| {
             g.find::<UiFastTable>().is_some_and(|table| {
                 let t = g.ui().widget_mut::<UiFastTable>(table).unwrap();
-                t.row_mut(1).is_some_and(|r| r.selectable)
+                let row = t.row_mut(1).and_then(|r| r.payload.clone());
+                let row = row.and_then(|r| r.downcast::<ServerRow>().ok());
+                row.is_some_and(|r| r.joinable())
             })
         });
         let table = self.find::<UiFastTable>().unwrap();
@@ -524,8 +527,8 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     let _ = fs::remove_dir_all(paths.root());
 }
 
-/// Multiplayer from the main menu: the notice, the choice, a new player's
-/// account page, then the server page.
+/// Multiplayer from the main menu: the notice, a new player's account
+/// page, then the server page.
 fn to_the_server_page(game: &mut Game<'_, '_>) {
     game.until("main menu", |g| {
         g.find::<game_app::intro::type_select::TypeSelect>()
@@ -535,7 +538,6 @@ fn to_the_server_page(game: &mut Game<'_, '_>) {
     if !game_app::intro::type_select::notice_accepted() {
         game.answer(prompt::PromptBox::Yes);
     }
-    game.answer(prompt::PromptBox::No);
     game.until("account page", |g| {
         g.find::<account_select::PageAccountSelect>().is_some()
     });

@@ -10,7 +10,7 @@ use neuron_core::net::pin::{CertificateFingerprint, ServerTrust};
 use super::address::{ServerAddress, command_line_servers};
 use super::file::{Loaded, Problem};
 use super::query::StatusSource;
-use super::{AddressBook, EntryId, State};
+use super::{AddError, AddressBook, EntryId, MAX_SERVERS, State};
 use crate::intro::char_select::ServerInfo;
 use crate::intro::server_select::{ServerList, ServerRow, TableView};
 use crate::login_history::{self, LoginHistory};
@@ -151,6 +151,24 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
                 new_players: answer.status.new_players,
             },
         })
+    }
+
+    fn add(&mut self, address: &str) -> Result<EntryId, String> {
+        let not_added = |why: &dyn std::fmt::Display| format!("The server was not added: {why}.");
+        let address: ServerAddress = address.parse().map_err(|e| not_added(&e))?;
+        let added = match self.book.add(address) {
+            Ok(id) | Err(AddError::Duplicate(id)) => id,
+            Err(AddError::Full) => {
+                return Err(not_added(&format!("the list holds {MAX_SERVERS} already")));
+            }
+        };
+        self.save();
+        Ok(added)
+    }
+
+    fn remove(&mut self, server: EntryId) {
+        self.book.remove(server);
+        self.save();
     }
 
     fn joined(&mut self, server: EntryId, certificate: CertificateFingerprint) {

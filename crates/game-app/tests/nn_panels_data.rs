@@ -16,9 +16,9 @@
 //! in its own test, the main menu's exit dialog (`NN_Exit`,
 //! `game_app::neuronet::exit`) against the dumps labelled `exit` and
 //! `exit-closed`; and in another the main menu's multiplayer prompts
-//! (`NN_Prompt`, `game_app::neuronet::prompt`), the online-play notice and
-//! the LAN or Internet choice, against the dumps labelled `prompt-notice`,
-//! `prompt-choice` and `prompt-closed`.
+//! (`NN_Prompt`, `game_app::neuronet::prompt`): the online-play notice,
+//! against the dumps labelled `prompt-notice` and `prompt-closed`, and the
+//! LAN or Internet choice, which the port does not raise (D1102).
 //!
 //! The script opens the four panels in that order through their key-map
 //! commands, each dumped and then cancelled. The test does the same: it
@@ -1217,11 +1217,9 @@ fn the_quit_raises_the_yes_no_box() {
     assert!(ui.widget::<pause::NnPause>(menu).unwrap().close_pending);
 }
 
-/// The choice prompt's nodes (mode 2): the window, its frame, the text, the
-/// yes and no boxes with their caption windows, and the X box.
-const CHOICE_NODES: usize = 8;
-/// The notice's (mode 1): the same and the text's automatic scroll bar,
-/// the session's first (`ScrollV_1`).
+/// The notice's nodes (mode 1): the window, its frame, the text with its
+/// automatic scroll bar, the session's first (`ScrollV_1`), the yes and no
+/// boxes with their caption windows, and the X box.
 const NOTICE_NODES: usize = 9;
 
 /// The ids of the main menu's multiplayer prompts (`TypeSelect::Slot23`'s
@@ -1243,22 +1241,13 @@ fn trimmed_ids(engine: &mut Engine<RecordingBackend>, ids: u32) -> RenderDisplay
     list
 }
 
-/// The run's main menu prompts, as `base_screens.txt` answers them: the
-/// notice made, laid out and answered yes, the choice made, laid out and
-/// closed with its X box.
+/// The run's main menu prompt, as `base_screens.txt` answers it: the
+/// notice made, laid out and answered no.
 fn menu_prompts(engine: &mut Engine<RecordingBackend>) {
-    let question = trimmed_ids(engine, CHOICE_IDS);
-    let lan = trimmed_ids(engine, LAN_IDS);
-    let internet = trimmed_ids(engine, INTERNET_IDS);
     let ui = engine.ui_mut().unwrap();
     let notice = prompt::open_yes_no(ui, NOTICE_IDS, NOTICE_STYLE, 0, 0).expect("NN_Prompt");
     frame(engine);
-    prompt::click(engine.ui_mut().unwrap(), notice, PromptBox::Yes);
-    let ui = engine.ui_mut().unwrap();
-    let choice =
-        prompt::open_choice(ui, &question, NOTICE_STYLE, &lan, &internet).expect("NN_Prompt");
-    frame(engine);
-    prompt::click(engine.ui_mut().unwrap(), choice, PromptBox::Exit);
+    prompt::click(engine.ui_mut().unwrap(), notice, PromptBox::No);
     frame(engine);
 }
 
@@ -1274,11 +1263,11 @@ fn prompt_names(engine: &mut Engine<RecordingBackend>) -> Vec<String> {
 
 /// The main menu's multiplayer prompts (`NN_Prompt`,
 /// `game_app::neuronet::prompt`) on the original data: the online-play
-/// notice (`NnPromptRunYesNo(0x601eb, 0xc9b7)`, mode 1) answered yes, then
-/// the LAN or Internet choice (`NnPromptRunChoice`, mode 2) closed with
-/// its X box, as `base_screens.txt` answers them. With a run of the script,
-/// each tree against the dumps labelled `prompt-notice` and
-/// `prompt-choice`, and `prompt-closed` without a prompt.
+/// notice (`NnPromptRunYesNo(0x601eb, 0xc9b7)`, mode 1), then the
+/// reference's LAN or Internet choice (`NnPromptRunChoice`, mode 2) and
+/// their answers. With a run of `base_screens.txt`, which answers the
+/// notice with No, its tree against the dump labelled `prompt-notice`, and
+/// `prompt-closed` without a prompt.
 #[test]
 fn the_multiplayer_prompts_equal_the_cpp_clients_dumps() {
     let Some((mut engine, _events)) = bar_engine() else {
@@ -1340,15 +1329,6 @@ fn the_multiplayer_prompts_equal_the_cpp_clients_dumps() {
     let choice =
         prompt::open_choice(ui, &question, NOTICE_STYLE, &lan, &internet).expect("NN_Prompt");
     assert_eq!(prompt_names(&mut engine), expected);
-    if let Some(text) = &text {
-        compare_window(
-            &mut engine,
-            text,
-            "prompt-choice",
-            "NN_Prompt",
-            CHOICE_NODES,
-        );
-    }
     let ui = engine.ui_mut().unwrap();
     let answer = prompt::click(ui, choice, PromptBox::Exit).expect("an answer");
     assert_eq!(prompt::choice_result(&answer, -1), None, "no choice");
