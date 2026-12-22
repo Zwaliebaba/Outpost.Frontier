@@ -1,6 +1,6 @@
 //! The account page (`page_account_select.cpp`, menu state 6):
 //! `PageAccountSelect` over `Interface\intro\PAGE_AccountSelect.page`. A
-//! player without a multiplayer account gets the machine's key in the field
+//! player without a multiplayer account gets a new key in the field
 //! and accepts it, or types the key of an account made on another machine
 //! (decision T16).
 //!
@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use neuron_client::net::LoginName;
 use neuron_client::text::rdl::{Justify, RdlNode, RenderDisplayList, load_ids};
 use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::rich_text_win::BaseRichTextWin;
@@ -36,6 +37,10 @@ const SWISH_SLOT: u32 = 0x1b;
 /// "invalid key" (`NnErrorRunModal`).
 const IDS_BAD_KEY: u32 = 0x76a;
 const EXPLAIN_IDS: u32 = 0x6_0005;
+/// The port's own last paragraph of the page's explanation (D1314).
+const KEEP_THE_ID: &str = "    The ID is kept on this computer only, in the file account.toml. \
+     Write it down: if the file is lost and you have no copy of the ID, your characters on all \
+     servers are lost with it.";
 const TEXT_STYLE: u16 = 0x9ca4;
 /// The key field's characters and its longest text.
 const KEY_CHARS: &str = "0123456789-ABCDEF";
@@ -43,16 +48,15 @@ const KEY_LENGTH: i32 = 0x28;
 
 /// `CPlayerAccount` as the menu and the page use it.
 pub trait AccountStore {
-    /// `GenerateTextKey`: this machine's key.
+    /// `GenerateTextKey`: a new key.
     fn generate_text_key(&mut self) -> Option<String>;
     /// `SetTextKey`: the account of `key` kept; false for a bad key.
     fn set_text_key(&mut self, key: &str) -> bool;
     /// `LoadAccount` and `VerifyAccount`: there is an account and it is
     /// whole.
     fn valid(&self) -> bool;
-    /// `GetServerSignature`: the login name for a server, from its id's
-    /// text.
-    fn server_signature(&self, server: &str) -> String;
+    /// `GetServerSignature`: the login name for a server (D1314).
+    fn login_name(&self) -> LoginName;
 }
 
 /// Where the page slides out to.
@@ -210,7 +214,7 @@ impl PageAccountSelect {
     }
 
     /// The key field: 0x28 hexadecimal digits and dashes in upper case,
-    /// centred, with the machine's key.
+    /// centred, with a new key.
     fn set_up_field(&self, ui: &mut Ui, field: NodeId) {
         let key = self
             .account
@@ -280,7 +284,8 @@ impl Widget for PageAccountSelect {
         if let Some(c) = ui.catalogs.as_deref()
             && load_ids(&mut text, c, EXPLAIN_IDS)
         {
-            text.remove_last_paragraph();
+            text.push(RdlNode::Justify(Justify::Left));
+            text.push(RdlNode::Text(KEEP_THE_ID.encode_utf16().collect()));
         }
         if let Some(e) = ui.widget_mut::<UiRichTextWin>(w.explain) {
             e.win.clear_content();
