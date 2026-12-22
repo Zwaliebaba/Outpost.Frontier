@@ -311,7 +311,7 @@ The mode forces four things and nothing else:
 | What | How |
 | --- | --- |
 | Display | Windowed, 1024x768, 32-bit colour: InitializeEngine's render mode after `ApplyDisplayCmdlineOverrides`, the same fields `+W` and `+M1024` set. `SavePerfOptions` then writes that mode to `PerfOptions.ini`, so run the oracle from its own copy of the run folder |
-| Time step | `TickFrameTimer` paces frames at 1/30 s of real time and reports exactly 1/30 s as the measured and capped frame time; every caller of `GetClientFrameTimeCapped`, the local server tick and `Timing::UpdateGlobalTime` see it |
+| Time step | `TickFrameTimer` paces frames at 1/30 s of real time and reports exactly 1/30 s as the measured and capped frame time; every caller of `GetClientFrameTimeCapped`, the local server tick and `Timing::UpdateGlobalTime` see it. The loading screen reads the real clock (`Timing::read_ticks`) for when it draws and for its bar; `LoadingScreen::Update` ticks the material animations by 0 in place of that time (2026-12-22), so that their phase after a load, the light stripe over the HUD's panels among them, does not depend on how long the load took. The port's `LoadingScreen` does the same (`hold_materials`) |
 | Random seed | `srand(0x4f524143)` right after InitializeEngine's `srand(timeGetTime())` |
 | Server clock | Decision O53 (record 0009 question 3, commit `2c37d7b1`): the scenario oracle's fixed-clock hooks (`GOracleSimHooks`) set with the seed, so the in-process server adds 1/30 s per frame to its time, seeds `rand()` with `0x4f524143` in `IServerImpl::Startup` and reads its damage times from a clock starting at 1000 s that each frame advances; the `seed` record adds `server_seed` and `server_clock` |
 

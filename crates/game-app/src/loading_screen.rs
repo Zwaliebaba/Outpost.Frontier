@@ -312,6 +312,10 @@ pub struct LoadingScreen {
     /// The frames `Update` presented (port only: the slow-frame record's
     /// count, [`crate::oracle::timing`]).
     pub presented: u32,
+    /// The oracle mode: the bar's draw ticks the materials by 0, as the
+    /// instrumented reference's does, since the time between two loading
+    /// frames is real time and not the oracle's fixed step.
+    pub hold_materials: bool,
 }
 
 impl Default for LoadingScreen {
@@ -330,6 +334,7 @@ impl Default for LoadingScreen {
             update_count: 0,
             skip_count: 0,
             presented: 0,
+            hold_materials: false,
         }
     }
 }
@@ -489,7 +494,8 @@ impl LoadingScreen {
         let frame = LoadingFrame {
             image: self.image,
             clear: self.clear,
-            bar: bar_shows.then_some((&draws[..], fraction)),
+            bar: bar_shows
+                .then_some((&draws[..], if self.hold_materials { 0.0 } else { fraction })),
         };
         if interface.present_loading_frame(frame) {
             self.presented = self.presented.wrapping_add(1);
@@ -579,6 +585,19 @@ mod tests {
         screen.disabled = true;
         screen.refresh(&mut f, 12.0);
         assert_eq!(f.frames.len(), 3);
+    }
+
+    /// In the oracle mode the materials' phase after a load does not depend
+    /// on the load's real time; the bar itself still moves by it.
+    #[test]
+    fn the_oracle_mode_holds_the_materials_during_a_load() {
+        let (mut f, mut screen) = interface();
+        screen.hold_materials = true;
+        screen.start(&mut f, 10.5);
+        screen.refresh(&mut f, 10.75);
+        screen.refresh(&mut f, 13.0);
+        assert_eq!(f.frames, [(true, Some((2, 0.0))); 3]);
+        assert_eq!(bar(&mut f, &screen), (2.5, 1.0, true));
     }
 
     #[test]
