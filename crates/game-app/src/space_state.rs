@@ -2303,6 +2303,14 @@ impl SpaceApp {
                 },
             }
         });
+        let flight_view = matches!(
+            self.cameras.active(),
+            Some(
+                SpaceCameraMode::FirstPerson
+                    | SpaceCameraMode::ThirdPerson
+                    | SpaceCameraMode::Turret
+            )
+        );
         self.effects.camera = self.cameras.active_camera_mut().map(|c| {
             let camera = &mut c.camera;
             neuron_client::render::effects::set::EffectCamera {
@@ -2310,6 +2318,8 @@ impl SpaceApp {
                 z_near: camera.z_near,
                 plane_x: camera.plane_x,
                 plane_y: camera.plane_y,
+                position: camera.world_pos,
+                flight_view,
             }
         });
     }
