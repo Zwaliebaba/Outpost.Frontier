@@ -230,11 +230,12 @@ impl ParticleFx {
         let frame = super::rand::TRACE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
         if frame <= 700 {
             println!(
-                "pt10-obj {{\"frame\":{frame},\"rec\":\"pfxemit\",\"c\":{},\"count\":{emit_count},\"now\":{emit_now},\"live\":{live},\"age\":\"{:08x}\",\"lod\":\"{:08x}\",\"freq\":\"{:08x}\"}}",
+                "pt10-obj {{\"frame\":{frame},\"rec\":\"pfxemit\",\"c\":{},\"count\":{emit_count},\"now\":{emit_now},\"live\":{live},\"age\":\"{:08x}\",\"lod\":\"{:08x}\",\"freq\":\"{:08x}\",\"name\":\"{}\"}}",
                 self.rand.counter,
                 age.to_bits(),
                 lod_input.to_bits(),
                 frequency.to_bits(),
+                String::from_utf8_lossy(props_rc.name.as_deref().unwrap_or_default()),
             );
         }
         self.appearance_begin_fields(appearance);
