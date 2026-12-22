@@ -42,7 +42,6 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//! | P6.1 (multiplayer) | the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
@@ -285,6 +284,10 @@ pub struct PlayerShipNote {
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
 pub struct PlayerState {
+    /// The group's mission and the member who took it (slot 114), and
+    /// whether the server said so since the client last looked.
+    pub group_mission: (u32, u32),
+    pub group_mission_news: bool,
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
@@ -1557,9 +1560,10 @@ impl ClientReceiver {
                     .uint("MissionId", m.field_38)
                     .uint("MissionSetBy", m.field_3c);
             });
-            // Multiplayer only (P6.1): single player never reads the
-            // mission globals this sets.
-            self.unported_effect("SendServerMiscObjUpdateMission");
+            // `SetMissionOfferAnswer`, and `OnMissionOfferAnswered` of the
+            // offer that waits for it.
+            self.player.group_mission = (m.field_38, m.field_3c);
+            self.player.group_mission_news = true;
         }
         if f & 0x10 != 0 {
             self.call(115, "SendServerMiscObjUpdateMotd", |a| {
