@@ -1028,6 +1028,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         particles: true,
     };
     let mut run = |world: &World,
+                   hear: bool,
                    effects: &mut SpaceEffects,
                    fx: &mut Hosts<Particles, RecordingSounds>,
                    voices: &mut Vec<(u32, bool)>| {
@@ -1044,10 +1045,14 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
             voices,
             audio: 0,
         };
+        if hear {
+            equip.hear_shields(fighter, &mut cx);
+            return;
+        }
         equip.sync(&mut cx);
         equip.update(&mut cx);
     };
-    run(&world, &mut effects, &mut fx, &mut voices);
+    run(&world, false, &mut effects, &mut fx, &mut voices);
     assert!(
         fx.sounds.calls.contains(&format!("preload {collapse:#x}")),
         "the collapse sound is acquired"
@@ -1092,7 +1097,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         s.set_hit_points(0.0, status, 10.0, &mut events);
         assert!(!s.online);
     }
-    run(&world, &mut effects, &mut fx, &mut voices);
+    run(&world, false, &mut effects, &mut fx, &mut voices);
     assert_eq!(voices, [(create_id(b"nnv_shield_failed"), false)]);
     let played = plays(&fx);
     assert_eq!(played.len(), 1, "{played:?}");
@@ -1100,7 +1105,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         played[0].starts_with(&format!("play {collapse:#x} at ")),
         "{played:?}"
     );
-    run(&world, &mut effects, &mut fx, &mut voices);
+    run(&world, false, &mut effects, &mut fx, &mut voices);
     assert_eq!(plays(&fx).len(), 1, "once");
     assert_eq!(voices.len(), 1, "once");
 
@@ -1110,7 +1115,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         s.update(status, 1.0e6, &mut events);
         assert!(s.online, "rebuilt");
     }
-    run(&world, &mut effects, &mut fx, &mut voices);
+    run(&world, false, &mut effects, &mut fx, &mut voices);
     let played = plays(&fx);
     if rebuilt != 0 {
         assert_eq!(played.len(), 2, "{played:?}");
@@ -1119,6 +1124,44 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
             "{played:?}"
         );
     }
+
+    // The generator destroyed by a damage list (o1d f4019): the shield
+    // goes offline with it, heard inside the delivery and once. The
+    // collapse sound is the lost generator's, which the wrapper acquired;
+    // its particle needs a generator the shield still has.
+    let generator_item = world
+        .get(fighter)
+        .and_then(|o| o.equipped.as_deref())
+        .and_then(|eq| {
+            eq.equipment
+                .iter()
+                .find(|e| matches!(e.kind, EquipKind::ShieldGenerator(_)))
+                .map(|e| e.id)
+        })
+        .expect("the generator item");
+    let mut list = game_sim::object::damage::DamageList::default();
+    list.add_damage_entry(generator_item, 0.0, game_sim::equip::Fate::Destroyed);
+    world.step(create_id(b"he01"), 1.0 / 30.0);
+    // The clock past the first collapse's rebuild time.
+    shield_of(&mut world, fighter, shield).offline_end_time = 0.0;
+    run(&world, false, &mut effects, &mut fx, &mut voices);
+    let (before, made) = (plays(&fx).len(), effects.live());
+    let _ = world.client_destroy_equipment(fighter, &list);
+    run(&world, true, &mut effects, &mut fx, &mut voices);
+    let played = plays(&fx);
+    assert_eq!(played.len(), before + 1, "{played:?}");
+    assert!(
+        played[before].starts_with(&format!("play {collapse:#x} at ")),
+        "{played:?}"
+    );
+    assert_eq!(effects.live(), made, "no particle without a generator");
+    assert_eq!(voices.len(), 2, "the player's shield failed again");
+    run(&world, false, &mut effects, &mut fx, &mut voices);
+    assert_eq!(
+        plays(&fx).len(),
+        before + 1,
+        "the frame does not hear it again"
+    );
 }
 
 /// PT42's open item: the ships' companions name their `pilot_mesh`

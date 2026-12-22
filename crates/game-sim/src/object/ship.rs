@@ -198,6 +198,9 @@ pub struct Lane {
     pub exit_state: i32,
     /// +0x94 the leaving turn (`bExitFlag`).
     pub exit_flag: bool,
+    /// The port's own: a player's ship left because the exit ring is
+    /// damaged and has not reported it yet.
+    pub cut: bool,
     /// +0x96 the lane runs in the rings' forward direction
     /// (`bHpLeftLane`): the ring after the entrance ring is the exit ring.
     pub forward: bool,
@@ -231,7 +234,7 @@ pub struct Lane {
     /// `SinglePlayer()`.
     pub single_player: bool,
     /// `LaneAction::stop(0)` ran in the physics step: the end the world
-    /// finishes after the step (D731).
+    /// finishes at the step's pause or after it (D731).
     pub stopped_in_step: bool,
 }
 

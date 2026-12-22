@@ -91,6 +91,12 @@ pub struct SpaceEffects {
     /// The pieces of the asteroid fields' bands this frame (D1724,
     /// [`crate::environment::band`]), queued among the models.
     pub band_pieces: Vec<QueuedFans>,
+    /// The planet rings' pieces this frame (D1730,
+    /// [`crate::environment::planet_ring`]), queued among the models.
+    pub ring_pieces: Vec<neuron_client::engine::QueuedPanels>,
+    /// The dust of the rings the camera is in this frame (D1730), drawn
+    /// outside every nebula between the near models and the fields.
+    pub ring_dust: Vec<SceneFan>,
     /// The asteroid billboards' rocks this frame (D1724,
     /// [`crate::environment::billboard_draw`]), drawn after the models,
     /// tested against their depth, in their opaque and blended passes.
@@ -485,6 +491,8 @@ impl Default for SpaceEffects {
             star_billboards: Vec::new(),
             exterior_notes: None,
             band_pieces: Vec::new(),
+            ring_pieces: Vec::new(),
+            ring_dust: Vec::new(),
             exclusion_shell: None,
             field_billboards: neuron_client::engine::BillboardFans::default(),
             field_cubes: Vec::new(),
@@ -877,8 +885,9 @@ impl SpaceEffects {
     }
 
     /// The owner's part of `DrawScene`'s drain (D1724): the nebulae's
-    /// exteriors, the asteroid fields' band pieces, and in a field the
-    /// suns' own draws, the fog overlay and the star list's suns.
+    /// exteriors, the asteroid fields' band pieces, the planet rings'
+    /// pieces, and in a field the suns' own draws, the fog overlay and the
+    /// star list's suns.
     pub fn drain(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -892,6 +901,8 @@ impl SpaceEffects {
         SceneDrain {
             in_field,
             queued,
+            panels: self.ring_pieces.clone(),
+            dust: self.ring_dust.clone(),
             shell,
             overlay: self.field_frame.as_ref().and_then(|f| f.overlay),
             stars: if in_field {

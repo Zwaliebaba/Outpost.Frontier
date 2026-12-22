@@ -351,7 +351,8 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// object's render set-up (the companions' `Load`, the instance tree's
 /// materials) is the renderer's; of slot 92 (`Slot170`) the port makes the
 /// local player's ship its behaviour interface for the "Player" state
-/// graph, as the reference does before `PlayerLaunch`.
+/// graph, as the reference does before `PlayerLaunch`, and turns the ship's
+/// collisions on.
 pub fn spawn_player_ship<T, S>(link: &mut ClientLink<T>, session: Option<&mut S>)
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -424,6 +425,13 @@ where
                     .state_graphs
                     .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
                 let _ = world.create_behavior_interface(h, graph);
+                // Its last step (`:2826-2827`): collisions back on unless
+                // the ship is launching or jumping. The spawn left them
+                // off, and only a launch or a jump-in ends with them on, so
+                // a ship that starts in open space needs this.
+                if !world.is_launching(h) && !world.is_jumping(h) {
+                    world.set_collisions(h, true);
+                }
             }
         }
         None => {
@@ -841,6 +849,30 @@ fn star_sys_nebulae(
     }
 }
 
+/// `StarSysUpdate`'s `TexturePanelsUpdateAll` (D1730): with `[EFFECTS]` on,
+/// each planet ring's dust updated by the active camera's immersion in it,
+/// from the shared `rand`, after the nebulae and before the asteroids.
+fn star_sys_rings(
+    app: &SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    rand: &mut neuron_core::rng::CrtRand,
+    dt: f32,
+) {
+    if !app.field_options.effects {
+        return;
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    for ring in &mut fields.rings {
+        ring.update(&transform, dt, rand);
+    }
+}
+
 /// `DrawScene`'s `SelectFieldControllers` (`space_scene_obj_draw.cpp`,
 /// before the far pass): the frame's field controller about the active
 /// camera, which the draw reads, with the oracle's `spacefields` after it.
@@ -921,22 +953,7 @@ pub fn draw_clouds(
     let zone_id = n.zone.nickname;
     let mut fans = Vec::new();
     for (i, c) in n.clouds.iter_mut().enumerate() {
-        // Each `puff_shape` as the shared shape database finds it (`+0x28`,
-        // a name not found keeping its slot).
-        let shapes: Vec<Option<crate::environment::clouds::PuffShape>> = c
-            .params
-            .puff_shapes
-            .iter()
-            .map(|s| {
-                models
-                    .nebula_shape(s)
-                    .map(|s| crate::environment::clouds::PuffShape {
-                        texture: s.texture,
-                        uv: s.uv,
-                        has_alpha: s.has_alpha,
-                    })
-            })
-            .collect();
+        let shapes = puff_shapes(c, models);
         let quads = c.draw(
             &transform,
             cut,
@@ -952,6 +969,28 @@ pub fn draw_clouds(
     }
     let fog = nebula_fog(n);
     app.effects.cloud_fans = (fans, Some(fog));
+}
+
+/// Each `puff_shape` of the clouds as the shared shape database finds it
+/// (`+0x28`, a name not found keeping its slot).
+fn puff_shapes(
+    clouds: &crate::environment::clouds::NebulaClouds,
+    models: &mut dyn crate::space_scene::SceneModels,
+) -> Vec<Option<crate::environment::clouds::PuffShape>> {
+    clouds
+        .params
+        .puff_shapes
+        .iter()
+        .map(|s| {
+            models
+                .nebula_shape(s)
+                .map(|s| crate::environment::clouds::PuffShape {
+                    texture: s.texture,
+                    uv: s.uv,
+                    has_alpha: s.has_alpha,
+                })
+        })
+        .collect()
 }
 
 /// `DrawScene`'s in-field `DrawExclusionShell`: with the camera in the
@@ -1070,6 +1109,10 @@ pub fn apply_field_details<T>(
             // Before the space state's first frame takes them.
             fields.apply_nebula_detail(detail, &world.data().universe, rand);
             app.entry_exteriors = entry_exteriors(fields);
+        }
+        // `TexturePanelsApplyDetailAll`.
+        for ring in &mut fields.rings {
+            ring.apply_detail(detail, rand);
         }
     }
     if let Some(detail) = asteroids {
@@ -1280,6 +1323,98 @@ fn band_frame(
         notes.push(note);
     }
     app.effects.band_pieces.extend(queued);
+}
+
+/// The start of `TexturePanelsDrawAll` (D1730): on the camera's cut,
+/// outside every nebula, the dust of each ring the camera is in placed
+/// afresh from the shared `rand`, before `CliAsteroidTickFields` draws from
+/// it.
+pub fn regen_ring_dust(
+    app: &SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    rand: &mut neuron_core::rng::CrtRand,
+) {
+    let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
+    if cut && app.fields.enclosure == 0 {
+        for ring in &mut fields.rings {
+            ring.regen(rand);
+        }
+    }
+}
+
+/// `TexturePanelsDrawAll` past the cut ([`regen_ring_dust`]): outside every
+/// nebula, the quads of the dust of each ring the camera is in.
+pub fn ring_dust(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+) {
+    app.effects.ring_dust.clear();
+    if app.fields.enclosure != 0 {
+        return;
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    for ring in fields.rings.iter_mut().filter(|r| r.visibility > 0.0) {
+        for c in &mut ring.clouds {
+            let shapes = puff_shapes(c, models);
+            let quads = c.quads(&transform, &shapes);
+            app.effects
+                .ring_dust
+                .extend(crate::environment::clouds::fans(&quads, &transform));
+        }
+    }
+}
+
+/// The planet rings' part of the space draw (D1730,
+/// `EnqueueTexturePanelPieces`): outside a field's core and with
+/// `[EFFECTS]` on, each ring's pieces the camera's sphere test keeps,
+/// queued among the models. A ring's shapes are looked up the first time.
+pub fn ring_pieces(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+) {
+    use crate::environment::planet_ring;
+    app.effects.ring_pieces.clear();
+    if app.fields.enclosure == 2 || !app.asteroid_options.effects {
+        return;
+    }
+    let Some(mut camera) = app.cameras.active_camera().map(|c| c.camera) else {
+        return;
+    };
+    let cam_pos = camera.world_pos.to_words();
+    let view = camera.view_transform();
+    // The walk's far plane (`kDefaultZFar`).
+    camera.set_near_far(camera.z_near, neuron_client::engine::BACKDROP_FAR);
+    for ring in &mut fields.rings {
+        for file in &ring.file.texture_panels {
+            if app.nebula_shape_files.insert(file.clone()) {
+                models.load_nebula_shapes(file);
+            }
+        }
+        ring.resolve(&mut |name| models.nebula_shape(name));
+        for piece in &ring.pieces {
+            let [x, y, z] = piece.center;
+            let at =
+                neuron_core::math::transform_xform(&view, neuron_core::math::Vector::new(x, y, z));
+            if camera.classify_sphere([at.x, at.y, at.z], piece.radius) < 3 {
+                continue;
+            }
+            let Some(strip) = ring.strip(piece) else {
+                continue;
+            };
+            let (pass, key) = planet_ring::piece_key(piece, cam_pos, app.draw_range);
+            app.effects
+                .ring_pieces
+                .push(neuron_client::engine::QueuedPanels { pass, key, strip });
+        }
+    }
 }
 
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
@@ -2014,6 +2149,8 @@ pub struct SpaceApp {
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
     pub flashes: crate::camera_particles::CameraFlashes,
+    /// The ships' burns in an atmosphere.
+    pub atmosphere: crate::atmosphere::AtmosphereBurns,
     /// The trade lanes' companions (D1726).
     pub lane_effects: crate::lane_effects::LaneEffects,
     /// What they read.
@@ -2215,6 +2352,7 @@ impl SpaceApp {
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
+            atmosphere: crate::atmosphere::AtmosphereBurns::default(),
             lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -2409,6 +2547,24 @@ impl SpaceApp {
         }
     }
 
+    /// `SetStaticCameraTransform(csys)` (`space_state.cpp:695-708`): the
+    /// static camera's frame and view-dirty byte written, then
+    /// `SwitchSpaceCameraMode("static", null)`. The C++ writes the frame
+    /// before the cameras are ready too, but nothing reads it then: only
+    /// this switches to the camera.
+    pub fn set_static_camera_transform(
+        &mut self,
+        world: &World,
+        (position, orientation): (neuron_core::math::Vector, neuron_core::math::Matrix),
+    ) {
+        self.cameras
+            .camera_mut(SpaceCameraMode::Static)
+            .camera
+            .set_world(orientation, position);
+        let _ = self.cameras.switch_mode(b"static");
+        self.apply_camera_installs(world);
+    }
+
     /// `SetupSpaceScriptCamera(object, transform, name)`: the script
     /// camera set up, `script` switched to (the controller exists, so its
     /// cameras are ready) and the latch raised.
@@ -2427,6 +2583,7 @@ impl SpaceApp {
     /// deactivation when it goes, its activation (the script loaded from
     /// the world's data) when it comes.
     pub fn apply_camera_installs(&mut self, world: &World) {
+        use crate::space_camera_script::{LETTERBOX_SPEED, ScriptEffect};
         let installs = std::mem::take(&mut self.cameras.installs);
         for (from, to) in installs {
             if from == Some(SpaceCameraMode::Script) {
@@ -2434,6 +2591,27 @@ impl SpaceApp {
             }
             if from == Some(SpaceCameraMode::Docking) {
                 self.docking.deactivate(&mut self.script_effects);
+            }
+            // `StaticCameraDeactivate` and `StaticCameraActivate`
+            // (`space_camera_static.cpp`): the bars and the cinematic view,
+            // in the opposite order.
+            if from == Some(SpaceCameraMode::Static) {
+                self.script_effects.extend([
+                    ScriptEffect::Cinematic(false),
+                    ScriptEffect::Letterbox {
+                        target: 0.0,
+                        speed: LETTERBOX_SPEED,
+                    },
+                ]);
+            }
+            if to == Some(SpaceCameraMode::Static) {
+                self.script_effects.extend([
+                    ScriptEffect::Letterbox {
+                        target: 1.0,
+                        speed: LETTERBOX_SPEED,
+                    },
+                    ScriptEffect::Cinematic(true),
+                ]);
             }
             if to == Some(SpaceCameraMode::Docking) {
                 self.docking.activate(&mut self.script_effects);
@@ -2492,13 +2670,14 @@ impl SpaceApp {
 
     /// The active camera's `IsFinished` (slot 0x60): the script camera's
     /// own; never the docking camera's (`FDockingCamera::IsFinished`,
-    /// `space_camera_docking.cpp:186`, whose launch view watches nothing);
+    /// `space_camera_docking.cpp:186`, whose launch view watches nothing)
+    /// nor the static camera's (`FGameCamera::IsFinished`);
     /// the others' when they watch nothing.
     #[must_use]
     pub fn camera_finished(&self) -> bool {
         match self.cameras.active() {
             Some(SpaceCameraMode::Script) => self.script.is_finished(),
-            Some(SpaceCameraMode::Docking) => false,
+            Some(SpaceCameraMode::Docking | SpaceCameraMode::Static) => false,
             Some(SpaceCameraMode::Death) => self.death.is_finished(),
             Some(_) => self
                 .cameras
@@ -2721,6 +2900,8 @@ where
                 }
             });
         }
+        // The ships in an atmosphere (`FClientShipGameobj::update`).
+        atmosphere_burns(app, link, world, &mut weapons);
         // The objects' fuses burn (`FClientEquippedObj::update`'s last
         // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
         // collisions, whose hit effects come after them (D2031).
@@ -2733,19 +2914,28 @@ where
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
-        let reports = crate::space_frame::simulate(
+        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             player,
             dt,
-            &mut hits,
         );
-        // The AI travellers' lane stops the frame's physics made, served
-        // at once: the reference's `LaneAction` calls the server's own
-        // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
+        // An AI traveller's lane that ends in the physics step is served
+        // there, before the ship's next controller runs: the reference's
+        // `LaneAction` calls the server's own wrapper (`Ship::
+        // stop_tradelane`) inside the step, and what the missions and the
+        // AI make of it is the ship's from then on (PT64, D731).
+        while paused {
+            session.serve_world_requests();
+            crate::oracle::trace::note_all(session.take_affect_trace());
+            world = session.world();
+            paused = world.resume_physics(app.system);
+        }
+        crate::space_frame::end_simulation(world, app.system, dt, &mut hits, &mut reports);
+        // What else the frame's physics left for the server, and its
+        // `affect` notes, in this frame.
         session.serve_world_requests();
-        // The `affect` notes of the lane stops just served, in this frame.
         crate::oracle::trace::note_all(session.take_affect_trace());
         world = session.world();
         // The effects on the objects the step ended (a munition on its
@@ -2764,6 +2954,12 @@ where
         note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(m);
+        }
+        let receiver = &mut link.receiver;
+        let own = receiver.objects.find(receiver.player.character_id, 1);
+        if let Some(own) = own.and_then(|(_, o)| o.handle) {
+            let reports = world.take_ship_reports(own);
+            ship_report_lines(&reports, &mut receiver.player.nn_voice_requests);
         }
         update_jumps(app, link, world, dt);
         for (key, h) in update_lands(&mut link.receiver, world, dt) {
@@ -2894,12 +3090,13 @@ where
                 dt,
             );
         }
-        // StarSysUpdate: the dust, the music and the nebulae (its panels
-        // and asteroids are the environment's, P5.8).
+        // StarSysUpdate: the dust, the music, the nebulae, the planet rings
+        // and the asteroids.
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
+        star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
@@ -2980,6 +3177,42 @@ fn run_lane_effects<T>(
         camera,
     };
     app.lane_effects.play(requests, &mut cx);
+}
+
+/// The ships' burns in an atmosphere, and the player's ship's lines.
+fn atmosphere_burns<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+) {
+    let data = app.weapon_data.clone();
+    let receiver = &mut link.receiver;
+    let player = receiver.objects.find(receiver.player.character_id, 1);
+    let player = player.and_then(|(_, o)| o.handle);
+    let mut cx = crate::atmosphere::BurnCx {
+        world,
+        objects: &receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+    };
+    let voices = &mut receiver.player.nn_voice_requests;
+    app.atmosphere.update(player, voices, &mut cx);
+}
+
+/// `FClientShipGameobj::slot_6c`: the lines of the player's ship's reports.
+fn ship_report_lines(reports: &[i64], voices: &mut Vec<(u32, bool)>) {
+    for report in reports {
+        let line: &[u8] = match report {
+            0 => b"nnv_dock_too_far",
+            1 => b"nnvoice_trade_lane_disrupted",
+            5 => b"nnv_formation_lost",
+            _ => continue,
+        };
+        voices.push((neuron_core::id::create_id(line), false));
+    }
 }
 
 fn run_fuses<T>(
@@ -3281,6 +3514,9 @@ pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, wor
             SpaceCameraRequest::Docking(position, orientation) => {
                 app.set_docking_camera_transform(world, (position, orientation), true);
             }
+            SpaceCameraRequest::Static(position, orientation) => {
+                app.set_static_camera_transform(world, (position, orientation));
+            }
         }
     }
 }
@@ -3452,11 +3688,35 @@ fn delivered_destruction<T>(
 {
     let damages = std::mem::take(&mut link.receiver.damage_messages);
     if !damages.is_empty() {
+        let data = app.weapon_data.clone();
+        let mut equip_fx = std::mem::take(&mut app.equip_fx);
+        let audio = app.audio_option;
+        let player_id = link.receiver.player.character_id;
+        let mut voices = std::mem::take(&mut link.receiver.player.nn_voice_requests);
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
-                d.receive_damage(*key, list, cx);
+                d.receive_damage(*key, list, cx, &mut |h, cx| {
+                    equip_fx.hear_shields(
+                        h,
+                        &mut crate::equip_fx::EquipFxCx {
+                            world: &*cx.world,
+                            objects: &*cx.objects,
+                            effects: &mut *cx.effects,
+                            db: cx.db,
+                            cli: &data.cli,
+                            options: cx.options,
+                            fx: &mut *cx.fx,
+                            dt: 0.0,
+                            player_id,
+                            voices: &mut voices,
+                            audio,
+                        },
+                    );
+                });
             }
         });
+        app.equip_fx = equip_fx;
+        link.receiver.player.nn_voice_requests = voices;
     }
     let vanished = std::mem::take(&mut link.receiver.vanished);
     link.receiver.release_declined(world);
@@ -4133,6 +4393,20 @@ mod tests {
 
     use crate::receiver::ClientReceiver;
 
+    /// `FClientShipGameobj::slot_6c` speaks of three reports only.
+    #[test]
+    fn the_ships_reports_have_their_lines() {
+        let mut voices = Vec::new();
+        ship_report_lines(&[0, 1, 2, 5, -1], &mut voices);
+        let lines: [&[u8]; 3] = [
+            b"nnv_dock_too_far",
+            b"nnvoice_trade_lane_disrupted",
+            b"nnv_formation_lost",
+        ];
+        let expected = lines.map(|l| (neuron_core::id::create_id(l), false));
+        assert_eq!(voices, expected);
+    }
+
     /// The views the player's death closes: the rear view goes back to the
     /// turret view's camera when that view is up, and the turret view
     /// itself closes only with something close and the mouse pick free.
@@ -4526,6 +4800,61 @@ mod tests {
         );
         requests.push(docking.clone());
         assert_eq!(requests, [script, docking]);
+    }
+
+    /// A mission's `Act_StaticCam`, then its scene script's camera or its
+    /// `Act_RevertCam`: the static camera at its frame with the bars in and
+    /// the cinematic view on, never finished, both undone as it goes.
+    #[test]
+    fn the_static_camera_holds_until_the_next_camera() {
+        use crate::space_camera_script::ScriptEffect;
+        use game_sim::object::world::WorldConfig;
+        let world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        let _ = app.cameras.switch_mode(b"player");
+        let player = app.cameras.active();
+        app.apply_camera_installs(&world);
+        app.script_effects.clear();
+
+        let at = neuron_core::math::Vector::new(1.0, 2.0, 3.0);
+        app.set_static_camera_transform(&world, (at, neuron_core::math::Matrix::IDENTITY));
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Static));
+        assert_eq!(
+            app.cameras.active_camera().map(|c| c.camera.world_pos),
+            Some(at)
+        );
+        assert!(
+            !app.camera_finished(),
+            "it never finishes, though it watches nothing"
+        );
+        assert_eq!(
+            std::mem::take(&mut app.script_effects),
+            [
+                ScriptEffect::Letterbox {
+                    target: 1.0,
+                    speed: 3.0
+                },
+                ScriptEffect::Cinematic(true),
+            ]
+        );
+
+        let _ = app.cameras.switch_mode(b"player");
+        app.apply_camera_installs(&world);
+        assert_eq!(app.cameras.active(), player);
+        assert_eq!(
+            app.script_effects,
+            [
+                ScriptEffect::Cinematic(false),
+                ScriptEffect::Letterbox {
+                    target: 0.0,
+                    speed: 3.0
+                },
+            ]
+        );
     }
 
     /// `UpdateSpaceDocking`'s launch arm: while the player's ship is held

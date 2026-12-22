@@ -12,6 +12,9 @@
 //! `tle_player_ring30` (`Cnd_TLEntered = Player, he01_Trade_Lane_Ring_30,
 //! he01_Trade_Lane_Ring_31`) waits for.
 
+#[path = "support/flight.rs"]
+mod flight;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -24,6 +27,7 @@ use game_logic::startup::LocalStartupInfo;
 use game_logic::{dock, world as server_world};
 use game_sim::ai::behavior::{DirectiveOp, FollowOp, ids};
 use game_sim::ai::state_graph::GraphType;
+use game_sim::equip::EquipKind;
 use game_sim::object::world::{ServerRequest, ShipSpawn};
 use game_sim::object::{ObjHandle, World};
 use neuron_core::id::create_id;
@@ -38,6 +42,9 @@ const PLAYER: u32 = 1;
 thread_local! {
     /// `TradelaneEnter` (ship, entrance, exit, system) as the bus delivers it.
     static ENTERED: RefCell<Vec<(u32, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
+    /// The ships of `TradelaneExit`, as the bus delivers it: once for each
+    /// controller.
+    static LEFT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 fn outdir() -> PathBuf {
@@ -82,6 +89,9 @@ fn the_player_following_a_lane_entering_leader_enters_the_lane_on_the_server() {
         } = message
         {
             ENTERED.with(|e| e.borrow_mut().push((*ship, *entrance, *exit, *system)));
+        }
+        if let ControllerMessage::TradelaneExit { ship, .. } = message {
+            LEFT.with(|l| l.borrow_mut().push(*ship));
         }
     });
     // The connection and its answer.
@@ -229,5 +239,77 @@ fn the_player_following_a_lane_entering_leader_enters_the_lane_on_the_server() {
         "the player's entry (PT39): {entered:?}"
     );
     assert!(session.world_ref().is_using_tradelane(player));
+
+    // The ride ends in the client's physics step (D731), and the server
+    // hears of it once for each ship.
+    let mut frames = 0;
+    let mut stops = Vec::new();
+    while frames < 1200 {
+        frames += 1;
+        tick_local_server(Some(&mut session), false, FRAME, |s| {
+            link.deliver_all(Some(s.world()));
+        });
+        let left = LEFT.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        for ship in [leader_id, player_id] {
+            if left.contains(&ship) {
+                stops.push((ship, frames));
+            }
+        }
+        let sent = simulate(
+            session.world(),
+            &link.receiver.objects,
+            he01,
+            PLAYER,
+            FRAME,
+            &mut hits,
+        );
+        session.serve_world_requests();
+        for message in sent {
+            assert!(link.send(message));
+        }
+    }
+    println!("TradelaneExit on the bus (ship, frame): {stops:?}");
+    let count = |ship: u32| stops.iter().filter(|s| s.0 == ship).count();
+    assert_eq!((count(leader_id), count(player_id)), (1, 1));
     let _ = std::fs::remove_dir_all(user);
+}
+
+/// A ring whose shield fails while the player rides towards it throws them out of
+/// the lane past half way, and the ship reports it once to its client
+/// (`slot_6c(1, 0)`, whose line is `nnvoice_trade_lane_disrupted`).
+#[test]
+fn a_cut_lane_is_reported_once() {
+    let Some(mut f) = flight::Flight::start("lane-cut", flight::AT) else {
+        return;
+    };
+    let ship = f.ship;
+    let world = f.session.world();
+    let ((r30, _), (r31, _)) = (ring(world, 30), ring(world, 31));
+    let at = world.get(r30).unwrap().engine.position;
+    world.beam_object(ship, near(at, 0.0, 30.0), Matrix::IDENTITY);
+    assert_eq!(
+        world.go_tradelane(ship, Some(r30), Some(r31), false, 0.0),
+        0
+    );
+    let mut reports = Vec::new();
+    for frame in 0..1200 {
+        if frame == 60 {
+            assert!(reports.is_empty() && f.session.world_ref().is_using_tradelane(ship));
+            // Its shield is down (`World::ring_health`).
+            let ring = f.session.world().get_mut(r31).unwrap();
+            let equipped = ring.equipped.as_deref_mut().unwrap();
+            for item in equipped.equipment.iter_mut() {
+                if matches!(item.kind, EquipKind::Shield(_)) {
+                    item.active = false;
+                }
+            }
+        }
+        f.frame();
+        for report in f.session.world().take_ship_reports(ship) {
+            reports.push((frame, report));
+        }
+    }
+    println!("{reports:?}");
+    assert_eq!(reports.iter().map(|r| r.1).collect::<Vec<_>>(), [1]);
+    assert!(!f.session.world_ref().is_using_tradelane(ship));
 }
