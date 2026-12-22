@@ -11,10 +11,9 @@
 //! Command 0xb and `USER_CANCEL` raise the exit dialog
 //! (`RequestClientQuitDialog`, [`crate::neuronet::exit::open`]). Command 4
 //! (Multiplayer) runs the online-play notice, until it has been accepted
-//! once, and the LAN or Internet choice as modal NeuroNet prompts
-//! (`NnPromptRunYesNo`, `NnPromptRunChoice`; the client runs their loop's
-//! frames, [`crate::frame::tick_client_frame`]). A choice made starts
-//! nothing yet: the server list it leads to is P6.1's (divergence D1102).
+//! once, as a modal NeuroNet prompt (`NnPromptRunYesNo`; the client runs its
+//! loop's frames, [`crate::frame::tick_client_frame`]), and leads to the
+//! server page; the reference's LAN or Internet choice is gone (D1102).
 
 use neuron_client::text::font::FontId;
 use neuron_client::ui::children::{StaticInit, TextInit, create_text_control, init_static_control};
@@ -24,17 +23,11 @@ use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::math::Vector;
 
-/// The online-play notice (`interfaceextras` 0x601eb) and the prompts'
-/// style.
+/// The online-play notice (`interfaceextras` 0x601eb) and its style.
 pub const NOTICE_IDS: u32 = 0x601eb;
 pub const PROMPT_STYLE: u16 = 0xc9b7;
-/// The choice's question and its two captions ("LAN", "INTERNET").
-pub const CHOICE_IDS: u32 = 0x601f0;
-pub const LAN_IDS: u32 = 0x601ed;
-pub const INTERNET_IDS: u32 = 0x601ec;
-/// The tags of the column's two modal prompts.
+/// The notice's tag.
 const TAG_NOTICE: u32 = 1;
-const TAG_CHOICE: u32 = 2;
 
 thread_local! {
     /// `G_bMultiplayerNoticeAccepted`: the notice was accepted once in this
@@ -67,7 +60,7 @@ pub const VERSION_FORMAT_IDS: u32 = 0x4f7;
 /// `kFrontButtonMesh`.
 pub const BUTTON_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\FRONT_button.cmp";
 
-/// The menu's command once the LAN/Internet choice is made: the server page
+/// The menu's command once the notice is accepted: the server page
 /// (state 4).
 const MULTIPLAYER: i32 = 4;
 
@@ -228,43 +221,12 @@ impl TypeSelect {
         }
     }
 
-    /// Command 4's choice (`NnPromptRunChoice(question, 0xc9b7, lan,
-    /// internet, &choice, false)`): the question and captions loaded, each
-    /// without its last paragraph; the prompt as this column's modal loop.
-    /// No prompt raised answers as the reference's empty loop does: no
-    /// choice.
-    fn run_choice(ui: &mut Ui, id: NodeId) {
-        let catalogs = ui.catalogs.clone();
-        let trimmed = |ids: u32| {
-            let mut list = neuron_client::text::rdl::RenderDisplayList::new();
-            if let Some(c) = catalogs.as_deref()
-                && neuron_client::text::rdl::load_ids(&mut list, c, ids)
-            {
-                list.remove_last_paragraph();
-            }
-            list
-        };
-        let (lan, internet, question) =
-            (trimmed(LAN_IDS), trimmed(INTERNET_IDS), trimmed(CHOICE_IDS));
-        let _ = crate::neuronet::prompt::run_choice(
-            ui,
-            &question,
-            PROMPT_STYLE,
-            &lan,
-            &internet,
-            crate::neuronet::prompt::ModalCaller {
-                owner: id,
-                tag: TAG_CHOICE,
-            },
-        );
-    }
-
     /// Command 4, Multiplayer: until it has been accepted once, the
     /// online-play notice (`NnPromptRunYesNo(0x601eb, 0xc9b7, false, 0,
-    /// 0)`), else the choice at once.
-    fn multiplayer(ui: &mut Ui, id: NodeId) {
+    /// 0)`), else out to the server page at once (D1102).
+    fn multiplayer(&mut self, ui: &mut Ui, id: NodeId) {
         if notice_accepted() {
-            Self::run_choice(ui, id);
+            self.start_slide_out(MULTIPLAYER);
             return;
         }
         let _ = crate::neuronet::prompt::run_yes_no(
@@ -280,28 +242,15 @@ impl TypeSelect {
         );
     }
 
-    /// A modal prompt of command 4 answered (the entry point returning into
-    /// `Slot23`): the notice declined starts nothing and leaves the latch
-    /// clear; accepted, the latch is set and the choice follows. The choice
-    /// made slides the column out to the server page (state 4); whether it
-    /// was LAN or Internet is not kept, as neither list is there (O8,
-    /// D1102).
-    fn modal_answer(&mut self, ui: &mut Ui, id: NodeId, tag: u32, result: i32) {
+    /// The notice of command 4 answered (`NnPromptRunYesNo` returning into
+    /// `Slot23`): declined it starts nothing and leaves the latch clear;
+    /// accepted it sets the latch and slides the column out to the server
+    /// page (state 4).
+    fn modal_answer(&mut self, tag: u32, result: i32) {
         let answer = crate::neuronet::prompt::PromptAnswer { result, text: None };
-        match tag {
-            TAG_NOTICE => {
-                if crate::neuronet::prompt::yes_no_result(&answer) {
-                    NOTICE_ACCEPTED.with(|a| a.set(true));
-                    Self::run_choice(ui, id);
-                }
-            }
-            TAG_CHOICE => {
-                let choice = crate::neuronet::prompt::choice_result(&answer, -1);
-                if choice.is_some() {
-                    self.start_slide_out(MULTIPLAYER);
-                }
-            }
-            _ => {}
+        if tag == TAG_NOTICE && crate::neuronet::prompt::yes_no_result(&answer) {
+            NOTICE_ACCEPTED.with(|a| a.set(true));
+            self.start_slide_out(MULTIPLAYER);
         }
     }
 
@@ -438,7 +387,7 @@ impl Widget for TypeSelect {
     /// `TypeSelect::Slot23`: a caption's click.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
         if msg == crate::neuronet::prompt::MSG_MODAL_ANSWER {
-            self.modal_answer(ui, id, a, b.cast_signed());
+            self.modal_answer(a, b.cast_signed());
             return true;
         }
         if msg != MSG_CLICK {
@@ -447,10 +396,10 @@ impl Widget for TypeSelect {
         ui.services.play_or_rewind_ui_sound_slot(0);
         match a {
             3 | 0xa | 0x10 => self.start_slide_out(a.cast_signed()),
-            // Multiplayer: the notice and the choice, modal prompts whose
-            // answers come back through `MSG_MODAL_ANSWER`.
+            // Multiplayer: the notice, a modal prompt whose answer comes
+            // back through `MSG_MODAL_ANSWER`.
             4 => {
-                Self::multiplayer(ui, id);
+                self.multiplayer(ui, id);
                 true
             }
             // `RequestClientQuitDialog`: the exit dialog.
