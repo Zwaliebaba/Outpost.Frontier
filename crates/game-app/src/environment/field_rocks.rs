@@ -12,7 +12,7 @@
 //!   ([`crate::destruction::Destruction::vanish`]).
 //!
 //! A mine's explosion (`Slot1b0`) is
-//! [`crate::destruction::Destruction::explode_rock`].
+//! [`crate::destruction::Destruction::explode_field_rock`].
 
 use std::collections::BTreeMap;
 

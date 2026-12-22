@@ -7,6 +7,7 @@ pub mod account_keys;
 pub mod account_store;
 pub mod address_book;
 pub mod arch_lod;
+pub mod atmosphere;
 pub mod audio;
 pub mod base;
 pub mod best_path;
@@ -1171,6 +1172,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     for note in billboards.iter().flatten() {
                         run.script
                             .scene_record(oracle::environment::billboard_draw_line(at, note));
+                        // `OracleWriteBillboardLight` (`bblight`).
+                        if let Some(line) = oracle::environment::billboard_light_line(at, note) {
+                            run.script.scene_record(line);
+                        }
                     }
                     effects.billboard_notes = Some(Vec::new());
                     // D1724, PT42: the fields' bands (`band`).
@@ -1185,6 +1190,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::clouds_line(at, note));
                     }
                     effects.cloud_notes = Some(Vec::new());
+                }
+            } else if let Some(run) = cx.core.oracle.as_mut()
+                && run.script.room_drawn()
+            {
+                // D1716: the effects pass' particle draws of a room.
+                let at = run.script.frame();
+                for note in &draws {
+                    run.script
+                        .room_record(oracle::environment::particle_draw_line(at, note));
                 }
             }
             // The audio device's failed calls, the first of each (the console
