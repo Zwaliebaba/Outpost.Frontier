@@ -326,6 +326,39 @@ pub fn panel_slot(panel_id: i32) -> usize {
     }
 }
 
+/// The group button's meshes, by `SetGroupButtonMesh`'s mode 0 and 2 (1, a
+/// trade request's, comes with the trade between players).
+const GROUP_MESHES: [&[u8]; 2] = [
+    b"interface\\NeuroNet\\icons\\NN_request.3db",
+    b"interface\\NeuroNet\\icons\\NN_grouprequest.3db",
+];
+
+/// `SetGroupButtonAlert` and `SetGroupButtonMesh`: the group button and its
+/// root red with the invitation's icon while one waits, plain otherwise.
+/// Nothing without the buttons (single player).
+pub fn set_group_request(ui: &mut Ui, waits: bool) {
+    let mesh = GROUP_MESHES[usize::from(waits)];
+    for name in [&b"NNGroupButton"[..], b"NNGroupButtonRoot"] {
+        let Some(id) = ui.find_by_name(name) else {
+            continue;
+        };
+        let red = neuron_client::ui::pulse::palette::RED.to_le_bytes();
+        ui.property(id, Property::Colour(red, waits));
+        ui.with_widget(id, (), |w, ui| {
+            let Some(control) = w.win_control_mut() else {
+                return;
+            };
+            // The mesh keeps the old one's place, turn and scale.
+            let transform = control.mesh.as_ref().map(|m| m.transform());
+            if base::set_mesh(ui, id, control, mesh, b"")
+                && let (Some(mesh), Some(transform)) = (control.mesh.as_mut(), transform)
+            {
+                mesh.set_transform(transform);
+            }
+        });
+    }
+}
+
 /// `NnMainButtonCreatePair`: the plain button at (x, 0.459, -1.25) with
 /// no tool tip and no command, its rest offset there, hidden; then the
 /// root with the tool tip and the command, spinning (property 0x36 = 1).

@@ -1349,6 +1349,7 @@ impl World {
             world.destroy_phantom(phantom);
         }
         self.end_ambient(h);
+        self.end_playbacks(&mut obj);
         for sys in self.systems.values_mut() {
             for list in sys.lists.values_mut() {
                 list.retain(|x| *x != h);
@@ -1420,7 +1421,7 @@ impl World {
         for owner in attached {
             self.remove_now(owner);
         }
-        let Some(obj) = self.objects.remove(h) else {
+        let Some(mut obj) = self.objects.remove(h) else {
             return;
         };
         self.client_taken.remove(&h);
@@ -1452,6 +1453,7 @@ impl World {
             }
         }
         self.end_ambient(h);
+        self.end_playbacks(&mut obj);
         if let Some(instance) = obj.engine.instance {
             self.instances.retain(|_, v| *v != h);
             self.scene.destroy_instance(instance);

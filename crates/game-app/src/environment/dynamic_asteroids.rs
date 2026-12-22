@@ -21,7 +21,7 @@ use game_sim::data::zone::Zone;
 use game_sim::data::zone::exclusion::{AsteroidExclusionZoneMgr, ExcludeObjectType};
 use game_sim::object::{ObjHandle, World};
 use neuron_core::id::create_id;
-use neuron_core::math::{Matrix, Vector};
+use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::num::trunc_to_i32_via_i64;
 use neuron_core::rng::CrtRand;
 
@@ -95,8 +95,49 @@ pub struct DynamicAsteroidManager {
     /// The rocks the last update placed, in order: each drops its old
     /// effect and takes the archetype companion's `particle_effect`
     /// (`CliDynamicAsteroidUpdate`'s `CliEffectListRemove` and
-    /// `CliCreateEffectOneShot`), which the caller makes.
-    pub placed: Vec<ObjHandle>,
+    /// `CliCreateEffectOneShot`), which the caller makes. Each with where
+    /// it was before: its old effect stays there.
+    pub placed: Vec<RockPose>,
+    /// The rocks released since the caller last took them, with where they
+    /// were: their effects stay there.
+    pub released: Vec<RockPose>,
+}
+
+/// A rock and where its engine instance was, with its velocity, before the
+/// update placed it again or released it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RockPose {
+    pub handle: ObjHandle,
+    pub frame: Transform,
+    pub velocity: Vector,
+}
+
+impl RockPose {
+    /// The rock `handle` as it is in `world`.
+    #[must_use]
+    pub fn of(world: &World, handle: ObjHandle) -> Self {
+        let instance = world.get(handle).and_then(|o| o.engine.instance);
+        RockPose {
+            handle,
+            frame: world.scene().instance_transform(instance),
+            velocity: world.velocity(handle),
+        }
+    }
+
+    /// The `particles` still on the rock's instance left in the world here
+    /// (`EffectFreezeToWorld`, which the reference runs before it moves the
+    /// rock).
+    pub fn leave(
+        &self,
+        particles: impl IntoIterator<Item = neuron_client::render::effects::set::EffectId>,
+        effects: &mut crate::space_effects::SpaceEffects,
+    ) {
+        for id in particles {
+            if let Some(p) = effects.particles.get_mut(id) {
+                p.base.freeze_at(&self.frame, self.velocity);
+            }
+        }
+    }
 }
 
 /// One manager as its update finds it, for the `dynast` record (neb1
@@ -254,6 +295,7 @@ impl DynamicAsteroidManager {
             any_visible: false,
             note: None,
             placed: Vec::new(),
+            released: Vec::new(),
         }
     }
 
@@ -329,6 +371,7 @@ impl DynamicAsteroidManager {
     /// freed as `DYN_ASTEROIDS` off does).
     pub fn release(&mut self, world: &mut World) {
         for rock in self.slots.take().into_iter().flatten().flatten() {
+            self.released.push(RockPose::of(world, rock.handle));
             world.release_dynamic_asteroid(rock.handle);
         }
     }
@@ -460,6 +503,7 @@ impl DynamicAsteroidManager {
                 if let Some(slot) = self.slot_mut(index)
                     && let Some(rock) = slot.take()
                 {
+                    self.released.push(RockPose::of(world, rock.handle));
                     world.release_dynamic_asteroid(rock.handle);
                 }
                 continue;
@@ -490,6 +534,7 @@ impl DynamicAsteroidManager {
                 r(place_radius * f64::from(unit.y) + f64::from(centre.y)),
                 r(place_radius * f64::from(unit.z) + f64::from(centre.z)),
             );
+            let was = RockPose::of(world, rock.handle);
             world.set_collisions(rock.handle, false);
             let placed = place(
                 world,
@@ -502,7 +547,7 @@ impl DynamicAsteroidManager {
             if let Some(note) = self.note.as_mut() {
                 note.places.push(placed);
             }
-            self.placed.push(rock.handle);
+            self.placed.push(was);
             world.set_collisions(rock.handle, true);
             if let Some(Some(rock)) = self.slot_mut(index) {
                 rock.placed = true;
@@ -813,6 +858,7 @@ mod tests {
             any_visible: false,
             note: None,
             placed: Vec::new(),
+            released: Vec::new(),
         }
     }
 

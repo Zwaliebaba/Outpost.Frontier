@@ -28,6 +28,9 @@ pub struct SolarData {
     pub gate_anim_direction: bool,
     /// +0x1c0 the gate's animation (`GateAnim`), `None` (-1) without one.
     pub gate_anim: Option<super::anim::Playback>,
+    /// The same playback in the world's animation mixer, whose channels
+    /// move the gate's parts (`GateAnim`'s handle).
+    pub gate_mixer: Option<u32>,
     /// +0x1c4 the gate animation state (4 closed).
     pub gate_anim_state: i32,
     /// +0x1c8 the time in that state.

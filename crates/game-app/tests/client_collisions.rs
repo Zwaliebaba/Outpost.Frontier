@@ -165,6 +165,13 @@ fn a_bullet_reports_its_hit_and_ends() {
     };
     assert!(!b.projectile.is_alive());
     assert_eq!(b.velocity, Vector::ZERO);
+    // It ends where it struck (`PhysicalSystem::GenerateCollisions` writes
+    // the hit point into its `WorldPosition`), and so does its instance,
+    // where its trail stays: not where its last move had put it.
+    let engine = &world.get(bullet).expect("the bullet").engine;
+    assert_eq!(engine.position.to_words(), hit.hit_position);
+    let at = world.scene().instance_transform(engine.instance);
+    assert_eq!(at.translation, engine.position);
     assert!(
         run(&mut world, system, 5).is_empty(),
         "a dead bullet reports nothing"
@@ -849,8 +856,22 @@ fn a_shot_dynamic_rock_takes_the_splash() {
         .particle
         .and_then(|id| effects.particles.get(id))
         .expect("its particle");
-    assert_eq!(splash.base.instance, -1, "in the world");
-    assert_eq!(splash.base.local.translation, point);
+    // On the rock, which it follows (PT102).
+    let objects = ClientObjects::default();
+    let at_now = |world: &World| {
+        let host = game_app::space_effects::ObjectEffects {
+            objects: &objects,
+            view: world,
+            lod: None,
+            fields: None,
+        };
+        splash.base.world_transform(&host).translation
+    };
+    assert_ne!(splash.base.instance, -1);
+    assert_eq!(at_now(&world), point);
+    let moved = Vector::new(1010.0, 200.0, -3000.0);
+    world.beam_object(rock, moved, neuron_core::math::Matrix::IDENTITY);
+    assert_eq!(at_now(&world), Vector::new(1012.0, 200.0, -3000.0));
     let _ = expected.rand();
     assert_eq!(rng.rand(), expected.rand(), "one draw");
 }
