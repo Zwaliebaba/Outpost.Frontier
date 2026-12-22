@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::{ClientLink, ClientReceiver};
 use game_app::session::{LocalClientEnd, Session, tick_local_server};
-use game_app::space_frame::{FrameHits, simulate};
+use game_app::space_frame::{FrameHits, LocalPlayer, simulate};
 use game_logic::selection::load_world_state;
 use game_logic::startup::LocalStartupInfo;
 use game_logic::{ship as server_ship, world as server_world};
@@ -124,7 +124,12 @@ impl Flight {
         });
         let objects = &link.receiver.objects;
         let world = self.session.world();
-        let sent = simulate(world, objects, self.he01, PLAYER, FRAME, &mut self.hits);
+        let player = LocalPlayer {
+            connection: PLAYER,
+            ship: link.receiver.player.character_id,
+            ..LocalPlayer::default()
+        };
+        let sent = simulate(world, objects, self.he01, player, FRAME, &mut self.hits);
         self.session.serve_world_requests();
         for message in sent {
             assert!(link.send(message));
