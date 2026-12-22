@@ -18,6 +18,7 @@
 //! calls (T16). A status query is told the pin and never sets one.
 
 pub mod address;
+pub mod client_list;
 pub mod file;
 pub mod query;
 
@@ -176,7 +177,8 @@ impl Entry {
     }
 
     /// `CLoginMgr::IsKnownLogin`: the history has the server's id.
-    fn known(&self, logins: &LoginHistory) -> bool {
+    #[must_use]
+    pub fn known(&self, logins: &LoginHistory) -> bool {
         self.status()
             .is_some_and(|s| logins.records.contains_key(&s.server_id))
     }

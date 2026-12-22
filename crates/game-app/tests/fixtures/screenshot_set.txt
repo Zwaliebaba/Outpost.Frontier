@@ -26,11 +26,16 @@
 # On 2026-12-22 (run 50961735053) the nebula (0.246 %, D2037 removed), four approach shots
 # (0.016 to 0.404 %) and the explosion's last two (0.402 and 0.438 %) went to judged; the
 # explosion's 1770, 1830 and 1860 pass too close to the limit (0.488 to 0.496 %) and stay reported.
+# The nebula's edge and its later shot pass (run 50975945148: 0.438 % both), but the sun's glow
+# at the right edge was weaker in the port (its first draw, D1427): reported until it is equal.
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  D2036
+# The cockpit in the first-person view, at the owner's options (0.250 % at first, D2046 removed
+# 2026-12-22): two struts in the lower corners, behind the HUD's panels.
+first-person  port-fp1   fp1   first-person  judged
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
 # decloaking (their fade is the cloak's draw, D1437 removed).

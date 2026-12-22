@@ -66,6 +66,8 @@ pub struct JumpEffectDesc {
     pub kill_time_before_done: f32,
     /// `jump_tunnel`'s id (the gate tunnel), 0 for none.
     pub jump_tunnel: u32,
+    /// `jump_ambient`: each value truncated, its low byte kept.
+    pub jump_ambient: [u8; 3],
     /// `jump_background_color`: each value truncated, its low byte kept.
     pub jump_background_color: [u8; 3],
 }
@@ -80,6 +82,7 @@ impl Default for JumpEffectDesc {
             jump_in_time: 0.0,
             kill_time_before_done: 0.0,
             jump_tunnel: 0,
+            jump_ambient: [0; 3],
             jump_background_color: [0; 3],
         }
     }
@@ -117,8 +120,14 @@ pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffect
                 record.kill_time_before_done = f(&mut reader);
             } else if reader.is_value(b"jump_tunnel") {
                 record.jump_tunnel = create_id(&reader.value_string());
-            } else if reader.is_value(b"jump_background_color") {
-                for (i, c) in record.jump_background_color.iter_mut().enumerate() {
+            } else if reader.is_value(b"jump_ambient") || reader.is_value(b"jump_background_color")
+            {
+                let colour = if reader.is_value(b"jump_ambient") {
+                    &mut record.jump_ambient
+                } else {
+                    &mut record.jump_background_color
+                };
+                for (i, c) in colour.iter_mut().enumerate() {
                     #[allow(clippy::cast_possible_truncation)]
                     let v = reader.value_float(i as u32) as f32;
                     let [low, ..] = neuron_core::num::trunc_to_i32(f64::from(v)).to_le_bytes();
@@ -159,6 +168,9 @@ pub struct ShipJump {
     /// `Color` (+0x20): the gate descriptor's `jump_background_color`,
     /// none without a descriptor.
     pub color: Option<[u8; 3]>,
+    /// `Ambient` (+0x1c): the gate descriptor's `jump_ambient`, none
+    /// without a descriptor.
+    pub ambient: Option<[u8; 3]>,
 }
 
 impl ShipJump {
@@ -178,6 +190,7 @@ impl ShipJump {
             jump_in_ordered: true,
             tunnel: None,
             color: None,
+            ambient: None,
         }
     }
 
@@ -210,9 +223,11 @@ impl ShipJump {
             jump_in_ordered: false,
             tunnel: None,
             color: None,
+            ambient: None,
         };
         if let Some(d) = desc {
             jump.color = Some(d.jump_background_color);
+            jump.ambient = Some(d.jump_ambient);
             jump.jump_out_time = if gate_type & JUMP_HOLE != 0 {
                 0.0
             } else {
@@ -418,6 +433,16 @@ impl Jumps {
         (jump.state == 2 || jump.state == 3).then_some(jump.color)
     }
 
+    /// The `jump_ambient` of `player`'s jump effect while it is in the
+    /// tunnel (`FJumpShipEffect::Ambient`); none without a descriptor.
+    #[must_use]
+    pub fn player_tunnel_ambient(&self, player: u32) -> Option<[u8; 3]> {
+        self.ships
+            .get(&player)
+            .filter(|jump| jump.state == 2 || jump.state == 3)?
+            .ambient
+    }
+
     #[track_caller]
     pub fn update(
         &mut self,
@@ -565,7 +590,7 @@ mod tests {
         let src = One(
             b"[JumpShipEffect]\njump_out_time = 9\n[JumpGateEffect]\nnickname = a\n\
             jump_out_time = 2\njump_in_time = 1\njump_tunnel = t\n\
-            jump_background_color = 255, 300, 7.9\n[JumpGateEffect]\nnickname = b\n\
+            jump_background_color = 255, 300, 7.9\njump_ambient = 1, 2.9, 257\n[JumpGateEffect]\nnickname = b\n\
             jump_in_time = 3\n",
         );
         let d = load_jump_effects(&src, b"j.ini");
@@ -581,6 +606,8 @@ mod tests {
         // Each value truncated, its low byte kept; carried over too.
         assert_eq!(d[0].jump_background_color, [255, 44, 7]);
         assert_eq!(d[1].jump_background_color, [255, 44, 7]);
+        assert_eq!(d[0].jump_ambient, [1, 2, 1]);
+        assert_eq!(d[1].jump_ambient, [1, 2, 1]);
     }
 
     #[test]
@@ -593,6 +620,7 @@ mod tests {
             jump_in_time: 0.1,
             kill_time_before_done: 0.0,
             jump_tunnel: 0,
+            jump_ambient: [0; 3],
             jump_background_color: [255, 255, 255],
         }];
         let mut jumps = Jumps {
@@ -680,6 +708,7 @@ mod tests {
             jump_in_time: 0.1,
             kill_time_before_done: 0.0,
             jump_tunnel: create_id(b"jump"),
+            jump_ambient: [10, 20, 30],
             jump_background_color: [0; 3],
         }];
         let mut jumps = Jumps {
@@ -708,6 +737,8 @@ mod tests {
         // In the tunnel: the jump arm, with the descriptor's colour.
         assert_eq!(jumps.player_in_tunnel(7), Some(Some([0, 0, 0])));
         assert_eq!(jumps.player_in_tunnel(8), None);
+        assert_eq!(jumps.player_tunnel_ambient(7), Some([10, 20, 30]));
+        assert_eq!(jumps.player_tunnel_ambient(8), None);
         assert!(beams > 0, "the tunnel carries the ship");
         assert!(
             jumps.tunnels[0]

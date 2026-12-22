@@ -37,6 +37,7 @@ use neuron_client::ui::tree::{NodeId, Ui};
 
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
+use crate::intro::server_select::PageServerSelect;
 use crate::intro::type_select::TypeSelect;
 use crate::neuronet::commodity_by_base::NnCommodityByBase;
 use crate::neuronet::confirm::NnConfirm;
@@ -409,6 +410,13 @@ fn on_event(
     }
     if let Some(page) = ui.widget_mut::<PageOptions>(node) {
         return page.on_event(msg);
+    }
+    if ui.widget::<PageServerSelect>(node).is_some() {
+        return ui.with_widget(node, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<PageServerSelect>()
+                .is_some_and(|p| p.on_event(ui, msg))
+        });
     }
     if ui.widget::<NnRepair>(node).is_some() {
         return crate::neuronet::repair::on_event(ui, node, msg);
