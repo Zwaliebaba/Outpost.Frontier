@@ -21,6 +21,7 @@ use neuron_core::net::transport::{
     ConnectionId, DisconnectReason, LinkStats, Transport, TransportError, TransportEvent,
 };
 
+use crate::intro::char_select::ServerInfo;
 use crate::receiver::ClientLink;
 use crate::session::{LocalClientEnd, Session};
 
@@ -148,6 +149,8 @@ pub struct JoinTarget {
     /// The certificate to accept (decision T16).
     pub trust: ServerTrust,
     pub server_id: u32,
+    /// What the character page shows of it.
+    pub info: ServerInfo,
 }
 
 /// The answer a [`RemoteWait`] waits for.
@@ -157,6 +160,13 @@ pub enum WaitKind {
     Connect,
     /// `CLoginMgr::Login`: the login response.
     Login,
+    /// `CLoginMgr::RequestCharacterInfo`: the character list.
+    Characters,
+    /// `CLoginMgr::DestroyCharacter`: the list without the character.
+    Delete,
+    /// `CLoginMgr::CreateNewCharacter`: the list with the character, or an
+    /// empty one for a refused name.
+    Create,
 }
 
 /// `WaitForServerResponse(bResponse, 5.0f, 60.0f)` in multiplayer. The
@@ -207,6 +217,9 @@ impl RemoteWait {
         let answered = match self.kind {
             WaitKind::Connect => login.connected,
             WaitKind::Login => login.login_response,
+            WaitKind::Characters | WaitKind::Delete | WaitKind::Create => {
+                login.character_info_arrived
+            }
         };
         if answered {
             return WaitStep::Done(1);
