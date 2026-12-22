@@ -112,7 +112,7 @@ impl World {
                 .unwrap_or_default(),
             is_player: ship_data.is_some_and(|s| s.is_player),
             group_id: ship_data.map_or(0, |s| s.group_id),
-            is_dying: i.dead,
+            is_dying: i.is_dying,
             is_targetable: i.targetable,
             toughness: self.toughness(h),
             behavior_id: eq.map_or(-1, |e| e.behavior_index),
