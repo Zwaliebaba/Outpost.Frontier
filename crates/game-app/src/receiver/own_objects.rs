@@ -124,7 +124,12 @@ pub(super) fn create_ship(world: &mut World, system: u32, m: &CreateShip) -> Opt
     spawn.using_tradelane = m.using_tradelane;
     spawn.rank = u32::from(m.reputation_rank);
     spawn.collision_groups = Some(collision_groups(object));
-    world.spawn_ship(system, &spawn).ok()
+    let h = world.spawn_ship(system, &spawn).ok()?;
+    // `PhySys::RCBegin`: the ship follows the server's samples.
+    let [w, x, y, z] = expand_orientation(object.orientation);
+    let start = Quaternion { w, x, y, z };
+    world.rc_begin(h, spawn.position, spawn.velocity, start, Vector::ZERO);
+    Some(h)
 }
 
 /// `MultiplayerCreateSolar`: the solar of the packet made in `system`.

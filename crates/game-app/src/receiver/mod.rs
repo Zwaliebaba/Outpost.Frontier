@@ -63,7 +63,7 @@ use game_sim::object::World;
 use game_sim::protocol::common::{
     ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, PopUpDialog,
     RequestRankLevel, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
-    StopTradeLane,
+    StopTradeLane, UpdateObject,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
@@ -681,6 +681,7 @@ impl ClientReceiver {
                 m => self.unported_message(m.name()),
             },
             ToClient::Common(m) => match m {
+                CommonMessage::UpdateObject(m) => self.update_object(world, c, &m),
                 CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
                 CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
                 CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
@@ -852,6 +853,37 @@ impl ClientReceiver {
             let _ = self.objects.activate_lights(world, h, key);
         }
         self.unported_effect(method);
+    }
+
+    /// `IClientImpl::SendCommonUpdateObject` (slot 54): the object (any
+    /// bucket) takes the sample of its remote control (`PhySys::RCSet`), a
+    /// ship its throttle and its behaviour index too. Multiplayer only.
+    fn update_object(&mut self, world: Option<&mut World>, client_id: u32, m: &UpdateObject) {
+        self.call(54, "SendCommonUpdateObject", |a| {
+            a.uint("ClientId", client_id).uint("ObjectId", m.object_id);
+        });
+        let handle = self
+            .objects
+            .find(m.object_id, 0)
+            .and_then(|(_, o)| o.handle);
+        let (Some(world), Some(h)) = (world, handle) else {
+            return;
+        };
+        let [w, x, y, z] = game_sim::protocol::expand_orientation(m.orientation);
+        let orientation = neuron_core::math::Quaternion { w, x, y, z };
+        let position = neuron_core::math::Vector::from_words(m.position);
+        world.rc_set(h, position, orientation, f64::from(m.update_time));
+        if world
+            .get(h)
+            .is_none_or(|o| o.kind != game_sim::object::ObjectKind::Ship)
+        {
+            return;
+        }
+        let throttle = neuron_core::net::wire::quantise::expand_unit(m.extra);
+        let _ = world.command(h, game_sim::object::Command::SetThrottle(throttle));
+        if let Some(eq) = world.get_mut(h).and_then(|o| o.equipped.as_deref_mut()) {
+            eq.behavior_index = i32::from(m.flags);
+        }
     }
 
     /// `IClientImpl::SendServerLaunch` (slot 60,

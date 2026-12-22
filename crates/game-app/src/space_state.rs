@@ -1917,6 +1917,8 @@ pub struct SpaceApp {
     pub flight: crate::player_behavior::PlayerFlight,
     /// `StarSysGetActiveSystemId`.
     pub system: u32,
+    /// `G_RemotePhysBlocks`: the updates of the client's own ship.
+    pub own_updates: crate::own_updates::OwnUpdates,
     /// `bLeaveRequested`: the next frame leaves space (state 6).
     pub leave_requested: bool,
     /// `bPlayerLostHandled`.
@@ -2152,6 +2154,7 @@ impl SpaceApp {
             cameras: crate::space_camera::SpaceCameras::new(surface),
             flight: crate::player_behavior::PlayerFlight::default(),
             system,
+            own_updates: crate::own_updates::OwnUpdates::default(),
             leave_requested: false,
             player_lost_handled: false,
             post_ship_lost: false,
@@ -2658,6 +2661,10 @@ where
         receiver.lanes.detach_tick(&view, dt);
         // The lanes' effect calls of the deliveries and the tick, made.
         run_lane_effects(app, link, world, &mut weapons);
+        // `ClientObjDb_UpdateRemotePhysics(Dt)`.
+        for m in app.own_updates.update(&link.receiver.objects, world, dt) {
+            link.send(m);
+        }
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             star_sys_leave(app, &mut weapons);
             app.system = system;

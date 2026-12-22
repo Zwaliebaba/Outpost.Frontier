@@ -26,6 +26,7 @@ use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::{self, error, network_operation, prompt};
+use game_app::objects::ClientObjectKind;
 use game_app::session::{LocalServerRequest, Session};
 use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
@@ -435,6 +436,39 @@ impl Game<'_, '_> {
         (names.filter(|n| !n.is_empty()).collect(), motd)
     }
 
+    /// Every ship the client has is near the server's: its own as the
+    /// server follows it, the others as the client follows them, behind
+    /// the network's delay (a frame of the test is far shorter than its
+    /// 1/30 s).
+    fn compare_ships(&mut self) {
+        let remote = Rc::clone(&self.remote);
+        let remote = remote.borrow();
+        let server = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
+        let core = &mut self.cx.core;
+        let link = core.link.as_ref().unwrap();
+        assert_eq!(
+            link.receiver.unported.get("FLPACKET_COMMON_UPDATEOBJECT"),
+            None
+        );
+        let player = link.receiver.player.character_id;
+        let ships = link.receiver.objects.bucket(ClientObjectKind::Ship);
+        let ids: Vec<u32> = ships.map(|(_, o)| o.id).collect();
+        assert!(ids.len() > 5, "the launch's traffic: {ids:?}");
+        let client = core.session.as_mut().unwrap().world();
+        for id in ids {
+            let at = |w: &World| w.find(id).and_then(|h| w.get(h)).map(|o| o.engine.position);
+            // One that is gone on a side is on its way.
+            let Some((c, s)) = at(client).zip(at(server)) else {
+                assert_ne!(id, player);
+                continue;
+            };
+            let [x, y, z] = [c.x - s.x, c.y - s.y, c.z - s.z];
+            let apart = (x * x + y * y + z * z).sqrt();
+            let most = if id == player { 100.0 } else { 1000.0 };
+            assert!(apart < most, "ship {id}: {c:?} and {s:?}, {apart} m apart");
+        }
+    }
+
     /// The remote server ends while the client is on it: the box, and once
     /// it is closed the server page.
     fn lose_the_server(&mut self) {
@@ -801,6 +835,7 @@ fn the_real_server_takes_the_clients_login() {
                     frames > 100
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
+                game.compare_ships();
                 // The server goes away: the player is told, and goes back
                 // to the server page.
                 game.lose_the_server();

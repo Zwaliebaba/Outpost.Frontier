@@ -59,6 +59,7 @@ pub mod nn_preferences;
 pub mod nn_voice;
 pub mod objects;
 pub mod oracle;
+pub mod own_updates;
 pub mod perf_options;
 pub mod player_behavior;
 pub mod player_target;

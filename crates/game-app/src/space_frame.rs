@@ -60,8 +60,16 @@ const LAST: [ClientObjectKind; 4] = [
 ];
 
 /// The `CObject::update` flags a game object's `update` runs its object
-/// with in single player; `None` for no update.
-fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) -> Option<u32> {
+/// with; `None` for no update. Another player's or the server's object is
+/// the server's in single player, and gets the dumb update on a remote
+/// server, a solar with them.
+fn update_flags_of(
+    kind: ClientObjectKind,
+    owner: Option<u32>,
+    player: u32,
+    single_player: bool,
+) -> Option<u32> {
+    let dumb = (!single_player).then_some(update_flags::UPDATE_DUMB);
     // An object without a CSimple reads as the player's (`NarrowObject(.., 3)`
     // null gives `GetPlayerConnectionId()`).
     let own = owner.is_none_or(|o| o == player);
@@ -71,9 +79,15 @@ fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) 
         | ClientObjectKind::Guided
         | ClientObjectKind::Mine
         | ClientObjectKind::CounterMeasure
-        | ClientObjectKind::Loot => own.then_some(UPDATE_DEFAULT),
-        ClientObjectKind::Solar
-        | ClientObjectKind::Asteroid
+        | ClientObjectKind::Loot => {
+            if own {
+                Some(UPDATE_DEFAULT)
+            } else {
+                dumb
+            }
+        }
+        ClientObjectKind::Solar => dumb,
+        ClientObjectKind::Asteroid
         | ClientObjectKind::DynamicAsteroid
         | ClientObjectKind::Object => None,
     }
@@ -169,7 +183,7 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
     out
 }
 
-/// `ClientObjDb_UpdateAll(dt)` in single player: buckets 1, 3, 4, 5 and 6,
+/// `ClientObjDb_UpdateAll(dt)`: buckets 1, 3, 4, 5 and 6,
 /// the solars, then 10, 7, 8 and 9, each in link order. `player` is the
 /// connection id (`GetPlayerConnectionId`). The requests the updates'
 /// behaviour ticks made of the server come back, in order, as the
@@ -181,6 +195,7 @@ pub fn update_all(
     dt: f32,
 ) -> Vec<ToServer> {
     let mut hooks = PlayerRequests::default();
+    let single_player = world.config().single_player;
     let order = FIRST
         .into_iter()
         .chain([ClientObjectKind::Solar])
@@ -192,7 +207,7 @@ pub fn update_all(
                 .get(h)
                 .filter(|o| o.kind != game_sim::object::ObjectKind::DynamicAsteroid)
                 .map(|o| o.simple.owner_player);
-            if let Some(flags) = single_player_flags(kind, owner, player) {
+            if let Some(flags) = update_flags_of(kind, owner, player, single_player) {
                 world.update_object_hooked(h, dt, flags, &mut hooks);
             }
         }
@@ -200,7 +215,7 @@ pub fn update_all(
     server_messages(world, &hooks.requests)
 }
 
-/// The simulation half of `UpdateSpaceState` in single player: the object
+/// The simulation half of `UpdateSpaceState`: the object
 /// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
 /// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
 /// order. What the player's objects send the local server is returned:
@@ -524,19 +539,19 @@ mod tests {
     #[test]
     fn single_player_updates_only_the_players_own_and_beams() {
         let k = ClientObjectKind::Ship;
-        assert_eq!(single_player_flags(k, Some(1), 1), Some(0));
-        assert_eq!(single_player_flags(k, Some(0), 1), None);
-        assert_eq!(single_player_flags(k, None, 1), Some(0));
+        assert_eq!(update_flags_of(k, Some(1), 1, true), Some(0));
+        assert_eq!(update_flags_of(k, Some(0), 1, true), None);
+        assert_eq!(update_flags_of(k, None, 1, true), Some(0));
         assert_eq!(
-            single_player_flags(ClientObjectKind::Beam, Some(0), 1),
+            update_flags_of(ClientObjectKind::Beam, Some(0), 1, true),
             Some(0)
         );
         assert_eq!(
-            single_player_flags(ClientObjectKind::Solar, Some(1), 1),
+            update_flags_of(ClientObjectKind::Solar, Some(1), 1, true),
             None
         );
         assert_eq!(
-            single_player_flags(ClientObjectKind::Loot, Some(1), 1),
+            update_flags_of(ClientObjectKind::Loot, Some(1), 1, true),
             Some(0)
         );
     }
