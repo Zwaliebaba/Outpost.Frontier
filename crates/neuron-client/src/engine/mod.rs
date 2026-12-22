@@ -1930,28 +1930,16 @@ impl<B: Backend + 'static> Engine<B> {
         let Some(Some(m)) = self.models.get(model.0) else {
             return Vec::new();
         };
-        let scene = self.scene.borrow();
-        let Some(arch) = scene.archetype(m.archetype) else {
-            return Vec::new();
-        };
-        let parts: Vec<(Vec<u8>, neuron_core::scene::ArchetypeId)> = if arch.is_compound() {
-            arch.children
-                .iter()
-                .map(|c| (c.name.clone(), c.archetype))
-                .collect()
-        } else {
-            vec![(b"Root".to_vec(), m.archetype)]
-        };
-        drop(scene);
-        let side = self.render.borrow();
-        parts
-            .into_iter()
-            .map(|(name, id)| {
-                let handle = i32::try_from(id.index()).unwrap_or(-1);
-                let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
-                (name, handle, count)
-            })
-            .collect()
+        self.archetype_lod_parts(m.archetype)
+    }
+
+    /// [`Engine::model_lod_parts`] of an archetype.
+    #[must_use]
+    pub fn archetype_lod_parts(
+        &self,
+        archetype: neuron_core::scene::ArchetypeId,
+    ) -> Vec<(Vec<u8>, i32, i32)> {
+        instances::archetype_lod_parts(&self.scene, &self.render, archetype)
     }
 
     /// The part cache's records of a model (`PartCacheBuild`'s walk with
@@ -2020,6 +2008,14 @@ impl<B: Backend + 'static> Engine<B> {
                 part
             })
             .collect()
+    }
+
+    /// `GetArchetypeLodRange(mesh, level)`: the level's near and far
+    /// distances, `None` for a mesh or a level that is not there.
+    #[must_use]
+    pub fn archetype_lod_range(&self, handle: i32, level: i32) -> Option<(f32, f32)> {
+        let side = self.render.borrow();
+        side.manager.archetype_lod_range(handle, level).ok()
     }
 
     /// `SetArchetypeLodRange(mesh, level, near, far)` and
