@@ -197,9 +197,6 @@ pub struct ServerFilter {
     /// Whether the server takes new players (`Field_0x95`).
     pub new_players: Option<bool>,
     pub password: Option<bool>,
-    /// Whether the row came from the list server or the LAN
-    /// (`Field_0x3e`); none does any more (O8).
-    pub listed: Option<bool>,
 }
 
 impl ServerFilter {
@@ -220,11 +217,11 @@ impl ServerFilter {
             && self
                 .password
                 .is_none_or(|p| p == status.is_some_and(|s| s.password_required))
-            && self.listed != Some(true)
     }
 }
 
-/// The columns of the server table, in its order.
+/// The columns of the server table, in its order; the reference's one of
+/// the servers on the LAN is gone (O8, D1311).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Name,
@@ -233,8 +230,6 @@ pub enum Column {
     Ping,
     Players,
     Version,
-    /// `Field_0x3e`, the same for every row (O8): the book's order.
-    Listed,
     /// The password, then PvP (`Field_0x96`).
     Lock,
 }
@@ -579,7 +574,6 @@ impl<Q> AddressBook<Q> {
                 let (va, vb) = number(|s| s.build);
                 va.cmp(&vb)
             }
-            Column::Listed => a.cmp(&b),
             // The set flag first.
             Column::Lock => {
                 let (pa, pb) = number(|s| u32::from(!s.password_required));
