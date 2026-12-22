@@ -62,10 +62,6 @@ pub struct ParticleEffect {
     /// `ParticleEffectCreateCruise`): its +0x84 intensity, 1.0 from the
     /// constructor; `None` for a plain particle effect.
     pub cruise: Option<f32>,
-    /// `FParticleTunnel` (`ParticleTunnelCreate`, the player's trade lane
-    /// tunnel): shown in the flight views alone, whatever its place, and
-    /// moved to the camera at each tick.
-    pub tunnel: bool,
 }
 
 impl ParticleEffect {
@@ -81,7 +77,6 @@ impl ParticleEffect {
             flags: 0,
             lod: 1.0,
             cruise: None,
-            tunnel: false,
         }
     }
 
@@ -91,15 +86,6 @@ impl ParticleEffect {
     pub fn new_cruise() -> Self {
         Self {
             cruise: Some(1.0),
-            ..Self::new(0)
-        }
-    }
-
-    /// `ParticleTunnelCreate`'s constructor: type 0.
-    #[must_use]
-    pub fn new_tunnel() -> Self {
-        Self {
-            tunnel: true,
             ..Self::new(0)
         }
     }
@@ -362,14 +348,8 @@ impl SpaceEffect for ParticleEffect {
     /// `FParticleEffectCruise::UpdateVisibility`: the LOD blend saved
     /// first, the plain answer into bit 0; a hidden cruise effect whose
     /// saved blend was above 0 stays visible while the blend fades by
-    /// `dt * 0.5` a tick (strictly below 0 clamped to 0). For a tunnel
-    /// (`FParticleTunnel::UpdateVisibility`) bit 0 is whether the camera is
-    /// a flight view's.
+    /// `dt * 0.5` a tick (strictly below 0 clamped to 0).
     fn update_visibility(&mut self, dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
-        if self.tunnel {
-            self.flags = (self.flags & !VISIBLE) | u8::from(cam.flight_view);
-            return self.visible();
-        }
         if self.cruise.is_none() {
             return self.plain_visibility(cam, frame);
         }
@@ -388,20 +368,14 @@ impl SpaceEffect for ParticleEffect {
     /// runs out, or one whose particle-system effect has finished is frozen
     /// and dead. Otherwise, while it is visible or its type updates off
     /// screen, its particle-system effect is made if need be, placed,
-    /// given its LOD, composed and stepped. A tunnel first takes its world
-    /// orientation and the camera's position for its own transform
-    /// (`FParticleTunnel::TickDraw`).
+    /// given its LOD, composed and stepped.
     fn tick_draw(
         &mut self,
         dt: f32,
-        cam: &EffectCamera,
+        _cam: &EffectCamera,
         frame: &WalkFrame<'_>,
         fx: &mut dyn ParticleHost,
     ) -> bool {
-        if self.tunnel {
-            let world = self.base.world_transform(frame.host);
-            self.base.local = Transform::new(world.rotation, cam.position);
-        }
         if !frame.particles {
             return false;
         }
@@ -620,8 +594,6 @@ mod tests {
         z_near: 1.0,
         plane_x: [0.70710677, 0.0, 0.70710677],
         plane_y: [0.0, 0.8, 0.6],
-        position: Vector::ZERO,
-        flight_view: true,
     };
 
     fn vis(name: &[u8], crc: u32) -> ParticleVis {
@@ -639,30 +611,6 @@ mod tests {
             vis_effect: Some(vis(b"full", 0x1111)),
             vis_generic: Some(vis(b"cheap", 0x2222)),
         }
-    }
-
-    /// `FParticleTunnel`: seen in a flight view wherever it is and in no
-    /// other; its tick puts it at the camera and keeps its orientation.
-    #[test]
-    fn a_tunnel_follows_the_flight_camera() {
-        let types = types();
-        let mut fx = Recorder::default();
-        let mut tunnel = ParticleEffect::new_tunnel();
-        // Behind the camera, where a plain effect is not seen.
-        tunnel.base.local.translation = Vector::new(0.0, 0.0, 100.0);
-        tunnel.base.local.rotation.m[2] = [0.0, 0.0, -1.0];
-        let rotation = tunnel.base.local.rotation;
-        let f = frame(&types, 0.5);
-        let mut cam = EffectCamera {
-            position: Vector::new(7.0, 8.0, 9.0),
-            ..CAM
-        };
-        assert!(tunnel.update_visibility(0.5, &cam, &f));
-        assert!((tunnel.lod - 1.0).abs() < f32::EPSILON);
-        cam.flight_view = false;
-        assert!(!tunnel.update_visibility(0.5, &cam, &f), "a script's view");
-        let _ = tunnel.tick_draw(0.5, &cam, &f, &mut fx);
-        assert_eq!(tunnel.base.local, Transform::new(rotation, cam.position));
     }
 
     /// `FParticleEffectCruise` (D1435): hidden, its LOD blend fades by

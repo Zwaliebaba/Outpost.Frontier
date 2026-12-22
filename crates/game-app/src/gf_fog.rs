@@ -24,15 +24,14 @@ pub struct GfFog {
     pub table_mode: u32,
     pub vertex_mode: u32,
     /// `RtcSlider::is_enabled("fog")`, which `GfFogSetOn` asks; the host
-    /// answers it before the scripts run (the slider only moves between
-    /// their updates).
+    /// answers it when a room runtime is made.
     pub slider: bool,
     /// The `[EFFECTS]` and `NEBULA` options, which `GfFogIsActive` asks;
     /// the host answers them when a room runtime is made and before each
     /// room draw.
     pub options: bool,
     /// The device's table fog (pipeline ability 0xd), which
-    /// `GfFogIsActive` asks of a table mode; the renderer has it.
+    /// `GfFogIsActive` asks of a table mode.
     pub table_fog: bool,
 }
 

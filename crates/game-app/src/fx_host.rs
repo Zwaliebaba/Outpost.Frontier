@@ -90,9 +90,6 @@ impl<P, S: SoundSources> SoundSources for Hosts<P, S> {
     fn create_source_3d(&mut self) -> Option<SourceKey> {
         self.sounds.create_source_3d()
     }
-    fn create_source_2d(&mut self) -> Option<SourceKey> {
-        self.sounds.create_source_2d()
-    }
     fn set_pose(&mut self, source: SourceKey, attach: Option<InstanceId>, local: &[f32; 12]) {
         self.sounds.set_pose(source, attach, local);
     }
@@ -186,9 +183,6 @@ impl<B: Backend + 'static> ParticleHost for EngineHosts<'_, B> {
 impl<B: Backend + 'static> SoundSources for EngineHosts<'_, B> {
     fn create_source_3d(&mut self) -> Option<SourceKey> {
         self.layer(|l| l.create_source_3d())
-    }
-    fn create_source_2d(&mut self) -> Option<SourceKey> {
-        self.layer(|l| l.create_source_2d())
     }
     fn set_pose(&mut self, source: SourceKey, attach: Option<InstanceId>, local: &[f32; 12]) {
         self.layer(|l| l.set_pose(source, attach, local));
@@ -287,11 +281,6 @@ impl SoundSources for RecordingSounds {
         Some(SourceKey(
             u32::try_from(self.sources.len() - 1).unwrap_or(u32::MAX),
         ))
-    }
-    fn create_source_2d(&mut self) -> Option<SourceKey> {
-        let source = self.create_source_3d();
-        self.calls.push(format!("2d {}", self.sources.len() - 1));
-        source
     }
     fn set_pose(&mut self, s: SourceKey, attach: Option<InstanceId>, local: &[f32; 12]) {
         let attach = attach.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));

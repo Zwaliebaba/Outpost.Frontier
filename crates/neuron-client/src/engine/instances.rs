@@ -24,13 +24,12 @@ use neuron_core::scene::{ArchetypeId, InstanceId};
 use neuron_core::vfs::{FileSystem, FsDesc, Host, UtfFileSystem};
 
 use super::scene_host::{
-    RenderSide, SharedAnimation, SharedDeformHost, SharedDeformables, SharedLinks, SharedScene,
+    RenderSide, SceneDeformHost, SharedAnimation, SharedDeformables, SharedLinks, SharedScene,
+    pull_bones,
 };
 use super::{AnimationsId, CharacterBody, DeformableId, DeformablePlay, EngineError};
 use super::{ArchiveLoad, Engine, Loaded, apply_extents, load_libraries};
-use crate::render::deformable::{AimDesc, Deformable, LodDesc, PartDesc};
-
-use super::bodies::{CharacterBodies, EngineBodies};
+use crate::render::deformable::{Deformable, LodDesc, PartDesc};
 use crate::render::ff::device::Backend;
 use crate::render::mesh::vmesh::SharedRegistry;
 use crate::render::stack::StackDeform;
@@ -41,12 +40,6 @@ use crate::ui::shape::ShapeTextures;
 pub struct MaterialEntry(u32);
 
 impl MaterialEntry {
-    /// The entry the cache keeps for `path`.
-    #[must_use]
-    pub fn of_path(path: &[u8]) -> Self {
-        MaterialEntry(name_crc32(path))
-    }
-
     /// The path's name CRC (`+0x00`).
     #[must_use]
     pub fn path_crc(self) -> u32 {
@@ -88,7 +81,7 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
     /// The deformable component, its host and the models it made: a base's
     /// characters are made while its location changes, through these.
     pub(super) deform: &'a mut Deformable,
-    pub(super) deform_host: &'a SharedDeformHost,
+    pub(super) deform_host: &'a mut SceneDeformHost,
     pub(super) deformables: &'a SharedDeformables,
     /// The flashlights' "shine" and "bulb" records
     /// ([`EngineInstances::load_flashlight_textures`]).
@@ -103,39 +96,12 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
 pub struct SceneHandle {
     scene: SharedScene,
     animation: SharedAnimation,
-    /// The body calls, where the handle's giver has them.
-    bodies: Option<Rc<dyn CharacterBodies>>,
 }
 
 impl SceneHandle {
     /// A handle on `scene` and `animation`.
     pub(super) fn new(scene: SharedScene, animation: SharedAnimation) -> Self {
-        Self {
-            scene,
-            animation,
-            bodies: None,
-        }
-    }
-
-    /// The handle with the body calls `bodies`.
-    #[must_use]
-    pub fn with_bodies(mut self, bodies: Rc<dyn CharacterBodies>) -> Self {
-        self.bodies = Some(bodies);
-        self
-    }
-
-    /// The calls on the engine's character bodies; `None` on a handle whose
-    /// giver has none.
-    #[must_use]
-    pub fn bodies(&self) -> Option<&Rc<dyn CharacterBodies>> {
-        self.bodies.as_ref()
-    }
-
-    /// A handle on a scene engine of its own, with a new animation system
-    /// (for hosts and tests that have no [`Engine`]).
-    #[must_use]
-    pub fn of_scene(scene: neuron_core::scene::Engine) -> Self {
-        Self::new(Rc::new(RefCell::new(scene)), Rc::default())
+        Self { scene, animation }
     }
 }
 
@@ -295,16 +261,10 @@ impl<B: Backend + 'static> Engine<B> {
     /// The shared scene and animation (`SceneHandle`).
     #[must_use]
     pub fn scene_handle(&self) -> SceneHandle {
-        SceneHandle::new(self.scene.clone(), self.animation.clone()).with_bodies(Rc::new(
-            EngineBodies {
-                scene: Rc::clone(&self.scene),
-                animation: Rc::clone(&self.animation),
-                render: Rc::clone(&self.render),
-                deform_host: Rc::clone(&self.deform_host),
-                deformables: Rc::clone(&self.deformables),
-                data: self.data.clone(),
-            },
-        ))
+        SceneHandle {
+            scene: self.scene.clone(),
+            animation: self.animation.clone(),
+        }
     }
 
     /// The instance calls' parts of the engine.
@@ -320,7 +280,7 @@ impl<B: Backend + 'static> Engine<B> {
             material_cache: &mut self.material_cache,
             room_scene: &self.room_scene,
             deform: &mut self.deform,
-            deform_host: &self.deform_host,
+            deform_host: &mut self.deform_host,
             deformables: &self.deformables,
             flashlight_textures: &mut self.flashlight_textures,
         }
@@ -377,18 +337,17 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         let index = self.deformables.borrow().len();
         let made = {
             let mut side = self.render.borrow_mut();
-            let mut host = self.deform_host.borrow_mut();
-            host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut *host);
+            self.deform_host.set_current(Some(index));
+            let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
             self.deform
                 .create(&mut desc, 0, 0, &mut open, &mut services)
         };
-        self.deform_host.borrow_mut().set_current(None);
+        self.deform_host.set_current(None);
         self.links.borrow_mut().take_made();
         apply_extents(self.scene, self.links);
         let instance = made.map_err(|_| EngineError::Deformable(String::new()))?;
         self.deformables.borrow_mut().push(Some(instance));
-        self.deform_host.borrow_mut().characters.insert(index);
+        self.deform_host.characters.insert(index);
         let mut body = CharacterBody {
             id: DeformableId::new(index),
             counts: [0; 4],
@@ -412,19 +371,69 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         orient: Option<&[f32; 9]>,
         height: Option<f32>,
     ) {
-        // The body's instance updated and its bones handed their world
-        // transforms, for a body no script walks next.
-        let bodies = self.bodies();
-        if bodies.write_pose(id, pos, orient, height) {
-            bodies.update_model(id);
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        if let Some(p) = pos {
+            instance.set_pose_pos(p, &mut services);
         }
+        if let Some(o) = orient {
+            instance.set_pose_ori(o, &mut services);
+        }
+        if let Some(h) = height {
+            instance.set_height(h, &mut services);
+        }
+        drop(services);
+        drop(side);
+        self.deform_host.set_current(None);
+        // The body's instance updated (`UpdateInstance`) and its bones
+        // handed their world transforms, as the engine's
+        // `IInstanceTransform` calls give the bone runtimes: what the
+        // script DEFORMABLE's `AdvanceTime` makes of a moved pose (D1713).
+        let root = u32::try_from(instance.first_bone())
+            .ok()
+            .map(InstanceId::from_index);
+        let mut scene = self.scene.borrow_mut();
+        scene.update_instance(root, 0);
+        pull_bones(instance, &scene);
     }
 
     /// A character body's walk ([`Engine::walk_character`]) while a base's
     /// location changes; what the body's sinks forward goes nowhere (no
-    /// character body is listened to). False without the model.
+    /// character body is listened to). False when nothing was walked.
     pub fn walk_character(&mut self, id: DeformableId, dt: f32) -> bool {
-        self.bodies().walk_model(id, dt)
+        let listed = self
+            .deformables
+            .borrow()
+            .get(id.index())
+            .and_then(Option::as_ref)
+            .is_some_and(|i| !i.list.is_empty());
+        if !listed {
+            return false;
+        }
+        let mut events = Vec::new();
+        super::scene_host::walk_deformable(
+            self.scene,
+            self.animation,
+            self.deformables,
+            &mut self.deform_host.names,
+            &mut events,
+            id.index(),
+            dt,
+        );
+        let mut models = self.deformables.borrow_mut();
+        if let Some(Some(instance)) = models.get_mut(id.index()) {
+            let mut side = self.render.borrow_mut();
+            self.deform_host.set_current(Some(id.index()));
+            let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+            let _ = instance.list_count(&mut services);
+            self.deform_host.set_current(None);
+        }
+        true
     }
 
     /// `IDeformable::Destroy` ([`Engine::destroy_deformable`]).
@@ -434,17 +443,16 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             .borrow_mut()
             .get_mut(id.index())
             .and_then(Option::take);
-        self.deform_host.borrow_mut().characters.remove(&id.index());
-        self.deform_host.borrow_mut().ui_bodies.remove(&id.index());
+        self.deform_host.characters.remove(&id.index());
+        self.deform_host.ui_bodies.remove(&id.index());
         let Some(instance) = taken else {
             return;
         };
         let mut side = self.render.borrow_mut();
-        let mut host = self.deform_host.borrow_mut();
-        host.set_current(Some(id.index()));
-        let mut services = StackDeform::new(&mut side.stack, &mut *host);
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
         self.deform.destroy(instance, &mut services);
-        host.set_current(None);
+        self.deform_host.set_current(None);
     }
 
     /// `LoadFlashlightTextures` (the gameflow base's entry): `fx\efx.txm`
@@ -502,9 +510,9 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// frame's deformable pass.
     pub fn set_deformable_ui(&mut self, id: DeformableId, ui: bool) {
         if ui {
-            self.deform_host.borrow_mut().ui_bodies.insert(id.index());
+            self.deform_host.ui_bodies.insert(id.index());
         } else {
-            self.deform_host.borrow_mut().ui_bodies.remove(&id.index());
+            self.deform_host.ui_bodies.remove(&id.index());
         }
     }
 
@@ -521,7 +529,26 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         &mut self,
         path: &[u8],
     ) -> Result<(AnimationsId, Vec<Vec<u8>>), EngineError> {
-        self.bodies().open_animations(path)
+        let lossy = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+        let names = |script: &neuron_core::anim::AnimScript| {
+            script.entries().map(|(_, e)| e.name.clone()).collect()
+        };
+        if let Some(handle) = self.deform_host.file_script(path)
+            && let Some(script) = self.deform_host.script(handle)
+        {
+            return Ok((AnimationsId(handle as usize), names(script)));
+        }
+        let mut fs = self
+            .open_file(path)
+            .ok_or_else(|| EngineError::Open(lossy(path)))?;
+        let script = neuron_core::anim::AnimScript::open(&mut fs)
+            .map_err(|e| EngineError::Animation(format!("{}: {e:?}", lossy(path))))?
+            .ok_or_else(|| EngineError::Animation(format!("{}: no animations", lossy(path))))?;
+        let names = names(&script);
+        let handle = self
+            .deform_host
+            .add_file_script(path, std::sync::Arc::new(script));
+        Ok((AnimationsId(handle as usize), names))
     }
 
     /// `IDeformable::Play` (`PlayInstanceAnim`, [`Engine::play_deformable`]):
@@ -540,69 +567,74 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         name: &[u8],
         play: &DeformablePlay,
     ) -> Result<u32, EngineError> {
-        self.bodies().play_model(id, animations, name, play)
+        let script = u32::try_from(animations.0).unwrap_or(0);
+        if self.deform_host.script(script).is_none() {
+            return Err(EngineError::Animation(
+                "no such animation script".to_owned(),
+            ));
+        }
+        let anim = self.deform_host.names.intern(name);
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return Err(EngineError::Animation(
+                "no such deformable model".to_owned(),
+            ));
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        let handle = instance.play(
+            script,
+            anim,
+            play.time,
+            play.blend.to_bits(),
+            play.speed,
+            play.scale.to_bits(),
+            play.flags,
+            play.twist,
+            0,
+            &mut services,
+        );
+        drop(services);
+        self.deform_host.set_current(None);
+        if handle == -1 {
+            return Err(EngineError::Animation(format!(
+                "{} did not start",
+                String::from_utf8_lossy(name)
+            )));
+        }
+        Ok(handle.cast_unsigned())
     }
 
     /// `IDeformable::GetListCount` (slot 26): the model's list after a
     /// sweep, `None` without the model.
     pub fn deformable_list_count(&mut self, id: DeformableId) -> Option<usize> {
-        self.bodies()
-            .with_model(id, |instance, services| instance.list_count(services))
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return None;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        let count = instance.list_count(&mut services);
+        drop(services);
+        self.deform_host.set_current(None);
+        Some(count)
     }
 
     /// `IDeformable::DestroyHandle` (slot 10): the model's animation with
     /// the playback handle stops and leaves its list.
     pub fn destroy_deformable_motion(&mut self, id: DeformableId, handle: u32) {
-        self.bodies().stop(id, handle);
-    }
-
-    /// `IAnimation2::RegisterHandle` (`on`) or `HasAnyHandle` of a part
-    /// ([`Engine::block_animation_part`]).
-    pub fn block_animation_part(&mut self, part: InstanceId, on: bool) {
-        self.bodies().block_part(part, on);
-    }
-
-    /// The body calls on the engine's shared parts.
-    pub(super) fn bodies(&self) -> EngineBodies<B> {
-        EngineBodies {
-            scene: Rc::clone(self.scene),
-            animation: Rc::clone(self.animation),
-            render: Rc::clone(self.render),
-            deform_host: Rc::clone(self.deform_host),
-            deformables: Rc::clone(self.deformables),
-            data: self.data.cloned(),
-        }
-    }
-
-    /// `IDeformable::StartAim` ([`Engine::start_deformable_aim`]).
-    ///
-    /// # Errors
-    ///
-    /// No such model, or the aim did not start.
-    pub fn start_deformable_aim(
-        &mut self,
-        id: DeformableId,
-        desc: &AimDesc,
-        play_extra: u32,
-    ) -> Result<u32, EngineError> {
-        self.bodies().aim_model(id, desc, play_extra)
-    }
-
-    /// The targets of an aim event ([`Engine::set_deformable_aim_targets`]).
-    pub fn set_deformable_aim_targets(
-        &mut self,
-        id: DeformableId,
-        node: u32,
-        position: [f32; 3],
-        orientation: [f32; 9],
-    ) {
-        self.bodies()
-            .set_aim_targets(id, node, position, orientation);
-    }
-
-    /// `IDeformable::StopAim` ([`Engine::stop_deformable_aim`]).
-    pub fn stop_deformable_aim(&mut self, id: DeformableId, node: u32) {
-        self.bodies().stop_aim(id, node);
+        let mut models = self.deformables.borrow_mut();
+        let Some(Some(instance)) = models.get_mut(id.index()) else {
+            return;
+        };
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        instance.destroy_handle(handle.cast_signed(), &mut services);
+        drop(services);
+        self.deform_host.set_current(None);
     }
 
     /// A deformable model's bounding sphere (`GetBoundSphere`,
@@ -617,7 +649,11 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// ([`Engine::deformable_root`]).
     #[must_use]
     pub fn deformable_root(&self, id: DeformableId) -> Option<InstanceId> {
-        self.bodies().root(id)
+        let models = self.deformables.borrow();
+        let instance = models.get(id.index())?.as_ref()?;
+        u32::try_from(instance.first_bone())
+            .ok()
+            .map(InstanceId::from_index)
     }
 }
 
@@ -660,8 +696,10 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// The shared scene and animation (`SceneHandle`).
     #[must_use]
     pub fn scene_handle(&self) -> SceneHandle {
-        SceneHandle::new(self.scene.clone(), self.animation.clone())
-            .with_bodies(Rc::new(self.bodies()))
+        SceneHandle {
+            scene: self.scene.clone(),
+            animation: self.animation.clone(),
+        }
     }
 
     /// An archive of the data opened by its path

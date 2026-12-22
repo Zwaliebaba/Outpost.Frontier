@@ -133,98 +133,9 @@ pub struct RuntimeProp {
     /// (`SetScene`, for a compound's own prop), whose ambient overrides
     /// the room's; `None` for a room's own prop.
     pub ambient_source: Option<super::character_object::AmbientSource>,
-    /// `+0x64`, `+0x68` and `+0x74`: a ship's loadout, its hardpoints, the
-    /// attached equipment's models and its always-on lights
-    /// ([`RuntimeProp::load_loadout`]).
-    pub loadout: EquipVisuals,
-    /// The attached equipment's loads, for the oracle's records.
-    pub loadout_loads: Vec<(Vec<u8>, LoadedInstance)>,
-}
-
-/// What a prop's loadout is made from beside the game data.
-pub struct LoadoutInputs<'a> {
-    /// The light archetypes' client companions; `None` makes no light.
-    pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
-    /// The C runtime's `rand`, which each light draws twice; without it
-    /// there are no lights.
-    pub rand: Option<&'a mut neuron_core::rng::CrtRand>,
 }
 
 impl RuntimeProp {
-    /// `FObjectProp::Load`'s `LoadLoadout`: a ship's named loadout, while
-    /// the `ship_loadouts` slider is on. Its hardpoints taken, each item
-    /// attached (`AttachEquipment`) and the ship placed at `frame` with
-    /// what hangs on it. Without an engine nothing is made.
-    pub fn load_loadout(
-        &mut self,
-        name: &[u8],
-        frame: &Frame,
-        game: &GameData,
-        engine: Option<&mut (dyn InstanceEngine + '_)>,
-        inputs: LoadoutInputs<'_>,
-        reports: &mut Reports,
-    ) {
-        if self.category != 1
-            || name.is_empty()
-            || !game.rtc_slider.is_enabled(b"ship_loadouts", reports)
-        {
-            return;
-        }
-        let Some(loadout) = game.loadouts.get(neuron_core::id::create_id(name)) else {
-            diag::dump(
-                DumpFlags::ERROR,
-                &format!(
-                    "{OBJECT_PROP_CPP}(344) : *** ERROR: Failed to find loadout {}\n",
-                    String::from_utf8_lossy(name)
-                ),
-            );
-            return;
-        };
-        let Some(engine) = engine else {
-            return;
-        };
-        let items: Vec<LoadoutItem> = loadout
-            .items
-            .iter()
-            .map(|d| LoadoutItem::from_desc(d, game))
-            .collect();
-        self.loadout.summary = engine.hardpoints(self.instance());
-        self.loadout_loads =
-            self.loadout
-                .attach_equipment(&items, game, engine, &mut self.entries, reports);
-        if let Some(rand) = inputs.rand {
-            self.loadout.add_flash_lights(&items, game, rand);
-        }
-        if let Some(archs) = inputs.light_archs {
-            self.loadout.make_flash_lights(archs);
-        }
-        engine.place_instance(self.instance(), &instance_matrix(frame.pos, frame.orient));
-    }
-
-    /// `FObjectProp::DrawTranslucent`'s flashlights: with `on` (the
-    /// options), the running lights' flag and its type shown, at most 32 of
-    /// its lights (`FFlashLightSet::Draw`).
-    #[must_use]
-    pub fn flares(&self, on: bool) -> Vec<neuron_client::engine::RoomFlare> {
-        if !on || !self.running_lights {
-            return Vec::new();
-        }
-        self.loadout
-            .lights
-            .iter()
-            .take(32)
-            .map(crate::flash_light::FlashLight::flare)
-            .collect()
-    }
-
-    /// `FObjectProp::Update`: its flashlights, while the running lights'
-    /// flag is set, at their hardpoints and `dt` on.
-    pub fn update_flash_lights(&mut self, engine: &mut (dyn InstanceEngine + '_), dt: f32) {
-        if self.running_lights {
-            self.loadout.update_flash_lights(engine, dt);
-        }
-    }
-
     /// The engine instance, if one was made.
     #[must_use]
     pub fn instance(&self) -> Option<InstanceId> {
@@ -375,11 +286,6 @@ pub struct RoomShip {
     /// The shadow's height (`SetFloat1C`): the pad's `y`, a dealer ship's
     /// less 1.6.
     pub shadow_height: f32,
-    /// `+0x34`, `+0x40`: the pad's frame, which the model is placed on.
-    pub frame: Frame,
-    /// `Equipment` (`+0x6c`): the player's ship's own copy of the player's
-    /// list, which `SetEquipment` replaces and `RebuildModel` attaches.
-    pub loadout: Vec<LoadoutItem>,
     /// The model and the room object's flags, as a prop carries them.
     pub object: RuntimeProp,
     /// The loadout's models on its hardpoints (`Visuals`): the player's
@@ -655,15 +561,11 @@ pub struct RuntimeInputs<'a> {
     /// `GetPlayerEquipDescList`: the player's equipment, which the
     /// player's ship on its pad shows.
     pub player_equipment: &'a [LoadoutItem],
-    /// `GetPlayerCollisionGroupListbaseline`: the player's collision
-    /// groups; the player's ship on its pad has lost the destroyed ones.
-    pub player_collision_groups: &'a [game_sim::protocol::records::CollisionGroup],
     /// The render surface's width and height (`RoomCameraCreate`'s
     /// viewport).
     pub surface: (u32, u32),
-    /// The light archetypes' client companions, which the running lights
-    /// of the player's ship and the ship props are made from; `None` makes
-    /// none.
+    /// The light archetypes' client companions, which the player's ship's
+    /// running lights are made from; `None` makes none.
     pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
 }
 
@@ -893,12 +795,10 @@ fn resolve_prop(
 fn props(
     room: &RoomData,
     base: u32,
-    inputs: &RuntimeInputs<'_>,
+    game: &GameData,
     mut engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
-    rand: &mut neuron_core::rng::CrtRand,
 ) -> Vec<RuntimeProp> {
-    let game = inputs.game;
     let mut out = Vec::new();
     for p in &room.props {
         if !game.rtc_slider.is_enabled_id(p.priority, reports) {
@@ -912,17 +812,6 @@ fn props(
             base,
             game,
             engine.as_deref_mut(),
-            reports,
-        );
-        prop.load_loadout(
-            &p.loadout,
-            &p.frame,
-            game,
-            engine.as_deref_mut(),
-            LoadoutInputs {
-                light_archs: inputs.light_archs,
-                rand: Some(&mut *rand),
-            },
             reports,
         );
         prop.main = p.room_main;
@@ -992,8 +881,6 @@ pub fn load_prop(
         scripts,
         entries,
         ambient_source: None,
-        loadout: EquipVisuals::default(),
-        loadout_loads: Vec::new(),
     }
 }
 
@@ -1087,6 +974,38 @@ fn ship_objects(
             engine.as_deref_mut(),
             reports,
         );
+        let mut equipment = EquipVisuals::default();
+        if let (Some(engine), Some(instance)) = (engine.as_deref_mut(), object.instance()) {
+            place_on_mount(engine, instance, &place.frame);
+            // `Visuals.Populate` and `AttachAll`: the player's list with
+            // the `ship_loadouts` slider (`FObjectShip::RebuildModel`), a
+            // package's first addon list without it
+            // (`FDealerShipObject::Load`).
+            equipment.populate(engine, instance);
+            let (items, flash): (Vec<LoadoutItem>, bool) = match package {
+                Some(package) => (
+                    package
+                        .addon_low
+                        .iter()
+                        .map(|d| LoadoutItem::from_desc(d, game))
+                        .collect(),
+                    false,
+                ),
+                None if game.rtc_slider.is_enabled(b"ship_loadouts", reports) => {
+                    (inputs.player_equipment.to_vec(), true)
+                }
+                None => (Vec::new(), false),
+            };
+            equipment.attach_all(&items, game, engine, reports);
+            // `FObjectShip::RebuildModel`'s `AddFlashLights` after
+            // `AttachAll`, with the slider (the player's ship only).
+            if flash {
+                equipment.add_flash_lights(&items, game, rand);
+                if let Some(archs) = inputs.light_archs {
+                    equipment.make_flash_lights(archs);
+                }
+            }
+        }
         object.light_group = 3;
         let y = place.frame.pos[1];
         let shadow_height = if player {
@@ -1095,189 +1014,17 @@ fn ship_objects(
             // `Height - 1.6f`, evaluated in `f64` and stored to a float.
             (f64::from(y) - f64::from(1.6f32)) as f32
         };
-        let mut ship = RoomShip {
+        out.push(RoomShip {
             pad,
             player,
             archetype,
             shadow_height,
-            frame: place.frame,
-            loadout: Vec::new(),
             object,
-            equipment: EquipVisuals::default(),
+            equipment,
             flames: Vec::new(),
-        };
-        if let Some(engine) = engine.as_deref_mut() {
-            match package {
-                // `FDealerShipObject::Load`: the package's first addon
-                // list, without the slider.
-                Some(package) => {
-                    let items: Vec<LoadoutItem> = package
-                        .addon_low
-                        .iter()
-                        .map(|d| LoadoutItem::from_desc(d, game))
-                        .collect();
-                    if let Some(instance) = ship.object.instance() {
-                        place_on_mount(engine, instance, &ship.frame);
-                        ship.equipment.populate(engine, instance);
-                        ship.equipment.attach_all(&items, game, engine, reports);
-                    }
-                }
-                None => {
-                    ship.loadout = inputs.player_equipment.to_vec();
-                    ship.fit_player_model(
-                        inputs.player_collision_groups,
-                        inputs.light_archs,
-                        game,
-                        engine,
-                        reports,
-                        rand,
-                    );
-                }
-            }
-        }
-        out.push(ship);
+        });
     }
     out
-}
-
-impl RoomShip {
-    /// `FObjectShip::RebuildModel` after the model's load: the player's
-    /// destroyed collision groups taken from it
-    /// (`GfShipApplyCollisionDamage`), the model placed on the pad, its
-    /// hardpoints taken (`Visuals.Populate`) and, with the `ship_loadouts`
-    /// slider, the ship's list attached and its flashlights added. The
-    /// damage meshes are the model's children and go with it.
-    #[allow(clippy::too_many_arguments)]
-    fn fit_player_model(
-        &mut self,
-        groups: &[game_sim::protocol::records::CollisionGroup],
-        light_archs: Option<&crate::equip_light::LightArchDb>,
-        game: &GameData,
-        engine: &mut (dyn InstanceEngine + '_),
-        reports: &mut Reports,
-        rand: &mut neuron_core::rng::CrtRand,
-    ) {
-        let Some(instance) = self.object.instance() else {
-            return;
-        };
-        let damage = crate::ship_damage::ShipDamage::of(game, self.archetype, groups);
-        if !damage.is_empty()
-            && let Some(scene) = engine.scene_handle()
-        {
-            crate::ship_damage::apply_collision_damage(
-                &scene,
-                Some(instance),
-                &damage,
-                |mesh, materials| {
-                    let loaded = engine.load_instance(mesh, None, materials, None, reports);
-                    (loaded.instance, None::<()>)
-                },
-            );
-        }
-        place_on_mount(engine, instance, &self.frame);
-        self.equipment.populate(engine, instance);
-        if game.rtc_slider.is_enabled(b"ship_loadouts", reports) {
-            self.equipment
-                .attach_all(&self.loadout, game, engine, reports);
-            self.equipment.add_flash_lights(&self.loadout, game, rand);
-            if let Some(archs) = light_archs {
-                self.equipment.make_flash_lights(archs);
-            }
-        }
-    }
-
-    /// `FObjectShip::RebuildModel`: the loadout's models and the ship's
-    /// destroyed, the archetype's model loaded and fitted as at first
-    /// ([`Self::fit_player_model`]). The room object's flags stay; the old
-    /// model's material entries are released, where the reference keeps
-    /// them until the ship goes. The engine's flames and sounds are the
-    /// caller's to drop first.
-    #[allow(clippy::too_many_arguments)]
-    pub fn rebuild_model(
-        &mut self,
-        groups: &[game_sim::protocol::records::CollisionGroup],
-        light_archs: Option<&crate::equip_light::LightArchDb>,
-        game: &GameData,
-        engine: &mut (dyn InstanceEngine + '_),
-        reports: &mut Reports,
-        rand: &mut neuron_core::rng::CrtRand,
-    ) {
-        self.equipment.clear(engine);
-        if let Some(instance) = self.object.instance() {
-            engine.destroy_instance(instance);
-        }
-        for entry in self.object.entries.drain(..).flatten() {
-            engine.release_material_entry(entry);
-        }
-        let new = load_ship_model(self.archetype, b"", game, Some(&mut *engine), reports);
-        let object = &mut self.object;
-        object.id = new.id;
-        object.found = new.found;
-        object.mesh = new.mesh;
-        object.materials = new.materials;
-        object.loaded = new.loaded;
-        object.entries = new.entries;
-        if object.instance().is_some() {
-            object.env_map = new.env_map;
-        }
-        self.fit_player_model(groups, light_archs, game, engine, reports, rand);
-    }
-
-    /// `FObjectShip::MountEquipment`: the item's model on its hardpoint,
-    /// unless the item went into the cargo bay or was folded into another
-    /// (`combined`). The ship's own list does not take it.
-    pub fn mount_equipment(
-        &mut self,
-        combined: bool,
-        arch_id: u32,
-        hardpoint: &[u8],
-        game: &GameData,
-        engine: &mut (dyn InstanceEngine + '_),
-        reports: &mut Reports,
-    ) {
-        if let Some(index) = self.equipment_hardpoint(hardpoint, 0x275)
-            && !combined
-            && game.archetypes.equipment.contains_key(&arch_id)
-        {
-            self.equipment.attach(index, arch_id, game, engine, reports);
-        }
-    }
-
-    /// `FObjectShip::UnmountEquipment`: the hardpoint's model destroyed
-    /// when the item left the player's list (`erased`).
-    pub fn unmount_equipment(
-        &mut self,
-        erased: bool,
-        hardpoint: &[u8],
-        engine: &mut (dyn InstanceEngine + '_),
-    ) {
-        if let Some(index) = self.equipment_hardpoint(hardpoint, 0x295)
-            && erased
-        {
-            self.equipment.detach(index, engine);
-        }
-    }
-
-    /// The model's hardpoint of an item: none for the cargo bay, nor for
-    /// one the model lacks, which is reported.
-    fn equipment_hardpoint(&self, hardpoint: &[u8], line: u32) -> Option<usize> {
-        use crate::receiver::player_equipment::{hardpoint_name, same_hardpoint};
-        if same_hardpoint(hardpoint, b"") {
-            return None;
-        }
-        let name = hardpoint_name(hardpoint);
-        let index = self.equipment.summary.find_name(name);
-        if index.is_none() {
-            diag::dump(
-                DumpFlags::ERROR,
-                &format!(
-                    "Client\\Gf\\ObjectShip.cpp({line}) : *** ERROR: missing hardpoint ({})",
-                    String::from_utf8_lossy(name)
-                ),
-            );
-        }
-        index
-    }
 }
 
 /// `MiscUtilLoadEngineInstance` on a ship archetype's model, as the ship
@@ -1336,8 +1083,6 @@ fn load_ship_model(
         scripts: ScriptSet::default(),
         entries,
         ambient_source: None,
-        loadout: EquipVisuals::default(),
-        loadout_loads: Vec::new(),
     }
 }
 
@@ -1386,7 +1131,7 @@ pub fn create(
     reports: &mut Reports,
     rand: &mut neuron_core::rng::CrtRand,
 ) -> RoomRuntime {
-    let props = props(room, base_id, inputs, engine.as_deref_mut(), reports, rand);
+    let props = props(room, base_id, inputs.game, engine.as_deref_mut(), reports);
     // The last main prop's instance (`RoomControlLoadProps`).
     let main_instance = props
         .iter()
@@ -1624,10 +1369,6 @@ impl RoomRuntime {
         }
         let ships = self.ships.iter_mut().map(|s| &mut s.object);
         for prop in self.props.iter_mut().chain(ships) {
-            // `~FObjectProp`: the attached equipment's models first.
-            for model in prop.loadout.instances.drain(..).flatten() {
-                engine.destroy_instance(model);
-            }
             if let Some(instance) = prop.instance() {
                 engine.destroy_instance(instance);
             }
@@ -1835,7 +1576,6 @@ mod tests {
             market: None,
             player_ship_archetype: 5,
             player_equipment: &[],
-            player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
         };
@@ -1907,7 +1647,6 @@ mod tests {
             market: None,
             player_ship_archetype: 0,
             player_equipment: &[],
-            player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
         };

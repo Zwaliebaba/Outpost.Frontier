@@ -288,8 +288,6 @@ pub struct FrameReport {
     pub room_lit_objects: usize,
     /// Room objects drawn with their blob shadow ([`RoomObjectDraw::shadow`]).
     pub room_shadows: usize,
-    /// The room's characters' shadows drawn (`DrawFixedShadows`).
-    pub room_character_shadows: usize,
     /// The room's flashlights whose flares were drawn.
     pub room_flares: usize,
     /// The room objects' own flashlights drawn in the translucent pass
@@ -390,9 +388,6 @@ fn room_batcher_end<B: Backend + 'static>(
                     registry.link(pipe, *key);
                 }
                 MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
-                if lighting.unlit {
-                    MaterialServices::set_render_state(stack, RS_LIGHTING, 0);
-                }
             }
         };
     let _ = services
@@ -1015,11 +1010,7 @@ impl<B: Backend + 'static> Engine<B> {
                             .enumerate()
                             .filter(|(_, c)| {
                                 c.lods.is_some()
-                                    && !self
-                                        .deform_host
-                                        .borrow()
-                                        .ui_bodies
-                                        .contains(&c.body.index())
+                                    && !self.deform_host.ui_bodies.contains(&c.body.index())
                             })
                             .map(|(j, c)| (c.layer, c.order, RoomEntry::Character(j))),
                     )
@@ -1041,20 +1032,9 @@ impl<B: Backend + 'static> Engine<B> {
                     let i = match entry {
                         RoomEntry::Object(i) => i,
                         RoomEntry::Character(j) => {
-                            // The fixed shadow (`RoomControlDrawShadow`),
                             // `RoomControlLightObject`, then the body's
                             // `Draw`.
                             let c = &characters[j];
-                            if let (Some((root, height)), Some(appearance)) =
-                                (c.shadow, self.appearance.as_mut())
-                            {
-                                let shadow = crate::render::appearance::shadow::ShadowInstance {
-                                    instance: root.index() as usize,
-                                    radius: height,
-                                };
-                                appearance.draw_fixed_shadows(&mut services, camera, &[shadow]);
-                                report.room_character_shadows += 1;
-                            }
                             if let Some(lighting) = &c.lighting {
                                 services.set_render_state(RS_FOGENABLE, u32::from(c.fog));
                                 let pipe = &mut services.stack.shading.device.lights;
@@ -1064,9 +1044,6 @@ impl<B: Backend + 'static> Engine<B> {
                                     self.lights.link(pipe, *key);
                                 }
                                 services.set_render_state(RS_AMBIENT, lighting.ambient);
-                                if lighting.unlit {
-                                    services.set_render_state(RS_LIGHTING, 0);
-                                }
                                 report.room_lit_characters += 1;
                             }
                             let mut deformables = self.deformables.borrow_mut();
@@ -1080,7 +1057,7 @@ impl<B: Backend + 'static> Engine<B> {
                                     services.stack,
                                     Some(&mut *services.manager),
                                     None,
-                                    &mut *self.deform_host.borrow_mut(),
+                                    &mut self.deform_host,
                                 );
                                 report.deformables += 1;
                                 if rank >= 3 {
@@ -1118,9 +1095,6 @@ impl<B: Backend + 'static> Engine<B> {
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
-                        if lighting.unlit {
-                            services.set_render_state(RS_LIGHTING, 0);
-                        }
                         if !lighting.lights.is_empty() {
                             report.room_lit_objects += 1;
                         }
@@ -1270,7 +1244,7 @@ impl<B: Backend + 'static> Engine<B> {
                 continue;
             };
             // A body an interface control draws is left to it.
-            if listed.is_some() || self.deform_host.borrow().ui_bodies.contains(&index) {
+            if listed.is_some() || self.deform_host.ui_bodies.contains(&index) {
                 continue;
             }
             let RenderSide { stack, manager } = &mut *side;
@@ -1283,7 +1257,7 @@ impl<B: Backend + 'static> Engine<B> {
                 stack,
                 Some(manager),
                 None,
-                &mut *self.deform_host.borrow_mut(),
+                &mut self.deform_host,
             );
             report.deformables += 1;
             if rank >= 3 {
@@ -1296,8 +1270,7 @@ impl<B: Backend + 'static> Engine<B> {
         }
         drop(deformables);
         drop(side);
-        // The engine's own effects, then the room's (`RoomControlDraw`'s
-        // effects pass, in the order `set_room_effects` gave). In a frame whose owner draws its scene's
+        // The engine's own effects. In a frame whose owner draws its scene's
         // effects (the space state) every effect is the walk's, as every
         // space effect goes through `SpaceEffectsDrawFrame`'s buckets: one
         // the engine made is counted in the report and neither stepped nor
@@ -1308,15 +1281,9 @@ impl<B: Backend + 'static> Engine<B> {
             .flatten()
             .filter(|live| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
             .count();
-        let script_owned = self
-            .effects
-            .iter()
-            .flatten()
-            .filter(|live| live.owner == FxOwner::Script)
-            .count();
         if scene.is_some() {
             report.unowned_effects = engine_owned;
-        } else if (engine_owned > script_owned || !self.room_effects.is_empty())
+        } else if engine_owned > 0
             // After the room pass, `RoomControlDraw`'s effects pass keeps
             // the `ZFUNC` the room left; otherwise `SpaceEffectsDrawFrame`'s
             // `LESSEQUAL`.
@@ -1332,29 +1299,7 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             for live in self.effects.iter_mut().flatten() {
-                if live.owner != FxOwner::Engine {
-                    continue;
-                }
-                self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
-                live.effect.draw(&mut self.particles, camera, &mut services);
-                report.effects += 1;
-            }
-            // `FLightsCameraParticles::Draw`: no draw without bounds
-            // (`Slot15`) or with them outside the view
-            // (`MiscUtilSphereInView`).
-            for id in &self.room_effects {
-                let Some(live) = self.effects.get_mut(id.0).and_then(Option::as_mut) else {
-                    continue;
-                };
-                let mut sphere = [0.0; 4];
-                if !live.effect.bounds(&self.particles, &mut sphere) {
-                    continue;
-                }
-                let centre = crate::render::deformable::math::transform_xform12(
-                    &camera.view_transform(),
-                    &[sphere[0], sphere[1], sphere[2]],
-                );
-                if camera.classify_sphere(centre, sphere[3]) < 3 {
+                if !matches!(live.owner, FxOwner::Engine | FxOwner::Script) {
                     continue;
                 }
                 self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
@@ -1399,7 +1344,6 @@ impl<B: Backend + 'static> Engine<B> {
         if let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) {
             let RenderSide { stack, manager } = &mut *side;
             let camera = ui.camera;
-            let mut deform_host = self.deform_host.borrow_mut();
             let mut host = UiHost::new(
                 stack,
                 manager,
@@ -1415,7 +1359,7 @@ impl<B: Backend + 'static> Engine<B> {
                     deform: Some(super::ui_host::UiDeform {
                         deformables: &self.deformables,
                         module: &mut self.deform,
-                        host: &mut deform_host,
+                        host: &mut self.deform_host,
                     }),
                 },
             );
@@ -2703,7 +2647,6 @@ mod field_fan_tests {
                     start: 0.0,
                     end: 1000.0,
                 }),
-                unlit: false,
             }),
             ..field.clone()
         };

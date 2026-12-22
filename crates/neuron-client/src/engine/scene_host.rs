@@ -362,10 +362,6 @@ pub type SharedAnimation = Rc<RefCell<Animation>>;
 /// walks the mixer.
 pub type SharedDeformables = Rc<RefCell<Vec<Option<DeformInstance>>>>;
 
-/// The deformables' host as the engine shares it with the body calls
-/// ([`super::bodies::EngineBodies`]).
-pub type SharedDeformHost = Rc<RefCell<SceneDeformHost>>;
-
 /// The key `Deformable2` holds for a typed channel (the reference's
 /// channel pointer): the channel's id plus one, so that 0 stays "none"
 /// (`FindObject`'s miss) and -1 a failure.

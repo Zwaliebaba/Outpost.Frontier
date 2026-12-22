@@ -17,34 +17,12 @@ use game_sim::protocol::records::EquipRecord;
 
 use super::PlayerState;
 
-/// A call on the Gf ship (`GfObjectShip()`, the player's ship on a base's
-/// pad) made while the ship stands ([`PlayerState::gf_ship`]).
-#[derive(Clone, Debug, PartialEq)]
-pub enum GfShipCall {
-    /// `RebuildModel`, after `SetEquipment(equipment)` and
-    /// `SetShipArchetype(ship)` where they are given.
-    Rebuild {
-        ship: Option<u32>,
-        equipment: Option<Vec<EquipRecord>>,
-    },
-    /// `MountEquipment(bCombined, ArchId, _, Hardpoint, _, _)`.
-    Mount {
-        combined: bool,
-        arch_id: u32,
-        hardpoint: Vec<u8>,
-    },
-    /// `UnmountEquipment(RemoveResult, _, _, Hardpoint, _)`: `erased` for
-    /// a result of 0.
-    Unmount { erased: bool, hardpoint: Vec<u8> },
-}
-
 /// The cargo bay's hardpoint (`StringCache::cargo_bay`).
 const CARGO_BAY: &[u8] = b"BAY";
 
 /// The record's hardpoint name without its terminator; the cargo bay for
 /// an empty one.
-#[must_use]
-pub fn hardpoint_name(hardpoint: &[u8]) -> &[u8] {
+fn hardpoint_name(hardpoint: &[u8]) -> &[u8] {
     let name = hardpoint.strip_suffix(&[0]).unwrap_or(hardpoint);
     if name.is_empty() { CARGO_BAY } else { name }
 }
@@ -113,14 +91,6 @@ fn remove_item(items: &mut Vec<EquipRecord>, id: u16, count: i32) -> i32 {
 }
 
 impl PlayerState {
-    /// The call kept for the Gf ship while it stands
-    /// (`GfObjectShip() != nullptr`).
-    pub fn tell_gf_ship(&mut self, call: GfShipCall) {
-        if let Some(calls) = &mut self.gf_ship {
-            calls.push(call);
-        }
-    }
-
     /// `SyncPlayerEquipDescListbaseline`: the list replaced.
     pub fn sync_equipment(&mut self, items: Vec<EquipRecord>) {
         self.equipment = items;
@@ -130,25 +100,18 @@ impl PlayerState {
     /// `AddPlayerEquipbaseline(_, desc)`: the item added, folded into the
     /// first of its archetype when `combinable(arch)`
     /// (`arch_is_combinable`). Returns `add_equipment_item`'s answer (1
-    /// folded, 0 appended), which the Gf ship's `MountEquipment` takes too.
+    /// folded, 0 appended), which the C++ hands to the Gf ship's
+    /// `MountEquipment` (no Gf ship in the port's bases, D1708).
     pub fn add_equipment(&mut self, desc: &EquipRecord, combinable: &dyn Fn(u32) -> bool) -> i32 {
         self.equip_generation = self.equip_generation.wrapping_add(1);
-        let added = add_item(&mut self.equipment, desc, combinable(desc.arch_id));
-        self.tell_gf_ship(GfShipCall::Mount {
-            combined: added != 0,
-            arch_id: desc.arch_id,
-            hardpoint: desc.hardpoint.clone(),
-        });
-        added
+        add_item(&mut self.equipment, desc, combinable(desc.arch_id))
     }
 
     /// `ModifyPlayerEquipbaseline(id, hardpoint, count, health, equipped)`:
     /// false for no item with the id. On the same hardpoint the item takes
     /// the new values where it is; on another it is removed whole and a
     /// copy with the new values added back (folded when its archetype is
-    /// combinable), at the list's end; the Gf ship then unmounts and mounts
-    /// it, both on the new hardpoint, which the copy handed to the unmount
-    /// already carries.
+    /// combinable), at the list's end.
     pub fn modify_equipment(
         &mut self,
         id: u16,
@@ -170,37 +133,23 @@ impl PlayerState {
             return true;
         }
         let mut moved = item.clone();
-        let removed = remove_item(&mut self.equipment, id, -1);
+        remove_item(&mut self.equipment, id, -1);
         moved.hardpoint = hardpoint.to_vec();
         moved.count = count;
         moved.health = health;
         moved.equipped = equipped;
-        let added = add_item(&mut self.equipment, &moved, combinable(moved.arch_id));
-        self.tell_gf_ship(GfShipCall::Unmount {
-            erased: removed == 0,
-            hardpoint: moved.hardpoint.clone(),
-        });
-        self.tell_gf_ship(GfShipCall::Mount {
-            combined: added != 0,
-            arch_id: moved.arch_id,
-            hardpoint: moved.hardpoint,
-        });
+        add_item(&mut self.equipment, &moved, combinable(moved.arch_id));
         true
     }
 
     /// `RemovePlayerEquipbaseline(_, id, count)`: false for no item with
     /// the id; else `count` of it taken (-1 the whole item).
     pub fn remove_equipment(&mut self, id: u16, count: i32) -> bool {
-        let Some(item) = self.equipment.iter().find(|i| i.id == id) else {
+        if !self.equipment.iter().any(|i| i.id == id) {
             return false;
-        };
-        let hardpoint = item.hardpoint.clone();
+        }
         self.equip_generation = self.equip_generation.wrapping_add(1);
-        let removed = remove_item(&mut self.equipment, id, count);
-        self.tell_gf_ship(GfShipCall::Unmount {
-            erased: removed == 0,
-            hardpoint,
-        });
+        remove_item(&mut self.equipment, id, count);
         true
     }
 }
@@ -269,43 +218,6 @@ mod tests {
         assert_eq!(p.equipment.iter().map(|i| i.id).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(p.equipment[1].hardpoint, b"");
         assert_eq!(p.equip_generation, 3);
-    }
-
-    /// The Gf ship is told of each mount and unmount while it stands, as
-    /// `MountEquipment` and `UnmountEquipment` take them: a moved item is
-    /// unmounted from the hardpoint it goes to.
-    #[test]
-    fn the_gf_ship_is_told_of_mounts_and_unmounts() {
-        use GfShipCall::{Mount, Unmount};
-        let mut p = PlayerState::default();
-        p.add_equipment(&record(1, 7, b"HpWeapon01\0", 1, 1.0), &none);
-        assert_eq!(p.gf_ship, None, "no ship stands");
-        p.gf_ship = Some(Vec::new());
-        p.add_equipment(&record(2, 8, b"HpWeapon02\0", 2, 1.0), &none);
-        p.modify_equipment(1, b"HPWEAPON01\0", 1, 0.5, 1, &none);
-        p.modify_equipment(1, b"HpWeapon03\0", 1, 0.5, 1, &none);
-        p.remove_equipment(2, 1);
-        p.remove_equipment(2, 1);
-        p.remove_equipment(9, 1);
-        let mount = |arch_id, h: &[u8]| Mount {
-            combined: false,
-            arch_id,
-            hardpoint: h.to_vec(),
-        };
-        let unmount = |erased, h: &[u8]| Unmount {
-            erased,
-            hardpoint: h.to_vec(),
-        };
-        assert_eq!(
-            p.gf_ship.expect("the ship stands"),
-            [
-                mount(8, b"HpWeapon02\0"),
-                unmount(true, b"HpWeapon03\0"),
-                mount(7, b"HpWeapon03\0"),
-                unmount(false, b"HpWeapon02\0"),
-                unmount(true, b"HpWeapon02\0"),
-            ]
-        );
     }
 
     #[test]

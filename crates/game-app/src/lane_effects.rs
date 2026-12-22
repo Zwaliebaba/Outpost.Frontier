@@ -5,10 +5,12 @@
 //! the effects are not at hand (the server's deliveries, the detach tick),
 //! so it keeps its calls ([`LaneEffect`]) and the space frame makes them
 //! here, in order, after the detach tick. The companions the reference
-//! keeps on the ship (`+0x164`, and the player's tunnel, `+0x174`) and on
-//! the node (`+0x30`) are kept here; whether they are alive is handed back
-//! to the runtime at the start of the next space frame
-//! ([`LaneEffects::note_alive`]).
+//! keeps on the ship (`+0x164`) and on the node (`+0x30`) are kept here;
+//! whether they are alive is handed back to the runtime at the start of
+//! the next space frame ([`LaneEffects::note_alive`]).
+//!
+//! Not made: the player's tunnel (`tl_player_travel` on the tunnel
+//! factory, `ParticleTunnelCreate`), which is not ported (D1726).
 
 use std::collections::BTreeMap;
 
@@ -18,9 +20,7 @@ use neuron_core::math::{Matrix, Transform, Vector};
 use crate::audio::SoundSources;
 use crate::camera_particles::CameraFlashes;
 use crate::effect_arch::EffectArchDb;
-use crate::effect_spawn::{
-    Companion, EffectFactory, Placement, SpawnOptions, create_one_shot, create_one_shot_with,
-};
+use crate::effect_spawn::{Companion, Placement, SpawnOptions, create_one_shot};
 use crate::fx_host::FxHost;
 use crate::objects::{ClientObjects, GameobjKey};
 use crate::space_effects::{ObjectEffects, SpaceEffects};
@@ -46,13 +46,12 @@ pub struct LaneFxCx<'a> {
     pub camera: Option<(u32, Vector)>,
 }
 
-/// The lanes' companions: each ship's lane effect, each node's ring
-/// effect and the player's tunnel.
+/// The lanes' companions: each ship's lane effect and each node's ring
+/// effect.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaneEffects {
     lanes: BTreeMap<GameobjKey, Companion>,
     rings: BTreeMap<usize, Companion>,
-    tunnel: Option<Companion>,
 }
 
 impl LaneEffects {
@@ -84,32 +83,10 @@ impl LaneEffects {
                         old.clear(cx.effects, cx.fx);
                     }
                 }
-                LaneEffect::PlayerTravel {
-                    ship,
-                    effect,
-                    local,
-                } => {
-                    let made = one_shot_on(
-                        cx,
-                        EffectFactory::Tunnel,
-                        ship,
-                        effect,
-                        Some(-1),
-                        local,
-                        true,
-                    );
-                    if let Some(made) = made
-                        && let Some(mut old) = self.tunnel.replace(made)
-                    {
-                        old.clear(cx.effects, cx.fx);
-                    }
-                }
+                LaneEffect::PlayerTravel { .. } => {}
                 LaneEffect::World { effect, at } => world_one_shot(cx, effect, at),
                 LaneEffect::Camera { ship, effect } => camera_one_shot(cx, ship, effect),
-                LaneEffect::ShipOff { ship, tunnel } => {
-                    if tunnel && let Some(mut tunnel) = self.tunnel.take() {
-                        stop_and_clear(cx, &mut tunnel);
-                    }
+                LaneEffect::ShipOff { ship, .. } => {
                     if let Some(mut lane) = self.lanes.remove(&ship) {
                         ship_off(cx, ship, &mut lane);
                     }
@@ -154,28 +131,13 @@ fn on_object(
     local: Transform,
     want: bool,
 ) -> Option<Companion> {
-    one_shot_on(cx, EffectFactory::Standard, key, effect, None, local, want)
-}
-
-/// `CliCreateEffectOneShotOn` with `factory` for the object, at
-/// `engine_index` or else the object's own.
-fn one_shot_on(
-    cx: &mut LaneFxCx<'_>,
-    factory: EffectFactory,
-    key: GameobjKey,
-    effect: u32,
-    engine_index: Option<i32>,
-    local: Transform,
-    want: bool,
-) -> Option<Companion> {
     let arch = cx.db.find(effect)?;
     let h = cx.objects.get(key)?.handle?;
-    let engine_index = engine_index.unwrap_or_else(|| {
-        cx.world
-            .get(h)
-            .and_then(|o| o.engine.instance)
-            .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1))
-    });
+    let engine_index = cx
+        .world
+        .get(h)
+        .and_then(|o| o.engine.instance)
+        .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
     let host = ObjectEffects {
         objects: cx.objects,
         view: cx.world,
@@ -186,8 +148,7 @@ fn one_shot_on(
     let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
     cx.effects
         .with_object_list(watch, |effects, list| {
-            create_one_shot_with(
-                factory,
+            create_one_shot(
                 effects,
                 db,
                 arch,
@@ -392,96 +353,5 @@ mod tests {
                 .is_none_or(|p| p.base.flags & 2 != 0),
             "the ring's effect is killed"
         );
-        // The player's tunnel: the tunnel factory's particle, without an
-        // instance, until the ship's effects go off with it.
-        let local = Transform::new(Matrix::IDENTITY, Vector::new(1.0, 2.0, 3.0));
-        lane_fx.play(
-            vec![LaneEffect::PlayerTravel {
-                ship: s,
-                effect,
-                local,
-            }],
-            &mut cx,
-        );
-        let id = lane_fx
-            .tunnel
-            .as_ref()
-            .and_then(|t| t.particle)
-            .expect("the tunnel's particle");
-        let tunnel = cx.effects.particles.get(id).expect("in the set");
-        assert_eq!(
-            (tunnel.base.watch, tunnel.base.local),
-            (Some(s.watch()), local)
-        );
-        let off = |tunnel| vec![LaneEffect::ShipOff { ship: s, tunnel }];
-        lane_fx.play(off(false), &mut cx);
-        assert!(lane_fx.tunnel.is_some(), "another ship's exit leaves it");
-        lane_fx.play(off(true), &mut cx);
-        assert!(lane_fx.tunnel.is_none());
-        assert!(
-            cx.effects
-                .particles
-                .get(id)
-                .is_none_or(|p| p.base.flags & 2 != 0),
-            "the tunnel is stopped"
-        );
-    }
-
-    /// The tunnel's sound has no place (`CreateClientSoundSource`), where
-    /// the other lane effects' are positioned.
-    #[test]
-    fn the_tunnels_sound_has_no_place() {
-        use crate::effect_spawn::{EffectFactory, Placement, create_one_shot_with};
-        let text =
-            b"[Effect]\nnickname = wind\neffect_type = EFT_WEAPON_PROJ\nsnd_effect = tl_wind_int\n";
-        let mut reader = neuron_core::ini::IniReader::new();
-        assert!(reader.open_memory(text));
-        let mut db = EffectArchDb::default();
-        db.read(
-            &mut reader,
-            &|_| true,
-            &mut game_sim::data::string_cache::StringCache::new(),
-        );
-        let arch = db.effects.values().next().expect("the effect").clone();
-        let world = world();
-        let objects = ClientObjects::default();
-        let host = ObjectEffects {
-            objects: &objects,
-            view: &world,
-            lod: None,
-            fields: None,
-        };
-        let calls = |factory| {
-            let mut fx = crate::fx_host::Hosts {
-                particles: neuron_client::render::effects::host::NoParticles,
-                sounds: crate::fx_host::RecordingSounds {
-                    known: arch.snd_effect.into_iter().collect(),
-                    ..Default::default()
-                },
-            };
-            let made = create_one_shot_with(
-                factory,
-                &mut SpaceEffects::default(),
-                &db,
-                &arch,
-                Placement::Attached {
-                    owner: None,
-                    engine_index: -1,
-                    local: Transform::IDENTITY,
-                },
-                None,
-                SpawnOptions {
-                    effects: true,
-                    particles: true,
-                },
-                true,
-                &host,
-                &mut fx,
-            );
-            assert!(made.flatten().is_some_and(|c| c.sound.is_some()));
-            fx.sounds.calls.iter().any(|c| c.starts_with("2d "))
-        };
-        assert!(calls(EffectFactory::Tunnel));
-        assert!(!calls(EffectFactory::Standard));
     }
 }

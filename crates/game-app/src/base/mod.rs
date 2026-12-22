@@ -2,7 +2,6 @@
 //! hosts and characters, and the navigation bar.
 
 pub mod base_walk;
-pub mod body_calls;
 pub mod character_info;
 pub mod character_object;
 pub mod equip_visuals;

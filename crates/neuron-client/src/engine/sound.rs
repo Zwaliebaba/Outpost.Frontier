@@ -562,7 +562,7 @@ impl<B: Backend + 'static> Engine<B> {
             material_cache: &mut self.material_cache,
             room_scene: &self.room_scene,
             deform: &mut self.deform,
-            deform_host: &self.deform_host,
+            deform_host: &mut self.deform_host,
             deformables: &self.deformables,
             flashlight_textures: &mut self.flashlight_textures,
         };

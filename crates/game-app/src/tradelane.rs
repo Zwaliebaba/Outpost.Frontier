@@ -323,18 +323,6 @@ pub struct TradeLanes {
     pub arrival_text: Option<u32>,
 }
 
-/// The player's tunnel at its start (`TlOneshot14750`): turned as the
-/// ring, its third column negated on side 0, at the ship.
-fn tunnel_pose(ring: Transform, side: bool, ship: Vector) -> Transform {
-    let mut rotation = ring.rotation;
-    if !side {
-        for row in &mut rotation.m {
-            row[2] = -row[2];
-        }
-    }
-    Transform::new(rotation, ship)
-}
-
 /// An effect call of the lanes, which the space frame makes with its
 /// effects ([`crate::lane_effects`]; the lane code runs where the effects
 /// are not at hand, in the server's deliveries and the detach tick).
@@ -347,14 +335,8 @@ pub enum LaneEffect {
     /// `tl_ship_travel` likewise, into the ship's lane companion (`+0x164`).
     ShipTravel { ship: GameobjKey, effect: u32 },
     /// `tl_player_travel` on the tunnel factory into the player's tunnel
-    /// companion (`+0x174`), without an engine index at `local`: turned as
-    /// the ring, its third column negated against the lane's direction, at
-    /// the ship.
-    PlayerTravel {
-        ship: GameobjKey,
-        effect: u32,
-        local: Transform,
-    },
+    /// companion (`+0x174`): the tunnel particle is not ported (D1726).
+    PlayerTravel { ship: GameobjKey, effect: u32 },
     /// `CliCreateEffectWorldOneShotOn` with the standard factory at a
     /// world point, zero velocity: the ship splash.
     World { effect: u32, at: Vector },
@@ -711,19 +693,10 @@ impl TradeLanes {
         self.lane(ship).flags_184 |= F184_TRAVEL;
         if player {
             let effect = c.player_travel;
-            let ring = self
-                .watched(view, r)
-                .map_or(Transform::IDENTITY, |ring| view.transform(ring));
-            let side = self.flags_184(ship) & F184_SIDE_KEY != 0;
-            let local = tunnel_pose(ring, side, view.position(ship));
             let made = self.effect(
                 "tl_player_travel",
                 effect,
-                LaneEffect::PlayerTravel {
-                    ship,
-                    effect,
-                    local,
-                },
+                LaneEffect::PlayerTravel { ship, effect },
             );
             self.lane(ship).tunnel_effect = made;
         } else {
