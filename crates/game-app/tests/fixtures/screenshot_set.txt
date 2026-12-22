@@ -28,6 +28,8 @@ main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  D2036
+# The cockpit in the first-person view (D2046), at the owner's options.
+first-person  port-fp1   fp1   first-person  D2046
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
 # decloaking (their fade is the cloak's draw, D1437 removed).

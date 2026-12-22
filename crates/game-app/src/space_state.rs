@@ -1557,6 +1557,7 @@ pub fn update_scene<T>(
         .cameras
         .active_camera_mut()
         .map(|c| c.camera.view_transform());
+    let cockpit_inputs = cockpit_inputs(app, link, world, in_tunnel.is_some());
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -1579,6 +1580,11 @@ pub fn update_scene<T>(
     let first_person = frame.first_person;
     let camera = frame.camera;
     app.scene.update(models, &frame);
+    app.effects.first_person = cockpit_inputs.map(|inputs| {
+        app.scene
+            .cockpit
+            .draw(models, &mut app.scene.lights, &frame, &inputs)
+    });
     // `FClientDebrisGameobj::Slot17c`'s flag: the pieces the pick saw out
     // of view or past their `LodPick` end once they lived their minimum.
     for key in &app.scene.debris_out_of_view {
@@ -1614,6 +1620,41 @@ pub fn update_scene<T>(
         None => next_clear_color(app),
     };
     end_draw_pass(app);
+}
+
+/// What the first-person view's cockpit pass reads this frame; `None` from
+/// another camera, or without an object watched (the draw returns at once).
+fn cockpit_inputs<T>(
+    app: &SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    in_tunnel: bool,
+) -> Option<crate::cockpit_pass::CockpitInputs> {
+    let camera = app.cameras.active_camera()?;
+    if app.cameras.active() != Some(SpaceCameraMode::FirstPerson)
+        || camera.watched.and_then(|h| world.get(h)).is_none()
+    {
+        return None;
+    }
+    let player = link.receiver.player.character_id;
+    let ship = link
+        .receiver
+        .objects
+        .find(player, 1)
+        .and_then(|(_, o)| o.handle)
+        .and_then(|h| world.get(h))
+        .map(|o| o.engine.position);
+    Some(crate::cockpit_pass::CockpitInputs {
+        pose: neuron_core::math::Transform::new(
+            app.first_person.mesh_orientation,
+            app.first_person.mesh_position,
+        ),
+        option: app.cockpit_option,
+        effect_perf_one_minus: 1.0 - f64::from(app.effects.walk.generic_effect_perf),
+        ship,
+        tunnel: in_tunnel.then(|| link.receiver.jumps.player_tunnel_ambient(player)),
+        base_ambient: app.scene.base_ambient(),
+    })
 }
 
 /// The end of `SpaceObjDrawPass`, on the jump arm as on the scene's: the
