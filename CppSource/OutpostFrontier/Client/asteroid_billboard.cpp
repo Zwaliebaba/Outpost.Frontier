@@ -9,8 +9,6 @@
 
 #include "engine_light.h"
 #include "game_options.h"
-#include "oracle_json.h" // Oracle instrumentation (D1724)
-#include "oracle_mode.h" // Oracle instrumentation (D1724)
 #include "part_cache.h"
 #include "space_camera.h"
 #include "space_scene_obj_draw.h"
@@ -715,54 +713,6 @@ void BillboardEmitRock(FAsteroidBillboardBlock* /*Bb*/, FAsteroidBillboardRock* 
     Batch.Vertex(Apex[0], Apex[1], Apex[2]);
 }
 
-namespace
-{
-    // Oracle instrumentation (D1724): the "bblight" record of a block as its rocks are
-    // drawn -- the zone, LIGHTING, the five colours, and the fog the field's ambient pass
-    // left set (null without one). It reads the pipeline's states and changes none.
-    void OracleWriteBillboardLight(FAsteroidBillboardBlock const* Bb, float const* Center,
-                                   float const* Corner0, float const* Corner1,
-                                   float const* Corner2, float const* Corner3)
-    {
-        if (!OracleModeActive())
-            return;
-        IRenderPipeline* const Pipe = NeuronRuntime::Pipeline;
-        FOracleJson J;
-        J.Uint("frame", OracleFrameNumber());
-        J.Str("rec", "bblight");
-        J.Uint("zone", Bb->ZoneRef != nullptr ? Bb->ZoneRef->GetId() : 0u);
-        J.Bool("lit", GetGameOption(kGameOptLighting) != 0);
-        J.FloatArray("center", Center, 3);
-        J.FloatArray("corner0", Corner0, 3);
-        J.FloatArray("corner1", Corner1, 3);
-        J.FloatArray("corner2", Corner2, 3);
-        J.FloatArray("corner3", Corner3, 3);
-        int Enabled = 0;
-        Pipe->GetRenderState(D3DRS_FOGENABLE, &Enabled);
-        if (Enabled != 0)
-        {
-            int Color = 0;
-            int Start = 0;
-            int End = 0;
-            Pipe->GetRenderState(D3DRS_FOGCOLOR, &Color);
-            Pipe->GetRenderState(D3DRS_FOGSTART, &Start);
-            Pipe->GetRenderState(D3DRS_FOGEND, &End);
-            float Range[2];
-            memcpy(&Range[0], &Start, sizeof(float));
-            memcpy(&Range[1], &End, sizeof(float));
-            J.BeginObject("fog");
-            J.Uint("color", static_cast<unsigned>(Color));
-            J.FloatArray("range", Range, 2);
-            J.EndObject();
-        }
-        else
-        {
-            J.Null("fog");
-        }
-        OracleSceneRecord(J.Finish());
-    }
-} // namespace
-
 void BillboardDraw(FAsteroidBillboardBlock* Bb, FSpaceCamera* Camera,
                    Exclusion::AsteroidExclusionZoneMgr* Excl, int ExcludeType)
 {
@@ -846,7 +796,6 @@ void BillboardDraw(FAsteroidBillboardBlock* Bb, FSpaceCamera* Camera,
     // no shape, nothing drawn and no state touched.
     if (Bb->Shape == nullptr)
         return;
-    OracleWriteBillboardLight(Bb, CenterColor, Corner0, Corner1, Corner2, Corner3); // Oracle (D1724)
 
     // RadiusSq = Float00^2, the fade band Float2C: 1 / Fade^2 and
     // RadiusSq - Fade^2, all doubles. The camera byte +0xbc re-scatters every rock.

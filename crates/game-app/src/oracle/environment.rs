@@ -698,42 +698,6 @@ pub fn billboard_draw_line(
     j.finish()
 }
 
-/// The `bblight` record (D1724) `BillboardDraw` writes as a block's rocks
-/// are drawn: its zone, `LIGHTING`, the five colours and the fog its
-/// field's ambient pass set (`null` without one). None for a block that
-/// draws nothing.
-#[must_use]
-pub fn billboard_light_line(
-    frame: u32,
-    note: &crate::environment::billboard_draw::BillboardNote,
-) -> Option<String> {
-    let (corners, fog) = note.light.as_ref()?;
-    let mut j = OracleJson::new();
-    j.uint("frame", frame)
-        .str("rec", "bblight")
-        .uint("zone", note.zone)
-        .bool("lit", note.lit)
-        .float_array("center", &note.center);
-    for (name, corner) in ["corner0", "corner1", "corner2", "corner3"]
-        .iter()
-        .zip(corners)
-    {
-        j.float_array(name, corner);
-    }
-    match fog {
-        Some(fog) => {
-            j.begin_object("fog")
-                .uint("color", fog.color)
-                .float_array("range", &[fog.start, fog.end])
-                .end_object();
-        }
-        None => {
-            j.null("fog");
-        }
-    }
-    Some(j.finish())
-}
-
 /// The `nebext` record (D1724) `OracleOnNebulaExterior` writes at the end
 /// of each `FNebulaEffect::DrawBoltsPass`: the nebula's zone, its fade
 /// (`+0x294`), the fill sheets' alphas (`null` when `DrawFogShell` drew
@@ -975,49 +939,6 @@ mod tests {
         assert!(line.ends_with(r#""bake":[],"quads":5}"#), "{line}");
     }
 
-    /// `bblight` in the C++ writer's field order.
-    #[test]
-    fn a_billboard_light_line_writes_the_colours_and_the_fog() {
-        let mut note = crate::environment::billboard_draw::BillboardNote {
-            zone: 7,
-            placed: true,
-            gate: 0,
-            distance: 10.0,
-            texture: Some(Some(1)),
-            rocks: 1,
-            visible: 1,
-            opaque: 1,
-            blended: 0,
-            lit: true,
-            lights: 0,
-            center: [1.0, 0.0, 0.5],
-            corner: [0.0; 3],
-            light: Some(([[0.0; 3]; 4], None)),
-        };
-        let zero = r#"["00000000","00000000","00000000"]"#;
-        let head = format!(
-            r#"{{"frame":3,"rec":"bblight","zone":7,"lit":true,"center":["3f800000","00000000","3f000000"],"corner0":{zero},"corner1":{zero},"corner2":{zero},"corner3":{zero},"fog":"#
-        );
-        assert_eq!(
-            billboard_light_line(3, &note),
-            Some(format!("{head}null}}"))
-        );
-        note.light = Some((
-            [[0.0; 3]; 4],
-            Some(neuron_client::engine::light::ModelFog {
-                color: 0xff00_0001,
-                start: 0.0,
-                end: 1.0,
-            }),
-        ));
-        assert_eq!(
-            billboard_light_line(3, &note),
-            Some(format!(
-                r#"{head}{{"color":4278190081,"range":["00000000","3f800000"]}}}}"#
-            ))
-        );
-    }
-
     /// D1724, PT42: `bbdraw` keeps the block's state, its texture (-2 for
     /// a shape not found) and the triangles of each pass.
     #[test]
@@ -1036,9 +957,7 @@ mod tests {
             lights: 1,
             center: [0.5, 0.25, 1.0],
             corner: [0.0; 3],
-            light: None,
         };
-        assert_eq!(billboard_light_line(3, &note), None, "not drawn");
         let line = billboard_draw_line(3, &note);
         assert!(
             line.starts_with(

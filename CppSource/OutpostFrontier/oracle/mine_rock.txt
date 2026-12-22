@@ -1,0 +1,104 @@
+# Oracle script (PT94, decision O75): the drifting asteroids shot for ore, in flight, in he01's
+# debris field at Detroit (Zone_he01_Detroit_debris_001: a crate of scrap metal in about one rock
+# of three). `rock` puts the first active drifting asteroid at rest 80 m ahead of the ship and
+# `fire` shoots at that point, 24 times, at fixed frames. Fifteen rocks drift about the ship
+# there; a crate in the line of fire takes the next shots (a hit on loot is compared too), so nine
+# lines are spare and the last finds no rock (slot -1).
+# Run from FreeSave's space save (.github/workflows/client-oracle.yml, step "Run the oracle
+# scripts") at the owner's options, which show the shots' hit effects. No save is committed: it is
+# made from the game data (AGENTS.md, decision O15).
+# What is compared: rand.jsonl's draws with their callers (the explosion, the loot's two, the
+# shot's splash), the server's SendServerCreateLoot in iclient.jsonl, and effects.jsonl.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mine_rock.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 120
+dump space
+
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+rock 80
+fire 80
+wait 20
+
+wait 60
+dump mined
+
+quit

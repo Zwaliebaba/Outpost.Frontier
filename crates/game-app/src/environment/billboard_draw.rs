@@ -6,7 +6,7 @@
 //! the rock sphere's edge and before the near fade planes, and each visible
 //! rock is a triangle: the opaque ones first, then the translucent ones
 //! blended (`BillboardEmitRock`). The rocks' colours are the block's
-//! tinted diffuse, or with `LIGHTING` the ambient its field's pass left and the nearby
+//! tinted diffuse, or with `LIGHTING` the system's ambient and the nearby
 //! directional lights on the frame's five directions
 //! (`BillboardComputeLighting`).
 
@@ -374,12 +374,6 @@ pub struct BillboardNote {
     pub lights: usize,
     pub center: [f32; 3],
     pub corner: [f32; 3],
-    /// The four corners' colours and the fog they are drawn under, once the
-    /// rocks were drawn: both clients' `bblight` record.
-    pub light: Option<(
-        [[f32; 3]; 4],
-        Option<neuron_client::engine::light::ModelFog>,
-    )>,
 }
 
 /// `D3DBLEND_SRCALPHA` and `D3DBLEND_INVSRCALPHA`.

@@ -345,7 +345,6 @@ mod tests {
             detail_scale: 1.0,
             cube_rocks: Vec::new(),
             cube_mesh: None,
-            nebula: None,
             rocks: Default::default(),
         }
     }

@@ -82,6 +82,9 @@ port-neb3  nebula_edge.txt        neb3  main-menu  main-menu  fade
 port-rg1   nebula_edge.txt        rg1   main-menu  main-menu  fade
 # port-rg2 the same in that ring (its dust).
 port-rg2   nebula_edge.txt        rg2   main-menu  main-menu  fade
+# port-dr1 shoots the drifting asteroids for ore in he01's debris field (mine_rock.txt, PT94),
+# judged to the main menu until its first run is read; its two dumps are reported.
+port-dr1   mine_rock.txt          dr1   main-menu  main-menu  fade
 # port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
 # (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
 # button as it goes (MissionLogMoveToNNWindow).

@@ -121,20 +121,6 @@ pub struct FieldCubes {
     pub dynamic: bool,
 }
 
-/// One asteroid field's draws for the frame, in the order
-/// `CliAsteroidTickFields` makes them: its billboards, its cubes, its
-/// dynamic asteroid managers' rocks.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AsteroidFieldDraw {
-    /// The billboards (`BillboardDraw`).
-    pub billboards: super::BillboardFans,
-    /// The fog its ambient pass sets before them; `None` for none.
-    pub fog: Option<super::light::ModelFog>,
-    /// The cubes (`CliAsteroidDrawNearField`), then each manager's rocks
-    /// (`CliDynamicAsteroidDraw`).
-    pub meshes: Vec<FieldCubes>,
-}
-
 /// Turns and moves one rock's vertices in place (`TransformMatrix` of the
 /// position and the normal, then the offset added to the position).
 pub(super) fn place_rock(vertices: &mut [u8], orient: &Matrix, offset: Vector) {
