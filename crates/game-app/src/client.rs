@@ -1078,6 +1078,14 @@ impl<C: Clock> ClientCore<'_, C> {
                             records: records.clone(),
                         }),
                     ));
+                    // `GfShip->SetEquipment(&Ship.Loadout)` and
+                    // `RebuildModel()`.
+                    link.receiver.player.tell_gf_ship(
+                        crate::receiver::player_equipment::GfShipCall::Rebuild {
+                            ship: None,
+                            equipment: Some(records.clone()),
+                        },
+                    );
                     link.receiver.player.sync_equipment(records);
                 }
             }
@@ -7418,6 +7426,19 @@ fn with_location_host<I: Interface, C: Clock, R>(
             &game.archetypes.equipment,
         )
     });
+    // The player's collision groups, whose destroyed ones the player's
+    // ship on its pad has lost.
+    let player_collision_groups = core
+        .link
+        .as_ref()
+        .and_then(|l| l.receiver.login.selected.as_ref())
+        .map_or_else(Vec::new, |r| r.collision_groups.clone());
+    // The calls on the Gf ship since the last step.
+    let gf_ship_calls = core
+        .link
+        .as_mut()
+        .and_then(|l| l.receiver.player.gf_ship.take())
+        .unwrap_or_default();
     // `CheckLaunchEquipment`'s finds in the player's equipment.
     let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
         crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
@@ -7428,6 +7449,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let mut failed = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
     let mut voices = Vec::new();
+    let mut gf_ship_stands = false;
     interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
         let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
             return;
@@ -7472,6 +7494,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.player_ship_archetype = player_ship_archetype;
         host.light_archs = Some(light_archs.clone());
         host.player_equipment = player_equipment.clone();
+        host.player_collision_groups = player_collision_groups.clone();
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
@@ -7484,12 +7507,17 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.launch_equipment = launch_equipment;
         host.engine_sounds = engine_sounds.clone();
         host.events = Some(&core.events);
+        host.run_gf_ship_calls(&gf_ship_calls);
         out = Some(f(&mut core.location, &mut server, &mut host));
+        gf_ship_stands = host.gf_ship_stands();
         change = host.base_change;
         failed = host.sync_failed;
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    if let Some(l) = core.link.as_mut() {
+        l.receiver.player.gf_ship = gf_ship_stands.then(Vec::new);
+    }
     // The windows' requests the base's step queued (the navigation bar's
     // `HudPostCommand`, decision O70), served as the step returns.
     if let Some(ui) = interface.ui() {

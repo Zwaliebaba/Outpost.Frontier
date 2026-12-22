@@ -475,6 +475,7 @@ mod tests {
             market: None,
             player_ship_archetype: 0,
             player_equipment: &[],
+            player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
         };
@@ -577,6 +578,7 @@ mod tests {
             market: None,
             player_ship_archetype: 0,
             player_equipment: &[],
+            player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
         };
