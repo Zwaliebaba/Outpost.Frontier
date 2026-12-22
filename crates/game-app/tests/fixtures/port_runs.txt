@@ -70,6 +70,10 @@ port-bp1o  basic_play.txt         bp1o main-menu  main-menu  iclient,fade
 # port-neb1 is Gate G5.4's nebula (screenshot_set.txt): environment_visit.txt from the save
 # SpaceSave puts inside he01's Badlands nebula, judged as port-e1 is.
 port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
+# port-neb2 is the same nebula's fringe, looking out (nebula_edge.txt, D1724): the fog overlay at
+# about half the fog. Judged to the main menu only; its space dumps are reported first
+# (port_run_reports.txt, screenshot_set.txt).
+port-neb2  nebula_edge.txt        neb2  main-menu  main-menu  fade
 # port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
 # (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
 # button as it goes (MissionLogMoveToNNWindow).

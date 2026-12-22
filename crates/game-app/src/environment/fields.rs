@@ -83,6 +83,9 @@ pub struct SpaceNebula {
     pub background_lightning: crate::environment::nebula::BackgroundLightning,
     /// `+0x26c`: the background lightning flashes this frame.
     pub flashing: bool,
+    /// `+0x2b8`: the fog overlay was drawn at its full amount, and is not
+    /// drawn again until the amount falls below 1.
+    pub overlay_full: bool,
     /// `+0x1c`: the frame time of the last update.
     pub dt: f32,
     /// The exterior the system entry made (D1724): its bolt anchors on the
@@ -141,6 +144,53 @@ impl Default for NebulaAmbientLight {
 const FOG_FAR_CLAMP_FLOOR: f32 = 5000.0;
 
 impl SpaceNebula {
+    /// `FNebulaEffect::DrawFogOverlay`'s quad: the fog's colour with the
+    /// fog amount as its alpha, `None` when it draws none: with no fog
+    /// amount, and once drawn at the full amount until it falls below 1.
+    pub fn fog_overlay(&mut self) -> Option<[f32; 4]> {
+        let amount = self.fog_amount;
+        if amount < 1.0 {
+            self.overlay_full = false;
+        } else if self.overlay_full {
+            return None;
+        }
+        if amount <= 0.0 || amount.is_nan() {
+            return None;
+        }
+        if amount >= 1.0 {
+            self.overlay_full = true;
+        }
+        let [r, g, b] = self.fog_color;
+        Some([r, g, b, amount])
+    }
+
+    /// The fog of a colour and range as `FogApplyColorAndRange` sets it:
+    /// the fog's colour, each channel times 255, truncated and clamped.
+    #[must_use]
+    pub fn fog(&self, start: f32, end: f32) -> neuron_client::engine::light::ModelFog {
+        let [r, g, b] = self.fog_color.map(|c| {
+            u32::try_from(neuron_core::num::trunc_to_i32(e(c) * 255.0).clamp(0, 0xff)).unwrap_or(0)
+        });
+        neuron_client::engine::light::ModelFog {
+            color: 0xff00_0000 | r << 16 | g << 8 | b,
+            start,
+            end,
+        }
+    }
+
+    /// `DrawBoltsPass`' fog: from the frame's near distance to `(t + 1) *
+    /// distance` beyond it, `t` how far the near distance has moved out,
+    /// `(now - near) * 20 / distance`, at least 0.
+    #[must_use]
+    pub fn exterior_fog(&self) -> neuron_client::engine::light::ModelFog {
+        let (now, distance) = (e(self.fog_near_now), e(self.fog_distance));
+        let mut t = (now - e(self.fog_near)) * 20.0 / distance;
+        if t < 0.0 {
+            t = 0.0;
+        }
+        self.fog(self.fog_near_now, r((t + 1.0) * distance + now))
+    }
+
     /// `FNebulaEffect::Detail(detail)` when the `Nebula` option is applied
     /// (`NebulaApplyGlobalDetail`): each `[Clouds]`' puffs rebuilt at the
     /// detail (`LocalNebulaCloudsApplyDetail`), then the exterior's anchors
@@ -153,9 +203,7 @@ impl SpaceNebula {
             exterior.rebuild(detail, &self.zone, rand);
         }
     }
-}
 
-impl SpaceNebula {
     /// `FNebulaEffect::FogFarClamp`, which `SpaceObjDrawPass` takes as its
     /// walk's far plane with the camera in the nebula's core: its fog far
     /// distance plus 500 (the sum compared unrounded), at least `+0x2bc`
@@ -210,6 +258,7 @@ impl SpaceNebula {
             fog_color: [0.0; 3],
             ambient: None,
             sun_burnthrough: [0.5, 1.75],
+            overlay_full: false,
             background_lightning: crate::environment::nebula::BackgroundLightning::default(),
             flashing: false,
             dt: 0.0,
@@ -812,6 +861,45 @@ mod tests {
         assert_eq!(n.fog_far_clamp(), 8500.0);
         n.fog_far = 1200.0;
         assert_eq!(n.fog_far_clamp(), 5000.0);
+    }
+
+    /// `DrawFogOverlay`: the fog's colour at the fog amount, once at the
+    /// full amount until the camera comes out of it again; none outside.
+    #[test]
+    fn the_fog_overlay_is_drawn_once_at_the_full_amount() {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.fog_color = [0.1, 0.2, 0.3];
+        assert_eq!(n.fog_overlay(), None, "no amount");
+        n.fog_amount = 0.4;
+        assert_eq!(n.fog_overlay(), Some([0.1, 0.2, 0.3, 0.4]));
+        assert_eq!(n.fog_overlay(), Some([0.1, 0.2, 0.3, 0.4]));
+        n.fog_amount = 1.0;
+        assert_eq!(n.fog_overlay(), Some([0.1, 0.2, 0.3, 1.0]));
+        assert_eq!(n.fog_overlay(), None, "already covered");
+        n.fog_amount = 0.9;
+        assert!(n.fog_overlay().is_some());
+        n.fog_amount = 1.0;
+        assert!(n.fog_overlay().is_some(), "again after coming out");
+    }
+
+    /// `DrawBoltsPass`' fog range: from the near distance of the frame, one
+    /// fog distance deep at the file's near distance, and deeper by 20
+    /// times how far the near distance has moved out.
+    #[test]
+    fn the_exterior_fog_deepens_as_the_near_distance_moves_out() {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.fog_color = [1.0, 0.5, 0.0];
+        n.fog_distance = 1000.0;
+        n.fog_near = 100.0;
+        n.fog_near_now = 100.0;
+        let fog = n.exterior_fog();
+        assert_eq!(fog.color, 0xffff_7f00);
+        assert_eq!((fog.start, fog.end), (100.0, 1100.0));
+        n.fog_near_now = 600.0;
+        let fog = n.exterior_fog();
+        assert_eq!((fog.start, fog.end), (600.0, 11_600.0));
+        n.fog_near_now = 50.0;
+        assert_eq!(n.exterior_fog().end, 1050.0, "never below one distance");
     }
 
     fn sphere(at: [f32; 3], radius: f32) -> SpaceNebula {

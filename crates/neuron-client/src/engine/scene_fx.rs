@@ -46,6 +46,15 @@ pub trait SceneEffects<B: Backend + 'static> {
         Vec::new()
     }
 
+    /// What the owner puts among the models for this frame
+    /// ([`SceneDrain`]): the fans queued in the models' passes, the field
+    /// controller's exterior and fog, and the order of the passes.
+    /// `camera` is the frame's camera.
+    fn scene_drain(&mut self, camera: &mut dyn Camera) -> SceneDrain {
+        let _ = camera;
+        SceneDrain::default()
+    }
+
     /// The owner's field fans for this frame, drawn after the models'
     /// passes ([`SceneFan`]), depth-tested against them without depth
     /// writes, with no culling and under the fog given (`None` for none):
@@ -76,6 +85,73 @@ pub trait SceneEffects<B: Backend + 'static> {
         let _ = camera;
         Vec::new()
     }
+}
+
+/// The owner's part of `DrawScene`'s drain. With the camera outside every
+/// field the passes run [`ModelPass::Far`], the `shell`,
+/// [`ModelPass::Inside`], the `bolts`, [`ModelPass::Near`], the asteroid
+/// fields and [`ModelPass::NearVeilborn`]; in one (`in_field`) `Far`,
+/// `Near`, `NearVeilborn`, the `shell`, the `overlay`, the `stars`, the
+/// `bolts`, `Inside`, the asteroid fields, `InsideVeilborn` and the field
+/// fans (`DrainBucket2Special`, `DrainMeshAndAsteroids`).
+///
+/// [`ModelPass::Far`]: super::ModelPass::Far
+/// [`ModelPass::Inside`]: super::ModelPass::Inside
+/// [`ModelPass::Near`]: super::ModelPass::Near
+/// [`ModelPass::NearVeilborn`]: super::ModelPass::NearVeilborn
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneDrain {
+    /// The camera is in a field (`G_FieldEnclosure` not 0).
+    pub in_field: bool,
+    /// The fans drawn among the models of their pass, by their keys; at
+    /// equal keys before the models, in this order (the nebulae and the
+    /// fields' pieces are queued before the objects).
+    pub queued: Vec<QueuedFans>,
+    /// The field controller's `DrawFogShell`.
+    pub shell: Option<FanRun>,
+    /// Its `DrawFogOverlay`: a quad of this colour and alpha over the
+    /// camera's viewport.
+    pub overlay: Option<[f32; 4]>,
+    /// In a field, the suns' billboards, which [`SceneEffects::backdrop_fans`]
+    /// has otherwise.
+    pub stars: Vec<SceneFan>,
+    /// The field controller's `DrawBoltsPass`.
+    pub bolts: Option<FanRun>,
+}
+
+/// Fans queued in a pass as one node (`FZItemNebula`,
+/// `FZItemAsteroidField`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedFans {
+    /// The pass.
+    pub pass: super::ModelPass,
+    /// The sort key: a squared distance, as a model's.
+    pub key: f32,
+    /// What it draws, in order.
+    pub runs: Vec<FanRun>,
+}
+
+/// Fans drawn as a backdrop fan is ([`SceneFan`]: no culling, depth test or
+/// depth writes, the far plane at [`BACKDROP_FAR`]), with their own fog and
+/// alpha reference.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanRun {
+    /// The fans.
+    pub fans: Vec<SceneFan>,
+    /// Their fog.
+    pub fog: FanFog,
+    /// Their alpha reference, put back after them; `None` keeps the one
+    /// set.
+    pub alpha_ref: Option<u32>,
+}
+
+/// The fog of a [`FanRun`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FanFog {
+    /// The fog the draw before left.
+    Keep,
+    /// This one (`FogApplyColorAndRange`), and none after the run.
+    Linear(super::light::ModelFog),
 }
 
 /// The asteroid billboards' two passes (`BillboardDraw`), each fan a rock's

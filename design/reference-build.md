@@ -392,7 +392,8 @@ Examples: `menu_walk.txt` (main menu, Load Game, back, Options),
 (the same load, of a save the client-oracle job has moved to space in `he01`,
 whose asteroid fields and nebulae the client then reads; the job edits the
 runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
-scene leaves the player without one, and commits no save, decision O15), and
+scene leaves the player without one, and commits no save, decision O15),
+`nebula_edge.txt` (the same load, in the fringe of the Badlands nebula, D1724), and
 `weapons_fire.txt` (the same space save, the player's guns fired twice with
 `fire`), and `mission_start.txt` (Gate G5.3: the same load, of each story
 mission's start save, which the job's `MissionSave` recipe makes from the
@@ -582,7 +583,7 @@ runners, each cached on its own key:
 
 | Group | Its runs | Trial run 50744156884 |
 | --- | --- | --- |
-| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, k1, c1 | 22 min |
+| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, neb2, k1, c1 | 22 min |
 | 2 | o1, la1, o1b, o1c, o1d | 34 min |
 | 3 | m01a to m13, mp1 | 30 min |
 | 4 | sn1, mv1, bk1 | 21 min |
