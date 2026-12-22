@@ -23,6 +23,9 @@
 # scene's causes and their owners, and a scene goes back to judged once it passes. The base room
 # and space pass since #561 (run 47428828370: 0.333 % and 0.491 %) and are judged; the main menu
 # since #821 (run 49796465679: 0.366 %, D2033 removed).
+# On 2026-12-22 (run 50961735053) the nebula (0.246 %, D2037 removed), four approach shots
+# (0.016 to 0.404 %) and the explosion's last two (0.402 and 0.438 %) went to judged; the
+# explosion's 1770, 1830 and 1860 pass too close to the limit (0.488 to 0.496 %) and stay reported.
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
@@ -31,14 +34,14 @@ combat        port-bp1   bp1   fight-hits  D2036
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
 # decloaking (their fade is the cloak's draw, D1437 removed).
-approach-1    port-bp1   bp1   approach-319   D1435
-approach-2    port-bp1   bp1   approach-835   D1435
+approach-1    port-bp1   bp1   approach-319   judged
+approach-2    port-bp1   bp1   approach-835   judged
 approach-3    port-bp1   bp1   approach-1035  D1435
 approach-4    port-bp1   bp1   approach-1235  D1435
 # The same approach at the owner's options (bp1o: every detail option at a new install's
 # default, the owner's view of D1435).
-approach-o1   port-bp1o  bp1o  approach-319   D1435
-approach-o2   port-bp1o  bp1o  approach-835   D1435
+approach-o1   port-bp1o  bp1o  approach-319   judged
+approach-o2   port-bp1o  bp1o  approach-835   judged
 approach-o3   port-bp1o  bp1o  approach-1035  D1435
 approach-o4   port-bp1o  bp1o  approach-1235  D1435
 # The station explosion in the opening (the owner's play-test of 2026-12-04, D1438): the
@@ -75,9 +78,9 @@ explosion-1830 port-bp1   bp1   explosion-1830  D1438
 explosion-1860 port-bp1   bp1   explosion-1860  D1438
 explosion-1890 port-bp1   bp1   explosion-1890  D1438
 explosion-1920 port-bp1   bp1   explosion-1920  D1438
-explosion-1950 port-bp1   bp1   explosion-1950  D1438
-explosion-1980 port-bp1   bp1   explosion-1980  D1438
-nebula        port-neb1  neb1  space       D2037
+explosion-1950 port-bp1   bp1   explosion-1950  judged
+explosion-1980 port-bp1   bp1   explosion-1980  judged
+nebula        port-neb1  neb1  space       judged
 # The Badlands' fringe, the camera partly in the field (the fog overlay, D1724): compare each
 # shot's fog amount and enclosure (layout.jsonl's spacefields) before its picture.
 nebula-edge   port-neb2  neb2  nebula-edge        D1724
