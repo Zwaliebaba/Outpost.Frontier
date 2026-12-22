@@ -113,6 +113,9 @@ ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
 rock-hit      port-ast1  ast1  rock-hit           D1724
 rock-hit-later port-ast1 ast1  rock-hit-later     D1724
+# An asteroid field's rocks and billboards in a nebula's fog (iw06), reported until its first run.
+fog-field     port-neb4  neb4  space              D1724
+fog-field-later port-neb4 neb4 space-later        D1724
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
 # the offer dialog, whose text differs (D1731).

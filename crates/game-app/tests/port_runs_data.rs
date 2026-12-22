@@ -512,6 +512,70 @@ fn a_scenes_characters_restart_in_the_cpp_clients_order() {
     assert_eq!(port, cpp);
 }
 
+/// D1724: a field's billboards take the ambient and the fog of the nebula
+/// at the field's zone. In iw06's Reppu field (run neb4) that nebula has
+/// fog: each `bblight` record of the two space dumps has the C++ client's
+/// zone, fog colour and fog range, and its colours but for last bits (the
+/// C++ client draws in 24-bit precision).
+#[test]
+fn a_fields_billboards_have_the_cpp_clients_light_and_fog() {
+    const RUN: (&str, &str) = ("port-neb4", "neb4");
+    /// Units in the last place: 6 at most in o1c's 84 records (run
+    /// 51150055164).
+    const LAST_BITS: u32 = 8;
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
+        return;
+    };
+    if !selected(RUN.0) {
+        return;
+    }
+    let bits = |l: &str, name: &str| -> Vec<u32> {
+        json_field(l, name)
+            .split('"')
+            .filter_map(|w| u32::from_str_radix(w, 16).ok())
+            .collect()
+    };
+    let mut fogged = 0;
+    let mut differing = Vec::new();
+    for label in ["space", "space-later"] {
+        let of = |run: &str| -> Vec<String> {
+            scene_records(&root.join(run), label)
+                .unwrap_or_else(|| panic!("{run}: no scene dump {label}"))
+                .into_iter()
+                .filter(|l| l.contains(r#""rec":"bblight""#))
+                .collect()
+        };
+        let (port, cpp) = (of(RUN.0), of(RUN.1));
+        println!("{label}: {} records in the C++ run", cpp.len());
+        assert_eq!(
+            port.len(),
+            cpp.len(),
+            "{label}: the port's {port:?}\n{cpp:?}"
+        );
+        for (p, c) in port.iter().zip(&cpp) {
+            println!("  port {p}\n  C++  {c}");
+            fogged += usize::from(json_field(c, "fog") != "null");
+            let same = ["zone", "lit", "fog", "color", "range"]
+                .iter()
+                .all(|name| json_field(p, name) == json_field(c, name));
+            let near = ["center", "corner0", "corner1", "corner2", "corner3"]
+                .iter()
+                .all(|name| {
+                    let (a, b) = (bits(p, name), bits(c, name));
+                    a.len() == 3
+                        && b.len() == 3
+                        && a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= LAST_BITS)
+                });
+            if !(same && near) {
+                differing.push(label);
+            }
+        }
+    }
+    assert!(fogged > 0, "no field with fog in the C++ run");
+    assert!(differing.is_empty(), "records differ in {differing:?}");
+}
+
 /// The reported runs (`port_run_reports.txt`): each compared and printed,
 /// never judged.
 #[test]
