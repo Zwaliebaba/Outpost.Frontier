@@ -1276,7 +1276,7 @@ fn with_own_widgets(mut desc: PageDesc) -> PageDesc {
             "Remove",
             CMD_REMOVE,
             0.380_859_38,
-            0.215_494_79,
+            0.215,
         ),
     ] {
         desc.entries.push(WidgetEntry {
