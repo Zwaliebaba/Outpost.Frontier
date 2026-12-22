@@ -1,5 +1,5 @@
 # Gate G2's seed ensemble (design/adr/0003-simulation-oracle.md point 9; owner,
-# 2026-11-19, 60 seeds). Each listed scenario of CppSource/Oracle/scenarios runs once
+# 2026-11-19, 60 seeds; 2026-12-22, 240 seeds for dogfight). Each listed scenario of CppSource/Oracle/scenarios runs once
 # per seed on both sides: the oracle as `Oracle.exe sim <data root> <scenario> <out>\seed_<S>\<name>
 # --seed S` (data.yml, "Run the seed ensemble"), the Rust world in scenario_replay's
 # `g2_seed_ensemble` test. The seed replaces the one of the srand the harness calls again
@@ -8,7 +8,8 @@
 #
 # The seeds: the scenario default 0x4f524143 (1330790723), then 0x4f524143 + k x
 # 0x9e3779b9 (mod 2^32) for k = 1..59, so that no two seeds are close (the CRT's first
-# draw from a seed is nearly linear in it). Fixed: change the list only with a new
+# draw from a seed is nearly linear in it). A seed that names a scenario runs for that
+# scenario only: dogfight goes on with k = 60..239. Fixed: change the list only with a new
 # revision of record 0003.
 
 scenario fly_to_point
@@ -78,3 +79,184 @@ seed 3950305723
 seed 2309774196
 seed 669242669
 seed 3323678438
+
+seed 1683146911 dogfight
+seed 42615384 dogfight
+seed 2697051153 dogfight
+seed 1056519626 dogfight
+seed 3710955395 dogfight
+seed 2070423868 dogfight
+seed 429892341 dogfight
+seed 3084328110 dogfight
+seed 1443796583 dogfight
+seed 4098232352 dogfight
+seed 2457700825 dogfight
+seed 817169298 dogfight
+seed 3471605067 dogfight
+seed 1831073540 dogfight
+seed 190542013 dogfight
+seed 2844977782 dogfight
+seed 1204446255 dogfight
+seed 3858882024 dogfight
+seed 2218350497 dogfight
+seed 577818970 dogfight
+seed 3232254739 dogfight
+seed 1591723212 dogfight
+seed 4246158981 dogfight
+seed 2605627454 dogfight
+seed 965095927 dogfight
+seed 3619531696 dogfight
+seed 1979000169 dogfight
+seed 338468642 dogfight
+seed 2992904411 dogfight
+seed 1352372884 dogfight
+seed 4006808653 dogfight
+seed 2366277126 dogfight
+seed 725745599 dogfight
+seed 3380181368 dogfight
+seed 1739649841 dogfight
+seed 99118314 dogfight
+seed 2753554083 dogfight
+seed 1113022556 dogfight
+seed 3767458325 dogfight
+seed 2126926798 dogfight
+seed 486395271 dogfight
+seed 3140831040 dogfight
+seed 1500299513 dogfight
+seed 4154735282 dogfight
+seed 2514203755 dogfight
+seed 873672228 dogfight
+seed 3528107997 dogfight
+seed 1887576470 dogfight
+seed 247044943 dogfight
+seed 2901480712 dogfight
+seed 1260949185 dogfight
+seed 3915384954 dogfight
+seed 2274853427 dogfight
+seed 634321900 dogfight
+seed 3288757669 dogfight
+seed 1648226142 dogfight
+seed 7694615 dogfight
+seed 2662130384 dogfight
+seed 1021598857 dogfight
+seed 3676034626 dogfight
+seed 2035503099 dogfight
+seed 394971572 dogfight
+seed 3049407341 dogfight
+seed 1408875814 dogfight
+seed 4063311583 dogfight
+seed 2422780056 dogfight
+seed 782248529 dogfight
+seed 3436684298 dogfight
+seed 1796152771 dogfight
+seed 155621244 dogfight
+seed 2810057013 dogfight
+seed 1169525486 dogfight
+seed 3823961255 dogfight
+seed 2183429728 dogfight
+seed 542898201 dogfight
+seed 3197333970 dogfight
+seed 1556802443 dogfight
+seed 4211238212 dogfight
+seed 2570706685 dogfight
+seed 930175158 dogfight
+seed 3584610927 dogfight
+seed 1944079400 dogfight
+seed 303547873 dogfight
+seed 2957983642 dogfight
+seed 1317452115 dogfight
+seed 3971887884 dogfight
+seed 2331356357 dogfight
+seed 690824830 dogfight
+seed 3345260599 dogfight
+seed 1704729072 dogfight
+seed 64197545 dogfight
+seed 2718633314 dogfight
+seed 1078101787 dogfight
+seed 3732537556 dogfight
+seed 2092006029 dogfight
+seed 451474502 dogfight
+seed 3105910271 dogfight
+seed 1465378744 dogfight
+seed 4119814513 dogfight
+seed 2479282986 dogfight
+seed 838751459 dogfight
+seed 3493187228 dogfight
+seed 1852655701 dogfight
+seed 212124174 dogfight
+seed 2866559943 dogfight
+seed 1226028416 dogfight
+seed 3880464185 dogfight
+seed 2239932658 dogfight
+seed 599401131 dogfight
+seed 3253836900 dogfight
+seed 1613305373 dogfight
+seed 4267741142 dogfight
+seed 2627209615 dogfight
+seed 986678088 dogfight
+seed 3641113857 dogfight
+seed 2000582330 dogfight
+seed 360050803 dogfight
+seed 3014486572 dogfight
+seed 1373955045 dogfight
+seed 4028390814 dogfight
+seed 2387859287 dogfight
+seed 747327760 dogfight
+seed 3401763529 dogfight
+seed 1761232002 dogfight
+seed 120700475 dogfight
+seed 2775136244 dogfight
+seed 1134604717 dogfight
+seed 3789040486 dogfight
+seed 2148508959 dogfight
+seed 507977432 dogfight
+seed 3162413201 dogfight
+seed 1521881674 dogfight
+seed 4176317443 dogfight
+seed 2535785916 dogfight
+seed 895254389 dogfight
+seed 3549690158 dogfight
+seed 1909158631 dogfight
+seed 268627104 dogfight
+seed 2923062873 dogfight
+seed 1282531346 dogfight
+seed 3936967115 dogfight
+seed 2296435588 dogfight
+seed 655904061 dogfight
+seed 3310339830 dogfight
+seed 1669808303 dogfight
+seed 29276776 dogfight
+seed 2683712545 dogfight
+seed 1043181018 dogfight
+seed 3697616787 dogfight
+seed 2057085260 dogfight
+seed 416553733 dogfight
+seed 3070989502 dogfight
+seed 1430457975 dogfight
+seed 4084893744 dogfight
+seed 2444362217 dogfight
+seed 803830690 dogfight
+seed 3458266459 dogfight
+seed 1817734932 dogfight
+seed 177203405 dogfight
+seed 2831639174 dogfight
+seed 1191107647 dogfight
+seed 3845543416 dogfight
+seed 2205011889 dogfight
+seed 564480362 dogfight
+seed 3218916131 dogfight
+seed 1578384604 dogfight
+seed 4232820373 dogfight
+seed 2592288846 dogfight
+seed 951757319 dogfight
+seed 3606193088 dogfight
+seed 1965661561 dogfight
+seed 325130034 dogfight
+seed 2979565803 dogfight
+seed 1339034276 dogfight
+seed 3993470045 dogfight
+seed 2352938518 dogfight
+seed 712406991 dogfight
+seed 3366842760 dogfight
+seed 1726311233 dogfight
+seed 85779706 dogfight

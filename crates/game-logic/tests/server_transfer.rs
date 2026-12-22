@@ -739,6 +739,11 @@ fn single_player_unloads_the_system_left() {
     let arrival = world_dest_gate(&cx, he02, create_id(b"he02_to_he01"));
     let arrival_id = id(&cx, arrival);
     let (gate_position, gate_rotation) = pose(&cx, arrival);
+    // Its `ProcessPendingSystemSwitch` moves the shared ship there before
+    // the server hears of it.
+    let (position, orientation) = pose(&cx, ship);
+    assert!(cx.world.leave_system(ship).is_some());
+    assert!(cx.world.enter_system(ship, he02, position, orientation));
     let _ = (heard(), sink.take());
 
     transfer::system_switch_out_complete(&mut cx, ship_id, 1);
