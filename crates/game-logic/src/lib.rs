@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod admin;
+pub mod affect_trace;
 pub mod api;
 pub mod bases;
 pub mod cargo;

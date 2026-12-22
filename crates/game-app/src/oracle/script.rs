@@ -772,6 +772,11 @@ impl OracleScript {
         &self.ai
     }
 
+    /// `ai.jsonl`'s lines so far, taken (`OracleRun::spill`).
+    pub fn take_ai(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ai)
+    }
+
     /// `OracleAi`: as a frame begins, before the fade, an `ai` record per
     /// ship with a behaviour manager, in id order: every 15 frames, and in
     /// between when its [`AiKey`] changed.

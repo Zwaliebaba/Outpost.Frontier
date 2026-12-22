@@ -74,6 +74,11 @@ pub(super) struct ExGpu {
 }
 
 impl ExGpu {
+    /// The render targets and volumes held now (P6.6's memory record).
+    pub(super) fn live_textures(&self) -> usize {
+        self.targets.len() + self.volumes.len()
+    }
+
     pub(super) fn new(gpu: &Gpu) -> Result<ExGpu, GpuError> {
         let samplers = Heap::new(
             gpu,

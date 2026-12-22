@@ -114,14 +114,22 @@ pub enum ResourceEvent<'a> {
 /// The work a backend has done since it was made (port only, a
 /// measurement for the client's frame timer, `OUTPOST_ORACLE_TIMING`):
 /// the pipeline states and textures it created, the texture bytes it
-/// uploaded and the times it waited for the GPU to go idle. A backend that
-/// counts nothing answers zeros.
+/// uploaded and the times it waited for the GPU to go idle; beside those
+/// running counts, what it holds now (P6.6's memory record): its live
+/// textures and its live vertex and index buffers with their bytes. A
+/// backend that counts nothing answers zeros.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BackendCounters {
     pub pipelines: u64,
     pub textures: u64,
     pub texture_bytes: u64,
     pub gpu_waits: u64,
+    /// Textures held now, render targets and volumes among them.
+    pub live_textures: u64,
+    /// Vertex and index buffers held now.
+    pub live_buffers: u64,
+    /// The live buffers' bytes.
+    pub live_buffer_bytes: u64,
 }
 
 /// What a renderer backend does with the model's output.

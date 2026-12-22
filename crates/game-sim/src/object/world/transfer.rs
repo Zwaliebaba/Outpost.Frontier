@@ -315,18 +315,35 @@ impl World {
     /// `CmnAsteroid::Unload`), and the physics world shut down
     /// (`PhySys::Shutdown`). Objects in transit are not in the lists and
     /// stay. Returns the number of objects removed.
+    ///
+    /// In single player an object the server marked for the client
+    /// ([`World::hold_for_client`], O64) is handed over instead, as the
+    /// reference's unload deletes only the server's wrapper and the
+    /// client's `CObject` stays (the player's landing ship and its dock,
+    /// D2043): the system's physics world then stays with it until the
+    /// client lets go of the last ([`World::release_held`]).
     pub fn unload_system(&mut self, system: u32) -> usize {
         let Some(sys) = self.systems.get(&system) else {
             return 0;
         };
         let handles: Vec<ObjHandle> = sys.lists.values().flatten().copied().collect();
         let count = handles.len();
+        let mut handed = false;
         for h in handles {
-            self.remove_object(h);
+            if self.hand_over.remove(&h) {
+                self.hand_over_now(h);
+                handed = true;
+            } else {
+                self.remove_object(h);
+            }
         }
         self.asteroid_fields.remove(&system);
         self.systems.remove(&system);
-        self.physics.shutdown(system);
+        if handed {
+            self.held_physics.insert(system);
+        } else {
+            self.physics.shutdown(system);
+        }
         count
     }
 
