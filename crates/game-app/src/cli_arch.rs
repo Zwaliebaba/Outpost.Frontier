@@ -548,6 +548,10 @@ pub struct ProjCompanion {
     /// +0x64 the munition's `munition_hit_effect` ids, in file order;
     /// `None` for a mine or counter-measure.
     pub hit_effects: Option<Vec<u32>>,
+    /// +0x60 the munition's `HP_trail_parent`: the hardpoint a guided
+    /// munition's `const_effect` sits on; empty for none, a mine or a
+    /// counter-measure.
+    pub trail_parent: Vec<u8>,
 }
 
 impl ProjCompanion {
@@ -561,7 +565,7 @@ impl ProjCompanion {
     }
 
     /// `FCliProj::ReadUnknown` (`FCliMunition`'s repeats its keys and adds
-    /// `munition_hit_effect`): true when the key was this companion's.
+    /// `munition_hit_effect` and `HP_trail_parent`): true when the key was this companion's.
     pub fn read(&mut self, reader: &mut IniReader) -> bool {
         if reader.is_value(b"const_effect_delay") {
             self.const_effect_delay = reader.value_float(0) as f32;
@@ -573,6 +577,8 @@ impl ProjCompanion {
             && reader.is_value(b"munition_hit_effect")
         {
             hits.push(create_id(&reader.value_string()));
+        } else if self.hit_effects.is_some() && reader.is_value(b"HP_trail_parent") {
+            self.trail_parent = reader.value_string();
         } else {
             return false;
         }
@@ -948,7 +954,8 @@ mod tests {
             "[Gun]\nnickname = g\nflash_particle_name = flash\nflash_radius = 15\n\
              light_anim = l_gun01_flash\nturret_sound = turn\nhit_pts = 400\n\
              [Munition]\nnickname = m\nconst_effect = proj\nmunition_hit_effect = hit1\n\
-             munition_hit_effect = hit2\none_shot_sound = fire\nlifetime = 0.8\n",
+             munition_hit_effect = hit2\none_shot_sound = fire\n\
+             HP_trail_parent = HPExhaust\nlifetime = 0.8\n",
         );
         let g = db.launcher(create_id(b"g")).expect("gun");
         assert_eq!(g.flash_particle, create_id(b"flash"));
@@ -959,6 +966,7 @@ mod tests {
         assert_eq!(m.const_effect, create_id(b"proj"));
         assert_eq!(m.const_effect_delay, 0.0);
         assert_eq!(m.one_shot_sound, create_id(b"fire"));
+        assert_eq!(m.trail_parent, b"HPExhaust");
         assert_eq!(
             m.hit_effects,
             Some(vec![create_id(b"hit1"), create_id(b"hit2")])
@@ -970,6 +978,7 @@ mod tests {
         let db = db("[MineDropper]\nnickname = d\nturret_sound = t\n\
              light_anim = 0123456789012345678901234567890123\n\
              [Mine]\nnickname = mine\nmunition_hit_effect = x\nconst_effect_delay = 0.5\n\
+             HP_trail_parent = HPExhaust\n\
              [Power]\nnickname = p\n[Gun]\nnickname = p\nflash_radius = 9\n\
              [Mine]\nnickname = mine\nconst_effect = late\n");
         let d = db.launcher(create_id(b"d")).expect("dropper");
@@ -978,6 +987,7 @@ mod tests {
         assert_eq!(d.light_anim.len(), 31);
         let mine = db.projectile(create_id(b"mine")).expect("mine");
         assert_eq!(mine.hit_effects, None);
+        assert!(mine.trail_parent.is_empty());
         assert_eq!(mine.const_effect_delay, 0.5);
         assert_eq!(mine.const_effect, 0);
         assert!(db.launcher(create_id(b"p")).is_none());
