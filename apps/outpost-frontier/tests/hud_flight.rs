@@ -1995,6 +1995,9 @@ struct ProbeOut {
     camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
     /// The oracle run's mission records (`mission.jsonl`'s lines).
     mission: Vec<String>,
+    /// The server's single-player autosave (`AutoSave.fl`), empty without
+    /// one.
+    autosave: String,
     /// The frames whose sound listener was checked against the camera the
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
@@ -2065,6 +2068,7 @@ fn fly_probe_with(
             last: None,
             camera: (None, 0.0),
             mission: Vec::new(),
+            autosave: String::new(),
             listener: ListenerCheck::default(),
         };
     }
@@ -2566,6 +2570,9 @@ fn fly_probe_with(
             }
         }
     }
+    let autosave = fs::read(dir.join("Accts").join("SinglePlayer").join("AutoSave.fl"))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
     if name.starts_with("m01")
         && let Some(run) = cx.core.oracle.as_ref()
@@ -2598,6 +2605,7 @@ fn fly_probe_with(
         last,
         camera,
         mission,
+        autosave,
         listener,
     }
 }
@@ -2931,6 +2939,108 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
     );
 }
 
+/// Jumps through each of `docks` in turn from a save in he01 at `pos`,
+/// without a story mission and with every gate open; [`ProbeOut`] at the
+/// end.
+fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)]) -> ProbeOut {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let made = if outdir().join("data").is_dir() {
+        let made = launch_user(&dir);
+        let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+        let text = fs::read(&save).expect("the launch save");
+        let mut out = Vec::new();
+        for line in text.split(|&b| b == b'\n') {
+            let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+            match key.trim_ascii() {
+                b"locked_gate" => continue,
+                b"base" => {
+                    let [x, y, z] = pos;
+                    out.extend_from_slice(
+                        format!("pos = {x}, {y}, {z}\nrotate = 0, 0, 0").as_bytes(),
+                    );
+                }
+                _ => out.extend_from_slice(line),
+            }
+            out.push(b'\n');
+        }
+        fs::write(&save, out).expect("the save in space");
+        Some(made)
+    } else {
+        None
+    };
+    let mut script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                      waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                      click LoadCharacter\nwaitscreen client 2 900\nwait 100\n"
+        .to_owned();
+    for (dock, frames) in docks {
+        script += &format!("select {dock}\nwait 5\ncommand USER_MANEUVER_DOCK\nwait {frames}\n");
+    }
+    script += "quit\n";
+    let out = fly_probe_with(
+        name,
+        &script,
+        made.as_deref(),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+/// The autosave's value of `key` in its `[Player]` section.
+fn saved<'a>(save: &'a str, key: &str) -> Option<&'a str> {
+    save.lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
+}
+
+/// Two jumps without a companion: through the gate to he03 and, from
+/// there, through its gate back to he01. The server's autosave at the
+/// second arrival has the player in he01, and the ship is on the ring
+/// behind he01's gate, so both jumps ended.
+#[test]
+fn a_gate_takes_the_player_there_and_back() {
+    let out = jump_through(
+        "m01-rt-gates",
+        [-13278, 0, -80576],
+        &[("he01_to_he03", 1800), ("he03_to_he01", 2400)],
+    );
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    assert_eq!(saved(&out.autosave, "system"), Some("he01"));
+    let ([x, y, z], _) = out.last.expect("the player's ship");
+    // `he01_to_he03` is at (-12831, 0, -81511): a ring of 500 m, 350 m
+    // behind it.
+    let (dx, dz) = (f64::from(x) + 12831.0, f64::from(z) + 81511.0);
+    let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
+    assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// A jump hole ends as a gate does: the ship arrives in he03 at the hole's
+/// other end, and the server's autosave there says he03.
+#[test]
+fn a_jump_hole_takes_the_player_to_the_next_system() {
+    let out = jump_through(
+        "m01-rt-hole",
+        [-55281, 0, -60828],
+        &[("he01_to_he03_hole", 2400)],
+    );
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    assert_eq!(saved(&out.autosave, "system"), Some("he03"));
+    // `he03_to_he01_hole` is at (-26292, 0, 72476).
+    let ([x, y, z], _) = out.last.expect("the player's ship");
+    let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);
+    let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
+    assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
 /// Where [`mission_user`]'s player is: docked at `he01_01_Base`, or in
 /// space.
 enum MissionStart {
@@ -3117,7 +3227,7 @@ fn a_launch_fires_mission_4s_launch_trigger() {
 /// (`Cnd_SystemExit`), arrives in he03, and King follows
 /// (`Cnd_NPCSystemEnter`), near enough for the next scene; the ship then
 /// flies on. Before the server took the ship's system from its own record,
-/// the player never came out of the tunnel (PT89).
+/// the player never came out of the tunnel (PT91).
 #[test]
 fn king_follows_the_player_through_the_gate_in_mission_2() {
     let dir = std::env::temp_dir().join(format!("outpost-m02-gate-{}", std::process::id()));

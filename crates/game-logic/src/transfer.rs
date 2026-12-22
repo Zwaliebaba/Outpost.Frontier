@@ -155,7 +155,6 @@ pub fn system_switch_out_complete(cx: &mut Cx<'_>, ship_id: u32, session: u32) {
     if slot.current_base & 0x3fff_ffff != 0 || slot.ship_object_id & 0x3fff_ffff == 0 {
         return;
     }
-    let slot_system = slot.system_id;
     // `Server_FindObject`: a destroyed ship is found too; one in transit
     // has no system.
     let Some(ship) = cx.world.find(ship_id) else {
@@ -174,15 +173,19 @@ pub fn system_switch_out_complete(cx: &mut Cx<'_>, ship_id: u32, session: u32) {
     if owner != session {
         return;
     }
+    let gate_id = crate::ship::ship_state(cx, ship).map_or(0, |s| s.death_sequence_obj_id);
     // The server's own system of the ship (`Server_FindObject`'s `Sys`). In
     // single player the ship is the client's object too, which its
-    // `ProcessPendingSystemSwitch` has already moved to the destination.
+    // `ProcessPendingSystemSwitch` has already moved to the destination;
+    // the gate it docked with is still where the server has the ship.
     let system = if cx.world.config().single_player {
-        slot_system
+        match cx.world.find(gate_id).and_then(|h| cx.world.get(h)) {
+            Some(gate) => gate.physical.system,
+            None => return,
+        }
     } else {
         system
     };
-    let gate_id = crate::ship::ship_state(cx, ship).map_or(0, |s| s.death_sequence_obj_id);
     let Some(gate) = find_jump_object(cx, system, gate_id) else {
         return;
     };
