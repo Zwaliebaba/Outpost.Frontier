@@ -2514,6 +2514,7 @@ mod tests {
         let mut f = frame(&objects, &view, ALL);
         f.player = Some(player);
         f.jump_tunnel = true;
+        f.lighting.lighting = true;
         f.tunnel_lighting = crate::scene_lights::TunnelLighting {
             ambient: Some([10, 20, 30]),
             light: Some(([0.0, -1.0, 0.0], [102, 102, 128])),
