@@ -1,7 +1,7 @@
 name: TEMP ensemble
 on:
   push:
-    branches: [claude/p5-stream-b-ensemble-240]
+    branches: [claude/p5-stream-b-ensemble-both]
 permissions:
   contents: read
 jobs:
@@ -126,22 +126,22 @@ jobs:
           }
       - name: Install the Rust toolchain
         run: rustup toolchain install
-      - name: The fix (#965)
+      - name: Both (#965 and #968)
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $env:OUTPOST_ENSEMBLE_DIR = "$env:RUNNER_TEMP\outpost-ensemble"
-          Write-Host "ENSEMBLE fix"
+          Write-Host "ENSEMBLE both"
           cargo test --locked --release -p game-sim --test scenario_replay -- g2_seed_ensemble --nocapture
           Write-Host "exit $LASTEXITCODE"
           exit 0
-      - name: Main
+      - name: The queries alone (#968)
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $env:OUTPOST_ENSEMBLE_DIR = "$env:RUNNER_TEMP\outpost-ensemble"
-          git checkout fce5cb9d4 -- crates/game-sim/src
-          Write-Host "ENSEMBLE main"
+          git checkout d6980eaa3 -- crates/game-sim/src crates/neuron-core/src
+          Write-Host "ENSEMBLE queries"
           cargo test --locked --release -p game-sim --test scenario_replay -- g2_seed_ensemble --nocapture
           Write-Host "exit $LASTEXITCODE"
           exit 0

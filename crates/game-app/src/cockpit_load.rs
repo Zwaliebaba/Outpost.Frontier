@@ -15,8 +15,8 @@
 //!   `view_position`;
 //!
 //! with the reference's warnings (a missing file, an obsolete section, a
-//! camera whose field of view is not 4:3). The cockpit mesh's draw is not
-//! here (D2046).
+//! camera whose field of view is not 4:3). The cockpit mesh's draw is
+//! [`crate::cockpit_pass`]'s.
 
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};

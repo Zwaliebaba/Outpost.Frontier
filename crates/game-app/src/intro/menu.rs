@@ -5,12 +5,13 @@
 //! [`super::type_select`]), states 2 and 3 of the single-player Load Game
 //! path (3 → 2 → 18), state 18's entry as a hook of the host (the Load Game
 //! page of [`super::char_select_single`]), state 10's entry as a hook of the
-//! host (the Options page of [`super::options`]), state 1's poll of the
-//! column, state 10's and state 18's polls of their pages, the leave of
-//! state 10, the new game's state 16 (the restart character chosen, stream
-//! D for P5.7's comm run), state 12's entry and state 20's poll (the chosen
-//! character selected and the game entered), and the first settled frame's
-//! loading-screen step. The other states (the multiplayer server, account
+//! host (the Options page of [`super::options`]), states 4 and 5's (the
+//! server page of [`super::server_select`]) and state 5's poll, state 1's
+//! poll of the column, state 10's and state 18's polls of their pages, the
+//! leave of state 10, the new game's state 16 (the restart character chosen,
+//! stream D for P5.7's comm run), state 12's entry and state 20's poll (the
+//! chosen character selected and the game entered), and the first settled
+//! frame's loading-screen step. The other states (the multiplayer account
 //! and character pages, the return from the game) come with their screens;
 //! until then their entry leaves the state as it is (`default:` of the
 //! switch).
@@ -22,6 +23,7 @@ use neuron_client::ui::tree::{NodeId, Ui};
 
 use super::char_select_single::PageCharacterSelectSingle;
 use super::options::PageOptions;
+use super::server_select::PageServerSelect;
 use super::type_select::{TypeSelect, build_column, make_column};
 use crate::loading_screen::PresentLoading;
 
@@ -49,6 +51,13 @@ pub trait MenuHost {
     /// [`super::options::enter_options_page`] with the preferences window's
     /// context.
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId;
+    /// State 5: the server page (`PageServerSelect`) made and shown over
+    /// the client's address book; its node, `None` when the page did not
+    /// load.
+    fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let _ = ui;
+        None
+    }
     /// The Load Game page asked to load: the intro base left when the
     /// intro draws its scripts (`GetIntroConfigState()->bDrawScripts`,
     /// `LeaveIntroBase`).
@@ -155,6 +164,22 @@ impl MenuNav {
                 }
             }
             3 => self.current = 2,
+            // The multiplayer client from the main menu. Its account check
+            // (state 6), the login manager's reset and the end of the
+            // single-player server come with the connect (D1311).
+            4 => {
+                self.current = 5;
+                host.start_loading_screen(ui, present);
+            }
+            5 => {
+                host.start_loading_screen(ui, present);
+                self.release_active_page(ui);
+                host.show_cursor();
+                match host.enter_servers(ui) {
+                    Some(page) => self.active_page = Some(page),
+                    None => self.current = 1,
+                }
+            }
             10 => {
                 self.release_active_page(ui);
                 let page = host.enter_options(ui);
@@ -265,6 +290,16 @@ impl MenuNav {
                     if next == 0xc {
                         host.refresh_loading_progress(ui, present);
                     }
+                }
+            }
+            // Poll index 1: the server page's result, cleared once taken.
+            5 => {
+                if let Some(p) = self
+                    .active_page
+                    .and_then(|p| ui.widget_mut::<PageServerSelect>(p))
+                    && p.result != 0
+                {
+                    self.current = std::mem::take(&mut p.result);
                 }
             }
             10 => self.poll_options(ui, host),
