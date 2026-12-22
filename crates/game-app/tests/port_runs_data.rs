@@ -482,6 +482,36 @@ fn the_bars_talks_use_the_rooms_marks_and_cameras() {
     );
 }
 
+/// D1430: the opening's cityscape scene (run mp1) lets an extra and the
+/// player's character go in one frame, and their own scripts restart in the
+/// order the characters were made: every `gfspawn` record after the base's
+/// entry equal to the C++ client's, in order.
+#[test]
+fn a_scenes_characters_restart_in_the_cpp_clients_order() {
+    const RUN: (&str, &str) = ("port-mp1", "mp1");
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
+        return;
+    };
+    if !selected(RUN.0) {
+        return;
+    }
+    let spawns = |run: &str| -> Vec<String> {
+        let all: Vec<String> = lines(&root.join(run), "layout.jsonl")
+            .into_iter()
+            .filter(|l| l.contains("\"rec\":\"gfspawn\""))
+            .collect();
+        let frame = |l: &str| json_field(l, "frame").parse::<u32>().unwrap_or(0);
+        // The menu's scene, then the base's entry in one frame.
+        let entry = all.iter().map(|l| frame(l)).find(|&f| f > 0);
+        all.into_iter().filter(|l| Some(frame(l)) > entry).collect()
+    };
+    let (port, cpp) = (spawns(RUN.0), spawns(RUN.1));
+    println!("{} spawns after the base's entry in the C++ run", cpp.len());
+    assert!(cpp.len() >= 5, "the C++ run's restarts: {cpp:?}");
+    assert_eq!(port, cpp);
+}
+
 /// The reported runs (`port_run_reports.txt`): each compared and printed,
 /// never judged.
 #[test]
