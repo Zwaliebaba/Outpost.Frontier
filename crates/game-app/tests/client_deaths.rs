@@ -24,7 +24,7 @@ use game_app::effect_arch::EffectArchDb;
 use game_app::effect_spawn::SpawnOptions;
 use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use game_app::space_effects::SpaceEffects;
-use game_app::space_frame::simulate;
+use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, SolarSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
@@ -33,6 +33,12 @@ use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::rng::CrtRand;
 use neuron_core::vfs::Host;
+
+/// The player's connection; no test here has a ship of the player's.
+const PLAYER: LocalPlayer = LocalPlayer {
+    connection: 1,
+    ship: 0,
+};
 
 fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -197,7 +203,7 @@ fn a_destroyed_dome_shatters_into_debris() {
             &mut world,
             &objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         ));
@@ -381,7 +387,7 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
             &mut world,
             &objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
@@ -955,7 +961,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
             &mut world,
             &objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );

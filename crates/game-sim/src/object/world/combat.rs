@@ -11,7 +11,7 @@ use neuron_core::physics::{BeamQuery, calc_collision_damage_scaled};
 
 use crate::equip::launcher::{FireResult, LaunchContext, ProjLaunchInfo, ProjectileArch};
 use crate::equip::{EquipKind, Fate, SUBOBJ_ID_POWER, SUBOBJ_ID_ROOT, SubObjId, types};
-use crate::object::damage::{self, CAUSE_GUN, DamageList, DamageTarget, GroupState};
+use crate::object::damage::{self, CAUSE_GUN, DamageEntry, DamageList, DamageTarget, GroupState};
 use crate::object::{KindData, ObjHandle, ObjectKind, class};
 use neuron_core::scene::InstanceId;
 
@@ -1278,6 +1278,84 @@ impl World {
         hooks.damage_list_done(self, h);
     }
 
+    /// The entries of a damage list written to a remote client's own object
+    /// (the damage slot's multiplayer arm, `client_gameobj.cpp:978-992`,
+    /// `:1352-1409` and `:5206-5233`): the root's are the hull's; on an
+    /// equipped object the power's, an item's and a group's too, where a
+    /// list of a shield battery (`battery`, cause 0x13) brings a shield
+    /// back at once, and a spent unit of a cargo stack leaves it; on a
+    /// container any other entry is its contents', a spent one costing a
+    /// unit. The items and groups the list destroys are
+    /// [`World::client_destroy_equipment`]'s and
+    /// [`World::client_destroy_groups`]'.
+    pub fn client_apply_damage_entries(
+        &mut self,
+        h: ObjHandle,
+        entries: &[DamageEntry],
+        battery: bool,
+    ) {
+        let now = self.time;
+        let refill = self
+            .objects
+            .get(h)
+            .and_then(|o| match &o.data {
+                KindData::Loot(l) => self.data.archetypes.equipment.get(&l.contents_arch),
+                _ => None,
+            })
+            .map_or(0.0, |arch| arch.root.hit_pts);
+        let Some(o) = self.objects.get_mut(h) else {
+            return;
+        };
+        for entry in entries {
+            let id = entry.sub_obj_id;
+            if id == SUBOBJ_ID_ROOT {
+                o.simple.hit_pts = entry.hit_pts;
+                continue;
+            }
+            if let KindData::Loot(l) = &mut o.data {
+                if entry.hit_pts > 0.0 {
+                    l.contents_hit_pts = entry.hit_pts;
+                } else {
+                    l.units = l.units.wrapping_sub(1);
+                    l.contents_hit_pts = refill;
+                }
+                continue;
+            }
+            let Some(eq) = o.equipped.as_deref_mut() else {
+                continue;
+            };
+            if id == SUBOBJ_ID_POWER {
+                eq.power = entry.hit_pts;
+            } else if neuron_core::id::sub_object::is_equip_id(id) {
+                let Some(equip) = eq.equipment.by_id_mut(id) else {
+                    continue;
+                };
+                let status = super::spawn::shield_status(equip);
+                let max = equip.arch.hit_pts;
+                let crate::equip::Equip { kind, events, .. } = equip;
+                match kind {
+                    EquipKind::Shield(s) => {
+                        if battery {
+                            // `CEShield::ShieldBatteryBoost`.
+                            if !(s.max_hit_pts > 0.0) {
+                                continue;
+                            }
+                            s.offline_end_time = 0.0;
+                        }
+                        s.set_hit_points(entry.hit_pts, status, now, events);
+                    }
+                    EquipKind::Cargo(c) if c.count > 1 && entry.hit_pts == 0.0 => {
+                        c.remove_from_stack(1, max);
+                    }
+                    _ => equip.set_hit_points(entry.hit_pts),
+                }
+            } else if let Some(g) = eq.arch_groups.iter_mut().find(|g| g.id == id) {
+                g.hit_pts = entry.hit_pts;
+            }
+        }
+        self.sync_shield_collisions(h);
+    }
+
     /// `CEqObj::destroy_sub_objs(List, false)`, then `CEquipManager::
     /// CleanUp` (`Common/common_ceqobj.cpp:1508-1566`,
     /// `common_carchgroup.cpp:836-920`), which a multiplayer server's
@@ -1379,6 +1457,35 @@ impl World {
         self.in_place_sink = Some(Vec::new());
         let separations = self.destroy_groups(h, list);
         (separations, self.in_place_sink.take().unwrap_or_default())
+    }
+
+    /// The end of a remote client's damage list on its own object
+    /// (`CEqObj::destroy_sub_objs(Damage, true)`): every engine hears of
+    /// the groups the list destroyed (`NotifyArchGroupDestroyed`), and the
+    /// destroyed items leave the lists (`CEquipManager::CleanUp`), not on a
+    /// solar. In single player the object is the server's too, and keeps
+    /// them (D1429).
+    pub fn client_clean_up(&mut self, h: ObjHandle, list: &DamageList) {
+        let Some(o) = self.objects.get_mut(h) else {
+            return;
+        };
+        let solar = o.kind == ObjectKind::Solar;
+        let Some(eq) = o.equipped.as_deref_mut() else {
+            return;
+        };
+        let groups = list.entries.iter().filter(|entry| {
+            entry.fate != Fate::None
+                && neuron_core::id::sub_object::is_arch_group_id(entry.sub_obj_id)
+        });
+        for entry in groups {
+            for e in eq.equipment.iter_mut() {
+                let crate::equip::Equip { kind, events, .. } = e;
+                if let EquipKind::Engine(engine) = kind {
+                    engine.arch_group_destroyed(entry.sub_obj_id, events);
+                }
+            }
+        }
+        eq.equipment.clean_up(solar);
     }
 
     /// The items' part of the client's damage list in single player
@@ -1837,9 +1944,10 @@ impl World {
         // `AttachDamageObjs(Owner, ParentDamageObjs())`, whatever the fate.
         self.attach_damage_objs(h, h, &dmg_objs);
         match fate {
-            // Outside single player the separated group's parts go in place
-            // until the server's split comes with P6 (D1083).
-            Fate::Separated if !self.config.single_player => {
+            // On a multiplayer server the separated group's parts go in
+            // place until its split comes with P6 (D1083); a client's pass
+            // splits them off.
+            Fate::Separated if !self.config.single_player && self.in_place_sink.is_none() => {
                 self.detach_instance_in_place(h, root);
                 None
             }

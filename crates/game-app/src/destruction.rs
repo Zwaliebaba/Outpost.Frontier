@@ -274,7 +274,7 @@ impl Destruction {
         let _ = cx.objects.unregister(key);
     }
 
-    /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player:
+    /// `FClientEquippedObj`'s damage slot (`Slot198`), its last part:
     /// `destroy_sub_objs(Damage, true)` disconnects the attached items the
     /// list gives a fate, each one that comes off answered as `notify(5)`
     /// does, then destroys the groups the list gives a fate, each one that
@@ -292,15 +292,7 @@ impl Destruction {
             return;
         };
         let list = game_sim::object::damage::DamageList {
-            entries: list
-                .entries
-                .iter()
-                .map(|e| game_sim::object::damage::DamageEntry {
-                    sub_obj_id: e.sub_obj_id,
-                    hit_pts: e.hit_points,
-                    fate: game_sim::equip::Fate::from_value(i32::from(e.fate)),
-                })
-                .collect(),
+            entries: crate::receiver::damage::entries(list),
             destroyed: list.destroyed != 0,
             inflictor_id: list.inflictor_id,
             ..Default::default()
@@ -340,6 +332,9 @@ impl Destruction {
             cx.effects.with_object_list(key.watch(), |effects, list| {
                 list.stop_on_parts(&parts, effects, &host, fx);
             });
+        }
+        if !cx.world.config().single_player {
+            cx.world.client_clean_up(handle, &list);
         }
     }
 

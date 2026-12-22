@@ -49,7 +49,7 @@
 //! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
 
 mod args;
-mod damage;
+pub(crate) mod damage;
 pub mod location;
 pub mod own_objects;
 pub mod player_equipment;
@@ -645,15 +645,15 @@ impl ClientReceiver {
                 ServerMessage::UseItem(m) => self.use_item(c, &m),
                 ServerMessage::RequestReturned(m) => self.request_returned(world, c, &m),
                 ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
-                ServerMessage::DestroyObject(m) => self.destroy_object(world.as_deref(), c, &m),
+                ServerMessage::DestroyObject(m) => self.destroy_object(world, c, &m),
                 ServerMessage::DamageObject(m) => {
                     self.damage_object(world, c, m.object_id, &m.damage);
                 }
                 ServerMessage::BurnFuse(m) => self.burn_fuse(c, &m),
-                ServerMessage::CreateLoot(m) => self.create_loot(world.as_deref(), c, &m),
-                ServerMessage::CreateMine(m) => self.create_mine(world.as_deref(), c, &m),
-                ServerMessage::CreateGuided(m) => self.create_guided(world.as_deref(), c, &m),
-                ServerMessage::CreateCounter(m) => self.create_counter(world.as_deref(), c, &m),
+                ServerMessage::CreateLoot(m) => self.create_loot(world, c, &m),
+                ServerMessage::CreateMine(m) => self.create_mine(world, c, &m),
+                ServerMessage::CreateGuided(m) => self.create_guided(world, c, &m),
+                ServerMessage::CreateCounter(m) => self.create_counter(world, c, &m),
                 ServerMessage::ExplodeAsteroidMine(m) => self.explode_asteroid_mine(c, &m),
                 ServerMessage::SetGuidedTarget(m) => self.set_guided_target(c, &m),
                 ServerMessage::SystemSwitchOut(m) => self.system_switch_out(world, c, &m),
@@ -820,10 +820,9 @@ impl ClientReceiver {
         let handle = if self.single_player {
             world.as_deref().and_then(|w| w.find(object.obj_id))
         } else {
-            let system = self.login.selected.as_ref().map_or(0, |r| r.system_id);
+            let system = self.player_system();
             world.as_deref_mut().and_then(|w| own(w, system))
         };
-        let world = world.as_deref();
         if self.single_player && handle.is_none() {
             diag::dump(
                 DumpFlags::WARNING,
@@ -844,15 +843,38 @@ impl ClientReceiver {
         let ship = (kind == ClientObjectKind::Ship)
             .then_some(object.handle)
             .flatten();
-        let key = match world {
+        let key = match world.as_deref() {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
+        // Outside single player a solar that appears over the player's
+        // ship lifts it clear.
+        if !self.single_player
+            && kind == ClientObjectKind::Solar
+            && let Some(solar) = handle
+            && let Some(player) = self.player_ship_handle()
+            && let Some(world) = world.as_deref_mut()
+        {
+            own_objects::lift_player_clear(world, solar, player);
+        }
         // The ship's equipment wrappers: its active lights' blink init.
-        if let (Some(world), Some(h)) = (world, ship) {
+        if let (Some(world), Some(h)) = (world.as_deref(), ship) {
             let _ = self.objects.activate_lights(world, h, key);
         }
         self.unported_effect(method);
+    }
+
+    /// The system the player is in (`GetPlayerStarSystemIdbaseline`), where a
+    /// remote server's objects are made.
+    fn player_system(&self) -> u32 {
+        self.login.selected.as_ref().map_or(0, |r| r.system_id)
+    }
+
+    /// The player's ship in the client's world (`GetPlayerObjRW`).
+    fn player_ship_handle(&self) -> Option<game_sim::object::ObjHandle> {
+        self.objects
+            .get(self.player_ship_key()?)
+            .and_then(|o| o.handle)
     }
 
     /// `IClientImpl::SendCommonUpdateObject` (slot 54): the object (any
@@ -1450,6 +1472,13 @@ impl ClientReceiver {
             } else if let Some(o) = ship_handle.and_then(|h| world.as_deref_mut()?.get_mut(h)) {
                 o.simple.owner_player = self.login.connection_id;
             }
+        }
+        // Outside single player the ship no longer follows the server's
+        // samples (`PhySys::RCEnd`).
+        if !self.single_player
+            && let (Some(h), Some(w)) = (ship_handle, world.as_deref_mut())
+        {
+            w.rc_end(h);
         }
         // `RequestLand` with a dock: `Action_Land` on the ship (the shared
         // world's), then the axis throttle zeroed.
@@ -2520,10 +2549,10 @@ impl ClientReceiver {
     /// ([`Self::vanished`]); otherwise types 0 and 1, and a container's
     /// type 2, queue it for the space frame, which lets type 0's go,
     /// explodes type 1's and plays a container's tractored explosion
-    /// ([`crate::destruction`]);
-    /// every death outside single player is not ported yet. Outside single
-    /// player type 0's record goes.
-    fn destroy_object(&mut self, world: Option<&World>, client_id: u32, info: &DestroyObject) {
+    /// ([`crate::destruction`]). On a remote server every death, the
+    /// player's ship's too, is of the client's own object and is queued at
+    /// once ([`Self::destroy_own_object`]).
+    fn destroy_object(&mut self, world: Option<&mut World>, client_id: u32, info: &DestroyObject) {
         let bytes = args::destroy_object(info);
         self.call(SLOT_DESTROY_OBJECT, "SendServerDestroyObject", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
@@ -2534,6 +2563,11 @@ impl ClientReceiver {
             }
             return;
         };
+        if !self.single_player {
+            self.destroy_own_object(world, key, info);
+            return;
+        }
+        let world = world.as_deref();
         if info.object_id == self.player.character_id {
             self.unported_effect("SendServerDestroyObject(player)");
         } else if self.single_player
@@ -2585,8 +2619,48 @@ impl ClientReceiver {
             return;
         }
         self.unported_effect("SendServerDestroyObject");
-        if !self.single_player && info.field_04 == 0 {
-            let _ = self.objects.unregister(key);
+    }
+
+    /// [`Self::destroy_object`] on a remote server: the player's ship asks
+    /// for a zero hull on type 1 (the death camera is not ported yet); any
+    /// other object becomes this connection's, so that its updates are the
+    /// client's while it dies. Then its death is queued for the space
+    /// frame; type 0 (`Slot15c(true)`, then the record and the object
+    /// deleted) is the death that ends at once.
+    fn destroy_own_object(
+        &mut self,
+        world: Option<&mut World>,
+        key: crate::objects::GameobjKey,
+        info: &DestroyObject,
+    ) {
+        let (kind, handle) = match self.objects.get(key) {
+            Some(o) => (o.kind, o.handle),
+            None => return,
+        };
+        if info.object_id == self.player.character_id {
+            if info.field_04 == 1 {
+                self.outbox.push(ToServer::Client(
+                    game_sim::protocol::to_server::ReqHullStatus { value: 0.0 }.into(),
+                ));
+            }
+            self.unported_effect("SendServerDestroyObject(player)");
+        } else if let Some(o) = handle.and_then(|h| world?.get_mut(h)) {
+            o.simple.owner_player = self.login.connection_id;
+        }
+        let Some(handle) = handle else {
+            if info.field_04 == 0 {
+                let _ = self.objects.unregister(key);
+            }
+            return;
+        };
+        // Any other type is "Invalid DestroyType!" (`Slot19c`).
+        if info.field_04 <= 1 || (info.field_04 == 2 && kind == ClientObjectKind::Loot) {
+            self.deaths.push(crate::destruction::Death {
+                id: info.object_id,
+                destroy_type: info.field_04,
+                key,
+                handle,
+            });
         }
     }
 
@@ -2653,6 +2727,12 @@ impl ClientReceiver {
             return;
         };
         self.unported_effect("SendServerDamageObject");
+        let mut world = world;
+        if !self.single_player
+            && let (Some(world), Some(handle)) = (world.as_deref_mut(), handle)
+        {
+            damage::write_entries(world, handle, damage);
+        }
         self.queue_damage(object_id, damage);
         if object_id == self.player.character_id
             && let (Some(world), Some(handle)) = (world, handle)
@@ -2749,29 +2829,31 @@ impl ClientReceiver {
     /// `FireDirect`): both queued for the space frame
     /// ([`ClientReceiver::munitions_created`]), the launcher whether or not
     /// the object was found. The companion's load and the instance
-    /// materials are the renderer's; outside single player the object is
-    /// made by P6.1.
+    /// materials are the renderer's; on a remote server the object is the
+    /// client's own, made by `own` in the player's system
+    /// ([`own_objects`]).
     fn create_projectile(
         &mut self,
-        world: Option<&World>,
-        method: &'static str,
+        world: Option<&mut World>,
+        own: impl FnOnce(&mut World, u32) -> Option<game_sim::object::ObjHandle>,
         kind: ClientObjectKind,
         obj_id: u32,
         archetype: u32,
         launch: (u32, u16, neuron_core::math::Vector),
     ) {
-        if !self.physics_any_active(world) {
-            return;
-        }
-        if !self.single_player {
-            self.unported_effect(method);
+        if !self.physics_any_active(world.as_deref()) {
             return;
         }
         let Some(world) = world else {
             return;
         };
+        let handle = if self.single_player {
+            world.find(obj_id)
+        } else {
+            own(world, self.player_system())
+        };
         let mut object = None;
-        if let Some(handle) = world.find(obj_id) {
+        if let Some(handle) = handle {
             let record = ClientObject {
                 id: obj_id,
                 kind,
@@ -2779,7 +2861,7 @@ impl ClientReceiver {
                 handle: Some(handle),
                 remote_physics: false,
             };
-            self.objects.register(record, world);
+            self.objects.register(record, &*world);
             object = Some(obj_id);
         }
         let (owner, launcher, target) = launch;
@@ -2799,11 +2881,16 @@ impl ClientReceiver {
     /// with the client's objects as a loot record, whose explosions
     /// (`Slot170`'s archetypes) its death reads. Its companion's load,
     /// the instance materials and its watch-list mark are not ported
-    /// (D1432); outside single player the containers are made by P6.1.
+    /// (D1432); on a remote server each container is one of the client's
+    /// own ([`own_objects::create_loot`]).
     /// A jettison (kind 1) then queues the owner's cargo sound
     /// (`PlayCargoJettisonSound`, [`Self::cargo_jettisons`]).
-    fn create_loot(&mut self, world: Option<&World>, client_id: u32, info: &CreateLoot) {
-        let large = |small: u16| world.map_or(0, |w| w.data().archetypes.small_to_large(small));
+    fn create_loot(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateLoot) {
+        let large = |small: u16| {
+            world
+                .as_deref()
+                .map_or(0, |w| w.data().archetypes.small_to_large(small))
+        };
         let items: Vec<Vec<u8>> = info
             .loot
             .iter()
@@ -2813,24 +2900,29 @@ impl ClientReceiver {
             a.uint("ClientId", client_id);
             args::create_loot_request(a, "Info", info, &items);
         });
-        if !self.physics_any_active(world) {
+        if !self.physics_any_active(world.as_deref()) {
             return;
         }
-        if !self.single_player {
-            self.unported_effect("SendServerCreateLoot");
-        } else if let Some(world) = world {
-            self.find_loot(world, info, large);
+        if let Some(world) = world {
+            self.register_loot(world, info);
         }
         if info.kind == 1 {
             self.cargo_jettisons.push(info.owner_id);
         }
     }
 
-    /// [`Self::create_loot`]'s containers in single player: each the
-    /// shared world's object of its loot id (`find`).
-    fn find_loot(&mut self, world: &World, info: &CreateLoot, large: impl Fn(u16) -> u32) {
+    /// [`Self::create_loot`]'s containers: in single player each the shared
+    /// world's object of its loot id (`find`), on a remote server one made
+    /// in the player's system.
+    fn register_loot(&mut self, world: &mut World, info: &CreateLoot) {
         for r in &info.loot {
-            let Some(handle) = world.find(r.loot_id) else {
+            let handle = if self.single_player {
+                world.find(r.loot_id)
+            } else {
+                let system = self.player_system();
+                own_objects::create_loot(world, system, info.owner_id, r)
+            };
+            let Some(handle) = handle else {
                 diag::dump(
                     DumpFlags::WARNING,
                     &format!("{ICLIENT_S_CPP}(380) : *** WARNING: LootCreate - CObject not found."),
@@ -2840,26 +2932,28 @@ impl ClientReceiver {
             let object = ClientObject {
                 id: r.loot_id,
                 kind: ClientObjectKind::Loot,
-                archetype: large(r.container),
+                archetype: world.data().archetypes.small_to_large(r.container),
                 handle: Some(handle),
                 remote_physics: false,
             };
-            self.objects.register(object, world);
+            self.objects.register(object, &*world);
         }
         self.unported_effect("SendServerCreateLoot");
     }
 
     /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record
     /// ([`Self::create_projectile`]).
-    fn create_mine(&mut self, world: Option<&World>, client_id: u32, info: &CreateMine) {
-        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+    fn create_mine(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateMine) {
+        let archetype = world
+            .as_deref()
+            .map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
         let bytes = args::create_mine(info, archetype);
         self.call(SLOT_CREATE_MINE, "SendServerCreateMine", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
         self.create_projectile(
             world,
-            "SendServerCreateMine",
+            |w, system| own_objects::create_mine(w, system, info),
             ClientObjectKind::Mine,
             info.obj_id,
             archetype,
@@ -2873,15 +2967,21 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
     /// record ([`Self::create_projectile`]).
-    fn create_guided(&mut self, world: Option<&World>, client_id: u32, info: &CreateGuided) {
-        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
+    fn create_guided(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateGuided) {
+        let archetype = world
+            .as_deref()
+            .map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
         let bytes = args::create_guided(info, archetype);
         self.call(SLOT_CREATE_GUIDED, "SendServerCreateGuided", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
+        let target = self
+            .objects
+            .find(info.target_id, 0)
+            .and_then(|(_, o)| o.handle);
         self.create_projectile(
             world,
-            "SendServerCreateGuided",
+            |w, system| own_objects::create_guided(w, system, info, target),
             ClientObjectKind::Guided,
             info.obj_id,
             archetype,
@@ -2895,14 +2995,14 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerCreateCounter` (slot 51): the
     /// countermeasure's record ([`Self::create_projectile`]).
-    fn create_counter(&mut self, world: Option<&World>, client_id: u32, info: &CreateCounter) {
+    fn create_counter(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateCounter) {
         let bytes = args::create_counter(info);
         self.call(SLOT_CREATE_COUNTER, "SendServerCreateCounter", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
         self.create_projectile(
             world,
-            "SendServerCreateCounter",
+            |w, system| own_objects::create_counter(w, system, info),
             ClientObjectKind::CounterMeasure,
             info.obj_id,
             info.archetype,

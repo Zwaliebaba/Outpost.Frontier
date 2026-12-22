@@ -1,5 +1,6 @@
 //! The multiplayer client's own objects (`client_iclient_space.cpp`,
-//! `MultiplayerCreateSolar` and `MultiplayerCreateShip`): in single player
+//! `MultiplayerCreateSolar`, `MultiplayerCreateShip` and the multiplayer
+//! arms of the containers' and munitions' creates): in single player
 //! the client finds the server's object in the world they share; on a
 //! remote server it makes one of its own from the create packet, in its
 //! world.
@@ -11,13 +12,14 @@
 use game_sim::data::costume::Costume;
 use game_sim::data::equip_desc::EquipDesc;
 use game_sim::equip::SubObjId;
-use game_sim::object::ObjHandle;
-use game_sim::object::World;
-use game_sim::object::world::{ShipSpawn, SolarSpawn};
+use game_sim::object::world::{LootSpawn, ProjectileSpawn, ShipSpawn, SolarSpawn};
+use game_sim::object::{ObjHandle, ObjectKind, World};
 use game_sim::protocol::expand_orientation;
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::{CreateEquip, CreateHardpoint, CreateObject};
-use game_sim::protocol::to_client::{CreateShip, CreateSolar};
+use game_sim::protocol::to_client::{
+    CreateCounter, CreateGuided, CreateMine, CreateShip, CreateSolar, LootRecord,
+};
 use neuron_core::math::{Matrix, Quaternion, Vector, quaternion_to_matrix};
 use neuron_core::net::wire::quantise::{expand_fraction, expand_hull, expand_unit};
 
@@ -157,4 +159,150 @@ pub(super) fn create_solar(world: &mut World, system: u32, m: &CreateSolar) -> O
         ..SolarSpawn::default()
     };
     world.spawn_solar(system, &spawn).ok()
+}
+
+/// A packet's orientation floats (`w`, `x`, `y`, `z`).
+fn quaternion([w, x, y, z]: [f32; 4]) -> Quaternion {
+    Quaternion { w, x, y, z }
+}
+
+/// `SendServerCreateLoot`'s multiplayer arm for one record: the container
+/// made, following the server's samples. The packet's velocity and
+/// orientation travel in single player only, so it starts at rest.
+pub(super) fn create_loot(
+    world: &mut World,
+    system: u32,
+    owner: u32,
+    r: &LootRecord,
+) -> Option<ObjHandle> {
+    let archetypes = &world.data().archetypes;
+    let start = quaternion(r.orientation);
+    let spawn = LootSpawn {
+        archetype: archetypes.small_to_large(r.container),
+        contents: archetypes.small_to_large(r.contents),
+        units: u32::from(r.units),
+        contents_hit_pts: r.contents_hit_points,
+        owner,
+        position: Vector::from_words(r.position),
+        velocity: Vector::from_words(r.velocity),
+        id: Some(r.loot_id),
+        hit_pts: r.hit_points,
+        orientation: quaternion_to_matrix(&start),
+        name_id: r.name_override.cast_signed(),
+        temporary: r.temporary != 0,
+        can_ai_tractor: true,
+        ..LootSpawn::default()
+    };
+    let h = world.spawn_loot(system, &spawn).ok()?;
+    world.rc_begin(h, spawn.position, spawn.velocity, start, Vector::ZERO);
+    Some(h)
+}
+
+/// A dropped munition (`CreateDroppedProjectile`'s multiplayer arm):
+/// `make` makes it, and it follows the server's samples.
+fn create_dropped(
+    world: &mut World,
+    spawn: &ProjectileSpawn,
+    start: [f32; 4],
+    make: impl FnOnce(&mut World, &ProjectileSpawn) -> Option<ObjHandle>,
+) -> Option<ObjHandle> {
+    let h = make(world, spawn)?;
+    world.rc_begin(
+        h,
+        spawn.position,
+        spawn.velocity,
+        quaternion(start),
+        spawn.angular_velocity,
+    );
+    Some(h)
+}
+
+/// `SendServerCreateMine`'s multiplayer arm.
+pub(super) fn create_mine(world: &mut World, system: u32, m: &CreateMine) -> Option<ObjHandle> {
+    let spawn = ProjectileSpawn {
+        archetype: world.data().archetypes.small_to_large(m.archetype),
+        owner: m.owner_id,
+        position: Vector::from_words(m.position),
+        orientation: quaternion_to_matrix(&quaternion(m.orientation)),
+        velocity: Vector::from_words(m.velocity),
+        target: None,
+        angular_velocity: Vector::from_words(m.field_38),
+    };
+    create_dropped(world, &spawn, m.orientation, |w, s| {
+        w.client_mine(system, s, m.obj_id).ok()
+    })
+}
+
+/// `SendServerCreateCounter`'s multiplayer arm.
+pub(super) fn create_counter(
+    world: &mut World,
+    system: u32,
+    m: &CreateCounter,
+) -> Option<ObjHandle> {
+    let spawn = ProjectileSpawn {
+        archetype: m.archetype,
+        owner: m.owner_id,
+        position: Vector::from_words(m.position),
+        orientation: quaternion_to_matrix(&quaternion(m.orientation)),
+        velocity: Vector::from_words(m.velocity),
+        target: None,
+        angular_velocity: Vector::from_words(m.field_3c),
+    };
+    create_dropped(world, &spawn, m.orientation, |w, s| {
+        w.client_counter_measure(system, s, m.obj_id).ok()
+    })
+}
+
+/// `SendServerCreateGuided`'s multiplayer arm: the missile at rest, its
+/// target the client's own object `target`.
+pub(super) fn create_guided(
+    world: &mut World,
+    system: u32,
+    m: &CreateGuided,
+    target: Option<ObjHandle>,
+) -> Option<ObjHandle> {
+    let start = expand_orientation(m.orientation);
+    let spawn = ProjectileSpawn {
+        archetype: world.data().archetypes.small_to_large(m.archetype),
+        owner: m.owner_id,
+        position: Vector::from_words(m.position),
+        orientation: orientation(m.orientation),
+        velocity: Vector::ZERO,
+        target: target.map(|h| (h, m.target_sub_obj_id)),
+        angular_velocity: Vector::ZERO,
+    };
+    create_dropped(world, &spawn, start, |w, s| {
+        w.client_guided(system, s, m.obj_id).ok()
+    })
+}
+
+/// `SendServerCreateSolar`'s end outside single player: a solar whose
+/// sphere reaches the player's puts the player's ship clear of it, above or
+/// below its centre, keeping the ship's orientation.
+pub(super) fn lift_player_clear(world: &mut World, solar: ObjHandle, player: ObjHandle) {
+    let (solar_radius, centre) = world.physical_radius_r(solar);
+    let (player_radius, at) = world.physical_radius_r(player);
+    let wide = f64::from;
+    let dx = wide(centre.x) - wide(at.x);
+    let dy = wide(centre.y) - wide(at.y);
+    let dz = wide(centre.z) - wide(at.z);
+    let reach = wide(player_radius) + wide(solar_radius);
+    let overlap = reach * reach > dz * dz + dy * dy + dx * dx;
+    if !overlap {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let y = if centre.y < at.y {
+        (wide(centre.y) + wide(player_radius) + wide(solar_radius)) as f32
+    } else {
+        (wide(centre.y) - wide(reach as f32)) as f32
+    };
+    let Some(o) = world.get(player) else {
+        return;
+    };
+    if o.kind != ObjectKind::Ship {
+        return;
+    }
+    let orientation = o.engine.orientation;
+    world.beam_object(player, Vector::new(centre.x, y, centre.z), orientation);
 }

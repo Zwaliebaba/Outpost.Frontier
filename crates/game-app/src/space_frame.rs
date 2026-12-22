@@ -104,6 +104,19 @@ struct PlayerRequests {
 }
 
 impl ServerHooks for PlayerRequests {
+    /// A remote server's missile, mine or counter-measure whose lifetime
+    /// ran out stays until the server's destroy (`GameobjOwnerUpdate` does
+    /// not read the update's answer); a shot goes with its own.
+    fn destroy(&mut self, world: &mut World, h: ObjHandle, _kind: i32, _killer: u32) -> bool {
+        world.config().single_player
+            || !world.get(h).is_some_and(|o| {
+                matches!(
+                    o.kind,
+                    ObjectKind::Guided | ObjectKind::Mine | ObjectKind::CounterMeasure
+                )
+            })
+    }
+
     fn server_requests(&mut self, _world: &mut World, requests: Vec<ServerRequest>) {
         self.requests.extend(requests);
     }
@@ -215,6 +228,15 @@ pub fn update_all(
     server_messages(world, &hooks.requests)
 }
 
+/// Who the local player is, as the client's objects read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalPlayer {
+    /// The connection's id (`GetPlayerConnectionId`).
+    pub connection: u32,
+    /// The player's ship's id (`GetPlayerCharacterId`).
+    pub ship: u32,
+}
+
 /// The simulation half of `UpdateSpaceState`: the object
 /// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
 /// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
@@ -225,35 +247,45 @@ pub fn simulate(
     world: &mut World,
     objects: &ClientObjects,
     system: u32,
-    player: u32,
+    player: LocalPlayer,
     dt: f32,
     hits: &mut FrameHits,
 ) -> Vec<ToServer> {
-    let mut out = update_all(world, objects, player, dt);
+    let mut out = update_all(world, objects, player.connection, dt);
     world.update_anim(dt);
     world.step_physics(system, dt);
     world.move_beams(system, dt);
     out.extend(
-        process_collisions(world, system, hits)
+        process_collisions(world, system, player, hits)
             .into_iter()
             .map(ToServer::Client),
     );
     // `ClientObjDb_Reap` after the frame's physics: the held objects the
     // delivery's deaths let go of are freed (O64).
     world.release_queued_held(system);
+    // A remote client's world has no server to step it: the objects the
+    // frame ended go here.
+    if !world.config().single_player {
+        world.reap();
+        let _ = world.take_events();
+    }
     out
 }
 
-/// `ClientObjDb_ProcessCollisions` in single player: the system's contacts
+/// `ClientObjDb_ProcessCollisions`: the system's contacts
 /// ([`World::client_contacts`]), each to side `a`'s `Slot194` with `b`, then
 /// to side `b`'s with `a`. Every object of the shared world counts as a
 /// client object (the server's bullets too, D651). The reports for the
 /// local server come back in order, the munitions' hits for their
 /// effects ([`crate::hit_effects`]) in `hits`. Side `a`'s record carries
 /// the contact's normal negated, side `b`'s as it is.
+///
+/// On a remote server each client reports only what is its own: its ship's
+/// shots, and what hits an object of its own ([`reports`]).
 pub fn process_collisions(
     world: &mut World,
     system: u32,
+    player: LocalPlayer,
     hits: &mut FrameHits,
 ) -> Vec<ClientMessage> {
     let mut out = Vec::new();
@@ -265,7 +297,7 @@ pub fn process_collisions(
             ((c.b, c.sub_b), (c.a, c.sub_a), n),
         ];
         for (own, other, normal) in sides {
-            slot_194(world, own, other, &c, normal, &mut out, hits);
+            slot_194(world, player, own, other, &c, normal, &mut out, hits);
         }
     }
     out
@@ -285,8 +317,10 @@ pub fn process_collisions(
 ///   and, for a player's shot, its loot roll, which is not ported (D1423);
 /// - anything else (`FClientGameobj::Slot194`): the other's collision
 ///   (`Slot1a0`), then the collision report.
+#[allow(clippy::too_many_arguments)]
 fn slot_194(
     world: &mut World,
+    player: LocalPlayer,
     (own, own_sub): (ObjHandle, SubObjId),
     (other, other_sub): (ObjHandle, SubObjId),
     contact: &Contact,
@@ -300,12 +334,16 @@ fn slot_194(
     match kind {
         ObjectKind::Beam => {
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
-            munition_report(world, own, other, other_sub, contact.point, out);
+            if reports(world, player, own, other) {
+                munition_report(world, own, other, other_sub, contact.point, out);
+            }
             let _ = world.end_bullet(own);
         }
         ObjectKind::Guided => {
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
-            munition_report(world, own, other, other_sub, contact.point, out);
+            if reports(world, player, own, other) {
+                munition_report(world, own, other, other_sub, contact.point, out);
+            }
         }
         ObjectKind::DynamicAsteroid => hits.collision(CollisionHit {
             target: other,
@@ -322,9 +360,28 @@ fn slot_194(
                 point: contact.point,
                 normal,
             });
-            collision_report(world, (own, own_sub), (other, other_sub), out);
+            if reports(world, player, own, other) {
+                collision_report(world, (own, own_sub), (other, other_sub), out);
+            }
         }
     }
+}
+
+/// Whether this client reports the hit of `own` on `other` (`Slot1ac`):
+/// always in single player; on a remote server a shot of the player's ship
+/// (`FClientBeamGameobj`), and any other object's hit on an object of this
+/// connection's (its `OwnerPlayer`; one without counts as the player's).
+fn reports(world: &World, player: LocalPlayer, own: ObjHandle, other: ObjHandle) -> bool {
+    if world.config().single_player {
+        return true;
+    }
+    if let Some(KindData::Beam(b)) = world.get(own).map(|o| &o.data) {
+        return b.projectile.owner_id == player.ship;
+    }
+    world
+        .get(other)
+        .filter(|o| o.kind != ObjectKind::DynamicAsteroid)
+        .is_none_or(|o| o.simple.owner_player == player.connection)
 }
 
 /// What the collision pass hands the client's objects' effects: the

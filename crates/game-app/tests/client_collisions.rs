@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use game_app::hit_effects::MunitionHit;
 use game_app::objects::ClientObjects;
-use game_app::space_frame::simulate;
+use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
 use game_sim::object::{KindData, ObjHandle, World};
@@ -30,6 +30,12 @@ use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
+
+/// The player's connection; no test here has a ship of the player's.
+const PLAYER: LocalPlayer = LocalPlayer {
+    connection: 1,
+    ship: 0,
+};
 
 fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -75,7 +81,7 @@ fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>,
     let mut hits = game_app::space_frame::FrameHits::default();
     for _ in 0..frames {
         all.extend(
-            simulate(world, &objects, system, 1, 1.0 / 30.0, &mut hits)
+            simulate(world, &objects, system, PLAYER, 1.0 / 30.0, &mut hits)
                 .into_iter()
                 .filter_map(|m| match m {
                     ToServer::Client(m) => Some(m),
@@ -207,7 +213,7 @@ fn a_collision_tells_both_ships_where_it_struck() {
     let objects = ClientObjects::default();
     let mut hits = game_app::space_frame::FrameHits::default();
     for _ in 0..30 {
-        let reports = simulate(&mut world, &objects, system, 1, 1.0 / 30.0, &mut hits);
+        let reports = simulate(&mut world, &objects, system, PLAYER, 1.0 / 30.0, &mut hits);
         if !reports.is_empty() {
             break;
         }

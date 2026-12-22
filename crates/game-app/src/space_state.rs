@@ -2611,7 +2611,10 @@ where
             world,
             &link.receiver.objects,
             app.system,
-            player,
+            crate::space_frame::LocalPlayer {
+                connection: player,
+                ship: link.receiver.player.character_id,
+            },
             dt,
             &mut hits,
         );

@@ -1,0 +1,419 @@
+//! The objects a client of a remote server makes for itself from the
+//! server's packets (`client_iclient_space.cpp:620-1093`): containers,
+//! mines, missiles and counter-measures in its own world, the damage the
+//! server tells it of, and their deaths. The original data in `outdir/` is
+//! read; without it a test does nothing.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_app::objects::{ClientObject, ClientObjectKind};
+use game_app::receiver::ClientReceiver;
+use game_app::space_frame::{LocalPlayer, simulate};
+use game_sim::data::archetype::equipment::EquipmentKind;
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
+use game_sim::object::{KindData, ObjHandle, ObjectKind, World};
+use game_sim::protocol::records::{CreateObject, DamageEntry, DamageList};
+use game_sim::protocol::to_client::{
+    CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine, CreateSolar,
+    DamageObject, DestroyObject, LootRecord,
+};
+use game_sim::protocol::{ClientMessage, ServerMessage, ToClient, ToServer};
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::vfs::Host;
+
+/// The player's connection on the server.
+const CONNECTION: u32 = 3;
+/// The player's ship.
+const SHIP: u32 = 0x101;
+/// Another ship, the server's.
+const OTHER: u32 = 0x102;
+
+struct Client {
+    world: World,
+    system: u32,
+    r: ClientReceiver,
+}
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+/// A client in a remote server's system with the player's ship and another
+/// 500 m ahead of it.
+fn client() -> Option<Client> {
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: false,
+        server_physics: false,
+        ..WorldConfig::default()
+    };
+    let world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut r = ClientReceiver::new(false);
+    r.single_player = false;
+    let system = create_id(b"he01");
+    r.login.connection_id = CONNECTION;
+    r.login.selected = Some(CharacterRecord {
+        system_id: system,
+        ..CharacterRecord::default()
+    });
+    r.player.character_id = SHIP;
+    let mut c = Client { world, system, r };
+    c.world.load_system(system);
+    c.ship(SHIP, CONNECTION, Vector::ZERO);
+    c.ship(OTHER, 0, Vector::new(0.0, 0.0, -500.0));
+    Some(c)
+}
+
+macro_rules! client {
+    () => {
+        match client() {
+            Some(c) => c,
+            None => {
+                println!("notice: outdir/ has no data; nothing was run");
+                return;
+            }
+        }
+    };
+}
+
+impl Client {
+    fn ship(&mut self, id: u32, owner: u32, at: Vector) -> ObjHandle {
+        let mut spawn = ShipSpawn::new(
+            create_id(b"ge_fighter"),
+            create_id(b"msn_playerloadout"),
+            at,
+            Matrix::IDENTITY,
+        );
+        spawn.id = Some(id);
+        spawn.owner_player = owner;
+        let h = self
+            .world
+            .spawn_ship(self.system, &spawn)
+            .expect("the ship");
+        let object = ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: spawn.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        self.r.objects.register(object, &self.world);
+        h
+    }
+
+    fn deliver(&mut self, m: impl Into<ServerMessage>) {
+        let m = ToClient::Server(m.into());
+        self.r.deliver(Some(&mut self.world), CONNECTION, m);
+    }
+
+    /// The first equipment archetype `pick` takes, and its small id.
+    fn archetype(&self, pick: impl Fn(&EquipmentKind) -> bool) -> (u32, u16) {
+        let a = &self.world.data().archetypes;
+        let id = a.equipment.iter().find(|(_, e)| pick(&e.kind));
+        let id = *id.expect("an archetype of the kind").0;
+        (id, a.large_to_small(id))
+    }
+
+    fn frame(&mut self) -> Vec<ToServer> {
+        let player = LocalPlayer {
+            connection: CONNECTION,
+            ship: SHIP,
+        };
+        let hits = &mut Default::default();
+        simulate(
+            &mut self.world,
+            &self.r.objects,
+            self.system,
+            player,
+            1.0 / 30.0,
+            hits,
+        )
+    }
+
+    fn of(&self, id: u32, kind: ClientObjectKind) -> ObjHandle {
+        let (_, o) = self.r.objects.find(id, 0).expect("the client's record");
+        assert_eq!(o.kind, kind);
+        let h = o.handle.expect("the client's object");
+        assert_eq!(self.world.find(id), Some(h));
+        assert!(self.world.rc_active(h), "it follows the server's samples");
+        assert_eq!(self.world.get(h).expect("object").simple.owner_player, 0);
+        h
+    }
+}
+
+#[test]
+fn a_container_is_made_from_its_record() {
+    let mut c = client!();
+    let (container, small) = c.archetype(|k| matches!(k, EquipmentKind::LootCrate));
+    let (contents, contents_small) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
+    c.deliver(CreateLoot {
+        owner_id: OTHER,
+        kind: 1,
+        loot: vec![LootRecord {
+            loot_id: 0x200,
+            contents: contents_small,
+            contents_hit_points: 12.0,
+            units: 7,
+            container: small,
+            hit_points: 5.0,
+            name_override: 9,
+            position: [10.0, 20.0, 30.0],
+            velocity: [0.0; 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            marked_by: 0,
+            temporary: 1,
+        }],
+    });
+    let h = c.of(0x200, ClientObjectKind::Loot);
+    let o = c.world.get(h).expect("the container");
+    assert_eq!((o.kind, o.archetype), (ObjectKind::Loot, container));
+    assert_eq!(o.engine.position, Vector::new(10.0, 20.0, 30.0));
+    let KindData::Loot(l) = &o.data else {
+        panic!("a container");
+    };
+    assert_eq!((l.contents_arch, l.units), (contents, 7));
+    assert_eq!((l.owner_id, l.name_id, l.temporary), (OTHER, 9, true));
+    assert_eq!(l.contents_hit_pts, 12.0);
+    // A jettison: the owner's cargo sound.
+    assert_eq!(c.r.cargo_jettisons, [OTHER]);
+
+    // A shot at the contents costs a unit once they are spent.
+    let damage = |hit_points| DamageObject {
+        object_id: 0x200,
+        damage: DamageList {
+            entries: vec![DamageEntry {
+                sub_obj_id: 0x20,
+                fate: 0,
+                hit_points,
+            }],
+            ..DamageList::default()
+        },
+    };
+    c.deliver(damage(4.0));
+    c.deliver(damage(0.0));
+    let refill = c.world.data().archetypes.equipment[&contents].root.hit_pts;
+    let KindData::Loot(l) = &c.world.get(h).expect("the container").data else {
+        panic!("a container");
+    };
+    assert_eq!((l.units, l.contents_hit_pts), (6, refill));
+}
+
+#[test]
+fn dropped_munitions_and_missiles_outlive_their_lifetime_until_the_server_ends_them() {
+    let mut c = client!();
+    let (mine, mine_small) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
+    let (counter, _) = c.archetype(|k| matches!(k, EquipmentKind::CounterMeasure { .. }));
+    let (missile, missile_small) = c.archetype(
+        |k| matches!(k, EquipmentKind::Munition(m) if m.motor != 0 && m.detonation_dist_sq > 0.0),
+    );
+    c.deliver(CreateMine {
+        obj_id: 0x201,
+        archetype: mine_small,
+        owner_id: OTHER,
+        sub_obj_id: 0x21,
+        position: [0.0, 300.0, 0.0],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        ..CreateMine::default()
+    });
+    c.deliver(CreateCounter {
+        archetype: counter,
+        obj_id: 0x202,
+        field_08: 0,
+        owner_id: OTHER,
+        sub_obj_id: 0x22,
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        position: [0.0, 600.0, 0.0],
+        velocity: [0.0, 5.0, 0.0],
+        field_3c: [0.0; 3],
+    });
+    c.deliver(CreateGuided {
+        archetype: missile_small,
+        owner_id: OTHER,
+        sub_obj_id: 0x23,
+        target_id: SHIP,
+        target_sub_obj_id: 1,
+        obj_id: 0x203,
+        position: [0.0, 900.0, 0.0],
+        orientation: [0x80, 0x80, 0x80, 0xff],
+        ..CreateGuided::default()
+    });
+    let mut made = Vec::new();
+    for (id, kind, archetype) in [
+        (0x201, ClientObjectKind::Mine, mine),
+        (0x202, ClientObjectKind::CounterMeasure, counter),
+        (0x203, ClientObjectKind::Guided, missile),
+    ] {
+        let h = c.of(id, kind);
+        assert_eq!(c.world.get(h).expect("munition").archetype, archetype);
+        made.push(h);
+    }
+    let KindData::Guided(g) = &c.world.get(made[2]).expect("the missile").data else {
+        panic!("a missile");
+    };
+    let player = c.r.objects.find(SHIP, 1).and_then(|(_, o)| o.handle);
+    assert_eq!((g.target, g.sub_target), (player, 1));
+    assert!(g.phantom.is_none(), "the proximity fuse is the server's");
+    // The owner's launchers fire toward what they let go.
+    let launched: Vec<_> = c.r.munitions_created.iter().map(|m| m.launcher).collect();
+    assert_eq!(launched, [0x21, 0x22, 0x23]);
+
+    for &h in &made {
+        let o = c.world.get_mut(h).expect("munition");
+        o.as_projectile_mut().expect("a projectile").lifetime = 0.01;
+    }
+    for _ in 0..3 {
+        c.frame();
+    }
+    for &h in &made {
+        assert!(c.world.get(h).is_some_and(|o| !o.dead), "still there");
+    }
+
+    // The server's destroy: the object is this connection's while it dies.
+    c.deliver(DestroyObject {
+        object_id: 0x203,
+        field_04: 1,
+    });
+    let [death] = c.r.deaths.as_slice() else {
+        panic!("one death: {:?}", c.r.deaths);
+    };
+    assert_eq!((death.id, death.destroy_type), (0x203, 1));
+    assert_eq!(death.handle, made[2]);
+    let dying = c.world.get(made[2]).expect("the missile");
+    assert_eq!(dying.simple.owner_player, CONNECTION);
+}
+
+#[test]
+fn the_players_ship_asks_for_a_zero_hull_as_it_dies() {
+    let mut c = client!();
+    c.deliver(DestroyObject {
+        object_id: SHIP,
+        field_04: 1,
+    });
+    let zero = |m: &ToServer| matches!(m, ToServer::Client(ClientMessage::ReqHullStatus(h)) if h.value == 0.0);
+    assert!(
+        c.r.outbox.iter().any(zero),
+        "the zero hull: {:?}",
+        c.r.outbox
+    );
+    assert_eq!(c.r.deaths.len(), 1);
+}
+
+#[test]
+fn damage_is_written_to_the_clients_own_ship() {
+    let mut c = client!();
+    let h = c.r.objects.find(OTHER, 1).and_then(|(_, o)| o.handle);
+    let h = h.expect("the other ship");
+    let gun = {
+        let o = c.world.get(h).expect("ship");
+        let eq = o.equipped.as_deref().expect("equipment");
+        let attached = eq.equipment.iter().find(|e| e.attached.is_some());
+        attached.expect("an attached item").id
+    };
+    let entry = |sub_obj_id, hit_points| DamageEntry {
+        sub_obj_id,
+        fate: 0,
+        hit_points,
+    };
+    c.deliver(DamageObject {
+        object_id: OTHER,
+        damage: DamageList {
+            entries: vec![entry(1, 77.0), entry(2, 5.0), entry(gun, 3.0)],
+            ..DamageList::default()
+        },
+    });
+    let o = c.world.get(h).expect("ship");
+    let eq = o.equipped.as_deref().expect("equipment");
+    assert_eq!((o.simple.hit_pts, eq.power), (77.0, 5.0));
+    let item = eq.equipment.by_id(gun).expect("the item");
+    assert_eq!(item.hit_points(), 3.0);
+}
+
+/// A shot of `owner` at the other ship: what the client reports, and
+/// whether the shot ended.
+fn shoot(owner: u32) -> Option<(usize, bool)> {
+    let mut c = client()?;
+    let (munition, _) =
+        c.archetype(|k| matches!(k, EquipmentKind::Munition(m) if m.motor == 0 && m.seeker == 0));
+    let shot = ProjectileSpawn {
+        archetype: munition,
+        owner,
+        position: Vector::new(0.0, 0.0, -400.0),
+        orientation: Matrix::IDENTITY,
+        velocity: Vector::new(0.0, 0.0, -600.0),
+        target: None,
+        angular_velocity: Vector::ZERO,
+    };
+    let h = c.world.create_bullet(c.system, &shot).expect("the shot");
+    let mut reports = 0;
+    let mut stopped = false;
+    for _ in 0..10 {
+        let out = c.frame();
+        reports += out
+            .iter()
+            .filter(|m| matches!(m, ToServer::Client(ClientMessage::MunCollision(_))))
+            .count();
+        stopped |= c
+            .world
+            .get(h)
+            .is_none_or(|_| c.world.velocity(h) == Vector::ZERO);
+    }
+    Some((reports, stopped))
+}
+
+#[test]
+fn only_the_players_own_shots_are_reported() {
+    let Some(own) = shoot(SHIP) else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    assert_eq!(own, (1, true));
+    assert_eq!(shoot(0x999), Some((0, true)));
+}
+
+#[test]
+fn a_solar_that_appears_over_the_players_ship_lifts_it_clear() {
+    let mut c = client!();
+    let station = c
+        .world
+        .data()
+        .archetypes
+        .large_to_small(create_id(b"smallstation1"));
+    let ship = c.r.objects.find(SHIP, 1).and_then(|(_, o)| o.handle);
+    let ship = ship.expect("the player's ship");
+    let solar = |obj_id, position| CreateSolar {
+        object: CreateObject {
+            obj_id,
+            archetype: station,
+            position,
+            orientation: [0x80, 0x80, 0x80, 0xff],
+            hull: 0xff,
+            ..CreateObject::default()
+        },
+        ..CreateSolar::default()
+    };
+    // Far away: the ship stays.
+    c.deliver(solar(0x301, [90_000.0, 0.0, 0.0]));
+    assert_eq!(
+        c.world.get(ship).expect("ship").engine.position,
+        Vector::ZERO
+    );
+    // Over it, its centre above the ship's: the ship goes below.
+    c.deliver(solar(0x302, [5.0, 10.0, 0.0]));
+    let handle = c.r.objects.find(0x302, 2).and_then(|(_, o)| o.handle);
+    let (radius, centre) = c.world.physical_radius_r(handle.expect("the solar"));
+    let (own, _) = c.world.physical_radius_r(ship);
+    let at = c.world.get(ship).expect("ship").engine.position;
+    assert_eq!((at.x, at.z), (centre.x, centre.z));
+    let away = (f64::from(own) + f64::from(radius)) as f32;
+    let side = if centre.y < 0.0 { away } else { -away };
+    assert!(
+        (at.y - centre.y - side).abs() < 0.01,
+        "{at:?} {centre:?} {away}"
+    );
+}

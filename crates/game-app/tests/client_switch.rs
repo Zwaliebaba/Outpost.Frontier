@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::ClientReceiver;
+use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
@@ -23,6 +24,12 @@ use game_sim::protocol::to_client::{SystemSwitchIn, SystemSwitchOut};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
+
+/// The player's connection; no test here has a ship of the player's.
+const PLAYER: LocalPlayer = LocalPlayer {
+    connection: 1,
+    ship: 0,
+};
 
 fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -202,11 +209,11 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     assert!(world.jump_out_state(ship).is_some(), "the jump-out action");
     let frames = (jump.jump_out_time * 30.0) as u32 + 10;
     for _ in 0..frames {
-        let _ = game_app::space_frame::simulate(
+        let _ = simulate(
             &mut world,
             &r.objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
@@ -589,11 +596,14 @@ fn the_players_dock_answer_reaches_its_behaviour_and_is_voiced() {
     let mut frames = 0;
     while !pending(&world) && frames < 3000 {
         world.step(system, 1.0 / 30.0);
-        let _ = game_app::space_frame::simulate(
+        let _ = simulate(
             &mut world,
             &r.objects,
             system,
-            id,
+            LocalPlayer {
+                connection: id,
+                ship: id,
+            },
             1.0 / 30.0,
             &mut Default::default(),
         );
