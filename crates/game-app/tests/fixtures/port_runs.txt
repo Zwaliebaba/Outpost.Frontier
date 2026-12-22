@@ -206,7 +206,7 @@ port-af1   after_fight.txt        o1b  loaded      -
 # port-ast1 is PT97: a shot at a rock of he01's Badlands field (asteroid_shot.txt), at the owner's
 # options. The session is judged to the menu; the flight is printed (port_run_reports.txt).
 port-ast1  asteroid_shot.txt      ast1  main-menu  main-menu  fade
-# port-neb4 is environment_visit.txt in iw06, at the centre of an asteroid field inside a nebula: the
+# port-neb4 is environment_visit.txt in fc06, at the centre of an asteroid field inside a nebula: the
 # field's billboards in its fog (D1724), judged as port-ast1 is, and its `bblight` records by
 # tests/port_runs_data.rs (a_fields_billboards_have_the_cpp_clients_light_and_fog).
 port-neb4  environment_visit.txt  neb4  main-menu  main-menu  fade

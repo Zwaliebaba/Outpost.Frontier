@@ -513,7 +513,7 @@ fn a_scenes_characters_restart_in_the_cpp_clients_order() {
 }
 
 /// D1724: a field's billboards take the ambient and the fog of the nebula
-/// at the field's zone. In iw06's Reppu field (run neb4) that nebula has
+/// at the field's zone. In fc06's Reppu field (run neb4) that nebula has
 /// fog: each `bblight` record of the two space dumps has the C++ client's
 /// zone, fog colour and fog range, and its colours but for last bits (the
 /// C++ client draws in 24-bit precision).

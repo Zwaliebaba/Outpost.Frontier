@@ -286,7 +286,7 @@ jobs:
         #          field ahead, at the owner's options: a shot's splash on it (PT97)
         #   dr1    mine_rock.txt after FreeSave in he01's debris field at Detroit, at the owner's
         #          options: the drifting asteroids shot for ore (PT94)
-        #   neb4   environment_visit.txt after FreeSave in iw06, inside a nebula's asteroid field: the
+        #   neb4   environment_visit.txt after FreeSave in fc06, inside a nebula's asteroid field: the
         #          field's billboards in that nebula's fog, bblight's fog among them (D1724)
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
@@ -792,11 +792,11 @@ jobs:
             $result += RunOracle 'dr1' 'mine_rock.txt' 'none'
             $script:perfFile = $null
           }
-          # An asteroid field's billboards in fog (environment_visit.txt, D1724): FreeSave in iw06 at
+          # An asteroid field's billboards in fog (environment_visit.txt, D1724): FreeSave in fc06 at
           # the centre of Zone_fc06_Reppu_asteroids, which is its nebula's too (linear fog 0 to 2000),
           # with the field's 300 billboards from 1000 on.
           if (Want 'neb4') {
-            FreeSave '-12196,0,11142' 'commodity_water, 1' 'iw06'
+            FreeSave '-12196,0,11142' 'commodity_water, 1' 'fc06'
             $result += RunOracle 'neb4' 'environment_visit.txt' 'none'
           }
           # The bar's mission board with an offer accepted (mission_board.txt, D1211): the first
