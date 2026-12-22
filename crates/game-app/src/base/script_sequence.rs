@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sim::data::config::GameData;
+use game_sim::data::room::SetpointProps;
 use game_sim::data::{DataSource, Reports};
 use game_sim::protocol::base_props::CharacterProperties;
 use game_sim::protocol::fmtstr::FmtStr;
@@ -715,6 +716,12 @@ struct SpawnCx<'b, 'a> {
     psys: &'b super::scene_components::SharedPsys,
 }
 
+/// The rest of an entity's name after `prefix` (any case).
+fn special_segment<'n>(name: &'n [u8], prefix: &[u8]) -> Option<&'n [u8]> {
+    let (head, segment) = name.split_at_checked(prefix.len())?;
+    eq_ignore_case(head, prefix).then_some(segment)
+}
+
 /// The spawn's writes to a compound's room object (`SpawnCompound`'s
 /// light group, layer and render type, then the spawn's `SetFlags`).
 fn spawn_write(
@@ -1152,11 +1159,112 @@ impl GfScript {
         self.script_file = None;
     }
 
+    /// The room's name for a generic script's `segment`: the script's own
+    /// name, its character's placement, with that segment. `None` for a
+    /// script whose name is no setpoint's, for which the reference reads
+    /// through null.
+    fn mapped_name(&self, segment: &[u8], reports: &mut Reports) -> Option<Vec<u8>> {
+        let mut props = SetpointProps::from_name(self.name.as_deref()?, reports);
+        props.set_segment(segment);
+        props.combine_to_name(reports)
+    }
+
+    /// `ApplySpecialMarker`: a marker named `special/<segment>` moved to the
+    /// room's setpoint of the script's character with that segment, in the
+    /// script frame; `special/p` also gives the player character its height.
+    fn apply_special_marker(
+        &self,
+        name: &[u8],
+        marker: &mut Controls,
+        cx: &mut ScriptCx<'_>,
+        room: Option<u32>,
+        frame: &Frame,
+    ) {
+        let (Some(segment), Some(room)) = (special_segment(name, b"special/"), room) else {
+            return;
+        };
+        let file = self.script_file.as_deref().unwrap_or_default();
+        let Some(mapped) = self.mapped_name(segment, cx.reports) else {
+            return;
+        };
+        let found = cx
+            .rooms
+            .room_data(room)
+            .and_then(|r| r.find_setpoint_generic(&mapped, file, cx.reports));
+        let Some(setpoint) = found else {
+            cx.reports.push(
+                SCRIPT_FILE,
+                0x80,
+                format!(
+                    "*** ERROR: Generic script {} applied on trigger {} uses special marker {} mapping to {} which not exist in setpoint layer",
+                    String::from_utf8_lossy(file),
+                    String::from_utf8_lossy(self.name.as_deref().unwrap_or_default()),
+                    String::from_utf8_lossy(name),
+                    String::from_utf8_lossy(&mapped)
+                ),
+            );
+            return;
+        };
+        let local = frame.to_frame(&setpoint.frame);
+        marker.set_position(local.pos);
+        marker.set_orientation(local.orient);
+        if eq_ignore_case(name, b"special/p")
+            && let Some(player) = cx
+                .rooms
+                .room_character(room, CharacterFind::Player, cx.reports)
+        {
+            player.borrow_mut().height = local.pos[1];
+        }
+    }
+
+    /// `ApplySpecialCamera`: a camera named `camera/<segment>` moved to the
+    /// room's camera of the script's character with that segment, in the
+    /// script frame, with the entity's own field of view and planes.
+    fn apply_special_camera(
+        &self,
+        name: &[u8],
+        props: [f32; 4],
+        camera: &mut Controls,
+        cx: &mut ScriptCx<'_>,
+        room: Option<u32>,
+        frame: &Frame,
+    ) {
+        let (Some(segment), Some(room)) = (special_segment(name, b"camera/"), room) else {
+            return;
+        };
+        let file = self.script_file.as_deref().unwrap_or_default();
+        let Some(mapped) = self.mapped_name(segment, cx.reports) else {
+            return;
+        };
+        let found = cx
+            .rooms
+            .room_data(room)
+            .and_then(|r| r.find_camera_generic(&mapped, file, cx.reports));
+        let Some(info) = found else {
+            cx.reports.push(
+                SCRIPT_FILE,
+                0x121,
+                format!(
+                    "*** ERROR: Cannot find remapped special camera {} implied by special camera name {} and character hardpoint name {}",
+                    String::from_utf8_lossy(&mapped),
+                    String::from_utf8_lossy(name),
+                    String::from_utf8_lossy(self.name.as_deref().unwrap_or_default())
+                ),
+            );
+            return;
+        };
+        let local = frame.to_frame(&info.frame);
+        camera.set_position(local.pos);
+        camera.set_orientation(local.orient);
+        camera.set_fov(props[0]);
+        camera.set_near(props[1]);
+        camera.set_far(props[2]);
+    }
+
     /// `Spawn`: one object per entity the script's kinds make, attached
-    /// to its entity, then the initial writes. The props, characters,
-    /// sounds and particle effects, the scene's arrival text, and
-    /// the `special/` and `camera/` remaps of a generic script are not the
-    /// port's yet (D1705).
+    /// to its entity, then the initial writes with the remaps of a generic
+    /// script's `special/` markers and `camera/` cameras
+    /// ([`Self::apply_special_marker`], [`Self::apply_special_camera`]).
     fn spawn(&mut self, engine: &mut SceneProgram, sc: SpawnCx<'_, '_>) {
         let player = &engine.player;
         let count = player.live_entity_count() as i32;
@@ -1759,6 +1867,7 @@ impl GfScript {
                 || !matches!(
                     snap.kind,
                     entity::CAMERA
+                        | entity::MARKER
                         | entity::COMPOUND
                         | entity::SOUND
                         | entity::DEFORMABLE
@@ -1785,12 +1894,18 @@ impl GfScript {
             } else if snap.kind == entity::SOUND {
                 c.set_audio_props(snap.audio, -1);
             }
-            if self.apply_spatial {
+            if self.apply_spatial && snap.kind != entity::MARKER {
                 c.set_position(snap.pos);
                 c.set_orientation(snap.orient);
                 if snap.kind == entity::DEFORMABLE {
                     c.set_floor_height(snap.floor_height);
                 }
+            }
+            let name = snap.name.unwrap_or_default();
+            if snap.kind == entity::MARKER {
+                self.apply_special_marker(name, &mut c, sc.cx, sc.room, &sc.frame);
+            } else if snap.kind == entity::CAMERA {
+                self.apply_special_camera(name, snap.camera, &mut c, sc.cx, sc.room, &sc.frame);
             }
         }
         // The oracle's `gfspawn` state, as `Spawn` leaves it.
@@ -3293,6 +3408,90 @@ mod tests {
         let c = character.borrow();
         assert_eq!(c.light_group, 5);
         assert_eq!(c.ambient_source, Some(AmbientSource::new(&taking)));
+    }
+
+    /// `ApplySpecialMarker`: a `special/` marker goes to the room's last
+    /// setpoint of the script's character with its segment, in the script
+    /// frame, and `special/p` gives the player character its height; a
+    /// marker without such a setpoint is reported and stays, one of another
+    /// name stays.
+    #[test]
+    fn a_special_marker_takes_the_rooms_setpoint() {
+        struct Room(RoomData, SharedCharacter);
+        impl RoomSource for Room {
+            fn room_data(&self, room: u32) -> Option<&RoomData> {
+                (room == 1).then_some(&self.0)
+            }
+            fn room_character(
+                &self,
+                _: u32,
+                find: CharacterFind<'_>,
+                _: &mut Reports,
+            ) -> Option<SharedCharacter> {
+                (find == CharacterFind::Player).then(|| self.1.clone())
+            }
+        }
+        let (player, _) = character_and_script(&scene());
+        let setpoint = |name: &[u8], y: f32| super::super::room_data::Setpoint {
+            name: Some(name.to_vec()),
+            frame: Frame {
+                pos: [10.0, y, 20.0],
+                ..Frame::IDENTITY
+            },
+            props: SetpointProps::default(),
+        };
+        let data = RoomData {
+            setpoints: vec![
+                setpoint(b"Zs/NPC/Bar/01/P/Stand", 3.0),
+                setpoint(b"Zs/npc/bar/01/p/Special", 4.0),
+                setpoint(b"Zs/NPC/Bar/02/P/Stand", 5.0),
+            ],
+            ..RoomData::default()
+        };
+        let rooms = Room(data, player.clone());
+        let mut script = GfScript::new();
+        script.name = Some(b"Zg/NPC/Bar/1/A/Stand".to_vec());
+        let frame = Frame {
+            pos: [1.0, 1.0, 1.0],
+            ..Frame::IDENTITY
+        };
+        let mut module = ScriptModule::new();
+        let mut reports = Reports::default();
+        let mut place = |name: &[u8]| {
+            let marker = Rc::new(RefCell::new(Component {
+                frame,
+                name: Some(name.to_vec()),
+                entity_type: entity::MARKER,
+                reference: false,
+                kind: ComponentKind::Marker { world: frame },
+            }));
+            let mut controls = Controls {
+                component: marker.clone(),
+                pool: Rc::default(),
+                spawned: None,
+            };
+            let before = reports.0.len();
+            let mut cx = ScriptCx {
+                source: &Nothing,
+                module: &mut module,
+                reports: &mut reports,
+                host: &mut NoHost,
+                game: None,
+                rooms: &rooms,
+                engine: None,
+                rand: None,
+                light_archs: None,
+            };
+            script.apply_special_marker(name, &mut controls, &mut cx, Some(1), &frame);
+            let ComponentKind::Marker { world } = marker.borrow().kind.clone() else {
+                unreachable!()
+            };
+            (world.pos, reports.0.len() - before)
+        };
+        assert_eq!(place(b"Special/P"), ([10.0, 4.0, 20.0], 0), "the last");
+        assert_eq!(player.borrow().height, 3.0, "in the script frame");
+        assert_eq!(place(b"Special/A"), (frame.pos, 2), "no such setpoint");
+        assert_eq!(place(b"Prop_marker"), (frame.pos, 0));
     }
 
     /// `FGfScriptManager::DrawEffects(room)`: the particle systems of the
