@@ -277,6 +277,7 @@ fn a_collision_tells_both_ships_where_it_struck() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     let mut slots = HitEffects::default();
     for c in &hits.collisions {
@@ -308,6 +309,7 @@ fn a_collision_tells_both_ships_where_it_struck() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     for c in &hits.collisions {
         let hull = game_app::hit_effects::CollisionHit {
@@ -410,6 +412,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
             player: player.then_some(target),
             surface_hits: surface,
             splash_hits: splash,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         HitEffects::default().slot_1a4(hit, &mut cx);
         let visuals: Vec<Vec<u8>> = effects
@@ -465,6 +468,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
             player: None,
             surface_hits: true,
             splash_hits: false,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         voices.slot_1a4(h, &mut cx);
         let taken = voices.take_ship_hits(target);
@@ -529,6 +533,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     HitEffects::default().slot_1a4(&shield_hit, &mut cx);
     let visuals: Vec<Vec<u8>> = effects
@@ -714,6 +719,7 @@ fn a_fields_rock_shows_what_hits_it_once_its_cube_is_told() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     shown.slot_1a4(hit, &mut cx);
     assert!(cx.effects.live() > 0, "the splash shows");
@@ -758,6 +764,81 @@ fn a_fields_rock_shows_what_hits_it_once_its_cube_is_told() {
     }
     assert_eq!(gone.len(), count, "every rock's record ends");
     assert_eq!(rocks.keys().count(), 0);
+}
+
+/// PT97: a shot at a dynamic asteroid shows the munition's splash where it
+/// hit, in the rock's own effect list, and draws `rand()` once for its
+/// pick (`FClientGameobj::Slot1a4`; no shipped one has surface effects).
+#[test]
+fn a_shot_dynamic_rock_takes_the_splash() {
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::hit_effects::{HitCx, HitEffects, MunitionHit};
+    use game_app::space_effects::SpaceEffects;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let (db, cli) = effect_data(&world);
+    let archetypes = &world.data().archetypes;
+    assert!(
+        archetypes
+            .dynamic_asteroids
+            .values()
+            .all(|a| a.surface_hit_effects.is_empty())
+    );
+    let rock = world
+        .spawn_dynamic_asteroid(system, create_id(b"DAsteroid_badlands_small1"))
+        .expect("the rock");
+    let at = Vector::new(1000.0, 200.0, -3000.0);
+    world.beam_object(rock, at, neuron_core::math::Matrix::IDENTITY);
+    let point = Vector::new(1002.0, 200.0, -3000.0);
+    let hit = MunitionHit {
+        target: rock,
+        target_sub: 1,
+        munition: create_id(b"veilborn_torpedo01_rtc_ammo"),
+        owner: 1,
+        beam: true,
+        point,
+        normal: Vector::new(1.0, 0.0, 0.0),
+        velocity: Vector::new(-600.0, 0.0, 0.0),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut expected = rng.clone();
+    let mut lists = std::collections::BTreeMap::new();
+    HitEffects::default().slot_1a4(
+        &hit,
+        &mut HitCx {
+            world: &world,
+            objects: &ClientObjects::default(),
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: None,
+            surface_hits: true,
+            splash_hits: false,
+            rock_effects: &mut lists,
+        },
+    );
+    let (list, _) = lists.get(&rock).expect("the rock's list");
+    let [node] = list.nodes.as_slice() else {
+        panic!("one splash: {list:?}");
+    };
+    let splash = node
+        .particle
+        .and_then(|id| effects.particles.get(id))
+        .expect("its particle");
+    assert_eq!(splash.base.instance, -1, "in the world");
+    assert_eq!(splash.base.local.translation, point);
+    let _ = expected.rand();
+    assert_eq!(rng.rand(), expected.rand(), "one draw");
 }
 
 /// PT97: a mine of a field that goes off (`SendServerExplodeAsteroidMine`)

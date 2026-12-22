@@ -297,6 +297,7 @@ impl World {
             exit: self.lane_ring_frame(exit, forward),
             exit_state: 0,
             exit_flag: false,
+            cut: false,
             forward,
             fast_exit,
             speed,
@@ -788,12 +789,11 @@ pub(crate) fn lane_controller(obj: &mut Object, dt: f32, context: &mut Controlle
         l.pose = pose;
     }
     // A damaged exit ring past half way: out of the lane. A player's ship
-    // would hear `IObjAffect::slot_6c(1, 0)`, which the server's `Ship`
-    // leaves to `GameObject`'s -3.
+    // hears `IObjAffect::slot_6c(1, 0)` ([`World::take_ship_reports`]).
     if let Some(exit) = l.exit.ring {
         let health = l.ring_input(exit).map_or(1.0, |x| x.health);
         if health != 1.0 && e(progress) >= 0.5 {
-            let _ = is_player;
+            l.cut |= is_player;
             l.exit_flag = true;
             l.exit_state = 4;
             return;

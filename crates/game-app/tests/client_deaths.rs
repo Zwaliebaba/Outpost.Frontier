@@ -1036,6 +1036,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
             player: None,
             surface_hits: true,
             splash_hits: false,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         hits.slot_1a0(
             &game_app::hit_effects::CollisionHit {

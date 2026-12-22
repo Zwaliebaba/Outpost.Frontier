@@ -1542,6 +1542,36 @@ impl World {
         }
     }
 
+    /// `CShip::AtmosphereSolar`, which the reference's `CShip::update` finds
+    /// anew each time (`common_cship.cpp:1924-1964`): the solar in whose
+    /// atmosphere the ship `h` is, none for one that does not collide. The
+    /// client asks for it, as nothing in the simulation reads it.
+    pub fn refresh_atmosphere(&mut self, h: ObjHandle) -> Option<ObjHandle> {
+        let position = self.get(h)?.engine.position;
+        let inside = self.body(h).and_then(|(system, body)| {
+            if !self.physics.world_mut(system)?.collision_state(body) {
+                return None;
+            }
+            let solars = self
+                .systems
+                .get(&system)?
+                .lists
+                .get(&super::TickList::Solars)?;
+            solars.iter().copied().find(|&s| {
+                self.objects.get(s).is_some_and(|o| match &o.data {
+                    KindData::Solar(solar) => {
+                        let at = o.engine.position;
+                        let range = solar.atmosphere_range;
+                        crate::object::solar::atmosphere_immersion(range, at, position) > 0.0
+                    }
+                    _ => false,
+                })
+            })
+        });
+        self.ship_data_mut(h)?.atmosphere_solar = inside;
+        inside
+    }
+
     /// Makes a solar (`Solar::create`, `CSolar::init`, `init_physics`):
     /// fixed unless it spins, a sphere for a `.sph` model.
     ///

@@ -233,6 +233,9 @@ pub struct HudTarget {
     /// id, the key), for the client to send as the ship's command 0x1c
     /// (`SpaceSendCommand`, `hud::apply_commands`).
     pub pending_sub_target: Option<(u32, u16)>,
+    /// The view object the comm button hails, for the client to send
+    /// (`IServer::Hail`, `hud::apply_panel_commands`).
+    pub pending_hail: Option<u32>,
     /// `bScannerOpen`.
     pub scanner_open: bool,
     /// The scan sweep's state (`DrawScanSweep`).
@@ -696,10 +699,7 @@ impl HudTarget {
             // previous sub-target picked (sent by the client), the labels
             // written again.
             0x21 | 0x22 => {
-                let view = self.player_target.clone().flatten();
-                self.select_sub_target(view.as_ref(), msg == 0x21);
-                self.slot15(ui, view.as_ref());
-                other(ui, self.c.subtarget_name, 0x50, 1, 0x14);
+                self.step_sub_target(ui, msg == 0x21);
                 true
             }
             // The enemy commands: the picked enemy targeted (applied by
@@ -757,6 +757,15 @@ impl HudTarget {
             }
             _ => false,
         }
+    }
+
+    /// The sub-target commands' and arrows' shared body: the next or
+    /// previous one picked, the labels written, the name flashed.
+    fn step_sub_target(&mut self, ui: &mut Ui, next: bool) {
+        let view = self.player_target.clone().flatten();
+        self.select_sub_target(view.as_ref(), next);
+        self.slot15(ui, view.as_ref());
+        other(ui, self.c.subtarget_name, 0x50, 1, 0x14);
     }
 
     /// `SelectNextSubTarget`, `SelectPreviousSubTarget`: a changed count
@@ -1753,9 +1762,12 @@ impl Widget for HudTarget {
         true
     }
     /// `HudTarget::SetProperty` over `HUD_Target_Base::SetProperty`: the
-    /// close button's and the toggle's clicks run `Slot12`; the view
-    /// object's buttons need one (D1125). Nothing reaches `WinControl`'s
-    /// handler.
+    /// close button's and the toggle's clicks run `Slot12`; with a view
+    /// object the sub-target arrows step its sub-targets and the comm
+    /// button hails it, both served by the client as the click returns.
+    /// The group invite's and the trade's buttons show for another
+    /// player's ship only, which is multiplayer's (D2002). Nothing reaches
+    /// `WinControl`'s handler.
     fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
         if let Property::FromChild {
             msg: 0x26, from, ..
@@ -1767,6 +1779,18 @@ impl Widget for HudTarget {
             }
             if Some(from) == self.c.toggle_button {
                 self.slot12(ui);
+            }
+            if let Some(view) = self.player_target.as_ref().and_then(Option::as_ref) {
+                let next = Some(from) == self.c.next_button;
+                if next || Some(from) == self.c.previous_button {
+                    self.step_sub_target(ui, next);
+                } else if Some(from) == self.c.comm_button {
+                    self.pending_hail = Some(view.id);
+                } else {
+                    return 0;
+                }
+                ui.request(crate::client::ClientRequest::HudPanelCommands);
+                return 1;
             }
         }
         0

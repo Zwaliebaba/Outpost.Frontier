@@ -94,12 +94,14 @@ nebula-edge-later port-neb2 neb2 nebula-edge-later judged
 # judged since run 51015335294 (0.244 % both).
 nebula-pocket port-neb3  neb3  nebula-edge        judged
 nebula-pocket-later port-neb3 neb3 nebula-edge-later judged
-# The same script in or03 above the ring of the planet Aso, at the owner's options.
-planet-ring   port-rg1   rg1   nebula-edge        D1730
-planet-ring-later port-rg1 rg1 nebula-edge-later  D1730
-# The same in that ring: its dust.
-ring-dust     port-rg2   rg2   nebula-edge        D1730
-ring-dust-later port-rg2 rg2   nebula-edge-later  D1730
+# The same script in or03 above the ring of the planet Aso, at the owner's options, judged since
+# run 51034960372 (0.307 and 0.288 %).
+planet-ring   port-rg1   rg1   nebula-edge        judged
+planet-ring-later port-rg1 rg1 nebula-edge-later  judged
+# The same in that ring: its dust. The later shot is judged since the same run (0.438 %); the first
+# since run 51055555925 (0.344 %), with the HUD steady (#974).
+ring-dust     port-rg2   rg2   nebula-edge        judged
+ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
 rock-hit      port-ast1  ast1  rock-hit           D1724
 rock-hit-later port-ast1 ast1  rock-hit-later     D1724
