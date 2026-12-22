@@ -1257,7 +1257,9 @@ impl Widget for UiFastTable {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.base.control);
     }
+    /// `~BaseRichTextWin` (the table's base): its image and surface go.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        self.base.retire_image(ui);
         base::on_delete(ui, id, &mut self.base.control);
     }
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
