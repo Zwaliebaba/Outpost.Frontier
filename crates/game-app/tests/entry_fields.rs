@@ -618,14 +618,20 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
     }
 }
 
+/// The player's place in the oracle's run rg2 (client-oracle.yml,
+/// `SpaceSave`): in the planet Aso's ring, midway between its edges.
+const RG2: [f32; 3] = [-38204.0, -2958.0, -37071.0];
+
 /// D1730: entering or03 makes the planet Aso's ring from its solar's
 /// `ring` line, which the space draw queues among the models, in both
 /// buckets from the oracle's run rg1; within a nebula's core or with the
 /// effects off nothing is queued, and entering another system drops the
-/// ring.
+/// ring. Its dust's 40 puffs are all made, whatever the `Nebula` option's
+/// detail, and show with the camera in the ring (run rg2), outside every
+/// nebula.
 #[test]
 fn a_ringed_planets_system_makes_its_ring_at_entry() {
-    use game_app::space_state::{SpaceApp, ring_pieces};
+    use game_app::space_state::{SpaceApp, regen_ring_dust, ring_dust, ring_pieces};
     use neuron_client::engine::{Engine, EngineConfig, ModelPass};
     use neuron_client::render::ff::device::RecordingBackend;
     use neuron_client::window::DisplayMode;
@@ -646,8 +652,11 @@ fn a_ringed_planets_system_makes_its_ring_at_entry() {
     let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
     let mut objects = ClientObjects::default();
     let mut fields = EntryFields::default();
+    fields.set_details(Some(0.0), Some(0.0));
     let system = create_id(b"or03");
     let _ = game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
+    let puffs = |fields: &EntryFields| fields.rings[0].clouds[0].puffs.len();
+    assert_eq!((fields.rings[0].clouds.len(), puffs(&fields)), (1, 40));
     let zones: Vec<u32> = fields.rings.iter().map(|r| r.zone).collect();
     assert_eq!(zones, [create_id(b"Zone_or03_Aso_ring")]);
 
@@ -686,7 +695,123 @@ fn a_ringed_planets_system_makes_its_ring_at_entry() {
     ring_pieces(&mut app, &mut fields, &mut engine);
     assert!(app.effects.ring_pieces.is_empty(), "without effects");
 
+    ring_dust(&mut app, &mut fields, &mut engine);
+    assert!(app.effects.ring_dust.is_empty(), "above the ring");
+    let camera = app.cameras.active_camera_mut().expect("a camera");
+    let at = Vector::new(RG2[0], RG2[1], RG2[2]);
+    camera.camera.world_pos = at;
+    camera.cut = true;
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: at,
+    };
+    let rand = &mut objects.rand;
+    fields.rings[0].update(&transform, 0.03, rand);
+    assert_eq!(fields.rings[0].visibility, 1.0, "in the ring");
+    let before = rand.clone();
+    app.fields.enclosure = 1;
+    regen_ring_dust(&app, &mut fields, rand);
+    ring_dust(&mut app, &mut fields, &mut engine);
+    assert!(app.effects.ring_dust.is_empty(), "in a nebula");
+    assert_eq!(*rand, before);
+    app.fields.enclosure = 0;
+    regen_ring_dust(&app, &mut fields, rand);
+    assert_ne!(*rand, before, "the cut places the dust afresh");
+    ring_dust(&mut app, &mut fields, &mut engine);
+    println!("{} puffs shown", app.effects.ring_dust.len());
+    assert!(!app.effects.ring_dust.is_empty());
+
     let he01 = create_id(b"he01");
     let _ = game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, he01);
     assert!(fields.rings.is_empty(), "he01 has none");
+}
+
+/// D1730: or03's entry draws from the shared `rand` as the C++ client's
+/// run rg2 (at the owner's options): the fields' rocks and the nebula's
+/// clouds, then the solars' lights in the file's order, and among them the
+/// planet Aso's ring's dust, after that solar's own lights. Compared up to
+/// the dust's last draw.
+#[test]
+fn or03s_ring_dust_draws_as_the_oracle_draws() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    fields.set_details(Some(1.0), Some(1.0));
+    log_draws(true);
+    let _ = take_draws();
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut objects,
+        &mut fields,
+        create_id(b"or03"),
+    );
+    let draws = take_draws();
+    log_draws(false);
+    // Up to the last cloud draw, which is the ring's.
+    let to_the_dust = |kinds: Vec<Kind>| {
+        let first = kinds.iter().position(|k| *k != Kind::Other).unwrap_or(0);
+        let last = kinds.iter().rposition(|k| *k == Kind::Cloud);
+        runs(kinds[first..last.map_or(first, |l| l + 1)].iter().copied())
+    };
+    let port = to_the_dust(
+        draws
+            .iter()
+            .map(|d| {
+                let f = d.at.file();
+                if f.ends_with("billboards.rs") {
+                    Kind::Rock
+                } else if f.ends_with("clouds.rs") || f.ends_with("csys.rs") {
+                    Kind::Cloud
+                } else {
+                    Kind::Other
+                }
+            })
+            .collect(),
+    );
+    println!("or03: runs here {port:?}");
+    assert_eq!(
+        port.last(),
+        Some(&(Kind::Cloud, 40 * 10)),
+        "the dust: ten draws a puff, no lightning"
+    );
+
+    let Some(oracle) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("OUTPOST_CLIENT_ORACLE_ROOT is not set: the draws are not compared");
+        return;
+    };
+    let Ok(rand) = std::fs::read_to_string(oracle.join("rg2").join("rand.jsonl")) else {
+        println!("notice: no run rg2: the draws are not compared");
+        return;
+    };
+    let cpp = to_the_dust(
+        rand.lines()
+            .filter_map(|line| text(line, "fn"))
+            .take_while(|f| *f != "FClientShipGameobj::FClientShipGameobj")
+            .map(|f| {
+                if f.contains("Billboard") {
+                    Kind::Rock
+                } else if f.contains("LocalNebulaClouds") || f.contains("random_inside_sphere") {
+                    Kind::Cloud
+                } else {
+                    Kind::Other
+                }
+            })
+            .collect(),
+    );
+    println!("or03: runs in the C++ run {cpp:?}");
+    assert_eq!(port, cpp, "the draws at system entry");
 }

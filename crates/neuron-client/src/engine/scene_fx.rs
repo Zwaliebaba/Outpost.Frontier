@@ -83,8 +83,8 @@ pub trait SceneEffects<B: Backend + 'static> {
 
 /// The owner's part of `DrawScene`'s drain. With the camera outside every
 /// field the passes run [`ModelPass::Far`], the `shell`,
-/// [`ModelPass::Inside`], the `bolts`, [`ModelPass::Near`], the asteroid
-/// fields and [`ModelPass::NearVeilborn`]; in one (`in_field`) `Far`,
+/// [`ModelPass::Inside`], the `bolts`, [`ModelPass::Near`], the `dust`, the
+/// asteroid fields and [`ModelPass::NearVeilborn`]; in one (`in_field`) `Far`,
 /// `Near`, `NearVeilborn`, the `shell`, the `overlay`, the `stars`, the
 /// `bolts`, `Inside`, the `exclusion` shell, the asteroid fields,
 /// `InsideVeilborn` and the field fans (`DrainBucket2Special`, `DrainMeshAndAsteroids`).
@@ -103,6 +103,11 @@ pub struct SceneDrain {
     pub queued: Vec<QueuedFans>,
     /// The planet rings' pieces among them, after `queued` at equal keys.
     pub panels: Vec<QueuedPanels>,
+    /// Outside every field, the dust of the planet rings the camera is in
+    /// (`TexturePanelsDrawAll`), drawn after [`super::ModelPass::Near`] as
+    /// [`SceneEffects::field_fans`] are but under the fog the draw before
+    /// left.
+    pub dust: Vec<SceneFan>,
     /// The field controller's `DrawFogShell`.
     pub shell: Option<FanRun>,
     /// Its `DrawFogOverlay`: a quad of this colour and alpha over the

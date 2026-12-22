@@ -873,7 +873,8 @@ fn the_planets_rings_load_and_draw() {
         };
         for (_, zone, ini) in system_rings(&file.contents, &path) {
             let zone = &data.universe.zones[&neuron_core::id::create_id(&zone)];
-            let mut ring = PlanetRing::load(&source, &ini, zone, 1.0);
+            let mut rand = neuron_core::rng::CrtRand::with_seed(1);
+            let mut ring = PlanetRing::load(&source, &ini, zone, 1.0, &mut rand);
             let name = String::from_utf8_lossy(&ini).to_ascii_lowercase();
             assert_eq!(ring.file.segments, 64, "{name}");
             for (i, p) in (0i32..).zip(&ring.pieces) {

@@ -53,3 +53,5 @@ port-neb2  nebula_edge.txt        neb2  nebula-edge-later  nebula-edge,nebula-ed
 port-neb3  nebula_edge.txt        neb3  nebula-edge-later  nebula-edge,nebula-edge-later  fade
 # D1730: port-rg1 the same, in or03 above the ring of the planet Aso.
 port-rg1   nebula_edge.txt        rg1   nebula-edge-later  nebula-edge,nebula-edge-later  fade
+# port-rg2 the same, in that ring.
+port-rg2   nebula_edge.txt        rg2   nebula-edge-later  nebula-edge,nebula-edge-later  fade

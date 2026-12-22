@@ -5,8 +5,10 @@
 //! `EnqueueTexturePanelPieces` queues with the objects and `DrawPiece`
 //! draws as triangle strips.
 //!
-//! The file's `[Clouds]`, the dust inside the ring, are not made yet
-//! (D1730).
+//! The file's `[Clouds]` are the dust inside the ring: a nebula's local
+//! clouds ([`super::clouds`]) whose zone is the ring itself, updated each
+//! frame by the camera's immersion in it and drawn outside every nebula
+//! between the near models and the asteroid fields.
 //!
 //! The comparisons keep the reference's unordered cases (a NaN goes the
 //! way its `TEST AH` branch sends it), hence the negated comparisons.
@@ -16,8 +18,12 @@ use game_sim::data::zone::Zone;
 use game_sim::data::{DataSource, open_ini};
 use neuron_client::engine::{ModelPass, PanelStrip, PanelVertex, StarShape};
 use neuron_core::ini::IniReader;
-use neuron_core::math::{Transform, Vector, transform_xform};
+use neuron_core::math::{Transform, Vector, inverse_transform, transform_xform};
 use neuron_core::num::{trunc_to_i32, trunc_to_i32_via_i64};
+use neuron_core::rng::CrtRand;
+
+use super::clouds::{CloudsFrame, CloudsLimits, Immersion, NebulaClouds};
+use super::nebula::Clouds;
 
 fn e(v: f32) -> f64 {
     f64::from(v)
@@ -40,6 +46,14 @@ const LAST_BIAS: f32 = 1e-4;
 /// The lowest applied value of the `high_detail_textures` option that keeps
 /// a ring's detail shape.
 const HIGH_DETAIL: f32 = 0.4;
+
+/// A ring's dust: full at half immersion, whole at 0.9, and a respawned
+/// puff always asks for its immersion.
+const DUST_LIMITS: CloudsLimits = CloudsLimits {
+    full: 0.5,
+    budget: 0.9,
+    accept: 1.1,
+};
 
 /// Each `ring` line of the system file's `[Object]` sections, in order:
 /// the object's nickname, the ring's zone and its file. A name the line
@@ -95,6 +109,8 @@ pub struct PlanetRingFile {
     pub segments: i32,
     /// `transition_dist`: the clouds' fade at the ring's surface.
     pub transition_dist: f32,
+    /// The `[Clouds]` sections.
+    pub clouds: Vec<Clouds>,
 }
 
 impl Default for PlanetRingFile {
@@ -110,6 +126,7 @@ impl Default for PlanetRingFile {
             edges: [0.1; 3],
             segments: 0x20,
             transition_dist: 150.0,
+            clouds: Vec::new(),
         }
     }
 }
@@ -161,6 +178,8 @@ impl PlanetRingFile {
                         self.transition_dist = float(reader, 0);
                     }
                 }
+            } else if reader.is_header(b"Clouds") {
+                self.clouds.push(Clouds::parse(reader));
             }
         }
     }
@@ -187,6 +206,55 @@ pub struct RingShapes {
     pub opacity: f32,
 }
 
+/// The space a ring fills, faded over `transition` past its faces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingVolume {
+    /// The zone's frame.
+    pub frame: Transform,
+    /// The zone's size: the outer radius, the inner one and half the
+    /// height.
+    pub size: Vector,
+    /// `transition_dist`.
+    pub transition: f32,
+}
+
+impl Immersion for RingVolume {
+    /// `FTexturePanels::GetImmersion`: 1 in the ring, falling to 0 over
+    /// the transition above and below it (by the distance) and past its
+    /// outer and inner radii (by the squared distance).
+    fn immersion(&self, point: Vector) -> f64 {
+        let (outer, inner, half) = (e(self.size.x), e(self.size.y), e(self.size.z));
+        let fade = e(self.transition);
+        let outer_sq = e(r(outer * outer));
+        let inner_sq = e(r(inner * inner));
+        let soft_outer_sq = e(r((outer + fade) * (outer + fade)));
+        let soft_inner_sq = e(r((inner - fade) * (inner - fade)));
+        let local = inverse_transform(&self.frame, point);
+        let above = e(local.y).abs();
+        let mut factor = 1.0;
+        if !(above < half) {
+            let past = 1.0 - (above - half) / fade;
+            factor = e(r(past));
+            if !(past > 0.0) {
+                return 0.0 * factor;
+            }
+        }
+        let radial_sq = e(local.x) * e(local.x) + e(local.z) * e(local.z);
+        let stored = e(r(radial_sq));
+        if radial_sq > soft_outer_sq {
+            0.0 * factor
+        } else if stored > outer_sq {
+            (soft_outer_sq - stored) / (soft_outer_sq - outer_sq) * factor
+        } else if stored > inner_sq {
+            factor
+        } else if stored > soft_inner_sq {
+            (stored - soft_inner_sq) / (inner_sq - soft_inner_sq) * factor
+        } else {
+            0.0 * factor
+        }
+    }
+}
+
 /// A planet's ring (`FTexturePanels`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanetRing {
@@ -203,27 +271,93 @@ pub struct PlanetRing {
     pub pieces: Vec<RingPiece>,
     /// The shapes; `None` until the first frame looks them up.
     pub shapes: Option<RingShapes>,
+    /// The space it fills.
+    pub volume: RingVolume,
+    /// Each `[Clouds]`' puffs.
+    pub clouds: Vec<NebulaClouds>,
+    /// The camera's immersion at the last update (`+0x70`).
+    pub visibility: f32,
 }
 
 impl PlanetRing {
     /// `Load(path, zone)` up to the shapes' textures, which the first drawn
     /// frame looks up ([`Self::resolve`]). `high_detail` is the applied
-    /// value of the `high_detail_textures` option.
+    /// value of the `high_detail_textures` option; the dust draws from
+    /// `rand`.
     #[must_use]
-    pub fn load(source: &dyn DataSource, path: &[u8], zone: &Zone, high_detail: f32) -> Self {
-        Self::build(PlanetRingFile::load(source, path), zone, high_detail)
+    pub fn load(
+        source: &dyn DataSource,
+        path: &[u8],
+        zone: &Zone,
+        high_detail: f32,
+        rand: &mut CrtRand,
+    ) -> Self {
+        Self::build(PlanetRingFile::load(source, path), zone, high_detail, rand)
     }
 
-    fn build(file: PlanetRingFile, zone: &Zone, high_detail: f32) -> Self {
+    fn build(file: PlanetRingFile, zone: &Zone, high_detail: f32, rand: &mut CrtRand) -> Self {
+        // Unlike a nebula's, the clouds are not given the `Nebula` option's
+        // detail (`SetDetail`): the load makes every puff, whatever it is,
+        // and only a later apply of the option thins them.
+        let clouds = file
+            .clouds
+            .iter()
+            .map(|c| NebulaClouds {
+                limits: DUST_LIMITS,
+                ..NebulaClouds::build(c.clone(), 1.0, rand)
+            })
+            .collect();
         let mesh = mesh(zone, file.segments);
         let pieces = pieces(&mesh, file.segments);
         PlanetRing {
             zone: zone.nickname,
             detailed: high_detail >= HIGH_DETAIL,
+            volume: RingVolume {
+                frame: frame(zone),
+                size: zone.size,
+                transition: file.transition_dist,
+            },
+            clouds,
+            visibility: 0.0,
             file,
             mesh,
             pieces,
             shapes: None,
+        }
+    }
+
+    /// `Update(camera, dt)`: the camera's immersion, then each cloud's
+    /// update by it, its draws from `rand`.
+    pub fn update(&mut self, camera: &Transform, dt: f32, rand: &mut CrtRand) {
+        self.visibility = r(self.volume.immersion(camera.translation));
+        let frame = CloudsFrame {
+            camera,
+            camera_pos: camera.translation.to_words(),
+            dt,
+            visibility: self.visibility,
+            zone: &self.volume,
+            exclusions: None,
+        };
+        for c in &mut self.clouds {
+            c.update(&frame, rand);
+        }
+    }
+
+    /// `ApplyDetail(detail)`, when the `Nebula` option is applied after the
+    /// load.
+    pub fn apply_detail(&mut self, detail: f32, rand: &mut CrtRand) {
+        for c in &mut self.clouds {
+            c.apply_detail(detail, rand);
+        }
+    }
+
+    /// `DrawPanels`' start on a camera cut, with the camera in the ring:
+    /// the puffs placed afresh.
+    pub fn regen(&mut self, rand: &mut CrtRand) {
+        if self.visibility > 0.0 {
+            for c in &mut self.clouds {
+                c.regen_excluded(&self.volume, None, rand);
+            }
         }
     }
 
@@ -299,13 +433,18 @@ fn vertex(mesh: &[[f32; 3]], index: i32) -> Option<[f32; 3]> {
     .copied()
 }
 
+/// The zone's frame.
+fn frame(zone: &Zone) -> Transform {
+    Transform {
+        rotation: zone.orientation,
+        translation: zone.pos,
+    }
+}
+
 /// The ring's vertices: about the zone's axis, `segments` pairs at its
 /// first and second sizes, the angle kept as a float between segments.
 fn mesh(zone: &Zone, segments: i32) -> Vec<[f32; 3]> {
-    let xform = Transform {
-        rotation: zone.orientation,
-        translation: zone.pos,
-    };
+    let xform = frame(zone);
     let step = r(TWO_PI / f64::from(segments));
     let mut out = Vec::new();
     let mut angle = 0.0f32;
@@ -408,10 +547,16 @@ mod tests {
                 detail_tile: (25.0, 5),
                 opacity: 0.5,
                 segments: 64,
+                transition_dist: 50.0,
+                clouds: vec![Clouds {
+                    puff_count: 40,
+                    ..Clouds::default()
+                }],
                 ..PlanetRingFile::default()
             },
             &zone(),
             high_detail,
+            &mut CrtRand::with_seed(1),
         )
     }
 
@@ -476,6 +621,56 @@ mod tests {
         let mut bare = ring(1.0);
         bare.resolve(&mut |_| None);
         assert_eq!(bare.strip(&bare.pieces[0]), None);
+    }
+
+    #[test]
+    fn the_immersion_fades_past_the_rings_faces() {
+        // 300 to 100 about (1000, 0, 0), 20 up and down, over 50.
+        let volume = ring(1.0).volume;
+        let at = |x: f32, y: f32| volume.immersion(Vector::new(1000.0 + x, y, 0.0));
+        assert_eq!(at(200.0, 0.0), 1.0);
+        assert_eq!(at(200.0, -19.0), 1.0);
+        assert_eq!(at(200.0, 45.0), 0.5);
+        assert_eq!(at(200.0, 70.0), 0.0);
+        let outer = (350.0 * 350.0 - 320.0 * 320.0) / (350.0 * 350.0 - 300.0 * 300.0);
+        assert_eq!(at(320.0, 0.0), outer);
+        assert_eq!(at(320.0, 45.0), outer * 0.5);
+        assert_eq!(at(351.0, 0.0), 0.0);
+        let inner = (80.0 * 80.0 - 50.0 * 50.0) / (100.0 * 100.0 - 50.0 * 50.0);
+        assert_eq!(at(80.0, 0.0), inner);
+        assert_eq!(at(40.0, 0.0), 0.0, "the hole");
+    }
+
+    #[test]
+    fn the_dust_fills_as_the_camera_enters_the_ring() {
+        let mut rand = CrtRand::with_seed(3);
+        let mut ring = ring(1.0);
+        assert_eq!(ring.clouds[0].puffs.len(), 40, "all, at any detail");
+        let mut camera = Transform::IDENTITY;
+        camera.translation = Vector::new(1200.0, 45.0, 0.0);
+        ring.update(&camera, 0.03, &mut rand);
+        // Half in: full fade, 0.5 / 0.9 of the puffs, which are where the
+        // load left them, about the world's origin, so all respawn; one
+        // placed outside the ring stays off.
+        assert_eq!((ring.visibility, ring.clouds[0].fade), (0.5, 1.0));
+        assert_eq!(ring.clouds[0].budget, 22);
+        let shown = |ring: &PlanetRing| {
+            let puffs = &ring.clouds[0].puffs;
+            puffs.iter().filter(|p| p.active && !p.hidden).count()
+        };
+        assert!(shown(&ring) <= 22, "{}", shown(&ring));
+        // Out of the ring nothing shows and nothing is drawn from `rand`.
+        camera.translation = Vector::new(1200.0, 500.0, 0.0);
+        ring.update(&camera, 0.03, &mut rand);
+        assert_eq!((ring.visibility, shown(&ring)), (0.0, 0));
+        let before = rand.clone();
+        ring.update(&camera, 0.03, &mut rand);
+        ring.regen(&mut rand);
+        assert_eq!(rand, before);
+        // The option's apply thins them, with the ring's own limits kept.
+        ring.apply_detail(0.0, &mut rand);
+        assert_eq!(ring.clouds[0].puffs.len(), 20);
+        assert_eq!(ring.clouds[0].limits, DUST_LIMITS);
     }
 
     #[test]

@@ -180,8 +180,9 @@ impl EntryFields {
 
     /// A solar's `ring = <zone>, <file>` (`FClientSolarGameobj::ReadIni`,
     /// `TexturePanelsCreate()->Load`). A zone the system does not have
-    /// makes no ring; the reference would read a null one.
-    pub fn load_ring(&mut self, world: &World, zone: &[u8], file: &[u8]) {
+    /// makes no ring; the reference would read a null one. Its dust draws
+    /// from `rand`.
+    pub fn load_ring(&mut self, world: &World, zone: &[u8], file: &[u8], rand: &mut CrtRand) {
         let (Some(source), Some(zone)) = (
             world.data_source(),
             world.data().universe.zones.get(&create_id(zone)),
@@ -193,6 +194,7 @@ impl EntryFields {
             file,
             zone,
             self.texture_detail,
+            rand,
         ));
     }
 

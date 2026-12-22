@@ -781,6 +781,23 @@ impl<B: Backend + 'static> Engine<B> {
                         report.models += 1;
                         continue;
                     }
+                    DrainStage::Dust => {
+                        if !drain.dust.is_empty() {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            let mut clipped = ClippedCamera {
+                                inner: &mut *camera,
+                                far: planes.map(|p| p.near_pass),
+                            };
+                            apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                            draw_puffs(&mut self.win3d, &mut pipe, &drain.dust);
+                            report.backdrop_fans += drain.dust.len();
+                        }
+                        continue;
+                    }
                     DrainStage::Fields => {
                         // Through the pass's far plane (`G_DrawCtxZFar`), as the
                         // models they are tested against.
@@ -1549,6 +1566,8 @@ enum DrainStage {
     Bolts,
     /// Its `DrawExclusionShell`.
     Exclusion,
+    /// `TexturePanelsDrawAll`.
+    Dust,
     /// `CliAsteroidTickFields`.
     Fields,
 }
@@ -1558,7 +1577,7 @@ enum DrainStage {
 /// 4: a Veilborn object partly in the controller's nebula is not seen.
 fn drain_order(in_field: bool) -> &'static [DrainStage] {
     use super::ModelPass::{Far, Inside, InsideVeilborn, Near, NearVeilborn};
-    use DrainStage::{Bolts, Bucket, Exclusion, Fields, Overlay, Plain, Shell};
+    use DrainStage::{Bolts, Bucket, Dust, Exclusion, Fields, Overlay, Plain, Shell};
     if in_field {
         &[
             Bucket(Far),
@@ -1580,6 +1599,7 @@ fn drain_order(in_field: bool) -> &'static [DrainStage] {
             Bucket(Inside),
             Bolts,
             Bucket(Near),
+            Dust,
             Plain,
             Fields,
             Bucket(NearVeilborn),
@@ -1785,21 +1805,15 @@ fn draw_exclusion_shell<B: Backend + 'static>(
     depth_write(layer, services, 1);
 }
 
-/// `NebulaDrawCloudsPanels` and `TexturePanelDrawClouds`' states around
-/// the field fans: no depth writes, the fog given (`FogApplyColorAndRange`:
-/// linear vertex fog of its colour and range) or none, no culling, the
-/// depth test on (`ZENABLE` 1), the alpha reference 5 and blending; each
-/// fan with its blend factors and texture, through the camera applied;
-/// then the alpha reference, culling, depth writes and the fog off again
-/// (`Win3DDisable(0xb60)`).
+/// `NebulaDrawCloudsPanels`' draw of the field fans: the fog given
+/// (`FogApplyColorAndRange`: linear vertex fog of its colour and range) or
+/// none around [`draw_puffs`], then the fog off (`Win3DDisable(0xb60)`).
 fn draw_field_fans<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
     fans: &[super::SceneFan],
     fog: Option<super::light::ModelFog>,
 ) {
-    use crate::ui::immediate::{capability, primitive};
-    layer.set_depth_write(pipe, 0);
     match fog {
         Some(fog) => {
             pipe.set_render_state(RS_FOGTABLEMODE, 0);
@@ -1811,12 +1825,28 @@ fn draw_field_fans<B: Backend>(
         }
         None => layer.disable(pipe, capability::FOG),
     }
+    draw_puffs(layer, pipe, fans);
+    layer.disable(pipe, capability::FOG);
+}
+
+/// `TexturePanelDrawClouds`' states around the puffs: no depth writes, no
+/// culling, the depth test on (`ZENABLE` 1), the alpha reference 5 and
+/// blending; each fan with its blend factors and texture, through the
+/// camera applied; then the alpha reference, culling and depth writes back
+/// and blending off. The fog stays as it is.
+fn draw_puffs<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    fans: &[super::SceneFan],
+) {
+    use crate::ui::immediate::primitive;
+    layer.set_depth_write(pipe, 0);
     layer.disable(pipe, capability::CULL_FACE);
     layer.enable(pipe, capability::DEPTH_TEST);
     let saved_ref = pipe.render_state(RS_ALPHAREF);
     pipe.set_render_state(RS_ALPHAREF, 5);
+    layer.enable(pipe, capability::BLEND);
     for fan in fans {
-        layer.enable(pipe, capability::BLEND);
         layer.set_blend_func(pipe, fan.blend.0, fan.blend.1);
         layer.bind_texture(fan.texture);
         layer.begin(primitive::TRIANGLE_FAN);
@@ -1827,10 +1857,10 @@ fn draw_field_fans<B: Backend>(
         }
         layer.end(pipe);
     }
+    layer.disable(pipe, capability::BLEND);
     pipe.set_render_state(RS_ALPHAREF, saved_ref);
     layer.enable(pipe, capability::CULL_FACE);
     layer.set_depth_write(pipe, 1);
-    layer.disable(pipe, capability::FOG);
 }
 
 /// `CliAsteroidDrawNearField`'s draw of one field's cubes: the ALPHAREF
@@ -2348,7 +2378,7 @@ mod field_fan_tests {
             super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
 
         for (in_field, want) in [
-            (false, vec![22, 21, 60, 10, 70, 2, 0x33, 1, 30]),
+            (false, vec![22, 21, 60, 10, 70, 2, 0x33, 1, 5, 30]),
             (
                 true,
                 vec![22, 21, 2, 0x33, 1, 30, 60, 0x33, 0x33, 70, 10, 40],
@@ -2375,6 +2405,7 @@ mod field_fan_tests {
                 bolts: Some(run(70, FanFog::Linear(fog))),
                 exclusion: None,
                 panels: vec![panel.clone()],
+                dust: vec![fan((5, 6))],
             });
             let before = {
                 let mut side = engine.render();

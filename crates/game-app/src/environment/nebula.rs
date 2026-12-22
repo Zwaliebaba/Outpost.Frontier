@@ -557,7 +557,7 @@ impl Default for Clouds {
 
 impl Clouds {
     /// `LocalNebulaCloudsParseIni`.
-    fn parse(reader: &mut IniReader) -> Clouds {
+    pub(super) fn parse(reader: &mut IniReader) -> Clouds {
         let mut c = Clouds::default();
         while reader.read_value() {
             if reader.is_value(b"puff_count") {
