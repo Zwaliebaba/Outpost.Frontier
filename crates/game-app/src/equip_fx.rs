@@ -273,6 +273,19 @@ impl EquipFx {
         }
     }
 
+    /// The shield wrappers of `h` hear what a damage list just did to
+    /// their items (`FCliShieldEquipFx::notify`), where the frame's update
+    /// would hear it after the pieces' debris and their draws (D1417).
+    pub fn hear_shields(&mut self, h: ObjHandle, cx: &mut EquipFxCx<'_>) {
+        for (&(host, id), w) in &mut self.wrappers {
+            if host == h
+                && let EquipFxWrapper::Shield { .. } = w
+            {
+                shield_events(cx, h, id, w);
+            }
+        }
+    }
+
     /// The wrappers' per-frame update: an attached-FX item that is not
     /// destroyed, with a particle and `use_throttle`, on a ship, sets the
     /// particle's intensity to the ship's throttle
@@ -460,7 +473,8 @@ fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut Equ
     let Some((now_generator, now_offline_end, now_online)) = shield_state(cx, h, id) else {
         return;
     };
-    if now_generator != *generator {
+    // `RemGen` tells of a new dominant generator, not of the last one's end.
+    if now_generator.is_some() && now_generator != *generator {
         for sound in [collapse_sound.take(), rebuilt_sound.take()]
             .into_iter()
             .flatten()
@@ -480,7 +494,9 @@ fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut Equ
                 .push((neuron_core::id::create_id(b"nnv_shield_failed"), false));
         }
         let frame = shield_world_frame(cx, h, id);
-        let particle = match generator.and_then(|g| cx.cli.equipment(g)) {
+        // `CliShieldGenCompanion`: the shield's dominant generator now, none
+        // for a shield that went offline with its last one.
+        let particle = match now_generator.and_then(|g| cx.cli.equipment(g)) {
             Some(EqCompanion::ShieldGenerator {
                 collapse_particle, ..
             }) => *collapse_particle,

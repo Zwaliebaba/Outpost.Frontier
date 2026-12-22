@@ -49,9 +49,18 @@ pub struct ControllerContext<'a> {
     pub current_time: IvpTime,
     core: &'a mut Core,
     beam: Option<(Vector, Matrix, bool)>,
+    pause: bool,
 }
 
 impl ControllerContext<'_> {
+    /// The step pauses when the controller returns, before the PSI's next
+    /// controller runs ([`PhysicsWorld::start_step`]): the game acts on
+    /// its objects there, where the reference's controller calls it from
+    /// inside the PSI (`LaneAction::stop`, D731).
+    pub fn pause_step(&mut self) {
+        self.pause = true;
+    }
+
     /// `PhySys::Controller::push`: `push_core_linear(force, dt)`.
     pub fn push(&mut self, force: Vector, dt: f32) {
         self.core.push_core_linear(force.to_words(), dt);
@@ -373,6 +382,8 @@ pub struct PhysicsWorld {
     /// For the first [`UNIT_CORE_PSIS`] PSIs of the trace, each unit's core
     /// at the start and at the end of its PSI.
     unit_core_trace: Vec<Vec<UnitCore>>,
+    /// The PSI a controller paused ([`PhysicsWorld::start_step`]).
+    psi: Option<step::PsiProgress>,
     /// The oracle's `psiunit` notes (PT10), while
     /// [`PhysicsWorld::set_psi_notes`] has them on.
     psi_notes: Option<Vec<PsiUnitNote>>,
@@ -460,6 +471,7 @@ impl PhysicsWorld {
             wake_queue: Vec::new(),
             unit_trace: None,
             unit_core_trace: Vec::new(),
+            psi: None,
             psi_notes: None,
         }
     }

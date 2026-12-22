@@ -15,9 +15,12 @@
 //!   debris updates (`FClientDebrisGameobj::update`) and, at its end,
 //!   explodes or is done.
 //!
-//! An object that is done (`Slot15c(true)`) leaves the client's records;
-//! the world's object goes with it (a held one is let go, a piece of
-//! debris destroyed). The debris lives in the session's world (decision
+//! An object that is done (`Slot15c(true)`) is only marked
+//! ([`crate::objects::ClientObjects::mark_done`]): it is found and drawn
+//! once more, and its effects emit once more. After the frame's draw
+//! ([`Destruction::reap`], `ClientObjDb_Reap`) it leaves the client's
+//! records, and the world's object goes with it (a held one is let go, a
+//! piece of debris destroyed). The debris lives in the session's world (decision
 //! O63), so the client's collision pass reports its contacts
 //! ([`crate::space_frame::process_collisions`]).
 
@@ -78,6 +81,19 @@ pub struct DestructionCx<'a> {
     pub rng: &'a mut neuron_core::rng::CrtRand,
 }
 
+/// An object marked done, for the frame's reap.
+#[derive(Clone, Copy, Debug)]
+pub struct Reap {
+    /// The client's object; `None` for one without a record.
+    pub key: Option<GameobjKey>,
+    /// The world's object, which goes with it; `None` for one the server
+    /// kept.
+    pub handle: Option<ObjHandle>,
+    /// The world's object is destroyed when it is not one held for the
+    /// client.
+    pub destroys: bool,
+}
+
 /// The space state's explosions and debris.
 #[derive(Clone, Debug, Default)]
 pub struct Destruction {
@@ -85,6 +101,9 @@ pub struct Destruction {
     pub explosions: Vec<Running>,
     /// The live debris, in the order it was made.
     pub debris: Vec<DebrisObject>,
+    /// The objects marked done since the last reap, in the order they were
+    /// marked ([`Destruction::reap`]).
+    pub reaps: Vec<Reap>,
     /// The debris archetypes (`[Data] debris`); `None` makes no debris.
     pub debris_db: Option<Rc<DebrisArchDb>>,
     /// The blasts that reached the player's ship since the space frame
@@ -178,7 +197,7 @@ impl Destruction {
             let arch = tractored_explosion_arch(cx.world, death.handle);
             match cx.world.data().archetypes.explosions.get(&arch).cloned() {
                 Some(explosion) => self.explode(death, &explosion, cx),
-                None => done(cx.world, cx.objects, Some(death.key), death.handle),
+                None => self.done(cx.world, cx.objects, Some(death.key), death.handle),
             }
             return;
         }
@@ -187,10 +206,10 @@ impl Destruction {
             o.simple.hit_pts = 0.0;
         }
         if death.destroy_type == 0 {
-            // `Slot15c(true)` in the delivery: the record goes, and the
-            // world's object at the frame's end (`ClientObjDb_Reap`), after
-            // the step's physics.
-            done(cx.world, cx.objects, Some(death.key), death.handle);
+            // `Slot15c(true)` in the delivery: the record and the world's
+            // object go at the frame's end (`ClientObjDb_Reap`), after its
+            // draw.
+            self.done(cx.world, cx.objects, Some(death.key), death.handle);
             return;
         }
         // `FClientEquippedObj::Slot1b0`: the attached equipment comes off and
@@ -209,7 +228,7 @@ impl Destruction {
         }
         let arch = explosion_arch(cx.world, death.handle);
         let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
-            done(cx.world, cx.objects, Some(death.key), death.handle);
+            self.done(cx.world, cx.objects, Some(death.key), death.handle);
             return;
         };
         // `CliEffectListClear(list, none)`: every effect on the object is
@@ -350,24 +369,97 @@ impl Destruction {
     }
 
     /// `Slot15c(true)` of an object the server kept (a ship that left its
-    /// system, a field's rock whose cube went far): `~FClientGameobj` drops
-    /// its actions and clears its effect list while its
+    /// system, a field's rock whose cube went far): it is marked done; the
+    /// frame's reap takes the client's record, and the world's object stays
+    /// the server's.
+    pub fn vanish(&mut self, key: GameobjKey, objects: &mut ClientObjects) {
+        if objects.mark_done(key) {
+            self.reaps.push(Reap {
+                key: Some(key),
+                handle: None,
+                destroys: false,
+            });
+        }
+    }
+
+    /// `Slot15c(true)`: the object is marked done and its collisions go
+    /// off; the frame's reap frees it.
+    fn done(
+        &mut self,
+        world: &mut World,
+        objects: &mut ClientObjects,
+        key: Option<GameobjKey>,
+        h: ObjHandle,
+    ) {
+        world.set_collisions(h, false);
+        if key.is_none_or(|k| objects.mark_done(k)) {
+            self.reaps.push(Reap {
+                key,
+                handle: Some(h),
+                destroys: true,
+            });
+        }
+    }
+
+    /// `Slot15c(true)` of a ship that landed (`Action_Land::update`): it is
+    /// marked done; the frame's reap takes the client's record and the
+    /// client's hold of the world's object, whose own end is the server's.
+    pub fn landed(&mut self, key: GameobjKey, h: ObjHandle, objects: &mut ClientObjects) {
+        if objects.mark_done(key) {
+            self.reaps.push(Reap {
+                key: Some(key),
+                handle: Some(h),
+                destroys: false,
+            });
+        }
+    }
+
+    /// `ClientObjDb_Reap`, after the frame's draw: every object marked
+    /// done goes. `~FClientGameobj` clears its effect list while its
     /// instances still stand (each effect killed, frozen to the world at
     /// its pose, and released; one the world has removed since is
-    /// detached first, D1416), and the client's record goes; the world's
-    /// object stays the server's.
-    pub fn vanish(&mut self, key: GameobjKey, cx: &mut DestructionCx<'_>) {
-        {
-            let host = crate::space_effects::ObjectEffects {
-                objects: &*cx.objects,
-                view: &*cx.world,
-                lod: None,
-                fields: None,
-            };
-            cx.effects.clear_object_list(key.watch(), &host, cx.fx);
+    /// detached first, D1416), the client's record goes, and the world
+    /// lets go of its object: a held one is freed (O64), any other
+    /// destroyed; one the server kept stays.
+    ///
+    /// The reference walks the kinds' lists; here the objects go in the
+    /// order they were marked. Nothing in it draws from the shared `rand`.
+    pub fn reap(&mut self, cx: &mut DestructionCx<'_>) {
+        for reap in std::mem::take(&mut self.reaps) {
+            if let Some(key) = reap.key {
+                {
+                    let host = crate::space_effects::ObjectEffects {
+                        objects: &*cx.objects,
+                        view: &*cx.world,
+                        lod: None,
+                        fields: None,
+                    };
+                    cx.effects.clear_object_list(key.watch(), &host, cx.fx);
+                }
+                let _ = cx.objects.unregister(key);
+                // Its actions go with it (`~FClientGameobj`): a kept
+                // rock's explosion may still run.
+                if reap.handle.is_none() {
+                    self.explosions.retain(|r| r.key != Some(key));
+                }
+            }
+            let Some(h) = reap.handle else { continue };
+            if !cx.world.release_held(h) {
+                // A death begun before the server's reap that was to hand
+                // the object over (O64): let go of it there, so that reap
+                // frees it.
+                cx.world.cancel_hand_over(h);
+                if reap.destroys && cx.world.get(h).is_some() {
+                    cx.world.destroy(h, 0);
+                }
+            }
         }
-        self.explosions.retain(|r| r.key != Some(key));
-        let _ = cx.objects.unregister(key);
+    }
+
+    /// Whether an object waits for the frame's reap.
+    #[must_use]
+    pub fn reap_pending(&self) -> bool {
+        !self.reaps.is_empty()
     }
 
     /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player:
@@ -378,11 +470,17 @@ impl Destruction {
     /// and each one whose parts go in place as `notify(8)` does: the
     /// owner's effects on those parts are stopped where they stand
     /// ([`crate::effect_spawn::EffectList::stop_on_parts`]).
+    ///
+    /// `heard` runs between an item's destruction and its debris: in the
+    /// reference the items' wrappers hear at once what it does to the
+    /// other items (a shield that loses its last generator goes offline),
+    /// and their draws from the shared `rand` come before the debris's.
     pub fn receive_damage(
         &mut self,
         key: GameobjKey,
         list: &game_sim::protocol::records::DamageList,
         cx: &mut DestructionCx<'_>,
+        heard: &mut dyn FnMut(ObjHandle, &mut DestructionCx<'_>),
     ) {
         let Some(handle) = cx.objects.get(key).and_then(|o| o.handle) else {
             return;
@@ -401,18 +499,26 @@ impl Destruction {
             inflictor_id: list.inflictor_id,
             ..Default::default()
         };
-        // `destroy_equipment` first: each attached item that comes off is
-        // the owner's `notify(5)`, with its separation explosion (the owner
-        // lives).
-        for separation in cx.world.client_destroy_equipment(handle, &list) {
-            self.spawn_part_debris(
-                separation.piece,
-                None,
-                separation.debris_type,
-                separation.separation_explosion,
-                separation.owner,
-                cx,
-            );
+        // `destroy_equipment` first, item by item: each attached item that
+        // comes off is the owner's `notify(5)`, with its separation
+        // explosion (the owner lives).
+        for entry in &list.entries {
+            let one = game_sim::object::damage::DamageList {
+                entries: vec![*entry],
+                ..list.clone()
+            };
+            let separations = cx.world.client_destroy_equipment(handle, &one);
+            heard(handle, cx);
+            for separation in separations {
+                self.spawn_part_debris(
+                    separation.piece,
+                    None,
+                    separation.debris_type,
+                    separation.separation_explosion,
+                    separation.owner,
+                    cx,
+                );
+            }
         }
         let (separations, in_place) = cx.world.client_destroy_groups(handle, &list);
         for separation in separations {
@@ -554,6 +660,11 @@ impl Destruction {
                 *owner = new;
             }
         }
+        for reap in &mut self.reaps {
+            if reap.handle == Some(old) {
+                reap.handle = Some(new);
+            }
+        }
     }
 
     /// The frame's update: the explosions, then the debris; a finished
@@ -562,7 +673,7 @@ impl Destruction {
         let db = self.debris_db.clone();
         let mut explosions = std::mem::take(&mut self.explosions);
         for running in &mut explosions {
-            let owner_done = running.key.is_none();
+            let owner_done = running.key.is_none_or(|k| cx.objects.is_done(k));
             let outcome = {
                 let mut ecx = explode_cx(cx, db.as_deref());
                 running.action.update(dt, &mut ecx, owner_done)
@@ -585,14 +696,13 @@ impl Destruction {
                 kept.push(piece);
             } else if outcome.finished {
                 self.note_life("free", &piece, cx.world, false);
-                done(cx.world, cx.objects, Some(piece.key), piece.handle);
+                self.done(cx.world, cx.objects, Some(piece.key), piece.handle);
             } else {
                 kept.push(piece);
             }
         }
-        let (live, gone): (Vec<_>, Vec<_>) = kept
-            .into_iter()
-            .partition(|p| cx.objects.get(p.key).is_some());
+        let (live, gone): (Vec<_>, Vec<_>) =
+            kept.into_iter().partition(|p| cx.objects.is_live(p.key));
         for piece in &gone {
             self.note_life("free", piece, cx.world, false);
         }
@@ -609,7 +719,7 @@ impl Destruction {
         cx: &mut DestructionCx<'_>,
     ) {
         let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
-            done(cx.world, cx.objects, Some(piece.key), piece.handle);
+            self.done(cx.world, cx.objects, Some(piece.key), piece.handle);
             return;
         };
         let db = self.debris_db.clone();
@@ -651,7 +761,7 @@ impl Destruction {
                 self.note_life("free", piece, cx.world, false);
             }
             self.debris.retain(|p| Some(p.key) != key);
-            done(cx.world, cx.objects, key, running.action.owner);
+            self.done(cx.world, cx.objects, key, running.action.owner);
         }
     }
 }
@@ -773,22 +883,4 @@ pub fn tractored_explosion_arch(world: &World, h: ObjHandle) -> u32 {
         .filter(|o| o.kind == ObjectKind::Loot)
         .and_then(|o| world.data().archetypes.equipment.get(&o.archetype))
         .map_or(0, |e| e.tractored_explosion)
-}
-
-/// `Slot15c(true)`: the object leaves the client's records and the world
-/// lets go of it at the frame's end (`ClientObjDb_Reap`), after the
-/// frame's physics: a held object is queued for release
-/// ([`World::release_held_after_physics`]), any other destroyed.
-fn done(world: &mut World, objects: &mut ClientObjects, key: Option<GameobjKey>, h: ObjHandle) {
-    if let Some(k) = key {
-        let _ = objects.unregister(k);
-    }
-    if !world.release_held_after_physics(h) {
-        // A death begun before the reap that was to hand the object over
-        // (O64): let go of it there, so the reap frees it.
-        world.cancel_hand_over(h);
-        if world.get(h).is_some() {
-            world.destroy(h, 0);
-        }
-    }
 }

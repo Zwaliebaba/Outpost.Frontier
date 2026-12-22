@@ -215,13 +215,18 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
 /// ship's `ActionDB`): each landing's clock runs by the step; once it is
 /// due the player's ship asks for the dock's base (`SetPendingLandBase`)
 /// and the action goes; any other ship's goes too and the ship leaves the
-/// client's records (`Slot15c(true)` marks it reaped, `ClientObjDb_Reap`
-/// removes it; its collisions are already off), the server destroying the
-/// ship (D1290). Deleting the game object releases the world's: one the
-/// server held for the client (O64) is freed with its body, and one it was
-/// to hand over is left to the server's reap. A ship that is gone takes its
-/// landing with it.
-pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+/// client's records in the frame's reap (`Slot15c(true)` marks it,
+/// `ClientObjDb_Reap` removes it; its collisions are already off), the
+/// server destroying the ship (D1290): these ships are returned, for
+/// [`crate::destruction::Destruction::landed`]. A ship that is gone takes
+/// its landing with it.
+#[must_use]
+pub fn update_lands(
+    receiver: &mut crate::receiver::ClientReceiver,
+    world: &mut World,
+    dt: f32,
+) -> Vec<(crate::objects::GameobjKey, game_sim::object::ObjHandle)> {
+    let mut landed = Vec::new();
     let lands = std::mem::take(&mut receiver.lands);
     for (id, player) in lands {
         let Some((key, h)) = receiver
@@ -238,25 +243,17 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
                 if player {
                     receiver.player.pending_land_base = base;
                 } else {
-                    // `Slot15c(true)` marks the game object reaped
-                    // (`Slot158`), and `ClientObjDb_Reap` at the frame's
-                    // end unregisters and deletes it: the landed ship
-                    // leaves the client's records.
-                    let _ = receiver.objects.unregister(key);
+                    // `Slot15c(true)`: the landed ship leaves the client's
+                    // records in the frame's reap.
+                    landed.push((key, h));
                     world.end_land(h);
-                    // `ClientObjDb_Reap` deletes the game object, which
-                    // releases the world's object: one the server held for
-                    // the client (O64) goes with its body, and one it was
-                    // to hand over is freed by its reap instead.
-                    if !world.release_held(h) {
-                        world.cancel_hand_over(h);
-                    }
                     continue;
                 }
                 world.end_land(h);
             }
         }
     }
+    landed
 }
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
@@ -550,6 +547,9 @@ fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
     };
     app.dust.shutdown(&mut fx);
     app.dust_loaded = false;
+    for n in app.nebulae.iter_mut().flatten() {
+        n.release_light(&mut app.effects.game_lights);
+    }
     app.nebulae = None;
     app.music = None;
     app.scene.leave_system();
@@ -671,7 +671,6 @@ fn field_rocks<T>(
     link: &mut ClientLink<T>,
     world: &mut World,
     fields: &mut crate::environment::entry::EntryFields,
-    weapons: &mut WeaponsFrame<'_>,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
@@ -685,17 +684,13 @@ fn field_rocks<T>(
         world,
         &mut link.receiver.objects,
     );
-    if gone.is_empty() {
-        return;
-    }
-    run_destruction(app, link, world, weapons, |d, cx| {
-        for key in gone {
-            if let Some(h) = cx.objects.get(key).and_then(|o| o.handle) {
-                cx.world.set_collisions(h, false);
-            }
-            d.vanish(key, cx);
+    let objects = &mut link.receiver.objects;
+    for key in gone {
+        if let Some(h) = objects.get(key).and_then(|o| o.handle) {
+            world.set_collisions(h, false);
         }
-    });
+        app.destruction.vanish(key, objects);
+    }
 }
 
 /// `CliDynamicAsteroidDraw`'s effect part, in `CliAsteroidTickFields`'
@@ -896,6 +891,7 @@ fn star_sys_nebulae(
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
             n.tick_ambient_light(pos, rand);
+            n.light_scene(&mut app.effects.game_lights);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).
@@ -2406,6 +2402,14 @@ impl SpaceApp {
                 },
             }
         });
+        let flight_view = matches!(
+            self.cameras.active(),
+            Some(
+                SpaceCameraMode::FirstPerson
+                    | SpaceCameraMode::ThirdPerson
+                    | SpaceCameraMode::Turret
+            )
+        );
         self.effects.camera = self.cameras.active_camera_mut().map(|c| {
             let camera = &mut c.camera;
             neuron_client::render::effects::set::EffectCamera {
@@ -2413,6 +2417,8 @@ impl SpaceApp {
                 z_near: camera.z_near,
                 plane_x: camera.plane_x,
                 plane_y: camera.plane_y,
+                position: camera.world_pos,
+                flight_view,
             }
         });
     }
@@ -3010,19 +3016,35 @@ where
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
-        let reports = crate::space_frame::simulate(
+        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             player,
             dt,
-            &mut hits,
         );
-        // The AI travellers' lane stops the frame's physics made, served
-        // at once: the reference's `LaneAction` calls the server's own
-        // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
+        // An AI traveller's lane that ends in the physics step is served
+        // there, before the ship's next controller runs: the reference's
+        // `LaneAction` calls the server's own wrapper (`Ship::
+        // stop_tradelane`) inside the step, and what the missions and the
+        // AI make of it is the ship's from then on (PT64, D731).
+        while paused {
+            session.serve_world_requests();
+            crate::oracle::trace::note_all(session.take_affect_trace());
+            world = session.world();
+            paused = world.resume_physics(app.system);
+        }
+        crate::space_frame::end_simulation(
+            world,
+            &link.receiver.objects,
+            app.system,
+            dt,
+            &mut hits,
+            &mut reports,
+        );
+        // What else the frame's physics left for the server, and its
+        // `affect` notes, in this frame.
         session.serve_world_requests();
-        // The `affect` notes of the lane stops just served, in this frame.
         crate::oracle::trace::note_all(session.take_affect_trace());
         world = session.world();
         // The effects on the objects the step ended (a munition on its
@@ -3044,7 +3066,9 @@ where
         }
         speak_ship_reports(&mut link.receiver, world);
         update_jumps(app, link, world, dt);
-        update_lands(&mut link.receiver, world, dt);
+        for (key, h) in update_lands(&mut link.receiver, world, dt) {
+            app.destruction.landed(key, h, &mut link.receiver.objects);
+        }
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
@@ -3177,7 +3201,7 @@ where
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
-        field_rocks(app, link, world, fields, &mut weapons);
+        field_rocks(app, link, world, fields);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
@@ -3658,6 +3682,51 @@ pub struct WeaponsFrame<'a> {
     pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
+/// The oracle's `rock` command (PT94, `DoRock`), before its `fire`: the
+/// first active drifting asteroid, in the order of the fields, their
+/// managers and the managers' slots, put at rest `distance` ahead of the
+/// player's ship; the `effects.jsonl` line, its slot -1 without such a
+/// rock. Nothing without the player's ship.
+pub fn oracle_rock<T, S>(
+    link: &ClientLink<T>,
+    session: &mut S,
+    fields: &crate::environment::entry::EntryFields,
+    distance: u32,
+    frame: u32,
+) -> Option<String>
+where
+    S: Session + ?Sized,
+{
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = session.world();
+    let pose = &world.get(ship)?.engine;
+    let (p, m) = (pose.position, pose.orientation.m);
+    let ahead = |at: f32, back: f32| (f64::from(at) - f64::from(back) * f64::from(distance)) as f32;
+    let at = neuron_core::math::Vector::new(
+        ahead(p.x, m[0][2]),
+        ahead(p.y, m[1][2]),
+        ahead(p.z, m[2][2]),
+    );
+    let found = fields.fields.iter().find_map(|field| {
+        field.dynamic.iter().find_map(|manager| {
+            let slots = manager.slots.as_ref()?;
+            let slot = slots.iter().position(|r| r.is_some_and(|r| r.active))?;
+            Some((field.zone, slot, slots[slot]?.handle))
+        })
+    });
+    if let Some((_, _, rock)) = found {
+        world.beam_object(rock, at, neuron_core::math::Matrix::IDENTITY);
+    }
+    let (zone, slot) = found.map_or((0, -1), |(zone, slot, _)| {
+        (zone, i32::try_from(slot).unwrap_or(-1))
+    });
+    Some(crate::oracle::effects::rock_line(frame, zone, slot, at))
+}
+
 /// The oracle's `fire` command after the interface update, before the
 /// local server's tick (the space state's `after_interface`): the player's ship fires (`DoFire`) and the
 /// requests go to the server; the `effects.jsonl` lines. Nothing without
@@ -3780,11 +3849,35 @@ fn delivered_destruction<T>(
 {
     let damages = std::mem::take(&mut link.receiver.damage_messages);
     if !damages.is_empty() {
+        let data = app.weapon_data.clone();
+        let mut equip_fx = std::mem::take(&mut app.equip_fx);
+        let audio = app.audio_option;
+        let player_id = link.receiver.player.character_id;
+        let mut voices = std::mem::take(&mut link.receiver.player.nn_voice_requests);
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
-                d.receive_damage(*key, list, cx);
+                d.receive_damage(*key, list, cx, &mut |h, cx| {
+                    equip_fx.hear_shields(
+                        h,
+                        &mut crate::equip_fx::EquipFxCx {
+                            world: &*cx.world,
+                            objects: &*cx.objects,
+                            effects: &mut *cx.effects,
+                            db: cx.db,
+                            cli: &data.cli,
+                            options: cx.options,
+                            fx: &mut *cx.fx,
+                            dt: 0.0,
+                            player_id,
+                            voices: &mut voices,
+                            audio,
+                        },
+                    );
+                });
             }
         });
+        app.equip_fx = equip_fx;
+        link.receiver.player.nn_voice_requests = voices;
     }
     let vanished = std::mem::take(&mut link.receiver.vanished);
     link.receiver.release_declined(world);
@@ -3815,12 +3908,27 @@ fn delivered_destruction<T>(
             d.explode_mine(key, offset, cx);
         }
         for key in vanished {
-            d.vanish(key, cx);
+            d.vanish(key, cx.objects);
         }
         for death in deaths {
             d.die(death, cx);
         }
     });
+}
+
+/// `ClientObjDb_Reap` at the end of `UpdateSpaceState`, after
+/// `DrawScene`: the objects the frame marked done go
+/// ([`crate::destruction::Destruction::reap`]). The client runs it once
+/// the engine has drawn the frame.
+pub fn reap<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    mut weapons: WeaponsFrame<'_>,
+) {
+    if app.destruction.reap_pending() {
+        run_destruction(app, link, world, &mut weapons, |d, cx| d.reap(cx));
+    }
 }
 
 /// The shots of other sources the delivery queued

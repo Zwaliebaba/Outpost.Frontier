@@ -939,6 +939,8 @@ fn a_fields_mine_goes_off_and_stays() {
     // Its record's end drops a running one.
     destruction.explode_mine(key, offset, &mut cx!());
     assert_eq!(destruction.explosions.len(), 1);
-    destruction.vanish(key, &mut cx!());
+    destruction.vanish(key, &mut objects);
+    assert!(objects.is_done(key), "marked, and there until the reap");
+    destruction.reap(&mut cx!());
     assert!(destruction.explosions.is_empty() && objects.get(key).is_none());
 }
