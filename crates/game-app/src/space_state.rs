@@ -645,6 +645,39 @@ fn star_sys_asteroids<T>(
     }
 }
 
+/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]):
+/// the rocks of the cubes that filled get their client records, those of
+/// the cubes that went far lose theirs (`Slot15c(true)`, whose collisions
+/// go off at once and whose record `ClientObjDb_Reap` drops at the frame's
+/// end). Nothing the fields' updates do reads these records, so every
+/// field's events are applied before the first field's dynamic asteroids.
+fn field_rocks<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    fields: &mut crate::environment::entry::EntryFields,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active_camera().is_none() {
+        return;
+    }
+    let gone = crate::environment::field_rocks::update(
+        &mut fields.fields,
+        app.asteroid_options,
+        app.system,
+        world,
+        &mut link.receiver.objects,
+    );
+    let objects = &mut link.receiver.objects;
+    for key in gone {
+        if let Some(h) = objects.get(key).and_then(|o| o.handle) {
+            world.set_collisions(h, false);
+        }
+        app.destruction.vanish(key, objects);
+    }
+}
+
 /// `CliDynamicAsteroidDraw`'s effect part, in `CliAsteroidTickFields`'
 /// draw (`ASTEROIDS` on): with `DYN_ASTEROIDS` on, a camera and a manager
 /// with its slots and a visible rock, each active rock above the visible
@@ -2193,13 +2226,7 @@ pub struct SpaceApp {
     /// Each dynamic asteroid's effect list and the companion its last
     /// placement made (`FCliDynamicAsteroidGameobj`'s `EffectList` and
     /// `Companion`), by the rock's world object.
-    pub rock_effects: std::collections::BTreeMap<
-        game_sim::object::ObjHandle,
-        (
-            crate::effect_spawn::EffectList,
-            crate::effect_spawn::Companion,
-        ),
-    >,
+    pub rock_effects: crate::hit_effects::RockEffects,
     /// The danger scan's result this frame, for the `musicscan` record
     /// (PT10; `None` on frames without a scan).
     pub music_scan_note: Option<MusicScanNote>,
@@ -2951,7 +2978,14 @@ where
             world = session.world();
             paused = world.resume_physics(app.system);
         }
-        crate::space_frame::end_simulation(world, app.system, dt, &mut hits, &mut reports);
+        crate::space_frame::end_simulation(
+            world,
+            &link.receiver.objects,
+            app.system,
+            dt,
+            &mut hits,
+            &mut reports,
+        );
         // What else the frame's physics left for the server, and its
         // `affect` notes, in this frame.
         session.serve_world_requests();
@@ -3111,6 +3145,7 @@ where
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
+        field_rocks(app, link, world, fields);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
@@ -3591,6 +3626,51 @@ pub struct WeaponsFrame<'a> {
     pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
+/// The oracle's `rock` command (PT94, `DoRock`), before its `fire`: the
+/// first active drifting asteroid, in the order of the fields, their
+/// managers and the managers' slots, put at rest `distance` ahead of the
+/// player's ship; the `effects.jsonl` line, its slot -1 without such a
+/// rock. Nothing without the player's ship.
+pub fn oracle_rock<T, S>(
+    link: &ClientLink<T>,
+    session: &mut S,
+    fields: &crate::environment::entry::EntryFields,
+    distance: u32,
+    frame: u32,
+) -> Option<String>
+where
+    S: Session + ?Sized,
+{
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = session.world();
+    let pose = &world.get(ship)?.engine;
+    let (p, m) = (pose.position, pose.orientation.m);
+    let ahead = |at: f32, back: f32| (f64::from(at) - f64::from(back) * f64::from(distance)) as f32;
+    let at = neuron_core::math::Vector::new(
+        ahead(p.x, m[0][2]),
+        ahead(p.y, m[1][2]),
+        ahead(p.z, m[2][2]),
+    );
+    let found = fields.fields.iter().find_map(|field| {
+        field.dynamic.iter().find_map(|manager| {
+            let slots = manager.slots.as_ref()?;
+            let slot = slots.iter().position(|r| r.is_some_and(|r| r.active))?;
+            Some((field.zone, slot, slots[slot]?.handle))
+        })
+    });
+    if let Some((_, _, rock)) = found {
+        world.beam_object(rock, at, neuron_core::math::Matrix::IDENTITY);
+    }
+    let (zone, slot) = found.map_or((0, -1), |(zone, slot, _)| {
+        (zone, i32::try_from(slot).unwrap_or(-1))
+    });
+    Some(crate::oracle::effects::rock_line(frame, zone, slot, at))
+}
+
 /// The oracle's `fire` command after the interface update, before the
 /// local server's tick (the space state's `after_interface`): the player's ship fires (`DoFire`) and the
 /// requests go to the server; the `effects.jsonl` lines. Nothing without
@@ -3697,6 +3777,8 @@ pub fn follow_hand_overs<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world:
 /// first update is that frame's):
 /// - the damage lists (`Slot198`'s `destroy_sub_objs`): the groups they
 ///   destroy, and the debris of those that separate;
+/// - the fields' mines that went off (`SendServerExplodeAsteroidMine`),
+///   before the deaths their blasts cause;
 /// - the objects the server kept that the delivery took away
 ///   (`Slot15c(true)`);
 /// - the deaths of objects the server's last reap handed over (O64), then
@@ -3761,10 +3843,14 @@ fn delivered_destruction<T>(
             .and_then(|(_, o)| o.handle);
         app.arm_death_camera(world, &link.receiver.objects, ship);
     }
-    if vanished.is_empty() && deaths.is_empty() {
+    let bursts = std::mem::take(&mut link.receiver.mine_bursts);
+    if vanished.is_empty() && deaths.is_empty() && bursts.is_empty() {
         return;
     }
     run_destruction(app, link, world, weapons, |d, cx| {
+        for (key, offset) in bursts {
+            d.explode_mine(key, offset, cx);
+        }
         for key in vanished {
             d.vanish(key, cx.objects);
         }
@@ -4232,7 +4318,7 @@ fn frame_hits<T>(
         }
         let mut rng = link.receiver.objects.rand.clone();
         let mut cx = crate::hit_effects::HitCx {
-            world,
+            world: &*world,
             objects: &link.receiver.objects,
             effects: &mut app.effects,
             db: &data.effects,
@@ -4247,6 +4333,7 @@ fn frame_hits<T>(
                 .and_then(|(_, o)| o.handle),
             surface_hits: app.surface_hits,
             splash_hits: app.splash_hits,
+            rock_effects: &mut app.rock_effects,
         };
         match *call {
             crate::space_frame::FrameHit::Munition(i) => {
@@ -4258,6 +4345,15 @@ fn frame_hits<T>(
             crate::space_frame::FrameHit::Rock(_) => {}
         }
         link.receiver.objects.rand = rng;
+        // `FCliMedAsteroidGameobj::Slot1a0`'s own `Slot1b0`.
+        let bursts = std::mem::take(&mut app.hit_effects.rock_bursts);
+        if !bursts.is_empty() {
+            run_destruction(app, link, world, weapons, |d, cx| {
+                for (key, at) in bursts {
+                    d.explode_field_rock(key, at, cx);
+                }
+            });
+        }
     }
 }
 
@@ -4730,6 +4826,7 @@ mod tests {
                 detail_scale: 1.0,
                 cube_rocks: Vec::new(),
                 cube_mesh: None,
+                rocks: Default::default(),
             }],
             ..crate::environment::entry::EntryFields::default()
         };
@@ -4809,6 +4906,7 @@ mod tests {
             detail_scale: 1.0,
             cube_rocks: Vec::new(),
             cube_mesh: None,
+            rocks: Default::default(),
         };
         let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
         app.effects.band_notes = Some(Vec::new());

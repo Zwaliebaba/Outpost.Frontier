@@ -1062,6 +1062,65 @@ fn a_launch_from_a_base_fades_into_space() {
     );
 }
 
+/// PT97: the player in he01's Badlands with a rock of the asteroid field
+/// 300 ahead shoots it (`asteroid_shot.txt`, the run ast1). The rocks of the
+/// cubes about the ship are the client's objects, the bolts end on the rock
+/// and their splashes show there.
+#[test]
+fn a_shot_at_a_fields_rock_shows_on_it() {
+    let dir = std::env::temp_dir().join(format!("outpost-rock-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let docked = fs::read(&save).expect("the save");
+    let mut in_space = Vec::new();
+    for line in docked.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"base =") {
+            in_space.extend_from_slice(b"pos = -7550.8,-59,63482\nrotate = 0,0,0\n");
+        } else {
+            in_space.extend_from_slice(line);
+        }
+    }
+    fs::write(&save, in_space).expect("the save in space");
+    // At the owner's options: without them the weapons' impacts are below
+    // the effects' performance limit (`GENERIC_EFFECT_PERF`).
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/game-app/tests/fixtures/owner_perf_options.ini"),
+        made.join(game_app::perf_options::FILE_NAME),
+    )
+    .expect("the options");
+    let run = run_client("asteroid_shot.txt", "rock", &made);
+    let _ = fs::remove_dir_all(&dir);
+    println!("{:?} {:?}", run.field_rocks, run.rock_effects);
+    // The first space frame has the rocks of the cubes the server filled.
+    let entered = run
+        .session
+        .iter()
+        .find(|l| l.ends_with(r#""rec":"screen","kind":"client","id":2}"#))
+        .and_then(|l| frame_of(l))
+        .expect("space");
+    let rocks: Vec<_> = run.field_rocks.iter().filter(|(_, n)| *n > 0).collect();
+    assert!(
+        rocks.first().is_some_and(|(f, _)| *f <= entered + 2),
+        "{entered}: {rocks:?}"
+    );
+    let fired = run
+        .effects
+        .iter()
+        .find(|l| l.contains(r#""rec":"fire""#))
+        .and_then(|l| frame_of(l))
+        .expect("the shot");
+    let (hit, _) = run
+        .rock_effects
+        .iter()
+        .find(|(_, n)| *n > 0)
+        .expect("a splash on a rock");
+    assert!(
+        (fired + 5..fired + 20).contains(hit),
+        "300 m of flight: fired {fired}, hit {hit}"
+    );
+}
+
 /// [`LAUNCH_SCRIPT`] with the player's ship destroyed in space
 /// ([`KILL_PLAYER_AFTER`]): the frames of the death camera, then the log.
 const DEATH_SCRIPT: &str = "\
@@ -1926,6 +1985,14 @@ struct ClientRun {
     /// The story log's newest entry's text id, by the frame each new entry
     /// came in.
     story_log: Vec<(u32, u32)>,
+    /// `effects.jsonl`'s records.
+    effects: Vec<String>,
+    /// The asteroid fields' rocks among the client's objects, by their
+    /// number, each with the frame it begins (PT97).
+    field_rocks: Vec<(u32, usize)>,
+    /// The particle effects on those rocks, by their number, each with the
+    /// frame it begins.
+    rock_effects: Vec<(u32, usize)>,
 }
 
 /// [`ClientRun::views`]' state.
@@ -2081,6 +2148,8 @@ fn run_client_script(
     let mut script_events = Vec::new();
     let mut seen = Vec::new();
     let mut views: Vec<(u32, SpaceView)> = Vec::new();
+    let mut field_rocks: Vec<(u32, usize)> = Vec::new();
+    let mut rock_effects: Vec<(u32, usize)> = Vec::new();
     let mut story_log = Vec::new();
     let mut story_generation = cx.core.story_star.history_generation;
     while !cx.core.quit_posted && cx.core.frame < max_frames {
@@ -2116,6 +2185,28 @@ fn run_client_script(
             let view = (app.cameras.active(), ship);
             if views.last().map(|(_, v)| *v) != Some(view) {
                 views.push((cx.core.frame, view));
+            }
+            let rocks: std::collections::BTreeSet<u32> =
+                cx.core.link.as_ref().map_or_else(Default::default, |l| {
+                    l.receiver
+                        .objects
+                        .bucket(game_app::objects::ClientObjectKind::Asteroid)
+                        .map(|(key, _)| key.watch())
+                        .collect()
+                });
+            let on_rocks = app
+                .effects
+                .particles
+                .iter()
+                .filter(|(_, p)| p.base.watch.is_some_and(|w| rocks.contains(&w)))
+                .count();
+            for (list, n) in [
+                (&mut field_rocks, rocks.len()),
+                (&mut rock_effects, on_rocks),
+            ] {
+                if list.last().map(|(_, v)| *v) != Some(n) {
+                    list.push((cx.core.frame, n));
+                }
             }
         }
         // The chase camera's solve of this frame (`chasecam`, D2007).
@@ -2206,6 +2297,9 @@ fn run_client_script(
         frames: seen,
         views,
         story_log,
+        effects: run.effects.clone(),
+        field_rocks,
+        rock_effects,
     }
 }
 
@@ -2378,6 +2472,8 @@ struct ProbeOut {
     mission: Vec<String>,
     /// The loot the server made (`SendServerCreateLoot`'s call records).
     loot: Vec<String>,
+    /// The oracle's `rock` records (`effects.jsonl`).
+    rocks: Vec<String>,
     /// The comms the server sent (`SendServerSendComm`'s call records).
     comms: Vec<String>,
     /// The most dynamic asteroids out of play at once in a mining run.
@@ -2456,6 +2552,7 @@ fn fly_probe_with(
             camera: (None, 0.0),
             mission: Vec::new(),
             loot: Vec::new(),
+            rocks: Vec::new(),
             comms: Vec::new(),
             rocks_down: 0,
             autosave: String::new(),
@@ -3000,6 +3097,13 @@ fn fly_probe_with(
     };
     let loot = calls("SendServerCreateLoot");
     let comms = calls("SendServerSendComm");
+    let rocks = cx.core.oracle.as_ref().map_or_else(Vec::new, |run| {
+        let lines = run.effects.iter();
+        lines
+            .filter(|l| l.contains("\"rec\":\"rock\""))
+            .cloned()
+            .collect()
+    });
     let mission = cx
         .core
         .oracle
@@ -3013,6 +3117,7 @@ fn fly_probe_with(
         camera,
         mission,
         loot,
+        rocks,
         comms,
         rocks_down,
         autosave,
@@ -3414,10 +3519,22 @@ fn hold_a_rock<I: game_app::client::Interface, C: neuron_core::time::Clock>(
     down
 }
 
-/// Forty shots at the rocks held before the ship in he01's debris field at
-/// Detroit (`Zone_he01_Detroit_debris_001`, one crate of scrap metal in
-/// three rocks); `None` without the game's data.
-fn mine(name: &str) -> Option<ProbeOut> {
+/// Forty shots at the rocks held before the ship.
+fn mining_script() -> String {
+    let mut script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                      waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                      click LoadCharacter\nwaitscreen client 2 900\nwait 60\n"
+        .to_owned();
+    for _ in 0..40 {
+        script += "fire 80\nwait 10\n";
+    }
+    script + "quit\n"
+}
+
+/// `script` from a save in space in he01's debris field at Detroit
+/// (`Zone_he01_Detroit_debris_001`, one crate of scrap metal in three
+/// rocks); `None` without the game's data.
+fn mine(name: &str, script: &str) -> Option<ProbeOut> {
     if !outdir().join("data").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
         return None;
@@ -3437,17 +3554,9 @@ fn mine(name: &str) -> Option<ProbeOut> {
         out.push(b'\n');
     }
     fs::write(&save, out).expect("the save in space");
-    let mut script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
-                      waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
-                      click LoadCharacter\nwaitscreen client 2 900\nwait 60\n"
-        .to_owned();
-    for _ in 0..40 {
-        script += "fire 80\nwait 10\n";
-    }
-    script += "quit\n";
     let run = fly_probe_with(
         name,
-        &script,
+        script,
         Some(&made),
         &|_| FRAME_SECONDS,
         &|_, _| Vec::new(),
@@ -3464,7 +3573,9 @@ fn mine(name: &str) -> Option<ProbeOut> {
 /// from nobody) and the client hears of.
 #[test]
 fn a_shot_asteroid_gives_loot() {
-    let Some(run) = mine(MINING_RUN) else { return };
+    let Some(run) = mine(MINING_RUN, &mining_script()) else {
+        return;
+    };
     assert!(run.rocks_down > 0, "no rock went out of play");
     let mined = run
         .loot
@@ -3474,10 +3585,33 @@ fn a_shot_asteroid_gives_loot() {
     assert!((1..40).contains(&mined), "{mined} crates: {:?}", run.loot);
 }
 
+/// The oracle's `mine_rock.txt` (PT94) shoots all fifteen rocks down and gets
+/// ore, so its run beside the C++ client compares loot rolls that give
+/// something.
+#[test]
+fn the_rock_script_gives_loot() {
+    let script = include_str!("../../../CppSource/OutpostFrontier/oracle/mine_rock.txt");
+    let Some(run) = mine("m01-rock", script) else {
+        return;
+    };
+    let slot = |l: &String| field(l, "slot").parse::<i32>().expect("a slot");
+    let slots: Vec<(String, i32)> = run
+        .rocks
+        .iter()
+        .map(|l| (field(l, "zone").to_owned(), slot(l)))
+        .collect();
+    // A rock still up is the first active one again (a crate of an earlier
+    // rock can take the shot), and the last line finds none: all are down.
+    let held: std::collections::BTreeSet<_> = slots.iter().filter(|s| s.1 >= 0).collect();
+    assert_eq!(held.len(), 15, "{slots:?}");
+    assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
+    assert!(!run.loot.is_empty(), "no crate");
+}
+
 /// PT94: a rock shot by another is out of play as well and gives nothing.
 #[test]
 fn an_asteroid_shot_by_another_gives_nothing() {
-    let Some(run) = mine(FOREIGN_MINING_RUN) else {
+    let Some(run) = mine(FOREIGN_MINING_RUN, &mining_script()) else {
         return;
     };
     assert!(run.rocks_down > 0, "no rock went out of play");

@@ -703,6 +703,7 @@ fn a_shot_in_the_frame_a_ship_shatters_strikes_its_pieces() {
             player: None,
             surface_hits: true,
             splash_hits: true,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         HitEffects::default().slot_1a4(hit, &mut cx);
         (effects.live(), rng != CrtRand::default())
@@ -1320,6 +1321,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
             player: None,
             surface_hits: true,
             splash_hits: false,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         hits.slot_1a0(
             &game_app::hit_effects::CollisionHit {
