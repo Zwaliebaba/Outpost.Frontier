@@ -8,7 +8,8 @@
 # .github/workflows/client-oracle.yml, step "Run the oracle scripts"): run neb2. Run neb3 starts at
 # -10844,0,79591 instead, in the nebula's clear pocket around he01_04, for the exclusion zone's
 # shell (DrawExclusionShell). Run rg1 starts in or03 at -37257,2000,-30576, above the ring of the
-# planet Aso, for a planet's ring (FTexturePanels, D1730).
+# planet Aso, for a planet's ring (FTexturePanels, D1730), and run rg2 at -38204,-2958,-37071, in
+# that ring, for its dust (TexturePanelsDrawAll).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\nebula_edge.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 

@@ -6604,6 +6604,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             space_state::select_draw_fields(app, in_tunnel);
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+                space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
                 link.receiver.objects.rand = rng;
                 let fields = &core.entry_fields;
@@ -6623,6 +6624,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 if in_tunnel {
                     app.effects.band_pieces.clear();
                     app.effects.ring_pieces.clear();
+                    app.effects.ring_dust.clear();
                     app.effects.exclusion_shell = None;
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
@@ -6630,6 +6632,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::ring_pieces(app, fields, models);
+                    space_state::ring_dust(app, fields, models);
                     space_state::field_cubes(app, fields, world, models, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);

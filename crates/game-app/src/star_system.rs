@@ -380,16 +380,16 @@ pub fn enter_system(
                 handle: Some(h),
                 remote_physics: false,
             };
-            // `FClientSolarGameobj::ReadIni`, before the object is known to
-            // the client's database.
-            for (_, zone, ini) in rings.iter().filter(|(solar, ..)| *solar == id) {
-                fields.load_ring(world, zone, ini);
-            }
             let key = objects.register(object, world);
             // `EquippedObjCreateEquipFx`: each active light's wrapper
             // (`FCliLightEquipFx::Activate`, `CliEquipLightInit`'s two
             // draws).
             let _ = objects.activate_lights(world, h, key);
+            // `FClientSolarGameobj::ReadIni`: the solar's lights, then its
+            // rings, whose dust draws from the same `rand`.
+            for (_, zone, ini) in rings.iter().filter(|(solar, ..)| *solar == id) {
+                fields.load_ring(world, zone, ini, &mut objects.rand);
+            }
         }
     }
     objects.rebuild_spatial(world);
