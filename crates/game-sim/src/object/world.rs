@@ -1206,10 +1206,11 @@ impl World {
     }
 
     /// The reap's hand-over (O64): the object leaves the server as
-    /// [`World::remove_now`] takes it out (its id, controllers, phantom,
-    /// ambient, lists and behaviour manager), but its body and instance tree
-    /// stay, and it goes back into the arena under a new handle, so every
-    /// handle the server kept reads as gone. Its instances and bodies are
+    /// [`World::remove_now`] takes it out (its id, phantom, ambient, lists
+    /// and behaviour manager, and its controllers unless it is a destroyed
+    /// ship no player owns), but its body and instance tree stay, and it
+    /// goes back into the arena under a new handle, so every handle the
+    /// server kept reads as gone. Its instances, bodies and controllers are
     /// pointed at the new handle.
     fn hand_over_now(&mut self, h: ObjHandle) {
         let Some(mut obj) = self.objects.remove(h) else {
@@ -1220,11 +1221,20 @@ impl World {
             self.ids.remove(&id);
         }
         let system = obj.physical.system;
-        for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
-            if let Some(world) = self.physics.world_mut(system) {
-                world.unregister_controller(handle);
+        // A destroyed ship's controllers stay: nothing in the reference's
+        // destroy disables them before `~CEqObj`, so its engine pushes on
+        // until the client's death destroys the equipment. A player's ship
+        // loses them here: its death is not ported (D1426), so nothing
+        // would ever stop its engine.
+        let keeps_controllers =
+            obj.dead && obj.kind == super::ObjectKind::Ship && obj.simple.owner_player == 0;
+        if !keeps_controllers {
+            for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
+                if let Some(world) = self.physics.world_mut(system) {
+                    world.unregister_controller(handle);
+                }
+                self.controllers.remove(&key);
             }
-            self.controllers.remove(&key);
         }
         let phantom = match &mut obj.data {
             super::KindData::Guided(g) => g.phantom.take(),
@@ -1245,6 +1255,11 @@ impl World {
         let body = obj.physical.body;
         let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
         let new = self.objects.insert(obj);
+        for (owner, _) in self.controllers.values_mut() {
+            if *owner == h {
+                *owner = new;
+            }
+        }
         if self.client_taken.remove(&h) {
             self.client_taken.insert(new);
         }
