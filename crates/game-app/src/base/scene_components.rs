@@ -1480,9 +1480,19 @@ pub struct RoomObjectFlags {
 pub struct RoomObjectWrite {
     pub room: u32,
     pub instance: InstanceId,
-    /// `Some`: the spawn's flags; `None`: `Stop`'s reset (light group 3,
-    /// layer 0, render 0, running lights off).
-    pub flags: Option<RoomObjectFlags>,
+    pub change: RoomObjectChange,
+}
+
+/// What a [`RoomObjectWrite`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomObjectChange {
+    /// The spawn's flags.
+    Flags(RoomObjectFlags),
+    /// The teardown's `SetScene(0)`: no ambient source.
+    NoScene,
+    /// `Stop`'s reset: light group 3, layer 0, render 0, running lights
+    /// off.
+    Reset,
 }
 
 impl std::fmt::Debug for Compound {
@@ -1556,14 +1566,28 @@ impl Compound {
         let (Some(room), Some(instance)) = (room, self.instance) else {
             return;
         };
-        if flags.is_some() {
+        self.room_object = Some((room, instance, changes.clone()));
+        if let Some(flags) = flags {
+            self.write_room_object(RoomObjectChange::Flags(flags));
+        }
+    }
+
+    fn write_room_object(&self, change: RoomObjectChange) {
+        if let Some((room, instance, changes)) = &self.room_object {
             changes.borrow_mut().writes.push(RoomObjectWrite {
-                room,
-                instance,
-                flags,
+                room: *room,
+                instance: *instance,
+                change,
             });
         }
-        self.room_object = Some((room, instance, changes.clone()));
+    }
+
+    /// `SetScene(0)`, at its script's teardown: only the prop the compound
+    /// made (`bUseScene`) loses its ambient source.
+    pub fn clear_scene(&self) {
+        if self.use_scene {
+            self.write_room_object(RoomObjectChange::NoScene);
+        }
     }
 
     /// The instance's world pose (`GetInstancePosition`,
@@ -1651,13 +1675,7 @@ impl Compound {
         self.playback = [None; MOTION_SLOTS];
         self.event = [-1; MOTION_SLOTS];
         self.playing = [false; MOTION_SLOTS];
-        if let Some((room, instance, changes)) = &self.room_object {
-            changes.borrow_mut().writes.push(RoomObjectWrite {
-                room: *room,
-                instance: *instance,
-                flags: None,
-            });
-        }
+        self.write_room_object(RoomObjectChange::Reset);
     }
 }
 
@@ -2830,15 +2848,35 @@ mod tests {
                 RoomObjectWrite {
                     room: 9,
                     instance,
-                    flags: Some(flags)
+                    change: RoomObjectChange::Flags(flags)
                 },
                 RoomObjectWrite {
                     room: 9,
                     instance,
-                    flags: None
+                    change: RoomObjectChange::Reset
                 }
             ]
         );
+    }
+
+    /// The teardown's `SetScene(0)` reaches the prop a compound made, not
+    /// a referenced one.
+    #[test]
+    fn only_a_compounds_own_prop_loses_its_scene() {
+        let instance = InstanceId::from_index(5);
+        for own in [true, false] {
+            let changes = super::super::script_sequence::SharedRoomProps::default();
+            let mut c = Compound::new(Some(instance), None, 6, own, Frame::IDENTITY, None);
+            c.bind_room_object(Some(9), &changes, None);
+            c.clear_scene();
+            let cleared = RoomObjectWrite {
+                room: 9,
+                instance,
+                change: RoomObjectChange::NoScene,
+            };
+            let want: &[_] = if own { &[cleared] } else { &[] };
+            assert_eq!(changes.borrow().writes, want);
+        }
     }
 
     #[test]
