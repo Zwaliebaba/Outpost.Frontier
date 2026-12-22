@@ -6948,7 +6948,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
                 link.receiver.objects.rand = rng;
-                let fields = &core.entry_fields;
+                let fields = &mut core.entry_fields;
                 interface.with_fx(&mut |fx| space_state::sweep_dynamic_rocks(app, fields, fx));
             }
             app.scene.record = core.oracle.is_some();

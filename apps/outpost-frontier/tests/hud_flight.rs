@@ -2200,6 +2200,10 @@ struct ProbeOut {
     camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
     /// The oracle run's mission records (`mission.jsonl`'s lines).
     mission: Vec<String>,
+    /// The loot the server made (`SendServerCreateLoot`'s call records).
+    loot: Vec<String>,
+    /// The most dynamic asteroids out of play at once in a mining run.
+    rocks_down: usize,
     /// The frames whose sound listener was checked against the camera the
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
@@ -2270,6 +2274,8 @@ fn fly_probe_with(
             last: None,
             camera: (None, 0.0),
             mission: Vec::new(),
+            loot: Vec::new(),
+            rocks_down: 0,
             listener: ListenerCheck::default(),
         };
     }
@@ -2280,6 +2286,7 @@ fn fly_probe_with(
     if let Some(from) = user_from {
         copy_dir(from, &dir);
     }
+    let mut rocks_down = 0;
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -2584,6 +2591,9 @@ fn fly_probe_with(
                 );
             }
         }
+        if name.starts_with(MINING_RUN) {
+            rocks_down = rocks_down.max(hold_a_rock(&mut cx, name == FOREIGN_MINING_RUN));
+        }
         if name.starts_with("m01-rt") && f.is_multiple_of(150) {
             let app_system = states.space_app().map(|a| a.system);
             if let Some(l) = cx.core.link.as_ref() {
@@ -2791,6 +2801,19 @@ fn fly_probe_with(
         }
     }
     let last = player_pose(&mut cx).or(last);
+    let loot = cx
+        .core
+        .link
+        .as_ref()
+        .and_then(|l| l.receiver.log.as_ref())
+        .map(|log| {
+            log.lines()
+                .iter()
+                .filter(|l| l.contains("SendServerCreateLoot"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     let mission = cx
         .core
         .oracle
@@ -2803,6 +2826,8 @@ fn fly_probe_with(
         last,
         camera,
         mission,
+        loot,
+        rocks_down,
         listener,
     }
 }
@@ -3134,6 +3159,141 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the listener left the camera: {:?}",
         &l.off[..l.off.len().min(5)]
     );
+}
+
+/// The mining run's name, and the one whose shots are made another's.
+const MINING_RUN: &str = "m01-mining";
+const FOREIGN_MINING_RUN: &str = "m01-mining-foreign";
+
+/// Holds the first active dynamic asteroid 80 m before the player's ship,
+/// at rest: the rocks drift past too fast and too wide for a script's aim.
+/// With `foreign` the player's bullets in flight get another owner. The
+/// number of rocks out of play comes back.
+fn hold_a_rock<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+    foreign: bool,
+) -> usize {
+    let rocks: Vec<_> = cx
+        .core
+        .entry_fields
+        .fields
+        .iter()
+        .flat_map(|f| &f.dynamic)
+        .filter_map(|m| m.slots.as_ref())
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
+    let down = rocks.iter().filter(|r| r.placed && !r.active).count();
+    let Some(player) = cx
+        .core
+        .link
+        .as_ref()
+        .map(|l| l.receiver.player.character_id)
+    else {
+        return down;
+    };
+    let ship = cx
+        .core
+        .link
+        .as_ref()
+        .and_then(|l| l.receiver.objects.find(player, 1))
+        .and_then(|(_, o)| o.handle);
+    let world = cx.core.session.as_deref_mut().map(|s| s.world());
+    let (Some(ship), Some(world)) = (ship, world) else {
+        return down;
+    };
+    if foreign {
+        for h in world.objects_in(neuron_core::id::create_id(b"he01")) {
+            if let Some(shot) = world.get_mut(h).and_then(|o| o.as_projectile_mut())
+                && shot.owner_id == player
+            {
+                shot.owner_id = 0x7777;
+            }
+        }
+    }
+    if let Some(rock) = rocks.iter().find(|r| r.active)
+        && let Some(o) = world.get(ship)
+    {
+        let (p, m) = (o.engine.position, o.engine.orientation.m);
+        let ahead = neuron_core::math::Vector::new(
+            p.x - 80.0 * m[0][2],
+            p.y - 80.0 * m[1][2],
+            p.z - 80.0 * m[2][2],
+        );
+        world.beam_object(rock.handle, ahead, neuron_core::math::Matrix::IDENTITY);
+    }
+    down
+}
+
+/// Forty shots at the rocks held before the ship in he01's debris field at
+/// Detroit (`Zone_he01_Detroit_debris_001`, one crate of scrap metal in
+/// three rocks); `None` without the game's data.
+fn mine(name: &str) -> Option<ProbeOut> {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = fs::read(&save).expect("the launch save");
+    let mut out = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        if key.trim_ascii() == b"base" {
+            out.extend_from_slice(b"pos = -53865, 0, 4297\nrotate = 0, 0, 0");
+        } else {
+            out.extend_from_slice(line);
+        }
+        out.push(b'\n');
+    }
+    fs::write(&save, out).expect("the save in space");
+    let mut script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                      waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                      click LoadCharacter\nwaitscreen client 2 900\nwait 60\n"
+        .to_owned();
+    for _ in 0..40 {
+        script += "fire 80\nwait 10\n";
+    }
+    script += "quit\n";
+    let run = fly_probe_with(
+        name,
+        &script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Some(run)
+}
+
+/// PT94: the player mines. Each rock shot is out of play, and some give a
+/// crate, which the server makes (`IServer::MineAsteroid`, loot of kind 3
+/// from nobody) and the client hears of.
+#[test]
+fn a_shot_asteroid_gives_loot() {
+    let Some(run) = mine(MINING_RUN) else { return };
+    assert!(run.rocks_down > 0, "no rock went out of play");
+    let mined = run
+        .loot
+        .iter()
+        .filter(|l| l.contains("\"OwnerId\":0,\"Kind\":3,"))
+        .count();
+    assert!((1..40).contains(&mined), "{mined} crates: {:?}", run.loot);
+}
+
+/// PT94: a rock shot by another is out of play as well and gives nothing.
+#[test]
+fn an_asteroid_shot_by_another_gives_nothing() {
+    let Some(run) = mine(FOREIGN_MINING_RUN) else {
+        return;
+    };
+    assert!(run.rocks_down > 0, "no rock went out of play");
+    assert!(run.loot.is_empty(), "{:?}", run.loot);
 }
 
 #[test]

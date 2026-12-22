@@ -655,19 +655,24 @@ fn star_sys_asteroids<T>(
 /// nothing alive is not ported, as on the objects' lists (D1435).
 pub fn sweep_dynamic_rocks(
     app: &mut SpaceApp,
-    fields: &crate::environment::entry::EntryFields,
+    fields: &mut crate::environment::entry::EntryFields,
     fx: &mut dyn crate::fx_host::FxHost,
 ) {
     use crate::environment::dynamic_asteroids::VISIBLE_ALPHA;
     use neuron_client::render::effects::set::SpaceEffect;
     let options = app.asteroid_options;
-    if !options.asteroids || !options.dynamic || app.cameras.active_camera().is_none() {
+    if !options.asteroids || !options.dynamic {
         return;
     }
-    for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
+    let Some(camera_pos) = app.cameras.active_camera().map(|c| c.camera.world_pos) else {
+        return;
+    };
+    for manager in fields.fields.iter_mut().flat_map(|f| &mut f.dynamic) {
         let Some(slots) = &manager.slots else {
             continue;
         };
+        // `CameraPos`, which the loot roll reads.
+        manager.camera_pos = camera_pos;
         if !manager.any_visible {
             continue;
         }
@@ -2771,7 +2776,7 @@ where
             };
             app.effects.detach_orphans(&host);
         }
-        frame_hits(app, link, world, &mut weapons, &hits);
+        frame_hits(app, link, world, &mut weapons, fields, &hits);
         note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(m);
@@ -3918,40 +3923,47 @@ fn note_damage_flashes<T>(
 }
 
 /// The effects of the collision pass's munition hits and collisions
-/// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`), in the
-/// pass's order.
+/// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`) and the
+/// dynamic asteroids shot ([`rock_hit`]), in the pass's order.
 fn frame_hits<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
-    world: &World,
+    world: &mut World,
     weapons: &mut WeaponsFrame<'_>,
+    fields: &mut crate::environment::entry::EntryFields,
     hits: &crate::space_frame::FrameHits,
-) {
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     app.hit_effects
         .prune(&link.receiver.objects, &mut *weapons.fx);
     if hits.order.is_empty() {
         return;
     }
     let data = app.weapon_data.clone();
-    let mut rng = link.receiver.objects.rand.clone();
-    let mut cx = crate::hit_effects::HitCx {
-        world,
-        objects: &link.receiver.objects,
-        effects: &mut app.effects,
-        db: &data.effects,
-        cli: &data.cli,
-        fx: &mut *weapons.fx,
-        options: weapons.options,
-        rng: &mut rng,
-        player: link
-            .receiver
-            .objects
-            .find(link.receiver.player.character_id, 1)
-            .and_then(|(_, o)| o.handle),
-        surface_hits: app.surface_hits,
-        splash_hits: app.splash_hits,
-    };
     for call in &hits.order {
+        if let crate::space_frame::FrameHit::Rock(i) = *call {
+            rock_hit(app, link, world, weapons, fields, &hits.rocks[i]);
+            continue;
+        }
+        let mut rng = link.receiver.objects.rand.clone();
+        let mut cx = crate::hit_effects::HitCx {
+            world,
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            fx: &mut *weapons.fx,
+            options: weapons.options,
+            rng: &mut rng,
+            player: link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle),
+            surface_hits: app.surface_hits,
+            splash_hits: app.splash_hits,
+        };
         match *call {
             crate::space_frame::FrameHit::Munition(i) => {
                 app.hit_effects.slot_1a4(&hits.munitions[i], &mut cx);
@@ -3959,9 +3971,91 @@ fn frame_hits<T>(
             crate::space_frame::FrameHit::Collision(i) => {
                 app.hit_effects.slot_1a0(&hits.collisions[i], &mut cx);
             }
+            crate::space_frame::FrameHit::Rock(_) => {}
         }
+        link.receiver.objects.rand = rng;
     }
-    link.receiver.objects.rand = rng;
+}
+
+/// The end of `FCliDynamicAsteroidGameobj::Slot194` for a rock a projectile
+/// hit: an active rock is put out of play (`Slot1b0`: its collisions off,
+/// its effect removed, its archetype's explosion at the hit); then, for the
+/// player's own shot, the loot of the zone at the manager's camera position
+/// is rolled and asked of the local server (`IServer::MineAsteroid`).
+fn rock_hit<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    fields: &mut crate::environment::entry::EntryFields,
+    hit: &crate::space_frame::RockHit,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let found = fields.fields.iter_mut().find_map(|field| {
+        let zone = field.zone;
+        field
+            .dynamic
+            .iter_mut()
+            .find_map(|m| m.deactivate(hit.rock, world).then_some((zone, &*m)))
+    });
+    let Some((zone, manager)) = found else {
+        return;
+    };
+    if let Some((list, companion)) = app.rock_effects.get_mut(&hit.rock) {
+        let host = crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: &*world,
+            lod: None,
+            fields: None,
+        };
+        list.detach_unwatched(&mut app.effects);
+        list.remove(companion, &mut app.effects, &host, weapons.fx);
+    }
+    let arch = manager
+        .archetype
+        .and_then(|a| world.data().archetypes.dynamic_asteroids.get(&a))
+        .map_or(0, |a| a.explosion_arch);
+    run_destruction(app, link, world, weapons, |d, cx| {
+        d.explode_rock(hit.rock, arch, hit.point, cx);
+    });
+    if hit.shooter != link.receiver.player.character_id {
+        return;
+    }
+    // `get_lootable_zone`: a loot zone at the camera, else the field's own.
+    // The loot itself is the world's, which the fields' load set.
+    let system = app.system;
+    let loot = world
+        .asteroid_fields(system)
+        .iter()
+        .find(|f| f.field.zone == Some(zone))
+        .and_then(|f| {
+            let universe = &world.data().universe;
+            game_sim::data::asteroid_field::lootable_zone(&f.field, universe, manager.camera_pos)
+                .map(|z| z.nickname)
+                .or(f.field.zone)
+        })
+        .and_then(|z| world.zone_lootable(z));
+    let Some(loot) = loot else {
+        return;
+    };
+    let Some(count) = manager.roll_loot(&loot, &mut link.receiver.objects.rand) else {
+        return;
+    };
+    let at = world
+        .get(hit.rock)
+        .map_or(neuron_core::math::Vector::ZERO, |o| o.engine.position);
+    link.send(ToServer::Client(
+        game_sim::protocol::ClientMessage::MineAsteroid(
+            game_sim::protocol::to_server::MineAsteroid {
+                system_id: system,
+                position: at.to_words(),
+                loot_id: loot.dynamic_loot_container,
+                secondary_loot: loot.dynamic_loot_commodity,
+                quantity: count.cast_unsigned(),
+            },
+        ),
+    ));
 }
 
 /// The HUD's fire commands after the interface update, before the local
@@ -4310,6 +4404,8 @@ mod tests {
             model: None,
             mesh: None,
             detail_scale: 1.0,
+            inv_detail_scale: 1.0,
+            camera_pos: neuron_core::math::Vector::ZERO,
             zone: None,
             slots: Some(rocks.iter().copied().map(Some).collect()),
             spawn_allowed: true,
@@ -4317,7 +4413,7 @@ mod tests {
             note: None,
             placed: Vec::new(),
         };
-        let fields = crate::environment::entry::EntryFields {
+        let mut fields = crate::environment::entry::EntryFields {
             fields: vec![crate::environment::billboards::ClientAsteroidField {
                 path: Vec::new(),
                 zone: 0,
@@ -4351,14 +4447,14 @@ mod tests {
                 .collect()
         };
         let mut fx = crate::fx_host::no_fx();
-        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        sweep_dynamic_rocks(&mut app, &mut fields, &mut fx);
         assert_eq!(flags(&app), [0, 0, 0], "no camera");
         let _ = app.cameras.switch_mode(b"third_person");
         app.asteroid_options.dynamic = false;
-        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        sweep_dynamic_rocks(&mut app, &mut fields, &mut fx);
         assert_eq!(flags(&app), [0, 0, 0], "DYN_ASTEROIDS off");
         app.asteroid_options.dynamic = true;
-        sweep_dynamic_rocks(&mut app, &fields, &mut fx);
+        sweep_dynamic_rocks(&mut app, &mut fields, &mut fx);
         assert_eq!(flags(&app), [1, 0, 0]);
     }
 
