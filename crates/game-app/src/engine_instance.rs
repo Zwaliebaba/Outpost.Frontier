@@ -108,6 +108,23 @@ pub trait InstanceEngine {
     fn place_instance(&mut self, instance: Option<InstanceId>, transform: &Transform);
     /// `DestroyInstance`.
     fn destroy_instance(&mut self, instance: InstanceId);
+    /// The mesh parts of an archetype and their level counts
+    /// (`EnumerateArchetypeChildren`, `GetArchetypeLodCount`): each part's
+    /// name, render archetype and count.
+    fn archetype_lod_parts(&mut self, _archetype: ArchetypeId) -> Vec<(Vec<u8>, i32, i32)> {
+        Vec::new()
+    }
+    /// `SetArchetypeLodRange(mesh, level, near, far)` and
+    /// `SetArchetypeRootLodSelection(mesh, -1, flags)`.
+    fn set_archetype_lod_range(
+        &mut self,
+        _handle: i32,
+        _level: i32,
+        _near: f32,
+        _far: f32,
+        _flags: u32,
+    ) {
+    }
     /// `ResolveMaterialEntry(path, true, -1)`: a reference to the material
     /// library `path` carries, loaded the first time; `None` for a file
     /// without one (no engine).
@@ -249,7 +266,8 @@ pub trait InstanceEngine {
     /// `IDeformable::DestroyHandle` (slot 10): the body's playback stopped.
     fn stop_character_motion(&mut self, _body: DeformableId, _handle: u32) {}
     /// `FCharacterObject::Update`'s walk of the body by `dt` seconds
-    /// ([`neuron_client::engine::Engine::walk_character`]); whether it walked. whether it walked.
+    /// ([`neuron_client::engine::Engine::walk_character`]); whether the
+    /// body was there to walk.
     fn walk_character(&mut self, _body: DeformableId, _dt: f32) -> bool {
         false
     }
@@ -263,6 +281,19 @@ pub trait InstanceEngine {
 }
 
 impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
+    fn archetype_lod_parts(&mut self, archetype: ArchetypeId) -> Vec<(Vec<u8>, i32, i32)> {
+        EngineInstances::archetype_lod_parts(self, archetype)
+    }
+    fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        EngineInstances::set_archetype_lod_range(self, handle, level, near, far, flags);
+    }
     fn set_room_scene(&mut self, scene: neuron_client::engine::RoomScene) {
         EngineInstances::set_room_scene(self, scene);
     }
@@ -393,6 +424,19 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
 }
 
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
+    fn archetype_lod_parts(&mut self, archetype: ArchetypeId) -> Vec<(Vec<u8>, i32, i32)> {
+        Engine::archetype_lod_parts(self, archetype)
+    }
+    fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        Engine::set_archetype_lod_range(self, handle, level, near, far, flags);
+    }
     fn scene_handle(&self) -> Option<SceneHandle> {
         Some(Engine::scene_handle(self))
     }

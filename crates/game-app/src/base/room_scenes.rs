@@ -475,8 +475,10 @@ mod tests {
             market: None,
             player_ship_archetype: 0,
             player_equipment: &[],
+            player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
+            lods: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
@@ -506,6 +508,8 @@ mod tests {
             rooms: &NoRooms,
             engine: None,
             rand: None,
+            light_archs: None,
+            lods: None,
         };
         let mut manager = ScriptManager::default();
         let played = r.play_scenes(&room, &scene_inputs, &mut manager, &mut cx);
@@ -576,8 +580,10 @@ mod tests {
             market: None,
             player_ship_archetype: 0,
             player_equipment: &[],
+            player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
+            lods: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
@@ -621,6 +627,8 @@ mod tests {
             rooms: &NoRooms,
             engine: None,
             rand: None,
+            light_archs: None,
+            lods: None,
         };
         let mut manager = ScriptManager::default();
         assert!(

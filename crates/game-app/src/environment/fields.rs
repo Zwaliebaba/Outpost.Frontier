@@ -15,13 +15,11 @@ use game_sim::data::universe::Universe;
 use game_sim::data::zone::Zone;
 use game_sim::data::zone::exclusion::NebulaExclusionZoneMgr;
 use game_sim::data::{DataSource, Reports};
-use neuron_client::engine::light::LIGHT_DIRECTIONAL;
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector, mul_transform};
 
 use super::nebula::{ExclusionLine, NebulaFile};
-use crate::game_light::{GameLightId, GameLights};
 use crate::star_system::StarSystemFile;
 
 fn e(v: f32) -> f64 {
@@ -156,31 +154,26 @@ pub struct ShellPose {
 }
 
 /// The nebula's ambient light (`+0x270`, a directional game light of range
-/// 500000): what `NebulaAmbientTick` leaves on it, which
-/// [`SpaceNebula::light_scene`] gives its game light.
+/// 500000): what `NebulaAmbientTick` leaves on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NebulaAmbientLight {
     /// Its position, the camera's at the last tick.
     pub position: [f32; 3],
-    /// Its direction, from the last re-arm's three draws; the
-    /// constructor's until the first.
-    pub direction: Option<[f32; 3]>,
+    /// Its direction, from the last re-arm's three draws.
+    pub direction: [f32; 3],
     /// Its colour bytes; white from the load.
     pub color: [u8; 3],
     /// Lit (flag bit 3); off after the load.
     pub lit: bool,
-    /// The game light among the effects', once made.
-    pub light: Option<GameLightId>,
 }
 
 impl Default for NebulaAmbientLight {
     fn default() -> Self {
         NebulaAmbientLight {
             position: [0.0; 3],
-            direction: None,
+            direction: [0.0; 3],
             color: [0xff; 3],
             lit: false,
-            light: None,
         }
     }
 }
@@ -771,7 +764,7 @@ impl SpaceNebula {
                 let y = (second + second) - 1.0;
                 let x = (first + first) - 1.0;
                 let inv = r(1.0 / (x * x + y * y + z * z).sqrt());
-                light.direction = Some([r(z * e(inv)), r(y * e(inv)), r(e(r(x)) * e(inv))]);
+                light.direction = [r(z * e(inv)), r(y * e(inv)), r(e(r(x)) * e(inv))];
                 light.lit = false;
                 return;
             }
@@ -800,45 +793,6 @@ impl SpaceNebula {
             byte(blue * 255.0),
         ];
         light.lit = true;
-    }
-
-    /// The ambient light's calls on its game light (`+0x270`): made the
-    /// first time as `Load` makes it (type 3 without bit 0, the range
-    /// 500000, its enable taken as granted and turned off again), then
-    /// given the update's position, direction and colour, and enabled at
-    /// the list's end or disabled as the update left it.
-    pub fn light_scene(&mut self, lights: &mut GameLights) {
-        let Some(ambient) = self.ambient_light.as_mut() else {
-            return;
-        };
-        let id = *ambient.light.get_or_insert_with(|| {
-            let id = lights.create();
-            if let Some(l) = lights.get_mut(id) {
-                l.light.set_type(LIGHT_DIRECTIONAL, false);
-                l.light.d3d.range = 500_000.0;
-            }
-            id
-        });
-        if let Some(l) = lights.get_mut(id) {
-            l.light.set_position(ambient.position);
-            if let Some(direction) = ambient.direction {
-                l.light.set_direction(direction);
-            }
-            l.light.set_color_bytes(ambient.color);
-        }
-        if ambient.lit {
-            lights.enable(id);
-        } else {
-            lights.disable(id);
-        }
-    }
-
-    /// `Shutdown`'s ambient light: switched off and released.
-    pub fn release_light(&mut self, lights: &mut GameLights) {
-        if let Some(id) = self.ambient_light.as_mut().and_then(|l| l.light.take()) {
-            lights.disable(id);
-            lights.release(id);
-        }
     }
 }
 
@@ -1248,8 +1202,7 @@ mod tests {
         assert_eq!(draws(&rand, &before), 4);
         assert!(!light.lit);
         assert!(n.ambient_timer < 0.0 && n.ambient_timer >= -4.5);
-        let direction = light.direction.expect("aimed by the re-arm");
-        let len: f32 = direction.iter().map(|v| v * v).sum();
+        let len: f32 = light.direction.iter().map(|v| v * v).sum();
         assert!((len - 1.0).abs() < 1e-5, "{len}");
     }
 
@@ -1272,46 +1225,6 @@ mod tests {
         assert_eq!(light.color[0], red as u8);
         assert_eq!(light.color[2], 0);
         assert!(light.color[1] <= light.color[0]);
-    }
-
-    /// The ambient light is a game light: it lights the scene's objects
-    /// with its flicker while it is lit, along its direction, and none
-    /// when it is off; the nebula's end releases it.
-    #[test]
-    fn the_ambient_light_lights_the_scene_while_it_is_lit() {
-        let mut lights = GameLights::default();
-        let mut n = ambient_nebula();
-        n.light_scene(&mut lights);
-        assert_eq!((lights.len(), lights.enabled_lights().len()), (1, 0));
-        if let Some(l) = n.ambient_light.as_mut() {
-            *l = NebulaAmbientLight {
-                position: [1.0, 2.0, 3.0],
-                direction: Some([0.0, -1.0, 0.0]),
-                color: [255, 0, 255],
-                lit: true,
-                light: l.light,
-            };
-        }
-        n.light_scene(&mut lights);
-        n.light_scene(&mut lights);
-        let mut scene = crate::scene_lights::SceneLights::default();
-        scene.game.extend(lights.enabled_lights());
-        scene.rebuild_grid();
-        // Far from the camera as near it: a directional light.
-        let near = scene.nearby([90_000.0, 0.0, 0.0], 10.0, false);
-        assert_eq!(near, [0]);
-        let light = &scene.game[0];
-        assert_eq!(light.position, [1.0, 2.0, 3.0]);
-        assert_eq!(light.d3d.direction, [0.0, -1.0, 0.0]);
-        assert_eq!(light.color, [1.0, 0.0, 1.0]);
-        if let Some(l) = n.ambient_light.as_mut() {
-            l.lit = false;
-        }
-        n.light_scene(&mut lights);
-        assert!(lights.enabled_lights().is_empty());
-        assert_eq!(lights.len(), 1, "kept for the next flash");
-        n.release_light(&mut lights);
-        assert!(lights.is_empty());
     }
 
     /// Outside the nebula the fog update switches a lit light off.

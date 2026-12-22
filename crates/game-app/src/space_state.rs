@@ -542,9 +542,6 @@ fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
     };
     app.dust.shutdown(&mut fx);
     app.dust_loaded = false;
-    for n in app.nebulae.iter_mut().flatten() {
-        n.release_light(&mut app.effects.game_lights);
-    }
     app.nebulae = None;
     app.music = None;
     app.scene.leave_system();
@@ -833,7 +830,6 @@ fn star_sys_nebulae(
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
             n.tick_ambient_light(pos, rand);
-            n.light_scene(&mut app.effects.game_lights);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).

@@ -230,6 +230,46 @@ impl CliObjLod {
     }
 }
 
+/// The companions with the `level_of_detail` option's globals
+/// (`SetArchLodGlobals`): what a base's objects take their ranges from.
+#[derive(Clone, Debug)]
+pub struct ArchLods {
+    pub db: std::rc::Rc<ArchLodDb>,
+    /// `(GArchLodMute, GArchLodScale)`.
+    pub globals: (bool, f32),
+}
+
+impl ArchLods {
+    /// `CliObjRecomputeLodPickExplicit(companion, archetype, null, false)`:
+    /// the companion's ranges onto the loaded archetype's parts, their level
+    /// picked by each part's own distance. Nothing for a model that did not
+    /// load or a companion without ranges, whose parts keep the distances of
+    /// their model file.
+    pub fn apply(
+        &self,
+        engine: &mut (dyn crate::engine_instance::InstanceEngine + '_),
+        archetype: Option<neuron_core::scene::ArchetypeId>,
+        nickname: u32,
+    ) {
+        let (Some(archetype), Some(lod)) = (archetype, self.db.archetypes.get(&nickname)) else {
+            return;
+        };
+        if lod.nodes.is_empty() {
+            return;
+        }
+        let context = lod.context(self.globals);
+        let mut max = -1.0;
+        for (part, handle, count) in engine.archetype_lod_parts(archetype) {
+            let Some(applied) = lod.apply_part(&part, count, context, &mut max) else {
+                continue;
+            };
+            for (level, near, far) in applied.ranges {
+                engine.set_archetype_lod_range(handle, level, near, far, 0);
+            }
+        }
+    }
+}
+
 fn narrow(v: f64) -> f32 {
     #[allow(clippy::cast_possible_truncation)]
     let f = v as f32;
