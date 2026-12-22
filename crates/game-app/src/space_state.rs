@@ -4005,6 +4005,20 @@ mod tests {
 
     use crate::receiver::ClientReceiver;
 
+    /// `FClientShipGameobj::slot_6c` speaks of three reports only.
+    #[test]
+    fn the_ships_reports_have_their_lines() {
+        let mut voices = Vec::new();
+        ship_report_lines(&[0, 1, 2, 5, -1], &mut voices);
+        let lines: [&[u8]; 3] = [
+            b"nnv_dock_too_far",
+            b"nnvoice_trade_lane_disrupted",
+            b"nnv_formation_lost",
+        ];
+        let expected = lines.map(|l| (neuron_core::id::create_id(l), false));
+        assert_eq!(voices, expected);
+    }
+
     /// The end of `DrawScene`'s clear colour (D2037): the system's
     /// `space_color` outside a nebula's core; inside one (the field
     /// controller's fog amount at 1), its fog colour times 255, byte by
