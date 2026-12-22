@@ -1,6 +1,6 @@
 //! The single-player soak's verdict (P6.6, decision O65 (4)): the port's
 //! run of `soak.txt` (port-soak, in the port shards) or `soak_long.txt` (the
-//! dispatch-only `port-soak-long` job) judged by its memory record
+//! weekly `port-soak-long` job) judged by its memory record
 //! (`memory.jsonl`, `game_app::oracle::memory`) and its session.
 //!
 //! The run must reach its `quit`, sample at the probe's cadence, and, after

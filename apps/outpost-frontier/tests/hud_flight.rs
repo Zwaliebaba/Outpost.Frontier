@@ -2153,6 +2153,7 @@ fn run_client_script(
             },
             &mut Viewer,
         );
+        states.after_draw_current(&mut cx);
         drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
             frame: cx.core.frame,
@@ -2665,6 +2666,7 @@ fn fly_probe_with(
         } else {
             let _ = cx.interface.frame(input, &mut Viewer);
         }
+        states.after_draw_current(&mut cx);
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
         SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
