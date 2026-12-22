@@ -18,7 +18,7 @@ use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
 use game_app::client::{ClientContext, client_states};
-use game_app::client_state::ClientStates;
+use game_app::client_state::{ClientStates, EnvironmentKind};
 use game_app::frame::{FrameState, tick_client_frame};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
@@ -719,11 +719,20 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 game.click(char_select::CMD_LOAD);
                 game.until("base", |g| {
-                    let link = g.cx.core.link.as_ref();
-                    let base = link.and_then(|l| l.receiver.login.selected.as_ref());
-                    println!("DBG {:?} {:?}", base.map(|b| b.base_id), g.states.current());
-                    g.states.current() == Some(game_app::client_state::EnvironmentKind::Gameflow)
+                    g.states.current() == Some(EnvironmentKind::Gameflow)
                 });
+                let mut frames = 0;
+                game.until("base frames", |_| {
+                    frames += 1;
+                    frames > 300
+                });
+                let core = &game.cx.core;
+                let link = core.link.as_ref().expect("still connected");
+                assert_eq!(link.dropped, None);
+                let base = link.receiver.login.selected.as_ref().unwrap().base_id;
+                assert_eq!(core.location.current_base, base);
+                assert_ne!(core.location.current_room, 0, "a room of the base");
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
                 return;
             }
             game.leave_character_page();
