@@ -121,6 +121,50 @@ impl World {
         true
     }
 
+    /// `CECargo::RemoveFromStack(count)` of an object's cargo stack; false
+    /// without one of that id.
+    pub fn remove_cargo(&mut self, h: ObjHandle, id: crate::equip::SubObjId, count: u32) -> bool {
+        let item = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .and_then(|eq| eq.equipment.by_id_mut(id));
+        let Some(item) = item else {
+            return false;
+        };
+        let max = item.arch.hit_pts;
+        let EquipKind::Cargo(c) = &mut item.kind else {
+            return false;
+        };
+        c.remove_from_stack(count, max);
+        true
+    }
+
+    /// A remote client's own object told of one cargo item
+    /// (`SendServerObjectCargoUpdate` outside single player,
+    /// `client_iclient_space.cpp:1573-1591`): a stack of that id takes the
+    /// count and the health of its archetype's hit points; any other item
+    /// of that id keeps its state; without one the item is added
+    /// (`add_item`).
+    pub fn client_update_cargo(&mut self, h: ObjHandle, desc: &EquipDesc) {
+        let Some(eq) = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+        else {
+            return;
+        };
+        let Some(item) = eq.equipment.by_id_mut(desc.id) else {
+            self.add_equip_item(h, desc);
+            return;
+        };
+        let hit = r(e(desc.health) * e(item.arch.hit_pts));
+        if let EquipKind::Cargo(c) = &mut item.kind {
+            c.count = u32::from_ne_bytes(desc.count.to_ne_bytes());
+            item.set_hit_points(hit);
+        }
+    }
+
     /// The ship's archetype, for a live ship.
     fn ship_arch(&self, h: ObjHandle) -> Option<&crate::data::archetype::eq_obj::Ship> {
         let o = self.objects.get(h)?;

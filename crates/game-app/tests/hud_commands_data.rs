@@ -418,7 +418,10 @@ fn the_fire_commands_pick_their_launchers() {
             &mut f.world,
             &objects_now,
             create_id(b"he01"),
-            1,
+            game_app::space_frame::LocalPlayer {
+                connection: 1,
+                ..Default::default()
+            },
             1.0 / 30.0,
             &mut Default::default(),
         );

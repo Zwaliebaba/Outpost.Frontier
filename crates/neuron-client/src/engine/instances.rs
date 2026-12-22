@@ -67,6 +67,133 @@ pub(super) struct CachedMaterial {
 #[derive(Default)]
 pub(super) struct MaterialCache {
     entries: BTreeMap<u32, CachedMaterial>,
+    /// What the mesh holders dropped inside the interface's draw still have
+    /// to give back ([`retire`]), run at the next [`release_retired`].
+    retired: Vec<Box<dyn FnOnce()>>,
+}
+
+/// The cache, shared by the engine and its interface's mesh holders.
+pub(super) type SharedMaterialCache = Rc<RefCell<MaterialCache>>;
+
+/// `ResolveMaterialEntry(path, force_apply, -1)` over the shared parts
+/// ([`EngineInstances::resolve_material_entry`]); `open` gives a new
+/// entry's archive.
+pub(super) fn resolve_entry<B: Backend + 'static>(
+    cache: &RefCell<MaterialCache>,
+    render: &RefCell<RenderSide<B>>,
+    registry: &SharedRegistry,
+    path: &[u8],
+    force_apply: bool,
+    open: impl FnOnce() -> Option<UtfFileSystem>,
+) -> Option<MaterialEntry> {
+    release_retired(cache);
+    let crc = name_crc32(path);
+    let mut cache = cache.borrow_mut();
+    if let Some(entry) = cache.entries.get_mut(&crc) {
+        entry.refs += 1;
+    } else {
+        let mut entry = CachedMaterial {
+            refs: 1,
+            ..CachedMaterial::default()
+        };
+        if let Some(fs) = open() {
+            let load = load_libraries(render, registry, &mut entry.groups, fs);
+            if load.textures.is_none()
+                && load.materials.is_none()
+                && !load.animations
+                && entry.groups.meshes.is_empty()
+            {
+                return None;
+            }
+            entry.load = load;
+        }
+        cache.entries.insert(crc, entry);
+    }
+    if force_apply && let Some(group) = cache.entries[&crc].load.materials {
+        let mut side = render.borrow_mut();
+        side.stack.with_batcher(|b, s| {
+            b.library_mut().apply_verify_group(s, group.cast_signed());
+            b.library_mut()
+                .resolve_textures_group(s, group.cast_signed(), 0.0);
+        });
+    }
+    Some(MaterialEntry(crc))
+}
+
+/// `ReleaseMaterialEntrySlot` over the shared parts
+/// ([`EngineInstances::release_material_entry`]).
+pub(super) fn release_entry<B: Backend + 'static>(
+    cache: &RefCell<MaterialCache>,
+    render: &RefCell<RenderSide<B>>,
+    registry: &SharedRegistry,
+    entry: MaterialEntry,
+) -> i32 {
+    let (left, last) = {
+        let mut cache = cache.borrow_mut();
+        let Some(cached) = cache.entries.get_mut(&entry.0) else {
+            return -1;
+        };
+        cached.refs -= 1;
+        let left = cached.refs;
+        let last = (left <= 0)
+            .then(|| cache.entries.remove(&entry.0))
+            .flatten();
+        (left, last)
+    };
+    if let Some(cached) = last {
+        unload_entry(render, registry, cached);
+    }
+    left
+}
+
+/// A mesh holder's drop: `free` runs at once, or, while the interface's
+/// draw holds the render side, at the next [`release_retired`]: the render
+/// manager can free nothing until then.
+pub(super) fn retire<B: Backend + 'static>(
+    cache: &RefCell<MaterialCache>,
+    render: &RefCell<RenderSide<B>>,
+    free: Box<dyn FnOnce()>,
+) {
+    if render.try_borrow_mut().is_ok() {
+        free();
+    } else {
+        cache.borrow_mut().retired.push(free);
+    }
+}
+
+/// Runs what [`retire`] put off; the render side must be free.
+pub(super) fn release_retired(cache: &RefCell<MaterialCache>) {
+    let retired = std::mem::take(&mut cache.borrow_mut().retired);
+    for free in retired {
+        free();
+    }
+}
+
+/// `DestroyMaterialEntryResources`: the entry's groups unloaded, meshes,
+/// materials and material animations before the textures.
+fn unload_entry<B: Backend + 'static>(
+    render: &RefCell<RenderSide<B>>,
+    registry: &SharedRegistry,
+    cached: CachedMaterial,
+) {
+    let mut side = render.borrow_mut();
+    let stack = &mut side.stack;
+    let mut groups = cached.groups;
+    for list in std::mem::take(&mut groups.meshes) {
+        registry.borrow_mut().unload_library(stack, list);
+    }
+    for group in std::mem::take(&mut groups.materials) {
+        stack.with_batcher(|b, s| b.library_mut().delete_group(s, group.cast_signed()));
+    }
+    if let Some(animations) = stack.shading.animations.as_mut() {
+        for group in std::mem::take(&mut groups.animations) {
+            animations.unload_group(group);
+        }
+    }
+    let (textures, mut pipeline) = stack.shading.texture_parts();
+    for group in std::mem::take(&mut groups.textures) {
+        textures.garbage_collect(group, &mut pipeline);
+    }
 }
 
 /// `GetFileSysPath`'s buffer (`0x100` characters).
@@ -82,7 +209,7 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
     pub(super) render: &'a Rc<RefCell<RenderSide<B>>>,
     pub(super) registry: &'a SharedRegistry,
     pub(super) data: Option<&'a Host>,
-    pub(super) material_cache: &'a mut MaterialCache,
+    pub(super) material_cache: &'a SharedMaterialCache,
     /// The engine's room scene list ([`Engine::set_room_scene`]).
     pub(super) room_scene: &'a std::cell::RefCell<super::RoomScene>,
     /// The deformable component, its host and the models it made: a base's
@@ -348,7 +475,7 @@ impl<B: Backend + 'static> Engine<B> {
             render: &self.render,
             registry: &self.registry,
             data: self.data.as_ref(),
-            material_cache: &mut self.material_cache,
+            material_cache: &self.material_cache,
             room_scene: &self.room_scene,
             deform: &mut self.deform,
             deform_host: &self.deform_host,
@@ -656,14 +783,15 @@ impl<B: Backend + 'static> Engine<B> {
     /// The count of the cache's entry, if it holds one.
     #[must_use]
     pub fn material_entry_refs(&self, entry: MaterialEntry) -> Option<i32> {
-        self.material_cache.entries.get(&entry.0).map(|e| e.refs)
+        let cache = self.material_cache.borrow();
+        cache.entries.get(&entry.0).map(|e| e.refs)
     }
 
     /// One more count on the cache's entry (a part detached from a model
     /// keeps the model's material files, [`Engine::detach_model_part`]);
     /// nothing for an entry the cache does not hold.
     pub(super) fn add_material_entry_ref(&mut self, entry: MaterialEntry) {
-        if let Some(cached) = self.material_cache.entries.get_mut(&entry.0) {
+        if let Some(cached) = self.material_cache.borrow_mut().entries.get_mut(&entry.0) {
             cached.refs += 1;
         }
     }
@@ -671,8 +799,9 @@ impl<B: Backend + 'static> Engine<B> {
     /// `FlushMaterialCache` at the teardown: every entry's groups handed
     /// to the engine's own list, which the teardown unloads next.
     pub(super) fn flush_material_cache(&mut self) {
+        release_retired(&self.material_cache);
         let mut loaded = self.loaded.borrow_mut();
-        for (_, cached) in std::mem::take(&mut self.material_cache.entries) {
+        for (_, cached) in std::mem::take(&mut self.material_cache.borrow_mut().entries) {
             let g = cached.groups;
             loaded.meshes.extend(g.meshes);
             loaded.materials.extend(g.materials);
@@ -735,76 +864,21 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         force_apply: bool,
         open: impl FnOnce(&Self) -> Option<UtfFileSystem>,
     ) -> Option<MaterialEntry> {
-        let crc = name_crc32(path);
-        if let Some(entry) = self.material_cache.entries.get_mut(&crc) {
-            entry.refs += 1;
-        } else {
-            let mut entry = CachedMaterial {
-                refs: 1,
-                ..CachedMaterial::default()
-            };
-            if let Some(fs) = open(self) {
-                let load = load_libraries(self.render, self.registry, &mut entry.groups, fs);
-                if load.textures.is_none()
-                    && load.materials.is_none()
-                    && !load.animations
-                    && entry.groups.meshes.is_empty()
-                {
-                    return None;
-                }
-                entry.load = load;
-            }
-            self.material_cache.entries.insert(crc, entry);
-        }
-        if force_apply && let Some(group) = self.material_cache.entries[&crc].load.materials {
-            let mut side = self.render.borrow_mut();
-            side.stack.with_batcher(|b, s| {
-                b.library_mut().apply_verify_group(s, group.cast_signed());
-                b.library_mut()
-                    .resolve_textures_group(s, group.cast_signed(), 0.0);
-            });
-        }
-        Some(MaterialEntry(crc))
+        resolve_entry(
+            self.material_cache,
+            self.render,
+            self.registry,
+            path,
+            force_apply,
+            || open(self),
+        )
     }
 
     /// `ReleaseMaterialEntrySlot`: one count less; the last unloads the
     /// entry's groups and takes it out of the cache. The count left, -1
     /// for an entry the cache does not hold.
     pub fn release_material_entry(&mut self, entry: MaterialEntry) -> i32 {
-        let Some(cached) = self.material_cache.entries.get_mut(&entry.0) else {
-            return -1;
-        };
-        cached.refs -= 1;
-        let left = cached.refs;
-        if left <= 0
-            && let Some(cached) = self.material_cache.entries.remove(&entry.0)
-        {
-            self.unload_entry(cached);
-        }
-        left
-    }
-
-    /// `DestroyMaterialEntryResources`: the entry's groups unloaded,
-    /// meshes, materials and material animations before the textures.
-    fn unload_entry(&mut self, cached: CachedMaterial) {
-        let mut side = self.render.borrow_mut();
-        let stack = &mut side.stack;
-        let mut groups = cached.groups;
-        for list in std::mem::take(&mut groups.meshes) {
-            self.registry.borrow_mut().unload_library(stack, list);
-        }
-        for group in std::mem::take(&mut groups.materials) {
-            stack.with_batcher(|b, s| b.library_mut().delete_group(s, group.cast_signed()));
-        }
-        if let Some(animations) = stack.shading.animations.as_mut() {
-            for group in std::mem::take(&mut groups.animations) {
-                animations.unload_group(group);
-            }
-        }
-        let (textures, mut pipeline) = stack.shading.texture_parts();
-        for group in std::mem::take(&mut groups.textures) {
-            textures.garbage_collect(group, &mut pipeline);
-        }
+        release_entry(self.material_cache, self.render, self.registry, entry)
     }
 
     /// `f` on the scene engine (for a read such as a hardpoint summary).
