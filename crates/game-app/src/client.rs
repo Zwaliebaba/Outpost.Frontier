@@ -41,6 +41,7 @@
 //! menu's column reads when it is built and when it is updated.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -467,6 +468,9 @@ pub struct PendingError {
     /// A text of the port in place of the ids'.
     pub text: Option<&'static str>,
     pub opened: bool,
+    /// The box of a lost connection (0x737): its loop asks nothing of the
+    /// server, and the frame it ends does the rest.
+    pub lost: bool,
 }
 
 /// Everything of the client but its interface.
@@ -691,7 +695,14 @@ pub struct ClientCore<'a, C: Clock> {
     /// The game data of the last in-process server, which a remote
     /// server's client world runs over (the reference's client has its own
     /// data from its start on).
-    game_data: Option<Arc<GameData>>,
+    game_data: Option<(Arc<GameData>, PathBuf)>,
+    /// A session and a link that lead to no server, over [`Self::game_data`]:
+    /// what the intro's scene runs on while multiplayer has no connection,
+    /// and what a base is left over after the connection was lost (the
+    /// reference needs none for either).
+    between_servers: Option<(Box<dyn Session>, ClientLink<ClientEnd>)>,
+    /// `GServerSelectActive`: the menu shows the server page.
+    server_select_active: bool,
     /// `G_LoginMgr`'s current server, once the client connects to one.
     current_server: Option<(EntryId, JoinTarget)>,
     /// The connect or login the client waits for, and the answer of the
@@ -711,6 +722,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// again.
     create_page: Option<NodeId>,
     create_refused: bool,
+    /// The character whose selection the server is asked to verify.
+    remote_selection: Option<game_sim::protocol::to_client::CharacterRecord>,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
@@ -865,9 +878,11 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 menu_column: None,
                 load_game_page: None,
                 server_page: None,
+                server_select_active: false,
                 servers: None,
                 account_page: None,
                 game_data: None,
+                between_servers: None,
                 current_server: None,
                 remote_wait: None,
                 remote_answer: None,
@@ -877,6 +892,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 delete_failed: false,
                 create_page: None,
                 create_refused: false,
+                remote_selection: None,
                 account: None,
                 options_page: None,
                 server_count: 0,
@@ -1445,7 +1461,11 @@ impl<C: Clock> ClientCore<'_, C> {
         // in-process server's, so the port builds the maps here, into the new
         // receiver's mirrors (D1702).
         let data = session.world().data_arc();
-        self.game_data = Some(Arc::clone(&data));
+        self.between_servers = None;
+        self.game_data = session
+            .world()
+            .data_host()
+            .map(|host| (Arc::clone(&data), host.cwd().to_path_buf()));
         self.location
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take().or_else(|| {
@@ -1467,6 +1487,39 @@ impl<C: Clock> ClientCore<'_, C> {
         false
     }
 
+    /// [`Self::between_servers`] put in the place of the session and the link
+    /// multiplayer does not have; false when it has them.
+    fn enter_between_servers(&mut self) -> bool {
+        if !self.multiplayer || self.session.is_some() || self.link.is_some() {
+            return false;
+        }
+        let made = self.between_servers.take().or_else(|| {
+            let (data, root) = self.game_data.clone()?;
+            let mut receiver = ClientReceiver::new(false);
+            receiver.single_player = false;
+            receiver.catalogs.clone_from(&self.text_catalogs);
+            self.location
+                .build_maps(&data.bases, &data.goods, &mut receiver.location);
+            let (end, _) = neuron_core::net::transport::loopback();
+            let mut link = ClientLink::new(ClientEnd::Local(end), receiver);
+            link.dropped = Some(DisconnectReason::Closed);
+            let session: Box<dyn Session> = Box::new(RemoteSession::new(data, &root));
+            Some((session, link))
+        });
+        let Some((session, link)) = made else {
+            return false;
+        };
+        (self.session, self.link) = (Some(session), Some(link));
+        true
+    }
+
+    /// The end of [`Self::enter_between_servers`].
+    fn leave_between_servers(&mut self) {
+        if let (Some(session), Some(link)) = (self.session.take(), self.link.take()) {
+            self.between_servers = Some((session, link));
+        }
+    }
+
     /// `ConnectToServer` in multiplayer up to `CLoginMgr::Connect`'s wait:
     /// the connection shut down, the client's own world made and the
     /// network connection begun with the account's login name for the
@@ -1478,7 +1531,7 @@ impl<C: Clock> ClientCore<'_, C> {
             .servers
             .as_ref()
             .and_then(|s| s.borrow().target(server));
-        let (Some(target), Some(data), Some(name)) =
+        let (Some(target), Some((data, root)), Some(name)) =
             (target, self.game_data.clone(), self.account.as_ref())
         else {
             return false;
@@ -1510,7 +1563,7 @@ impl<C: Clock> ClientCore<'_, C> {
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take();
         receiver.startup(STARTUP.0, STARTUP.1);
-        self.session = Some(Box::new(RemoteSession::new(data)));
+        self.session = Some(Box::new(RemoteSession::new(data, &root)));
         let end = ClientEnd::Remote(Box::new(client));
         self.link = Some(ClientLink::new(end, receiver));
         self.current_server = Some((server, target));
@@ -1551,6 +1604,15 @@ impl<C: Clock> ClientCore<'_, C> {
             self.character_answer = Some((kind, result));
             return;
         }
+        if kind == WaitKind::Select {
+            let world = self.session.as_deref().map(|s| s.world_ref());
+            let selected = self.remote_selection.take().filter(|_| result == 1);
+            self.remote_answer = Some(selected.is_some());
+            if let (Some(record), Some(link)) = (selected, self.link.as_mut()) {
+                login::apply_selected_character(link, world, &record);
+            }
+            return;
+        }
         let Some(link) = self.link.as_ref() else {
             self.remote_answer = Some(false);
             return;
@@ -1571,6 +1633,7 @@ impl<C: Clock> ClientCore<'_, C> {
                     ids: 0,
                     text: Some(CERTIFICATE_CHANGED),
                     opened: false,
+                    lost: false,
                 });
             } else {
                 self.fail_with_box(ids);
@@ -1613,6 +1676,7 @@ impl<C: Clock> ClientCore<'_, C> {
                     ids,
                     text: None,
                     opened: false,
+                    lost: false,
                 });
             }
             None => self.shutdown_server_connection(),
@@ -3522,6 +3586,7 @@ impl<C: Clock> ClientCore<'_, C> {
 
 impl<C: Clock> MenuHost for ClientCore<'_, C> {
     fn note_menu_screen(&mut self, state: i32) {
+        self.server_select_active = state == 5;
         if let Some(run) = self.oracle.as_mut() {
             run.script.note_screen("menu", state.cast_unsigned());
         }
@@ -3612,6 +3677,21 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.delete_failed = false;
         self.ask_characters(ui);
         Some(page)
+    }
+    fn select_remote_character(&mut self, ui: &mut Ui, id: &[u8]) -> bool {
+        self.remote_answer = None;
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let records = link.receiver.login.characters.as_ref().map(|c| &c.records);
+        let record = records.and_then(|r| r.iter().find(|r| r.character_id == id).cloned());
+        let found = record.is_some();
+        if found {
+            login::send_select_character(link, id);
+            self.remote_selection = record;
+            self.begin_wait(ui, WaitKind::Select);
+        }
+        found
     }
     fn enter_create(&mut self, ui: &mut Ui) -> Option<NodeId> {
         let pick = self.new_character(ui);
@@ -5242,14 +5322,25 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             link.receiver.login.server_connected = false;
         }
     }
-    /// Multiplayer only (P6.1): the box is not shown.
-    fn run_error_modal(&mut self, _ids: u32, _update_server: bool) {}
+    /// `NnErrorRunModal(ids, update_server, nullptr)`: the box, whose frames
+    /// [`Self::modal_frame`] runs. True: the frame waits for it.
+    fn run_error_modal(&mut self, ids: u32, update_server: bool) -> bool {
+        self.core.pending_error = Some(PendingError {
+            ids,
+            text: None,
+            opened: false,
+            lost: !update_server,
+        });
+        true
+    }
     /// `NnErrorRunModal(ids, true, nullptr)`'s loop for a failed connect or
     /// login (record 0009 point 5): the first frame opens the box; while it
     /// is up each frame pumps the server ([`session::tick_modal_server`],
     /// no elapsed time), updates the interface and draws it, with no state
     /// update; once it has closed the connection is shut down
-    /// (`ShutdownServerConnection`) and the frame goes on.
+    /// (`ShutdownServerConnection`) and the frame goes on. The box of a lost
+    /// connection asks nothing of the server and leaves the shutdown to the
+    /// frame.
     fn modal_frame(&mut self, dt: f64) -> bool {
         if self.remote_wait_frame(dt) {
             return true;
@@ -5278,11 +5369,17 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 .is_some_and(|ui| crate::neuronet::error::find(ui).is_some());
         if !up {
             self.core.pending_error = None;
-            self.core.shutdown_server_connection();
+            if !pending.lost {
+                self.core.shutdown_server_connection();
+            } else if let Some(link) = self.core.link.as_mut() {
+                link.receiver.login.server_connected = false;
+            }
             return false;
         }
         let core = &mut self.core;
-        if let Some(link) = core.link.as_mut() {
+        if !pending.lost
+            && let Some(link) = core.link.as_mut()
+        {
             session::tick_modal_server(core.session.as_deref_mut(), true, |s| {
                 link.deliver_all(Some(s.world()));
             });
@@ -5291,9 +5388,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.skip_frame_draw = false;
         true
     }
-    /// The server list (state 5) comes with multiplayer.
     fn server_select_active(&self) -> bool {
-        false
+        self.core.server_select_active
     }
     fn set_intro_mode_request(&mut self, mode: i32) {
         self.core.intro_mode_request = mode;
@@ -7584,8 +7680,26 @@ impl Gameflow {
 /// the selected character (`G_PlayerBaseId`, `G_PlayerFactionScratch`) and
 /// a failed synchronisation asks single player to quit or disconnects
 /// multiplayer. `f`'s answer and what the sequences asked of the gameflow;
-/// without a link or a session's data, `f` does not run.
+/// without a link or a session's data, `f` does not run. On multiplayer's
+/// pages without a connection it runs over [`ClientCore::between_servers`].
 fn with_location_host<I: Interface, C: Clock, R>(
+    cx: &mut ClientContext<'_, I, C>,
+    f: impl FnOnce(
+        &mut LocationController,
+        &mut dyn crate::base::location_controller::LocationServer,
+        &mut crate::base::location_host::ClientLocationHost<'_>,
+    ) -> R,
+) -> Option<(R, crate::base::location_host::GameflowEffects)> {
+    let between = cx.core.enter_between_servers();
+    let out = location_host_step(cx, f);
+    if between {
+        cx.core.leave_between_servers();
+    }
+    out
+}
+
+/// [`with_location_host`] over the session and the link there are.
+fn location_host_step<I: Interface, C: Clock, R>(
     cx: &mut ClientContext<'_, I, C>,
     f: impl FnOnce(
         &mut LocationController,
