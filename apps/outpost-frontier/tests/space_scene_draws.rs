@@ -302,6 +302,7 @@ fn a_new_game_draws_the_station_and_ships() {
                 .interface
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
+        states.after_draw_current(&mut cx);
         if cx.core.frame == JUDGED_FRAME {
             let draws = cx.interface.device().backend.draws.len() - before;
             judged = Some((

@@ -295,6 +295,54 @@ fn the_sub_target_commands_step_through_the_view_s_keys() {
     );
 }
 
+/// `HudTarget::SetProperty`'s clicks on the view object's buttons: the
+/// arrows step the sub-targets as their keys do, the comm button hails the
+/// view; each asks the client to serve it. Without a view, nothing.
+#[test]
+fn the_view_s_buttons_step_its_sub_targets_and_hail_it() {
+    let (mut ui, id) = panel();
+    let c = ui.widget::<HudTarget>(id).unwrap().c;
+    let click = |ui: &mut Ui, from: Option<NodeId>| {
+        let from = from.expect("the button");
+        let taken = ui.with_widget(id, 0, |w, ui| {
+            w.property(
+                ui,
+                id,
+                Property::FromChild {
+                    msg: 0x26,
+                    from,
+                    value: 0,
+                },
+            )
+        });
+        let mut asked = 0;
+        ui.drain_requests(&mut |_, _| asked += 1);
+        let t = ui.widget_mut::<HudTarget>(id).unwrap();
+        (
+            taken,
+            asked,
+            t.pending_sub_target.take(),
+            t.pending_hail.take(),
+        )
+    };
+    for button in [c.next_button, c.previous_button, c.comm_button] {
+        assert_eq!(click(&mut ui, button), (0, 0, None, None));
+    }
+    let view = TargetView {
+        id: 7,
+        sub_targets: vec![1, 4, 9],
+        sub_target: SUBOBJ_ID_NONE,
+        ..TargetView::default()
+    };
+    set_player_target(&mut ui, id, Some(Some(view)));
+    assert_eq!(click(&mut ui, c.next_button), (1, 1, Some((7, 4)), None));
+    assert_eq!(
+        click(&mut ui, c.previous_button),
+        (1, 1, Some((7, 1)), None)
+    );
+    assert_eq!(click(&mut ui, c.comm_button), (1, 1, None, Some(7)));
+}
+
 #[test]
 fn the_hit_test_needs_the_cursor_the_player_and_no_letterbox() {
     struct InFlight;
