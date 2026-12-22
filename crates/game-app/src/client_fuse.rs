@@ -588,7 +588,9 @@ impl ClientFuses {
     }
 
     /// The fuse pass of every object's update: `Fuse::Burn(dt)` on each of
-    /// its fuses in order. The objects go in the client's bucket order; a
+    /// its fuses in order. The objects go in the order the client updates
+    /// them ([`ClientObjects::update_order`]), so that two effects started
+    /// in one frame stand in the reference's order in their bucket. A
     /// list whose object is gone is dropped, its effects' companions
     /// released.
     pub fn burn(&mut self, dt: f32, cx: &mut FuseCx<'_>) {
@@ -605,9 +607,10 @@ impl ClientFuses {
         }
         let keys: Vec<(GameobjKey, Option<ObjHandle>)> = cx
             .objects
-            .iter()
-            .filter(|(k, _)| self.lists.contains_key(k))
-            .map(|(k, o)| (k, o.handle))
+            .update_order()
+            .into_iter()
+            .filter(|k| self.lists.contains_key(k))
+            .map(|k| (k, cx.objects.get(k).and_then(|o| o.handle)))
             .collect();
         for (key, handle) in keys {
             let Some(list) = self.lists.get_mut(&key) else {
