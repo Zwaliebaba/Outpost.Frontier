@@ -135,14 +135,16 @@ pub struct NeuroNetStoryStar {
     /// `+0x388`: the scroll the next `Draw` applies, -1 for none.
     pub pending_scroll_y: i32,
     /// `+0x354..+0x368` and their labels: the forced log's load-autosave,
-    /// load-savegame and main menu buttons (single player; the multiplayer
-    /// respawn, new player and new server rows are P6.1's).
+    /// load-savegame and main menu buttons (the first two in single player).
     pub load_autosave_button: Option<NodeId>,
     pub load_savegame_button: Option<NodeId>,
     pub main_menu_button: Option<NodeId>,
     pub load_autosave_text: Option<NodeId>,
     pub load_savegame_text: Option<NodeId>,
     pub main_menu_text: Option<NodeId>,
+    /// `+0x36c..+0x378`: the forced log's respawn, new player and new
+    /// server buttons, outside single player.
+    pub multiplayer_buttons: [Option<NodeId>; 3],
     /// `+0x38c`: the forced log paused the game (`NnModalPauseGame`).
     pub paused_game: bool,
     /// `+0x390`: the cursor's draw flag when it did.
@@ -276,20 +278,24 @@ impl NeuroNetStoryStar {
         }
     }
 
-    /// The forced log's buttons (wire buttons, tooltips 0x320 to 0x322) and
-    /// their labels (ids 0x652, 0x653, 0x655), in `Create`'s order; the
-    /// bar keeps its panel open (`G_bNnKeepPanelOpen`).
+    /// The forced log's buttons (wire buttons, tooltips 0x320 to 0x322;
+    /// outside single player 0x5d0 to 0x5d2) and their labels (ids 0x652,
+    /// 0x653, 0x655; 0x751, 0x5ce, 0x5cf), in `Create`'s order; the bar
+    /// keeps its panel open (`G_bNnKeepPanelOpen`).
     fn create_forced_buttons(&mut self, ui: &mut Ui, id: NodeId, single_player: bool) {
         super::main_button::set_keep_panel_open(ui, true);
         let half = v(f(0x3e08_3127), f(0x3cd4_fdf4), 0.0);
-        let button = |ui: &mut Ui, name: &[u8], x: u32, tooltip: i32| {
+        // The two rows: single player's (and the main menu's), and
+        // multiplayer's below it.
+        let (upper, lower) = (0xbe57_0a3d, 0xbe17_8d50);
+        let button = |ui: &mut Ui, name: &[u8], (x, y): (u32, u32), tooltip: i32| {
             create_wire_button_control(
                 ui,
                 id,
                 name,
                 &WireButtonInit {
                     sound: Some(SELECT_SOUND),
-                    position: v(f(x), f(0xbe57_0a3d), 0.0),
+                    position: v(f(x), f(y), 0.0),
                     half_extents: half,
                     tooltip,
                     ..WireButtonInit::default()
@@ -297,18 +303,27 @@ impl NeuroNetStoryStar {
             )
         };
         if single_player {
-            self.load_autosave_button = button(ui, b"LoadAutosaveButton", 0xbe8e_5604, 0x320);
-            self.load_savegame_button = button(ui, b"LoadSavegameButton", 0x3e8c_49ba, 0x321);
+            let (left, right) = ((0xbe8e_5604, upper), (0x3e8c_49ba, upper));
+            self.load_autosave_button = button(ui, b"LoadAutosaveButton", left, 0x320);
+            self.load_savegame_button = button(ui, b"LoadSavegameButton", right, 0x321);
         }
-        self.main_menu_button = button(ui, b"MainMenuButton", 0xba83_126f, 0x322);
-        let label = |ui: &mut Ui, name: &[u8], x: u32, ids: u32| {
+        self.main_menu_button = button(ui, b"MainMenuButton", (0xba83_126f, upper), 0x322);
+        if !single_player {
+            self.multiplayer_buttons = [
+                button(ui, b"RespawnButtonButton", (0xbe8e_5604, lower), 0x5d0),
+                button(ui, b"NewPlayerButtonButton", (0xba83_126f, lower), 0x5d1),
+                button(ui, b"NewServerButtonButton", (0x3e8c_49ba, lower), 0x5d2),
+            ];
+        }
+        let (upper, lower) = (0xbe42_8f5c, 0xbe03_126f);
+        let label = |ui: &mut Ui, name: &[u8], (x, y): (u32, u32), ids: u32| {
             create_text_control(
                 ui,
                 id,
                 name,
                 &TextInit {
                     style: Some(BUTTON_TEXT_STYLE),
-                    position: v(f(x), f(0xbe42_8f5c), 0.0),
+                    position: v(f(x), f(y), 0.0),
                     width: f(0x3e86_24dd),
                     height: f(0x3cf5_c28f),
                     ids,
@@ -319,10 +334,16 @@ impl NeuroNetStoryStar {
             )
         };
         if single_player {
-            self.load_autosave_text = label(ui, b"LoadAutosaveText", 0xbed1_6873, 0x652);
-            self.load_savegame_text = label(ui, b"LoadSavegameText", 0x3e12_6e98, 0x653);
+            let (left, right) = ((0xbed1_6873, upper), (0x3e12_6e98, upper));
+            self.load_autosave_text = label(ui, b"LoadAutosaveText", left, 0x652);
+            self.load_savegame_text = label(ui, b"LoadSavegameText", right, 0x653);
         }
-        self.main_menu_text = label(ui, b"MainMenuText", 0xbe05_1eb8, 0x655);
+        self.main_menu_text = label(ui, b"MainMenuText", (0xbe05_1eb8, upper), 0x655);
+        if !single_player {
+            let _ = label(ui, b"RespawnTextText", (0xbed1_6873, lower), 0x751);
+            let _ = label(ui, b"NewPlayerTextText", (0xbe05_1eb8, lower), 0x5ce);
+            let _ = label(ui, b"NewServerTextText", (0x3e12_6e98, lower), 0x5cf);
+        }
     }
 
     /// A choice's first steps: the bar's panel closed
@@ -605,6 +626,32 @@ impl Widget for NeuroNetStoryStar {
             if Some(from) == self.main_menu_button {
                 Self::close_panels(ui);
                 ui.request(crate::client::ClientRequest::QuitRequested);
+                return 1;
+            }
+            // Outside single player: the mode the intro starts in, then
+            // `USER_EXIT_GAME`. The respawn also keeps the objectives
+            // still to be shown. The new server's `ShutdownServerConnection`
+            // is the server page's own.
+            if let Some(i) = self
+                .multiplayer_buttons
+                .iter()
+                .position(|b| *b == Some(from))
+            {
+                use crate::client::ClientRequest;
+                use crate::frame::{
+                    INTRO_MODE_CHARACTERS, INTRO_MODE_RESPAWN, INTRO_MODE_SERVER_SELECT,
+                };
+                Self::close_panels(ui);
+                if i == 0 {
+                    ui.request(ClientRequest::KeepObjectives);
+                }
+                let modes = [
+                    INTRO_MODE_RESPAWN,
+                    INTRO_MODE_CHARACTERS,
+                    INTRO_MODE_SERVER_SELECT,
+                ];
+                ui.request(ClientRequest::IntroMode(modes[i]));
+                ui.post_command(crate::hud_events::USER_EXIT_GAME);
                 return 1;
             }
         }
