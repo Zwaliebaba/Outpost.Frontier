@@ -3273,8 +3273,8 @@ mod tests {
     }
 
     /// A DEFORMABLE whose character's body is a chain of instances `J0`
-    /// (the root) to `J5`, each the next one's parent, with the blocks and
-    /// the queue it writes.
+    /// (the root) to `J5`, each the next one's parent and all but the root
+    /// found by name, with the blocks and the queue it writes.
     fn chain_deformable() -> (Deformable, Vec<InstanceId>, SharedDeforms, SharedBlocks) {
         use super::super::character_object::{PartCacheEntry, test_character};
         use neuron_core::scene::{Engine, JointPayload};
@@ -3306,8 +3306,11 @@ mod tests {
             let mut c = character.borrow_mut();
             c.root = Some(chain[0]);
             c.lod.body = Some(DeformableId::from_index(4));
-            for (index, &part) in chain.iter().enumerate() {
-                c.part_cache[index] = PartCacheEntry {
+            for (entry, index) in c.part_cache.iter_mut().zip(1..) {
+                let Some(&part) = chain.get(index) else {
+                    break;
+                };
+                *entry = PartCacheEntry {
                     name: Some(format!("J{index}").into_bytes()),
                     part: Some(part),
                     used: true,
