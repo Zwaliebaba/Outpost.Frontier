@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 pub mod account_keys;
+pub mod address_book;
 pub mod arch_lod;
 pub mod audio;
 pub mod base;
@@ -19,6 +20,7 @@ pub mod client_fuse;
 pub mod client_services;
 pub mod client_state;
 pub mod cockpit_load;
+pub mod cockpit_pass;
 pub mod debris;
 pub mod debris_arch;
 pub mod destruction;
@@ -88,6 +90,8 @@ pub mod sun_effect;
 pub mod swapped_material;
 pub mod system_preloads;
 pub mod table_layouts;
+#[cfg(test)]
+mod test_fonts;
 pub mod timing;
 pub mod tradelane;
 pub mod ui_sounds;
@@ -582,6 +586,21 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.preferences.transform_ability = 1;
     cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
+    // The address book behind the server page.
+    let (servers, notices) = address_book::client_list::ClientServers::open(
+        paths.clone(),
+        &tokens,
+        profile.logins.clone(),
+        profile.tables.clone(),
+        address_book::query::NetStatusSource::new(
+            game_sim::protocol::GAME_BUILD,
+            neuron_client::net::ClientTiming::default(),
+        ),
+    );
+    for notice in notices {
+        writeln!(out, "servers: {notice}")?;
+    }
+    cx.core.servers = Some(std::rc::Rc::new(std::cell::RefCell::new(servers)));
     cx.core.perf_display = Some(render_mode::perf_display(&taken));
     cx.core.preferences.display = nn_preferences::DisplayMode {
         width: taken.width.cast_signed(),
@@ -1159,6 +1178,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     effects.cloud_notes = Some(Vec::new());
                 }
             }
+            // `UpdateSpaceState`'s end: the objects done go after the draw.
+            states.after_draw_current(&mut cx);
             // The audio device's failed calls, the first of each (the console
             // is the only place they show).
             if let Some(device) = cx.interface.audio_device_mut() {

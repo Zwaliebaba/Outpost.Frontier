@@ -186,12 +186,32 @@ pub fn update_all(
         .chain([ClientObjectKind::Solar])
         .chain(LAST);
     for kind in order {
-        let handles: Vec<_> = objects.bucket(kind).filter_map(|(_, o)| o.handle).collect();
+        // `FClientShipGameobj::update` and `FClientProjectileGameobj::update`
+        // return for an object marked done (`Slot158`).
+        let skips_done = matches!(
+            kind,
+            ClientObjectKind::Ship
+                | ClientObjectKind::Guided
+                | ClientObjectKind::Mine
+                | ClientObjectKind::CounterMeasure
+        );
+        let handles: Vec<_> = objects
+            .bucket(kind)
+            .filter(|&(k, _)| !(skips_done && objects.is_done(k)))
+            .filter_map(|(_, o)| o.handle)
+            .collect();
         for h in handles {
             let owner = world
                 .get(h)
                 .filter(|o| o.kind != game_sim::object::ObjectKind::DynamicAsteroid)
                 .map(|o| o.simple.owner_player);
+            // `SendServerDestroyObject`'s `SetOwnerPlayer`: a destroyed
+            // object is the player's from its death on.
+            let owner = if world.client_took(h) {
+                Some(player)
+            } else {
+                owner
+            };
             if let Some(flags) = single_player_flags(kind, owner, player) {
                 world.update_object_hooked(h, dt, flags, &mut hooks);
             }
@@ -223,9 +243,6 @@ pub fn simulate(
             .into_iter()
             .map(ToServer::Client),
     );
-    // `ClientObjDb_Reap` after the frame's physics: the held objects the
-    // delivery's deaths let go of are freed (O64).
-    world.release_queued_held(system);
     out
 }
 

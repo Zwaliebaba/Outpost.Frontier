@@ -776,7 +776,17 @@ fn a_ship_leaving_its_system_lets_its_trails_run_out_in_the_world() {
             player: None,
             rng: &mut rng,
         };
-        destruction.vanish(key, &mut cx);
+        destruction.vanish(key, cx.objects);
+        // The frame still draws the ship with its effects: only the reap
+        // after it takes the record and stops them.
+        assert!(cx.objects.is_done(key) && cx.objects.find(id, 0).is_some());
+        assert!(
+            cx.effects
+                .particles
+                .iter()
+                .all(|(_, p)| p.base.instance != -1)
+        );
+        destruction.reap(&mut cx);
     }
     assert!(receiver.objects.find(id, 0).is_none(), "the record went");
     assert!(world.get(fighter).is_some(), "the server's ship stays");

@@ -102,6 +102,12 @@ pub trait Environment<C> {
     /// `Update(dt)` (slot 14): the state's frame, drawn and presented inside
     /// it; the answer is the state id to enter, 0 to stay.
     fn update(&mut self, cx: &mut C, dt: f32) -> i32;
+    /// What the state's frame does after its draw, run once the engine has
+    /// drawn the frame (space's `ClientObjDb_Reap`). The default does
+    /// nothing.
+    fn after_draw(&mut self, cx: &mut C) {
+        let _ = cx;
+    }
     /// The effects the state draws in the engine's draw phase (the space
     /// state's `SpaceEffectsDrawFrame`); `None`, the default, leaves the
     /// frame as it is.
@@ -350,6 +356,13 @@ impl<C: StateHost> ClientStates<C> {
         match self.current {
             Some(kind) => self.state(kind).update(cx, dt),
             None => 0,
+        }
+    }
+
+    /// The current state's [`Environment::after_draw`].
+    pub fn after_draw_current(&mut self, cx: &mut C) {
+        if let Some(kind) = self.current {
+            self.state(kind).after_draw(cx);
         }
     }
 

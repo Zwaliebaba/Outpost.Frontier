@@ -32,6 +32,7 @@ use crate::text::rdl::{RdlNode, RenderDisplayList};
 use crate::ui::control::{WinControl, base};
 use crate::ui::controls::scroll::UiScroll;
 use crate::ui::immediate::{capability, primitive, render_state};
+use crate::ui::message::MouseButton;
 use crate::ui::page::EntryPayload;
 use crate::ui::services::{HoverKey, ToolTipHover};
 use crate::ui::tree::{ChildMessage, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
@@ -1034,6 +1035,13 @@ impl Widget for RichTextWin {
 
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
         self.hit(ui, id, ray)
+    }
+
+    /// Slot 19, `Win3D`'s: to the parent's, which may test this window.
+    fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
+        let mut taken = false;
+        ui.lend(id, self, |ui| taken = ui.base_mouse_event(id, event));
+        taken
     }
 
     fn update(&mut self, ui: &mut Ui, id: NodeId) {

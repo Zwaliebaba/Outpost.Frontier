@@ -503,7 +503,8 @@ but the mission log's `MoveToNNWindow`, which is still planned (no mission
 run's dump holds it); G5.2's save-interchange matrix runs in both directions
 in the client-oracle job; G5.3 loads and starts the 14 story missions in
 both clients and judges the port's runs; G5.4's screenshot set runs in CI
-with its report (D2034 to D2037 open under it; D2033 removed 2026-12-16), and the owner's
+with its report (D2034 to D2036 open under it; D2033 removed 2026-12-16,
+D2037 2026-12-22), and the owner's
 default-detail set ([g54-runbook.md](g54-runbook.md)) is not yet reviewed;
 G5.5's review is not finished; and G5.6's gate report and the owner's
 campaign play-test are not started. Mission 1 stops short of its first

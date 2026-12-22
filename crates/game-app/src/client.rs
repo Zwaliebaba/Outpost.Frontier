@@ -68,6 +68,7 @@ use crate::intro::char_select_single::{
 };
 use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
+use crate::intro::server_select;
 use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
 use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
@@ -661,6 +662,11 @@ pub struct ClientCore<'a, C: Clock> {
     menu_column: Option<NodeId>,
     /// The Load Game page (`G_PageCharacterSelectSingle`), once made.
     load_game_page: Option<NodeId>,
+    /// The server page (`G_PageServerSelect`), once made, and the server
+    /// list it shows (`G_LoginMgr`'s); without a list the menu has no
+    /// server page.
+    server_page: Option<NodeId>,
+    pub servers: Option<Rc<RefCell<dyn crate::intro::server_select::ServerList>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
@@ -812,6 +818,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 preferences_window: false,
                 menu_column: None,
                 load_game_page: None,
+                server_page: None,
+                servers: None,
                 options_page: None,
                 server_count: 0,
                 rand_linked: None,
@@ -3206,6 +3214,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let roster = self.roster(ui, status);
         enter_load_game_page(ui, page, roster).then_some(page)
     }
+    fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let list = Rc::clone(self.servers.as_ref()?);
+        let page = *self
+            .server_page
+            .get_or_insert_with(|| server_select::make_page(ui));
+        server_select::enter_server_page(ui, page, list).then_some(page)
+    }
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId {
         let page = *self
             .options_page
@@ -4976,6 +4991,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
 /// value). Run at the space entry and after the options screen moved one
 /// (`SetPerfOptionValue`'s applies).
 fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options::PerfOptions) {
+    // The first-person camera reads `cockpit`'s applied value each frame.
+    app.cockpit_option = cockpit_option(perf);
     if let Some(value) = perf.applied(b"level_of_detail")
         && value >= 0.0
     {
@@ -5005,6 +5022,11 @@ fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options:
     {
         app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
     }
+}
+
+/// `FindPerfOption("cockpit")->Applied`: -1 until applied.
+fn cockpit_option(perf: &crate::perf_options::PerfOptions) -> f32 {
+    perf.applied(b"cockpit").unwrap_or(-1.0)
 }
 
 /// `IntroFocus` (client state 6): the intro menu and its state machine.
@@ -5534,11 +5556,6 @@ impl<C: Clock> ClientCore<'_, C> {
         }
         self.weapon_data.clone().unwrap_or_default()
     }
-
-    /// `FindPerfOption("cockpit")->Applied`: -1 until applied.
-    fn cockpit_option(&self) -> f32 {
-        self.preferences.perf.applied(b"cockpit").unwrap_or(-1.0)
-    }
 }
 
 /// `GraphLibraryLoad` of the client INI's `[Data] igraph` file (a path of
@@ -5667,6 +5684,30 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if app.cameras.resize(surface) {
             cx.core.cinema.letterbox.last_camera = None;
         }
+    }
+
+    /// `ClientObjDb_Reap` after the frame's draw.
+    fn after_draw(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let (interface, core) = (&mut cx.interface, &mut cx.core);
+        let (Some(app), Some(link), Some(session)) = (
+            self.app.as_mut(),
+            core.link.as_mut(),
+            core.session.as_deref_mut(),
+        ) else {
+            return;
+        };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+            particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
+        };
+        interface.with_fx(&mut |fx| {
+            space_state::reap(
+                app,
+                link,
+                session.world(),
+                space_state::WeaponsFrame { options, fx },
+            );
+        });
     }
 
     /// The controller's effects, walked in the engine's draw phase
@@ -5830,7 +5871,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             link.receiver.lanes.set_companions(&app.weapon_data.cli);
         }
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
-        app.cockpit_option = cx.core.cockpit_option();
         app.scene.graphs = graph_library(&mut cx.core);
         app.scene.lods = arch_lods(&mut cx.core);
         apply_space_perf(&mut app, &cx.core.preferences.perf);
@@ -5841,6 +5881,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The cockpit's load (`InitPlayerCockpitSlice`): the cockpit file
         // to the cockpit cameras, the HUD, then `ResetMouseFlightState`.
         load_cockpit(&mut app, &mut cx.core);
+        // `FirstPersonCameraLoad`'s mesh, kept for the first-person view.
+        cx.interface.with_scene(&mut |models| {
+            app.scene.cockpit.load(
+                models,
+                app.cockpit.mesh.as_deref(),
+                &app.cockpit.material_library,
+            );
+        });
         if let Some(ui) = cx.interface.ui() {
             self.hud = Some(load_hud(ui, &mut cx.core));
             app.flight.reset_mouse_flight();
