@@ -367,7 +367,8 @@ fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
             Some(PendingError {
                 ids: 0x739,
                 text: None,
-                opened: false
+                opened: false,
+                lost: false,
             })
         );
         assert!(cx.core.link.is_some(), "not shut down before the box");
