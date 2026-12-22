@@ -8,9 +8,9 @@
 //! (`GetForceMissionLog`): the game is paused under it, and the reload and
 //! main menu buttons stand in for the close button and the toggles. Their
 //! choices are the client's ([`crate::client::ClientRequest::LoadAutosave`],
-//! `OpenLoadSave(3)`, `QuitRequested`). The multiplayer rows (respawn, new
-//! player, new server) are P6.1's. The history's upkeep is
-//! `story_star_model`'s.
+//! `OpenLoadSave(3)`, `QuitRequested`). Outside single player the rows are
+//! respawn, new player and new server, each with the intro mode it leaves
+//! the game with. The history's upkeep is `story_star_model`'s.
 
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup, load_ids};

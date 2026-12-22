@@ -19,8 +19,9 @@
 //! preferences window ([`crate::client::ClientRequest::OpenPreferences`],
 //! [`crate::nn_preferences::open_in_game`]) and the quit's yes/no box
 //! ([`super::confirm::open`], whose yes posts `USER_EXIT_GAME` and
-//! resumes), and [`close_now`]. The disconnect's confirmation and the
-//! intro mode requests are P6.1's.
+//! resumes), and [`close_now`]. On a server the address book row leaves for
+//! its character page and the disconnect row asks and leaves for the server
+//! page.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
