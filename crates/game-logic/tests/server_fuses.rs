@@ -200,6 +200,8 @@ fn a_transport_burns_its_death_fuse_before_it_goes() {
     assert_eq!(entry.fuses[0].fuse.lifetime, 5.0, "Content's answer");
     assert!(entry.death_fuse_lit);
     assert!(fuses::is_death_fuse_burning(&cx.logic.objects, transport));
+    let seen = cx.world.inspect(transport).unwrap();
+    assert!(seen.is_dying && !seen.dead, "the other ships see it dying");
     // A second empty hit (cause below 0x10) does not destroy it either.
     hit(&mut cx, transport, 0, 0.0);
     assert!(!gone(&cx, transport));
@@ -349,6 +351,7 @@ fn damage_fuses_light_at_their_thresholds_and_healing_unlights_them() {
     assert!(burning(&cx, fighter, b"intermed_damage_smallship02"));
     assert!(!burning(&cx, fighter, b"intermed_damage_smallship03"));
     assert!(!fuses::is_death_fuse_burning(&cx.logic.objects, fighter));
+    assert!(!cx.world.inspect(fighter).unwrap().is_dying);
 }
 
 #[test]

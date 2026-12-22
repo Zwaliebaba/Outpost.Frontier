@@ -1649,6 +1649,8 @@ fn the_space_effects_drive_an_engine_effect() {
         z_near: 1.0,
         plane_x: [0.70710677, 0.0, 0.70710677],
         plane_y: [0.0, 0.8, 0.6],
+        position: neuron_core::math::Vector::ZERO,
+        flight_view: true,
     };
     let arch = ParticleArch {
         effect_type: TYPE,

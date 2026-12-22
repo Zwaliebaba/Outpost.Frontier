@@ -717,10 +717,8 @@ impl World {
         &mut self.rng
     }
 
-    /// Takes the events since the last call; the players' ships' reports a
-    /// client has not taken by then ([`World::take_ship_reports`]) go too.
+    /// Takes the events since the last call.
     pub fn take_events(&mut self) -> Vec<WorldEvent> {
-        self.ship_reports.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -731,6 +729,20 @@ impl World {
         if self.ship_data(h).is_some_and(|s| s.is_player) {
             self.ship_reports.push((h, code));
         }
+    }
+
+    /// The wrapper's word on `is_death_fuse_burning` for the object `h`,
+    /// whose fuses it keeps: the server's, or the client's in its own world.
+    pub fn set_death_fuse_burning(&mut self, h: ObjHandle, burning: bool) {
+        if let Some(eq) = self.get_mut(h).and_then(|o| o.equipped.as_deref_mut()) {
+            eq.death_fuse_burning = burning;
+        }
+    }
+
+    /// Drops the players' ships' reports: a multiplayer server's, whose
+    /// clients hear their own ships' in their own worlds.
+    pub fn drop_ship_reports(&mut self) {
+        self.ship_reports.clear();
     }
 
     /// Takes the reports of the ship `h` since the last call, its lane

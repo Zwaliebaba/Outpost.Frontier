@@ -3522,7 +3522,7 @@ fn write_spawn_of(
 /// The characters that update themselves (`+0x04` clear) in
 /// `G_RoomObjects`' order, the order they were made in and not that of
 /// their rooms' slots: two let go in one frame restart their own scripts in
-/// it, and those draw from the shared `rand` (mp1 f2977's fidgets).
+/// it, and those draw from the shared `rand`.
 fn self_updating(characters: impl Iterator<Item = SharedCharacter>) -> Vec<SharedCharacter> {
     let mut characters: Vec<_> = characters.filter(|c| !c.borrow().no_update).collect();
     characters.sort_by_key(|c| c.borrow().order);
@@ -3533,8 +3533,8 @@ fn self_updating(characters: impl Iterator<Item = SharedCharacter>) -> Vec<Share
 mod tests {
     use super::*;
 
-    /// mp1 f2977: the player's character, made after an extra but in a slot
-    /// before it, restarts its fidget after the extra does.
+    /// The player's character, made after an extra but in a slot before it,
+    /// restarts its fidget after the extra does.
     #[test]
     fn characters_update_in_the_order_they_were_made() {
         use crate::base::character_object::test_character;

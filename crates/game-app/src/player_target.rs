@@ -46,7 +46,7 @@ fn position(world: &World, h: ObjHandle) -> Option<Vector> {
 
 /// `is_dying`.
 fn dying(world: &World, h: ObjHandle) -> bool {
-    world.inspect(h).is_none_or(|i| i.dead)
+    world.inspect(h).is_none_or(|i| i.is_dying)
 }
 
 /// The differences rounded to `float` before the squares.
