@@ -308,7 +308,15 @@ fn the_screenshot_set_matches_the_cpp_clients() {
             );
             continue;
         }
-        let pair = (shot(&root.join(cpp), label), shot(&root.join(port), label));
+        // TEMP: the C++'s shot of the dump, the port's of a frame before or after it.
+        let cpp_label = ["-m3", "-m2", "-m1", "-p1"]
+            .iter()
+            .find_map(|k| label.strip_suffix(k))
+            .unwrap_or(label);
+        let pair = (
+            shot(&root.join(cpp), cpp_label),
+            shot(&root.join(port), label),
+        );
         let result = match pair {
             (None, _) => Err(format!("the C++ run {cpp} has no shot labelled {label}")),
             (_, None) => Err(format!("the port run {port} has no shot labelled {label}")),
@@ -338,6 +346,16 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                 println!(
                     "{}: {} of {} pixels do not match ({share:.3} %), mean error {:.3}, largest {}; {outcome} ({verdict})",
                     s.name, r.mismatched, r.pixels, r.mean_error, r.max_error
+                );
+                // TEMP: the whole picture's mean colour difference, and four pixels.
+                let d = region_diff(&c, &p, (0, c.width - 1), (0, c.height - 1), 8);
+                let at = [(100, 200), (900, 200), (512, 180), (100, 500)];
+                println!(
+                    "TEMP {}: mean port - C++ {:?}; C++ {:?}; port {:?}",
+                    s.name,
+                    d.mean_signed,
+                    at.map(|(x, y)| c.pixel(x, y)),
+                    at.map(|(x, y)| p.pixel(x, y))
                 );
                 let (w, h, bgra) = side_by_side([&c, &p, &r.difference]);
                 match write::png(w, h, &bgra) {

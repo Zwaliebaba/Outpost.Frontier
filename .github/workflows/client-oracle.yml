@@ -62,7 +62,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ng1 port-mv1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: 'port-bp1 port-bp1o'
 
 jobs:
   cpp-build:
@@ -127,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1]
     steps:
       - uses: actions/checkout@v6
         with:

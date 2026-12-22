@@ -1,0 +1,348 @@
+# Oracle script (P5, Gate check of basic play): a scripted basic play, run by the C++ client
+# (run bp1) and the port (port-bp1, crates/game-app/tests/fixtures/port_runs.txt) and compared.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\basic_play.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# The run covers a new game, the opening mission's first objectives, docking at a base, buying
+# one item and launching. Phase 5 stream A owns the run; this is its skeleton: new game, the
+# opening, and the first base the opening docks at by itself. The other streams add their
+# segments in this order, each between the dumps named:
+#   1. stream D: the opening's waypoints and comms (after `opening`);
+#   2. stream B: flying to the base, docking, and later the launch (after D's segment; the
+#      launch after C's);
+#   3. stream C: entering the base, the dealer through NavBar clicks, buying one item (after
+#      `first-base`, before B's launch).
+# A segment keeps the frames and labels before it unchanged, so the earlier dumps stay
+# comparable, and gives each new dump its own label.
+#
+# The opening's frames follow single_player.txt (runs s1 and s2): `opening` is its
+# `space-start` and `first-base` its `first-base`, at the same frames.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# New Game: menu states 16, 12 and 20 follow in one frame, and the client leaves the menu for
+# space (client state 2, 26 frames after the click in s1); the wait is over ten times that.
+click text:NEW GAME
+waitscreen client 2 300
+wait 150
+dump opening
+
+# Stream D's segment: the opening's second and third comms (P5.7). In s1 and bp1 the comms
+# start at frames 270, 392, 604, 816, 1117 and 1270 (`SendServerSendComm`); `opening` is at
+# frame 269. Each comm gets two dumps at hud_comm.txt's offsets from its start (11 frames, the
+# window opening, and 31, the window playing): frames 403 and 423, then 615 and 635. The
+# segment ends long before the base (about frame 2206), so `first-base` keeps its frame.
+# The escorts' approach (owner, 2026-12-03: the escorts are missing while the camera follows
+# the convoy toward the station, and show up only shortly before it explodes): the three
+# escorts are created at frame 270, after `opening`; approach-319 splits the wait below, and
+# approach-835, -1035 and -1235 split the fight's, so every other dump keeps its frame.
+# The owner's still container (PT5, 2026-12-06): the convoy's container rotates in the C++ client
+# and hangs still in the port. After each approach and fight dump up to frame 1500 an objview
+# writes the client's loot, dynamic asteroids and plain objects (bucket, id, archetype, pose); a
+# command takes no frame, so every dump keeps its frame.
+wait 50
+dump approach-319
+objview approach-319
+wait 84
+dump comm-2-open
+wait 20
+dump comm-2-later
+wait 192
+dump comm-3-open
+wait 20
+dump comm-3-later
+
+# Stream B's segment: the opening's fight (owner, 2026-12-02: the station does not break up
+# and the attack looks wrong). Three dumps on both sides: frame 1350, the bolts and their hits;
+# 1455, the first solar's death and explosion (1452); 1515, its debris. The dumps are numbered
+# in order, so these are shots 9 to 11 and the later ones move up by three; every check finds
+# a dump by its label. The base still docks at about frame 2206, about 690 frames into the
+# wait below.
+# The owner's play-test of the station's explosion (2026-12-04, D1438): the bolts stop and
+# start on their way to the station, the explosion looks different, the debris does not tumble
+# and three triangles fly in at the end. The explosion series splits the fight's waits into a
+# dump every 30 frames from 1265 to 1980, every 10 around the blast (1430 to 1500), each with
+# its shot, scene records and particle effects (fxobj); a dump takes no frame, so every other
+# dump keeps its frame, and the last (1980) comes long before the base docks.
+wait 200
+dump approach-835
+objview approach-835
+wait 197
+dump approach-1035-m3
+wait 1
+dump approach-1035-m2
+wait 1
+dump approach-1035-m1
+wait 1
+dump approach-1035
+objview approach-1035
+wait 1
+dump approach-1035-p1
+wait 199
+dump approach-1235
+objview approach-1235
+wait 30
+dump explosion-1265
+objview explosion-1265
+wait 30
+dump explosion-1295
+objview explosion-1295
+wait 30
+dump explosion-1325
+objview explosion-1325
+wait 22
+dump fight-hits-m3
+wait 1
+dump fight-hits-m2
+wait 1
+dump fight-hits-m1
+wait 1
+dump fight-hits
+objview fight-hits
+wait 1
+dump fight-hits-p1
+wait 26
+dump explosion-1380-m3
+wait 1
+dump explosion-1380-m2
+wait 1
+dump explosion-1380-m1
+wait 1
+dump explosion-1380
+objview explosion-1380
+wait 1
+dump explosion-1380-p1
+wait 26
+dump explosion-1410-m3
+wait 1
+dump explosion-1410-m2
+wait 1
+dump explosion-1410-m1
+wait 1
+dump explosion-1410
+objview explosion-1410
+wait 1
+dump explosion-1410-p1
+wait 16
+dump explosion-1430-m3
+wait 1
+dump explosion-1430-m2
+wait 1
+dump explosion-1430-m1
+wait 1
+dump explosion-1430
+objview explosion-1430
+wait 1
+dump explosion-1430-p1
+wait 6
+dump explosion-1440-m3
+wait 1
+dump explosion-1440-m2
+wait 1
+dump explosion-1440-m1
+wait 1
+dump explosion-1440
+objview explosion-1440
+wait 1
+dump explosion-1440-p1
+wait 6
+dump explosion-1450-m3
+wait 1
+dump explosion-1450-m2
+wait 1
+dump explosion-1450-m1
+wait 1
+dump explosion-1450
+objview explosion-1450
+wait 1
+dump explosion-1450-p1
+wait 1
+dump fight-explosion-m3
+wait 1
+dump fight-explosion-m2
+wait 1
+dump fight-explosion-m1
+wait 1
+dump fight-explosion
+objview fight-explosion
+wait 1
+dump fight-explosion-p1
+wait 1
+dump explosion-1460-m3
+wait 1
+dump explosion-1460-m2
+wait 1
+dump explosion-1460-m1
+wait 1
+dump explosion-1460
+objview explosion-1460
+wait 1
+dump explosion-1460-p1
+wait 6
+dump explosion-1470-m3
+wait 1
+dump explosion-1470-m2
+wait 1
+dump explosion-1470-m1
+wait 1
+dump explosion-1470
+objview explosion-1470
+wait 1
+dump explosion-1470-p1
+wait 6
+dump explosion-1480-m3
+wait 1
+dump explosion-1480-m2
+wait 1
+dump explosion-1480-m1
+wait 1
+dump explosion-1480
+objview explosion-1480
+wait 1
+dump explosion-1480-p1
+wait 6
+dump explosion-1490-m3
+wait 1
+dump explosion-1490-m2
+wait 1
+dump explosion-1490-m1
+wait 1
+dump explosion-1490
+objview explosion-1490
+wait 1
+dump explosion-1490-p1
+wait 6
+dump explosion-1500-m3
+wait 1
+dump explosion-1500-m2
+wait 1
+dump explosion-1500-m1
+wait 1
+dump explosion-1500
+objview explosion-1500
+wait 1
+dump explosion-1500-p1
+wait 11
+dump fight-debris-m3
+wait 1
+dump fight-debris-m2
+wait 1
+dump fight-debris-m1
+wait 1
+dump fight-debris
+objview fight-debris
+wait 1
+dump fight-debris-p1
+wait 11
+dump explosion-1530-m3
+wait 1
+dump explosion-1530-m2
+wait 1
+dump explosion-1530-m1
+wait 1
+dump explosion-1530
+wait 1
+dump explosion-1530-p1
+wait 11
+dump explosion-1545-m3
+wait 1
+dump explosion-1545-m2
+wait 1
+dump explosion-1545-m1
+wait 1
+dump explosion-1545
+wait 1
+dump explosion-1545-p1
+wait 11
+dump explosion-1560-m3
+wait 1
+dump explosion-1560-m2
+wait 1
+dump explosion-1560-m1
+wait 1
+dump explosion-1560
+wait 1
+dump explosion-1560-p1
+wait 26
+dump explosion-1590-m3
+wait 1
+dump explosion-1590-m2
+wait 1
+dump explosion-1590-m1
+wait 1
+dump explosion-1590
+wait 1
+dump explosion-1590-p1
+wait 26
+dump explosion-1620-m3
+wait 1
+dump explosion-1620-m2
+wait 1
+dump explosion-1620-m1
+wait 1
+dump explosion-1620
+wait 1
+dump explosion-1620-p1
+wait 26
+dump explosion-1650-m3
+wait 1
+dump explosion-1650-m2
+wait 1
+dump explosion-1650-m1
+wait 1
+dump explosion-1650
+wait 1
+dump explosion-1650-p1
+wait 26
+dump explosion-1680-m3
+wait 1
+dump explosion-1680-m2
+wait 1
+dump explosion-1680-m1
+wait 1
+dump explosion-1680
+wait 1
+dump explosion-1680-p1
+wait 26
+dump explosion-1710-m3
+wait 1
+dump explosion-1710-m2
+wait 1
+dump explosion-1710-m1
+wait 1
+dump explosion-1710
+wait 1
+dump explosion-1710-p1
+wait 29
+dump explosion-1740
+wait 30
+dump explosion-1770
+wait 30
+dump explosion-1800
+wait 30
+dump explosion-1830
+wait 30
+dump explosion-1860
+wait 30
+dump explosion-1890
+wait 30
+dump explosion-1920
+wait 30
+dump explosion-1950
+wait 30
+dump explosion-1980
+
+# The opening: its script camera holds the player's ship (the latch and the letterbox) for
+# about 2259 frames (75 s, stream B's figure) and its first comm plays under it; a flight
+# command must wait for the camera to finish (stream B). The skeleton only waits. The
+# opening's scene docks at the first base by itself: client state 3, about 2056 frames after
+# entering space (1906 frames into this wait in s1), a margin of about 1100 frames. Without a
+# new game (the port before its NEW GAME) both waits time out and the script still ends, at
+# about frame 3700.
+waitscreen client 3 3000
+wait 150
+dump first-base
+
+quit
