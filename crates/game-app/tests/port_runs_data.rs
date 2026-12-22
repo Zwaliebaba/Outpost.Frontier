@@ -523,6 +523,9 @@ fn a_fields_billboards_have_the_cpp_clients_light_and_fog() {
     /// Units in the last place: 6 at most in o1c's 84 records (run
     /// 51150055164).
     const LAST_BITS: u32 = 8;
+    /// A colour near black is the rest of a sum that cancels, so its last
+    /// bits weigh more: a hundredth of one step of the 8-bit colour drawn.
+    const NEAR_BLACK: f32 = 4e-5;
     let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
         println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
         return;
@@ -565,7 +568,10 @@ fn a_fields_billboards_have_the_cpp_clients_light_and_fog() {
                     let (a, b) = (bits(p, name), bits(c, name));
                     a.len() == 3
                         && b.len() == 3
-                        && a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= LAST_BITS)
+                        && a.iter().zip(&b).all(|(&a, &b)| {
+                            a.abs_diff(b) <= LAST_BITS
+                                || (f32::from_bits(a) - f32::from_bits(b)).abs() <= NEAR_BLACK
+                        })
                 });
             if !(same && near) {
                 differing.push(label);
