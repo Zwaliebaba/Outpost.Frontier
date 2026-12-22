@@ -1114,8 +1114,7 @@ impl ClientReceiver {
     ///   a change the server made since is written back over, and an NPC's
     ///   cached faction is set again (`Set`'s, not the server's).
     ///
-    /// Without a world (the multiplayer client's own store, P6) the effect
-    /// is counted as unported (D1294).
+    /// Without a world the effect is counted as unported.
     fn set_reputation(&mut self, world: Option<&mut World>, client_id: u32, info: &SetReputation) {
         let single_player = self.single_player;
         self.call(SLOT_SET_REPUTATION, "SendServerSetReputation", |a| {
@@ -1190,7 +1189,7 @@ impl ClientReceiver {
     /// (`Vibe::SetAffiliation(.., true)`), else nothing; without an object,
     /// the player's vibe (`GetPlayerSpawnSystemId`, the select answer's)
     /// when the id is the player's ship (`G_PlayerCharacterId`). Without a
-    /// world the effect is counted as unported (D1294).
+    /// world the effect is counted as unported.
     fn misc_obj_update_affiliation(
         &mut self,
         world: Option<&mut World>,
@@ -1445,7 +1444,7 @@ impl ClientReceiver {
     /// this connection (`SetOwnerPlayer`, on the shared world's object in
     /// single player). Then the ship's `RequestLand(dock, base)`
     /// ([`Self::request_land`]). Outside single player the ship's
-    /// remote-control session ends (`PhySys::RCEnd`), which is P5.10's.
+    /// remote-control session ends (`PhySys::RCEnd`).
     fn land(&mut self, world: Option<&mut World>, client_id: u32, info: &Land) {
         let mut bytes = Vec::with_capacity(12);
         for word in [info.field_00, info.field_04, info.field_08] {
@@ -1597,7 +1596,7 @@ impl ClientReceiver {
     /// each op built from its default with the record's fields over it; 5
     /// idle (`{1, 0, 6}`, no op), then the current behaviour's throttle 0
     /// and cruise off. Any other kind does nothing. Nothing without a world
-    /// (multiplayer, P5.10) or without the ship's manager, which the C++
+    /// or without the ship's manager, which the C++
     /// reads without a test (the ship's slot 92 made it).
     fn set_directive(&mut self, world: Option<&mut World>, client_id: u32, info: &SetDirective) {
         let bytes = args::set_directive(&info.directive);
@@ -2108,7 +2107,7 @@ impl ClientReceiver {
     /// the ship uses the lane (`CShip::use_tradelane(true)`) and, with the
     /// ship and both rings found, the lane's start command
     /// ([`crate::tradelane::TradeLanes::start_command`]). Without a world
-    /// (multiplayer, P5.10) the effect is counted as unported.
+    /// the effect is counted as unported.
     fn go_trade_lane(&mut self, world: Option<&mut World>, client_id: u32, info: &GoTradeLane) {
         let bytes = args::go_trade_lane(info);
         self.call(6, "SendCommonGoTradeLane", |a| {

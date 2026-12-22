@@ -513,7 +513,7 @@ fn collision_report(
 }
 
 /// [`update_flags::UPDATE_DUMB`], the multiplayer update of foreign
-/// objects (P5.10).
+/// objects.
 pub const UPDATE_DUMB: u32 = update_flags::UPDATE_DUMB;
 
 #[cfg(test)]

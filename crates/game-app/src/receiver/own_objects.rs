@@ -160,6 +160,10 @@ pub(super) fn create_ship(world: &mut World, system: u32, m: &CreateShip) -> Opt
     spawn.rank = u32::from(m.reputation_rank);
     spawn.collision_groups = Some(collision_groups(object));
     let h = world.spawn_ship(system, &spawn).ok()?;
+    // The player group the ship belongs to (`CShip::GroupId`).
+    if let Some(ship) = world.get_mut(h).and_then(|o| o.as_ship_mut()) {
+        ship.group_id = m.owner.as_ref().map_or(0, |o| u32::from(o.field_c4));
+    }
     // `PhySys::RCBegin`: the ship follows the server's samples.
     let [w, x, y, z] = expand_orientation(object.orientation);
     let start = Quaternion { w, x, y, z };
