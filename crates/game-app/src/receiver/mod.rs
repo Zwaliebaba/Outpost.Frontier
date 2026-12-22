@@ -42,7 +42,7 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`); the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
@@ -358,6 +358,8 @@ pub struct PlayerState {
     /// The player's equipment (`G_PlayerEquipDescList`: `SendServerSetEquipment`,
     /// and the list routines of [`player_equipment`]).
     pub equipment: Vec<EquipRecord>,
+    /// The trade's messages since the client last took them.
+    pub trades: Vec<game_sim::protocol::common::PlayerTrade>,
     /// `G_EquipListGeneration`: bumped by each change of `equipment`
     /// (`GetPlayerEquipRevisionbaseline`).
     pub equip_generation: u32,
@@ -741,6 +743,7 @@ impl ClientReceiver {
                 CommonMessage::TractorObjects(m) => self.tractor_objects(world, c, &m),
                 CommonMessage::JettisonCargo(m) => self.jettison_cargo(world, c, &m),
                 CommonMessage::ChatMsg(m) => self.chat_message(&m),
+                CommonMessage::PlayerTrade(m) => self.player_trade(c, m),
                 m => self.unported_message(m.name()),
             },
         }
@@ -1431,6 +1434,57 @@ impl ClientReceiver {
             }
             _ => {}
         }
+    }
+
+    /// `SendCommonPlayerTrade*` (slots 101 to 108), by the message's action:
+    /// logged, and kept for the client, which has the window and the ships
+    /// ([`PlayerState::trades`]).
+    fn player_trade(&mut self, client_id: u32, m: game_sim::protocol::common::PlayerTrade) {
+        let (slot, name) = match m.action {
+            0x01 => (101, "SendCommonPlayerTradeInitiateTrade"),
+            0x02 => (102, "SendCommonPlayerTradeTerminateTrade"),
+            0x40 => (103, "SendCommonPlayerTradeAcceptTrade"),
+            0x04 => (104, "SendCommonPlayerTradeSetTradeMoney"),
+            0x08 => (105, "SendCommonPlayerTradeAddTradeEquip"),
+            0x10 => (106, "SendCommonPlayerTradeDelTradeEquip"),
+            0x20 => (107, "SendCommonPlayerTradeRequestTrade"),
+            0x80 => (108, "SendCommonPlayerTradeStopTradeRequest"),
+            _ => return,
+        };
+        self.call(slot, name, |a| {
+            a.uint("ClientId", client_id);
+            if m.action == 0x02 {
+                a.int("Reason", i32::from(m.reason));
+                return;
+            }
+            a.uint("ShipId", m.target_player);
+            match m.action {
+                0x40 => {
+                    a.bool("bAccepted", m.accepted);
+                }
+                0x04 => {
+                    a.uint("Money", m.money.cast_unsigned());
+                }
+                0x08 | 0x10 => {
+                    let item = EquipRecord {
+                        count: m.equip_count,
+                        health: if m.action == 0x08 {
+                            m.equip_health
+                        } else {
+                            1.0
+                        },
+                        arch_id: m.equip_arch_id,
+                        id: m.equip_id,
+                        equipped: 0,
+                        field_0f: 0,
+                        hardpoint: Vec::new(),
+                    };
+                    args::equip_desc(a, "Item", &item, false);
+                }
+                _ => {}
+            }
+        });
+        self.player.trades.push(m);
     }
 
     /// `IChatClient::SendCommonChatMsg`: `ChatDispatchIncoming`, a text for

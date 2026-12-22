@@ -27,6 +27,7 @@ use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
+use game_app::neuronet::trade::{self, book::Side};
 use game_app::neuronet::{self, error, network_operation, prompt};
 use game_app::objects::ClientObjectKind;
 use game_app::session::{LocalServerRequest, Session};
@@ -34,9 +35,11 @@ use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
 use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
+use game_logic::trade::TradeOffer;
 use game_sim::data::config::GameData;
 use game_sim::object::world::{Assets, WorldConfig};
 use game_sim::object::{ObjectKind, World};
+use game_sim::protocol::common::{CommonMessage, PlayerTrade};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
@@ -57,7 +60,7 @@ use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
-    LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
+    ConnectionId, LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
 };
 use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
@@ -495,6 +498,58 @@ impl Game<'_, '_> {
         assert!(chat.table.name(chat.own()).is_some(), "the player listed");
     }
 
+    /// A trade with a ship nearby: the server begins it, takes the offer of
+    /// a credit and the acceptance, and the closed window ends it.
+    fn trade(&mut self) {
+        let (player, other) = {
+            let receiver = &self.cx.core.link.as_ref().unwrap().receiver;
+            let own = receiver.player.character_id;
+            let ships = receiver.objects.bucket(ClientObjectKind::Ship);
+            let other = ships.map(|(_, o)| o.id).find(|&id| id != own).unwrap();
+            let remote = self.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let player = logic.logic.players.active_ids().next().unwrap();
+            (player, other)
+        };
+        let offer = |g: &Self| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            logic.logic.players.get(player).unwrap().trade_offer.clone()
+        };
+        {
+            let mut remote = self.remote.borrow_mut();
+            let remote = remote.as_mut().unwrap();
+            let logic = &mut remote.logic.as_mut().unwrap().logic;
+            logic.players.get_mut(player).unwrap().trade_offer = Some(TradeOffer {
+                source: player,
+                ..TradeOffer::default()
+            });
+            let begin = CommonMessage::PlayerTrade(PlayerTrade {
+                action: 0x01,
+                target_player: other,
+                ..PlayerTrade::default()
+            });
+            let begin = MultiplayerToClient(ToClient::Common(begin));
+            let mut host = remote.host.borrow_mut();
+            host.send(ConnectionId::new(player), begin).unwrap();
+        }
+        self.until("trade", |g| {
+            trade::book(g.ui()).is_some_and(|b| b.my_room.is_some())
+        });
+        let book = trade::book(self.ui()).unwrap();
+        assert!(book.their_room.is_some(), "the other ship is in the world");
+        assert!(book.pick(Side::Mine, (0, 0)), "the credits");
+        book.set_quantity(1);
+        book.accept_quantity();
+        self.until("offer", |g| offer(g).is_some_and(|o| o.money == 1));
+        trade::book(self.ui()).unwrap().accept();
+        self.until("acceptance", |g| offer(g).is_some_and(|o| o.accepted));
+        let book = trade::book(self.ui()).unwrap();
+        book.outbox.push(trade::book::terminate());
+        self.until("end of the trade", |g| trade::find(g.ui()).is_none());
+        assert!(offer(self).is_none());
+    }
+
     /// The remote server ends while the client is on it: the box, and once
     /// it is closed the server page.
     fn lose_the_server(&mut self) {
@@ -864,6 +919,7 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 game.compare_ships();
+                game.trade();
                 // The server goes away: the player is told, and goes back
                 // to the server page.
                 game.lose_the_server();

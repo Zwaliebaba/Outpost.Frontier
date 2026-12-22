@@ -55,6 +55,7 @@ pub mod ship_hardpoints;
 pub mod ship_trader;
 pub mod ship_view;
 pub mod story_star;
+pub mod trade;
 
 /// Registers the factory classes (`WINFACTORY<NN_MainButton>`,
 /// `WINFACTORY<NN_ArrivalText>`, `WINFACTORY<NN_Repair>`,
@@ -91,6 +92,7 @@ pub fn register(factory: &mut Factory) {
     mission_objective::register(factory);
     commodity_by_base::register(factory);
     scanner::register(factory);
+    trade::register(factory);
 }
 
 /// What the panels' windows read when the bar makes them (the client's
