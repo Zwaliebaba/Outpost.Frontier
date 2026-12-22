@@ -716,6 +716,11 @@ pub struct Ui {
     pub mesh_loader: Option<Box<dyn super::control::MeshLoader>>,
     /// The mesh draws recorded since the last draw pass, in order.
     pub queued_meshes: Vec<QueuedMesh>,
+    /// The big images of deleted rich-text windows
+    /// (`~BaseRichTextWin`'s `Image->Release()`), destroyed at the start of
+    /// the next [`Ui::draw_all`], whose host has the texture pipeline that
+    /// a window's teardown does not (P6.6).
+    pub retired_images: Vec<crate::render::texture::big_image::BigImage>,
     /// The control factories.
     pub factory: Factory,
     /// The client's hook on every `WinControl::LoadIni` that found
@@ -820,6 +825,7 @@ impl Ui {
             tooltip_requests: Vec::new(),
             mesh_loader: None,
             queued_meshes: Vec::new(),
+            retired_images: Vec::new(),
             factory: Factory::with_toolkit(),
             ini_loaded: None,
             fonts: None,
@@ -2045,6 +2051,14 @@ impl Ui {
     /// `Win3DDrawAll`: the visible roots, layer 0 at once, the rest sorted
     /// and drawn in eight sub-layer passes.
     pub fn draw_all(&mut self, host: &mut dyn DrawHost) {
+        // Deleted rich-text windows' images, released with the pipeline.
+        if !self.retired_images.is_empty()
+            && let Some(cx) = host.rich_text_cx()
+        {
+            for mut image in self.retired_images.drain(..) {
+                image.destroy(cx.pipeline);
+            }
+        }
         host.begin_draw(&self.camera);
         // The draws recorded since the last pass, before the windows.
         for q in std::mem::take(&mut self.queued_meshes) {

@@ -582,6 +582,18 @@ pub fn create_character_info(
     }
 }
 
+/// The last byte of `REQUEST_EVENT` and `REQUEST_CANCEL` as the server's
+/// argument. Single player's rpclocal reads an `unsigned char`
+/// (`DeliverRequestEvent`, `DeliverRequestCancel`: a cancel's -1 arrives
+/// as 255), `RemoteClient` a `signed char`.
+fn request_byte(cx: &Cx<'_>, byte: u8) -> u32 {
+    if cx.world.config().single_player {
+        u32::from(byte)
+    } else {
+        i32::from(byte as i8) as u32
+    }
+}
+
 /// `DispatchClientPacket` for the channel-3 messages of a session: true
 /// when the message reached its `IServerImpl` function here.
 pub fn route(cx: &mut Cx<'_>, files: &ServerFiles, session: u32, message: &ToServer) -> bool {
@@ -675,14 +687,14 @@ pub fn route(cx: &mut Cx<'_>, files: &ServerFiles, session: u32, message: &ToSer
             p.arg1,
             p.arg2,
             p.arg3,
-            i32::from(p.field_10 as i8) as u32,
+            request_byte(cx, p.field_10),
         ),
         ClientMessage::RequestCancel(p) => crate::dock::request_cancel(
             cx,
             i32::from(p.event_type),
             p.arg1,
             p.arg2,
-            i32::from(p.field_0c as i8) as u32,
+            request_byte(cx, p.field_0c),
         ),
         ClientMessage::GfSelectObject(p) => gf_obj_select(cx, p.value, session),
         ClientMessage::GfGoodBuy(p) => broadcast(

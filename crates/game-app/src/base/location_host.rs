@@ -1714,6 +1714,17 @@ impl LocationHost for ClientLocationHost<'_> {
             nav_bar::location_entered(ui, bar, &inputs);
         }
     }
+    fn base_walk_tick(&mut self) {
+        let letterbox = self.cinema.as_deref().map_or(0.0, |c| c.letterbox.amount);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            super::base_walk::tick(ui, letterbox);
+        }
+    }
+    fn base_walk_leave(&mut self) {
+        if let Some(ui) = self.ui.as_deref_mut() {
+            super::base_walk::leave(ui);
+        }
+    }
     /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed.
     fn nav_bar_destroy(&mut self) {
         if let Some((ui, id)) = self.find(nav_bar::NAME) {

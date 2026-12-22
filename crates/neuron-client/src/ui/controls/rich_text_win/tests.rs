@@ -397,3 +397,92 @@ fn the_draw_submits_the_mesh_and_outlines_the_window() {
         ]
     );
 }
+
+/// The textures the host's pipeline made and has not destroyed.
+fn live_textures(host: &TestHost) -> usize {
+    use crate::render::texture::pipeline::PipelineCall;
+    let mut live = std::collections::BTreeSet::new();
+    for call in &host.pipeline.calls {
+        match call {
+            PipelineCall::Create { handle, .. } if *handle != 0 => {
+                live.insert(*handle);
+            }
+            PipelineCall::Destroy { handle } => {
+                live.remove(handle);
+            }
+            _ => {}
+        }
+    }
+    live.len()
+}
+
+/// `~BaseRichTextWin` releases the image (P6.6, the soak's leak): a
+/// deleted window hands its big image to the toolkit, which destroys it at
+/// its next draw, where the pipeline is; nothing of the window is left.
+#[test]
+fn a_deleted_window_releases_its_image_at_the_next_draw() {
+    let (mut ui, id) = toolkit_window();
+    let mut host = TestHost::new();
+    window(&mut ui, id).append_node(&RdlNode::Text(units("scanned cargo")));
+    draw(&mut ui, id, &mut host);
+    let made = live_textures(&host);
+    assert!(made > 0, "the window's big image");
+    assert!(ui.widget::<RichTextWin>(id).unwrap().base.image.is_some());
+    ui.destroy(id);
+    assert!(ui.retired_images.is_empty(), "Destroy keeps the image");
+    ui.delete(id);
+    assert!(!ui.contains(id));
+    assert_eq!(live_textures(&host), made, "the teardown has no pipeline");
+    assert_eq!(ui.retired_images.len(), 1);
+    ui.draw_all(&mut host);
+    assert!(ui.retired_images.is_empty());
+    assert_eq!(live_textures(&host), 0);
+    // A second draw has nothing left to release.
+    ui.draw_all(&mut host);
+    assert_eq!(live_textures(&host), 0);
+}
+
+/// A window deleted with its parent, and a fast table (whose base is
+/// `BaseRichTextWin` too), hand over their images as well.
+#[test]
+fn child_windows_and_fast_tables_release_their_images() {
+    let image = |host: &mut TestHost| {
+        let pixels = [0u8; 32];
+        let desc = BigImageDesc {
+            src_format: PixelFormat::A1R5G5B5,
+            dst_format: PixelFormat::A1R5G5B5,
+            pixels: &pixels,
+            width: 4,
+            height: 4,
+            pitch: 8,
+        };
+        BigImage::create(&desc, &host.formats, &mut host.pipeline).unwrap()
+    };
+    let (mut ui, parent) = toolkit_window();
+    let mut host = TestHost::new();
+    let child = ui
+        .create_by_class(
+            Some(b"Child"),
+            b"RichTextWin",
+            Some(parent),
+            &mut Payload::None,
+        )
+        .unwrap();
+    window(&mut ui, child).base.image = Some(image(&mut host));
+    let table = ui.create(
+        Box::new(crate::ui::controls::fast_table::UiFastTable::new()),
+        None,
+        Some(parent),
+        &mut Payload::None,
+    );
+    let table = table.expect("the table");
+    ui.widget_mut::<crate::ui::controls::fast_table::UiFastTable>(table)
+        .unwrap()
+        .base
+        .image = Some(image(&mut host));
+    assert_eq!(live_textures(&host), 2);
+    ui.delete(parent);
+    assert!(!ui.contains(child) && !ui.contains(table));
+    ui.draw_all(&mut host);
+    assert_eq!(live_textures(&host), 0);
+}

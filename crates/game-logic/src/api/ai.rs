@@ -303,15 +303,19 @@ pub fn validate(op: &BaseOp) -> bool {
 /// changes the call made through the AI's wrappers (a pilot bound by a
 /// new personality switches its droppers on): the C++ wrappers notify
 /// inside the call, before the server's next packet
-/// ([`crate::equip_fire::ai_changed`]).
+/// ([`crate::equip_fire::ai_changed`]). The bus hears at once of a request
+/// the call cancelled (`Ship::slot_60`, [`crate::dock::cancel_request`]): a
+/// directive's cancel that ends a lane dock deactivates its ring before
+/// the caller's next step (o1d f2893).
 fn with_manager<T>(
     cx: &mut Cx<'_>,
     h: ObjHandle,
     f: impl FnOnce(&mut BehaviorManager<World>, &mut World) -> T,
 ) -> Option<T> {
     let out = cx.world.with_behavior_manager(h, f);
-    for (ship, change) in cx.world.take_changed_requests() {
-        crate::equip_fire::ai_changed(cx, ship, change);
+    let requests = cx.world.take_call_requests();
+    if !requests.is_empty() {
+        crate::dock::server_requests(cx, requests);
     }
     out
 }
