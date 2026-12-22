@@ -3715,7 +3715,7 @@ fn a_shot_asteroid_gives_loot() {
 
 /// The oracle's `mine_rock.txt` (PT94) shoots all fifteen rocks down and gets
 /// ore, so its run beside the C++ client compares loot rolls that give
-/// something.
+/// something; the tractor beam then takes the crates in (PT110).
 #[test]
 fn the_rock_script_gives_loot() {
     let script = include_str!("../../../CppSource/OutpostFrontier/oracle/mine_rock.txt");
@@ -3734,6 +3734,9 @@ fn the_rock_script_gives_loot() {
     assert_eq!(held.len(), 15, "{slots:?}");
     assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
     assert!(!run.loot.is_empty(), "no crate");
+    // PT110: the beam takes the crates in at the end, up for the second the
+    // script's two dumps of it fall in.
+    assert!((25..40).contains(&run.beams.len()), "{:?}", run.beams);
 }
 
 /// PT104: no bullet stays in the world once it has hit or its life is over,

@@ -284,7 +284,8 @@ jobs:
         #   ast1   asteroid_shot.txt after FreeSave: in he01's Badlands with a rock of the asteroid
         #          field ahead, at the owner's options: a shot's splash on it (PT97)
         #   dr1    mine_rock.txt after FreeSave in he01's debris field at Detroit, at the owner's
-        #          options: the drifting asteroids shot for ore (PT94)
+        #          options: the drifting asteroids shot for ore (PT94), the crates taken in by the
+        #          tractor beam (PT110)
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
         #          accepted (D1211)
