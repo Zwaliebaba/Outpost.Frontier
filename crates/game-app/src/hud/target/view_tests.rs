@@ -390,6 +390,31 @@ fn the_update_clears_a_lost_cloaked_or_far_target_and_keeps_a_near_one() {
     }
 }
 
+/// The comm button's hail (`IServer::Hail`): the player's ship, the view
+/// object and the ship's system.
+#[test]
+fn a_hail_goes_to_the_server_with_the_ship_and_its_system() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    let mut reader = IniReader::new();
+    let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+    ui.widget_mut::<HudTarget>(id).unwrap().pending_hail = Some(3);
+    let system = world.get(me).unwrap().simple.system.unwrap();
+    let out = apply(&mut ui, &mut world, me);
+    assert_eq!(
+        out,
+        [game_sim::protocol::ToServer::Client(
+            game_sim::protocol::ClientMessage::Hail(game_sim::protocol::to_server::Hail {
+                field_00: 1,
+                field_04: 3,
+                field_08: system,
+            })
+        )]
+    );
+    assert!(apply(&mut ui, &mut world, me).is_empty());
+}
+
 #[test]
 fn the_clear_waits_for_the_target_it_was_made_for() {
     let mut world = crate::player_behavior::formation_tests::world();
