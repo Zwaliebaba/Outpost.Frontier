@@ -3569,6 +3569,51 @@ pub struct WeaponsFrame<'a> {
     pub fx: &'a mut dyn crate::fx_host::FxHost,
 }
 
+/// The oracle's `rock` command (PT94, `DoRock`), before its `fire`: the
+/// first active drifting asteroid, in the order of the fields, their
+/// managers and the managers' slots, put at rest `distance` ahead of the
+/// player's ship; the `effects.jsonl` line, its slot -1 without such a
+/// rock. Nothing without the player's ship.
+pub fn oracle_rock<T, S>(
+    link: &ClientLink<T>,
+    session: &mut S,
+    fields: &crate::environment::entry::EntryFields,
+    distance: u32,
+    frame: u32,
+) -> Option<String>
+where
+    S: Session + ?Sized,
+{
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)?;
+    let world = session.world();
+    let pose = &world.get(ship)?.engine;
+    let (p, m) = (pose.position, pose.orientation.m);
+    let ahead = |at: f32, back: f32| (f64::from(at) - f64::from(back) * f64::from(distance)) as f32;
+    let at = neuron_core::math::Vector::new(
+        ahead(p.x, m[0][2]),
+        ahead(p.y, m[1][2]),
+        ahead(p.z, m[2][2]),
+    );
+    let found = fields.fields.iter().find_map(|field| {
+        field.dynamic.iter().find_map(|manager| {
+            let slots = manager.slots.as_ref()?;
+            let slot = slots.iter().position(|r| r.is_some_and(|r| r.active))?;
+            Some((field.zone, slot, slots[slot]?.handle))
+        })
+    });
+    if let Some((_, _, rock)) = found {
+        world.beam_object(rock, at, neuron_core::math::Matrix::IDENTITY);
+    }
+    let (zone, slot) = found.map_or((0, -1), |(zone, slot, _)| {
+        (zone, i32::try_from(slot).unwrap_or(-1))
+    });
+    Some(crate::oracle::effects::rock_line(frame, zone, slot, at))
+}
+
 /// The oracle's `fire` command after the interface update, before the
 /// local server's tick (the space state's `after_interface`): the player's ship fires (`DoFire`) and the
 /// requests go to the server; the `effects.jsonl` lines. Nothing without
