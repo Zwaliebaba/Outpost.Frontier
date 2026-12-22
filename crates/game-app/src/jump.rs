@@ -443,6 +443,22 @@ impl Jumps {
             .ambient
     }
 
+    /// What `FClientShipGameobj::Slot184` lights `player`'s ship with in
+    /// the tunnel: the jump effect's ambient and the tunnel's light.
+    #[must_use]
+    pub fn player_tunnel_lighting(&self, player: u32) -> crate::scene_lights::TunnelLighting {
+        crate::scene_lights::TunnelLighting {
+            ambient: self.player_tunnel_ambient(player),
+            light: self
+                .player_tunnel(player)
+                .and_then(|t| t.run.light.as_ref())
+                .map(|l| {
+                    let [r, g, b, _] = l.colour;
+                    (l.direction.to_words(), [r, g, b])
+                }),
+        }
+    }
+
     #[track_caller]
     pub fn update(
         &mut self,
@@ -739,6 +755,18 @@ mod tests {
         assert_eq!(jumps.player_in_tunnel(8), None);
         assert_eq!(jumps.player_tunnel_ambient(7), Some([10, 20, 30]));
         assert_eq!(jumps.player_tunnel_ambient(8), None);
+        // The ship's light there: the ambient and the tunnel's light, which
+        // flickers from update to update.
+        let lit = jumps.player_tunnel_lighting(7);
+        assert_eq!(lit.ambient, Some([10, 20, 30]));
+        let light = jumps.tunnels[0].run.light.expect("the light");
+        assert!(light.enabled && light.colour != [0xff; 4]);
+        let [r, g, b, _] = light.colour;
+        assert_eq!(lit.light, Some((light.direction.to_words(), [r, g, b])));
+        assert_eq!(
+            jumps.player_tunnel_lighting(8),
+            crate::scene_lights::TunnelLighting::default()
+        );
         assert!(beams > 0, "the tunnel carries the ship");
         assert!(
             jumps.tunnels[0]
