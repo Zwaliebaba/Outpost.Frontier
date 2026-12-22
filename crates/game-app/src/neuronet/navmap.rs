@@ -1732,7 +1732,7 @@ impl NeuroNetNavMap {
             self.set_filter_mode(ui, self.filter_mode_before_info_card);
         }
         self.view_mode = 1;
-        self.map.clear_items();
+        self.map.clear_items(ui);
         ui.request(crate::client::ClientRequest::NavMapShows(
             self.current_system,
         ));
@@ -1813,7 +1813,7 @@ impl NeuroNetNavMap {
             6 => self.set_filter_mode(ui, self.filter_mode_before_info_card),
             _ => {}
         }
-        self.map.clear_items();
+        self.map.clear_items(ui);
         self.system_items_pending = false;
         if let Some(universe) = self.input.universe.clone() {
             let player = self.input.player_system;
@@ -3590,9 +3590,10 @@ impl Widget for NeuroNetNavMap {
         }
         base::destroy(ui, id, &mut self.control);
     }
-    /// The destructors: `Event::Handler`'s (the briefing's event) and
-    /// `WinControl`'s.
+    /// The destructors: the map's items' (their labels' font pages),
+    /// `Event::Handler`'s (the briefing's event) and `WinControl`'s.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        self.map.clear_items(ui);
         if self.input.briefing {
             ui.services.unregister_event(id, 0xf);
         }
@@ -4678,6 +4679,35 @@ mod tests {
         for _ in 0..frames {
             ui.update_all(1.0 / 30.0);
         }
+    }
+
+    /// `~FNavMapItem`: an item's label gives its font pages back when the
+    /// map changes its view and when the window goes.
+    #[test]
+    fn the_items_labels_give_their_font_pages_back() {
+        use crate::test_fonts::{free_pages, paged_text};
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, switch_input());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        run(&mut ui, 1);
+        let label = paged_text(&mut ui);
+        nav_mut(&mut ui, id).map.items[0].label = Some(label);
+        assert_eq!(free_pages(&ui), 0);
+        let universe = nav(&ui, id).c.universe_button;
+        click(&mut ui, id, universe);
+        run(&mut ui, 13);
+        assert_eq!(nav(&ui, id).view_mode, 0);
+        assert_eq!(free_pages(&ui), 1, "the system view's label");
+
+        let labels = [paged_text(&mut ui), paged_text(&mut ui)];
+        let free = free_pages(&ui);
+        for (item, label) in nav_mut(&mut ui, id).map.items.iter_mut().zip(labels) {
+            item.label = Some(label);
+        }
+        let _ = ui.send_broadcast(id, 0xef02, 0, 0);
+        assert!(!ui.contains(id));
+        assert_eq!(free_pages(&ui), free + 2, "the window's");
     }
 
     /// The universe button fades the system's texts out over 0.4 s, then
