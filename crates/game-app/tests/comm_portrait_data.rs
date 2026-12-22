@@ -173,3 +173,62 @@ fn a_costume_s_neuralnet_hangs_on_the_portrait_s_head() {
     let gap = ((at.x - on.x).powi(2) + (at.y - on.y).powi(2) + (at.z - on.z).powi(2)).sqrt();
     assert!(gap < 1.0, "the neuralnet near the head's hardpoint: {gap}");
 }
+
+/// `FEngineCharacterCache::DeleteAll`, which `~HUD_Receiver` calls each time
+/// the HUD goes: the body with its bones, its accessory's instance and its
+/// playbacks are gone from the engine, and nothing is left to pile up when
+/// the next flight makes the same body again.
+#[test]
+fn the_talking_heads_leave_nothing_behind_when_the_hud_goes() {
+    let Some((mut data, mut engine)) = setup() else {
+        return;
+    };
+    let id = nickname_id;
+    // No accessory of the game's data names a material library; this one
+    // does, for the holder's second half.
+    data.costumes
+        .accessories
+        .get_mut(&id(b"prop_neuralnet_B"))
+        .expect("the neuralnet")
+        .materials = vec![b"fx\\envmapbasic.mat".to_vec()];
+    let costume = CommCostume {
+        parts: [
+            id(b"sh_female2_head_gen"),
+            id(b"pl_female2_journeyman_body"),
+            id(b"benchmark_female_hand_left"),
+            id(b"benchmark_female_hand_right"),
+        ],
+        accessories: vec![id(b"prop_neuralnet_B")],
+    };
+    let instances = |engine: &Engine<RecordingBackend>| engine.scene().borrow().instances().count();
+    let mut portraits = PortraitBodies::default();
+    portraits
+        .character_info
+        .load(&data.costumes.animation_names, &mut engine);
+    let before = instances(&engine);
+    for flight in 1..=3 {
+        let made = make_portrait_body(&mut engine, &data, &costume).expect("the body");
+        let body = made.body;
+        assert!(made.accessories[0].instance.is_some());
+        let material = made.accessories[0].material.expect("its material");
+        portraits.bodies.push(made);
+        animate_portrait_body(
+            &mut engine,
+            &mut portraits,
+            body,
+            &[b"SC_FMBODY_CHRB_IDLE_SMALL_000LV_XA_05".to_vec()],
+        );
+        assert!(portraits.bodies[0].anims[0].is_some(), "the idle loops");
+        assert!(instances(&engine) > before);
+        portraits.delete_all(&mut engine);
+        assert!(portraits.bodies.is_empty());
+        assert!(portraits.character_info.is_loaded(), "the animations stay");
+        assert_eq!(InstanceEngine::character_root(&engine, body), None);
+        assert_eq!(instances(&engine), before, "flight {flight}");
+        assert_eq!(
+            engine.instances().release_material_entry(material),
+            -1,
+            "the accessory's material is given back"
+        );
+    }
+}
