@@ -561,6 +561,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         request,
         Box::new(move || started.elapsed().as_secs_f64()),
     );
+    cx.core.set_thread_rand(thread_rand);
     cx.core.loading_screen = loading;
     cx.core.hud_ini = hud_ini;
     cx.core.data_path.clone_from(&config.data_path);

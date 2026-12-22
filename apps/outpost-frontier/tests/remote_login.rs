@@ -21,6 +21,7 @@ use game_app::boot_interface;
 use game_app::client::{ClientContext, ClientRequest, client_states};
 use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
+use game_app::hud::receiver::HudReceiver;
 use game_app::hud::target::HudTarget;
 use game_app::hud_events::{USER_CHAT, USER_PAUSE, dispatch};
 use game_app::intro::char_create::PageCharacterCreate;
@@ -485,6 +486,22 @@ impl Game<'_, '_> {
             let most = if id == player { 100.0 } else { 1000.0 };
             assert!(apart < most, "ship {id}: {c:?} and {s:?}, {apart} m apart");
         }
+        drop(remote);
+        self.one_random_state();
+    }
+
+    /// The client's generators draw from the thread's one state on a remote
+    /// server too (D1421): a draw of one moves them all.
+    fn one_random_state(&mut self) {
+        let receiver = self.find::<HudReceiver>().expect("the comm window");
+        let core = &mut self.cx.core;
+        let _ = core.location_parts.rand.rand();
+        let state = core.location_parts.rand.clone();
+        let objects = &core.link.as_ref().unwrap().receiver.objects;
+        assert_eq!(objects.rand, state);
+        assert_eq!(*core.session.as_mut().unwrap().world().rng(), state);
+        let ui = self.ui();
+        assert_eq!(ui.widget::<HudReceiver>(receiver).unwrap().rand, state);
     }
 
     /// A line in the chat, which comes back from the server with the

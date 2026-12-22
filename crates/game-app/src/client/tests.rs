@@ -298,6 +298,36 @@ fn start_up_enters_the_intro_and_logs_in() {
     assert_eq!(calls[4], "character info");
 }
 
+/// The client's generators draw from the thread's one CRT state (D1421):
+/// the start-up's `srand` before a server runs, and in single player the
+/// server's after its start. A new receiver's objects do too, the one of a
+/// remote server among them.
+#[test]
+fn every_generator_draws_from_the_threads_state() {
+    use neuron_core::rng::CrtRand;
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        cx.core.set_thread_rand(CrtRand::with_seed(5));
+        let mut expected = CrtRand::with_seed(5);
+        let shared = cx.core.panel_inputs.borrow().rand.clone();
+        let mut map = CrtRand::default();
+        map.link(&shared);
+        let mut remote = cx.core.new_receiver();
+        let session = cx.core.session.as_deref_mut().expect("the server");
+        let objects = &mut cx.core.link.as_mut().expect("a link").receiver.objects;
+        let drawn = [
+            session.world().rng().rand(),
+            cx.core.location_parts.rand.rand(),
+            objects.rand.rand(),
+            map.rand(),
+            remote.objects.rand.rand(),
+            session.world().rng().rand(),
+        ];
+        assert_eq!(drawn, std::array::from_fn(|_| expected.rand()));
+    });
+}
+
 /// The single-player login asks the server for the applied
 /// `DIFFICULTY_SCALE` (`LoginToServer`'s `GetPerfOptionSlot(6)`): a new
 /// install's seed sets it to `optlist.ini`'s row default 2 times 0.5 (the
