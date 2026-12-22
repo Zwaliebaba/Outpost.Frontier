@@ -3026,6 +3026,9 @@ where
                 }
             });
         }
+        // `GetClientSoundListenerObject()`: the active camera, where the
+        // last frame left it; the solars around it are updated.
+        link.receiver.objects.listener = app.cameras.active_camera().map(|c| c.camera.world_pos);
         // The ships in an atmosphere (`FClientShipGameobj::update`).
         atmosphere_burns(app, link, world, &mut weapons);
         // The objects' fuses burn (`FClientEquippedObj::update`'s last

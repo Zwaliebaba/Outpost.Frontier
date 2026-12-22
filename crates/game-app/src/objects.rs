@@ -26,6 +26,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use game_sim::data::spatial::{self, BspPartition};
+use game_sim::data::zone::query::Sphere;
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::scene::InstanceId;
@@ -527,13 +529,90 @@ pub struct SpatialEntry {
     pub radius: f32,
 }
 
+/// The solars' spatial partition (`NewSpatial("BSP")`): its entries in
+/// the order they were added, and the tree, whose handles are the keys
+/// plus one and whose fill answers in the reference's order.
+#[derive(Clone, Debug, Default)]
+struct ClientPartition {
+    entries: Vec<SpatialEntry>,
+    tree: BspPartition,
+}
+
+impl ClientPartition {
+    fn handle(key: GameobjKey) -> u32 {
+        u32::try_from(key.0 + 1).unwrap_or(0)
+    }
+
+    fn tree_entry(entry: &SpatialEntry) -> spatial::SpatialEntry {
+        spatial::SpatialEntry {
+            object: Self::handle(entry.key),
+            position: entry.position,
+            radius: entry.radius,
+        }
+    }
+
+    /// `AddObject` (+0x10).
+    fn add(&mut self, entry: SpatialEntry) {
+        self.tree.add(Self::tree_entry(&entry));
+        self.entries.push(entry);
+    }
+
+    /// `AddArray` (+0x14).
+    fn add_array(&mut self, entries: Vec<SpatialEntry>) {
+        let tree: Vec<_> = entries.iter().map(Self::tree_entry).collect();
+        self.tree.add_array(&tree);
+        self.entries.extend(entries);
+    }
+
+    /// `RemoveObject` (+0x0c); nothing for an object it does not hold.
+    fn remove(&mut self, key: GameobjKey) {
+        if let Some(at) = self.entries.iter().position(|e| e.key == key) {
+            self.entries.remove(at);
+            self.tree.remove(Self::handle(key));
+        }
+    }
+
+    /// `SpatialFill` with a sphere: the objects whose spheres it overlaps,
+    /// in the tree's order.
+    fn fill(&self, center: Vector, radius: f32) -> impl Iterator<Item = GameobjKey> + use<> {
+        let mut found = spatial::QueryResult::default();
+        self.tree
+            .query_sphere(&Sphere { center, radius }, &mut found);
+        found
+            .items
+            .into_iter()
+            .filter_map(|item| item.checked_sub(1).map(|k| GameobjKey(u64::from(k))))
+    }
+}
+
+/// The buckets `ClientObjDb_UpdateAll` walks before the solars.
+const UPDATED_FIRST: [ClientObjectKind; 5] = [
+    ClientObjectKind::Ship,
+    ClientObjectKind::Beam,
+    ClientObjectKind::Guided,
+    ClientObjectKind::Mine,
+    ClientObjectKind::CounterMeasure,
+];
+
+/// The buckets it walks after them (10, then 7, 8, 9).
+const UPDATED_LAST: [ClientObjectKind; 4] = [
+    ClientObjectKind::Object,
+    ClientObjectKind::Loot,
+    ClientObjectKind::Asteroid,
+    ClientObjectKind::DynamicAsteroid,
+];
+
 /// `ClientObjDb` (`FIObjDB` and the large-solar vector).
 #[derive(Clone, Debug, Default)]
 pub struct ClientObjects {
     buckets: [Vec<(GameobjKey, ClientObject)>; 10],
     next_key: u64,
     large_solars: Vec<GameobjKey>,
-    spatial: Option<Vec<SpatialEntry>>,
+    spatial: Option<ClientPartition>,
+    /// The position of `GetClientSoundListenerObject()`, the camera the
+    /// frame's updates fill the partition around ([`ClientObjects::
+    /// update_order`]); none before a camera is installed.
+    pub listener: Option<Vector>,
     /// `PhySys::AnyActive()`: a system is entered, so creates are taken
     /// (`StarSysEnter` makes it true, leaving the system false).
     pub physics_active: bool,
@@ -692,7 +771,7 @@ impl ClientObjects {
                 if let Some(spatial) = self.spatial.as_mut()
                     && p.type_bits.unwrap_or(0) & TYPE_SPATIAL != 0
                 {
-                    spatial.push(SpatialEntry {
+                    spatial.add(SpatialEntry {
                         key,
                         position: p.position,
                         radius: p.radius,
@@ -718,7 +797,7 @@ impl ClientObjects {
                 self.large_solars.remove(at);
             }
             if let Some(spatial) = self.spatial.as_mut() {
-                spatial.retain(|e| e.key != key);
+                spatial.remove(key);
             }
         }
         // The watch list's watcher lets go of the object; its entry leaves
@@ -944,7 +1023,7 @@ impl ClientObjects {
     /// The spatial partition's entries; `None` while there is none.
     #[must_use]
     pub fn spatial(&self) -> Option<&[SpatialEntry]> {
-        self.spatial.as_deref()
+        self.spatial.as_ref().map(|p| p.entries.as_slice())
     }
 
     /// `ClientObjDb_FreeSpatial` (`StarSysLoadIni`'s entry).
@@ -958,7 +1037,7 @@ impl ClientObjects {
     /// order.
     pub fn rebuild_spatial(&mut self, view: &dyn ObjectView) {
         if let Some(spatial) = self.spatial.as_mut() {
-            spatial.clear();
+            *spatial = ClientPartition::default();
         }
         if self.solar_count() == 0 {
             return;
@@ -974,7 +1053,33 @@ impl ClientObjects {
                 })
             })
             .collect::<Vec<_>>();
-        self.spatial.get_or_insert_with(Vec::new).extend(entries);
+        self.spatial
+            .get_or_insert_with(ClientPartition::default)
+            .add_array(entries);
+    }
+
+    /// The order `ClientObjDb_UpdateAll` (`client_objdb.cpp:489`) updates
+    /// the objects in: buckets 1, 3, 4, 5 and 6 in link order, the solars,
+    /// then buckets 10, 7, 8 and 9. The solars are updated only while the
+    /// partition is up: those it finds within [`SPATIAL_UPDATE_RADIUS`] of
+    /// the listener's camera in its own order, the large ones left out,
+    /// then every large solar. Without a camera, which the reference does
+    /// not test, all the partition's solars go in the order they were
+    /// added.
+    #[must_use]
+    pub fn update_order(&self) -> Vec<GameobjKey> {
+        let link = |kind: ClientObjectKind| self.bucket(kind).map(|(k, _)| k);
+        let mut order: Vec<GameobjKey> = UPDATED_FIRST.into_iter().flat_map(link).collect();
+        if let Some(spatial) = &self.spatial {
+            let near: Vec<GameobjKey> = match self.listener {
+                Some(at) => spatial.fill(at, SPATIAL_UPDATE_RADIUS).collect(),
+                None => spatial.entries.iter().map(|e| e.key).collect(),
+            };
+            order.extend(near.into_iter().filter(|&k| !self.is_large_solar(k)));
+            order.extend(&self.large_solars);
+        }
+        order.extend(UPDATED_LAST.into_iter().flat_map(link));
+        order
     }
 
     /// `ClientObjDb_ClearExcept(keep)`: every object not in `keep` removed,
@@ -1108,6 +1213,40 @@ mod tests {
             db.solar_world_pos_by_index(&view, 0).map(|p| p.x),
             Some(0.0)
         );
+    }
+
+    /// `ClientObjDb_UpdateAll`: the solars after the ships and before the
+    /// loot, only while there is a partition, near the camera only, in the
+    /// partition's order, the large ones last.
+    #[test]
+    fn the_solars_are_updated_in_the_partitions_order_near_the_camera() {
+        let view = Poses(vec![
+            (1, pose(0.0, 300.0, 1, -1)),
+            (2, pose(100.0, 50.0, 0x80, -1)),
+            (3, pose(200.0, 50.0, 0x80, -1)),
+            (4, pose(300.0, 50.0, 0x80, -1)),
+            (5, pose(10_060.0, 50.0, 0x80, -1)),
+            (6, pose(10_040.0, 50.0, 0x80, -1)),
+            (7, pose(90_000.0, 300.0, 1, -1)),
+        ]);
+        let mut db = ClientObjects::default();
+        let loot = db.register(object(20, ClientObjectKind::Loot), &view);
+        let ship = db.register(object(21, ClientObjectKind::Ship), &view);
+        let s: Vec<_> = (1..=7)
+            .map(|id| db.register(object(id, ClientObjectKind::Solar), &view))
+            .collect();
+        assert_eq!(db.update_order(), [ship, loot], "no partition");
+        db.rebuild_spatial(&view);
+        let all = [ship, s[1], s[2], s[3], s[4], s[5], s[0], s[6], loot];
+        assert_eq!(db.update_order(), all, "no camera");
+        db.listener = Some(Vector::ZERO);
+        let near = [ship, s[1], s[2], s[3], s[5], s[0], s[6], loot];
+        assert_eq!(db.update_order(), near, "the fifth is out of reach");
+        // A removed solar's place goes to the partition's last.
+        db.unregister(s[6]);
+        db.unregister(s[1]);
+        let after = [ship, s[5], s[2], s[3], s[0], loot];
+        assert_eq!(db.update_order(), after);
     }
 
     #[test]
