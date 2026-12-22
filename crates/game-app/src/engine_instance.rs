@@ -249,7 +249,8 @@ pub trait InstanceEngine {
     /// `IDeformable::DestroyHandle` (slot 10): the body's playback stopped.
     fn stop_character_motion(&mut self, _body: DeformableId, _handle: u32) {}
     /// `FCharacterObject::Update`'s walk of the body by `dt` seconds
-    /// ([`neuron_client::engine::Engine::walk_character`]); whether it walked. whether it walked.
+    /// ([`neuron_client::engine::Engine::walk_character`]); whether the
+    /// body was there to walk.
     fn walk_character(&mut self, _body: DeformableId, _dt: f32) -> bool {
         false
     }
