@@ -225,6 +225,64 @@ impl World {
         Some((radius, transform_xform(&xform, local)))
     }
 
+    /// `CArchGroup::GetRadius` and `GetCenterOfMass`: a live collision
+    /// group's sphere (computed once, kept in its root instance's space):
+    /// radius and world centre.
+    pub fn group_bounding_sphere(
+        &mut self,
+        h: ObjHandle,
+        id: crate::equip::SubObjId,
+    ) -> Option<(f32, Vector)> {
+        let groups = &self.objects.get(h)?.equipped.as_deref()?.arch_groups;
+        let g = groups.iter().find(|g| g.id == id)?;
+        if g.state == super::damage::GroupState::Destroyed {
+            return None;
+        }
+        let root = g.root_instance?;
+        let (radius, local) = match g.bounds {
+            Some(c) => c,
+            None => {
+                let c = self.compute_group_bounding_sphere(h, id, root);
+                let groups = self
+                    .objects
+                    .get_mut(h)
+                    .and_then(|o| o.equipped.as_deref_mut())
+                    .map(|eq| &mut eq.arch_groups);
+                if let Some(g) = groups.and_then(|g| g.iter_mut().find(|g| g.id == id)) {
+                    g.bounds = Some(c);
+                }
+                c
+            }
+        };
+        let xform = self.scene.instance_transform(Some(root));
+        Some((radius, transform_xform(&xform, local)))
+    }
+
+    /// `CArchGroup::GetBoundingSphere` (`common_carchgroup.cpp:337-485`):
+    /// the box and radius of [`explosion_dmg_sphere`] around the root
+    /// instance's own sphere and those of the instances below it that belong
+    /// to this group; another group's parts and mounted items are left out.
+    /// Radius and the centre in the root instance's space.
+    fn compute_group_bounding_sphere(
+        &mut self,
+        h: ObjHandle,
+        id: crate::equip::SubObjId,
+        root: InstanceId,
+    ) -> (f32, Vector) {
+        let mut spheres = Vec::new();
+        for i in self.instance_tree(Some(root)) {
+            if i != root && self.inst_to_sub_obj_id(h, Some(i)) != id {
+                continue;
+            }
+            let (radius, local) = self.scene.instance_extent(Some(i), 1);
+            let t = self.scene.instance_transform(Some(i));
+            spheres.push((radius, transform_xform(&t, local)));
+        }
+        let xform = self.scene.instance_transform(Some(root));
+        let (radius, center) = explosion_dmg_sphere(spheres[0], &spheres[1..]);
+        (radius, inverse_transform(&xform, center))
+    }
+
     /// `CEqObj::compute_explosion_dmg_bounding_sphere`: radius and the
     /// centre in the object's space.
     fn compute_explosion_dmg_bounding_sphere(&mut self, h: ObjHandle) -> Option<(f32, Vector)> {
