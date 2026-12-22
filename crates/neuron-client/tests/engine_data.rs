@@ -2811,7 +2811,7 @@ fn a_rooms_character_draws_in_the_layer_walk() {
     engine
         .load_archive(b"FX\\efx.txm")
         .expect("the shadow's texture");
-    let bone = engine.character_root(body).expect("the first bone");
+    let bone = engine.deformable_root(body).expect("the first bone");
     let shaded = frame(
         &mut engine,
         neuron_client::engine::RoomScene {
