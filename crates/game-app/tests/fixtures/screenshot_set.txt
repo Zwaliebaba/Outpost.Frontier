@@ -99,8 +99,8 @@ nebula-pocket-later port-neb3 neb3 nebula-edge-later judged
 planet-ring   port-rg1   rg1   nebula-edge        judged
 planet-ring-later port-rg1 rg1 nebula-edge-later  judged
 # The same in that ring: its dust. The later shot is judged since the same run (0.438 %); the first
-# was at 0.573 %, over the limit.
-ring-dust     port-rg2   rg2   nebula-edge        D1730
+# since run 51055555925 (0.344 %), with the HUD steady (#974).
+ring-dust     port-rg2   rg2   nebula-edge        judged
 ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. Reported first, under the scene scripts' row.

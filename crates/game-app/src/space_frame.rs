@@ -27,12 +27,14 @@
 //! [`crate::player_behavior::PlayerFlight::update_mouse_flight`], the
 //! camera's update and draw) is the frame's caller's.
 
-use game_sim::equip::SubObjId;
+use game_sim::equip::{EquipEvent, SubObjId};
 use game_sim::object::world::{Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use game_sim::protocol::common::{CommonMessage, GoTradeLane, StopTradeLane};
-use game_sim::protocol::to_server::{MunCollision, ObjCollision, RequestCancel, RequestEvent};
+use game_sim::protocol::to_server::{
+    JumpInComplete, LaunchComplete, MunCollision, ObjCollision, RequestCancel, RequestEvent,
+};
 use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::math::Vector;
 
@@ -79,19 +81,50 @@ fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) 
     }
 }
 
-/// The requests the local player's own objects' behaviour ticks make of the
-/// server (`Ship::slot_5c`, `slot_60`, `go_tradelane`, `stop_tradelane`),
-/// kept for [`server_messages`] (PT39): in single player the server skips
+/// What the local player's own objects' updates send the server: the
+/// behaviour ticks' requests ([`server_messages`], PT39) and the end of a
+/// launch or a jump-in. In single player the server skips
 /// the player's ship's update (game-logic's `ship::object_update`), so
 /// the client's update is the only one that runs its behaviour.
 #[derive(Default)]
 struct PlayerRequests {
-    requests: Vec<ServerRequest>,
+    messages: Vec<ToServer>,
 }
 
 impl ServerHooks for PlayerRequests {
-    fn server_requests(&mut self, _world: &mut World, requests: Vec<ServerRequest>) {
-        self.requests.extend(requests);
+    fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
+        self.messages.extend(server_messages(world, &requests));
+    }
+
+    /// The server's equipment wrappers listen to the shared ship's items
+    /// (`SrvTractor::notify` takes the arm's loot into the hold).
+    fn equip_event(&mut self, world: &mut World, h: ObjHandle, equip: SubObjId, event: EquipEvent) {
+        if world.config().single_player {
+            world.leave_equip_event(h, equip, event);
+        }
+    }
+
+    /// `slot_70` (`client_gameobj.cpp:4064-4070`): the launch is over, with
+    /// the base's id.
+    fn launch_complete(&mut self, world: &mut World, object: ObjHandle, base: u32) {
+        let ship = world.get(object).map_or(0, |o| o.simple.id);
+        let complete = LaunchComplete {
+            field_00: base,
+            field_04: ship,
+        };
+        self.messages
+            .push(ToServer::Client(ClientMessage::LaunchComplete(complete)));
+    }
+
+    /// `slot_74` (`:4072-4078`): the ship arrived in `system`.
+    fn jump_in_complete(&mut self, world: &mut World, object: ObjHandle, system: u32) {
+        let ship = world.get(object).map_or(0, |o| o.simple.id);
+        let complete = JumpInComplete {
+            field_00: system,
+            field_04: ship,
+        };
+        self.messages
+            .push(ToServer::Client(ClientMessage::JumpInComplete(complete)));
     }
 }
 
@@ -204,12 +237,13 @@ pub fn update_all(
             }
         }
     }
-    server_messages(world, &hooks.requests)
+    hooks.messages
 }
 
 /// The simulation half of `UpdateSpaceState` in single player: the object
-/// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
-/// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
+/// updates, `AnimDB::Update`, `PhySys::Update` of the active system (whose
+/// phantoms' listeners hear inside it what enters and leaves them,
+/// [`World::client_phantom_events`]), `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
 /// order. What the player's objects send the local server is returned:
 /// the behaviour ticks' requests ([`update_all`]), then the collision
 /// reports.
@@ -224,6 +258,7 @@ pub fn simulate(
     let mut out = update_all(world, objects, player, dt);
     world.update_anim(dt);
     world.step_physics(system, dt);
+    world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
         process_collisions(world, system, hits)
@@ -496,7 +531,7 @@ mod tests {
             },
         ];
         hooks.server_requests(&mut world, requests);
-        let out = server_messages(&world, &hooks.requests);
+        let out = hooks.messages;
         assert_eq!(
             out,
             vec![

@@ -893,7 +893,9 @@ pub fn step_systems(cx: &mut Cx<'_>, dt: f32) {
     }
 }
 
-/// `Server_PhysicsUpdate`: [`step_systems`], then each ship of the
+/// `Server_PhysicsUpdate`: in single player first what the equipment of
+/// the player's objects told its listeners in the client's update of them
+/// ([`World::take_left_equip_events`]). Then [`step_systems`], then each ship of the
 /// dying-ship list that still exists is announced (`Msg0x25` with its
 /// system, id and death-sequence object, which the update zeroed when it
 /// queued the ship), and the list is emptied. The server phantoms' events
@@ -906,6 +908,9 @@ pub fn step_systems(cx: &mut Cx<'_>, dt: f32) {
 /// `ServerHooks::mine_explosion`, an item's notices through
 /// `equip_event`), and the log is the tests' and the scenario driver's.
 pub fn physics_update(cx: &mut Cx<'_>, dt: f32) {
+    for (object, equip, event) in cx.world.take_left_equip_events() {
+        crate::equip_fire::equip_event(cx, object, equip, event);
+    }
     step_systems(cx, dt);
     crate::api::phantom::pump_events(cx);
     let dying = std::mem::take(&mut cx.logic.server_world.dying_ships);
@@ -942,12 +947,20 @@ pub fn physics_update(cx: &mut Cx<'_>, dt: f32) {
 /// ship's leaving ([`World::object_left_event`]); the lookup cache is not
 /// ported (record 0007 point 4).
 pub fn remove_ship(cx: &mut Cx<'_>, ship: ObjHandle) -> Option<CreateParms> {
-    crate::replication::ship_removed(cx, ship);
-    if let Some((system, id)) = cx
+    let system = cx.world.get(ship)?.physical.system;
+    remove_ship_from(cx, system, ship)
+}
+
+/// [`remove_ship`] of the star system `system`, the server's own system of
+/// the ship: in single player the client has already moved a jumping
+/// player's ship, which both share, to the destination.
+pub fn remove_ship_from(cx: &mut Cx<'_>, system: u32, ship: ObjHandle) -> Option<CreateParms> {
+    crate::replication::ship_removed(cx, system, ship);
+    if let Some(id) = cx
         .world
         .get(ship)
         .filter(|_| !cx.world.in_transit(ship))
-        .map(|o| (o.physical.system, o.simple.id))
+        .map(|o| o.simple.id)
     {
         cx.world.object_left_event(system, id, Some(ship));
     }

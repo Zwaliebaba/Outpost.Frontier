@@ -140,6 +140,9 @@ impl Session for LocalSession {
         if !requests.is_empty() {
             game_logic::dock::server_requests(&mut self.host.cx(), requests);
         }
+        for (system, event) in self.host.world.take_left_phantom_events() {
+            game_logic::munitions::phantom_event(&mut self.host.cx(), system, &event);
+        }
     }
 
     fn set_single_precision(&mut self, single: bool) {
