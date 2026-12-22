@@ -2476,6 +2476,9 @@ struct ProbeOut {
     rocks: Vec<String>,
     /// The comms the server sent (`SendServerSendComm`'s call records).
     comms: Vec<String>,
+    /// The items the server took from the hold (`SendServerSetRemoveItem`'s
+    /// call records).
+    removed: Vec<String>,
     /// The most dynamic asteroids out of play at once in a mining run.
     rocks_down: usize,
     /// The bullets in the world after each frame.
@@ -2589,6 +2592,7 @@ fn fly_probe_with(
             loot: Vec::new(),
             rocks: Vec::new(),
             comms: Vec::new(),
+            removed: Vec::new(),
             rocks_down: 0,
             bullets: BulletCount::default(),
             autosave: String::new(),
@@ -3142,6 +3146,7 @@ fn fly_probe_with(
     };
     let loot = calls("SendServerCreateLoot");
     let comms = calls("SendServerSendComm");
+    let removed = calls("SendServerSetRemoveItem");
     let rocks = cx.core.oracle.as_ref().map_or_else(Vec::new, |run| {
         let lines = run.effects.iter();
         lines
@@ -3164,6 +3169,7 @@ fn fly_probe_with(
         loot,
         rocks,
         comms,
+        removed,
         rocks_down,
         bullets,
         autosave,
@@ -4307,7 +4313,7 @@ fn the_player_scans_cosmo_and_shoots_him_down_in_mission_2() {
 /// Mission 6's `pjh_dexboy` (`Cnd_ProjHitShipToLbl = dexboys, 2, Player`):
 /// whether it fires before the scene fails, eight seconds in.
 fn hit_dexters_friend(name: &str, gun: &str, shots: &str) {
-    // `winner` (`Cnd_SpaceEnter`) moves the player there itself.
+    // Where `winner`'s autosave leaves the player.
     let start = MissionStart::Space {
         system: "ve05",
         pos: [-11231, 0, -11180],
@@ -4339,6 +4345,181 @@ fn the_players_missiles_count_in_mission_6() {
     let shots = "cursor 512 384\nwait 5\n".to_owned()
         + &"command USER_LAUNCH_MISSILES\nwait 70\n".repeat(3);
     hit_dexters_friend("m01-held-dexboy-missiles", "missile01_mark01", &shots);
+}
+
+/// Loads [`mission_user`]'s save, with `edit` made to it, into space, runs
+/// `script` there and holds the throttle-up key from frame `at` on; `None`
+/// without the game's data.
+fn fly_scene(
+    name: &str,
+    mission: (u32, u32),
+    start: &MissionStart,
+    triggers: &[&str],
+    edit: (&str, &str),
+    script: &str,
+    at: u32,
+) -> Option<ProbeOut> {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return None;
+    }
+    let made = mission_user(&dir, mission, start, triggers);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = String::from_utf8_lossy(&fs::read(&save).expect("the save")).into_owned();
+    assert!(text.contains(edit.0), "{text}");
+    fs::write(&save, text.replacen(edit.0, edit.1, 1)).expect("the save");
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\n\
+         wait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 2 900\n\
+         {script}quit\n"
+    );
+    let out = fly_probe_with(
+        name,
+        &script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|f, _| {
+            if f == at {
+                vec![ProbeInput::Key(0x43, true)]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Some(out)
+}
+
+/// `Act_DockRequest` (Mission 12): near the lair in ep02 the mission asks
+/// for the dock, the only way into an airlock, and the player who flies on
+/// comes out in the core, where the mission goes on.
+#[test]
+fn the_player_flies_into_the_lair_in_mission_12() {
+    // 900 m above `ep02_lair_enter`, nose down.
+    let start = MissionStart::Space {
+        system: "ep02",
+        pos: [-1373, 1000, -1237],
+        rotate: [-90, 0, 0],
+    };
+    let triggers = ["initiate_airlock_sequence", "jumped_to_core"];
+    let script = "wait 700\n";
+    let run = fly_scene(
+        "m01-lair",
+        (37, 12),
+        &start,
+        &triggers,
+        ("", ""),
+        script,
+        250,
+    );
+    let Some(out) = run else { return };
+    let order = [triggers[0], triggers[1], "in_the_core"].map(|t| fired(&out.mission, t));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {:#?}",
+        out.mission
+    );
+}
+
+/// The power cell of Mission 12's core: near it the mission makes it
+/// (`Act_SpawnLoot`), the player tractors it in, which opens the way out
+/// (`Act_DockRequest`), and flies through it back to ep02.
+#[test]
+fn the_power_cell_opens_the_way_out_in_mission_12() {
+    // Before `ep02c_core_exit`, the cell within the tractor's reach.
+    let start = MissionStart::Space {
+        system: "ep02c",
+        pos: [0, 0, -1150],
+        rotate: [0, 0, 0],
+    };
+    let triggers = ["setNNObj_tractor_in_the_powercell", "got_powercell"];
+    let script = "wait 200\ncommand USER_COLLECT_LOOT\nwait 600\n";
+    let run = fly_scene(
+        "m01-core",
+        (37, 12),
+        &start,
+        &triggers,
+        ("", ""),
+        script,
+        600,
+    );
+    let Some(out) = run else { return };
+    let order = [
+        triggers[0],
+        triggers[1],
+        "clear_objective_ep02",
+        "jumped_to_escape",
+    ]
+    .map(|t| fired(&out.mission, t));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {:#?}",
+        out.mission
+    );
+}
+
+/// `Act_RemoveCargo` at the end of Mission 12: as the player leaves ep01's
+/// space for the planet, the power cell leaves the hold.
+#[test]
+fn the_power_cell_leaves_the_hold_after_mission_12() {
+    let start = MissionStart::Space {
+        system: "ep01",
+        pos: [3000, 0, -1800],
+        rotate: [0, 0, 0],
+    };
+    let done = "end_mission_in_space";
+    let battery = "cargo = ge_s_battery_01,";
+    let held = format!("cargo = lair_power_cell, 1\n{battery}");
+    let script =
+        "wait 100\nselect ep01_dock_ring_1\nwait 5\ncommand USER_MANEUVER_DOCK\nwait 1500\n";
+    let edit = (battery, held.as_str());
+    let run = fly_scene("m01-cell", (37, 12), &start, &[done], edit, script, 0);
+    let Some(out) = run else { return };
+    assert!(fired(&out.mission, done).is_some(), "{:#?}", out.mission);
+    assert_eq!(out.removed.len(), 1, "{:?}", out.removed);
+}
+
+/// `Act_StaticCam`, `Act_CallSceneScript` and `Act_RevertCam` (Mission 1B,
+/// the pirates' base blowing up): the scene has the camera for 18 s, then
+/// the player gets it back.
+#[test]
+fn the_base_scene_of_mission_1b_returns_the_camera() {
+    use game_app::space_camera::SpaceCameraMode as Mode;
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [57000, 100, -52000],
+        rotate: [0, 0, 0],
+    };
+    let mission = ("Mission = Mission_01", "Mission = Mission_01b");
+    let camera = |script| {
+        let triggers = ["tm_destroy_cam", "tm_restore_pov"];
+        let run = fly_scene(
+            "m01-base-scene",
+            (4, 1),
+            &start,
+            &triggers,
+            mission,
+            script,
+            0,
+        );
+        run.map(|out| out.camera.0)
+    };
+    let Some(scene) = camera("wait 300\n") else {
+        return;
+    };
+    assert!(
+        matches!(scene, Some(Mode::Static | Mode::Script)),
+        "{scene:?}"
+    );
+    let after = camera("wait 700\n").expect("the data");
+    assert!(
+        matches!(after, Some(Mode::FirstPerson | Mode::ThirdPerson)),
+        "{after:?}"
+    );
 }
 
 /// The hail run's name.
