@@ -1188,6 +1188,8 @@ fn load_ship_model(
         scripts: ScriptSet::default(),
         entries,
         ambient_source: None,
+        loadout: EquipVisuals::default(),
+        loadout_loads: Vec::new(),
     }
 }
 
