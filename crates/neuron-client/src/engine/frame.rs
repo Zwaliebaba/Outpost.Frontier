@@ -1376,6 +1376,8 @@ impl<B: Backend + 'static> Engine<B> {
             report.effects += draw.drawn;
         }
         let render = Rc::clone(&self.render);
+        // The meshes dropped inside the last frame's interface draw.
+        super::instances::release_retired(&self.material_cache);
         let mut side = render.borrow_mut();
         // The full-screen picture a state asked for (`Image::Draw`: the
         // intro menu's logo after `DrawClientLocation`).
