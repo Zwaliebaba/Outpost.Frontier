@@ -564,6 +564,11 @@ pub struct ModelLighting {
     /// The nebula's fog over the object (`FogApplyColorAndRange`); `None`
     /// draws without fog (`Win3DDisable(fog)`).
     pub fog: Option<ModelFog>,
+    /// `EngineLightApplyList` with the `LIGHTING` option off, which turns
+    /// the `LIGHTING` state off as well (nothing turns it on again but the
+    /// draws that set it themselves). `StarSysApplyObjectLighting` never
+    /// does.
+    pub unlit: bool,
 }
 
 /// `FogApplyColorAndRange(rgb, start, end)` on a device without W-fog
