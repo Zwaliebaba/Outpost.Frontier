@@ -18,6 +18,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use game_logic::api::ai;
 use game_logic::api::space_obj::{self, ShipInfo};
 use game_logic::events::ControllerMessage;
 use game_logic::server::{ClientSink, ControllerKind, CreateParams, Cx, Logic};
@@ -1226,5 +1227,68 @@ fn a_players_lane_requests_are_not_noted() {
             .map(|n| n.slot)
             .collect();
         assert_eq!(slots, expected, "owner {owner}");
+    }
+}
+
+/// A directive the server cancels on a ship in a lane ends its lane dock,
+/// whose `slot_60(2, ring)` runs inside the call: the bus hears the release
+/// and the clients the ring's `ACTIVATEOBJECT` before `pub::AI` returns
+/// (o1d f2893: ahead of `tlx_T1orders`' next actions). A player's ship
+/// cancels through its client, so its cancel waits for the server's tick.
+#[test]
+fn a_cancelled_directive_releases_the_lane_inside_the_call() {
+    for owner in [0, 1] {
+        let sink = Shared::default();
+        let Some((mut world, mut logic)) = setup("a cancelled lane", &sink) else {
+            return;
+        };
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        let controller = he01_with_players(&mut cx);
+        let ring_id = id(&cx, ring(&cx, 16));
+        let npc = fighter(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+        let npc_id = id(&cx, npc);
+        let op = DirectiveOp::Dock(DockOp {
+            dock_object: ring_id,
+            ..DockOp::default()
+        });
+        cx.world.submit_directive(npc, &DirectiveOp::Cancel);
+        cx.world.submit_directive(npc, &op);
+        let entered = (0..1300).any(|_| {
+            frame(&mut cx);
+            cx.world.lane_state(npc).is_some()
+        });
+        assert!(entered, "the ship enters the lane");
+        let _ = (heard(), sink.take(), cx.world.take_server_requests());
+
+        cx.world.get_mut(npc).unwrap().simple.owner_player = owner;
+        let cancel = ai::BaseOp::new(ai::Op::Directive(DirectiveOp::Cancel));
+        assert_eq!(
+            ai::submit_directive(&mut cx, npc_id, &cancel),
+            ai::OpRType::ACCEPTED
+        );
+        let released = sink.take().iter().any(|(_, m)| {
+            matches!(m, ToClient::Server(ServerMessage::ActivateObject(a))
+                if a.object_id == ring_id)
+        });
+        let left = cx.world.take_server_requests();
+        if owner == 0 {
+            assert_eq!(
+                heard(),
+                [format!("TradelaneRelease {npc_id} {ring_id} {}", he01())]
+            );
+            assert!(released, "the ring's ACTIVATEOBJECT");
+            assert!(left.is_empty(), "{left:?}");
+        } else {
+            assert!(heard().is_empty());
+            assert!(!released);
+            assert!(
+                matches!(left[..], [ServerRequest::Cancel { kind: 2, target, .. }]
+                    if target == ring_id),
+                "{left:?}"
+            );
+        }
     }
 }
