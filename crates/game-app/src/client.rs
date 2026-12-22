@@ -1678,7 +1678,10 @@ impl<C: Clock> ClientCore<'_, C> {
             return NewCharacter::default();
         };
         let Some(faction) = data.new_char.factions.values().next() else {
-            return NewCharacter::default();
+            return NewCharacter {
+                taken: self.character_names(),
+                ..NewCharacter::default()
+            };
         };
         let first = |ids: &std::collections::BTreeSet<u32>| ids.first().copied().unwrap_or(0);
         let text = |ids: i32| {
