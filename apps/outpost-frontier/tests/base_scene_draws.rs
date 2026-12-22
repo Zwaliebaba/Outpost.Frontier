@@ -1384,9 +1384,10 @@ fn the_intro_scenes_particle_effects_are_drawn() {
         .and_then(|n| n.parse().ok())
         .expect("the dump's frame");
     println!("{dumped}: {:?}", frames[&drawn_at]);
-    // What the C++ client's `pfxdraw` records under this head (run bp1)
-    // confirm or refute: thirteen effects in the view, 33 draws.
-    assert_eq!(frames[&drawn_at], (13, 33), "the main menu's dump");
+    assert!(frames[&drawn_at].1 > 0, "the dump's frame has draws");
+    // Run 51055555925's bp1: both clients' main menu dump, of frame 30,
+    // holds 30 `pfxdraw` records, equal in order and vertices.
+    assert_eq!(frames[&30], (11, 30), "the menu at the runs' dump");
     let (camera, names, listed, drawn) = judged.expect("the intro's frame was reached");
     println!(
         "intro frame {INTRO_FRAME}: {} script effects {names:?}, {drawn} drawn",
