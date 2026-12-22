@@ -214,7 +214,8 @@ pub struct LocalServerRequest {
     pub install_dir: std::path::PathBuf,
     /// The user folder (`Documents\My Games\OutpostFrontier`).
     pub user_data: std::path::PathBuf,
-    /// The CRT generator's seed for `IServerImpl::Startup`.
+    /// The CRT generator's seed for `IServerImpl::Startup` in the oracle
+    /// mode; the game takes the clock's at each start.
     pub seed: u32,
     /// The oracle mode is on: the server's frame takes the fixed clock
     /// (decision O53 (3)).
