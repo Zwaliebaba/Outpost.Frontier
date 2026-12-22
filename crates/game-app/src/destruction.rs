@@ -256,6 +256,41 @@ impl Destruction {
         self.explosions.push(running);
     }
 
+    /// `FCliDynamicAsteroidGameobj::Slot1b0`'s
+    /// `Action_Explode::Create(ExplosionArch, this, &Copy)` at `at`. The
+    /// explosion must have the process `none` (2), else it is reported and
+    /// not made; so the rock stays. In the data these explosions have no
+    /// lifetime: the action ends in its first update and is not kept.
+    pub fn explode_rock(
+        &mut self,
+        rock: ObjHandle,
+        arch: u32,
+        at: Vector,
+        cx: &mut DestructionCx<'_>,
+    ) {
+        let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
+            return;
+        };
+        if explosion.process != 2 {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                "Client\\Space\\CliAsteroid.cpp(2124) : *** WARNING: Explosion process for \
+                 dynamic asteroid should be set to NONE",
+            );
+            return;
+        }
+        let db = self.debris_db.clone();
+        let (_, flash, outcome) = {
+            let mut ecx = explode_cx(cx, db.as_deref());
+            ExplodeAction::create(&explosion, rock, at, &mut ecx, false)
+        };
+        self.damage_flashes.extend(flash);
+        for piece in &outcome.debris {
+            self.note_life("make", piece, cx.world, true);
+        }
+        self.debris.extend(outcome.debris);
+    }
+
     /// `Slot15c(true)` of an object the server kept (a ship that left its
     /// system): `~FClientGameobj` clears its effect list while its
     /// instances still stand (each effect killed, frozen to the world at
