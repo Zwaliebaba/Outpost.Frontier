@@ -4,14 +4,16 @@
 use std::time::Instant;
 
 use neuron_client::ui::controls::fast_table::TableEdges;
-use neuron_client::user_state::{self, UserPaths};
+use neuron_client::user_state::{self, Protector, UserPaths};
+use neuron_core::net::pin::{CertificateFingerprint, ServerTrust};
 
 use super::address::{ServerAddress, command_line_servers};
 use super::file::{Loaded, Problem};
 use super::query::StatusSource;
-use super::{AddressBook, EntryId};
+use super::{AddressBook, EntryId, State};
 use crate::intro::server_select::{ServerList, ServerRow, TABLE_NAME, TableView};
-use crate::login_history::LoginHistory;
+use crate::login_history::{self, LoginHistory};
+use crate::remote::JoinTarget;
 use crate::table_layouts::{self, Edges, TableLayouts};
 
 /// A file that could not be written, in the dump log.
@@ -40,11 +42,12 @@ fn pins_lost_notice(lost: &[ServerAddress]) -> String {
 }
 
 /// The address book as the server page's list.
-#[derive(Debug)]
 pub struct ClientServers<S: StatusSource> {
     pub book: AddressBook<S::Query>,
     source: S,
     logins: LoginHistory,
+    /// Seals the history's passwords.
+    protector: Box<dyn Protector>,
     layouts: TableLayouts,
     paths: UserPaths,
     started: Instant,
@@ -60,7 +63,7 @@ impl<S: StatusSource> ClientServers<S> {
     pub fn open<T: AsRef<str>>(
         paths: UserPaths,
         tokens: &[T],
-        logins: LoginHistory,
+        (logins, protector): (LoginHistory, Box<dyn Protector>),
         layouts: TableLayouts,
         source: S,
     ) -> (Self, Vec<String>) {
@@ -81,6 +84,7 @@ impl<S: StatusSource> ClientServers<S> {
             book,
             source,
             logins,
+            protector,
             layouts,
             paths,
             started: Instant::now(),
@@ -128,6 +132,41 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
             .collect()
     }
 
+    fn target(&self, server: EntryId) -> Option<JoinTarget> {
+        let entry = self.book.entry(server)?;
+        let State::Online(answer) = entry.state() else {
+            return None;
+        };
+        Some(JoinTarget {
+            address: answer.address,
+            trust: entry
+                .pin()
+                .map_or(ServerTrust::FirstUse, ServerTrust::Pinned),
+            server_id: answer.status.server_id,
+            signature: answer.status.server_signature.clone(),
+        })
+    }
+
+    fn joined(&mut self, server: EntryId, certificate: CertificateFingerprint) {
+        self.book.pin(server, certificate);
+        self.save();
+    }
+
+    fn logged_in(&mut self, server_id: u32, account: &str, time: u32) {
+        let record = self.logins.records.entry(server_id).or_default();
+        record.account = account.encode_utf16().collect();
+        record.time = time;
+        match self.logins.to_toml(self.protector.as_ref()) {
+            Ok(table) => {
+                let file = self.paths.file(login_history::FILE_NAME);
+                if let Err(e) = user_state::save(&file, &table) {
+                    warn(login_history::FILE_NAME, &e);
+                }
+            }
+            Err(e) => warn(login_history::FILE_NAME, &format!("{e:?}")),
+        }
+    }
+
     fn take_notice(&mut self) -> Option<String> {
         let lost = self.problem.take()?.pins_lost;
         (!lost.is_empty()).then(|| pins_lost_notice(&lost))
@@ -159,11 +198,22 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
 
 #[cfg(test)]
 mod tests {
-    use neuron_core::net::pin::ServerTrust;
     use neuron_core::net::transport::DisconnectReason;
 
     use super::super::query::Answered;
     use super::*;
+
+    /// Seals nothing.
+    struct Plain;
+
+    impl Protector for Plain {
+        fn protect(&self, plain: &[u8]) -> Result<Vec<u8>, user_state::ProtectError> {
+            Ok(plain.to_vec())
+        }
+        fn unprotect(&self, sealed: &[u8]) -> Result<Vec<u8>, user_state::ProtectError> {
+            Ok(sealed.to_vec())
+        }
+    }
 
     /// No server answers.
     struct Silent;
@@ -189,6 +239,7 @@ mod tests {
             book: AddressBook::default(),
             source: Silent,
             logins: LoginHistory::default(),
+            protector: Box::new(Plain),
             layouts: TableLayouts::default(),
             paths: UserPaths::at(std::env::temp_dir()),
             started: Instant::now(),
@@ -222,7 +273,7 @@ mod tests {
             ClientServers::open(
                 paths.clone(),
                 tokens,
-                LoginHistory::default(),
+                (LoginHistory::default(), Box::new(Plain)),
                 layouts,
                 Silent,
             )

@@ -35,6 +35,7 @@ use neuron_client::ui::message::{ButtonAction, Input, KeyMods, MouseButton};
 use neuron_client::ui::services::{HudRecord, ImeBox, MontageTile, SystemCursor, UiServices};
 use neuron_client::ui::tree::{NodeId, Ui};
 
+use crate::intro::account_select::PageAccountSelect;
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
 use crate::intro::server_select::PageServerSelect;
@@ -44,6 +45,7 @@ use crate::neuronet::confirm::NnConfirm;
 use crate::neuronet::error::NnError;
 use crate::neuronet::exit::NnExit;
 use crate::neuronet::mission_vendor::NnMissionVendor;
+use crate::neuronet::network_operation::NnNetworkOperation;
 use crate::neuronet::news::NnNews;
 use crate::neuronet::pause::{NnPause, PauseInput};
 use crate::neuronet::prompt::NnPrompt;
@@ -388,6 +390,9 @@ fn on_event(
     if ui.widget::<NnError>(node).is_some() {
         return crate::neuronet::error::on_event(ui, node, msg);
     }
+    if ui.widget::<NnNetworkOperation>(node).is_some() {
+        return crate::neuronet::network_operation::on_event(ui, node, msg);
+    }
     if ui
         .widget::<crate::neuronet::offer_dialog::NnOfferDialog>(node)
         .is_some()
@@ -410,6 +415,13 @@ fn on_event(
     }
     if let Some(page) = ui.widget_mut::<PageOptions>(node) {
         return page.on_event(msg);
+    }
+    if ui.widget::<PageAccountSelect>(node).is_some() {
+        return ui.with_widget(node, false, |w, ui| {
+            w.as_any_mut()
+                .downcast_mut::<PageAccountSelect>()
+                .is_some_and(|p| p.on_event(ui, msg))
+        });
     }
     if ui.widget::<PageServerSelect>(node).is_some() {
         return ui.with_widget(node, false, |w, ui| {

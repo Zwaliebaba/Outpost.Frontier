@@ -2141,10 +2141,7 @@ impl World {
         ledge_parts.sort_unstable();
         ledge_parts.dedup();
         let pin = !self.config.single_player;
-        let owner_collides = self
-            .body(owner)
-            .and_then(|(s, b)| self.physics.world(s).map(|w| w.collision_state(b)))
-            .unwrap_or(false);
+        let owner_body = self.body(owner);
         let velocity = self.velocity(owner);
         let world = self.physics.world_mut(system)?;
         let body = world.create_body(neuron_core::physics::BodyDesc {
@@ -2166,7 +2163,10 @@ impl World {
         // the piece's core, which takes their core's limit with them.
         self.link_all_direct_children(piece, piece);
         if let Some(world) = self.physics.world_mut(system) {
-            world.set_collision_state(body, owner_collides);
+            match owner_body {
+                Some((_, owner_body)) => world.copy_collision_state(owner_body, body),
+                None => world.set_collision_state(body, false),
+            }
         }
         self.refresh_parts(piece);
         self.refresh_parts(owner);
@@ -2309,6 +2309,18 @@ impl World {
         (o.engine.radius, o.engine.position)
     }
 
+    /// Whether the blast's sphere query can find `h`: not while its body's
+    /// collisions are off (`PhysicsWorld::in_queries`), as for a missile
+    /// that has had its contact in the step whose collisions set off the
+    /// blast. An object without a body is measured by its engine sphere.
+    fn blast_finds(&self, h: ObjHandle) -> bool {
+        self.body(h).is_none_or(|(system, body)| {
+            self.physics
+                .world(system)
+                .is_none_or(|w| w.in_queries(body))
+        })
+    }
+
     /// The sphere of an instance subtree (`GetInstanceExtent`), in world
     /// space.
     pub(crate) fn instance_sphere(
@@ -2432,6 +2444,7 @@ impl World {
             .objects_in(system)
             .into_iter()
             .filter(|h| Some(*h) != skip)
+            .filter(|h| self.blast_finds(*h))
             // A root that is no `CSimple` (`(ObjectClass & 3) != 3`: a
             // plain object, a piece of debris, a dynamic asteroid or an
             // equipment body) is not pushed (PT48).
@@ -2488,6 +2501,7 @@ impl World {
             .objects_in(system)
             .into_iter()
             .filter(|h| Some(*h) != skip)
+            .filter(|h| self.blast_finds(*h))
             .filter(|h| {
                 self.objects
                     .get(*h)

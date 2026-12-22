@@ -79,7 +79,7 @@ use game_sim::protocol::to_client::{
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
-use neuron_core::net::transport::{ConnectionId, Transport, TransportEvent};
+use neuron_core::net::transport::{ConnectionId, DisconnectReason, Transport, TransportEvent};
 
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
@@ -3271,6 +3271,8 @@ pub struct ClientLink<T> {
     /// The receiver of what arrives.
     pub receiver: ClientReceiver,
     server: Option<ConnectionId>,
+    /// Why the connection ended, or was never made.
+    pub dropped: Option<DisconnectReason>,
 }
 
 impl<T> ClientLink<T>
@@ -3283,6 +3285,7 @@ where
             transport,
             receiver,
             server: None,
+            dropped: None,
         }
     }
 
@@ -3294,8 +3297,9 @@ where
         while let Some(event) = self.transport.poll() {
             match event {
                 TransportEvent::Connected(connection) => self.server = Some(connection),
-                TransportEvent::Disconnected { .. } => {
+                TransportEvent::Disconnected { reason, .. } => {
                     self.receiver.login.server_disconnected = true;
+                    self.dropped = Some(reason);
                 }
                 TransportEvent::Message {
                     connection,

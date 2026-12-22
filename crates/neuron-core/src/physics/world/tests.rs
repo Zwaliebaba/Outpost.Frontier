@@ -263,6 +263,72 @@ fn rays_spheres_and_detached_parts() {
     );
 }
 
+/// The queries over all bodies walk IVP's OV tree, which a body leaves with
+/// its collisions (`enable_collision_detection(false)`), so they do not
+/// find it; `FindRayIntersect` tests its one body whatever its state. A
+/// body whose contacts the port stopped is still found.
+#[test]
+fn the_queries_skip_a_body_without_collisions() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mut random = IvpRandom::default();
+    let near = ball(&mut world, 1, 1.0, Vector::new(10.0, 0.0, 0.0));
+    let far = ball(&mut world, 2, 1.0, Vector::new(20.0, 0.0, 0.0));
+    let to = Vector::new(100.0, 0.0, 0.0);
+    let found = |world: &mut PhysicsWorld| {
+        let rays: Vec<u64> = world
+            .find_ray_collisions(Vector::ZERO, to, 8)
+            .iter()
+            .map(|h| h.user_key)
+            .collect();
+        let sphere = world.find_sphere_collisions(Vector::new(15.0, 0.0, 0.0), 6.0, 8);
+        let beam = world
+            .generate_beam_collision(&BeamQuery {
+                user_key: 9,
+                collision_group: Vec::new(),
+                start: Vector::ZERO,
+                direction: Vector::new(1.0, 0.0, 0.0),
+                length: 100.0,
+                velocity: Vector::ZERO,
+            })
+            .map(|e| {
+                if e.object_a == 9 {
+                    e.object_b
+                } else {
+                    e.object_a
+                }
+            });
+        (rays, sphere, beam)
+    };
+    assert_eq!(found(&mut world), (vec![1, 2], vec![1, 2], Some(1)));
+    world.set_collision_state(near, false);
+    assert!(!world.in_queries(near));
+    assert_eq!(found(&mut world), (vec![2], vec![2], Some(2)));
+    assert_eq!(world.find_ray_intersect(near, Vector::ZERO, to, 4).len(), 1);
+    world.set_collision_state(near, true);
+    assert_eq!(found(&mut world), (vec![1, 2], vec![1, 2], Some(1)));
+
+    // Stopped contacts: no contact, but found.
+    world.stop_contacts(near);
+    assert!(!world.collision_state(near) && world.in_queries(near));
+    assert_eq!(found(&mut world), (vec![1, 2], vec![1, 2], Some(1)));
+    world.copy_collision_state(near, far);
+    assert!(!world.collision_state(far) && world.in_queries(far));
+    world.set_collision_state(far, true);
+    assert!(world.collision_state(far));
+    let shot = ball(&mut world, 3, 1.0, Vector::ZERO);
+    world.set_single_contact(shot, true);
+    world.add_to_velocity(shot, Vector::new(90.0, 0.0, 0.0));
+    let mut hits = Vec::new();
+    for _ in 0..6 {
+        step(&mut world, &mut NoControllers, &mut random, 0.05);
+        hits.extend(world.collisions().iter().map(|e| (e.object_a, e.object_b)));
+    }
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0] == (2, 3) || hits[0] == (3, 2), "{hits:?}");
+    // The projectile leaves the queries with its first contact.
+    assert!(!world.in_queries(shot));
+}
+
 #[test]
 fn phantoms_report_enter_and_leave() {
     let mut world = PhysicsWorld::new(1, &constants());
