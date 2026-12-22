@@ -18,7 +18,7 @@ use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
 use game_app::client::{ClientContext, client_states};
-use game_app::client_state::{ClientStates, EnvironmentKind};
+use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
@@ -32,8 +32,8 @@ use game_app::timing::ClientTiming;
 use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
 use game_sim::data::config::GameData;
-use game_sim::object::World;
 use game_sim::object::world::{Assets, WorldConfig};
+use game_sim::object::{ObjectKind, World};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
@@ -780,6 +780,27 @@ fn the_real_server_takes_the_clients_login() {
                 assert_eq!(core.location.current_base, base);
                 assert_ne!(core.location.current_room, 0, "a room of the base");
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                // Into space.
+                game.states.set_pending(ClientStateId::Space.raw());
+                game.until("space", |g| {
+                    g.states.current() == Some(EnvironmentKind::Space)
+                });
+                {
+                    let core = &mut game.cx.core;
+                    let link = core.link.as_ref().unwrap();
+                    assert_eq!(link.dropped, None);
+                    let player = link.receiver.player.character_id;
+                    let world = core.session.as_mut().unwrap().world();
+                    let ship = world.find(player).and_then(|h| world.get(h));
+                    let ship = ship.expect("the player's ship in the client's world");
+                    assert_eq!(ship.kind, ObjectKind::Ship);
+                }
+                let mut frames = 0;
+                game.until("space frames", |_| {
+                    frames += 1;
+                    frames > 100
+                });
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 // The server goes away: the player is told, and goes back
                 // to the server page.
                 game.lose_the_server();

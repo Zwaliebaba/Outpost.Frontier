@@ -48,9 +48,10 @@
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
 //! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
 
-pub mod args;
+mod args;
 mod damage;
 pub mod location;
+pub mod own_objects;
 pub mod player_equipment;
 pub mod tractor;
 
@@ -583,23 +584,13 @@ impl ClientReceiver {
                 ServerMessage::CharSelectVerified(m) => self.char_select_verified(c, m),
                 ServerMessage::CreateSolar(m) => {
                     let marked = m.marked_by != 0;
-                    self.create(
-                        world.as_deref(),
-                        c,
-                        &m.object,
-                        ClientObjectKind::Solar,
-                        marked,
-                    );
+                    let own = |w: &mut World, system| own_objects::create_solar(w, system, &m);
+                    self.create(world, c, &m.object, ClientObjectKind::Solar, marked, own);
                 }
                 ServerMessage::CreateShip(m) => {
                     let marked = m.marked_by;
-                    self.create(
-                        world.as_deref(),
-                        c,
-                        &m.object,
-                        ClientObjectKind::Ship,
-                        marked,
-                    );
+                    let own = |w: &mut World, system| own_objects::create_ship(w, system, &m);
+                    self.create(world, c, &m.object, ClientObjectKind::Ship, marked, own);
                 }
                 ServerMessage::Launch(m) => self.launch(world, c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
@@ -787,18 +778,24 @@ impl ClientReceiver {
     /// `SendServerCreateShip` (47): nothing while no system is entered
     /// (`PhySys::AnyActive`); in single player the shared world's object of
     /// the id (`Gameobj::find`, a warning and nothing when there is none),
+    /// on a remote server an object of the client's own, made by `own` in
+    /// the player's system ([`own_objects`]);
     /// then the object registered (`ClientObjDb_RegisterGameobj`). The
     /// game object's own set-up (companions, materials, watch list,
     /// collisions) is P5.4's.
     fn create(
         &mut self,
-        world: Option<&World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         object: &CreateObject,
         kind: ClientObjectKind,
         marked_by: bool,
+        own: impl FnOnce(&mut World, u32) -> Option<game_sim::object::ObjHandle>,
     ) {
-        let archetype = world.map_or(0, |w| w.data().archetypes.small_to_large(object.archetype));
+        let small = object.archetype;
+        let archetype = world
+            .as_deref()
+            .map_or(0, |w| w.data().archetypes.small_to_large(small));
         let (slot, method, line, label) = if kind == ClientObjectKind::Solar {
             (SLOT_CREATE_SOLAR, "SendServerCreateSolar", 0x67, "Solar")
         } else {
@@ -812,14 +809,20 @@ impl ClientReceiver {
                 .end_object();
         });
         let _ = marked_by;
-        if !self.physics_any_active(world) {
+        if !self.physics_any_active(world.as_deref()) {
             return;
         }
         // `new FClientShipGameobj()`, before the object is looked up.
         if kind == ClientObjectKind::Ship {
             let _ = self.objects.construct_ship();
         }
-        let handle = world.and_then(|w| w.find(object.obj_id));
+        let handle = if self.single_player {
+            world.as_deref().and_then(|w| w.find(object.obj_id))
+        } else {
+            let system = self.login.selected.as_ref().map_or(0, |r| r.system_id);
+            world.as_deref_mut().and_then(|w| own(w, system))
+        };
+        let world = world.as_deref();
         if self.single_player && handle.is_none() {
             diag::dump(
                 DumpFlags::WARNING,

@@ -182,6 +182,12 @@ pub struct SolarSpawn {
     /// `bDynamic`: made at run time (`StarSystem::create_solar`), not read
     /// from the system file.
     pub dynamic: bool,
+    /// Equipment after the loadout's (`Parms.Equipment`): what a create
+    /// packet brings a multiplayer client.
+    pub equipment: Vec<crate::data::equip_desc::EquipDesc>,
+    /// The collision groups (`ArchGroupDescs`), as
+    /// [`ShipSpawn::collision_groups`].
+    pub collision_groups: Option<Vec<(crate::equip::SubObjId, f32)>>,
 }
 
 impl Default for SolarSpawn {
@@ -212,6 +218,8 @@ impl Default for SolarSpawn {
             vibe: 0,
             hit_pts: -1.0,
             dynamic: false,
+            equipment: Vec::new(),
+            collision_groups: None,
         }
     }
 }
@@ -1211,18 +1219,7 @@ impl World {
     }
 
     /// `CEqObj::init`'s equipment part: the collision groups, the loadout's
-    /// items, the shields, the power.
-    fn init_equipped(
-        &mut self,
-        h: ObjHandle,
-        eq_arch: &crate::data::archetype::eq_obj::EqObj,
-        loadout: u32,
-        ship: bool,
-    ) {
-        self.init_equipped_with(h, eq_arch, loadout, &[], ship);
-    }
-
-    /// [`World::init_equipped`] with `extra` after the loadout's items.
+    /// items and `extra` after them, the shields, the power.
     fn init_equipped_with(
         &mut self,
         h: ObjHandle,
@@ -1602,7 +1599,10 @@ impl World {
         {
             world.add_to_angular_velocity_os(body, s.angular_velocity);
         }
-        self.init_equipped(h, &arch.eq_obj, s.loadout, false);
+        self.init_equipped_with(h, &arch.eq_obj, s.loadout, &s.equipment, false);
+        if let Some(descs) = &s.collision_groups {
+            self.load_arch_groups(h, descs);
+        }
         if let Some(eq) = self
             .objects
             .get_mut(h)
