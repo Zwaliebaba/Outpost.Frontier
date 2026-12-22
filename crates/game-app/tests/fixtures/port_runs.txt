@@ -168,6 +168,10 @@ port-c1    hud_comm.txt           c1   comm-later  main-menu,space-start,comm-op
 # a commodity's trade routes from the own inventory, then the load and save window's error boxes
 # (cargo_screens.txt, P5.10). Every dump's tree is compared; the last ends the session comparison.
 port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
+# port-fp1 (stream D, 2026-12-22, D2046): the cockpit in the first-person view, then the chase
+# camera again (first_person.txt), from the space save at the owner's options, which turn the
+# `cockpit` option on; the first-person dump's screenshot is in screenshot_set.txt.
+port-fp1   first_person.txt       fp1  third-person  space,first-person,third-person  iclient,fade
 # port-k1 is judged to error-loadsave-closed with iclient: the port shard gives it k1's failed save
 # (the account folder's deny ACE), whose NN_Error box closes on its OK click (stream A's A1, #922),
 # then the load and save window closes on USER_CANCEL through its read-only edit box (#923);

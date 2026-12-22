@@ -75,6 +75,7 @@ pub fn register(factory: &mut Factory) {
     confirm::register(factory);
     exit::register(factory);
     prompt::register(factory);
+    crate::intro::server_filter_dialog::register(factory);
     error::register(factory);
     offer_dialog::register(factory);
     mission_message::register(factory);
