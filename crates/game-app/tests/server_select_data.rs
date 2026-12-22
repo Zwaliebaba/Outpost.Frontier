@@ -2,23 +2,30 @@
 //! original data in `outdir/`: its widgets, the slide, the table's rows and
 //! order, the selection and its details, Refresh and Back.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::address_book::{AddressBook, EntryId};
+use game_app::intro::server_filter_dialog::{self, ServerFilterDialog};
 use game_app::intro::server_select::{
-    CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, MSG_CLICK, PageServerSelect, ServerList, ServerRow,
-    TableView, enter_server_page, make_page,
+    CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, CMD_SET_FILTER, MSG_CLICK, PageServerSelect,
+    ServerList, ServerRow, TableView, enter_server_page, make_page,
 };
 use game_app::intro::type_select::PACKED_VERSION;
+use game_app::neuronet::error;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
-use neuron_client::ui::controls::fast_table::UiFastTable;
+use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
+use neuron_client::ui::controls::fast_table::{TableEdges, UiFastTable};
+use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::controls::rich_text_win::RichTextWin;
+use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::ui_rich_text::{UiRichTextWin, UiTextMsgButton};
-use neuron_client::ui::message::MouseButton;
-use neuron_client::ui::services::UiServices;
+use neuron_client::ui::controls::wire::WireWidget;
+use neuron_client::ui::message::{KeyMods, MouseButton};
+use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ACTIVE, ChildMessage, NodeId, Ui, VISIBLE};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
@@ -56,9 +63,18 @@ impl MeshLoader for NoMesh {
     }
 }
 
-struct DataFiles(PathBuf);
+/// The files, and who has the input focus.
+struct DataFiles(PathBuf, Rc<Cell<Option<NodeId>>>);
 
 impl UiServices for DataFiles {
+    fn push_input_focus(&mut self, node: NodeId) {
+        self.1.set(Some(node));
+    }
+    fn pop_input_focus(&mut self, node: NodeId) {
+        if self.1.get() == Some(node) {
+            self.1.set(None);
+        }
+    }
     fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
         let rel: Vec<u8> = path
             .iter()
@@ -114,10 +130,10 @@ fn catalogs() -> Option<TextCatalogs> {
     Some(catalogs)
 }
 
-fn ui() -> Option<Ui> {
+fn ui(focus: &Rc<Cell<Option<NodeId>>>) -> Option<Ui> {
     let mut ui = Ui::new(Surface::new(1024, 768));
     ui.catalogs = Some(Rc::new(catalogs()?));
-    ui.services = Box::new(DataFiles(data_dir()));
+    ui.services = Box::new(DataFiles(data_dir(), Rc::clone(focus)));
     ui.mesh_loader = Some(Box::new(NoMesh));
     Some(ui)
 }
@@ -128,6 +144,8 @@ struct List {
     rows: Vec<ServerRow>,
     changed: bool,
     resets: u32,
+    edges: Option<TableEdges>,
+    notice: Option<String>,
 }
 
 impl ServerList for List {
@@ -139,11 +157,23 @@ impl ServerList for List {
     }
     fn rows(&self, view: &TableView) -> Vec<ServerRow> {
         let mut rows = self.rows.clone();
+        if let Some((_, most)) = view.choice.filter.ping {
+            rows.retain(|r| r.ping <= i64::from(most));
+        }
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         if !view.sort().1 {
             rows.reverse();
         }
         rows
+    }
+    fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+    fn edges(&self) -> Option<TableEdges> {
+        self.edges.clone()
+    }
+    fn keep_edges(&mut self, edges: &TableEdges) {
+        self.edges = Some(edges.clone());
     }
 }
 
@@ -175,21 +205,29 @@ struct Page {
     ui: Ui,
     page: NodeId,
     list: Rc<RefCell<List>>,
+    focus: Rc<Cell<Option<NodeId>>>,
 }
 
 impl Page {
     /// The page entered over `rows`.
     fn enter(rows: Vec<ServerRow>) -> Option<Page> {
-        let mut ui = ui()?;
+        let focus = Rc::default();
+        let mut ui = ui(&focus)?;
+        game_app::neuronet::register(&mut ui.factory);
         let page = make_page(&mut ui);
         let list = Rc::new(RefCell::new(List {
             rows,
             changed: true,
             ..List::default()
         }));
-        assert!(enter_server_page(&mut ui, page, list.clone(), None));
+        assert!(enter_server_page(&mut ui, page, list.clone()));
         assert_eq!(list.borrow().resets, 1);
-        Some(Page { ui, page, list })
+        Some(Page {
+            ui,
+            page,
+            list,
+            focus,
+        })
     }
 
     fn frames(&mut self, n: u32) {
@@ -242,6 +280,65 @@ impl Page {
             let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
             t.select_row(ui, table, row);
         });
+    }
+
+    fn dialog(&self) -> Option<NodeId> {
+        self.ui.find_by_class_name(server_filter_dialog::CLASS)
+    }
+
+    /// Set Filter clicked; the box.
+    fn open_filter(&mut self) -> NodeId {
+        self.click(CMD_SET_FILTER);
+        self.dialog().expect("the filter box")
+    }
+
+    fn filter_box(&self) -> &ServerFilterDialog {
+        self.ui.widget(self.dialog().unwrap()).unwrap()
+    }
+
+    /// The control clicked as a button's `Activate` does.
+    fn activate(&mut self, id: NodeId) {
+        self.ui.with_widget(id, (), |w, ui| {
+            let w = w.as_any_mut();
+            if let Some(t) = w.downcast_mut::<ToggleButtonWidget>() {
+                t.button.activate(ui, id);
+            } else if let Some(b) = w.downcast_mut::<ButtonWidget>() {
+                b.button.activate(ui, id);
+            } else if let Some(b) = w.downcast_mut::<WireWidget>() {
+                b.wire.activate(ui, id);
+            } else {
+                panic!("not a button");
+            }
+        });
+    }
+
+    /// A key going down in the box's edit box.
+    fn edit_key(&mut self, key: u32) {
+        let data = self.filter_box().rows[0].data.unwrap();
+        let record = HudRecord {
+            key,
+            down: true,
+            ..HudRecord::default()
+        };
+        self.ui.with_widget(data, (), |w, ui| {
+            let e = w.as_any_mut().downcast_mut::<RichTextEditWin>().unwrap();
+            e.on_key_down(ui, data, &record);
+        });
+    }
+
+    fn type_ping(&mut self, text: &str) {
+        let data = self.filter_box().rows[0].data.unwrap();
+        let text: Vec<u16> = text.encode_utf16().collect();
+        self.ui
+            .widget_mut::<RichTextEditWin>(data)
+            .unwrap()
+            .set_text(&text, None);
+    }
+
+    fn ping_text(&self) -> String {
+        let data = self.filter_box().rows[0].data.unwrap();
+        let e = self.ui.widget::<RichTextEditWin>(data).unwrap();
+        String::from_utf16_lossy(&e.text())
     }
 
     /// The text of the rows below the header, a cell each, empty rows left
@@ -411,8 +508,208 @@ fn a_long_list_scrolls_and_back_slides_out() {
     // The page goes and comes back with the table's edges.
     let page = p.page;
     p.ui.destroy(page);
-    let edges = p.state().edges.clone().expect("the table's edges");
+    let kept = p.list.borrow().edges.clone().expect("the table's edges");
     let list = p.list.clone();
-    assert!(enter_server_page(&mut p.ui, page, list, Some(edges)));
+    p.list.borrow_mut().edges.as_mut().unwrap().cols[3] += 0.01;
+    assert!(enter_server_page(&mut p.ui, page, list));
+    let table = p.widget(b"ServerTable");
+    let edges = p.ui.widget::<UiFastTable>(table).unwrap().edges();
+    assert_eq!(edges.cols[3], kept.cols[3] + 0.01);
     assert_eq!(p.state().result, 0);
+}
+
+/// Two servers, one with a ping of 300, and the page at rest.
+fn slow_and_fast() -> Option<Page> {
+    let id = ids(2);
+    let mut slow = row(id[1], "slow");
+    slow.ping = 300;
+    let mut p = Page::enter(vec![row(id[0], "fast"), slow])?;
+    p.frames(40);
+    assert_eq!(p.names(), ["fast", "slow"]);
+    Some(p)
+}
+
+#[test]
+fn the_filter_box_edits_the_filter_and_ok_keeps_it() {
+    let Some(mut p) = slow_and_fast() else {
+        return;
+    };
+    let tips = |p: &mut Page| {
+        let refresh = p.widget(b"Refresh");
+        let b = p.ui.widget::<UiTextMsgButton>(refresh).unwrap();
+        b.win.base.tooltip_enabled
+    };
+    assert!(tips(&mut p));
+    let dialog = p.open_filter();
+    assert!(!tips(&mut p));
+    assert_eq!(p.ui.capture(), Some(dialog));
+    assert_eq!(p.ping_text(), "1000");
+    // A second click opens no second box.
+    assert_eq!(p.open_filter(), dialog);
+
+    // The labels.
+    let labels: Vec<String> = p
+        .filter_box()
+        .rows
+        .iter()
+        .map(|r| {
+            let w = p.ui.widget::<RichTextWin>(r.label.unwrap()).unwrap();
+            plain(&w.content)
+        })
+        .collect();
+    assert_eq!(labels.len(), 5);
+    assert!(labels.iter().all(|l| !l.is_empty()), "{labels:?}");
+    let rows = p.filter_box().rows;
+    assert!(rows[1..].iter().all(|r| r.data.is_none()));
+
+    // The ping's toggle and its box; the filter acts at once.
+    p.activate(rows[0].check.unwrap());
+    p.type_ping("100");
+    p.edit_key(0x0d);
+    assert_eq!(p.filter_box().choice.filter.ping, Some((0, 100)));
+    p.list.borrow_mut().changed = true;
+    p.frames(1);
+    assert_eq!(p.names(), ["fast"]);
+    assert_eq!(p.dialog(), Some(dialog));
+
+    // The other toggles.
+    for r in &rows[1..] {
+        p.activate(r.check.unwrap());
+    }
+    let filter = p.filter_box().choice.filter.clone();
+    assert_eq!(filter.known, Some(true));
+    assert_eq!(filter.version, Some((PACKED_VERSION, PACKED_VERSION)));
+    assert_eq!((filter.password, filter.listed), (Some(false), Some(true)));
+    for r in &rows[1..] {
+        p.activate(r.check.unwrap());
+    }
+
+    let ok = p.filter_box().ok.unwrap();
+    p.activate(ok);
+    p.frames(1);
+    assert_eq!((p.dialog(), p.ui.capture()), (None, None));
+    assert!(tips(&mut p));
+    assert_eq!(p.names(), ["fast"]);
+    let choice = p.state().view.choice.clone();
+    assert_eq!((choice.filter.ping, choice.ping_max), (Some((0, 100)), 100));
+    assert_eq!((choice.filter.known, choice.filter.listed), (None, None));
+
+    // Off again: the number stays.
+    p.open_filter();
+    assert_eq!(p.ping_text(), "100");
+    let rows = p.filter_box().rows;
+    p.activate(rows[0].check.unwrap());
+    let ok = p.filter_box().ok.unwrap();
+    p.activate(ok);
+    p.frames(1);
+    assert_eq!(p.names(), ["fast", "slow"]);
+    assert_eq!(p.state().view.choice.ping_max, 100);
+}
+
+#[test]
+fn the_filter_box_puts_the_filter_back_when_cancelled() {
+    let Some(mut p) = slow_and_fast() else {
+        return;
+    };
+    let before = p.state().view.choice.clone();
+    for way in ["x", "edit escape", "escape"] {
+        let dialog = p.open_filter();
+        p.type_ping("9");
+        let rows = p.filter_box().rows;
+        p.activate(rows[0].check.unwrap());
+        p.list.borrow_mut().changed = true;
+        p.frames(1);
+        assert!(p.names().is_empty(), "{way}: the filter acts at once");
+        match way {
+            "x" => {
+                let cancel = p.filter_box().cancel.unwrap();
+                p.activate(cancel);
+            }
+            "edit escape" => p.edit_key(0x1b),
+            _ => {
+                let mut key = |mods| {
+                    let mut mods = KeyMods(mods);
+                    p.ui.with_widget(dialog, false, |w, ui| {
+                        w.key_event(ui, dialog, 0x1b, &mut mods)
+                    })
+                };
+                assert!(!key(KeyMods::DOWN), "Escape cancels as it goes up");
+                assert!(key(KeyMods::UP));
+            }
+        }
+        p.frames(1);
+        assert_eq!(p.dialog(), None, "{way}");
+        assert_eq!(p.state().view.choice, before, "{way}");
+        assert_eq!(p.names(), ["fast", "slow"], "{way}");
+    }
+
+    // The page gone under the box: the box goes with it.
+    p.open_filter();
+    p.type_ping("9");
+    let rows = p.filter_box().rows;
+    p.activate(rows[0].check.unwrap());
+    p.frames(1);
+    let page = p.page;
+    p.ui.destroy(page);
+    assert_eq!((p.dialog(), p.ui.capture()), (None, None));
+    assert_eq!(p.state().view.choice, before);
+}
+
+#[test]
+fn a_press_in_the_filter_box_moves_the_ping_boxs_focus() {
+    let Some(mut p) = slow_and_fast() else {
+        return;
+    };
+    p.open_filter();
+    let row = p.filter_box().rows[0];
+    let data = row.data.unwrap();
+    assert_eq!(p.focus.get(), Some(data), "the box opens with the focus");
+    // The windows' sizes, which their first draw gives them.
+    let size = [0.0, 0.0, 0.1, -0.03];
+    p.ui.widget_mut::<RichTextEditWin>(data)
+        .unwrap()
+        .win
+        .base
+        .world_rect = size;
+    p.ui.widget_mut::<RichTextWin>(row.label.unwrap())
+        .unwrap()
+        .base
+        .world_rect = size;
+    // Just inside a window's upper left corner.
+    let inside = |p: &Page, id: NodeId| {
+        let at = p.ui.node(id).unwrap().position;
+        Vector::new(at.x + 0.01, at.y - 0.01, at.z)
+    };
+    let press = |p: &mut Page, at: Vector| {
+        p.ui.set_mouse_ray(at);
+        assert!(p.ui.dispatch_button(MouseButton::LEFT_DOWN));
+        p.focus.get()
+    };
+    let title = Vector::new(0.0, 0.18, -1.0);
+    assert_eq!(press(&mut p, title), None);
+    let at = inside(&p, data);
+    assert_eq!(press(&mut p, at), Some(data));
+    assert_eq!(press(&mut p, title), None);
+    let at = inside(&p, row.label.unwrap());
+    assert_eq!(press(&mut p, at), Some(data));
+}
+
+#[test]
+fn a_notice_of_the_list_opens_once_at_rest() {
+    let Some(mut p) = slow_and_fast() else {
+        return;
+    };
+    assert_eq!(error::find(&p.ui), None);
+    p.list.borrow_mut().notice = Some("Left out: a.org".to_owned());
+    p.frames(1);
+    let id = error::find(&p.ui).expect("the box");
+    let text = p.ui.widget::<error::NnError>(id).unwrap().text.unwrap();
+    let text = p.ui.widget::<TextControlWidget>(text).unwrap();
+    assert_eq!(
+        String::from_utf16_lossy(text.text.text.text().unwrap_or_default()),
+        "Left out: a.org"
+    );
+    assert!(error::click_okay(&mut p.ui, id));
+    p.frames(2);
+    assert_eq!(error::find(&p.ui), None);
 }

@@ -68,6 +68,7 @@ use crate::intro::char_select_single::{
 };
 use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
+use crate::intro::server_select;
 use crate::intro::type_select::TypeSelect;
 use crate::keymap::KeyMap;
 use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
@@ -661,6 +662,11 @@ pub struct ClientCore<'a, C: Clock> {
     menu_column: Option<NodeId>,
     /// The Load Game page (`G_PageCharacterSelectSingle`), once made.
     load_game_page: Option<NodeId>,
+    /// The server page (`G_PageServerSelect`), once made, and the server
+    /// list it shows (`G_LoginMgr`'s); without a list the menu has no
+    /// server page.
+    server_page: Option<NodeId>,
+    pub servers: Option<Rc<RefCell<dyn crate::intro::server_select::ServerList>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
@@ -812,6 +818,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 preferences_window: false,
                 menu_column: None,
                 load_game_page: None,
+                server_page: None,
+                servers: None,
                 options_page: None,
                 server_count: 0,
                 rand_linked: None,
@@ -3202,6 +3210,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let status = if loads { self.character_info() } else { 0 };
         let roster = self.roster(ui, status);
         enter_load_game_page(ui, page, roster).then_some(page)
+    }
+    fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let list = Rc::clone(self.servers.as_ref()?);
+        let page = *self
+            .server_page
+            .get_or_insert_with(|| server_select::make_page(ui));
+        server_select::enter_server_page(ui, page, list).then_some(page)
     }
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId {
         let page = *self

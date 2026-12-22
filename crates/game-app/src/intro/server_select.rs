@@ -11,11 +11,14 @@
 //!
 //! `G_LoginMgr`'s part is the caller's [`ServerList`]: `PumpServerList`,
 //! `ResetServerLists` and `GetFilteredServers` with the page's filter and
-//! sort. The table's edges come from and go back to the caller too
-//! (`HKCU\...\ServerTable`, [`crate::table_layouts`]).
+//! sort, and the table's saved edges (`HKCU\...\ServerTable`,
+//! [`crate::table_layouts`]).
 //!
-//! Not here yet (D1311): the filter dialog (Set Filter does nothing) and
-//! the connect ([`PageServerSelect::connect_requested`] names the server).
+//! Set Filter opens the filter box ([`super::server_filter_dialog`]); the
+//! page takes its choice in each update and deletes it once it has closed.
+//!
+//! Not here yet (D1311): the connect
+//! ([`PageServerSelect::connect_requested`] names the server).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,8 +39,9 @@ use neuron_client::ui::tree::{
 use neuron_core::math::Vector;
 use neuron_core::num::trunc_to_i32;
 
+use super::server_filter_dialog::{self, FilterChoice, ServerFilterDialog};
 use super::type_select::{PACKED_VERSION, create_version_label};
-use crate::address_book::{Column, Entry, EntryId, ServerFilter, State};
+use crate::address_book::{Column, Entry, EntryId, State};
 use crate::login_history::LoginHistory;
 
 /// The page file (`EnterMenuState` case 5).
@@ -184,7 +188,7 @@ impl ServerRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableView {
     /// `+0x2a4`.
-    pub filter: ServerFilter,
+    pub choice: FilterChoice,
     /// `+0x298`.
     pub sort_column: usize,
     /// `+0x29c`: per column.
@@ -195,7 +199,7 @@ impl Default for TableView {
     /// The constructor's: the login column, everything ascending.
     fn default() -> Self {
         Self {
-            filter: ServerFilter::default(),
+            choice: FilterChoice::default(),
             sort_column: 2,
             ascending: [true; 8],
         }
@@ -218,6 +222,16 @@ pub trait ServerList {
     fn reset(&mut self);
     /// `GetFilteredServers`.
     fn rows(&self, view: &TableView) -> Vec<ServerRow>;
+    /// What the player must be told of the list, once (port only).
+    fn take_notice(&mut self) -> Option<String> {
+        None
+    }
+    /// `FUiFastTableEdges::LoadFromRegistry`: the table's saved edges.
+    fn edges(&self) -> Option<TableEdges> {
+        None
+    }
+    /// `PageServerSelect::SaveEdges`.
+    fn keep_edges(&mut self, _edges: &TableEdges) {}
 }
 
 /// The page's widgets, as `Create` finds them.
@@ -259,9 +273,6 @@ pub struct PageServerSelect {
     pub result: i32,
     /// The caller's list, set before `Create`.
     pub list: Option<Rc<RefCell<dyn ServerList>>>,
-    /// `+0x2d0`: the saved edges before `Create`, none without; the table's
-    /// after `Destroy`.
-    pub edges: Option<TableEdges>,
     pub view: TableView,
     /// `+0x2c8`.
     pub selected: Option<EntryId>,
@@ -280,6 +291,8 @@ pub struct PageServerSelect {
     homes: [Vector; 2],
     /// `+0x118`: the first server shown.
     first_visible: usize,
+    /// The filter box, while it is up.
+    dialog: Option<NodeId>,
 }
 
 fn hide(ui: &mut Ui, id: NodeId) {
@@ -693,11 +706,12 @@ impl PageServerSelect {
     }
 
     /// `Slot23`'s clicks (0x3004).
-    fn click(&mut self, ui: &mut Ui, command: u32) -> bool {
+    fn click(&mut self, ui: &mut Ui, id: NodeId, command: u32) -> bool {
         ui.services.play_or_rewind_ui_sound_slot(0);
         let Some(w) = self.widgets else { return false };
         match command {
             CMD_MAIN_MENU => self.begin_leave(ui),
+            CMD_SET_FILTER => self.open_filter(ui, id),
             CMD_REFRESH => {
                 let rows = table(ui, w.table, |t| t.row_edges.len()).unwrap_or(0);
                 for row in 1..u32::try_from(rows).unwrap_or(0) {
@@ -716,6 +730,36 @@ impl PageServerSelect {
             _ => {}
         }
         false
+    }
+
+    /// Set Filter: the tool tips off and the filter box up
+    /// (`ServerFilterDialogRun`).
+    fn open_filter(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.dialog.is_none() {
+            self.set_tool_tips(ui, false);
+            self.dialog = server_filter_dialog::open(ui, id, self.view.choice.clone());
+            if self.dialog.is_none() {
+                self.set_tool_tips(ui, true);
+                self.rebuild_table(ui);
+            }
+        }
+    }
+
+    /// The filter box's choice taken; once it has closed, the box deleted,
+    /// the tool tips on and the table built again.
+    fn follow_filter(&mut self, ui: &mut Ui) {
+        let Some(id) = self.dialog else { return };
+        let mut closed = true;
+        if let Some(d) = ui.widget::<ServerFilterDialog>(id) {
+            self.view.choice.clone_from(&d.choice);
+            closed = d.closed;
+        }
+        if closed {
+            self.dialog = None;
+            ui.delete_tree(id);
+            self.set_tool_tips(ui, true);
+            self.rebuild_table(ui);
+        }
     }
 
     fn connect(&mut self, ui: &mut Ui) {
@@ -831,7 +875,7 @@ impl PageServerSelect {
 
     /// The table's look, its tips, its edges and its header.
     fn set_up_table(&mut self, ui: &mut Ui, w: &Widgets) {
-        let saved = self.edges.take();
+        let saved = self.list.as_ref().and_then(|l| l.borrow().edges());
         table(ui, w.table, |t| {
             t.set_tip_mode(w.table, 3);
             for (column, ids) in (0u32..).zip(HEADER_TIP_IDS) {
@@ -968,8 +1012,19 @@ impl Widget for PageServerSelect {
     /// gone.
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         ui.services.unregister_event(id, EVENT_CANCEL);
+        // The page left under its filter box, by Escape: the filter as it
+        // was, as the box's own Escape puts it back.
+        if let Some(dialog) = self.dialog.take() {
+            if let Some(d) = ui.widget::<ServerFilterDialog>(dialog) {
+                self.view.choice.clone_from(&d.backup);
+            }
+            ui.delete_tree(dialog);
+        }
         if let Some(w) = self.widgets.take() {
-            self.edges = table(ui, w.table, |t| t.edges());
+            let edges = table(ui, w.table, |t| t.edges());
+            if let (Some(edges), Some(list)) = (edges, &self.list) {
+                list.borrow_mut().keep_edges(&edges);
+            }
         }
         self.master.destroy(ui, id);
         if let Some(version) = self.version.take() {
@@ -988,6 +1043,7 @@ impl Widget for PageServerSelect {
             ui.base_update(id);
             return;
         };
+        self.follow_filter(ui);
         // At rest: the list pumped, Connect live only with a server. (The
         // slide in has parked at 2; a leave does not pump.)
         if self.slide_t > 1.0 && !self.leaving {
@@ -1005,6 +1061,13 @@ impl Widget for PageServerSelect {
                 }
             }
             set_interactive(ui, w.connect, live);
+            let notice = self
+                .list
+                .as_ref()
+                .and_then(|l| l.borrow_mut().take_notice());
+            if let Some(notice) = notice {
+                let _ = crate::neuronet::error::open_message(ui, notice.as_bytes());
+            }
         }
 
         let dt = ui.frame_time;
@@ -1040,8 +1103,8 @@ impl Widget for PageServerSelect {
     }
 
     /// `Slot23`: the buttons' clicks.
-    fn broadcast(&mut self, ui: &mut Ui, _id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
-        msg == MSG_CLICK && self.click(ui, a)
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
+        msg == MSG_CLICK && self.click(ui, id, a)
     }
 
     /// The table's and the scroll bar's messages, as their slot 23 ones.
@@ -1081,12 +1144,7 @@ pub fn make_page(ui: &mut Ui) -> NodeId {
 /// `EnterMenuState` case 5's page part: the list reset, the page file
 /// loaded and the page created over `list`. False when the file does not
 /// load or a widget is missing.
-pub fn enter_server_page(
-    ui: &mut Ui,
-    page: NodeId,
-    list: Rc<RefCell<dyn ServerList>>,
-    edges: Option<TableEdges>,
-) -> bool {
+pub fn enter_server_page(ui: &mut Ui, page: NodeId, list: Rc<RefCell<dyn ServerList>>) -> bool {
     list.borrow_mut().reset();
     let desc = ui
         .services
@@ -1098,7 +1156,6 @@ pub fn enter_server_page(
     if let Some(p) = ui.widget_mut::<PageServerSelect>(page) {
         p.master = MasterWin::new(&desc);
         p.list = Some(list);
-        p.edges = edges;
     }
     ui.with_widget(page, false, |w, ui| {
         w.create(ui, page, None, &mut Payload::None)

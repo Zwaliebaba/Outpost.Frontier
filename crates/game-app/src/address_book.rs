@@ -18,6 +18,7 @@
 //! calls (T16). A status query is told the pin and never sets one.
 
 pub mod address;
+pub mod client_list;
 pub mod file;
 pub mod query;
 

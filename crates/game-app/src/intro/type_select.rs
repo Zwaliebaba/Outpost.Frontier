@@ -67,6 +67,10 @@ pub const VERSION_FORMAT_IDS: u32 = 0x4f7;
 /// `kFrontButtonMesh`.
 pub const BUTTON_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\FRONT_button.cmp";
 
+/// The menu's command once the LAN/Internet choice is made: the server page
+/// (state 4).
+const MULTIPLAYER: i32 = 4;
+
 const SLIDE_X: f32 = -0.455;
 const COLUMN_TOP_Y: f32 = 0.172_5;
 const COLUMN_STEP_Y: f32 = 0.082_2;
@@ -279,9 +283,9 @@ impl TypeSelect {
     /// A modal prompt of command 4 answered (the entry point returning into
     /// `Slot23`): the notice declined starts nothing and leaves the latch
     /// clear; accepted, the latch is set and the choice follows. The choice
-    /// made (`G_bEnumerateLanHosts`, `G_bInternetServerList`,
-    /// `ResetServerLists` and the slide-out to the server list) is P6.1's
-    /// multiplayer client: it starts nothing yet (D1102).
+    /// made slides the column out to the server page (state 4); whether it
+    /// was LAN or Internet is not kept, as neither list is there (O8,
+    /// D1102).
     fn modal_answer(ui: &mut Ui, id: NodeId, tag: u32, result: i32) {
         let answer = crate::neuronet::prompt::PromptAnswer { result, text: None };
         match tag {
@@ -292,7 +296,12 @@ impl TypeSelect {
                 }
             }
             TAG_CHOICE => {
-                let _ = crate::neuronet::prompt::choice_result(&answer, -1);
+                let choice = crate::neuronet::prompt::choice_result(&answer, -1);
+                if choice.is_some()
+                    && let Some(c) = ui.widget_mut::<TypeSelect>(id)
+                {
+                    c.start_slide_out(MULTIPLAYER);
+                }
             }
             _ => {}
         }
