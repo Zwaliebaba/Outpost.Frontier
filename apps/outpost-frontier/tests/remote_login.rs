@@ -647,9 +647,11 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!(p.selected, None);
 
-        // A new one: a refused name keeps the page.
+        // A new one: a name the server refuses keeps the page, here one the
+        // player agreed to replace.
         game.click(char_select::CMD_NEW);
         game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
         game.until("refused name", |g| error::find(g.ui()).is_some());
         let refused = error::find(game.ui()).unwrap();
         assert!(error::click_okay(game.ui(), refused));
