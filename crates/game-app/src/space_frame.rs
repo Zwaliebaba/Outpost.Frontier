@@ -48,23 +48,6 @@ use crate::objects::{ClientObjectKind, ClientObjects};
 /// `CObject::UPDATE_DEFAULT`.
 pub const UPDATE_DEFAULT: u32 = 0;
 
-/// The buckets `ClientObjDb_UpdateAll` walks before the solars.
-const FIRST: [ClientObjectKind; 5] = [
-    ClientObjectKind::Ship,
-    ClientObjectKind::Beam,
-    ClientObjectKind::Guided,
-    ClientObjectKind::Mine,
-    ClientObjectKind::CounterMeasure,
-];
-
-/// The buckets it walks after them (10, then 7, 8, 9).
-const LAST: [ClientObjectKind; 4] = [
-    ClientObjectKind::Object,
-    ClientObjectKind::Loot,
-    ClientObjectKind::Asteroid,
-    ClientObjectKind::DynamicAsteroid,
-];
-
 /// The `CObject::update` flags a game object's `update` runs its object
 /// with; `None` for no update. Another player's or the server's object is
 /// the server's in single player, and gets the dumb update on a remote
@@ -252,11 +235,11 @@ fn change_message(world: &World, object_id: u32, change: AiChange) -> CommonMess
     }
 }
 
-/// `ClientObjDb_UpdateAll(dt)`: buckets 1, 3, 4, 5 and 6,
-/// the solars, then 10, 7, 8 and 9, each in link order. `player` is the
-/// connection id (`GetPlayerConnectionId`). The requests the updates'
-/// behaviour ticks made of the server come back, in order, as the
-/// messages [`server_messages`] makes of them.
+/// `ClientObjDb_UpdateAll(dt)`: every object in the reference's order
+/// ([`ClientObjects::update_order`]). `player` is the connection id
+/// (`GetPlayerConnectionId`). The requests the updates' behaviour ticks
+/// made of the server come back, in order, as the messages
+/// [`server_messages`] makes of them.
 pub fn update_all(
     world: &mut World,
     objects: &ClientObjects,
@@ -265,11 +248,11 @@ pub fn update_all(
 ) -> Vec<ToServer> {
     let mut hooks = PlayerRequests::default();
     let single_player = world.config().single_player;
-    let order = FIRST
-        .into_iter()
-        .chain([ClientObjectKind::Solar])
-        .chain(LAST);
-    for kind in order {
+    for key in objects.update_order() {
+        let Some(object) = objects.get(key) else {
+            continue;
+        };
+        let kind = object.kind;
         // `FClientShipGameobj::update` and `FClientProjectileGameobj::update`
         // return for an object marked done (`Slot158`).
         let skips_done = matches!(
@@ -279,26 +262,25 @@ pub fn update_all(
                 | ClientObjectKind::Mine
                 | ClientObjectKind::CounterMeasure
         );
-        let handles: Vec<_> = objects
-            .bucket(kind)
-            .filter(|&(k, _)| !(skips_done && objects.is_done(k)))
-            .filter_map(|(_, o)| o.handle)
-            .collect();
-        for h in handles {
-            let owner = world
-                .get(h)
-                .filter(|o| o.kind != game_sim::object::ObjectKind::DynamicAsteroid)
-                .map(|o| o.simple.owner_player);
-            // `SendServerDestroyObject`'s `SetOwnerPlayer`: a destroyed
-            // object is the player's from its death on.
-            let owner = if world.client_took(h) {
-                Some(player)
-            } else {
-                owner
-            };
-            if let Some(flags) = update_flags_of(kind, owner, player, single_player) {
-                world.update_object_hooked(h, dt, flags, &mut hooks);
-            }
+        if skips_done && objects.is_done(key) {
+            continue;
+        }
+        let Some(h) = object.handle else {
+            continue;
+        };
+        let owner = world
+            .get(h)
+            .filter(|o| o.kind != game_sim::object::ObjectKind::DynamicAsteroid)
+            .map(|o| o.simple.owner_player);
+        // `SendServerDestroyObject`'s `SetOwnerPlayer`: a destroyed
+        // object is the player's from its death on.
+        let owner = if world.client_took(h) {
+            Some(player)
+        } else {
+            owner
+        };
+        if let Some(flags) = update_flags_of(kind, owner, player, single_player) {
+            world.update_object_hooked(h, dt, flags, &mut hooks);
         }
     }
     hooks.messages

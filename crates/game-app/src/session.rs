@@ -92,7 +92,7 @@ pub fn tick_local_server<S: Session + ?Sized>(
     deliver: impl FnOnce(&mut S),
 ) {
     deliver_to_client(session.as_deref_mut(), skip, deliver);
-    run_local_server(session, skip, dt);
+    run_local_server(session, skip, dt, |_| {});
 }
 
 /// [`tick_local_server`]'s first half, the delivery: the caller runs what
@@ -108,10 +108,18 @@ pub fn deliver_to_client<S: Session + ?Sized>(
     }
 }
 
-/// Its second half: the server's pump and frame.
-pub fn run_local_server<S: Session + ?Sized>(session: Option<&mut S>, skip: bool, dt: f32) {
+/// Its second half: the server's pump and frame. Between them the client
+/// hears what the pump did to the objects the two share (`pumped`), as the
+/// reference's wrappers hear it inside the pump.
+pub fn run_local_server<S: Session + ?Sized>(
+    session: Option<&mut S>,
+    skip: bool,
+    dt: f32,
+    pumped: impl FnOnce(&mut S),
+) {
     if let Some(session) = session.filter(|_| !skip) {
         session.update();
+        pumped(session);
         session.elapse_time(dt);
     }
 }
@@ -166,6 +174,16 @@ mod tests {
         let mut s = Recording::default();
         tick_local_server(Some(&mut s), false, 0.5, |s| s.calls.push("deliver".into()));
         assert_eq!(s.calls, ["deliver", "update", "elapse 0.5"]);
+    }
+
+    /// The client hears what the pump did before the server's frame.
+    #[test]
+    fn the_client_acts_after_the_pump_and_before_the_frame() {
+        let mut s = Recording::default();
+        run_local_server(Some(&mut s), false, 0.5, |s| s.calls.push("pumped".into()));
+        assert_eq!(s.calls, ["update", "pumped", "elapse 0.5"]);
+        run_local_server::<Recording>(Some(&mut s), true, 0.5, |_| unreachable!());
+        assert_eq!(s.calls.len(), 3);
     }
 
     #[test]
