@@ -1271,13 +1271,7 @@ fn with_own_widgets(mut desc: PageDesc) -> PageDesc {
     }
     for (name, caption, command, left, width) in [
         (ADD_NAME, "Add server...", CMD_ADD, 0.130_859_38, 0.25),
-        (
-            REMOVE_NAME,
-            "Remove",
-            CMD_REMOVE,
-            0.380_859_38,
-            0.215,
-        ),
+        (REMOVE_NAME, "Remove", CMD_REMOVE, 0.380_859_38, 0.215),
     ] {
         desc.entries.push(WidgetEntry {
             type_name: b"UITextMsgButton".to_vec(),
