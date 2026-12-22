@@ -10,11 +10,11 @@ use std::rc::Rc;
 use game_app::address_book::{AddressBook, EntryId};
 use game_app::intro::server_filter_dialog::{self, ServerFilterDialog};
 use game_app::intro::server_select::{
-    CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, CMD_SET_FILTER, MSG_CLICK, PageServerSelect,
-    ServerList, ServerRow, TableView, enter_server_page, make_page,
+    CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, CMD_SET_FILTER, ConnectRequest, MSG_CLICK,
+    PageServerSelect, ServerList, ServerRow, TableView, enter_server_page, make_page,
 };
 use game_app::intro::type_select::PACKED_VERSION;
-use game_app::neuronet::error;
+use game_app::neuronet::{error, prompt};
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
 use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
@@ -315,6 +315,11 @@ impl Page {
     /// A key going down in the box's edit box.
     fn edit_key(&mut self, key: u32) {
         let data = self.filter_box().rows[0].data.unwrap();
+        self.key_in(data, key);
+    }
+
+    /// A key going down in an edit box.
+    fn key_in(&mut self, data: NodeId, key: u32) {
         let record = HudRecord {
             key,
             down: true,
@@ -328,6 +333,10 @@ impl Page {
 
     fn type_ping(&mut self, text: &str) {
         let data = self.filter_box().rows[0].data.unwrap();
+        self.type_in(data, text);
+    }
+
+    fn type_in(&mut self, data: NodeId, text: &str) {
         let text: Vec<u16> = text.encode_utf16().collect();
         self.ui
             .widget_mut::<RichTextEditWin>(data)
@@ -451,7 +460,30 @@ fn a_selected_server_shows_its_details_and_stays_selected() {
     let connect = p.widget(b"Connect");
     assert!(p.ui.widget::<UiTextMsgButton>(connect).unwrap().interactive);
     p.click(CMD_CONNECT);
-    assert_eq!(p.state().connect_requested, Some(id[1]));
+    let request = |server, password: &str| {
+        Some(ConnectRequest {
+            server,
+            password: password.to_owned(),
+        })
+    };
+    assert_eq!(p.state().connect_requested.take(), request(id[1], ""));
+
+    // The locked server asks for its password: OK or Enter connects with
+    // it, Escape does not.
+    p.press(2);
+    for (key, typed) in [(0x0d, "s3cret"), (0x1b, "other")] {
+        p.click(CMD_CONNECT);
+        assert_eq!(p.state().connect_requested, None);
+        let prompt = prompt::find(&p.ui).expect("the password prompt");
+        let edit = p.ui.widget::<prompt::NnPrompt>(prompt).unwrap().edit;
+        p.type_in(edit.unwrap(), typed);
+        p.key_in(edit.unwrap(), key);
+        assert!(prompt::finish_modal(&mut p.ui));
+        assert_eq!(prompt::find(&p.ui), None);
+        let expected = (key == 0x0d).then(|| request(id[0], typed)).flatten();
+        assert_eq!(p.state().connect_requested.take(), expected);
+    }
+    p.press(1);
 
     // The header turns the order; the server stays selected in its new row.
     let table = p.widget(b"ServerTable");
