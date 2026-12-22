@@ -150,7 +150,6 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
                 password: answer.status.password_required,
                 new_players: answer.status.new_players,
             },
-            signature: answer.status.server_signature.clone(),
         })
     }
 

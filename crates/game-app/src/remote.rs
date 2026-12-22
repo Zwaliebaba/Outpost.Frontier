@@ -151,8 +151,6 @@ pub struct JoinTarget {
     pub server_id: u32,
     /// What the character page shows of it.
     pub info: ServerInfo,
-    /// The text the login name is made of (`FServerInfo +0x64`).
-    pub signature: String,
 }
 
 /// The answer a [`RemoteWait`] waits for.

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use game_app::account_keys::AccountKeys;
+use game_app::account_keys::{AccountKeys, RAW_KEY_LEN};
 use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
@@ -49,9 +49,7 @@ use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
 use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
-use neuron_client::user_state::{
-    MachineIdentity, ProductIdKey, ProtectError, Protector, UserPaths, load,
-};
+use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
     LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
@@ -294,23 +292,6 @@ impl Remote {
     }
 }
 
-struct Machine;
-
-impl MachineIdentity for Machine {
-    fn product_id(&mut self, _: ProductIdKey, _: &mut u32) -> Option<Option<Vec<u8>>> {
-        Some(Some(b"12345-OEM".to_vec()))
-    }
-    fn uuid(&mut self) -> [u8; 16] {
-        [0; 16]
-    }
-    fn user_name(&mut self) -> Option<Vec<u8>> {
-        Some(b"trent".to_vec())
-    }
-    fn milliseconds(&mut self) -> u32 {
-        0
-    }
-}
-
 struct Plain;
 
 impl Protector for Plain {
@@ -528,7 +509,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     );
     assert!(notices.is_empty(), "{notices:?}");
     cx.core.servers = Some(Rc::new(RefCell::new(servers)));
-    let account = ClientAccount::new(AccountKeys::default(), paths.clone(), Box::new(Machine));
+    let account = ClientAccount::new(AccountKeys::default(), paths.clone());
     cx.core.account = Some(Rc::new(RefCell::new(account)));
     let mut states = client_states();
     states.enter(&mut cx, 6);
@@ -594,7 +575,10 @@ fn a_new_player_joins_a_server_and_the_client_remembers_it() {
         game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
         game.until("server page", Game::on_server_page);
         let name = game.remote.as_ref().unwrap().logins[0].clone();
-        assert_eq!(name.len(), SIGNATURE.len());
+        assert_eq!(name.len(), RAW_KEY_LEN);
+        let account = game.cx.core.account.clone().unwrap();
+        let bound = account.borrow().login_name();
+        assert_eq!(name, bound.for_server(identity.fingerprint()));
         let logins = game.saved_logins(paths);
         let record = logins.records.get(&7).expect("the login is kept");
         assert_eq!(String::from_utf16_lossy(&record.account), name);
@@ -708,9 +692,20 @@ fn the_real_server_takes_the_clients_login() {
                 assert!(game.characters(page).0.is_empty(), "a new account");
                 game.create_character("Trent", &["Trent"]);
                 game.create_character("Juni", &["Juni", "Trent"]);
+                // The name of one there is already: No stays on the page,
+                // Yes puts the new character in its place.
+                game.click(char_select::CMD_NEW);
+                game.type_name("juni");
+                game.answer(prompt::PromptBox::No);
+                let page = game.find::<PageCharacterCreate>();
+                assert!(page.is_some(), "still on the page");
+                game.type_name("juni");
+                game.answer(prompt::PromptBox::Yes);
+                let page = game.character_page();
+                assert_eq!(game.characters(page).0, ["juni", "Trent"]);
             }
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["Juni", "Trent"], "join {join}");
+            assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
             game.leave_character_page();
             game.until("logout", |g| {
                 g.remote.as_ref().unwrap().host.borrow().connection_count() == 0

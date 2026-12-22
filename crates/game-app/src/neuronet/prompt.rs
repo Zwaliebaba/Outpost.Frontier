@@ -686,6 +686,16 @@ pub fn run_yes_no(
     Some(id)
 }
 
+/// [`run_yes_no`] with a text of the port's own instead of the ids'.
+pub fn run_yes_no_text(ui: &mut Ui, text: &str, style: u16, caller: ModalCaller) -> Option<NodeId> {
+    let id = run_yes_no(ui, 0, style, 0, 0, caller)?;
+    let mut list = RenderDisplayList::new();
+    list.push(RdlNode::Justify(Justify::Center));
+    list.push(RdlNode::Text(text.encode_utf16().collect()));
+    set_prompt_rdl(ui, id, &list, style);
+    Some(id)
+}
+
 /// `NnPromptRunChoice(text, style, yes, no, &choice, false)`:
 /// [`open_choice`] as `caller`'s modal loop, as [`run_yes_no`]. The
 /// answer goes through [`choice_result`].

@@ -17,6 +17,7 @@ use game_app::intro::server_select::{
 };
 use game_app::intro::type_select::PACKED_VERSION;
 use game_app::neuronet::{error, prompt};
+use neuron_client::net::LoginName;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
 use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
@@ -768,13 +769,13 @@ impl AccountStore for Account {
     fn valid(&self) -> bool {
         !self.kept.is_empty()
     }
-    fn server_signature(&self, server: &str) -> String {
-        server.to_owned()
+    fn login_name(&self) -> LoginName {
+        "account".into()
     }
 }
 
 #[test]
-fn the_account_page_offers_the_machines_key_and_checks_the_typed_one() {
+fn the_account_page_offers_a_new_key_and_checks_the_typed_one() {
     let focus = Rc::default();
     let Some(mut ui) = ui(&focus) else {
         return;

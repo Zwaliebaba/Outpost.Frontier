@@ -1456,8 +1456,8 @@ impl<C: Clock> ClientCore<'_, C> {
 
     /// `ConnectToServer` in multiplayer up to `CLoginMgr::Connect`'s wait:
     /// the connection shut down, the client's own world made and the
-    /// network connection begun with the login name of the server and its
-    /// `password`. False without data, an account or a started client.
+    /// network connection begun with the account's login name for the
+    /// server (D1314) and its `password`. False without data, an account or a started client.
     fn begin_connect(&mut self, server: EntryId, password: &str) -> bool {
         self.shutdown_server_connection();
         self.multiplayer = true;
@@ -1473,7 +1473,7 @@ impl<C: Clock> ClientCore<'_, C> {
         let mut config = ConnectConfig::new(
             vec![target.address],
             game_sim::protocol::GAME_BUILD,
-            name.borrow().server_signature(&target.signature),
+            name.borrow().login_name(),
             password,
             target.trust,
         );
@@ -1505,18 +1505,25 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// `CLoginMgr::Login` in multiplayer up to its wait: the login name is
-    /// the account's signature for the server, with the create flag and no
-    /// password (state 2).
+    /// the one of the connection ([`Self::login_name`]), with the create
+    /// flag and no password (state 2).
     fn begin_login(&mut self) -> bool {
-        let (Some(link), Some((_, target)), Some(account)) = (
-            self.link.as_mut(),
-            self.current_server.as_ref(),
-            self.account.as_ref(),
-        ) else {
+        let name = self.login_name();
+        let (Some(link), Some(name)) = (self.link.as_mut(), name) else {
             return false;
         };
-        let name = account.borrow().server_signature(&target.signature);
         login::send_login(link, &LoginSettings::remote(&name), true)
+    }
+
+    /// The account's name on the connected server (`GetServerSignature`;
+    /// D1314).
+    fn login_name(&self) -> Option<String> {
+        let ClientEnd::Remote(end) = &self.link.as_ref()?.transport else {
+            return None;
+        };
+        let certificate = end.server_fingerprint()?;
+        let account = self.account.as_ref()?.borrow();
+        Some(account.login_name().for_server(certificate))
     }
 
     /// The wait has the result `result` (`WaitForServerResponse`'s): what
@@ -1572,8 +1579,7 @@ impl<C: Clock> ClientCore<'_, C> {
             }
             // `SaveLogin`.
             _ => {
-                if let Some(account) = self.account.as_ref() {
-                    let name = account.borrow().server_signature(&target.signature);
+                if let Some(name) = self.login_name() {
                     let time = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
@@ -1708,7 +1714,17 @@ impl<C: Clock> ClientCore<'_, C> {
                         .unwrap_or_default(),
                     description_ids: p.strid_desc.cast_unsigned(),
                 }),
+            taken: self.character_names(),
         }
+    }
+
+    /// The names of the player's characters on the server.
+    fn character_names(&self) -> Vec<Vec<u16>> {
+        let login = self.link.as_ref().map(|l| &l.receiver.login);
+        login
+            .and_then(|l| l.characters.as_ref())
+            .map(|c| c.records.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// The characters as the multiplayer page's table shows them.

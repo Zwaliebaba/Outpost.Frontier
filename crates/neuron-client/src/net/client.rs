@@ -21,6 +21,7 @@ use neuron_core::net::transport::{
 use neuron_core::net::wire::{WireMessage, WireWriter};
 
 use super::io::{self, Attempt, IoEvent, Link, Outbound};
+use super::login_name::LoginName;
 
 /// The client's one connection, to its server.
 pub const SERVER_CONNECTION: ConnectionId = ConnectionId::new(1);
@@ -66,8 +67,8 @@ pub struct ConnectConfig {
     pub candidates: Vec<SocketAddr>,
     /// The client's build number.
     pub build: u32,
-    /// The account name: the machine-derived MD5 text (T16).
-    pub account: String,
+    /// The account name (T16).
+    pub account: LoginName,
     /// The session password; empty when the server has none.
     pub password: String,
     /// The certificate to accept.
@@ -85,7 +86,7 @@ impl ConnectConfig {
     pub fn new(
         candidates: Vec<SocketAddr>,
         build: u32,
-        account: impl Into<String>,
+        account: impl Into<LoginName>,
         password: impl Into<String>,
         trust: ServerTrust,
     ) -> Self {
@@ -156,9 +157,11 @@ impl<Out, In> QuicClient<Out, In> {
                 protocol_version,
                 build,
                 intent: HelloIntent::Join,
-                account,
+                // Set for the server that answers ([`LoginName`]).
+                account: String::new(),
                 password,
             },
+            account,
             trust,
             timing,
         };
@@ -406,6 +409,7 @@ impl StatusQuery {
                 account: String::new(),
                 password: String::new(),
             },
+            account: LoginName::Fixed(String::new()),
             trust,
             timing,
         };
