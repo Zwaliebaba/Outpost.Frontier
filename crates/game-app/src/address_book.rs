@@ -22,15 +22,15 @@ pub mod file;
 pub mod query;
 
 use std::cmp::Ordering;
+use std::net::SocketAddr;
 
 use game_sim::data::vc6::vc6_sort;
-use neuron_client::net::StatusReply;
 use neuron_core::net::frame::{RejectReason, ServerStatus};
 use neuron_core::net::pin::{CertificateFingerprint, ServerTrust};
 use neuron_core::net::transport::DisconnectReason;
 
 use self::address::ServerAddress;
-use self::query::StatusSource;
+use self::query::{Answered, StatusSource};
 use crate::login_history::LoginHistory;
 
 /// The queries that run at once (`Field_0x25c >= 5`).
@@ -82,6 +82,9 @@ pub struct Answer {
     pub ping: u32,
     /// The status; its texts passed [`clean_text`].
     pub status: ServerStatus,
+    /// The address that answered: a join goes there, not to another one of
+    /// the host name's.
+    pub address: SocketAddr,
 }
 
 /// The state of an entry.
@@ -284,6 +287,9 @@ pub struct AddressBook<Q> {
     refreshed: Option<u64>,
     /// The file differs from the entries.
     unsaved: bool,
+    /// The damaged file this book was read from is not kept aside yet: a
+    /// save must do that first ([`AddressBook::save`]).
+    keep_aside: bool,
 }
 
 impl<Q> Default for AddressBook<Q> {
@@ -297,6 +303,7 @@ impl<Q> Default for AddressBook<Q> {
             changed: false,
             refreshed: None,
             unsaved: false,
+            keep_aside: false,
         }
     }
 }
@@ -436,7 +443,7 @@ impl<Q> AddressBook<Q> {
                 return true;
             };
             let state = match result {
-                Ok(reply) => State::Online(answer(reply)),
+                Ok(answered) => State::Online(answer(answered)),
                 Err(DisconnectReason::CertificateChanged) => State::CertificateChanged,
                 Err(DisconnectReason::Rejected(reason)) => State::Refused(reason),
                 Err(_) => {
@@ -583,7 +590,8 @@ impl<Q> AddressBook<Q> {
 }
 
 /// The reply as a row keeps it.
-fn answer(reply: StatusReply) -> Answer {
+fn answer(answered: Answered) -> Answer {
+    let Answered { reply, address } = answered;
     let mut status = reply.status;
     status.name = clean_text(&status.name, NAME_LIMIT);
     status.description = clean_text(&status.description, DESCRIPTION_LIMIT);
@@ -595,6 +603,7 @@ fn answer(reply: StatusReply) -> Answer {
             .unwrap_or(most)
             .min(most),
         status,
+        address,
     }
 }
 

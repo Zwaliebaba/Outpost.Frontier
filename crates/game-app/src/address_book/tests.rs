@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use neuron_client::net::StatusReply;
+
 use super::*;
 use crate::login_history::LoginRecord;
 
-type Reply = Result<StatusReply, DisconnectReason>;
+type Reply = Result<Answered, DisconnectReason>;
 
 /// Answers a query with what the test set for its address, once it has.
 #[derive(Default)]
@@ -63,10 +65,13 @@ fn status(name: &str) -> ServerStatus {
 }
 
 fn reply(ms: u64, status: ServerStatus) -> Reply {
-    Ok(StatusReply {
-        status,
-        round_trip: Duration::from_millis(ms),
-        fingerprint: Some(CertificateFingerprint::from_bytes([9; 32])),
+    Ok(Answered {
+        reply: StatusReply {
+            status,
+            round_trip: Duration::from_millis(ms),
+            fingerprint: Some(CertificateFingerprint::from_bytes([9; 32])),
+        },
+        address: SocketAddr::from(([10, 0, 0, 1], 1)),
     })
 }
 

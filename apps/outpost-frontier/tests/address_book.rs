@@ -2,7 +2,7 @@
 //! loopback address (P6.1, O8, T16, T17): a row's status without a login,
 //! a changed certificate, a server that is not there and a host name.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use game_app::address_book::address::{Host, ServerAddress};
@@ -33,15 +33,16 @@ fn host(address: SocketAddr, identity: ServerIdentity) -> Server {
     .unwrap()
 }
 
-fn source() -> NetStatusSource {
-    NetStatusSource {
-        // Another build than the server's: a query is answered all the same.
-        build: 1,
-        timing: ClientTiming {
-            handshake_timeout: Duration::from_millis(500),
-            ..ClientTiming::default()
-        },
+fn timing() -> ClientTiming {
+    ClientTiming {
+        handshake_timeout: Duration::from_millis(500),
+        ..ClientTiming::default()
     }
+}
+
+fn source() -> NetStatusSource {
+    // Another build than the server's: a query is answered all the same.
+    NetStatusSource::new(1, timing())
 }
 
 /// Pumps the book until no entry is unknown any more.
@@ -81,12 +82,12 @@ fn a_row_shows_what_the_server_says_and_warns_of_a_new_certificate() {
     assert_eq!((answer.status.build, answer.status.max_players), (77, 12));
     assert_eq!(answer.status.players, 0, "a query takes no slot");
     assert!(answer.status.password_required);
+    assert_eq!(answer.address, address);
     // `localhost` may be looked up as ::1 first, where nothing answers.
-    assert!(
-        matches!(state(&book, named), State::Online(_) | State::Unreachable),
-        "{:?}",
-        state(&book, named)
-    );
+    let State::Online(by_name) = state(&book, named) else {
+        panic!("{:?}", state(&book, named));
+    };
+    assert_eq!(by_name.address, address);
     // The query did not pin the certificate; a join does.
     assert_eq!(book.entry(id).unwrap().pin(), None);
     book.remove(named);
@@ -108,4 +109,26 @@ fn a_row_shows_what_the_server_says_and_warns_of_a_new_certificate() {
     book.reset();
     settle(&mut book, &mut source);
     assert_eq!(state(&book, id), State::Unreachable);
+}
+
+/// A name with an IPv6 address, where no server is, before the IPv4 one.
+fn both_families(name: &str) -> Vec<IpAddr> {
+    assert_eq!(name, "both.example.org");
+    vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()]
+}
+
+#[test]
+fn a_server_on_ipv4_only_answers_under_a_name_with_both_families() {
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let server = host(v4, ServerIdentity::generate().unwrap());
+    let address = server.local_address();
+    let mut book = AddressBook::default();
+    let mut source = NetStatusSource::with_resolver(1, timing(), both_families);
+    let name = format!("both.example.org:{}", address.port());
+    let id = book.add(name.parse().unwrap()).unwrap();
+    settle(&mut book, &mut source);
+    let State::Online(answer) = state(&book, id) else {
+        panic!("{:?}", state(&book, id));
+    };
+    assert_eq!(answer.address, address, "the join's address");
 }
