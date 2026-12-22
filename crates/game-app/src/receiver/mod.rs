@@ -4643,11 +4643,11 @@ mod tests {
     fn an_unhandled_message_is_counted_and_writes_no_line() {
         let mut r = ClientReceiver::new(true);
         for _ in 0..2 {
-            let list = game_sim::protocol::to_client::PlayerList::default();
-            r.deliver(None, 1, ToClient::Server(list.into()));
+            let repair = game_sim::protocol::to_client::RepairObject::default();
+            r.deliver(None, 1, ToClient::Server(repair.into()));
         }
         assert_eq!(
-            r.unported.get("FLPACKET_SERVER_PLAYERLIST"),
+            r.unported.get("FLPACKET_SERVER_REPAIROBJECT"),
             Some(&2),
             "{:?}",
             r.unported
