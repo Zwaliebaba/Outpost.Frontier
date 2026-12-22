@@ -12,24 +12,12 @@
 //!   whose leave and teardown stop the sounds, the intro base's at frame 0
 //!   among them.
 //!
-//! A run whose scene scripts start deformable IK (not ported yet, D1713)
-//! ends its sound comparison at the first frame that IK decides
-//! ([`NO_IK`]).
-//!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the job's output folder; without it
 //! the test prints a notice. A comparison that judges nothing fails: each
 //! C++ run must have IClient lines.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// D1713: the first frame whose sound records a scene script's IK event
-/// decides, per run. The port's DEFORMABLE does not start IK, so a
-/// `START_IK` event never goes active and its end time is no stop time of
-/// the scene: the update the C++ makes there (with its sounds' attenuation
-/// snaps) is missing. m03: `START_IK` of `Char_Trent` in Lonnigan's
-/// Cityscape scene, ending 2.984 s into it.
-const NO_IK: [(&str, u32); 1] = [("m03", 284)];
 
 /// The missions' runs, in story order.
 const MISSIONS: [&str; 14] = [
@@ -126,19 +114,8 @@ fn the_mission_runs_equal_the_cpp_clients() {
         // teardown's sound calls among them.
         let audio_end = quit(&cpp).map_or(end, |q| end.max(q));
         for file in ["iclient.jsonl", "audio.jsonl"] {
-            let ik_cut = NO_IK.iter().find(|(m, _)| *m == mission).map(|&(_, f)| f);
             let last = if file == "audio.jsonl" {
-                match ik_cut {
-                    Some(cut) => {
-                        let left = upto(&cpp, file, audio_end)
-                            .iter()
-                            .filter(|l| frame(l).is_some_and(|f| f >= cut))
-                            .count();
-                        println!("{mission} {file} masks: D1713 {left} records from frame {cut}");
-                        audio_end.min(cut - 1)
-                    }
-                    None => audio_end,
-                }
+                audio_end
             } else {
                 end
             };

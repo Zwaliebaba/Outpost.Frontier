@@ -16,17 +16,14 @@ wait 60
 dump exit-closed
 
 # The main menu's MULTIPLAYER (TypeSelect::Slot23's case 4) raises the online-play notice
-# (NnPromptRunYesNo 0x601eb) and, answered Yes, the LAN or Internet choice (NnPromptRunChoice
-# 0x601f0). The prompts' loop runs the script (OracleFrameTick), which dumps each tree and
-# answers it: Yes, then the choice's X box, which chooses nothing and starts nothing. The
-# prompts get tree dumps only: the screenshot would come from inside the prompt's loop.
+# (NnPromptRunYesNo 0x601eb). The prompt's loop runs the script (OracleFrameTick), which dumps
+# the tree and answers it with No, which starts nothing: Yes would raise the LAN or Internet
+# choice, which the port does not have (divergence D1102). The prompt gets a tree dump only:
+# the screenshot would come from inside its loop.
 click text:MULTIPLAYER
 wait 60
 tree prompt-notice
-clickat PromptYes
-wait 60
-tree prompt-choice
-clickat PromptExit
+clickat PromptNo
 wait 60
 dump prompt-closed
 

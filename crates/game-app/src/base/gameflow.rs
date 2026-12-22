@@ -382,11 +382,8 @@ fn stopped_sequences(
     if let Some(location) = host.take_location_change() {
         if location == neuron_core::id::create_id(b"Spaceflight") {
             mission_briefing = true;
-        } else if controller.room(location).is_some() {
-            controller.apply_audio(location, host);
-            controller.queue_change(location, 0.0, false);
         } else {
-            controller.queue_change(location, 0.0, true);
+            controller.sequence_move(location, host);
         }
     }
     mission_briefing
@@ -563,9 +560,11 @@ pub fn base_frame(
     } else {
         0.0
     };
-    if !skip_local_server_tick
-        && tick_room_scene(&mut state.ms_remainder, controller, dt, true, server, host)
-    {
+    if skip_local_server_tick {
+        // `DrawClientLocation` draws the room each frame, a paused one too,
+        // with the options as they are.
+        host.publish_room_scene(controller.current_room);
+    } else if tick_room_scene(&mut state.ms_remainder, controller, dt, true, server, host) {
         state.mission_briefing = true;
     }
     // `SetClientAudioMode(3)` after the draw (`gameflow.cpp:372`); the
@@ -911,7 +910,9 @@ mod tests {
             &mut host,
         );
         assert_eq!(skipped, 0);
-        assert!(host.events.is_empty() && server.sent.is_empty());
+        // A paused frame ticks nothing and draws its room.
+        assert!(server.sent.is_empty());
+        assert_eq!(std::mem::take(&mut host.events), ["room scene 0"]);
         // `SetClientAudioMode(3)` in every base frame, skipped or not.
         assert_eq!(host.sound.audio_mode, 3);
         host.sound.audio_mode = 1;

@@ -6,7 +6,7 @@ use game_sim::data::archetype::eq_obj::{Ship, Solar};
 use game_sim::data::config::GameData;
 use game_sim::object::world::{ShipSpawn, SolarSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
-use neuron_core::math::{Matrix, Vector};
+use neuron_core::math::{Matrix, Transform, Vector};
 
 use super::{LaneView, TradeLanes};
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects, GameobjKey};
@@ -311,4 +311,25 @@ fn the_player_ships_lane_slots_start_and_stop_its_lane() {
     assert!(!on_a(&lanes), "and off it after the stop");
     assert_eq!(lanes.ship(player).flags_184 & 0x20, 0);
     let _ = b;
+}
+
+/// The player's tunnel is turned as the ring, along the lane the way the
+/// ship flies it, and starts at the ship.
+#[test]
+fn the_players_tunnel_points_along_the_lane() {
+    let ring = Transform::new(
+        Matrix {
+            m: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+        },
+        Vector::new(100.0, 0.0, 0.0),
+    );
+    let ship = Vector::new(1.0, 2.0, 3.0);
+    let forward = super::tunnel_pose(ring, true, ship);
+    assert_eq!(forward, Transform::new(ring.rotation, ship));
+    let back = super::tunnel_pose(ring, false, ship);
+    assert_eq!(
+        back.rotation.m,
+        [[0.0, 0.0, -1.0], [0.0, 1.0, -0.0], [-1.0, 0.0, -0.0]]
+    );
+    assert_eq!(back.translation, ship);
 }
