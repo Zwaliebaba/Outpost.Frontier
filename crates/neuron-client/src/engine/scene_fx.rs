@@ -86,8 +86,8 @@ pub trait SceneEffects<B: Backend + 'static> {
 /// [`ModelPass::Inside`], the `bolts`, [`ModelPass::Near`], the asteroid
 /// fields and [`ModelPass::NearVeilborn`]; in one (`in_field`) `Far`,
 /// `Near`, `NearVeilborn`, the `shell`, the `overlay`, the `stars`, the
-/// `bolts`, `Inside`, the asteroid fields, `InsideVeilborn` and the field
-/// fans (`DrainBucket2Special`, `DrainMeshAndAsteroids`).
+/// `bolts`, `Inside`, the `exclusion` shell, the asteroid fields,
+/// `InsideVeilborn` and the field fans (`DrainBucket2Special`, `DrainMeshAndAsteroids`).
 ///
 /// [`ModelPass::Far`]: super::ModelPass::Far
 /// [`ModelPass::Inside`]: super::ModelPass::Inside
@@ -111,6 +111,10 @@ pub struct SceneDrain {
     pub stars: Vec<SceneFan>,
     /// The field controller's `DrawBoltsPass`.
     pub bolts: Option<FanRun>,
+    /// In a field, the controller's `DrawExclusionShell` after
+    /// [`super::ModelPass::Inside`]: a model placed and tinted by its owner
+    /// ([`Engine::set_model_user_floats`]) and hidden from the passes.
+    pub exclusion: Option<super::ModelId>,
 }
 
 /// Fans queued in a pass as one node (`FZItemNebula`,

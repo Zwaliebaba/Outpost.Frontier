@@ -75,6 +75,9 @@ port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
 # about half the fog. Judged to the main menu only; its space dumps are reported first
 # (port_run_reports.txt, screenshot_set.txt).
 port-neb2  nebula_edge.txt        neb2  main-menu  main-menu  fade
+# port-neb3 is the same script in that nebula's clear pocket around he01_04 (the exclusion zone's
+# shell, D1724), judged and reported as port-neb2 is.
+port-neb3  nebula_edge.txt        neb3  main-menu  main-menu  fade
 # port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
 # (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
 # button as it goes (MissionLogMoveToNNWindow).

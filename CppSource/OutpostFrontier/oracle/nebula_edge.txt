@@ -5,7 +5,9 @@
 # spacefields and fogclear records of the shot's frame.
 # Run after load_game.txt, from a user folder whose newest save the client-oracle job edited as it
 # does for environment_visit.txt, the player at -34000,0,32800 (SpaceSave,
-# .github/workflows/client-oracle.yml, step "Run the oracle scripts").
+# .github/workflows/client-oracle.yml, step "Run the oracle scripts"): run neb2. Run neb3 starts at
+# -10844,0,79591 instead, in the nebula's clear pocket around he01_04, for the exclusion zone's
+# shell (DrawExclusionShell).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\nebula_edge.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
