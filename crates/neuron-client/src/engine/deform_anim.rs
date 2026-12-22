@@ -240,6 +240,17 @@ impl<B: Backend + 'static> Engine<B> {
             .sum()
     }
 
+    /// `IAnimation2::RegisterHandle` (`on`) or `HasAnyHandle` of a part: it
+    /// is blocked against aims, or no longer.
+    pub fn block_animation_part(&mut self, part: InstanceId, on: bool) {
+        let mut animation = self.animation.borrow_mut();
+        if on {
+            animation.register_handle(part.index());
+        } else {
+            animation.has_any_handle(part.index());
+        }
+    }
+
     /// `IDeformable::StartAim`: an aim event on the model's chain from
     /// `desc.root` down to `desc.end`, its typed channels played with
     /// `play_extra` as their blend. The node's handle.

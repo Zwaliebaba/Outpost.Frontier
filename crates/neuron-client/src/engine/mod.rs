@@ -110,6 +110,9 @@ use crate::ui::tree::Ui;
 use crate::ui::widescreen::Surface;
 use crate::window::DisplayMode;
 
+pub use crate::render::deformable::AimDesc;
+/// The joints an aim's chain may hold.
+pub use crate::render::deformable::ik::MAX_JOINTS as AIM_MAX_JOINTS;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};

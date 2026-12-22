@@ -176,6 +176,9 @@ pub struct ClientLocationHost<'a> {
     /// The scripts' characters' motions playing: by the DEFORMABLE's slot,
     /// the body and its playback (none when the animation did not start).
     pub motions: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
+    /// Their aims, by the DEFORMABLE's aim slot: the body and the aim's
+    /// node, `None` for one that did not start.
+    pub aims: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -282,6 +285,8 @@ pub struct LocationParts {
     pub character_info: super::character_info::CharacterInfoDb,
     /// The scripts' characters' motions playing.
     pub motions: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
+    /// Their aims.
+    pub aims: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
     /// The Gf ship's engine sounds' sources (`+0xa4`, `+0xa8`), by
@@ -337,6 +342,7 @@ impl LocationParts {
             shared_character: &mut self.shared_character,
             character_info: &mut self.character_info,
             motions: &mut self.motions,
+            aims: &mut self.aims,
             landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
@@ -1085,6 +1091,7 @@ impl ClientLocationHost<'_> {
                     script,
                     animation,
                     play,
+                    locked,
                 }) => {
                     if !self.character_info.is_loaded()
                         && let Some(game) = self.game
@@ -1112,6 +1119,28 @@ impl ClientLocationHost<'_> {
                         Some(&animation),
                         &[play.time, play.twist],
                     );
+                    if let Some(part) = locked {
+                        engine.block_part(part, true);
+                    }
+                }
+                Some(MotionCommand::Unlock { part }) => engine.block_part(part, false),
+                Some(MotionCommand::StartAim {
+                    slot,
+                    desc,
+                    transition,
+                }) => {
+                    let node = engine.start_character_aim(c.body, &desc, transition);
+                    self.aims.insert(slot, (c.body, node));
+                }
+                Some(MotionCommand::AimTargets { slot, pos, orient }) => {
+                    if let Some(&(body, Some(node))) = self.aims.get(&slot) {
+                        engine.set_character_aim(body, node, pos, orient);
+                    }
+                }
+                Some(MotionCommand::StopAim { slot }) => {
+                    if let Some((body, Some(node))) = self.aims.remove(&slot) {
+                        engine.stop_character_aim(body, node);
+                    }
                 }
                 Some(MotionCommand::Stop { slot, script }) => {
                     if let Some((body, Some(handle))) = self.motions.remove(&slot) {

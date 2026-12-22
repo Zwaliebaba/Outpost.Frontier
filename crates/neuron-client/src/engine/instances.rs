@@ -29,7 +29,9 @@ use super::scene_host::{
 };
 use super::{AnimationsId, CharacterBody, DeformableId, DeformablePlay, EngineError};
 use super::{ArchiveLoad, Engine, Loaded, apply_extents, load_libraries};
-use crate::render::deformable::{Deformable, LodDesc, PartDesc};
+use crate::render::deformable::{
+    AimDesc, DeformInstance, DeformServices, Deformable, LodDesc, PartDesc,
+};
 use crate::render::ff::device::Backend;
 use crate::render::mesh::vmesh::SharedRegistry;
 use crate::render::stack::StackDeform;
@@ -108,6 +110,13 @@ impl SceneHandle {
     /// A handle on `scene` and `animation`.
     pub(super) fn new(scene: SharedScene, animation: SharedAnimation) -> Self {
         Self { scene, animation }
+    }
+
+    /// A handle on a scene engine of its own, with a new animation system
+    /// (for hosts and tests that have no [`Engine`]).
+    #[must_use]
+    pub fn of_scene(scene: neuron_core::scene::Engine) -> Self {
+        Self::new(Rc::new(RefCell::new(scene)), Rc::default())
     }
 }
 
@@ -641,6 +650,74 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         instance.destroy_handle(handle.cast_signed(), &mut services);
         drop(services);
         self.deform_host.set_current(None);
+    }
+
+    /// `IAnimation2::RegisterHandle` (`on`) or `HasAnyHandle` of a part
+    /// ([`Engine::block_animation_part`]).
+    pub fn block_animation_part(&mut self, part: InstanceId, on: bool) {
+        let mut animation = self.animation.borrow_mut();
+        if on {
+            animation.register_handle(part.index());
+        } else {
+            animation.has_any_handle(part.index());
+        }
+    }
+
+    /// `f` on the model with its services, the model current for them;
+    /// `None` without the model.
+    fn with_deformable<R>(
+        &mut self,
+        id: DeformableId,
+        f: impl FnOnce(&mut DeformInstance, &mut dyn DeformServices) -> R,
+    ) -> Option<R> {
+        let mut models = self.deformables.borrow_mut();
+        let instance = models.get_mut(id.index())?.as_mut()?;
+        let mut side = self.render.borrow_mut();
+        self.deform_host.set_current(Some(id.index()));
+        let mut services = StackDeform::new(&mut side.stack, &mut *self.deform_host);
+        let out = f(instance, &mut services);
+        drop(services);
+        self.deform_host.set_current(None);
+        Some(out)
+    }
+
+    /// `IDeformable::StartAim` ([`Engine::start_deformable_aim`]).
+    ///
+    /// # Errors
+    ///
+    /// No such model, or the aim did not start.
+    pub fn start_deformable_aim(
+        &mut self,
+        id: DeformableId,
+        desc: &AimDesc,
+        play_extra: u32,
+    ) -> Result<u32, EngineError> {
+        let node = self
+            .with_deformable(id, |instance, services| {
+                instance.start_aim(desc, play_extra, services)
+            })
+            .ok_or_else(|| EngineError::Animation("no such deformable model".to_owned()))?;
+        u32::try_from(node).map_err(|_| EngineError::Animation("the aim did not start".to_owned()))
+    }
+
+    /// The targets of an aim event ([`Engine::set_deformable_aim_targets`]).
+    pub fn set_deformable_aim_targets(
+        &mut self,
+        id: DeformableId,
+        node: u32,
+        position: [f32; 3],
+        orientation: [f32; 9],
+    ) {
+        if let Some(Some(instance)) = self.deformables.borrow_mut().get_mut(id.index())
+            && let Some(event) = instance.aim_mut(node)
+        {
+            event.set_targets(position, orientation);
+        }
+    }
+
+    /// `IDeformable::StopAim` ([`Engine::stop_deformable_aim`]).
+    pub fn stop_deformable_aim(&mut self, id: DeformableId, node: u32) {
+        let _ = self.with_deformable(id, |instance, services| instance.stop_aim(node, services));
     }
 
     /// A deformable model's bounding sphere (`GetBoundSphere`,
