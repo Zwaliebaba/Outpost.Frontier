@@ -20,6 +20,8 @@ use game_app::address_book::query::NetStatusSource;
 use game_app::client::{ClientContext, client_states};
 use game_app::client_state::ClientStates;
 use game_app::frame::{FrameState, tick_client_frame};
+use game_app::intro::char_create::PageCharacterCreate;
+use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::{self, error, network_operation, prompt};
@@ -31,17 +33,21 @@ use game_logic::startup::{StartupInfo, startup};
 use game_sim::data::config::GameData;
 use game_sim::object::World;
 use game_sim::object::world::WorldConfig;
-use game_sim::protocol::to_client::{CharacterInfo, ConnectResponse, LoginResponse};
+use game_sim::protocol::to_client::{
+    CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
+};
 use game_sim::protocol::{
     ClientMessage, GAME_BUILD, MultiplayerToClient, MultiplayerToServer, ServerMessage, ToClient,
     ToServer,
 };
+use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
 use neuron_client::ui::controls::fast_table::UiFastTable;
-use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::text_control::TextControlWidget;
-use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{NodeId, Ui, Widget};
+use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
+use neuron_client::ui::services::{HudRecord, UiServices};
+use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
 use neuron_core::math::{Matrix, Transform, Vector};
@@ -149,6 +155,8 @@ struct Remote {
     /// The account names that logged in, and the clients that left.
     logins: Vec<String>,
     left: u32,
+    /// The characters of the account.
+    characters: Vec<CharacterRecord>,
 }
 
 impl Remote {
@@ -173,7 +181,16 @@ impl Remote {
             status: 3,
             logins: Vec::new(),
             left: 0,
+            characters: Vec::new(),
         }
+    }
+
+    fn list(&self) -> ServerMessage {
+        CharacterInfo {
+            records: self.characters.clone(),
+            save_failure_count: 0,
+        }
+        .into()
     }
 
     /// `OutpostServer` over `outdir/` in this process, as its `run` makes
@@ -214,7 +231,44 @@ impl Remote {
         let mut host = self.host.borrow_mut();
         while let Some(event) = host.poll() {
             let (connection, answer): (_, ServerMessage) = match event {
-                TransportEvent::Connected(c) => (c, ConnectResponse { value: 1 }.into()),
+                TransportEvent::Connected(c) => {
+                    let motd = MiscObjUpdate {
+                        flags: 0x10,
+                        text: "Fly safe".encode_utf16().collect(),
+                        ..MiscObjUpdate::default()
+                    };
+                    let motd = MultiplayerToClient(ToClient::Server(motd.into()));
+                    let _ = host.send(c, motd);
+                    (c, ConnectResponse { value: 1 }.into())
+                }
+                TransportEvent::Message {
+                    connection,
+                    message:
+                        MultiplayerToServer(ToServer::Client(ClientMessage::RequestCharInfo(_))),
+                } => (connection, self.list()),
+                TransportEvent::Message {
+                    connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::CreateNewChar(c))),
+                } => {
+                    // A name in use is refused with an empty list.
+                    if self.characters.iter().any(|o| o.name == c.name) {
+                        (connection, CharacterInfo::default().into())
+                    } else {
+                        self.characters.push(CharacterRecord {
+                            character_id: String::from_utf16_lossy(&c.name).into_bytes(),
+                            name: c.name,
+                            ..CharacterRecord::default()
+                        });
+                        (connection, self.list())
+                    }
+                }
+                TransportEvent::Message {
+                    connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::DestroyChar(d))),
+                } => {
+                    self.characters.retain(|c| c.character_id != d.character_id);
+                    (connection, self.list())
+                }
                 TransportEvent::Message {
                     connection,
                     message: MultiplayerToServer(ToServer::Client(ClientMessage::Login(login))),
@@ -314,6 +368,69 @@ impl Game<'_, '_> {
         self.find::<server_select::PageServerSelect>().is_some()
     }
 
+    /// The character page at rest.
+    fn character_page(&mut self) -> NodeId {
+        self.until("character page", |g| {
+            g.find::<PageCharacterSelect>().is_some_and(|page| {
+                let ui = g.ui();
+                ui.capture().is_none()
+                    && ui.widget::<PageCharacterSelect>(page).unwrap().slide_t == 2.0
+            })
+        });
+        self.find::<PageCharacterSelect>().unwrap()
+    }
+
+    /// The creation page at rest, `name` typed and Enter pressed.
+    fn type_name(&mut self, name: &str) {
+        self.until("creation page", |g| {
+            g.find::<PageCharacterCreate>().is_some_and(|page| {
+                let ui = g.ui();
+                ui.capture().is_none()
+                    && ui.widget::<PageCharacterCreate>(page).unwrap().slide_t == 2.0
+            })
+        });
+        let field = self.find::<UiTextEdit>().unwrap();
+        let name: Vec<u16> = name.encode_utf16().collect();
+        self.ui().with_widget(field, (), |w, ui| {
+            let e = &mut w.as_any_mut().downcast_mut::<UiTextEdit>().unwrap().edit;
+            e.set_text(&name, None);
+            let enter = HudRecord {
+                key: 0x0d,
+                down: true,
+                ..HudRecord::default()
+            };
+            e.on_key_down(ui, field, &enter);
+        });
+    }
+
+    /// New on the character page, and a character `name` made beside the
+    /// others.
+    fn create_character(&mut self, name: &str, all: &[&str]) {
+        self.click(char_select::CMD_NEW);
+        self.type_name(name);
+        let page = self.character_page();
+        assert_eq!(self.characters(page).0, all);
+    }
+
+    /// Back from the character page: the player is logged out.
+    fn leave_character_page(&mut self) {
+        self.character_page();
+        self.click(char_select::CMD_BACK);
+    }
+
+    /// The names in the page's table and the message of the day.
+    fn characters(&mut self, page: NodeId) -> (Vec<String>, String) {
+        let ui = self.ui();
+        let p = ui.widget::<PageCharacterSelect>(page).unwrap();
+        let find = |name: &[u8]| p.master.page.as_ref().unwrap().find(name).unwrap();
+        let (table, motd) = (find(b"CharacterTable"), find(b"MOTD"));
+        let t = ui.widget::<UiFastTable>(table).unwrap();
+        let names = t.cells.chunks(t.column_edges.len()).skip(1);
+        let names = names.map(|row| plain(&row[0].source));
+        let motd = plain(&ui.widget::<UiRichTextWin>(motd).unwrap().win.content);
+        (names.filter(|n| !n.is_empty()).collect(), motd)
+    }
+
     /// The error box that comes up dismissed.
     fn dismiss_error(&mut self, what: &str) -> String {
         self.until(what, |g| error::find(g.ui()).is_some());
@@ -350,9 +467,12 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     ui.mesh_loader = Some(Box::new(NoMesh));
     neuronet::register(&mut ui.factory);
 
+    // The client's game data is its in-process server's.
+    let data = remote.logic.as_ref().map(|l| l.world.data_arc());
+    let data: Arc<GameData> = data.unwrap_or_default();
     let mut start = |_: &LocalServerRequest| {
         let (client, end) = loopback();
-        let world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+        let world = World::new(Arc::clone(&data), WorldConfig::default());
         Some((
             Box::new(LocalServer { world, end }) as Box<dyn Session>,
             client,
@@ -423,6 +543,18 @@ fn to_the_server_page(game: &mut Game<'_, '_>) {
     game.until("server page", Game::on_server_page);
 }
 
+/// The text of a list, its references followed.
+fn plain(list: &RenderDisplayList) -> String {
+    list.nodes
+        .iter()
+        .map(|n| match n {
+            RdlNode::Text(t) | RdlNode::TextPtr(t) => String::from_utf16_lossy(t),
+            RdlNode::Ref(l) => plain(l),
+            _ => String::new(),
+        })
+        .collect()
+}
+
 fn any_port() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
@@ -439,8 +571,7 @@ fn a_new_player_joins_a_server_and_the_client_remembers_it() {
         game.until("login", |g| {
             g.remote.as_ref().is_some_and(|r| r.logins.len() == 1)
         });
-        // The character page is still to come: back at the server page,
-        // logged out.
+        game.leave_character_page();
         game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
         game.until("server page", Game::on_server_page);
         let name = game.remote.as_ref().unwrap().logins[0].clone();
@@ -468,6 +599,78 @@ fn a_new_player_joins_a_server_and_the_client_remembers_it() {
 }
 
 #[test]
+fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
+    let mut remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "");
+    remote.characters = [("Juni", 9), ("trent", 3), ("King", 5)]
+        .map(|(name, rank)| CharacterRecord {
+            character_id: name.as_bytes().to_vec(),
+            name: name.encode_utf16().collect(),
+            rank,
+            ..CharacterRecord::default()
+        })
+        .to_vec();
+    run("characters", remote, |game, _| {
+        to_the_server_page(game);
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        let page = game.character_page();
+        let (names, motd) = game.characters(page);
+        assert_eq!(names, ["Juni", "King", "trent"]);
+        assert!(motd.ends_with("Fly safe"), "{motd:?}");
+
+        // By rank, then turned round.
+        let table = game.find::<UiFastTable>().unwrap();
+        for order in [["trent", "King", "Juni"], ["Juni", "King", "trent"]] {
+            let cell = 1;
+            let press = ChildMessage::TableCellPress { from: table, cell };
+            game.ui().send_child_message(page, &press);
+            assert_eq!(game.characters(page).0, order);
+        }
+
+        // King selected and deleted: no first, then yes.
+        game.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 2);
+        });
+        for (answer, left) in [(0, 3), (1, 2)] {
+            game.click(char_select::CMD_DELETE);
+            let confirm = neuronet::confirm::find(game.ui()).expect("the question");
+            assert_eq!(game.ui().parent(confirm), Some(page));
+            neuronet::confirm::click(game.ui(), confirm, answer == 1);
+            game.until("answer", |g| {
+                g.remote.as_ref().unwrap().characters.len() == left && g.ui().capture().is_none()
+            });
+            let shown = game.characters(page).0;
+            assert_eq!(shown.len(), left, "{shown:?}");
+        }
+        assert_eq!(game.characters(page).0, ["Juni", "trent"]);
+        let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
+        assert_eq!(p.selected, None);
+
+        // A new one: a name the server refuses keeps the page, here one the
+        // player agreed to replace.
+        game.click(char_select::CMD_NEW);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        game.until("refused name", |g| error::find(g.ui()).is_some());
+        let refused = error::find(game.ui()).unwrap();
+        assert!(error::click_okay(game.ui(), refused));
+        game.type_name("Nova");
+        let page = game.character_page();
+        // Still by rank.
+        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+
+        // Escape leaves the server at once.
+        game.ui()
+            .widget_mut::<PageCharacterSelect>(page)
+            .unwrap()
+            .on_event(0xf);
+        game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
+        game.until("server page", Game::on_server_page);
+    });
+}
+
+#[test]
 fn the_real_server_takes_the_clients_login() {
     if !data_dir().join("INTERFACE").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
@@ -486,6 +689,26 @@ fn the_real_server_takes_the_clients_login() {
                 logic.as_ref().unwrap().logic.players.active_ids().count() == 1
             });
             game.until("saved login", |g| !g.saved_logins(paths).records.is_empty());
+            let page = game.character_page();
+            if join == 0 {
+                assert!(game.characters(page).0.is_empty(), "a new account");
+                game.create_character("Trent", &["Trent"]);
+                game.create_character("Juni", &["Juni", "Trent"]);
+                // The name of one there is already: No stays on the page,
+                // Yes puts the new character in its place.
+                game.click(char_select::CMD_NEW);
+                game.type_name("juni");
+                game.answer(prompt::PromptBox::No);
+                let page = game.find::<PageCharacterCreate>();
+                assert!(page.is_some(), "still on the page");
+                game.type_name("juni");
+                game.answer(prompt::PromptBox::Yes);
+                let page = game.character_page();
+                assert_eq!(game.characters(page).0, ["juni", "Trent"]);
+            }
+            let page = game.character_page();
+            assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
+            game.leave_character_page();
             game.until("logout", |g| {
                 g.remote.as_ref().unwrap().host.borrow().connection_count() == 0
             });
@@ -573,6 +796,7 @@ fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
         // Another server at the address once the status is known; the first
         // join would take it, so join the first one before.
         game.click(server_select::CMD_CONNECT);
+        game.leave_character_page();
         game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
         game.until("server page", Game::on_server_page);
         game.choose_server();

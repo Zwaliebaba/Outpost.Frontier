@@ -857,6 +857,30 @@ fn star_sys_nebulae(
     }
 }
 
+/// `StarSysUpdate`'s `TexturePanelsUpdateAll` (D1730): with `[EFFECTS]` on,
+/// each planet ring's dust updated by the active camera's immersion in it,
+/// from the shared `rand`, after the nebulae and before the asteroids.
+fn star_sys_rings(
+    app: &SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    rand: &mut neuron_core::rng::CrtRand,
+    dt: f32,
+) {
+    if !app.field_options.effects {
+        return;
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    for ring in &mut fields.rings {
+        ring.update(&transform, dt, rand);
+    }
+}
+
 /// `DrawScene`'s `SelectFieldControllers` (`space_scene_obj_draw.cpp`,
 /// before the far pass): the frame's field controller about the active
 /// camera, which the draw reads, with the oracle's `spacefields` after it.
@@ -937,22 +961,7 @@ pub fn draw_clouds(
     let zone_id = n.zone.nickname;
     let mut fans = Vec::new();
     for (i, c) in n.clouds.iter_mut().enumerate() {
-        // Each `puff_shape` as the shared shape database finds it (`+0x28`,
-        // a name not found keeping its slot).
-        let shapes: Vec<Option<crate::environment::clouds::PuffShape>> = c
-            .params
-            .puff_shapes
-            .iter()
-            .map(|s| {
-                models
-                    .nebula_shape(s)
-                    .map(|s| crate::environment::clouds::PuffShape {
-                        texture: s.texture,
-                        uv: s.uv,
-                        has_alpha: s.has_alpha,
-                    })
-            })
-            .collect();
+        let shapes = puff_shapes(c, models);
         let quads = c.draw(
             &transform,
             cut,
@@ -968,6 +977,28 @@ pub fn draw_clouds(
     }
     let fog = nebula_fog(n);
     app.effects.cloud_fans = (fans, Some(fog));
+}
+
+/// Each `puff_shape` of the clouds as the shared shape database finds it
+/// (`+0x28`, a name not found keeping its slot).
+fn puff_shapes(
+    clouds: &crate::environment::clouds::NebulaClouds,
+    models: &mut dyn crate::space_scene::SceneModels,
+) -> Vec<Option<crate::environment::clouds::PuffShape>> {
+    clouds
+        .params
+        .puff_shapes
+        .iter()
+        .map(|s| {
+            models
+                .nebula_shape(s)
+                .map(|s| crate::environment::clouds::PuffShape {
+                    texture: s.texture,
+                    uv: s.uv,
+                    has_alpha: s.has_alpha,
+                })
+        })
+        .collect()
 }
 
 /// `DrawScene`'s in-field `DrawExclusionShell`: with the camera in the
@@ -1086,6 +1117,10 @@ pub fn apply_field_details<T>(
             // Before the space state's first frame takes them.
             fields.apply_nebula_detail(detail, &world.data().universe, rand);
             app.entry_exteriors = entry_exteriors(fields);
+        }
+        // `TexturePanelsApplyDetailAll`.
+        for ring in &mut fields.rings {
+            ring.apply_detail(detail, rand);
         }
     }
     if let Some(detail) = asteroids {
@@ -1296,6 +1331,98 @@ fn band_frame(
         notes.push(note);
     }
     app.effects.band_pieces.extend(queued);
+}
+
+/// The start of `TexturePanelsDrawAll` (D1730): on the camera's cut,
+/// outside every nebula, the dust of each ring the camera is in placed
+/// afresh from the shared `rand`, before `CliAsteroidTickFields` draws from
+/// it.
+pub fn regen_ring_dust(
+    app: &SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    rand: &mut neuron_core::rng::CrtRand,
+) {
+    let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
+    if cut && app.fields.enclosure == 0 {
+        for ring in &mut fields.rings {
+            ring.regen(rand);
+        }
+    }
+}
+
+/// `TexturePanelsDrawAll` past the cut ([`regen_ring_dust`]): outside every
+/// nebula, the quads of the dust of each ring the camera is in.
+pub fn ring_dust(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+) {
+    app.effects.ring_dust.clear();
+    if app.fields.enclosure != 0 {
+        return;
+    }
+    let Some(camera) = app.cameras.active_camera() else {
+        return;
+    };
+    let transform = neuron_core::math::Transform {
+        rotation: camera.camera.world,
+        translation: camera.camera.world_pos,
+    };
+    for ring in fields.rings.iter_mut().filter(|r| r.visibility > 0.0) {
+        for c in &mut ring.clouds {
+            let shapes = puff_shapes(c, models);
+            let quads = c.quads(&transform, &shapes);
+            app.effects
+                .ring_dust
+                .extend(crate::environment::clouds::fans(&quads, &transform));
+        }
+    }
+}
+
+/// The planet rings' part of the space draw (D1730,
+/// `EnqueueTexturePanelPieces`): outside a field's core and with
+/// `[EFFECTS]` on, each ring's pieces the camera's sphere test keeps,
+/// queued among the models. A ring's shapes are looked up the first time.
+pub fn ring_pieces(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+) {
+    use crate::environment::planet_ring;
+    app.effects.ring_pieces.clear();
+    if app.fields.enclosure == 2 || !app.asteroid_options.effects {
+        return;
+    }
+    let Some(mut camera) = app.cameras.active_camera().map(|c| c.camera) else {
+        return;
+    };
+    let cam_pos = camera.world_pos.to_words();
+    let view = camera.view_transform();
+    // The walk's far plane (`kDefaultZFar`).
+    camera.set_near_far(camera.z_near, neuron_client::engine::BACKDROP_FAR);
+    for ring in &mut fields.rings {
+        for file in &ring.file.texture_panels {
+            if app.nebula_shape_files.insert(file.clone()) {
+                models.load_nebula_shapes(file);
+            }
+        }
+        ring.resolve(&mut |name| models.nebula_shape(name));
+        for piece in &ring.pieces {
+            let [x, y, z] = piece.center;
+            let at =
+                neuron_core::math::transform_xform(&view, neuron_core::math::Vector::new(x, y, z));
+            if camera.classify_sphere([at.x, at.y, at.z], piece.radius) < 3 {
+                continue;
+            }
+            let Some(strip) = ring.strip(piece) else {
+                continue;
+            };
+            let (pass, key) = planet_ring::piece_key(piece, cam_pos, app.draw_range);
+            app.effects
+                .ring_pieces
+                .push(neuron_client::engine::QueuedPanels { pass, key, strip });
+        }
+    }
 }
 
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
@@ -2908,12 +3035,13 @@ where
                 dt,
             );
         }
-        // StarSysUpdate: the dust, the music and the nebulae (its panels
-        // and asteroids are the environment's, P5.8).
+        // StarSysUpdate: the dust, the music, the nebulae, the planet rings
+        // and the asteroids.
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
+        star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
