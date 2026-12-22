@@ -2668,6 +2668,36 @@ namespace
         Session(J);
     }
 
+    // The particle module's own random generator as a frame begins, when it moved (a "pfxrand"
+    // record, effects.jsonl): the numbers drawn since the module was loaded and the register.
+    // Every particle in the run draws from this one sequence, so the first frame whose count
+    // differs between two runs is where their particles part.
+    void OracleParticleRand()
+    {
+        static FParticleFxOracleRandState Get = nullptr;
+        static unsigned Last = 0;
+        if (Get == nullptr)
+        {
+            HMODULE const Module = GetModuleHandleA("particlefx.dll");
+            if (Module == nullptr)
+                return;
+            Get = reinterpret_cast<FParticleFxOracleRandState>(
+                GetProcAddress(Module, PARTICLEFX_ORACLE_RAND_STATE));
+            if (Get == nullptr)
+                return;
+        }
+        unsigned Now[2] = {};
+        Get(Now);
+        if (Now[0] == Last)
+            return;
+        Last = Now[0];
+        FOracleJson J;
+        Head(J, "pfxrand");
+        J.Uint("draws", Now[0]);
+        J.Uint("state", Now[1]);
+        OracleWriteRecord(kOracleEffects, J.Finish());
+    }
+
     void OracleFade()
     {
         static bool bLogged = false;
@@ -2701,6 +2731,7 @@ void OracleFrameTick()
     OracleDebrisViews(); // the kind-10 objects (PT48)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
+    OracleParticleRand(); // the particles' random generator as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)
     {

@@ -20,6 +20,13 @@ extern "C" __declspec(dllexport) void __cdecl ParticleFxOracleSetDrawHook(FParti
     ParticleFxImpl::G_OracleDrawHook = Hook;
 }
 
+// Oracle instrumentation (P5.8): the random generator's draws so far and its register.
+extern "C" __declspec(dllexport) void __cdecl ParticleFxOracleRandState(unsigned* Out)
+{
+    Out[0] = static_cast<unsigned>(ParticleFxImpl::G_ParticleFxRandCounter);
+    Out[1] = static_cast<unsigned>(ParticleFxImpl::G_ParticleFxRandState);
+}
+
 // CPU selection precedes ordered factory/INI/pool startup.
 
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID /*Reserved*/)
