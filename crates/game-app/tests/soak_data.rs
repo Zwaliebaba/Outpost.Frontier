@@ -28,6 +28,12 @@
 //!
 //! `OUTPOST_SOAK_DIR` names the run's folder; without it the test prints a
 //! notice and returns.
+//!
+//! `the_memory_after_a_fight_is_printed` reads another run,
+//! `OUTPOST_AFTER_FIGHT_DIR` (port-af1, `after_fight.txt`): Mission 1A's
+//! fight with the Order, then the player idle. It prints the same figures
+//! for the fight, the minute after it and the quiet stretch that follows,
+//! to show whether a fight's rise ends with it. Nothing is judged.
 
 use std::fs;
 use std::path::Path;
@@ -116,6 +122,78 @@ fn split(memory: &str, from: u32) -> Option<String> {
         counts(mem.first()?),
         counts(mem.last()?)
     ))
+}
+
+/// The memory lines of the frames `from..to`.
+fn between(memory: &str, from: u32, to: u32) -> String {
+    memory
+        .lines()
+        .filter(|l| sample_frame(l).is_some_and(|f| (from..to).contains(&f)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The frame of the first `rec` record of `mission.jsonl` from frame `from`
+/// on, for the trigger when one is given.
+fn mission_frame(mission: &str, rec: &str, trigger: Option<u32>, from: u32) -> Option<u32> {
+    let tag = format!("\"rec\":\"{rec}\"");
+    mission
+        .lines()
+        .filter(|l| l.contains(&tag))
+        .filter(|l| trigger.is_none_or(|t| field(l, "trigger") == Some(u64::from(t))))
+        .filter_map(sample_frame)
+        .find(|&f| f >= from)
+}
+
+/// The report on a run of `after_fight.txt`: the memory's figures in the
+/// fight (from the `loaded` dump to the mission's trigger `d_order`, the
+/// Order's last ship gone), the minute after it, and from there to the end
+/// or to the mission's next change of state; then the quiet stretch's
+/// texture changes.
+fn after_fight(memory: &str, session: &str, mission: &str, textures: &str) -> Vec<String> {
+    let Some(loaded) = dump_frame(session, "loaded") else {
+        return vec!["no `loaded` dump".to_owned()];
+    };
+    let order = neuron_core::id::create_id(b"d_order");
+    let Some(end) = mission_frame(mission, "fire", Some(order), loaded) else {
+        return vec![format!("loaded f{loaded}; the fight did not end")];
+    };
+    let quiet = end + MINUTE;
+    let stop = mission_frame(mission, "state", None, end).unwrap_or(u32::MAX);
+    let mut out = vec![format!(
+        "loaded f{loaded}, the fight's end f{end}, {}",
+        if stop == u32::MAX {
+            "the mission in its state to the end".to_owned()
+        } else {
+            format!("the mission's state changed at f{stop}")
+        }
+    )];
+    for (name, from, to) in [
+        ("fight", loaded, end),
+        ("minute after", end, quiet),
+        ("quiet", quiet, stop),
+    ] {
+        let part = between(memory, from, to);
+        let samples: Vec<(u32, u64)> = part.lines().filter_map(sample).collect();
+        let Some(f) = figures(&samples, from) else {
+            out.push(format!("{name}: too few samples"));
+            continue;
+        };
+        out.push(format!(
+            "{name}: {} samples, private {:.1} -> {:.1} MiB, peak {:.1} MiB, slope {:.3} MiB a minute",
+            f.samples, f.first_mib, f.last_mib, f.peak_mib, f.slope_mib_per_minute
+        ));
+        if let Some(split) = split(&part, from) {
+            out.push(format!("{name}: {split}"));
+        }
+    }
+    out.extend(
+        texture_changes(textures, session, quiet)
+            .into_iter()
+            .take(40)
+            .map(|c| format!("texture: {c}")),
+    );
+    out
 }
 
 /// The frame of the session's `dump` labelled `label`.
@@ -286,6 +364,70 @@ fn the_soak_keeps_its_memory_bounded() {
     };
     let problems = verdict(Path::new(&dir));
     assert!(problems.is_empty(), "the soak: {problems:#?}");
+}
+
+#[test]
+fn the_memory_after_a_fight_is_printed() {
+    let Some(dir) = std::env::var_os("OUTPOST_AFTER_FIGHT_DIR") else {
+        println!("OUTPOST_AFTER_FIGHT_DIR is unset: no run after a fight to print");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let memory = read("memory.jsonl");
+    if memory.is_empty() {
+        println!("after fight: {} has no memory record", dir.display());
+        return;
+    }
+    let (session, mission) = (read("session.jsonl"), read("mission.jsonl"));
+    for line in after_fight(&memory, &session, &mission, &read("textures.jsonl")) {
+        println!("after fight: {line}");
+    }
+}
+
+#[test]
+fn the_report_after_a_fight_splits_at_the_fights_end() {
+    let order = neuron_core::id::create_id(b"d_order");
+    let line = |f: u32| {
+        // 1 MiB a sample in the fight (to f1000), then flat.
+        let mib = 300 + u64::from(f.min(1000) / EVERY);
+        format!(
+            r#"{{"frame":{f},"rec":"mem","ws":1,"private":{},"held":0}}"#,
+            mib << 20
+        )
+    };
+    let memory = (1..=20)
+        .map(|i| line(i * EVERY))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let session = "{\"frame\":250,\"rec\":\"dump\",\"label\":\"loaded\"}\n";
+    let fire = |f: u32, t: u32| format!(r#"{{"frame":{f},"rec":"fire","trigger":{t},"event":1}}"#);
+    let mission = [
+        fire(400, order.wrapping_add(1)),
+        fire(1000, order),
+        r#"{"frame":5000,"rec":"state","from":1,"to":2}"#.to_owned(),
+    ]
+    .join("\n");
+    let out = after_fight(&memory, session, &mission, "");
+    assert_eq!(
+        out[0],
+        "loaded f250, the fight's end f1000, the mission's state changed at f5000"
+    );
+    let starts = |s: &str| out.iter().any(|l| l.starts_with(s));
+    assert!(starts(
+        "fight: 3 samples, private 301.0 -> 303.0 MiB, peak 303.0 MiB, slope 6.000 MiB"
+    ));
+    assert!(starts(
+        "minute after: 6 samples, private 303.0 -> 303.0 MiB"
+    ));
+    // From f2800 to the state's change: f3000 to f4800.
+    assert!(starts(
+        "quiet: 7 samples, private 303.0 -> 303.0 MiB, peak 303.0 MiB, slope 0.000 MiB"
+    ));
+    assert_eq!(
+        after_fight(&memory, session, "", ""),
+        ["loaded f250; the fight did not end"]
+    );
 }
 
 #[test]
