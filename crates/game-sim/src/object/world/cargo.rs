@@ -121,6 +121,25 @@ impl World {
         true
     }
 
+    /// `CECargo::RemoveFromStack(count)` of an object's cargo stack; false
+    /// without one of that id.
+    pub fn remove_cargo(&mut self, h: ObjHandle, id: crate::equip::SubObjId, count: u32) -> bool {
+        let item = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .and_then(|eq| eq.equipment.by_id_mut(id));
+        let Some(item) = item else {
+            return false;
+        };
+        let max = item.arch.hit_pts;
+        let EquipKind::Cargo(c) = &mut item.kind else {
+            return false;
+        };
+        c.remove_from_stack(count, max);
+        true
+    }
+
     /// A remote client's own object told of one cargo item
     /// (`SendServerObjectCargoUpdate` outside single player,
     /// `client_iclient_space.cpp:1573-1591`): a stack of that id takes the

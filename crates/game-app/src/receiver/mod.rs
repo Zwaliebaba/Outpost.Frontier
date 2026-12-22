@@ -41,7 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
+//! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
@@ -53,6 +53,7 @@ pub(crate) mod damage;
 pub mod location;
 pub mod own_objects;
 pub mod player_equipment;
+mod remote_equip;
 pub mod tractor;
 
 use std::collections::BTreeMap;
@@ -61,9 +62,9 @@ use game_sim::ai::behavior::{DirectiveOp, DockOp, FollowOp, GotoOp, LaneEvent};
 use game_sim::ai::manager::PlayerInput;
 use game_sim::object::World;
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, PopUpDialog,
-    RequestRankLevel, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState, SetWeaponGroup,
-    StopTradeLane, UpdateObject,
+    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, JettisonCargo,
+    PopUpDialog, RequestRankLevel, SetInterfaceState, SetMissionLog, SetTarget, SetVisitedState,
+    SetWeaponGroup, StopTradeLane, UpdateObject,
 };
 use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::DamageList;
@@ -467,6 +468,13 @@ pub struct ClientReceiver {
     /// each ship's id and whether it is the player's, in the order they
     /// asked.
     pub lands: Vec<(u32, bool)>,
+    /// The targets a remote server gave the objects' items, by the object
+    /// and the item (`FClientEquippedObj::SubTargets`): the target's id and
+    /// its sub-object.
+    pub sub_targets: BTreeMap<(u32, u16), (u32, u16)>,
+    /// The ships whose bays jettisons opened (`FClientShipGameobj` +0xe4,
+    /// +0xe8): the seconds until they close, and how often they opened.
+    pub open_bays: BTreeMap<u32, (f32, u32)>,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -538,6 +546,8 @@ impl ClientReceiver {
             jumps: crate::jump::Jumps::default(),
             lands: Vec::new(),
             docking_camera: None,
+            sub_targets: BTreeMap::new(),
+            open_bays: BTreeMap::new(),
             deaths: Vec::new(),
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
@@ -648,7 +658,7 @@ impl ClientReceiver {
                 ServerMessage::MissionSaveA(m) => self.mission_save_a(c, m.value),
                 ServerMessage::SetStoryCue(m) => self.set_story_cue(c, m.value),
                 ServerMessage::ItemTractored(m) => self.item_tractored(world, c, &m),
-                ServerMessage::UseItem(m) => self.use_item(c, &m),
+                ServerMessage::UseItem(m) => self.use_item(world, c, &m),
                 ServerMessage::RequestReturned(m) => self.request_returned(world, c, &m),
                 ServerMessage::FormationUpdate(m) => self.formation_update(world, c, &m),
                 ServerMessage::DestroyObject(m) => self.destroy_object(world, c, &m),
@@ -689,10 +699,10 @@ impl ClientReceiver {
             ToClient::Common(m) => match m {
                 CommonMessage::UpdateObject(m) => self.update_object(world, c, &m),
                 CommonMessage::FireWeapon(m) => self.fire_weapon(c, &m),
-                CommonMessage::ActivateEquip(m) => self.activate_equip(c, &m),
-                CommonMessage::ActivateCruise(m) => self.activate_cruise(c, &m),
-                CommonMessage::ActivateThrusters(m) => self.activate_thrusters(c, &m),
-                CommonMessage::SetTarget(m) => self.set_target(c, &m),
+                CommonMessage::ActivateEquip(m) => self.activate_equip(world, c, &m),
+                CommonMessage::ActivateCruise(m) => self.activate_cruise(world, c, &m),
+                CommonMessage::ActivateThrusters(m) => self.activate_thrusters(world, c, &m),
+                CommonMessage::SetTarget(m) => self.set_target(world, c, &m),
                 CommonMessage::GoTradeLane(m) => self.go_trade_lane(world, c, &m),
                 CommonMessage::StopTradeLane(m) => self.stop_trade_lane(world, c, &m),
                 CommonMessage::SetWeaponGroup(m) => self.set_weapon_group(c, m),
@@ -703,7 +713,8 @@ impl ClientReceiver {
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
                 CommonMessage::RequestRankLevel(m) => self.request_rank_level(c, &m),
                 CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
-                CommonMessage::TractorObjects(m) => self.tractor_objects(c, &m),
+                CommonMessage::TractorObjects(m) => self.tractor_objects(world, c, &m),
+                CommonMessage::JettisonCargo(m) => self.jettison_cargo(world, c, &m),
                 m => self.unported_message(m.name()),
             },
         }
@@ -2522,39 +2533,96 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendCommonSetTarget` (slot 4): nothing without the
-    /// object. Outside single player its remote target first (`Slot1a8`);
-    /// then the target goes to the object (`set_target` for the root,
-    /// `slot_44` for an item). In single player the object is the shared
-    /// world's, where the server set the same target before it sent this,
-    /// so the call changes nothing.
-    fn set_target(&mut self, client_id: u32, info: &SetTarget) {
+    /// object. The target goes to the object (`set_target` for the root: a
+    /// ship's, or a seeking missile's; `slot_44` for a gun's). In single
+    /// player the object is the shared world's, where the server set the
+    /// same target before it sent this, so the call changes nothing. The
+    /// ids are kept (`Slot1a8`), for a target the client gets to know later
+    /// ([`Self::apply_sub_target`]).
+    fn set_target(&mut self, world: Option<&mut World>, client_id: u32, info: &SetTarget) {
         let bytes = args::set_target(info);
         self.call(SLOT_SET_TARGET, "SendCommonSetTarget", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if !self.single_player && self.objects.find(info.object_id, 0).is_some() {
-            self.unported_effect("SendCommonSetTarget");
+        let handle = |id| self.objects.find(id, 0).and_then(|(_, o)| o.handle);
+        let (Some(h), Some(world), false) = (handle(info.object_id), world, self.single_player)
+        else {
+            return;
+        };
+        let target = handle(info.target_id);
+        let sub = info.target_sub_obj_id;
+        self.sub_targets
+            .insert((info.object_id, info.sub_obj_id), (info.target_id, sub));
+        if info.sub_obj_id != game_sim::equip::SUBOBJ_ID_NONE {
+            world.gun_set_target(h, info.sub_obj_id, target, sub);
+            return;
+        }
+        match world.get_mut(h).map(|o| &mut o.data) {
+            Some(game_sim::object::KindData::Guided(g)) if g.seeker != 0 => {
+                (g.target, g.sub_target) = (target, sub);
+            }
+            Some(game_sim::object::KindData::Ship(_)) => {
+                let _ = world.command(h, game_sim::object::Command::SetTarget(target, sub));
+            }
+            _ => {}
+        }
+    }
+
+    /// `FClientEquippedObj::ApplySubTarget(gun)`, before a remote shot of
+    /// the gun of `object`: it locks the target the server last gave it,
+    /// when the client knows that one.
+    pub fn apply_sub_target(&self, world: &mut World, object: u32, gun: u16) {
+        let Some(&(target, sub)) = self.sub_targets.get(&(object, gun)) else {
+            return;
+        };
+        let handle = |id| self.objects.find(id, 0).and_then(|(_, o)| o.handle);
+        if let (Some(h), Some(target)) = (handle(object), handle(target)) {
+            world.gun_set_target(h, gun, Some(target), sub);
+        }
+    }
+
+    /// `IClientImpl::SendCommonJettisonCargo` (slot 8): the ship's cargo
+    /// item loses the count (`FClientShipGameobj::slot_38`), and its bay
+    /// opens for it ([`Self::open_bays`]); for the player's ship the
+    /// player's item too.
+    fn jettison_cargo(&mut self, world: Option<&mut World>, client_id: u32, info: &JettisonCargo) {
+        let bytes = args::jettison_cargo(info);
+        self.call(8, "SendCommonJettisonCargo", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let object = self.objects.find(info.object_id, 0);
+        if let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
+            && world.get(h).is_some_and(|o| o.as_ship().is_some())
+            && world.remove_cargo(h, info.item_id, info.count)
+        {
+            let opening = world.open_bay(h);
+            let (left, count) = self.open_bays.entry(info.object_id).or_insert((0.0, 0));
+            let clearance = f64::from(game_sim::object::ship::JETTISON_CLEARANCE_TIME);
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *left = ((opening + clearance) + f64::from(*left)) as f32;
+            }
+            *count += 1;
+        }
+        if info.object_id == self.player.character_id {
+            self.player
+                .remove_equipment(info.item_id, info.count.cast_signed());
         }
     }
 
     /// `IClientImpl::SendCommonFireWeapon` (slot 0): the object's
     /// `IObjAffect` slot 13 (`slot_34`) with the hardpoints and the target,
-    /// nothing without the object. In single player the shot is queued for
-    /// the space frame, which runs it as the client's side of another
-    /// source's shot (`CliShipFireWeapons` with source 0: the launchers'
-    /// effects and fire sounds, [`crate::space_state::remote_fire`]); outside
-    /// single player it is not ported yet.
+    /// nothing without the object. The shot is queued for the space frame,
+    /// which runs it as the client's side of another source's shot
+    /// (`CliShipFireWeapons` with source 0: the launchers' effects and fire
+    /// sounds, [`crate::space_state::remote_fire`]).
     fn fire_weapon(&mut self, client_id: u32, info: &FireWeapon) {
         self.call(SLOT_FIRE_WEAPON, "SendCommonFireWeapon", |a| {
             a.uint("ClientId", client_id);
             args::fire_weapon(a, "Info", info);
         });
         if self.objects.find(info.object_id, 0).is_some() {
-            if self.single_player {
-                self.remote_fires.push(info.clone());
-            } else {
-                self.unported_effect("SendCommonFireWeapon");
-            }
+            self.remote_fires.push(info.clone());
         }
     }
 
@@ -2563,12 +2631,22 @@ impl ClientReceiver {
     /// the ship. In single player the ship is the shared world's, whose
     /// engine the server set before it sent this; the client's engine
     /// effects are not ported yet.
-    fn activate_cruise(&mut self, client_id: u32, info: &ActivateCruise) {
+    fn activate_cruise(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &ActivateCruise,
+    ) {
         let bytes = args::activate_cruise(info);
         self.call(SLOT_ACTIVATE_CRUISE, "SendCommonActivateCruise", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.object_id, 1).is_some() {
+        let object = self.objects.find(info.object_id, 1);
+        if !self.single_player
+            && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
+        {
+            remote_equip::engage_cruise(world, h, info.active != 0, info.field_05 != 0);
+        } else if object.is_some() {
             self.unported_effect("SendCommonActivateCruise");
         }
     }
@@ -2578,7 +2656,12 @@ impl ClientReceiver {
     /// without the ship. In single player the ship is the shared world's,
     /// whose thrusters the server set before it sent this; the client's
     /// thruster effects read them from the world.
-    fn activate_thrusters(&mut self, client_id: u32, info: &ActivateThrusters) {
+    fn activate_thrusters(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &ActivateThrusters,
+    ) {
         let bytes = args::activate_thrusters(info);
         self.call(
             SLOT_ACTIVATE_THRUSTERS,
@@ -2587,6 +2670,12 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &bytes);
             },
         );
+        let object = self.objects.find(info.object_id, 1);
+        if !self.single_player
+            && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
+        {
+            remote_equip::activate_thrusters(world, h, info.active != 0);
+        }
     }
 
     /// `IClientImpl::SendServerDestroyObject` (slot 55): nothing without
@@ -2687,6 +2776,8 @@ impl ClientReceiver {
             Some(o) => (o.kind, o.handle),
             None => return,
         };
+        let id = info.object_id;
+        self.sub_targets.retain(|&(object, _), _| object != id);
         if info.object_id == self.player.character_id {
             if info.field_04 == 1 {
                 self.outbox.push(ToServer::Client(
@@ -3234,12 +3325,17 @@ impl ClientReceiver {
     /// `IClientImpl::SendCommonActivateEquip` (slot 1): the object's
     /// equipment switch (`IObjAffect` slot 19, P5.4 and P5.6), nothing
     /// without the object.
-    fn activate_equip(&mut self, client_id: u32, info: &ActivateEquip) {
+    fn activate_equip(&mut self, world: Option<&mut World>, client_id: u32, info: &ActivateEquip) {
         let bytes = args::activate_equip(info);
         self.call(SLOT_ACTIVATE_EQUIP, "SendCommonActivateEquip", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if self.objects.find(info.object_id, 0).is_some() {
+        let object = self.objects.find(info.object_id, 0);
+        if !self.single_player
+            && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
+        {
+            remote_equip::activate_equip(world, h, info.equip_id, info.active != 0);
+        } else if object.is_some() {
             self.unported_effect("SendCommonActivateEquip");
         }
     }
@@ -4191,28 +4287,6 @@ mod tests {
         use_item(&mut r, 11, 0x13, 1);
         assert!(r.player.equipment.is_empty());
         assert_eq!(r.unported_effects.get("SendServerUseItem"), Some(&1));
-    }
-
-    #[test]
-    fn a_remote_tractor_request_counts_outside_single_player() {
-        use game_sim::protocol::common::TractorObjects;
-        let mut r = landing_receiver(11);
-        let tractor = |targets: Vec<u32>| {
-            ToClient::Common(
-                TractorObjects {
-                    object_id: 11,
-                    tractor_equip_id: 0x22,
-                    target_ids: targets,
-                }
-                .into(),
-            )
-        };
-        r.single_player = false;
-        // No target found: no call of the ship.
-        r.deliver(None, 1, tractor(vec![0x4c]));
-        assert!(r.unported_effects.is_empty());
-        r.deliver(None, 1, tractor(vec![0x4c, 11]));
-        assert_eq!(r.unported_effects.get("SendCommonTractorObjects"), Some(&1));
     }
 
     #[test]
