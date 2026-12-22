@@ -6669,11 +6669,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 dt,
             );
         }
-        // The space frame's `UpdateFade(dt)`, with a positive step and the
-        // server's tick running; its `DrawFade` is the engine frame's.
-        if dt > 0.0 && !core.clock.server_tick_paused() {
-            core.cinema.fade.update(dt);
-        }
+        // The camera-particles flashes of the space update and of the
+        // scene's draw, then the space frame's `UpdateFade(dt)`, with a
+        // positive step and the server's tick running
+        // (`space_state.cpp:1125-1138`); its `DrawFade` is the engine
+        // frame's.
+        let camera = app.cameras.active().map(crate::cinema::space_camera_key);
+        app.flashes.frame(
+            &mut core.cinema.fade,
+            dt,
+            camera,
+            !skip,
+            dt > 0.0 && !core.clock.server_tick_paused(),
+        );
         core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
@@ -6698,15 +6706,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     dt,
                 );
             });
-        }
-        if !skip {
-            // The camera-particles flashes: the fades their starts asked
-            // for, then their draw ticks (`FCameraParticles::TickDraw`) and
-            // the fades back in.
-            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
-            let camera = app.cameras.active().map(crate::cinema::space_camera_key);
-            app.flashes.tick(dt, camera, core.cinema.fade.opaque());
-            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
         }
         // What the HUD reads of the player's ship at the next interface
         // update (`GetPlayerObjRW`; nothing changes the world before it).
@@ -8158,21 +8157,6 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
             ui.reparent(id, None);
             ui.delete_tree(id);
             crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
-        }
-    }
-}
-
-/// The fades the camera-particles flashes asked for, in order
-/// (`FadeOutColoured`, `FadeInColoured` in white over 0.4 s).
-fn apply_flash_fades(
-    fade: &mut crate::cinema::FadeToBlack,
-    flashes: &mut crate::camera_particles::CameraFlashes,
-) {
-    use crate::camera_particles::{FADE_TIME, FlashFade, WHITE};
-    for request in std::mem::take(&mut flashes.fades) {
-        match request {
-            FlashFade::Out => fade.fade_out_coloured(WHITE, FADE_TIME),
-            FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
 }
