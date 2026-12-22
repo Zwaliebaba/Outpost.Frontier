@@ -3869,7 +3869,7 @@ pub fn server_pumped<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
-    app.equip_fx.hear_shields(None, &mut cx);
+    app.equip_fx.hear_damage(None, &mut cx);
 }
 
 /// The objects the server's reap handed over (O64) since the last frame:
@@ -3929,7 +3929,7 @@ fn delivered_destruction<T>(
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
                 d.receive_damage(*key, list, cx, &mut |h, cx| {
-                    equip_fx.hear_shields(
+                    equip_fx.hear_damage(
                         Some(h),
                         &mut crate::equip_fx::EquipFxCx {
                             world: &*cx.world,

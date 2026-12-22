@@ -312,6 +312,7 @@ pub fn end_simulation(
     hits: &mut FrameHits,
     out: &mut Vec<ToServer>,
 ) {
+    stop_starved_thrusters(world, player.ship);
     world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
@@ -319,6 +320,30 @@ pub fn end_simulation(
             .into_iter()
             .map(ToServer::Client),
     );
+}
+
+/// `FCliThrusterEquipFx::notify(Event_0xF)`: a thruster of the local
+/// player's ship that the physics step could not feed switches all of the
+/// ship's thrusters off (`FClientShipGameobj::slot_54(false,
+/// GetPlayerConnectionId())`), until the player asks for them again. The
+/// reference does it inside the step. The event stays with its item for the
+/// server's wrapper, which leaves a player's ship alone; the shared world
+/// already holds what `slot_54` tells the local server (D1728).
+fn stop_starved_thrusters(world: &mut World, ship: u32) {
+    let Some(h) = world.find(ship) else {
+        return;
+    };
+    let starved = world
+        .get(h)
+        .and_then(|o| o.equipped.as_deref())
+        .is_some_and(|eq| {
+            eq.equipment
+                .iter()
+                .any(|e| e.events.contains(&EquipEvent::ThrusterStarved))
+        });
+    if starved {
+        crate::receiver::activate_thrusters(world, h, false);
+    }
 }
 
 /// `ClientObjDb_ProcessCollisions`: the system's contacts
