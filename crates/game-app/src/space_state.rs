@@ -1979,10 +1979,12 @@ pub struct SpaceApp {
     pub docking: crate::space_camera_docking::DockingCamera,
     /// +0x60c the death camera's own fields (PT85).
     pub death: crate::space_camera_death::DeathCamera,
-    /// The views the player's death closes, for the client's HUD
-    /// (`SpaceAppArmDeathCamera`'s `HudPostCommand`s): the rear view, and
-    /// with `true` the turret view too.
-    pub death_views: Option<bool>,
+    /// The status panel's views as the client last saw them, for
+    /// [`Self::arm_death_camera`].
+    pub hud_views: HudViews,
+    /// The views the player's death closed (`SpaceAppArmDeathCamera`'s
+    /// `HudPostCommand`s), for the client's status panel.
+    pub death_views: ClosedViews,
     /// The rear-view camera's own fields (`FRearViewCamera`).
     pub rear_view: crate::space_camera_rear::RearViewCamera,
     /// What the cockpit cameras read of the player's cockpit file
@@ -2126,7 +2128,8 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
             death: crate::space_camera_death::DeathCamera::default(),
-            death_views: None,
+            hud_views: HudViews::default(),
+            death_views: ClosedViews::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
             cockpit: crate::cockpit_load::Cockpit::default(),
             turret: crate::space_camera_turret::SharedTurret::default(),
@@ -2404,8 +2407,8 @@ impl SpaceApp {
 
     /// `SpaceAppArmDeathCamera` (`space_state.cpp:609-693`; PT85): the
     /// player's ship is destroyed. An up rear view closes, and with a solar
-    /// within 50 of the camera the turret view too; a first-person view
-    /// goes to the chase camera first. The death camera takes over from the
+    /// within 50 of the camera the turret view too ([`close_views`]); a
+    /// first-person view goes to the chase camera first. The death camera takes over from the
     /// view as it is, drifting less when something is close, and the ship
     /// takes no more input (control exclusion 3).
     pub fn arm_death_camera(
@@ -2428,19 +2431,17 @@ impl SpaceApp {
                 );
                 (x * x + y * y + z * z).sqrt() <= 50.0 + e(s.radius)
             });
-            self.death_views = Some(crowded);
-            let closes = match self.cameras.active() {
-                Some(SpaceCameraMode::Rearview) => true,
-                Some(SpaceCameraMode::Turret) => crowded,
-                _ => false,
-            };
-            if closes {
-                self.switch_attached(world, b"player", ship);
+            let (closed, switches) = close_views(self.hud_views, self.cameras.active(), crowded);
+            self.death_views = closed;
+            for name in switches.into_iter().flatten() {
+                self.switch_attached(world, name, ship);
             }
         }
         if self.cameras.active() == Some(SpaceCameraMode::FirstPerson) {
             self.switch_attached(world, b"third_person", ship);
         }
+        // `GetClientSoundListenerObject()`: the active camera, as only
+        // `InstallSpaceCamera` sets either and it sets both.
         if let Some((frame, position)) = self
             .cameras
             .active_camera()
@@ -2975,6 +2976,49 @@ pub fn update_space_docking(
             app.apply_camera_installs(world);
         }
     }
+}
+
+/// What `SpaceAppArmDeathCamera` reads of the status panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudViews {
+    /// `bTurretView` (+0x5b9).
+    pub turret: bool,
+    /// `bRearView` (+0x5ba).
+    pub rear: bool,
+    /// `HudIsMousePickBlocked()`, which refuses the turret view's toggle.
+    pub pick_blocked: bool,
+}
+
+/// The views [`close_views`] closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClosedViews {
+    /// The rear view.
+    pub rear: bool,
+    /// The turret view.
+    pub turret: bool,
+}
+
+/// `SpaceAppArmDeathCamera`'s two `HudPostCommand`s, which run at once: the
+/// views they close and the cameras they switch to, in order. 0x39 closes an
+/// up rear view and, when its camera is the active one, goes back to the
+/// turret view's camera or `player` (`SpaceAppRestoreViewAfterRear`); 0xbf,
+/// with something close, closes an up turret view and goes to `player`,
+/// unless the mouse pick is blocked.
+fn close_views(
+    views: HudViews,
+    active: Option<SpaceCameraMode>,
+    crowded: bool,
+) -> (ClosedViews, [Option<&'static [u8]>; 2]) {
+    let turret = crowded && views.turret && !views.pick_blocked;
+    let back: Option<&'static [u8]> = (views.rear && active == Some(SpaceCameraMode::Rearview))
+        .then_some(if views.turret { b"turret" } else { b"player" });
+    (
+        ClosedViews {
+            rear: views.rear,
+            turret,
+        },
+        [back, turret.then_some(b"player")],
+    )
 }
 
 /// `NnExitPostShipLostMessage`'s text: "You are dead."
@@ -3922,6 +3966,79 @@ mod tests {
     use neuron_core::net::transport::loopback;
 
     use crate::receiver::ClientReceiver;
+
+    /// The views the player's death closes: the rear view goes back to the
+    /// turret view's camera when that view is up, and the turret view
+    /// itself closes only with something close and the mouse pick free.
+    #[test]
+    fn the_death_closes_the_views_as_the_commands_do() {
+        let views = |turret, rear, pick_blocked| HudViews {
+            turret,
+            rear,
+            pick_blocked,
+        };
+        let closed = |rear, turret| ClosedViews { rear, turret };
+        let (player, turret): (Option<&[u8]>, Option<&[u8]>) = (Some(b"player"), Some(b"turret"));
+        let rear_camera = Some(SpaceCameraMode::Rearview);
+        let turret_camera = Some(SpaceCameraMode::Turret);
+        for (v, active, crowded, expected) in [
+            (
+                views(false, false, false),
+                None,
+                true,
+                (closed(false, false), [None, None]),
+            ),
+            (
+                views(false, true, false),
+                rear_camera,
+                false,
+                (closed(true, false), [player, None]),
+            ),
+            (
+                views(true, true, false),
+                rear_camera,
+                false,
+                (closed(true, false), [turret, None]),
+            ),
+            (
+                views(true, true, false),
+                rear_camera,
+                true,
+                (closed(true, true), [turret, player]),
+            ),
+            (
+                views(true, true, true),
+                rear_camera,
+                true,
+                (closed(true, false), [turret, None]),
+            ),
+            (
+                views(true, false, false),
+                turret_camera,
+                false,
+                (closed(false, false), [None, None]),
+            ),
+            (
+                views(true, false, false),
+                turret_camera,
+                true,
+                (closed(false, true), [None, player]),
+            ),
+            // Another camera (the script's) stays under the rear view's end.
+            (
+                views(false, true, false),
+                Some(SpaceCameraMode::Script),
+                false,
+                (closed(true, false), [None, None]),
+            ),
+        ] {
+            assert_eq!(
+                close_views(v, active, crowded),
+                expected,
+                "{v:?} {active:?} {crowded}"
+            );
+        }
+    }
 
     /// The end of `DrawScene`'s clear colour (D2037): the system's
     /// `space_color` outside a nebula's core; inside one (the field

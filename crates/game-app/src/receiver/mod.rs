@@ -2500,10 +2500,14 @@ impl ClientReceiver {
             return;
         };
         let players_ship = info.object_id == self.player.character_id;
-        if players_ship && self.single_player {
-            // The hull's report and the death camera, before the ship's own
-            // death (PT85).
-            self.player_death = Some(info.field_04);
+        if players_ship {
+            if self.single_player {
+                // The hull's report and the death camera, before the ship's
+                // own death (PT85).
+                self.player_death = Some(info.field_04);
+            } else {
+                self.unported_effect("SendServerDestroyObject(player)");
+            }
         }
         if self.single_player
             && !players_ship

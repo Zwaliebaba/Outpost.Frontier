@@ -2083,6 +2083,19 @@ impl RequestParts<'_> {
     }
 }
 
+/// The status panel's views and the mouse pick's gate for the player's death.
+fn hud_views(ui: Option<&mut Ui>) -> space_state::HudViews {
+    ui.map(|ui| {
+        let (turret, rear) = crate::hud::status_views(ui);
+        space_state::HudViews {
+            turret,
+            rear,
+            pick_blocked: crate::hud::contact_list::mouse_pick_blocked(ui),
+        }
+    })
+    .unwrap_or_default()
+}
+
 /// `NavMapRequestFocus(id, 1)`'s walk of every system's zone list
 /// (`Universe::GetFirstSystem` on, `ISystem::GetZones`): the first zone
 /// whose id is `id` gives its system and position; `None` for none.
@@ -4908,6 +4921,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space {
                 let single_player = s.single_player();
+                app.hud_views = hud_views(interface.ui());
                 interface.with_fx(&mut |fx| {
                     space_state::delivered(
                         app,
@@ -6203,6 +6217,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
+        app.hud_views = hud_views(interface.ui());
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -6255,20 +6270,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         // The views the player's death closed (`HudPostCommand(0x39)`,
         // `HudPostCommand(0xbf)`); the cameras are the death's (PT85).
-        if let Some(turret_too) = app.death_views.take()
+        let closed = std::mem::take(&mut app.death_views);
+        if closed != space_state::ClosedViews::default()
             && let Some(ui) = interface.ui()
         {
-            let (turret, rear) = crate::hud::status_views(ui);
-            if rear {
-                crate::hud::status::set_views(ui, None, Some(false));
-            }
-            if turret && turret_too {
-                crate::hud::status::set_views(ui, Some(false), None);
+            crate::hud::status::set_views(
+                ui,
+                closed.turret.then_some(false),
+                closed.rear.then_some(false),
+            );
+            if closed.turret {
                 ui.post_command(0x36);
             }
-            if rear || (turret && turret_too) {
-                crate::hud::status::update_special_mode_captions(ui);
-            }
+            crate::hud::status::update_special_mode_captions(ui);
         }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
