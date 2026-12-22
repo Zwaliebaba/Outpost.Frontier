@@ -73,6 +73,9 @@ pub enum SpaceCameraRequest {
     /// not the controller exists; then, once it does,
     /// `SwitchSpaceCameraMode("docking", null)`.
     Docking(neuron_core::math::Vector, neuron_core::math::Matrix),
+    /// `SpaceAppArmDeathCamera()`: the player's ship is destroyed
+    /// ([`crate::space_camera_death`]).
+    Death,
 }
 
 /// What activating or deactivating the camera asks of the client, in

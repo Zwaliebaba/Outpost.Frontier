@@ -223,7 +223,7 @@ fn fdiff(a: f32, b: f32) -> f32 {
 }
 
 /// The spatial query's test: the entry's sphere meets the query's.
-fn within(position: Vector, radius: f32, center: Vector, query: f32) -> bool {
+pub(crate) fn within(position: Vector, radius: f32, center: Vector, query: f32) -> bool {
     let dx = f64::from(position.x) - f64::from(center.x);
     let dy = f64::from(position.y) - f64::from(center.y);
     let dz = f64::from(position.z) - f64::from(center.z);

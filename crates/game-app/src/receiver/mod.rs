@@ -2619,8 +2619,9 @@ impl ClientReceiver {
         }
         let world = world.as_deref();
         if info.object_id == self.player.character_id {
-            self.unported_effect("SendServerDestroyObject(player)");
-        } else if self.single_player
+            self.player_ship_destroyed(info.field_04);
+        }
+        if self.single_player
             && info.field_04 == 0
             && world.is_some_and(|w| {
                 w.held_handle(info.object_id).is_none() && !w.handing_over(info.object_id)
@@ -2671,9 +2672,22 @@ impl ClientReceiver {
         self.unported_effect("SendServerDestroyObject");
     }
 
-    /// [`Self::destroy_object`] on a remote server: the player's ship asks
-    /// for a zero hull on type 1 (the death camera is not ported yet); any
-    /// other object becomes this connection's, so that its updates are the
+    /// The player's ship in `SendServerDestroyObject`: a zero hull asked for
+    /// on type 1 (`ReqPlayerHullStatus`), and the death camera armed
+    /// (`SpaceAppArmDeathCamera`), queued with the space camera's requests.
+    fn player_ship_destroyed(&mut self, destroy_type: u8) {
+        if destroy_type == 1 {
+            self.outbox.push(ToServer::Client(
+                game_sim::protocol::to_server::ReqHullStatus { value: 0.0 }.into(),
+            ));
+        }
+        self.player
+            .space_scripts
+            .push(crate::space_camera_script::SpaceCameraRequest::Death);
+    }
+
+    /// [`Self::destroy_object`] on a remote server: the player's ship is
+    /// [`Self::player_ship_destroyed`]'s; any other object becomes this connection's, so that its updates are the
     /// client's while it dies. Then its death is queued for the space
     /// frame; type 0 (`Slot15c(true)`, then the record and the object
     /// deleted) is the death that ends at once.
@@ -2688,12 +2702,7 @@ impl ClientReceiver {
             None => return,
         };
         if info.object_id == self.player.character_id {
-            if info.field_04 == 1 {
-                self.outbox.push(ToServer::Client(
-                    game_sim::protocol::to_server::ReqHullStatus { value: 0.0 }.into(),
-                ));
-            }
-            self.unported_effect("SendServerDestroyObject(player)");
+            self.player_ship_destroyed(info.field_04);
         } else if let Some(o) = handle.and_then(|h| world?.get_mut(h)) {
             o.simple.owner_player = self.login.connection_id;
         }

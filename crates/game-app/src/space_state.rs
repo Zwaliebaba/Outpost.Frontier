@@ -2069,6 +2069,11 @@ pub struct SpaceApp {
     pub docking: crate::space_camera_docking::DockingCamera,
     /// The rear-view camera's own fields (`FRearViewCamera`).
     pub rear_view: crate::space_camera_rear::RearViewCamera,
+    /// The death camera's own state.
+    pub death: crate::space_camera_death::DeathCamera,
+    /// Set by [`Self::arm_death_camera`] for the client: the rear view is
+    /// closed, and with true the turret view too.
+    pub death_closes_views: Option<bool>,
     /// What the cockpit cameras read of the player's cockpit file
     /// (`SpaceCameraLoadCockpit`).
     pub cockpit: crate::cockpit_load::Cockpit,
@@ -2212,6 +2217,8 @@ impl SpaceApp {
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
+            death: crate::space_camera_death::DeathCamera::default(),
+            death_closes_views: None,
             cockpit: crate::cockpit_load::Cockpit::default(),
             turret: crate::space_camera_turret::SharedTurret::default(),
             turret_input: crate::space_camera_turret::TurretInput::default(),
@@ -2305,6 +2312,9 @@ impl SpaceApp {
         } else if mode == SpaceCameraMode::Script {
             let cam = self.cameras.camera_mut(mode);
             self.script.update(cam, world, dt);
+        } else if mode == SpaceCameraMode::Death {
+            let cam = self.cameras.camera_mut(mode);
+            self.death.update(cam, &mut self.rand, dt);
         } else if mode == SpaceCameraMode::Docking {
             let at = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
             let cam = self.cameras.camera_mut(mode);
@@ -2450,13 +2460,14 @@ impl SpaceApp {
     }
 
     /// The active camera's `IsFinished` (slot 0x60): the script camera's
-    /// own; never the docking camera's (`FDockingCamera::IsFinished`,
+    /// own, as the death camera's; never the docking camera's (`FDockingCamera::IsFinished`,
     /// `space_camera_docking.cpp:186`, whose launch view watches nothing);
     /// the others' when they watch nothing.
     #[must_use]
     pub fn camera_finished(&self) -> bool {
         match self.cameras.active() {
             Some(SpaceCameraMode::Script) => self.script.is_finished(),
+            Some(SpaceCameraMode::Death) => self.death.is_finished(),
             Some(SpaceCameraMode::Docking) => false,
             Some(_) => self
                 .cameras
@@ -2506,9 +2517,54 @@ impl SpaceApp {
                 object,
                 self.turret_input,
             );
+        } else if mode == SpaceCameraMode::Death {
+            let cam = self.cameras.camera_mut(mode);
+            self.death.attach(cam, world, object);
         } else {
             self.cameras.camera_mut(mode).attach(object);
         }
+    }
+
+    /// `SpaceAppArmDeathCamera()` (`space_state.cpp:609-693`): the player's
+    /// ship `ship` is destroyed. A cockpit view goes to the chase camera
+    /// first; the death camera takes over the view as it is, drifting
+    /// slower with one of the system's `solars` within 50 m of it; the
+    /// ship's controls are excluded (3) unless they are already.
+    pub fn arm_death_camera(
+        &mut self,
+        world: &mut World,
+        solars: Option<&[crate::objects::SpatialEntry]>,
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
+        let Some(view) = self.cameras.active_camera().map(|c| c.camera.world_pos) else {
+            return;
+        };
+        let near = solars.is_some_and(|solars| {
+            solars
+                .iter()
+                .any(|s| crate::hud::visits::within(s.position, s.radius, view, 50.0))
+        });
+        self.death_closes_views = Some(near);
+        if self.cameras.active() == Some(SpaceCameraMode::FirstPerson) {
+            let _ = self.cameras.switch_mode(b"third_person");
+            self.apply_camera_installs(world);
+            self.attach_camera(world, ship);
+        }
+        if let Some(camera) = self.cameras.active_camera().map(|c| c.camera) {
+            let cam = self.cameras.camera_mut(SpaceCameraMode::Death);
+            self.death.arm(cam, camera.world, camera.world_pos, near);
+        }
+        if let Some(h) = ship
+            && world
+                .get(h)
+                .and_then(|o| o.equipped.as_deref())
+                .is_some_and(|eq| eq.control_exclusion & 3 == 0)
+        {
+            world.set_control_exclusion(h, 3);
+        }
+        let _ = self.cameras.switch_mode(b"death");
+        self.apply_camera_installs(world);
+        self.attach_camera(world, ship);
     }
 }
 
@@ -3095,7 +3151,7 @@ pub fn track_docking_jump(
 /// camera set up (`SetupSpaceScriptCamera`), or a mode switched to
 /// (`RequestSpaceCameraMode`: `SwitchSpaceCameraMode(name, null)`, which
 /// attaches nothing), with the installs each made applied.
-pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &World) {
+pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) {
     use crate::space_camera_script::SpaceCameraRequest;
     for request in std::mem::take(&mut link.receiver.player.space_scripts) {
         match request {
@@ -3106,6 +3162,13 @@ pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, wor
             }
             SpaceCameraRequest::Docking(position, orientation) => {
                 app.set_docking_camera_transform(world, (position, orientation), true);
+            }
+            SpaceCameraRequest::Death => {
+                let objects = &link.receiver.objects;
+                let ship = objects
+                    .find(link.receiver.player.character_id, 1)
+                    .and_then(|(_, o)| o.handle);
+                app.arm_death_camera(world, objects.spatial(), ship);
             }
         }
     }
