@@ -261,8 +261,8 @@ pub fn read(
 /// ship `ship`, in `system`): its visit flags (`HudObjectVisitFlags`), its
 /// name, its attitude, its hull and shield, a ship's group and its
 /// affiliation's infocard, a loot object's contents' infocard, a
-/// `CEqObj`'s own infocard and docking base. The ships have no pilot name
-/// (D1115), and the waypoint's line is the HUD's
+/// `CEqObj`'s own infocard and docking base, a ship's pilot
+/// (`GetShipPilotName`). The waypoint's line is the HUD's
 /// ([`crate::hud::waypoint::entry`]). `None` when the world has no such
 /// object.
 pub fn object_info(
@@ -289,6 +289,10 @@ pub fn object_info(
         Some(id) => id,
         None => 0,
     };
+    let pilot = vibe
+        .filter(|_| world.get(h).is_some_and(|o| o.is(class::SHIP)))
+        .and_then(|v| vibe_names(world, v))
+        .map(|n| n.display_name);
     let attitude_class = super::contact_list::source::attitude_class(world, h, ship);
     let (ids_names, _) = names.of(world, system);
     let o = world.get(h)?;
@@ -335,7 +339,7 @@ pub fn object_info(
         type_bits,
         visit,
         ids_name,
-        pilot: None,
+        pilot,
         attitude: (ship.is_some() && type_bits & 0x7f_0100 != 0).then_some(attitude_class),
         hull,
         shield,

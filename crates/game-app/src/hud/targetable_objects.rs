@@ -925,6 +925,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         target_name: Some(draw::new_label_text()),
         target_info: Some(draw::new_label_text()),
         toughness: Some(draw::new_label_text()),
+        names: std::collections::BTreeMap::default(),
     };
     if let Some(t) = ui.widget_mut::<HudTargetableObjects>(id) {
         t.alerts = alerts::Alerts::default();

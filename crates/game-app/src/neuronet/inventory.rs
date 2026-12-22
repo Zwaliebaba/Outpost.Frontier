@@ -432,6 +432,8 @@ pub struct InventoryInput {
     pub base_name_ids: i32,
     /// `NnDealer::GetBaseFactionFeeling`.
     pub base_feeling: f32,
+    /// The reputation group of the player's base, which that is about.
+    pub base_group: Option<u32>,
     /// `GetPlayerRankLevel`.
     pub rank_level: i32,
     /// `SinglePlayer()`.
@@ -5969,6 +5971,18 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
                 w.field_3c1 = true;
             }
         });
+    }
+}
+
+/// `NnDealer::ApplyPlayerStatsFeeling`: the open dealer takes the
+/// statistics' feeling of its base's group (the first entry of it).
+pub fn apply_player_stats_feeling(ui: &mut Ui, reputations: &[(u32, f32)]) {
+    let dealer = ui.find_by_name(DEALER);
+    if let Some(w) = dealer.and_then(|id| ui.widget_mut::<NnInventory>(id))
+        && let Some(group) = w.input.base_group.filter(|&g| g != u32::MAX)
+        && let Some(&(_, feeling)) = reputations.iter().find(|&&(g, _)| g == group)
+    {
+        w.base_feeling = feeling;
     }
 }
 
