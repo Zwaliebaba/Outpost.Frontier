@@ -291,6 +291,7 @@ impl EquipVisuals {
         items: &[LoadoutItem],
         game: &GameData,
         engine: &mut (dyn InstanceEngine + '_),
+        lods: Option<&crate::arch_lod::ArchLods>,
         kept: &mut Vec<Option<MaterialEntry>>,
         reports: &mut Reports,
     ) -> Vec<(Vec<u8>, crate::engine_instance::LoadedInstance)> {
@@ -310,6 +311,10 @@ impl EquipVisuals {
                 .map(|&(p, _)| game.strings.get(p).to_vec())
                 .collect();
             let loaded = engine.load_instance(&mesh, None, &materials, Some(kept), reports);
+            // `CliObjRecomputeLodPickExplicit` on the child's archetype.
+            if let Some(lods) = lods {
+                lods.apply(engine, loaded.archetype, item.arch_id);
+            }
             let model = loaded.instance;
             self.instances.push(model);
             loads.push((mesh, loaded));

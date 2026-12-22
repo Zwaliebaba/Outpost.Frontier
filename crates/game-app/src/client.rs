@@ -5860,6 +5860,9 @@ impl<C: Clock> ClientCore<'_, C> {
                             })
                             .unwrap_or_default(),
                     ),
+                    lods: std::rc::Rc::new(crate::arch_lod::ArchLodDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }
@@ -5896,22 +5899,6 @@ fn graph_library<C: Clock>(core: &mut ClientCore<'_, C>) -> neuron_core::graph::
         neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, report);
     }
     library
-}
-
-/// The solar, asteroid and ship archetypes' LOD companions of the client
-/// INI's `[Data]` files, read through the shared world's data; empty
-/// without a world.
-fn arch_lods<C: Clock>(core: &mut ClientCore<'_, C>) -> crate::arch_lod::ArchLodDb {
-    let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
-    let config = game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini");
-    match (config, core.session.as_deref_mut()) {
-        (Some(config), Some(session)) => session
-            .world()
-            .data_source()
-            .map(|source| crate::arch_lod::ArchLodDb::from_config(source, &config))
-            .unwrap_or_default(),
-        _ => crate::arch_lod::ArchLodDb::default(),
-    }
 }
 
 /// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
@@ -6161,7 +6148,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.scene.graphs = graph_library(&mut cx.core);
-        app.scene.lods = arch_lods(&mut cx.core);
+        app.scene.lods = (*app.weapon_data.lods).clone();
         apply_space_perf(&mut app, &cx.core.preferences.perf);
         cx.core.space_perf_due = false;
         // The system's scene libraries, which the port loads here rather
@@ -7369,6 +7356,15 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let weapon_data = core.weapon_data();
     let cli = weapon_data.cli;
     let light_archs = weapon_data.lights;
+    let lods = crate::arch_lod::ArchLods {
+        db: weapon_data.lods,
+        globals: core
+            .preferences
+            .perf
+            .applied(b"level_of_detail")
+            .filter(|&v| v >= 0.0)
+            .map_or((false, 1.0), crate::arch_lod::LodContext::level_of_detail),
+    };
     let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
         let engines = l
             .receiver
@@ -7493,6 +7489,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
         host.light_archs = Some(light_archs.clone());
+        host.lods = Some(lods.clone());
         host.player_equipment = player_equipment.clone();
         host.player_collision_groups = player_collision_groups.clone();
         host.player_needs_repair = player_needs_repair;

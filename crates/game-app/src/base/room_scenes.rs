@@ -478,6 +478,7 @@ mod tests {
             player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
+            lods: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
@@ -508,6 +509,7 @@ mod tests {
             engine: None,
             rand: None,
             light_archs: None,
+            lods: None,
         };
         let mut manager = ScriptManager::default();
         let played = r.play_scenes(&room, &scene_inputs, &mut manager, &mut cx);
@@ -581,6 +583,7 @@ mod tests {
             player_collision_groups: &[],
             surface: (1024, 768),
             light_archs: None,
+            lods: None,
         };
         let mut reports = Reports::default();
         let mut r = create(
@@ -625,6 +628,7 @@ mod tests {
             engine: None,
             rand: None,
             light_archs: None,
+            lods: None,
         };
         let mut manager = ScriptManager::default();
         assert!(

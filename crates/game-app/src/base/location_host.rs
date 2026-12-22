@@ -147,6 +147,9 @@ pub struct ClientLocationHost<'a> {
     /// The light archetypes' client companions (the player's ship's
     /// running lights in a room); `None` makes no light.
     pub light_archs: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
+    /// The archetypes' level of detail companions and the option's
+    /// globals; `None` leaves the models' own ranges.
+    pub lods: Option<crate::arch_lod::ArchLods>,
     /// `GetPlayerEquipDescList`: the player's equipment, which the
     /// player's ship on its pad shows.
     pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
@@ -319,6 +322,7 @@ impl LocationParts {
             game: None,
             player_ship_archetype: 0,
             light_archs: None,
+            lods: None,
             player_equipment: Vec::new(),
             player_collision_groups: Vec::new(),
             player_needs_repair: false,
@@ -734,6 +738,7 @@ impl ClientLocationHost<'_> {
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
                     light_archs: self.light_archs.as_deref(),
+                    lods: self.lods.as_ref(),
                 };
                 set_own_script(
                     &shared,
@@ -797,6 +802,7 @@ impl ClientLocationHost<'_> {
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
                     light_archs: self.light_archs.as_deref(),
+                    lods: self.lods.as_ref(),
                 };
                 let shared = Rc::new(RefCell::new(object));
                 start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
@@ -1244,6 +1250,7 @@ impl ClientLocationHost<'_> {
                     ship.rebuild_model(
                         &self.player_collision_groups,
                         self.light_archs.as_deref(),
+                        self.lods.as_ref(),
                         game,
                         engine,
                         self.reports,
@@ -1590,6 +1597,7 @@ impl LocationHost for ClientLocationHost<'_> {
             player_collision_groups: &self.player_collision_groups,
             surface: self.surface,
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let runtime = room_runtime::create(
             room,
@@ -1742,6 +1750,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
                 light_archs: self.light_archs.as_deref(),
+                lods: self.lods.as_ref(),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.sequences.reap(cx.host);
@@ -1972,6 +1981,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         self.sequences.update(ms, &mut cx);
         // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
@@ -2826,6 +2836,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             .map(|e| -> &mut dyn InstanceEngine { e }),
                         rand: Some(self.rand),
                         light_archs: self.light_archs.as_deref(),
+                        lods: self.lods.as_ref(),
                     };
                     let _ = runtime.start_behavior_script(
                         character,
@@ -2887,6 +2898,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
                 light_archs: self.light_archs.as_deref(),
+                lods: self.lods.as_ref(),
             };
             for character in &characters {
                 let before = character.borrow().own_script;
@@ -3271,6 +3283,7 @@ impl ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3334,6 +3347,7 @@ impl ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3410,6 +3424,7 @@ impl ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let _ = runtime.start_behavior_script(
             character,
@@ -3863,6 +3878,7 @@ mod tests {
             &Frame::IDENTITY,
             0,
             &game,
+            None,
             None,
             &mut reports,
         );
