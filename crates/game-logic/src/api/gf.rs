@@ -27,7 +27,6 @@ use crate::bases;
 use crate::server::Cx;
 
 const PUB_GF: &str = "Server\\gf\\pubGF.cpp";
-const SETPOINT: &str = "Common\\SetpointProperties.cpp";
 const CHAR_DESCRIP: &str = "Common\\CharacterDescriptions.cpp";
 
 /// `FindBase`: the name's id.
@@ -329,44 +328,9 @@ pub fn character_placement_properties(
     props.valid.then_some(props)
 }
 
-/// `FormCharacterPlacementName` (`SetpointProperties::combine_to_name`):
-/// `Zs|Zg / pc|rpc|npc / segment / zone (two digits) / NAME / posture`, the
-/// name upper-cased as the reference's `NameBuffer` holds it;
-/// `None` for invalid properties. An unknown occupancy or posture is
-/// reported and leaves its part out.
+/// `FormCharacterPlacementName` ([`SetpointProps::combine_to_name`]).
 pub fn form_character_placement_name(cx: &mut Cx<'_>, props: &SetpointProps) -> Option<Vec<u8>> {
-    if !props.valid {
-        return None;
-    }
-    let mut out: Vec<u8> = if props.zone_script { b"Zs/" } else { b"Zg/" }.to_vec();
-    match props.char_type {
-        1 => out.extend_from_slice(b"pc/"),
-        2 => out.extend_from_slice(b"rpc/"),
-        0 => out.extend_from_slice(b"npc/"),
-        _ => cx.logic.reports.push(
-            SETPOINT,
-            0xfe,
-            "*** ERROR: Invalid occupancy value for setpoint",
-        ),
-    }
-    out.extend_from_slice(&props.segment);
-    out.push(b'/');
-    out.extend_from_slice(format!("{:02}/", props.zone).as_bytes());
-    // `NameBuffer`: the upper-cased name `set_segment` stored.
-    out.extend_from_slice(&props.name_buffer);
-    out.push(b'/');
-    match props.posture {
-        0 => out.extend_from_slice(b"stand"),
-        1 => out.extend_from_slice(b"sitlow"),
-        2 => out.extend_from_slice(b"sithigh"),
-        3 => out.extend_from_slice(b"special"),
-        _ => cx.logic.reports.push(
-            SETPOINT,
-            0x127,
-            "*** ERROR: Invalid posture value for setpoint",
-        ),
-    }
-    Some(out)
+    props.combine_to_name(&mut cx.logic.reports)
 }
 
 /// `MissionVendorOfferCreate`.

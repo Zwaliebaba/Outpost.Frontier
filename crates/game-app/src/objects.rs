@@ -540,6 +540,8 @@ pub struct ClientObjects {
     /// The running lights each object's light wrappers made
     /// ([`ClientObjects::activate_lights`]).
     pub light_seeds: BTreeMap<GameobjKey, Vec<crate::equip_light::LightSeed>>,
+    /// The objects `Slot15c(true)` marked ([`ClientObjects::mark_done`]).
+    done: std::collections::BTreeSet<GameobjKey>,
 }
 
 /// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
@@ -700,6 +702,7 @@ impl ClientObjects {
         let (_, object) = self.buckets[bucket].remove(at);
         self.attitude_cache.forget(key);
         self.light_seeds.remove(&key);
+        self.done.remove(&key);
         if object.kind == ClientObjectKind::Solar {
             if let Some(at) = self.large_solars.iter().position(|&k| k == key) {
                 self.large_solars.remove(at);
@@ -715,6 +718,27 @@ impl ClientObjects {
             self.watch_list.remove(at);
         }
         Some(object)
+    }
+
+    /// `Slot15c(true)`'s mark: the object is done. It stays registered, is
+    /// found and is drawn until the frame's reap, after the draw
+    /// ([`crate::destruction::Destruction::reap`]), as `ClientObjDb_Reap`
+    /// alone unregisters it. False for an object not registered or marked
+    /// before.
+    pub fn mark_done(&mut self, key: GameobjKey) -> bool {
+        self.locate(key).is_some() && self.done.insert(key)
+    }
+
+    /// `Slot158()`: the object is marked done.
+    #[must_use]
+    pub fn is_done(&self, key: GameobjKey) -> bool {
+        self.done.contains(&key)
+    }
+
+    /// Whether the object is registered and not marked done.
+    #[must_use]
+    pub fn is_live(&self, key: GameobjKey) -> bool {
+        !self.is_done(key) && self.locate(key).is_some()
     }
 
     /// `FClientSimpleGameobj::SetWatchListed(_, watch)`: the byte set for
@@ -950,6 +974,7 @@ impl ClientObjects {
             list.retain(|(k, _)| keep.contains(k));
         }
         self.attitude_cache.retain(keep);
+        self.done.retain(|k| keep.contains(k));
         self.large_solars.clear();
         self.free_spatial();
     }

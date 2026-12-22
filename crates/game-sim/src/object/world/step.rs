@@ -1315,11 +1315,41 @@ impl World {
     }
 
     /// `PhySys::Update(system, dt)` with the controller hook and the sync,
-    /// then the instance trees of the moved objects.
+    /// then the instance trees of the moved objects. A lane that ends in
+    /// the step ends there in single-player stepping ([`World::
+    /// begin_physics`]), what it asks of the server waiting for the caller.
     pub fn step_physics(&mut self, system: u32, dt: f32) {
+        let mut paused = self.begin_physics(system, dt);
+        while paused {
+            paused = self.resume_physics(system);
+        }
+    }
+
+    /// [`World::step_physics`] up to the first lane its controller stops
+    /// (D731). In single-player stepping the step pauses there, the lane
+    /// ends ([`World::finish_lanes`]) and the answer is true: the caller
+    /// serves what it asked of the server ([`World::take_ai_lane_stops`]),
+    /// as the reference's controller calls the server's own ship, and goes
+    /// on with [`World::resume_physics`], so the controllers that follow
+    /// in the PSI act on the ship's new orders. The multiplayer server's
+    /// step does not pause: its lanes end after it.
+    pub fn begin_physics(&mut self, system: u32, dt: f32) -> bool {
+        self.prepare_lanes(system);
+        self.run_physics(system, Some(dt))
+    }
+
+    /// Goes on with a step [`World::begin_physics`] paused; true when
+    /// another lane stopped.
+    pub fn resume_physics(&mut self, system: u32) -> bool {
+        self.run_physics(system, None)
+    }
+
+    /// The step begun with `dt`, or gone on with without one.
+    fn run_physics(&mut self, system: u32, dt: Option<f32>) -> bool {
+        // What the lanes that paused the step have left to do.
+        self.throttle_after_lanes();
         let mode = self.config.step_mode;
         let consts = self.data.constants.engine.clone();
-        self.prepare_lanes(system);
         let objects = RefCell::new(&mut self.objects);
         let mut host = Host {
             objects: &objects,
@@ -1330,7 +1360,20 @@ impl World {
         let mut sync = |world: &PhysicsWorld| {
             sync_bodies(&mut objects.borrow_mut(), world);
         };
-        self.physics.update(system, dt, mode, &mut host, &mut sync);
+        let paused = match (mode, dt) {
+            (StepMode::SinglePlayer, Some(dt)) => {
+                self.physics.start_update(system, dt, &mut host, &mut sync)
+            }
+            (_, None) => self.physics.resume_update(system, &mut host, &mut sync),
+            (StepMode::Multiplayer, Some(dt)) => {
+                self.physics.update(system, dt, mode, &mut host, &mut sync);
+                false
+            }
+        };
+        if paused {
+            self.finish_lanes(system, true);
+            return true;
+        }
         let moved: Vec<ObjHandle> = self
             .physics
             .world(system)
@@ -1346,7 +1389,7 @@ impl World {
             self.sync_instance(h);
         }
         self.finish_jump_ins(system);
-        self.finish_lanes(system);
-        let _ = StepMode::SinglePlayer;
+        self.finish_lanes(system, false);
+        false
     }
 }

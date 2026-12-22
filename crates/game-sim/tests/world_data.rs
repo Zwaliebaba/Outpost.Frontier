@@ -702,6 +702,123 @@ fn the_shield_generator_regenerates_the_shield() {
     assert!(later > hit, "the damaged shield regenerates");
 }
 
+/// `CEShieldGenerator::Destroy` (PT99; o1d f4019, a burning ship's
+/// generator): a destroyed generator leaves its shield (`RemGen`), which
+/// has no capacity left, goes offline with its collisions and never comes
+/// back. The generator is shot off (the shield down first, as only then a
+/// shot reaches an item) or burnt off by a fuse (a list with the separated
+/// fate), on the player's own ship and on an NPC's. On a multiplayer
+/// server the damage list destroys the item itself; in single player the
+/// client's damage slot does, after the server marked it.
+#[test]
+fn a_shield_goes_offline_with_its_last_generator() {
+    for case in 0..8 {
+        let (single_player, player, shot) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        if !lose_the_generator(single_player, player, shot) {
+            println!("outdir/ is missing: no shield");
+            return;
+        }
+    }
+}
+
+/// One case of `a_shield_goes_offline_with_its_last_generator`; false
+/// without the data.
+fn lose_the_generator(single_player: bool, player: bool, shot: bool) -> bool {
+    use game_sim::equip::{Attachment, Fate};
+    use game_sim::object::damage::DamageList;
+    let config = WorldConfig {
+        single_player,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        return false;
+    };
+    let name = format!("single player {single_player}, player {player}, shot {shot}");
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let ship = fighter(&mut world, system, at);
+    if player {
+        world.get_mut(ship).unwrap().simple.owner_player = 1;
+    }
+    let items = |world: &game_sim::object::World, generator: bool| -> Vec<u16> {
+        let eq = world.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        eq.equipment
+            .iter()
+            .filter(|e| match e.kind {
+                EquipKind::ShieldGenerator(_) => generator,
+                EquipKind::Shield(_) => !generator,
+                _ => false,
+            })
+            .map(|e| e.id)
+            .collect()
+    };
+    let (generators, shields) = (items(&world, true), items(&world, false));
+    let ([generator], [shield_item]) = (generators.as_slice(), shields.as_slice()) else {
+        panic!("one of each: {generators:?} {shields:?}");
+    };
+    // Online, its capacity, its generators and whether it collides.
+    let shield = |world: &game_sim::object::World| {
+        let eq = world.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        let e = eq.equipment.by_id(*shield_item).unwrap();
+        let collides = matches!(
+            e.attached.as_ref().and_then(|a| a.attachment),
+            Some(Attachment::NonPhysical {
+                collisions: true,
+                ..
+            })
+        );
+        match &e.kind {
+            EquipKind::Shield(s) => (s.online, s.max_hit_pts, s.generators.len(), collides),
+            _ => unreachable!(),
+        }
+    };
+    let destroyed = |world: &game_sim::object::World| {
+        let eq = world.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        eq.equipment
+            .by_id(*generator)
+            .is_none_or(|e| e.is_destroyed())
+    };
+    let (online, capacity, linked, collides) = shield(&world);
+    assert!(
+        online && collides && capacity > 0.0 && linked == 1,
+        "{name}"
+    );
+
+    let mut list = DamageList::default();
+    if shot {
+        let ammo = create_id(b"li_gun01_mark01_ammo");
+        let mut hits = 0;
+        while shield(&world).0 {
+            world.munition_collision(ship, 0, ammo, *shield_item, at);
+            hits += 1;
+            assert!(hits < 1000, "{name}: the shield goes down");
+        }
+        while !destroyed(&world) {
+            assert_eq!(shield(&world).1, capacity, "{name}: damaged only");
+            world.munition_collision(ship, 0, ammo, *generator, at);
+            hits += 1;
+            assert!(hits < 1000, "{name}: the generator goes");
+        }
+        list.add_damage_entry(*generator, 0.0, Fate::Destroyed);
+    } else {
+        list.add_damage_entry(*generator, 0.0, Fate::Separated);
+        world.apply_damage_list(ship, &list);
+        assert!(destroyed(&world), "{name}");
+    }
+    if single_player {
+        assert_eq!(shield(&world).2, 1, "{name}: the client has yet to hear");
+        let _ = world.client_destroy_equipment(ship, &list);
+    }
+    assert_eq!(shield(&world), (false, 0.0, 0, false), "{name}");
+    // Past every shield's rebuild time.
+    for _ in 0..900 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(shield(&world), (false, 0.0, 0, false), "{name}: for good");
+    true
+}
+
 #[test]
 fn scanner_lists_and_tractor_pulls() {
     use game_sim::equip::misc::TractorFailure;
@@ -1784,76 +1901,10 @@ fn a_marked_ship_and_dock_are_handed_over_at_the_unload() {
 
     assert!(world.release_held(held_ship));
     assert!(world.physics(system).is_some(), "the dock is still held");
-    // A release queued in the frame's delivery goes with the teardown's.
-    assert!(world.release_held_after_physics(held_dock));
     world.release_all_held();
-    assert!(
-        !world.release_held_after_physics(held_dock),
-        "nothing left to release"
-    );
-    world.release_queued_held(system);
+    assert!(!world.release_held(held_dock), "nothing left to release");
     assert!(world.get(held_dock).is_none());
     assert!(world.physics(system).is_none(), "gone with the last");
-}
-
-/// The client's release in its delivery waits for the frame's physics
-/// (O64, `ClientObjDb_Reap`): the queued object keeps its body until
-/// `release_queued_held` runs for its system, which frees it; another
-/// system's run leaves it, and a handle not held is refused. A release
-/// queued before the reap's hand-over waits for it the same way.
-#[test]
-fn a_held_object_released_in_the_delivery_is_freed_after_the_physics() {
-    let config = WorldConfig {
-        single_player: true,
-        client_hand_over: true,
-        ..WorldConfig::default()
-    };
-    let Some(mut world) = support::world::world(config) else {
-        println!("outdir/ is missing: nothing to hand over");
-        return;
-    };
-    let system = create_id(b"he01");
-    world.load_system(system);
-    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
-    let id = world.get(ship).expect("the fighter").simple.id;
-    assert!(!world.release_held_after_physics(ship), "not held yet");
-    world.hold_for_client(ship);
-    world.destroy(ship, 0);
-    world.reap();
-    let held = world.held_handle(id).expect("held for the client");
-
-    assert!(world.release_held_after_physics(held));
-    assert!(world.release_held_after_physics(held), "queued once");
-    assert!(
-        world.get(held).is_some(),
-        "it stays for the frame's physics"
-    );
-    assert!(world.body(held).is_some(), "with its body");
-    world.release_queued_held(create_id(b"li01"));
-    assert!(world.get(held).is_some(), "another system's run leaves it");
-    world.release_queued_held(system);
-    assert!(
-        world.get(held).is_none(),
-        "freed after its system's physics"
-    );
-    assert_eq!(world.held_handle(id), None);
-    world.release_queued_held(system);
-
-    // A release queued before the reap's hand-over follows the object to
-    // its new handle and frees it after the physics too.
-    let early = fighter(&mut world, system, Vector::new(16000.0, 3000.0, -25000.0));
-    let early_id = world.get(early).expect("a fighter").simple.id;
-    world.hold_for_client(early);
-    world.destroy(early, 0);
-    assert!(world.release_held_after_physics(early));
-    world.reap();
-    let early_held = world
-        .held_handle(early_id)
-        .expect("handed over all the same");
-    assert!(world.body(early_held).is_some(), "with its body");
-    world.release_queued_held(system);
-    assert!(world.get(early_held).is_none(), "freed after the physics");
-    assert_eq!(world.held_handle(early_id), None);
 }
 
 /// Single player's hand-over of a destroyed object to the client (decision
