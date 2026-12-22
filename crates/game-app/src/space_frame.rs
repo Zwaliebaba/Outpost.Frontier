@@ -27,7 +27,7 @@
 //! [`crate::player_behavior::PlayerFlight::update_mouse_flight`], the
 //! camera's update and draw) is the frame's caller's.
 
-use game_sim::equip::SubObjId;
+use game_sim::equip::{EquipEvent, SubObjId};
 use game_sim::object::world::{Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
@@ -94,6 +94,14 @@ struct PlayerRequests {
 impl ServerHooks for PlayerRequests {
     fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
         self.messages.extend(server_messages(world, &requests));
+    }
+
+    /// The server's equipment wrappers listen to the shared ship's items
+    /// (`SrvTractor::notify` takes the arm's loot into the hold).
+    fn equip_event(&mut self, world: &mut World, h: ObjHandle, equip: SubObjId, event: EquipEvent) {
+        if world.config().single_player {
+            world.leave_equip_event(h, equip, event);
+        }
     }
 
     /// `slot_70` (`client_gameobj.cpp:4064-4070`): the launch is over, with
