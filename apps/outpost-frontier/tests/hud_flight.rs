@@ -4195,6 +4195,28 @@ quit
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
 }
 
+/// `Act_EnableEnc` and `Cnd_EncLaunched` (PT107): twenty seconds into the
+/// fight Mission 13 turns an encounter on (`enc_counter`), and hears of its
+/// wave when all its ships are there (`veilborn_5`).
+#[test]
+fn a_wave_of_mission_13_tells_the_mission() {
+    let start = MissionStart::Space {
+        system: "ep03",
+        pos: [9425, 7093, 10460],
+        rotate: [0, 0, 0],
+    };
+    let triggers = ["enc_counter", "veilborn_5"];
+    // The wave comes at most 30 s after the encounter is on.
+    let Some(mission) = fly_mission("m01-wave", (40, 13), &start, &triggers, 0, 1700) else {
+        return;
+    };
+    let order = triggers.map(|name| fired(&mission, name));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
+}
+
 /// The run of Mission 13's end.
 const FINALE_RUN: &str = "m01-finale";
 

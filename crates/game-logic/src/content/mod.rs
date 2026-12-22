@@ -240,6 +240,9 @@ pub struct ContentState {
     pub faction_name_uses: npc_names::FactionNameUses,
     /// The NPC ships (`FContentNpcShip`, P3.6c, [`npc_ships`]), by key.
     pub npc_ships: BTreeMap<crate::events::NpcShipKey, npc_ships::NpcShip>,
+    /// The random encounter whose ships are being made: its parameters are
+    /// out of the mission's record until they are.
+    pub encounter_spawn: Option<random_encounters::EncounterSpawn>,
     /// The last NPC ship key handed out.
     pub next_npc_ship: u32,
     /// The callback handles (record 0008 point 4, [`callbacks`]).
@@ -320,6 +323,7 @@ impl ContentState {
             rm: random_mission::RmState::default(),
             faction_name_uses: npc_names::FactionNameUses::new(),
             npc_ships: BTreeMap::new(),
+            encounter_spawn: None,
             next_npc_ship: 0,
             callbacks: callbacks::CallbackHandles::default(),
             rep_handles: rep_handles::RepHandles::default(),
