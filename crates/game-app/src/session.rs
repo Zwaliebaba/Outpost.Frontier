@@ -35,11 +35,13 @@ pub trait Session {
     /// `SinglePlayer()`: the server runs in this process.
     fn single_player(&self) -> bool;
 
-    /// The AI travellers' lane stops the client frame's physics queued in
-    /// the shared world (single player, `World::take_ai_lane_stops`),
-    /// served at once, as the reference's `LaneAction` calls the server's
-    /// own wrapper (`Ship::stop_tradelane`) inside the client's frame
-    /// (PT64). Nothing by default.
+    /// What the client frame's physics left for the server in the shared
+    /// world (single player), served at once, as the reference calls the
+    /// server's own objects inside the client's frame: the AI travellers'
+    /// lane stops (`World::take_ai_lane_stops`; `LaneAction` calls
+    /// `Ship::stop_tradelane`, PT64) and what entered and left the server's
+    /// phantoms (`World::take_left_phantom_events`; `Mine::added`,
+    /// `ServerPhantom::added` and their `deleted`). Nothing by default.
     fn serve_world_requests(&mut self) {}
 
     /// The client's frame runs at the x87 FPU's 24-bit precision, which the

@@ -241,8 +241,9 @@ pub fn update_all(
 }
 
 /// The simulation half of `UpdateSpaceState` in single player: the object
-/// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
-/// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
+/// updates, `AnimDB::Update`, `PhySys::Update` of the active system (whose
+/// phantoms' listeners hear inside it what enters and leaves them,
+/// [`World::client_phantom_events`]), `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
 /// order. What the player's objects send the local server is returned:
 /// the behaviour ticks' requests ([`update_all`]), then the collision
 /// reports.
@@ -257,6 +258,7 @@ pub fn simulate(
     let mut out = update_all(world, objects, player, dt);
     world.update_anim(dt);
     world.step_physics(system, dt);
+    world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
         process_collisions(world, system, hits)

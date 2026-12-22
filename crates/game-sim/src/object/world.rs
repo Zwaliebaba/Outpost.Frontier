@@ -460,10 +460,14 @@ pub struct World {
     pub(crate) fire_log: Option<Vec<FireCall>>,
     /// Every guided munition's seeker step, when kept
     /// ([`World::set_guided_trace`]).
+    pub(crate) guided_trace: Option<Vec<guided::GuidedTrace>>,
     /// What the equipment of the objects a single-player client updates told
     /// its listeners, for the server's ([`World::leave_equip_event`]).
     client_equip_events: Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)>,
-    pub(crate) guided_trace: Option<Vec<guided::GuidedTrace>>,
+    /// The events of the server's phantoms that a single-player client's
+    /// physics steps found, with their system
+    /// ([`World::take_left_phantom_events`]).
+    pub(crate) left_phantom_events: Vec<(u32, neuron_core::physics::PhantomEvent)>,
 }
 
 impl core::fmt::Debug for World {
@@ -590,8 +594,9 @@ impl World {
             asteroid_fields: BTreeMap::new(),
             zone_loot: BTreeMap::new(),
             fire_log: None,
-            client_equip_events: Vec::new(),
             guided_trace: None,
+            client_equip_events: Vec::new(),
+            left_phantom_events: Vec::new(),
         }
     }
 
