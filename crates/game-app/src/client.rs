@@ -2179,6 +2179,8 @@ pub enum ClientRequest {
     /// `MenuNavSetIntroModeRequest(mode)`: where the menu starts after the
     /// `USER_EXIT_GAME` that follows.
     IntroMode(i32),
+    /// `IServer::TerminateTrade(session, 0)`: a panel opened over a trade.
+    TerminateTrade,
     /// The forced mission log's respawn: `G_bNnStoryStarKeepPending = 1`,
     /// the objectives still to be shown survive the way back into the game.
     KeepObjectives,
@@ -3412,6 +3414,11 @@ impl RequestParts<'_> {
                 self.services.borrow_mut().intro_mode_request = Some(mode);
             }
             ClientRequest::KeepObjectives => self.story_star.keep_pending = true,
+            ClientRequest::TerminateTrade => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Common(crate::neuronet::trade::book::terminate()));
+                }
+            }
             ClientRequest::QueueLoadGame {
                 character_id,
                 auto_save,

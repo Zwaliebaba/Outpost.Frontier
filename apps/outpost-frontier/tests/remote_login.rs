@@ -78,6 +78,9 @@ fn data_dir() -> PathBuf {
     )
 }
 
+/// The bar's mission log command.
+const USER_MISSION_LOG: u32 = 0x67;
+
 struct NoMesh;
 
 impl ControlMesh for NoMesh {
@@ -652,6 +655,16 @@ impl Game<'_, '_> {
         }
     }
 
+    /// A panel of the bar opened over a trade ends it.
+    fn open_a_panel_in_a_trade(&mut self) {
+        self.begin_trade();
+        self.offer_a_credit();
+        let events = Rc::clone(&self.cx.core.events);
+        assert!(dispatch(self.ui(), &events, USER_MISSION_LOG, 1));
+        assert_eq!(trade::find(self.ui()), None);
+        self.until("end of the trade", |g| g.offer().is_none());
+    }
+
     /// The remote server ends while the client is on it: the box, and once
     /// it is closed the server page.
     fn lose_the_server(&mut self) {
@@ -1111,6 +1124,7 @@ fn the_real_server_takes_the_clients_login() {
                 game.compare_ships();
                 game.trade();
                 game.lose_the_trade_partner();
+                game.open_a_panel_in_a_trade();
                 // The server goes away: the player is told, and goes back
                 // to the server page.
                 game.lose_the_server();

@@ -164,6 +164,10 @@ pub fn system_shutdown(
         }
     }
     *main_button = None;
+    // The trade window's close (0xEF02).
+    if let Some(trade) = trade::find(ui) {
+        trade::close(ui, trade);
+    }
     arrival_text::destroy(ui, arrival_text);
 }
 

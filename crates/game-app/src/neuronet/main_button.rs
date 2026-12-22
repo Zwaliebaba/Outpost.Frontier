@@ -14,9 +14,7 @@
 //! `WinFactoryCreate` reads the client's globals in each window's
 //! `Create`), `OnEvent` 0x6e's objective requeue and the icons' and the
 //! dealer's posted commands (`HudPostCommand`, the client's dispatch as
-//! the call returns, decision O70). Still out: `Draw`'s
-//! `NavMapPostPendingOpen`, whose request the navigation map's focus sets
-//! (D1240, D1170), and the multiplayer trade's end (P6.1, D1135).
+//! the call returns, decision O70).
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -565,7 +563,11 @@ impl NnMainButton {
         if self.animating() {
             return;
         }
-        // The trade's end is multiplayer's (P6).
+        // An open trade ends: the server told, its window closed.
+        if let Some(trade) = super::trade::find(ui) {
+            ui.request(crate::client::ClientRequest::TerminateTrade);
+            super::trade::close(ui, trade);
+        }
         if Some(button) == self.open_button {
             return;
         }
