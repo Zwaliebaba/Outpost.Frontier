@@ -2960,19 +2960,35 @@ where
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
-        let reports = crate::space_frame::simulate(
+        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             player,
             dt,
-            &mut hits,
         );
-        // The AI travellers' lane stops the frame's physics made, served
-        // at once: the reference's `LaneAction` calls the server's own
-        // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
+        // An AI traveller's lane that ends in the physics step is served
+        // there, before the ship's next controller runs: the reference's
+        // `LaneAction` calls the server's own wrapper (`Ship::
+        // stop_tradelane`) inside the step, and what the missions and the
+        // AI make of it is the ship's from then on (PT64, D731).
+        while paused {
+            session.serve_world_requests();
+            crate::oracle::trace::note_all(session.take_affect_trace());
+            world = session.world();
+            paused = world.resume_physics(app.system);
+        }
+        crate::space_frame::end_simulation(
+            world,
+            &link.receiver.objects,
+            app.system,
+            dt,
+            &mut hits,
+            &mut reports,
+        );
+        // What else the frame's physics left for the server, and its
+        // `affect` notes, in this frame.
         session.serve_world_requests();
-        // The `affect` notes of the lane stops just served, in this frame.
         crate::oracle::trace::note_all(session.take_affect_trace());
         world = session.world();
         // The effects on the objects the step ended (a munition on its
@@ -3777,11 +3793,35 @@ fn delivered_destruction<T>(
 {
     let damages = std::mem::take(&mut link.receiver.damage_messages);
     if !damages.is_empty() {
+        let data = app.weapon_data.clone();
+        let mut equip_fx = std::mem::take(&mut app.equip_fx);
+        let audio = app.audio_option;
+        let player_id = link.receiver.player.character_id;
+        let mut voices = std::mem::take(&mut link.receiver.player.nn_voice_requests);
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
-                d.receive_damage(*key, list, cx);
+                d.receive_damage(*key, list, cx, &mut |h, cx| {
+                    equip_fx.hear_shields(
+                        h,
+                        &mut crate::equip_fx::EquipFxCx {
+                            world: &*cx.world,
+                            objects: &*cx.objects,
+                            effects: &mut *cx.effects,
+                            db: cx.db,
+                            cli: &data.cli,
+                            options: cx.options,
+                            fx: &mut *cx.fx,
+                            dt: 0.0,
+                            player_id,
+                            voices: &mut voices,
+                            audio,
+                        },
+                    );
+                });
             }
         });
+        app.equip_fx = equip_fx;
+        link.receiver.player.nn_voice_requests = voices;
     }
     let vanished = std::mem::take(&mut link.receiver.vanished);
     link.receiver.release_declined(world);

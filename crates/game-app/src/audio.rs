@@ -496,6 +496,8 @@ pub trait ScriptSoundCalls {
     fn set_source_looping(&mut self, source: SourceKey, looping: bool);
     /// The source's `SetAttenuation` (slot 32).
     fn set_source_db(&mut self, source: SourceKey, db: f32);
+    /// The source's world position (slot 35).
+    fn set_source_position(&mut self, source: SourceKey, position: [f32; 3]);
     /// `Archetype::ISound::IsStreamer`.
     fn is_streamer(&self, sound_id: u32) -> bool;
     /// The handle stopped (slot 24) and released.
@@ -685,6 +687,9 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
             s.set_attenuation(attenuation);
             s.set_pan(pan);
         }
+        self.set_source_position(source, position);
+    }
+    fn set_source_position(&mut self, source: SourceKey, position: [f32; 3]) {
         if self.sound.source(source).is_some() {
             self.sound.set_world_position(&self.env, source, position);
         }

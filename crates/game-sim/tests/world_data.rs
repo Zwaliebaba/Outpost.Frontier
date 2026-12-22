@@ -702,6 +702,123 @@ fn the_shield_generator_regenerates_the_shield() {
     assert!(later > hit, "the damaged shield regenerates");
 }
 
+/// `CEShieldGenerator::Destroy` (PT99; o1d f4019, a burning ship's
+/// generator): a destroyed generator leaves its shield (`RemGen`), which
+/// has no capacity left, goes offline with its collisions and never comes
+/// back. The generator is shot off (the shield down first, as only then a
+/// shot reaches an item) or burnt off by a fuse (a list with the separated
+/// fate), on the player's own ship and on an NPC's. On a multiplayer
+/// server the damage list destroys the item itself; in single player the
+/// client's damage slot does, after the server marked it.
+#[test]
+fn a_shield_goes_offline_with_its_last_generator() {
+    for case in 0..8 {
+        let (single_player, player, shot) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        if !lose_the_generator(single_player, player, shot) {
+            println!("outdir/ is missing: no shield");
+            return;
+        }
+    }
+}
+
+/// One case of `a_shield_goes_offline_with_its_last_generator`; false
+/// without the data.
+fn lose_the_generator(single_player: bool, player: bool, shot: bool) -> bool {
+    use game_sim::equip::{Attachment, Fate};
+    use game_sim::object::damage::DamageList;
+    let config = WorldConfig {
+        single_player,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        return false;
+    };
+    let name = format!("single player {single_player}, player {player}, shot {shot}");
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let ship = fighter(&mut world, system, at);
+    if player {
+        world.get_mut(ship).unwrap().simple.owner_player = 1;
+    }
+    let items = |world: &game_sim::object::World, generator: bool| -> Vec<u16> {
+        let eq = world.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        eq.equipment
+            .iter()
+            .filter(|e| match e.kind {
+                EquipKind::ShieldGenerator(_) => generator,
+                EquipKind::Shield(_) => !generator,
+                _ => false,
+            })
+            .map(|e| e.id)
+            .collect()
+    };
+    let (generators, shields) = (items(&world, true), items(&world, false));
+    let ([generator], [shield_item]) = (generators.as_slice(), shields.as_slice()) else {
+        panic!("one of each: {generators:?} {shields:?}");
+    };
+    // Online, its capacity, its generators and whether it collides.
+    let shield = |world: &game_sim::object::World| {
+        let eq = world.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        let e = eq.equipment.by_id(*shield_item).unwrap();
+        let collides = matches!(
+            e.attached.as_ref().and_then(|a| a.attachment),
+            Some(Attachment::NonPhysical {
+                collisions: true,
+                ..
+            })
+        );
+        match &e.kind {
+            EquipKind::Shield(s) => (s.online, s.max_hit_pts, s.generators.len(), collides),
+            _ => unreachable!(),
+        }
+    };
+    let destroyed = |world: &game_sim::object::World| {
+        let eq = world.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        eq.equipment
+            .by_id(*generator)
+            .is_none_or(|e| e.is_destroyed())
+    };
+    let (online, capacity, linked, collides) = shield(&world);
+    assert!(
+        online && collides && capacity > 0.0 && linked == 1,
+        "{name}"
+    );
+
+    let mut list = DamageList::default();
+    if shot {
+        let ammo = create_id(b"li_gun01_mark01_ammo");
+        let mut hits = 0;
+        while shield(&world).0 {
+            world.munition_collision(ship, 0, ammo, *shield_item, at);
+            hits += 1;
+            assert!(hits < 1000, "{name}: the shield goes down");
+        }
+        while !destroyed(&world) {
+            assert_eq!(shield(&world).1, capacity, "{name}: damaged only");
+            world.munition_collision(ship, 0, ammo, *generator, at);
+            hits += 1;
+            assert!(hits < 1000, "{name}: the generator goes");
+        }
+        list.add_damage_entry(*generator, 0.0, Fate::Destroyed);
+    } else {
+        list.add_damage_entry(*generator, 0.0, Fate::Separated);
+        world.apply_damage_list(ship, &list);
+        assert!(destroyed(&world), "{name}");
+    }
+    if single_player {
+        assert_eq!(shield(&world).2, 1, "{name}: the client has yet to hear");
+        let _ = world.client_destroy_equipment(ship, &list);
+    }
+    assert_eq!(shield(&world), (false, 0.0, 0, false), "{name}");
+    // Past every shield's rebuild time.
+    for _ in 0..900 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(shield(&world), (false, 0.0, 0, false), "{name}: for good");
+    true
+}
+
 #[test]
 fn scanner_lists_and_tractor_pulls() {
     use game_sim::equip::misc::TractorFailure;

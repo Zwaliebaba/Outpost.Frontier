@@ -269,9 +269,40 @@ pub fn simulate(
     dt: f32,
     hits: &mut FrameHits,
 ) -> Vec<ToServer> {
-    let mut out = update_all(world, objects, player, dt);
+    let (mut out, mut paused) = begin_simulation(world, objects, system, player, dt);
+    while paused {
+        paused = world.resume_physics(system);
+    }
+    end_simulation(world, objects, system, dt, hits, &mut out);
+    out
+}
+
+/// [`simulate`] up to the first lane that ends in the physics step
+/// ([`World::begin_physics`]): the messages so far, and whether it paused
+/// there for the server to serve the stop before
+/// [`World::resume_physics`].
+pub fn begin_simulation(
+    world: &mut World,
+    objects: &ClientObjects,
+    system: u32,
+    player: u32,
+    dt: f32,
+) -> (Vec<ToServer>, bool) {
+    let out = update_all(world, objects, player, dt);
     world.update_anim(dt);
-    world.step_physics(system, dt);
+    let paused = world.begin_physics(system, dt);
+    (out, paused)
+}
+
+/// The rest of [`simulate`] once the physics step has ended.
+pub fn end_simulation(
+    world: &mut World,
+    objects: &ClientObjects,
+    system: u32,
+    dt: f32,
+    hits: &mut FrameHits,
+    out: &mut Vec<ToServer>,
+) {
     world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
@@ -279,7 +310,6 @@ pub fn simulate(
             .into_iter()
             .map(ToServer::Client),
     );
-    out
 }
 
 /// `ClientObjDb_ProcessCollisions` in single player: the system's contacts
