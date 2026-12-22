@@ -559,7 +559,7 @@ impl<B: Backend + 'static> Engine<B> {
             render: &self.render,
             registry: &self.registry,
             data: self.data.as_ref(),
-            material_cache: &mut self.material_cache,
+            material_cache: &self.material_cache,
             room_scene: &self.room_scene,
             deform: &mut self.deform,
             deform_host: &self.deform_host,
