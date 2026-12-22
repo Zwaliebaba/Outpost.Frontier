@@ -11,7 +11,7 @@
 use neuron_client::user_state::RegKey;
 pub use neuron_core::account::{
     AccountKeys, RAW_KEY_LEN, TEXT_KEY_LEN, TEXT_KEY_READ, generate_account, generate_text_key,
-    seed_machine_hash,
+    seed_machine_hash, text_key_of,
 };
 
 /// The state file of the account values.

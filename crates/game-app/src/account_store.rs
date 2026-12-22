@@ -2,32 +2,31 @@
 //! `account.toml`; decisions T16, O27), as the menu and the account page
 //! use it.
 
-use neuron_client::user_state::{self, MachineIdentity, UserPaths};
+use neuron_client::net::{LoginName, random_key};
+use neuron_client::user_state::{self, UserPaths};
+use neuron_core::util::md5::Md5Words;
 
-use crate::account_keys::{self, AccountKeys, generate_text_key};
+use crate::account_keys::{self, AccountKeys, text_key_of};
 use crate::intro::account_select::AccountStore;
 
-/// The account values, where they are kept and the machine they come from.
+/// The account values and where they are kept.
 pub struct ClientAccount {
     keys: AccountKeys,
     paths: UserPaths,
-    machine: Box<dyn MachineIdentity>,
 }
 
 impl ClientAccount {
     #[must_use]
-    pub fn new(keys: AccountKeys, paths: UserPaths, machine: Box<dyn MachineIdentity>) -> Self {
-        Self {
-            keys,
-            paths,
-            machine,
-        }
+    pub fn new(keys: AccountKeys, paths: UserPaths) -> Self {
+        Self { keys, paths }
     }
 }
 
 impl AccountStore for ClientAccount {
+    /// The reference makes the key of the machine's identity; the port of
+    /// 16 random bytes, in the same form (D1314).
     fn generate_text_key(&mut self) -> Option<String> {
-        Some(generate_text_key(self.machine.as_mut()))
+        random_key().map(|key| text_key_of(Md5Words::from_digest(key)))
     }
 
     /// A file that cannot be written is logged; the account is used for
@@ -51,36 +50,19 @@ impl AccountStore for ClientAccount {
         self.keys.name.is_some() && self.keys.signature.is_some() && self.keys.verify()
     }
 
-    fn server_signature(&self, server: &str) -> String {
-        self.keys.server_signature(server.as_bytes())
+    fn login_name(&self) -> LoginName {
+        let name = self.keys.name.clone().unwrap_or_default();
+        LoginName::Bound(name.into_bytes())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neuron_core::account::ProductIdKey;
-
-    /// A machine whose answers are fixed.
-    struct Machine;
-
-    impl MachineIdentity for Machine {
-        fn product_id(&mut self, _: ProductIdKey, _: &mut u32) -> Option<Option<Vec<u8>>> {
-            Some(Some(b"12345-OEM".to_vec()))
-        }
-        fn uuid(&mut self) -> [u8; 16] {
-            [0; 16]
-        }
-        fn user_name(&mut self) -> Option<Vec<u8>> {
-            Some(b"trent".to_vec())
-        }
-        fn milliseconds(&mut self) -> u32 {
-            0
-        }
-    }
+    use neuron_core::net::pin::CertificateFingerprint;
 
     #[test]
-    fn the_machines_key_makes_an_account_that_is_kept() {
+    fn a_new_key_makes_an_account_that_is_kept() {
         let dir = std::env::temp_dir().join(format!("outpost-account-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let paths = UserPaths::at(dir);
@@ -89,23 +71,25 @@ mod tests {
                 .unwrap()
                 .and_then(|t| account_keys::from_toml(&t))
                 .unwrap_or_default();
-            ClientAccount::new(keys, paths.clone(), Box::new(Machine))
+            ClientAccount::new(keys, paths.clone())
         };
         let mut account = open();
         assert!(!account.valid(), "no account yet");
         assert!(!account.set_text_key("0123"));
         assert!(!account.valid());
         let key = account.generate_text_key().unwrap();
+        assert_eq!(key.len(), account_keys::TEXT_KEY_LEN);
+        assert_ne!(key, account.generate_text_key().unwrap(), "random");
         assert!(account.set_text_key(&key) && account.valid());
         // The login name differs from server to server and is the same in
         // the next run.
-        let server = "00010203-04050607-08090a0b-0c0d0e0f";
-        let name = account.server_signature(server);
-        assert_eq!(name.len(), server.len());
-        assert_ne!(name, account.server_signature(&key[..35]));
+        let server = |b| CertificateFingerprint::from_bytes([b; 32]);
+        let name = account.login_name().for_server(server(1));
+        assert_eq!(name.len(), account_keys::RAW_KEY_LEN);
+        assert_ne!(name, account.login_name().for_server(server(2)));
         let again = open();
         assert!(again.valid());
-        assert_eq!(again.server_signature(server), name);
+        assert_eq!(again.login_name().for_server(server(1)), name);
         std::fs::remove_dir_all(paths.root()).unwrap();
     }
 }
