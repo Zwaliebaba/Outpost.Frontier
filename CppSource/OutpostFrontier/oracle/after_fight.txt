@@ -5,6 +5,17 @@
 # (dst_kingteach1 to 4, m01a.ini:2163, 155 seconds and the lines between them after King's last one):
 # the script ends before that. The pop-ups are closed by a click every 60 frames (a click that finds
 # none only notes "not found"). No weapon is fired.
+# What the run is for: the client's private memory must be level again once the fight's effects,
+# sounds, wrecks and loot are gone, and must stay level while nothing happens. soak.txt cannot show
+# it, because its cycle has no fight, and o1b cannot either, because the player leaves for the
+# trade lane soon after the fight, which loads new things.
+#
+# The commands to `dump loaded` are mission_fight.txt's, command for command on the same lines: the
+# session's records carry the script's line, and the run is judged against o1b's there. Keep this
+# header at 23 lines when it is edited (tests/soak_script.rs checks the numbering).
+#
+# How long it runs: the fight's end is at about f2015 in the port, and the script quits at about
+# f8000, so the quiet stretch is a little over two minutes after the minute that follows the fight.
 # The port runs it from the user folder o1b starts from, judged against o1b to `dump loaded`
 # (port-af1); tests/soak_data.rs prints its memory record (memory.jsonl) in the fight, the minute
 # after it and the quiet stretch. The C++ client could run it; no job does.
