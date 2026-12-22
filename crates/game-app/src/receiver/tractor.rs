@@ -26,21 +26,24 @@ impl ClientReceiver {
     /// one. Source 0 is never the player's own connection, so the request
     /// is a remote one: single player refuses it (-5) and nothing changes;
     /// in multiplayer each target is added to the tractor
-    /// (`CETractor::AddTarget`), which is P6.1's client (D1292).
-    pub(super) fn tractor_objects(&mut self, client_id: u32, info: &TractorObjects) {
+    /// (`CETractor::AddTarget`).
+    pub(super) fn tractor_objects(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &TractorObjects,
+    ) {
         self.call(SLOT_TRACTOR_OBJECTS, "SendCommonTractorObjects", |a| {
             a.uint("ClientId", client_id);
             args::tractor_objects(a, "Info", info);
         });
-        if self.objects.find(info.object_id, 0).is_none() {
+        let handle = |id| self.objects.find(id, 0).and_then(|(_, o)| o.handle);
+        let (Some(ship), Some(world), false) = (handle(info.object_id), world, self.single_player)
+        else {
             return;
-        }
-        let any_target = info
-            .target_ids
-            .iter()
-            .any(|&id| self.objects.find(id, 0).is_some());
-        if any_target && !self.single_player {
-            self.unported_effect("SendCommonTractorObjects");
+        };
+        for target in info.target_ids.iter().filter_map(|&id| handle(id)) {
+            let _ = world.tractor_add_target(ship, info.tractor_equip_id, target);
         }
     }
 
@@ -89,19 +92,22 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerUseItem` (slot 65): outside single player
-    /// the object's cargo item loses the count (`CECargo::RemoveFromStack`,
-    /// P6.1's client, D1292). Then, for the player's ship
+    /// the object's cargo item loses the count (`CECargo::RemoveFromStack`).
+    /// Then, for the player's ship
     /// (`IsPlayerShipId`), the player's item of the id
     /// (`find_equipment_item`), when there is one, loses the count
     /// (`RemovePlayerEquipbaseline`: the C++ passes 1 while the item holds
     /// more than the count, else 0, a flag the routine never reads).
-    pub(super) fn use_item(&mut self, client_id: u32, info: &UseItem) {
+    pub(super) fn use_item(&mut self, world: Option<&mut World>, client_id: u32, info: &UseItem) {
         let bytes = args::use_item(info);
         self.call(SLOT_USE_ITEM, "SendServerUseItem", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
-        if !self.single_player && self.objects.find(info.object_id, 0).is_some() {
-            self.unported_effect("SendServerUseItem");
+        let object = self.objects.find(info.object_id, 0);
+        if !self.single_player
+            && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
+        {
+            world.remove_cargo(h, info.equip_id, u32::from(info.count));
         }
         if info.object_id & 0x3fff_ffff == 0 || info.object_id != self.player.character_id {
             return;

@@ -24,7 +24,7 @@ use game_app::effect_arch::EffectArchDb;
 use game_app::effect_spawn::SpawnOptions;
 use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use game_app::space_effects::SpaceEffects;
-use game_app::space_frame::simulate;
+use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, SolarSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
@@ -33,6 +33,13 @@ use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::rng::CrtRand;
 use neuron_core::vfs::Host;
+
+/// The player's connection; no test here has a ship of the player's.
+const PLAYER: LocalPlayer = LocalPlayer {
+    connection: 1,
+    ship: 0,
+    collisions_suppressed: false,
+};
 
 fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -201,7 +208,7 @@ fn a_destroyed_dome_shatters_into_debris() {
             &mut world,
             &objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         ));
@@ -389,7 +396,7 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
             &mut world,
             &objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
@@ -481,7 +488,14 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
         .throttle = 0.5;
     for _ in 0..240 {
         world.step(system, dt);
-        let _ = simulate(&mut world, &objects, system, 1, dt, &mut Default::default());
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            PLAYER,
+            dt,
+            &mut Default::default(),
+        );
     }
     let steady = speed(&world, ship);
     assert!(steady > 20.0, "it flies: {steady}");
@@ -534,7 +548,14 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
     destruction.explosions[0].action.lifetime = 0.15;
     let mut speeds = Vec::new();
     while objects.is_live(key) {
-        let _ = simulate(&mut world, &objects, system, 1, dt, &mut Default::default());
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            PLAYER,
+            dt,
+            &mut Default::default(),
+        );
         speeds.push(speed(&world, held));
         assert!(speeds.len() < 10, "it shatters");
         destruction.update(dt, &mut cx!());
@@ -677,7 +698,7 @@ fn a_shot_in_the_frame_a_ship_shatters_strikes_its_pieces() {
             .expect("the bullet");
     }
     let mut hits = game_app::space_frame::FrameHits::default();
-    let _ = simulate(&mut world, &objects, system, 1, dt, &mut hits);
+    let _ = simulate(&mut world, &objects, system, PLAYER, dt, &mut hits);
     assert!(hits.munitions.len() > 20, "{}", hits.munitions.len());
     assert!(
         hits.munitions.iter().all(|h| h.target != held),
@@ -1386,7 +1407,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
             &mut world,
             &objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );

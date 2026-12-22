@@ -256,6 +256,27 @@ pub fn update_lands(
     landed
 }
 
+/// The bays the jettisons opened (`FClientShipGameobj::update`'s +0xe4
+/// countdown): once a ship's time is up its bay closes as often as it
+/// opened. A ship that is gone takes its count with it.
+fn update_bays(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+    let objects = &receiver.objects;
+    receiver.open_bays.retain(|&id, (left, count)| {
+        let Some(h) = objects.find(id, 1).and_then(|(_, o)| o.handle) else {
+            return false;
+        };
+        let remaining = f64::from(*left) - f64::from(dt);
+        *left = remaining as f32;
+        if remaining > 0.0 {
+            return true;
+        }
+        for _ in 0..*count {
+            let _ = world.close_bay(h);
+        }
+        false
+    });
+}
+
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
 /// with its body's parameters ([`crate::jump::switch_system`]), the trade
@@ -2128,6 +2149,8 @@ pub struct SpaceApp {
     pub flight: crate::player_behavior::PlayerFlight,
     /// `StarSysGetActiveSystemId`.
     pub system: u32,
+    /// `G_RemotePhysBlocks`: the updates of the client's own ship.
+    pub own_updates: crate::own_updates::OwnUpdates,
     /// `bLeaveRequested`: the next frame leaves space (state 6).
     pub leave_requested: bool,
     /// `bPlayerLostHandled`.
@@ -2374,6 +2397,7 @@ impl SpaceApp {
             cameras: crate::space_camera::SpaceCameras::new(surface),
             flight: crate::player_behavior::PlayerFlight::default(),
             system,
+            own_updates: crate::own_updates::OwnUpdates::default(),
             leave_requested: false,
             player_lost_handled: false,
             music: None,
@@ -2960,11 +2984,16 @@ where
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
+        let local = crate::space_frame::LocalPlayer {
+            connection: player,
+            ship: link.receiver.player.character_id,
+            collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
+        };
         let (mut reports, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
-            player,
+            local,
             dt,
         );
         // An AI traveller's lane that ends in the physics step is served
@@ -2982,6 +3011,7 @@ where
             world,
             &link.receiver.objects,
             app.system,
+            local,
             dt,
             &mut hits,
             &mut reports,
@@ -3013,6 +3043,7 @@ where
         for (key, h) in update_lands(&mut link.receiver, world, dt) {
             app.destruction.landed(key, h, &mut link.receiver.objects);
         }
+        update_bays(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
@@ -3033,6 +3064,10 @@ where
         receiver.lanes.detach_tick(&view, dt);
         // The lanes' effect calls of the deliveries and the tick, made.
         run_lane_effects(app, link, world, &mut weapons);
+        // `ClientObjDb_UpdateRemotePhysics(Dt)`.
+        for m in app.own_updates.update(&link.receiver.objects, world, dt) {
+            link.send(m);
+        }
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             star_sys_leave(app, &mut weapons);
             app.system = system;
@@ -3873,6 +3908,12 @@ pub fn reap<T>(
     if app.destruction.reap_pending() {
         run_destruction(app, link, world, &mut weapons, |d, cx| d.reap(cx));
     }
+    // A remote client's world has no server to step it: what the frame ended
+    // goes here.
+    if !world.config().single_player {
+        world.reap();
+        let _ = world.take_events();
+    }
 }
 
 /// The shots of other sources the delivery queued
@@ -3915,6 +3956,11 @@ pub fn remote_fire<T>(
             fire.target[1].value(),
             fire.target[2].value(),
         );
+        if !single_player {
+            for &gun in &fire.hardpoints {
+                link.receiver.apply_sub_target(world, fire.object_id, gun);
+            }
+        }
         let mut cx = crate::weapons_fx::FireCx {
             world: &mut *world,
             objects: &mut link.receiver.objects,
