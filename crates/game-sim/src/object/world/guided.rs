@@ -13,7 +13,7 @@ use neuron_core::physics::PhantomEvent;
 
 use crate::equip::{Pusher, SUBOBJ_ID_ROOT};
 use crate::object::damage::{self, CAUSE_EXPLOSION, DamageCause};
-use crate::object::{KindData, ObjHandle, Object, ObjectKind, class};
+use crate::object::{KindData, ObjHandle, Object, ObjectKind, class, update_flags};
 
 use super::{ServerHooks, TickList, World};
 
@@ -88,8 +88,15 @@ impl World {
     /// and the owner-safe time); a spent lifetime detonates; the fuse's
     /// collisions go on at the first update, and a touch latched since
     /// detonates; the wake-up; and a lock-on seeker with a target it can
-    /// see steers onto it (`seek`), one that lost it drops it.
-    pub(crate) fn update_guided(&mut self, h: ObjHandle, dt: f32, hooks: &mut dyn ServerHooks) {
+    /// see steers onto it (`seek`), one that lost it drops it. A client's
+    /// update ([`update_flags::CLIENT`]) is `CGuided::update` alone.
+    pub(crate) fn update_guided(
+        &mut self,
+        h: ObjHandle,
+        dt: f32,
+        flags: u32,
+        hooks: &mut dyn ServerHooks,
+    ) {
         let Some(o) = self.objects.get_mut(h) else {
             return;
         };
@@ -104,6 +111,9 @@ impl World {
         if expired && let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
             // `CGuided::expire_safe_time`.
             world.set_collision_group(body, b"");
+        }
+        if flags & update_flags::CLIENT != 0 {
+            return;
         }
         if !alive {
             self.kill(h, 0, hooks);
