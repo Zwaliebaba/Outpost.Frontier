@@ -399,6 +399,71 @@ fn the_low_density_badlands_mesh_has_the_cpp_clients_vertices() {
     assert!(mesh.material.is_some(), "face group 0's material");
 }
 
+/// The low-density Badlands field's dynamic asteroids (run 50426260583,
+/// the C++ client's renderer trace at frame 500): `CliDynamicAsteroidDraw`
+/// draws each rock with the manager's mesh, `dasteroid_badlands_small1`'s
+/// at level 0, 93 vertices and 120 indices.
+#[test]
+fn the_badlands_dynamic_rock_mesh_has_the_cpp_clients_vertices() {
+    use neuron_client::engine::{Engine, EngineConfig};
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::window::DisplayMode;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut world = World::new(Arc::new(data), WorldConfig::default())
+        .with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    fields.set_details(Some(0.0), Some(0.0));
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut objects,
+        &mut fields,
+        create_id(b"he01"),
+    );
+    let field = fields
+        .fields
+        .iter()
+        .find(|f| f.zone == create_id(b"Zone_he01_Badlands_low_density_asteroids"))
+        .expect("the low-density field");
+    let model = field
+        .dynamic
+        .first()
+        .and_then(|m| m.model.clone())
+        .expect("its dynamic asteroids' model");
+    let mode = DisplayMode {
+        width: 1024,
+        height: 768,
+        fullscreen: false,
+    };
+    let mut engine_config = EngineConfig::new(root.join("data"), mode);
+    engine_config.engine_ini = std::fs::read(root.join("NeuronComponents.ini")).ok();
+    engine_config.client_ini = std::fs::read(root.join("OutpostFrontier.ini")).ok();
+    engine_config.audio_device = false;
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(engine_config, RecordingBackend::default()).expect("the engine");
+    let id = engine
+        .create_field_mesh(std::slice::from_ref(&model), 0)
+        .expect("the rock mesh");
+    let mesh = engine.field_mesh(id).expect("kept");
+    println!(
+        "dynamic rock: {} vertices, {} indices",
+        mesh.vertex_count,
+        mesh.indices.len()
+    );
+    assert_eq!(
+        (mesh.vertex_count, mesh.indices.len()),
+        (93, 120),
+        "the C++ client's counts"
+    );
+}
+
 /// The `Nebula` and `Asteroids` options applied while in space
 /// (`NebulaApplyGlobalDetail`, `CliAsteroidApplyGlobalDetail`; D1724): in
 /// he01, entered at detail 0, both moved to 1 raise the camera's cut and

@@ -63,6 +63,13 @@ pub struct DynamicAsteroidManager {
     pub params: DynamicAsteroids,
     /// The archetype (`Archetype::GetDynamicAsteroid`), when it exists.
     pub archetype: Option<u32>,
+    /// The archetype's model and material files for the rocks' mesh
+    /// (`CliDynamicAsteroidSetDetail`'s `IRenderableMesh` copy at level 0);
+    /// `None` without an archetype.
+    pub model: Option<neuron_client::engine::field_mesh::FieldMeshRock>,
+    /// The rocks' mesh: `None` until the first drawn frame makes it, then
+    /// `Some(None)` when the model had no mesh.
+    pub mesh: Option<Option<neuron_client::engine::field_mesh::FieldMeshId>>,
     /// `DetailScale`: `(1 - d) * 0.5 + d` of the asteroid detail.
     pub detail_scale: f32,
     /// The zone the spawn point must be in: the last `zone` the system
@@ -208,9 +215,26 @@ impl DynamicAsteroidManager {
             .rev()
             .find_map(|n| in_system(create_id(n)))
             .or_else(|| universe.zones.get(&field_zone).cloned());
+        let model = archetype.and_then(|id| {
+            let root = world.data().archetypes.dynamic_asteroids.get(&id)?;
+            let strings = world.strings();
+            Some(neuron_client::engine::field_mesh::FieldMeshRock {
+                path: strings.get(root.da_archetype).to_vec(),
+                materials: root
+                    .material_paths
+                    .iter()
+                    .map(|(path, _)| strings.get(*path).to_vec())
+                    .filter(|p| !p.is_empty())
+                    .collect(),
+                orient: neuron_core::math::Matrix::IDENTITY,
+                offset: Vector::ZERO,
+            })
+        });
         DynamicAsteroidManager {
             params,
             archetype,
+            model,
+            mesh: None,
             detail_scale,
             zone,
             slots: None,
