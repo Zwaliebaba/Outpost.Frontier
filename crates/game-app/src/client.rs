@@ -506,6 +506,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The comm's talking heads (`G_EngineCharacterCache`) and their
     /// animations.
     pub portraits: crate::hud::comm::PortraitBodies,
+    /// The new character's pilot on the creation page.
+    pilot_body: Option<neuron_client::engine::DeformableId>,
     /// The scene scripts' particle systems on the engine.
     pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
@@ -835,6 +837,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 portraits: crate::hud::comm::PortraitBodies::default(),
+                pilot_body: None,
                 script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
@@ -1847,8 +1850,8 @@ impl<C: Clock> ClientCore<'_, C> {
 
     /// `MenuNavStartSinglePlayer`: single player, the connection and the
     /// login, the login manager reset, then the character list; the chat's
-    /// window goes. The new game's factions (`ReloadFactions`) have no
-    /// state yet.
+    /// window goes. (The new game's factions, `ReloadFactions`, are read from
+    /// the game's data where a character is made, [`Self::new_character`].)
     fn start_single_player(&mut self, nav: &mut MenuNav) -> bool {
         nav.flag_22d = false;
         self.restart_single()
@@ -1884,11 +1887,17 @@ impl<C: Clock> ClientCore<'_, C> {
             )
         };
         let (base, package) = (first(&faction.bases), first(&faction.packages));
+        let pilot = first(&faction.pilots);
+        let look = data.new_char.pilots.get(&pilot);
         NewCharacter {
             faction: faction.nickname,
             base,
             package,
-            pilot: first(&faction.pilots),
+            pilot,
+            look: look.map(|p| crate::intro::pilot_preview::PilotLook {
+                body: p.body.clone(),
+                anims: p.body_anims.clone(),
+            }),
             base_name: data
                 .universe
                 .bases
@@ -3676,7 +3685,7 @@ impl PageLogin for PageLoginMgr<'_> {
     fn destroy_character(&mut self, id: &[u8]) -> i32 {
         login::destroy_character(self.link, self.session.as_deref_mut(), id, self.now)
     }
-    /// The factions only the multiplayer character page reads (P6.1).
+    /// Nothing: [`ClientCore::new_character`] reads the game's data.
     fn reload_factions(&mut self) {}
     fn request_character_info(&mut self) -> i32 {
         login::request_character_info(self.link, self.session.as_deref_mut(), self.now)
@@ -6013,6 +6022,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     fn init(&mut self, cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
         let core = &mut cx.core;
         core.shutdown_server_connection();
+        // `ResetMissionOfferAnswer`, where the link stays.
+        if let Some(link) = core.link.as_mut() {
+            link.receiver.player.group_mission = (0, 0);
+            link.receiver.player.group_mission_news = false;
+        }
         core.reset_login();
         self.nav.flag_20c = false;
         self.nav.prev = 0;
@@ -6062,6 +6076,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
                 ui.destroy(page);
             }
         }
+        serve_pilot_window(cx, false);
         cx.interface.release_logo();
     }
 
@@ -6102,6 +6117,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         cx.core
             .loading_screen
             .finish_image_release(&mut cx.interface);
+        serve_pilot_window(cx, true);
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }
@@ -7851,6 +7867,24 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     apply_sound_pauses(cx);
 }
 
+/// The creation page's pilot ([`crate::intro::pilot_preview::serve`]), while
+/// the menu is `up`; its body goes with it.
+fn serve_pilot_window<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>, up: bool) {
+    let core = &mut cx.core;
+    if core.create_page.is_none() && core.pilot_body.is_none() {
+        return;
+    }
+    let game = core.session.as_deref().map(|s| s.world_ref().data());
+    let (portraits, body) = (&mut core.portraits, &mut core.pilot_body);
+    cx.interface
+        .with_ui_sound_and_instances(&mut |mut ui, _, engine| {
+            let Some(engine) = engine else { return };
+            let dt = ui.as_deref().map_or(0.0, |ui| ui.frame_time as f32);
+            let ui = ui.as_deref_mut().filter(|_| up);
+            crate::intro::pilot_preview::serve(ui, engine, game, portraits, body, dt);
+        });
+}
+
 /// `StoryStarReset`: the queue (unless kept) and the banner.
 fn story_star_reset<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
     let single = !cx.core.multiplayer;
@@ -8001,6 +8035,19 @@ fn location_host_step<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // A group's mission on a server (slot 114).
+    if let Some(player) = core.link.as_mut().map(|l| &mut l.receiver.player) {
+        let (answered, acceptor) = player.group_mission;
+        let offer = crate::base::script_sequence::GroupOffer {
+            multiplayer: !single_player,
+            answered,
+            acceptor,
+            connection: player_connection,
+            news: std::mem::take(&mut player.group_mission_news),
+            ..Default::default()
+        };
+        core.location_parts.sequences.set_group_offer(offer);
+    }
     // `StartEngineSound`'s engines: each engine of the player's equipment,
     // its companion's loop and rumble sounds, and the ship's nozzles.
     let weapon_data = core.weapon_data();
