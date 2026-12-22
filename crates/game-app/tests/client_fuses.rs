@@ -189,6 +189,9 @@ fn freeport_7s_fuses_draw_as_the_oracle_draws() {
         }
     }
 
+    // The client updates, and burns, the solars its partition finds.
+    objects.rebuild_spatial(&world);
+
     let mut effects = SpaceEffects::default();
     let mut fx = game_app::fx_host::no_fx();
     let mut rng = CrtRand::default();
@@ -260,4 +263,94 @@ fn freeport_7s_fuses_draw_as_the_oracle_draws() {
         differing.is_empty(),
         "frames whose fuse draws differ (frame, C++, port): {differing:?}"
     );
+}
+
+/// The opening's base and domes (M01A's `[MsnSolar]`s, created after the
+/// system's load) in the order the client updates them, the partition's:
+/// the first dome's removal moves the partition's last entry, the third
+/// dome, into its place, ahead of the second. So C++ run bp1 starts the
+/// third dome's `gf_piratestationexplode#1` before the second's in frame
+/// 1462 (the scene records of dump `explosion-1470`, D1438); in link order
+/// they took each other's random numbers.
+#[test]
+fn freeport_7s_domes_are_updated_in_the_partitions_order() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"RELAYSEVEN_system");
+    world.load_system(system);
+    let mut objects = ClientObjects::default();
+    let register = |world: &World, objects: &mut ClientObjects, h| {
+        let o = world.get(h).expect("the solar");
+        let object = ClientObject {
+            id: o.simple.id,
+            kind: ClientObjectKind::Solar,
+            archetype: o.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        objects.register(object, world)
+    };
+    for h in world.load_system_solars(system) {
+        register(&world, &mut objects, h);
+    }
+    objects.rebuild_spatial(&world);
+    let keys: Vec<_> = [
+        (&b"fp7base"[..], &b"freeport7"[..], 3600.0, -21000.0),
+        (
+            b"freeport7_space_dome1",
+            b"freeport7_space_dome",
+            4118.0,
+            -21000.0,
+        ),
+        (
+            b"freeport7_space_dome2",
+            b"freeport7_space_dome",
+            3080.0,
+            -21000.0,
+        ),
+        (
+            b"freeport7_space_dome3",
+            b"freeport7_space_dome",
+            3600.0,
+            -20609.0,
+        ),
+    ]
+    .into_iter()
+    .map(|(nickname, arch, x, z)| {
+        let spawn = SolarSpawn {
+            archetype: create_id(arch),
+            nickname: create_id(nickname),
+            position: Vector::new(x, 1000.0, z),
+            orientation: Matrix::IDENTITY,
+            destructible: true,
+            ..SolarSpawn::default()
+        };
+        let h = world.spawn_solar(system, &spawn).expect("the solar");
+        register(&world, &mut objects, h)
+    })
+    .collect();
+    // The opening's camera near the player's ship.
+    objects.listener = Some(Vector::new(4495.0, 720.0, -21623.0));
+    let order = |objects: &ClientObjects| -> Vec<usize> {
+        objects
+            .update_order()
+            .into_iter()
+            .filter_map(|k| keys.iter().position(|&x| x == k))
+            .collect()
+    };
+    assert_eq!(order(&objects), [0, 1, 2, 3]);
+    assert!(objects.unregister(keys[1]).is_some());
+    assert_eq!(order(&objects), [0, 3, 2]);
 }
