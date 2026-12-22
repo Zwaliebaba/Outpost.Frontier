@@ -778,12 +778,16 @@ pub fn sweep_dynamic_rocks(
 /// `particle_effect` as a one-shot on its instance with an identity frame
 /// (`CliCreateEffectOneShot`), in the order the update placed them. The
 /// effects draw nothing from the shared `rand`, so making them after the
-/// update keeps its draws. A rock that is gone has its list cleared.
+/// update keeps its draws. The effect follows its rock
+/// ([`crate::space_effects::rock_watch`]); the dropped one stays in the
+/// world where the rock was before it was placed again, and runs out there
+/// (PT102). A rock that is gone has its companion released and its list
+/// cleared, each effect left where the rock was.
 fn rock_effects<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
     world: &World,
-    fields: &crate::environment::entry::EntryFields,
+    fields: &mut crate::environment::entry::EntryFields,
     weapons: &mut WeaponsFrame<'_>,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -796,17 +800,37 @@ fn rock_effects<T>(
         lod: None,
         fields: None,
     };
+    let released: Vec<_> = fields
+        .fields
+        .iter_mut()
+        .flat_map(|f| &mut f.dynamic)
+        .flat_map(|m| std::mem::take(&mut m.released))
+        .collect();
+    for rock in released {
+        let Some((mut list, mut companion)) = app.rock_effects.remove(&rock.handle) else {
+            continue;
+        };
+        rock.leave(
+            list.nodes.iter().filter_map(|n| n.particle),
+            &mut app.effects,
+        );
+        companion.clear(&mut app.effects, weapons.fx);
+        list.clear(None, &mut app.effects, &host, weapons.fx);
+    }
     for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
         let effect = manager
             .archetype
             .and_then(|a| data.cli.dynamic_asteroid_effect(a))
             .and_then(|e| data.effects.find(e));
-        for &rock in &manager.placed {
+        for was in &manager.placed {
+            let rock = was.handle;
+            if let Some((_, companion)) = app.rock_effects.get(&rock) {
+                was.leave(companion.particle, &mut app.effects);
+            }
             let (list, companion) = app
                 .rock_effects
                 .entry(rock)
                 .or_insert_with(|| (EffectList::default(), Default::default()));
-            list.detach_unwatched(&mut app.effects);
             list.remove(companion, &mut app.effects, &host, weapons.fx);
             let Some(arch) = effect else {
                 continue;
@@ -820,7 +844,7 @@ fn rock_effects<T>(
                 &data.effects,
                 arch,
                 Placement::Attached {
-                    owner: None,
+                    owner: crate::space_effects::rock_watch(engine_index),
                     engine_index,
                     local: neuron_core::math::Transform::IDENTITY,
                 },
@@ -832,10 +856,6 @@ fn rock_effects<T>(
             ) {
                 *companion = made;
             }
-            // Unwatched, it never follows the instance: off it at once, so
-            // no kill (a re-placement, the walk's end, the system's leave)
-            // freezes it without an object.
-            list.detach_unwatched(&mut app.effects);
         }
     }
     let gone: Vec<_> = app
@@ -845,8 +865,15 @@ fn rock_effects<T>(
         .filter(|&h| world.get(h).is_none())
         .collect();
     for h in gone {
-        if let Some((mut list, _)) = app.rock_effects.remove(&h) {
-            list.detach_unwatched(&mut app.effects);
+        if let Some((mut list, mut companion)) = app.rock_effects.remove(&h) {
+            for id in list.nodes.iter().filter_map(|n| n.particle) {
+                if let Some(p) = app.effects.particles.get_mut(id)
+                    && p.base.instance != -1
+                {
+                    p.base.detach_at_last_world();
+                }
+            }
+            companion.clear(&mut app.effects, weapons.fx);
             list.clear(None, &mut app.effects, &host, weapons.fx);
         }
     }
@@ -4576,7 +4603,6 @@ fn rock_hit<T>(
             lod: None,
             fields: None,
         };
-        list.detach_unwatched(&mut app.effects);
         list.remove(companion, &mut app.effects, &host, weapons.fx);
     }
     let arch = manager
@@ -4770,9 +4796,7 @@ pub fn follow_sounds(
     use neuron_core::scene::InstanceId;
     frames.update(sounds, &|instance, owner| {
         if let Some(watch) = owner
-            && !objects
-                .iter()
-                .any(|(k, o)| k.watch() == watch && view.pose(o).is_some())
+            && !crate::space_effects::watch_lives(watch, objects, view)
         {
             return None;
         }
@@ -4999,6 +5023,7 @@ mod tests {
             any_visible: true,
             note: None,
             placed: Vec::new(),
+            released: Vec::new(),
         };
         let mut fields = crate::environment::entry::EntryFields {
             fields: vec![crate::environment::billboards::ClientAsteroidField {

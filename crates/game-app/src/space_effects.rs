@@ -604,6 +604,34 @@ pub struct LodTable {
     pub cam: LodCamera,
 }
 
+/// The bit that marks the watch of a dynamic asteroid ([`rock_watch`]). The
+/// client objects' watches count up from 0 and never reach it.
+const ROCK_WATCH: u32 = 1 << 31;
+
+/// The watch of the dynamic asteroid on the engine instance `instance`
+/// (`FCliDynamicAsteroidGameobj`, which the effects on it follow): the rocks
+/// are the world's objects without a client object (D1729), so the watch
+/// names the instance, and lives while the instance has its object. `None`
+/// without an instance.
+#[must_use]
+pub fn rock_watch(instance: i32) -> Option<u32> {
+    u32::try_from(instance).ok().map(|i| i | ROCK_WATCH)
+}
+
+/// `EffectWatchedObject`: a client object the world still has, or a dynamic
+/// asteroid ([`rock_watch`]).
+#[must_use]
+pub fn watch_lives(watch: u32, objects: &ClientObjects, view: &dyn ObjectView) -> bool {
+    if watch & ROCK_WATCH != 0 {
+        return view
+            .instance_object_velocity(InstanceId::from_index(watch & !ROCK_WATCH))
+            .is_some();
+    }
+    objects
+        .iter()
+        .any(|(k, o)| k.watch() == watch && view.pose(o).is_some())
+}
+
 impl ObjectEffects<'_> {
     fn instance(instance: i32) -> Option<InstanceId> {
         u32::try_from(instance).ok().map(InstanceId::from_index)
@@ -623,9 +651,7 @@ impl EffectHost for ObjectEffects<'_> {
             .instance_object_velocity(Self::instance(instance)?)
     }
     fn watched(&self, watch: u32) -> bool {
-        self.objects
-            .iter()
-            .any(|(k, o)| k.watch() == watch && self.view.pose(o).is_some())
+        watch_lives(watch, self.objects, self.view)
     }
     /// `FParticleEffect::UpdateVisibility`'s first part, for a watched ship
     /// or solar (bucket 1 or 2): fully cloaked (+0x140 at least 1.0; a NaN
