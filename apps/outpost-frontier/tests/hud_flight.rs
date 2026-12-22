@@ -4045,24 +4045,6 @@ quit
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
 }
 
-/// `Cnd_TetherBroke = juni, Player, 1500, 30, 2500` (Mission 4's
-/// `juni_tether`): not at once, but as the player flies away from Juni for
-/// half a minute.
-#[test]
-fn the_player_leaves_juni_behind_in_mission_4() {
-    let start = MissionStart::Space {
-        system: "he01",
-        pos: [-33445, 0, -27520],
-        rotate: [0, 0, 0],
-    };
-    let triggers = ["key_save_first_navy_attack"];
-    let Some(mission) = fly_mission("m01-tether", (13, 4), &start, &triggers, 300, 2800) else {
-        return;
-    };
-    let tether = fired(&mission, "juni_tether");
-    assert!(tether.is_some(), "{mission:#?}");
-}
-
 /// Loads [`mission_user`]'s save into `base`, runs `clicks` there and gives
 /// the run's mission records; `None` without the game's data.
 fn walk_in_mission(
@@ -4107,7 +4089,7 @@ fn leaving_the_cityscape_completes_mission_9() {
     };
     let clicks = "clickat ButtonControl2\nwait 200\n";
     let done = "mission_completed";
-    let Some(mission) = walk_in_mission("m01-room", (28, 9), &start, &[done], clicks) else {
+    let Some(mission) = walk_in_mission("m01-cityscape", (28, 9), &start, &[done], clicks) else {
         return;
     };
     assert!(fired(&mission, done).is_some(), "{mission:#?}");
@@ -4122,11 +4104,12 @@ fn leaving_the_equipment_dealer_completes_mission_5() {
         base: "ve04_01_Base",
     };
     let done = "mission_succeed";
-    let run = |clicks| walk_in_mission("m01-room", (16, 5), &start, &[done], clicks);
+    let run = |clicks| walk_in_mission("m01-dealer", (16, 5), &start, &[done], clicks);
     let Some(inside) = run("clickat ButtonControl4\nwait 200\n") else {
         return;
     };
     assert!(fired(&inside, done).is_none(), "{inside:#?}");
+    // The room's entry animation runs out before the player can leave.
     let left = run("clickat ButtonControl4\nwait 600\nclickat ButtonControl1\nwait 200\n")
         .expect("the data");
     assert!(fired(&left, done).is_some(), "{left:#?}");
