@@ -1096,6 +1096,10 @@ impl WeaponsFx {
     /// update`); a bolt the world no longer has lets go of its client
     /// object and its effects (the gameobj's destruction: the one-shot's
     /// companion out of the list, the list cleared, the beam released).
+    ///
+    /// The handles of the bullets a hit ended come back: the world still
+    /// has them, and without a client object nothing updates them again, so
+    /// the caller marks them done (`Slot1b0`'s `Slot15c(true)`, PT104).
     #[allow(clippy::too_many_arguments)]
     pub fn sweep(
         &mut self,
@@ -1107,9 +1111,10 @@ impl WeaponsFx {
         options: SpawnOptions,
         fx: &mut dyn crate::fx_host::FxHost,
         dt: f32,
-    ) {
+    ) -> Vec<ObjHandle> {
         self.sync_launchers(world, objects, effects, cli, fx);
         self.update_launchers(world, fx);
+        let mut spent = Vec::new();
         let mut live = Vec::with_capacity(self.bolts.len());
         for mut bolt in std::mem::take(&mut self.bolts) {
             // A bolt is over once the world ends it or its projectile is
@@ -1184,8 +1189,12 @@ impl WeaponsFx {
                 effects.beams.release(b, fx);
             }
             objects.unregister(bolt.key);
+            if world.get(bolt.handle).is_some_and(|o| !o.dead) {
+                spent.push(bolt.handle);
+            }
         }
         self.bolts = live;
+        spent
     }
 }
 
