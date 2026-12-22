@@ -79,7 +79,7 @@ use game_sim::protocol::to_client::{
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
-use neuron_core::net::transport::{ConnectionId, Transport, TransportEvent};
+use neuron_core::net::transport::{ConnectionId, DisconnectReason, Transport, TransportEvent};
 
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::oracle::iclient::IClientLog;
@@ -459,6 +459,10 @@ pub struct ClientReceiver {
     /// each ship's id and whether it is the player's, in the order they
     /// asked.
     pub lands: Vec<(u32, bool)>,
+    /// The player's ship's destroy, by its type, for the space frame: the
+    /// hull's report (type 1) and `SpaceAppArmDeathCamera`, before the
+    /// ship's death in [`Self::deaths`] (PT85).
+    pub player_death: Option<u8>,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -530,6 +534,7 @@ impl ClientReceiver {
             jumps: crate::jump::Jumps::default(),
             lands: Vec::new(),
             docking_camera: None,
+            player_death: None,
             deaths: Vec::new(),
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
@@ -2494,9 +2499,18 @@ impl ClientReceiver {
             }
             return;
         };
-        if info.object_id == self.player.character_id {
-            self.unported_effect("SendServerDestroyObject(player)");
-        } else if self.single_player
+        let players_ship = info.object_id == self.player.character_id;
+        if players_ship {
+            if self.single_player {
+                // The hull's report and the death camera, before the ship's
+                // own death (PT85).
+                self.player_death = Some(info.field_04);
+            } else {
+                self.unported_effect("SendServerDestroyObject(player)");
+            }
+        }
+        if self.single_player
+            && !players_ship
             && info.field_04 == 0
             && world.is_some_and(|w| {
                 w.held_handle(info.object_id).is_none() && !w.handing_over(info.object_id)
@@ -3257,6 +3271,8 @@ pub struct ClientLink<T> {
     /// The receiver of what arrives.
     pub receiver: ClientReceiver,
     server: Option<ConnectionId>,
+    /// Why the connection ended, or was never made.
+    pub dropped: Option<DisconnectReason>,
 }
 
 impl<T> ClientLink<T>
@@ -3269,6 +3285,7 @@ where
             transport,
             receiver,
             server: None,
+            dropped: None,
         }
     }
 
@@ -3280,8 +3297,9 @@ where
         while let Some(event) = self.transport.poll() {
             match event {
                 TransportEvent::Connected(connection) => self.server = Some(connection),
-                TransportEvent::Disconnected { .. } => {
+                TransportEvent::Disconnected { reason, .. } => {
                     self.receiver.login.server_disconnected = true;
+                    self.dropped = Some(reason);
                 }
                 TransportEvent::Message {
                     connection,

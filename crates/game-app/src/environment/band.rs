@@ -563,6 +563,83 @@ fn update_point_fade(p: &mut BandPoint, camera: [f32; 3], sq: [f32; 4]) {
 /// `D3DBLEND_SRCALPHA` and `D3DBLEND_INVSRCALPHA`.
 const BLEND: (u32, u32) = (5, 6);
 
+/// `EnqueueAsteroidFarHelpers`' node of one piece of a field with several:
+/// far beyond the draw range by its squared distance; nearer in the near
+/// bucket, a piece within a quarter of the range pushed back to just
+/// beyond that quarter.
+#[must_use]
+pub fn piece_key(
+    at: [f32; 3],
+    camera: [f32; 3],
+    draw_range: f32,
+) -> (neuron_client::engine::ModelPass, f32) {
+    use neuron_client::engine::ModelPass;
+    let (range_sq, near) = range_squares(draw_range);
+    let [x, y, z] = [0, 1, 2].map(|i| e(at[i]) - e(camera[i]));
+    let mut dist_sq = (z * z + x * x) + y * y;
+    if e(range_sq) < dist_sq {
+        return (ModelPass::Far, r(dist_sq));
+    }
+    if e(near) > dist_sq {
+        dist_sq = (e(near) - dist_sq) * e(0.05) + e(near);
+    }
+    (ModelPass::Near, r(dist_sq))
+}
+
+/// `EnqueueAsteroidFarHelpers`' node of a field with one piece: by the
+/// squared distance beyond its zone's surface toward the camera, at least
+/// a quarter of the draw range squared.
+#[must_use]
+pub fn zone_key(
+    zone: &game_sim::data::zone::Zone,
+    camera: [f32; 3],
+    draw_range: f32,
+) -> (neuron_client::engine::ModelPass, f32) {
+    use neuron_client::engine::ModelPass;
+    let (range_sq, near) = range_squares(draw_range);
+    let [x, y, z] = [
+        zone.pos.x - camera[0],
+        zone.pos.y - camera[1],
+        zone.pos.z - camera[2],
+    ];
+    let sum = (e(y) * e(y) + e(z) * e(z)) + e(x) * e(x);
+    // One Newton step of the reference's inverse square root estimate.
+    let estimate = e(f32::from_bits(
+        0x5f37_59df_u32.wrapping_sub(
+            r(sum)
+                .to_bits()
+                .cast_signed()
+                .wrapping_shr(1)
+                .cast_unsigned(),
+        ),
+    ));
+    let length = r((1.5 - estimate * estimate * sum * 0.5) * estimate * sum);
+    let inv = 1.0 / e(length);
+    let dir = neuron_core::math::Vector::new(r(e(x) * inv), r(e(y) * inv), r(e(z) * inv));
+    let surface = r(zone.radius_along(dir));
+    let mut score = near;
+    // Unordered counts as beyond.
+    if length > surface || length.is_nan() || surface.is_nan() {
+        let over = e(length) - e(surface);
+        score = r(over * over);
+    }
+    if score < near {
+        score = near;
+    }
+    let pass = if score < range_sq {
+        ModelPass::Near
+    } else {
+        ModelPass::Far
+    };
+    (pass, score)
+}
+
+/// The draw range squared, and its quarter squared.
+fn range_squares(draw_range: f32) -> (f32, f32) {
+    let quarter = e(draw_range) * 0.25;
+    (r(e(draw_range) * e(draw_range)), r(quarter * quarter))
+}
+
 /// The quads as the backdrop pass's fans: each a fan of its four corners
 /// (the reference's two triangles cover the same corners).
 #[must_use]
@@ -631,6 +708,36 @@ mod tests {
         zone.shape = game_sim::data::zone::ZoneShape::Ellipsoid;
         zone.size = Vector::new(17000.0, 9000.0, 26000.0);
         BandRing::build(&band, [1.0; 3], [1.0; 3], [0; 3], &zone)
+    }
+
+    /// `EnqueueAsteroidFarHelpers`' nodes: a piece beyond the draw range in
+    /// the far bucket by its squared distance, a nearer one in the near
+    /// bucket, within a quarter of the range pushed back; a one-piece
+    /// field by the way to its zone's surface, at least a quarter.
+    #[test]
+    fn the_pieces_are_queued_by_their_distance() {
+        use neuron_client::engine::ModelPass;
+        let at = |x: f32| piece_key([x, 0.0, 0.0], [0.0; 3], 20_000.0);
+        assert_eq!(at(30_000.0), (ModelPass::Far, 9e8));
+        assert_eq!(at(20_000.0), (ModelPass::Near, 4e8), "at the range");
+        assert_eq!(at(10_000.0), (ModelPass::Near, 1e8));
+        // 5000 squared is the quarter's; 25e6 - 1e6 by 0.05 beyond it.
+        assert_eq!(at(1000.0), (ModelPass::Near, 26_200_000.0));
+
+        let mut zone = Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = Vector::new(4000.0, 4000.0, 4000.0);
+        zone.pos = Vector::new(30_000.0, 0.0, 0.0);
+        let (pass, key) = zone_key(&zone, [0.0; 3], 20_000.0);
+        assert_eq!(pass, ModelPass::Far);
+        // 26000 beyond the surface, by the one-step length.
+        assert!((key.sqrt() - 26_000.0).abs() < 60.0, "{key}");
+        zone.pos = Vector::new(1000.0, 0.0, 0.0);
+        assert_eq!(
+            zone_key(&zone, [0.0; 3], 20_000.0),
+            (ModelPass::Near, 25_000_000.0),
+            "inside the zone"
+        );
     }
 
     /// `BandBuildExclusionRings`: `ftol((17000 + 26000) * pi / (1.15 *

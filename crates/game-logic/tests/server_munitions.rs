@@ -576,6 +576,40 @@ fn kill(cx: &mut Cx<'_>, h: ObjHandle, inflictor: u32) {
     cx.world.apply_damage_list_hooked(h, &list, &mut hooks);
 }
 
+/// `StarSystem::explode` finds its objects with IVP's sphere query over the
+/// OV tree, which a missile leaves at its first contact
+/// (`PhysicalSystem::event_pre_collision`): of two missiles that hit in one
+/// step, the first one's blast does not reach the second (o1's missiles 39
+/// and 41). One still in flight is reached.
+#[test]
+fn a_blast_does_not_reach_a_missile_that_has_hit() {
+    let Some((mut world, mut logic)) = setup("missile pairs") else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let missile = |cx: &mut Cx<'_>, x: f32| {
+        let spawn = launch(MISSILE, 9, at(x, 0.0, 0.0), Vector::ZERO);
+        cx.world.create_guided(he01(), &spawn).unwrap()
+    };
+    for hit in [false, true] {
+        let first = missile(&mut cx, 0.0);
+        let second = missile(&mut cx, 3.0);
+        let before = cx.world.get(second).unwrap().simple.hit_pts;
+        if hit {
+            cx.world.set_collisions(second, false);
+        }
+        kill(&mut cx, first, 4242);
+        let after = cx.world.get(second).unwrap();
+        assert_eq!(after.dead, !hit);
+        assert_eq!(after.simple.hit_pts == before, hit);
+        cx.world.destroy(second, 0);
+        cx.world.reap();
+    }
+}
+
 #[test]
 fn a_missile_a_counter_measure_kills_does_not_explode() {
     let Some((mut world, mut logic)) = setup_with("missile kills", |data| {

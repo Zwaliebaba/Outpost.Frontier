@@ -10,6 +10,7 @@ struct Host {
     settled: u32,
     page: bool,
     servers: bool,
+    no_account: bool,
     left_base: u32,
     loading_screens: u32,
     /// What `select_character` and `select_auto_save` answer, and the
@@ -35,6 +36,12 @@ impl MenuHost for Host {
     }
     fn enter_load_game(&mut self, ui: &mut Ui) -> Option<NodeId> {
         self.page.then(|| ui.create_plain(None))
+    }
+    fn account_valid(&self) -> bool {
+        !self.no_account
+    }
+    fn enter_account(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        Some(crate::intro::account_select::make_page(ui))
     }
     fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
         self.servers
@@ -269,6 +276,24 @@ fn multiplayer_goes_through_state_four_to_the_server_page_and_back() {
     nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
     assert_eq!(host.screens, [1, 4, 5, 1]);
     assert_eq!(nav.active_page, nav.column);
+}
+
+#[test]
+fn a_player_without_an_account_gets_the_account_page_first() {
+    let (mut ui, mut nav, mut host) = start();
+    (host.servers, host.no_account) = (true, true);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    nav.current = 4;
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    assert_eq!(host.screens, [1, 4, 6]);
+    let page = nav.active_page.expect("the account page");
+    ui.widget_mut::<crate::intro::account_select::PageAccountSelect>(page)
+        .unwrap()
+        .result = 5;
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+    assert_eq!(host.screens, [1, 4, 6, 5]);
+    assert_ne!(nav.active_page, Some(page));
 }
 
 /// The interface at the main menu as the input router's target.

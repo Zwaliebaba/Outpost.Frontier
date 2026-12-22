@@ -18,7 +18,7 @@ use neuron_core::net::transport::Transport;
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
 use crate::login::wait_for_server_response_refreshing;
-use crate::objects::{ClientObject, ClientObjectKind};
+use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
 use crate::space_camera::{GameCamera, SpaceCameraMode};
@@ -865,13 +865,23 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
     let (fields, queue) =
         crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range);
     app.fields = fields;
+    // `DrawFogOverlay`, with the camera in the controller's field.
+    let overlay = if fields.enclosure == 0 {
+        None
+    } else {
+        fields
+            .controller
+            .and_then(|i| app.nebulae.as_mut()?.get_mut(i))
+            .and_then(crate::environment::fields::SpaceNebula::fog_overlay)
+    };
     // The particle effects' field rules read the same frame (P5.6, D1405).
     app.effects.field_frame = Some(crate::space_effects::FieldFrame {
         queue,
-        nebulae: nebulae.to_vec(),
-        fields: app.fields,
+        nebulae: app.nebulae.clone().unwrap_or_default(),
+        fields,
         options,
         camera: p,
+        overlay,
     });
 }
 
@@ -944,21 +954,28 @@ pub fn draw_clouds(
     app.effects.cloud_fans = (fans, Some(fog));
 }
 
-/// A nebula's fog as `FogApplyColorAndRange` sets it: the colour (each
-/// channel times 255, truncated and clamped), the frame's near and the
-/// far.
+/// `DrawScene`'s in-field `DrawExclusionShell`: with the camera in the
+/// field controller's nebula and there in an exclusion zone with a shell,
+/// the shell's model placed for the drain.
+pub fn exclusion_shell(app: &mut SpaceApp, models: &mut dyn crate::space_scene::SceneModels) {
+    let shell = app
+        .fields
+        .controller
+        .filter(|_| app.fields.enclosure != 0)
+        .and_then(|i| app.nebulae.as_ref()?.get(i))
+        .and_then(|n| {
+            let pose = n.shell_pose()?;
+            Some((n.shells.get(&pose.key)?.path.as_slice(), pose))
+        });
+    app.effects.exclusion_shell = app.scene.place_shell(models, shell);
+}
+
+/// A nebula's fog inside it: its colour, from the frame's near distance to
+/// its far distance.
 fn nebula_fog(
     n: &crate::environment::fields::SpaceNebula,
 ) -> neuron_client::engine::light::ModelFog {
-    let [r, g, b] = n.fog_color.map(|c| {
-        u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
-            .unwrap_or(0)
-    });
-    neuron_client::engine::light::ModelFog {
-        color: 0xff00_0000 | r << 16 | g << 8 | b,
-        start: n.fog_near_now,
-        end: n.fog_far,
-    }
+    n.fog(n.fog_near_now, n.fog_far)
 }
 
 /// The fog the scene's draws leave set while the camera is in the field
@@ -1140,8 +1157,8 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
 /// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
 /// `ASTEROID_EXT` not 0), then
 /// `CliAsteroidDrawFarPiece` for each of its pieces the camera's sphere
-/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`) into the backdrop
-/// pass.
+/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`), queued among the
+/// models.
 fn band_frame(
     app: &mut SpaceApp,
     field: &mut crate::environment::billboards::ClientAsteroidField,
@@ -1220,7 +1237,7 @@ fn band_frame(
         .map(|ring| ring.spokes.len())
         .sum();
     let mut camera = app.cameras.active_camera().map(|c| c.camera);
-    let mut fans = Vec::new();
+    let mut queued = Vec::new();
     for ring in field
         .band
         .iter_mut()
@@ -1228,8 +1245,16 @@ fn band_frame(
     {
         let lights = lights_at(ring.zone_pos);
         for piece in 0..ring.spokes.len() {
+            let spoke = ring.spokes[piece];
+            let (pass, key) = if pieces == 1 {
+                match field.field_zone.as_ref() {
+                    Some(zone) => band::zone_key(zone, cam_pos, app.draw_range),
+                    None => continue,
+                }
+            } else {
+                band::piece_key(spoke.pos, cam_pos, app.draw_range)
+            };
             if let Some(cam) = camera.as_mut().filter(|_| pieces != 1) {
-                let spoke = ring.spokes[piece];
                 let world =
                     neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
                 let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
@@ -1239,14 +1264,22 @@ fn band_frame(
             }
             let quads = ring.draw_piece(piece, &lights);
             if let Some(Some(texture)) = ring.texture {
-                fans.extend(band::fans(&quads, texture));
+                queued.push(neuron_client::engine::QueuedFans {
+                    pass,
+                    key,
+                    runs: vec![neuron_client::engine::FanRun {
+                        fans: band::fans(&quads, texture),
+                        fog: neuron_client::engine::FanFog::Keep,
+                        alpha_ref: Some(5),
+                    }],
+                });
             }
         }
     }
     if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
         notes.push(note);
     }
-    app.effects.band_fans.extend(fans);
+    app.effects.band_pieces.extend(queued);
 }
 
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
@@ -1264,7 +1297,7 @@ pub fn billboard_fans(
     now: f32,
 ) {
     use crate::environment::billboard_draw;
-    app.effects.band_fans.clear();
+    app.effects.band_pieces.clear();
     app.effects.field_billboards = neuron_client::engine::BillboardFans::default();
     let Some(camera) = app.cameras.active_camera() else {
         return;
@@ -1615,6 +1648,10 @@ pub fn update_scene<T>(
         pieces: &pieces,
         pilots: Some(&*app.weapon_data.cli),
         jump_tunnel: in_tunnel.is_some(),
+        tunnel_lighting: link
+            .receiver
+            .jumps
+            .player_tunnel_lighting(link.receiver.player.character_id),
         frustum: view.zip(app.cameras.active_camera().map(|c| &c.camera)),
     };
     let player = frame.player;
@@ -1918,9 +1955,6 @@ pub struct SpaceApp {
     pub leave_requested: bool,
     /// `bPlayerLostHandled`.
     pub player_lost_handled: bool,
-    /// Raised once by [`update`] when the player's ship is gone: the caller
-    /// posts `NnExitPostShipLostMessage` and clears it.
-    pub post_ship_lost: bool,
     /// `star_sys.cpp`'s music state, made from the system file's `[Music]`
     /// on the first frame with a world (`StarSysEnter` reads the same file).
     pub music: Option<crate::star_system::SystemMusicState>,
@@ -2062,6 +2096,14 @@ pub struct SpaceApp {
     pub script: crate::space_camera_script::ScriptCamera,
     /// +0xa9c the docking camera's own fields.
     pub docking: crate::space_camera_docking::DockingCamera,
+    /// +0x60c the death camera's own fields (PT85).
+    pub death: crate::space_camera_death::DeathCamera,
+    /// The status panel's views as the client last saw them, for
+    /// [`Self::arm_death_camera`].
+    pub hud_views: HudViews,
+    /// The views the player's death closed (`SpaceAppArmDeathCamera`'s
+    /// `HudPostCommand`s), for the client's status panel.
+    pub death_views: ClosedViews,
     /// The rear-view camera's own fields (`FRearViewCamera`).
     pub rear_view: crate::space_camera_rear::RearViewCamera,
     /// What the cockpit cameras read of the player's cockpit file
@@ -2151,7 +2193,6 @@ impl SpaceApp {
             system,
             leave_requested: false,
             player_lost_handled: false,
-            post_ship_lost: false,
             music: None,
             background_music_finished: false,
             music_change: None,
@@ -2205,6 +2246,9 @@ impl SpaceApp {
             view_wires: None,
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
+            death: crate::space_camera_death::DeathCamera::default(),
+            hud_views: HudViews::default(),
+            death_views: ClosedViews::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
             cockpit: crate::cockpit_load::Cockpit::default(),
             turret: crate::space_camera_turret::SharedTurret::default(),
@@ -2296,6 +2340,9 @@ impl SpaceApp {
             };
             let cam = self.cameras.camera_mut(mode);
             self.rear_view.update(cam, &mut cx, dt);
+        } else if mode == SpaceCameraMode::Death {
+            let cam = self.cameras.camera_mut(mode);
+            self.death.update(cam, &mut self.rand, dt);
         } else if mode == SpaceCameraMode::Script {
             let cam = self.cameras.camera_mut(mode);
             self.script.update(cam, world, dt);
@@ -2452,12 +2499,88 @@ impl SpaceApp {
         match self.cameras.active() {
             Some(SpaceCameraMode::Script) => self.script.is_finished(),
             Some(SpaceCameraMode::Docking) => false,
+            Some(SpaceCameraMode::Death) => self.death.is_finished(),
             Some(_) => self
                 .cameras
                 .active_camera()
                 .is_some_and(GameCamera::has_no_target),
             None => false,
         }
+    }
+
+    /// `SwitchSpaceCameraMode(name, ship)`: a camera it installs is
+    /// attached to the player's ship.
+    fn switch_attached(
+        &mut self,
+        world: &mut World,
+        name: &[u8],
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
+        let _ = self.cameras.switch_mode(name);
+        let installed = !self.cameras.installs.is_empty();
+        self.apply_camera_installs(world);
+        if installed {
+            self.attach_camera(world, ship);
+        }
+    }
+
+    /// `SpaceAppArmDeathCamera` (`space_state.cpp:609-693`; PT85): the
+    /// player's ship is destroyed. An up rear view closes, and with a solar
+    /// within 50 of the camera the turret view too ([`close_views`]); a
+    /// first-person view goes to the chase camera first. The death camera takes over from the
+    /// view as it is, drifting less when something is close, and the ship
+    /// takes no more input (control exclusion 3).
+    pub fn arm_death_camera(
+        &mut self,
+        world: &mut World,
+        objects: &ClientObjects,
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
+        let Some(at) = self.cameras.active_camera().map(|c| c.camera.world_pos) else {
+            return;
+        };
+        let mut crowded = false;
+        if let Some(entries) = objects.spatial() {
+            let e = f64::from;
+            crowded = entries.iter().any(|s| {
+                let (x, y, z) = (
+                    e(s.position.x) - e(at.x),
+                    e(s.position.y) - e(at.y),
+                    e(s.position.z) - e(at.z),
+                );
+                (x * x + y * y + z * z).sqrt() <= 50.0 + e(s.radius)
+            });
+            let (closed, switches) = close_views(self.hud_views, self.cameras.active(), crowded);
+            self.death_views = closed;
+            for name in switches.into_iter().flatten() {
+                self.switch_attached(world, name, ship);
+            }
+        }
+        if self.cameras.active() == Some(SpaceCameraMode::FirstPerson) {
+            self.switch_attached(world, b"third_person", ship);
+        }
+        // `GetClientSoundListenerObject()`: the active camera, as only
+        // `InstallSpaceCamera` sets either and it sets both.
+        if let Some((frame, position)) = self
+            .cameras
+            .active_camera()
+            .map(|c| (c.camera.world, c.camera.world_pos))
+        {
+            self.death.arm(frame, position, crowded);
+            self.cameras
+                .camera_mut(SpaceCameraMode::Death)
+                .camera
+                .set_world(frame, position);
+        }
+        if let Some(h) = ship
+            && world
+                .get(h)
+                .and_then(|o| o.equipped.as_deref())
+                .is_some_and(|eq| eq.control_exclusion & 3 == 0)
+        {
+            world.set_control_exclusion(h, 3);
+        }
+        self.switch_attached(world, b"death", ship);
     }
 
     /// The active camera's attach (slot 0x58): the chase camera's own, or
@@ -2483,6 +2606,15 @@ impl SpaceApp {
         } else if mode == SpaceCameraMode::FirstPerson {
             let cam = self.cameras.camera_mut(mode);
             self.first_person.attach(cam, world, object);
+        } else if mode == SpaceCameraMode::Death {
+            self.cameras.camera_mut(mode).attach(object);
+            self.death.attach(object.and_then(|h| {
+                let o = world.get(h)?;
+                Some(crate::space_camera_death::DeathShip {
+                    velocity: world.velocity(h),
+                    in_atmosphere: o.as_ship().is_some_and(|s| s.atmosphere_solar.is_some()),
+                })
+            }));
         } else if mode == SpaceCameraMode::Turret {
             let mut cx = ChaseCx {
                 world,
@@ -2781,14 +2913,20 @@ where
     // before it is not ported).
     process_pending_land(link, Some(&*world));
     // A finished camera (slot 0x60, no object watched): without a player
-    // ship the ship-lost message once (`NnExitPostShipLostMessage`: the
-    // caller posts it on `post_ship_lost`); otherwise back to `player`,
-    // attached to the ship.
+    // ship the ship-lost message once (`NnExitPostShipLostMessage`, which
+    // opens the forced mission log); otherwise back to `player`, attached
+    // to the ship.
     if app.camera_finished() {
         match ship {
             None => {
                 if !app.player_lost_handled {
-                    app.post_ship_lost = true;
+                    link.receiver
+                        .player
+                        .story_events
+                        .push(crate::receiver::StoryEvent::Message(
+                            game_sim::protocol::fmtstr::FmtStr::new(SHIP_LOST_TEXT),
+                            SHIP_LOST_KIND,
+                        ));
                     app.player_lost_handled = true;
                 }
             }
@@ -2960,6 +3098,54 @@ pub fn update_space_docking(
         }
     }
 }
+
+/// What `SpaceAppArmDeathCamera` reads of the status panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudViews {
+    /// `bTurretView` (+0x5b9).
+    pub turret: bool,
+    /// `bRearView` (+0x5ba).
+    pub rear: bool,
+    /// `HudIsMousePickBlocked()`, which refuses the turret view's toggle.
+    pub pick_blocked: bool,
+}
+
+/// The views [`close_views`] closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClosedViews {
+    /// The rear view.
+    pub rear: bool,
+    /// The turret view.
+    pub turret: bool,
+}
+
+/// `SpaceAppArmDeathCamera`'s two `HudPostCommand`s, which run at once: the
+/// views they close and the cameras they switch to, in order. 0x39 closes an
+/// up rear view and, when its camera is the active one, goes back to the
+/// turret view's camera or `player` (`SpaceAppRestoreViewAfterRear`); 0xbf,
+/// with something close, closes an up turret view and goes to `player`,
+/// unless the mouse pick is blocked.
+fn close_views(
+    views: HudViews,
+    active: Option<SpaceCameraMode>,
+    crowded: bool,
+) -> (ClosedViews, [Option<&'static [u8]>; 2]) {
+    let turret = crowded && views.turret && !views.pick_blocked;
+    let back: Option<&'static [u8]> = (views.rear && active == Some(SpaceCameraMode::Rearview))
+        .then_some(if views.turret { b"turret" } else { b"player" });
+    (
+        ClosedViews {
+            rear: views.rear,
+            turret,
+        },
+        [back, turret.then_some(b"player")],
+    )
+}
+
+/// `NnExitPostShipLostMessage`'s text: "You are dead."
+const SHIP_LOST_TEXT: u32 = 0x723;
+/// Its message type, which opens the forced mission log.
+const SHIP_LOST_KIND: u32 = 5;
 
 /// `INVINCIBILITY_REASON_2`, the docking approach's reason.
 pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
@@ -3209,7 +3395,9 @@ pub fn delivered<T>(
     world: &mut World,
     mut weapons: WeaponsFrame<'_>,
     single_player: bool,
-) {
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     if app.cameras.active().is_none() {
         return;
     }
@@ -3259,7 +3447,9 @@ fn delivered_destruction<T>(
     link: &mut ClientLink<T>,
     world: &mut World,
     weapons: &mut WeaponsFrame<'_>,
-) {
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     let damages = std::mem::take(&mut link.receiver.damage_messages);
     if !damages.is_empty() {
         run_destruction(app, link, world, weapons, |d, cx| {
@@ -3272,6 +3462,22 @@ fn delivered_destruction<T>(
     link.receiver.release_declined(world);
     link.receiver.resolve_pending_deaths(world);
     let deaths = std::mem::take(&mut link.receiver.deaths);
+    if let Some(kind) = link.receiver.player_death.take() {
+        if kind == 1 {
+            // `ReqPlayerHullStatus(0)`.
+            link.send(ToServer::Client(
+                game_sim::protocol::ClientMessage::ReqHullStatus(
+                    game_sim::protocol::to_server::ReqHullStatus { value: 0.0 },
+                ),
+            ));
+        }
+        let ship = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        app.arm_death_camera(world, &link.receiver.objects, ship);
+    }
     if vanished.is_empty() && deaths.is_empty() {
         return;
     }
@@ -3926,6 +4132,79 @@ mod tests {
     use neuron_core::net::transport::loopback;
 
     use crate::receiver::ClientReceiver;
+
+    /// The views the player's death closes: the rear view goes back to the
+    /// turret view's camera when that view is up, and the turret view
+    /// itself closes only with something close and the mouse pick free.
+    #[test]
+    fn the_death_closes_the_views_as_the_commands_do() {
+        let views = |turret, rear, pick_blocked| HudViews {
+            turret,
+            rear,
+            pick_blocked,
+        };
+        let closed = |rear, turret| ClosedViews { rear, turret };
+        let (player, turret): (Option<&[u8]>, Option<&[u8]>) = (Some(b"player"), Some(b"turret"));
+        let rear_camera = Some(SpaceCameraMode::Rearview);
+        let turret_camera = Some(SpaceCameraMode::Turret);
+        for (v, active, crowded, expected) in [
+            (
+                views(false, false, false),
+                None,
+                true,
+                (closed(false, false), [None, None]),
+            ),
+            (
+                views(false, true, false),
+                rear_camera,
+                false,
+                (closed(true, false), [player, None]),
+            ),
+            (
+                views(true, true, false),
+                rear_camera,
+                false,
+                (closed(true, false), [turret, None]),
+            ),
+            (
+                views(true, true, false),
+                rear_camera,
+                true,
+                (closed(true, true), [turret, player]),
+            ),
+            (
+                views(true, true, true),
+                rear_camera,
+                true,
+                (closed(true, false), [turret, None]),
+            ),
+            (
+                views(true, false, false),
+                turret_camera,
+                false,
+                (closed(false, false), [None, None]),
+            ),
+            (
+                views(true, false, false),
+                turret_camera,
+                true,
+                (closed(false, true), [None, player]),
+            ),
+            // Another camera (the script's) stays under the rear view's end.
+            (
+                views(false, true, false),
+                Some(SpaceCameraMode::Script),
+                false,
+                (closed(true, false), [None, None]),
+            ),
+        ] {
+            assert_eq!(
+                close_views(v, active, crowded),
+                expected,
+                "{v:?} {active:?} {crowded}"
+            );
+        }
+    }
 
     /// The end of `DrawScene`'s clear colour (D2037): the system's
     /// `space_color` outside a nebula's core; inside one (the field

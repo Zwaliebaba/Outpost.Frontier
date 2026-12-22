@@ -17,8 +17,8 @@
 //! Set Filter opens the filter box ([`super::server_filter_dialog`]); the
 //! page takes its choice in each update and deletes it once it has closed.
 //!
-//! Not here yet (D1311): the connect
-//! ([`PageServerSelect::connect_requested`] names the server).
+//! Connect and a double click ask a locked server's password and leave the
+//! rest to the client ([`PageServerSelect::connect_requested`]).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,12 +37,15 @@ use neuron_client::ui::tree::{
     ACTIVE, ChildMessage, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget,
 };
 use neuron_core::math::Vector;
+use neuron_core::net::pin::CertificateFingerprint;
 use neuron_core::num::trunc_to_i32;
 
 use super::server_filter_dialog::{self, FilterChoice, ServerFilterDialog};
 use super::type_select::{PACKED_VERSION, create_version_label};
 use crate::address_book::{Column, Entry, EntryId, State};
 use crate::login_history::LoginHistory;
+use crate::neuronet::prompt::{self, ModalCaller};
+use crate::remote::JoinTarget;
 
 /// The page file (`EnterMenuState` case 5).
 pub const PAGE_FILE: &[u8] = b"Interface\\intro\\PAGE_ServerSelect.page";
@@ -56,6 +59,10 @@ pub const CMD_MAIN_MENU: u32 = 0x3e9;
 pub const CMD_SET_FILTER: u32 = 0x3ea;
 pub const CMD_REFRESH: u32 = 0x3eb;
 pub const CMD_CONNECT: u32 = 0x3003;
+/// The password prompt: its text, its OK box's tool tip and its tag.
+const PASSWORD_IDS: u32 = 0x6_0071;
+const PASSWORD_TIP: i32 = 0xd48;
+const TAG_PASSWORD: u32 = 1;
 /// `USER_CANCEL`'s HUD event.
 const EVENT_CANCEL: u32 = 0xf;
 /// `ui_motion_swish`'s UI sound slot.
@@ -184,6 +191,24 @@ impl ServerRow {
     }
 }
 
+/// `ConnectToServer(Server)` up to `G_LoginMgr`'s part.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectRequest {
+    pub server: EntryId,
+    /// `CLoginMgr +0x130`; empty for a server without one.
+    pub password: String,
+}
+
+/// The password never reaches a log.
+impl std::fmt::Debug for ConnectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectRequest")
+            .field("server", &self.server)
+            .field("password", &(!self.password.is_empty()))
+            .finish()
+    }
+}
+
 /// How the table shows the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableView {
@@ -222,6 +247,15 @@ pub trait ServerList {
     fn reset(&mut self);
     /// `GetFilteredServers`.
     fn rows(&self, view: &TableView) -> Vec<ServerRow>;
+    /// `SetCurrentServer`: where and as whom to join the server; `None`
+    /// for one that has not answered.
+    fn target(&self, _server: EntryId) -> Option<JoinTarget> {
+        None
+    }
+    /// A server joined under `certificate`: the first one is kept.
+    fn joined(&mut self, _server: EntryId, _certificate: CertificateFingerprint) {}
+    /// `CLoginMgr::SaveLogin`: the login kept in the history.
+    fn logged_in(&mut self, _server_id: u32, _account: &str, _time: u32) {}
     /// What the player must be told of the list, once (port only).
     fn take_notice(&mut self) -> Option<String> {
         None
@@ -276,12 +310,18 @@ pub struct PageServerSelect {
     pub view: TableView,
     /// `+0x2c8`.
     pub selected: Option<EntryId>,
-    /// The server Connect or a double click chose.
-    pub connect_requested: Option<EntryId>,
+    /// The server Connect or a double click chose, with the password the
+    /// player gave a locked one; the client takes it and connects.
+    pub connect_requested: Option<ConnectRequest>,
+    /// The locked server whose password is being asked.
+    asking: Option<EntryId>,
     /// `+0x108`: -1.5 to 0 sliding in, 2 at rest, 0 to -1.5 leaving.
     pub slide_t: f64,
     /// `+0x110`.
     pub leaving: bool,
+    /// `LeaveDirection` 1: the page leaves for the login, not for the main
+    /// menu.
+    to_login: bool,
     widgets: Option<Widgets>,
     /// `+0xec`: "Version".
     version: Option<NodeId>,
@@ -649,10 +689,18 @@ impl PageServerSelect {
         side
     }
 
+    /// `ConnectToServer` came back connected: the page slides out to the
+    /// login (state 2).
+    pub fn leave_connected(&mut self, ui: &mut Ui) {
+        self.begin_leave(ui);
+        self.to_login = true;
+    }
+
     /// `BeginLeave`.
     fn begin_leave(&mut self, ui: &mut Ui) {
         let Some(w) = self.widgets else { return };
         self.leaving = true;
+        self.to_login = false;
         self.slide_t = 0.0;
         for id in self.table_side(&w) {
             hide(ui, id);
@@ -724,7 +772,7 @@ impl PageServerSelect {
                 }
             }
             CMD_CONNECT => {
-                self.connect(ui);
+                self.connect(ui, id);
                 return true;
             }
             _ => {}
@@ -762,9 +810,41 @@ impl PageServerSelect {
         }
     }
 
-    fn connect(&mut self, ui: &mut Ui) {
-        if !self.leaving {
-            self.connect_requested = self.selected_server(ui);
+    /// `ConnectToServer`: a locked server asks for its password first (ids
+    /// 0x60071, the OK box's tip 0xd48).
+    fn connect(&mut self, ui: &mut Ui, id: NodeId) {
+        if self.leaving {
+            return;
+        }
+        let Some(server) = self.selected_server(ui) else {
+            return;
+        };
+        let locked = self.list.as_ref().is_some_and(|list| {
+            let rows = list.borrow().rows(&TableView::default());
+            rows.iter().any(|r| r.id == server && r.password)
+        });
+        if !locked {
+            let password = String::new();
+            self.connect_requested = Some(ConnectRequest { server, password });
+            return;
+        }
+        let caller = ModalCaller {
+            owner: id,
+            tag: TAG_PASSWORD,
+        };
+        self.asking =
+            prompt::run_text_entry(ui, PASSWORD_IDS, &[], PASSWORD_TIP, caller).map(|_| server);
+    }
+
+    /// The password prompt answered: OK connects with the text, anything
+    /// else ends the connect.
+    fn password_answer(&mut self, result: u32) {
+        let text = prompt::take_entered_text().unwrap_or_default();
+        if let Some(server) = self.asking.take()
+            && result == 1
+        {
+            let password = String::from_utf16_lossy(&text);
+            self.connect_requested = Some(ConnectRequest { server, password });
         }
     }
 
@@ -972,6 +1052,7 @@ impl Widget for PageServerSelect {
         }
         self.selected = None;
         self.connect_requested = None;
+        self.asking = None;
         self.result = 0;
         self.widgets = self.find_widgets();
         let Some(w) = self.widgets else { return false };
@@ -1091,7 +1172,7 @@ impl Widget for PageServerSelect {
                 }
                 hide(ui, w.info_box);
                 hide(ui, w.select_box);
-                self.result = 1;
+                self.result = if self.to_login { 2 } else { 1 };
                 self.leaving = false;
             }
         }
@@ -1103,12 +1184,16 @@ impl Widget for PageServerSelect {
     }
 
     /// `Slot23`: the buttons' clicks.
-    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
+        if msg == prompt::MSG_MODAL_ANSWER && a == TAG_PASSWORD {
+            self.password_answer(b);
+            return true;
+        }
         msg == MSG_CLICK && self.click(ui, id, a)
     }
 
     /// The table's and the scroll bar's messages, as their slot 23 ones.
-    fn child_message(&mut self, ui: &mut Ui, _id: NodeId, message: &ChildMessage) -> bool {
+    fn child_message(&mut self, ui: &mut Ui, id: NodeId, message: &ChildMessage) -> bool {
         let Some(w) = self.widgets else { return false };
         match *message {
             ChildMessage::TableCellPress { from, cell } if from == w.table => {
@@ -1119,7 +1204,7 @@ impl Widget for PageServerSelect {
                 true
             }
             ChildMessage::TableDoubleClick { from, .. } if from == w.table => {
-                self.connect(ui);
+                self.connect(ui, id);
                 true
             }
             ChildMessage::ScrollChanged { from, .. } if from == w.scroll => {

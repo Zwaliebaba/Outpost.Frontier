@@ -21,6 +21,7 @@ use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{ConnectionError, Endpoint, RecvStream, SendStream, VarInt};
 
 use super::client::ClientTiming;
+use super::login_name::LoginName;
 use super::verify::PinVerifier;
 
 /// The name the client asks for; the pin, not the name, is checked.
@@ -144,7 +145,9 @@ pub(super) enum IoEvent {
 /// One attempt's settings.
 #[derive(Clone, Debug)]
 pub(super) struct Attempt {
+    /// The `Hello`, but for its account.
     pub(super) hello: Hello,
+    pub(super) account: LoginName,
     pub(super) trust: ServerTrust,
     pub(super) timing: ClientTiming,
 }
@@ -300,9 +303,13 @@ async fn handshake(address: SocketAddr, attempt: &Attempt, link: &Link) -> Resul
         Ok(Err(error)) => return Err(Failure::Retry(reason_of(&error, None))),
         Err(_) => return Err(Failure::Retry(DisconnectReason::TimedOut)),
     };
+    let mut hello = attempt.hello.clone();
+    if let Some(server) = verifier.presented() {
+        hello.account = attempt.account.for_server(server);
+    }
     let opened = tokio::time::timeout(timing.handshake_timeout, async {
         let (mut send, mut recv) = connection.open_bi().await.ok()?;
-        let hello = encode_frame(&Frame::Hello(attempt.hello.clone())).ok()?;
+        let hello = encode_frame(&Frame::Hello(hello)).ok()?;
         send.write_all(&hello).await.ok()?;
         let mut decoder = FrameDecoder::new();
         let first = read_frame(&mut recv, &mut decoder).await;

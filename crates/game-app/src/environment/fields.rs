@@ -9,7 +9,7 @@
 //! with the exclusion zones); the field controller's radius is read from
 //! it, so the update runs before the selection.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use game_sim::data::universe::Universe;
 use game_sim::data::zone::Zone;
@@ -17,7 +17,7 @@ use game_sim::data::zone::exclusion::NebulaExclusionZoneMgr;
 use game_sim::data::{DataSource, Reports};
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::create_id;
-use neuron_core::math::Vector;
+use neuron_core::math::{Matrix, Transform, Vector, mul_transform};
 
 use super::nebula::{ExclusionLine, NebulaFile};
 use crate::star_system::StarSystemFile;
@@ -49,8 +49,8 @@ pub struct SpaceNebula {
     /// The exclusion zones (`ExclusionMgr`), when the file has an
     /// `[Exclusion Zones]` section.
     pub exclusions: Option<NebulaExclusionZoneMgr>,
-    /// The zone shells the sections named, by name id.
-    pub shells: BTreeSet<u32>,
+    /// The zone shells the sections named (`+0x38`), by name id.
+    pub shells: BTreeMap<u32, ZoneShell>,
     /// `+0x24`: the exclusion zone the camera is in, by its slot in the
     /// manager (the reference keeps a pointer into the manager's
     /// storage, which its sort moves under it alike).
@@ -83,6 +83,9 @@ pub struct SpaceNebula {
     pub background_lightning: crate::environment::nebula::BackgroundLightning,
     /// `+0x26c`: the background lightning flashes this frame.
     pub flashing: bool,
+    /// `+0x2b8`: the fog overlay was drawn at its full amount, and is not
+    /// drawn again until the amount falls below 1.
+    pub overlay_full: bool,
     /// `+0x1c`: the frame time of the last update.
     pub dt: f32,
     /// The exterior the system entry made (D1724): its bolt anchors on the
@@ -110,6 +113,44 @@ pub struct SpaceNebula {
     /// `+0x270`: the ambient light the load makes with a positive
     /// `duration`; `None` without one.
     pub ambient_light: Option<NebulaAmbientLight>,
+}
+
+/// An exclusion zone's shell (`FNebulaZoneShell`): the model lining the
+/// clear pocket, with the values its section gives it. One a nebula's
+/// sections name twice is the same shell, with the last values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneShell {
+    /// The `zone_shell` model file, relative to the data.
+    pub path: Vec<u8>,
+    /// `shell_scalar`, at least 1.
+    pub scalar: f32,
+    /// `max_alpha`, at most 1.
+    pub max_alpha: f32,
+    /// `exclusion_tint`, each at most 1. Without the key the reference
+    /// reads memory nothing set; white here.
+    pub tint: [f32; 3],
+}
+
+impl ZoneShell {
+    fn new(path: &[u8]) -> Self {
+        ZoneShell {
+            path: path.to_vec(),
+            scalar: 1.0,
+            max_alpha: 1.0,
+            tint: [1.0; 3],
+        }
+    }
+}
+
+/// What `DrawExclusionShell` draws a shell with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShellPose {
+    /// The shell's key in [`SpaceNebula::shells`].
+    pub key: u32,
+    /// Its instance's matrix: the zone's, scaled by the zone's radius.
+    pub transform: Transform,
+    /// Its instance's user data: the tint, 1 and the opacity.
+    pub user: [f32; 5],
 }
 
 /// The nebula's ambient light (`+0x270`, a directional game light of range
@@ -141,6 +182,80 @@ impl Default for NebulaAmbientLight {
 const FOG_FAR_CLAMP_FLOOR: f32 = 5000.0;
 
 impl SpaceNebula {
+    /// `FNebulaEffect::DrawExclusionShell`: the shell of the exclusion zone
+    /// the camera is in, on the zone's frame scaled by its radius times
+    /// `shell_scalar` and a thousandth, in its tint, fading in from an
+    /// immersion of 0.2 to `max_alpha` at 1; `None` outside a zone with a
+    /// shell.
+    #[must_use]
+    pub fn shell_pose(&self) -> Option<ShellPose> {
+        let key = self.exclusion_shell?;
+        let shell = self.shells.get(&key)?;
+        let zone = &self.exclusions.as_ref()?.zones.get(self.exclusion?)?.zone;
+        let alpha = ((e(self.exclusion_immersion) - e(0.2)) * e(1.25)).clamp(0.0, 1.0);
+        let scale = r(e(zone.radius()) * e(shell.scalar) * e(0.001));
+        let rotation = Matrix {
+            m: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]],
+        };
+        let transform = mul_transform(
+            &Transform::new(zone.orientation, zone.pos),
+            &Transform::new(rotation, Vector::ZERO),
+        );
+        let [red, green, blue] = shell.tint;
+        Some(ShellPose {
+            key,
+            transform,
+            user: [red, green, blue, 1.0, r(alpha * e(shell.max_alpha))],
+        })
+    }
+
+    /// `FNebulaEffect::DrawFogOverlay`'s quad: the fog's colour with the
+    /// fog amount as its alpha, `None` when it draws none: with no fog
+    /// amount, and once drawn at the full amount until it falls below 1.
+    pub fn fog_overlay(&mut self) -> Option<[f32; 4]> {
+        let amount = self.fog_amount;
+        if amount < 1.0 {
+            self.overlay_full = false;
+        } else if self.overlay_full {
+            return None;
+        }
+        if amount <= 0.0 || amount.is_nan() {
+            return None;
+        }
+        if amount >= 1.0 {
+            self.overlay_full = true;
+        }
+        let [r, g, b] = self.fog_color;
+        Some([r, g, b, amount])
+    }
+
+    /// The fog of a colour and range as `FogApplyColorAndRange` sets it:
+    /// the fog's colour, each channel times 255, truncated and clamped.
+    #[must_use]
+    pub fn fog(&self, start: f32, end: f32) -> neuron_client::engine::light::ModelFog {
+        let [r, g, b] = self.fog_color.map(|c| {
+            u32::try_from(neuron_core::num::trunc_to_i32(e(c) * 255.0).clamp(0, 0xff)).unwrap_or(0)
+        });
+        neuron_client::engine::light::ModelFog {
+            color: 0xff00_0000 | r << 16 | g << 8 | b,
+            start,
+            end,
+        }
+    }
+
+    /// `DrawBoltsPass`' fog: from the frame's near distance to `(t + 1) *
+    /// distance` beyond it, `t` how far the near distance has moved out,
+    /// `(now - near) * 20 / distance`, at least 0.
+    #[must_use]
+    pub fn exterior_fog(&self) -> neuron_client::engine::light::ModelFog {
+        let (now, distance) = (e(self.fog_near_now), e(self.fog_distance));
+        let mut t = (now - e(self.fog_near)) * 20.0 / distance;
+        if t < 0.0 {
+            t = 0.0;
+        }
+        self.fog(self.fog_near_now, r((t + 1.0) * distance + now))
+    }
+
     /// `FNebulaEffect::Detail(detail)` when the `Nebula` option is applied
     /// (`NebulaApplyGlobalDetail`): each `[Clouds]`' puffs rebuilt at the
     /// detail (`LocalNebulaCloudsApplyDetail`), then the exterior's anchors
@@ -153,9 +268,7 @@ impl SpaceNebula {
             exterior.rebuild(detail, &self.zone, rand);
         }
     }
-}
 
-impl SpaceNebula {
     /// `FNebulaEffect::FogFarClamp`, which `SpaceObjDrawPass` takes as its
     /// walk's far plane with the camera in the nebula's core: its fog far
     /// distance plus 500 (the sum compared unrounded), at least `+0x2bc`
@@ -195,7 +308,7 @@ impl SpaceNebula {
             fog_near_now: 0.0,
             fog_amount: 0.0,
             exclusions: None,
-            shells: BTreeSet::new(),
+            shells: BTreeMap::new(),
             exclusion: None,
             exclusion_immersion: 0.0,
             exclusion_shell: None,
@@ -210,6 +323,7 @@ impl SpaceNebula {
             fog_color: [0.0; 3],
             ambient: None,
             sun_burnthrough: [0.5, 1.75],
+            overlay_full: false,
             background_lightning: crate::environment::nebula::BackgroundLightning::default(),
             flashing: false,
             dt: 0.0,
@@ -399,14 +513,16 @@ fn exclusion_zones(
     parent: &Zone,
     nebula: &NebulaFile,
     reports: &mut Reports,
-) -> (Option<NebulaExclusionZoneMgr>, BTreeSet<u32>) {
-    let mut shells = BTreeSet::new();
+) -> (Option<NebulaExclusionZoneMgr>, BTreeMap<u32, ZoneShell>) {
+    let mut shells = BTreeMap::new();
     if nebula.exclusion_sections.is_empty() {
         return (None, shells);
     }
     let mut mgr = NebulaExclusionZoneMgr::default();
     for section in &nebula.exclusion_sections {
         let mut added = 0;
+        // The current shell, which the keys after its `zone_shell` set.
+        let mut current: Option<u32> = None;
         for line in section {
             match line {
                 ExclusionLine::Zone(name) => {
@@ -432,7 +548,28 @@ fn exclusion_zones(
                     if let Some(back) = mgr.back() {
                         back.set_zone_shell_name(name);
                     }
-                    shells.insert(create_id(name));
+                    let key = create_id(name);
+                    shells.entry(key).or_insert_with(|| ZoneShell::new(name));
+                    current = Some(key);
+                }
+                ExclusionLine::Shell(_) => current = None,
+                ExclusionLine::ShellScalar(v) => {
+                    if let Some(shell) = current.and_then(|k| shells.get_mut(&k)) {
+                        shell.scalar = if *v < 1.0 { 1.0 } else { *v };
+                    }
+                }
+                ExclusionLine::ShellMaxAlpha(v) => {
+                    if let Some(shell) = current.and_then(|k| shells.get_mut(&k)) {
+                        shell.max_alpha = if *v > 1.0 { 1.0 } else { *v };
+                    }
+                }
+                ExclusionLine::ShellTint(v) => {
+                    if let Some(shell) = current.and_then(|k| shells.get_mut(&k)) {
+                        shell.tint = v.map(|c| {
+                            let c = r(e(c) * e(1.0 / 255.0));
+                            if c < 1.0 { c } else { 1.0 }
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -536,7 +673,7 @@ impl SpaceNebula {
                 self.exclusion = Some(i);
                 self.exclusion_immersion = immersion;
                 let key = mgr.zones[i].zone_shell_name;
-                if self.shells.contains(&key) {
+                if self.shells.contains_key(&key) {
                     self.exclusion_shell = Some(key);
                 }
             }
@@ -812,6 +949,45 @@ mod tests {
         assert_eq!(n.fog_far_clamp(), 8500.0);
         n.fog_far = 1200.0;
         assert_eq!(n.fog_far_clamp(), 5000.0);
+    }
+
+    /// `DrawFogOverlay`: the fog's colour at the fog amount, once at the
+    /// full amount until the camera comes out of it again; none outside.
+    #[test]
+    fn the_fog_overlay_is_drawn_once_at_the_full_amount() {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.fog_color = [0.1, 0.2, 0.3];
+        assert_eq!(n.fog_overlay(), None, "no amount");
+        n.fog_amount = 0.4;
+        assert_eq!(n.fog_overlay(), Some([0.1, 0.2, 0.3, 0.4]));
+        assert_eq!(n.fog_overlay(), Some([0.1, 0.2, 0.3, 0.4]));
+        n.fog_amount = 1.0;
+        assert_eq!(n.fog_overlay(), Some([0.1, 0.2, 0.3, 1.0]));
+        assert_eq!(n.fog_overlay(), None, "already covered");
+        n.fog_amount = 0.9;
+        assert!(n.fog_overlay().is_some());
+        n.fog_amount = 1.0;
+        assert!(n.fog_overlay().is_some(), "again after coming out");
+    }
+
+    /// `DrawBoltsPass`' fog range: from the near distance of the frame, one
+    /// fog distance deep at the file's near distance, and deeper by 20
+    /// times how far the near distance has moved out.
+    #[test]
+    fn the_exterior_fog_deepens_as_the_near_distance_moves_out() {
+        let mut n = sphere([0.0; 3], 1000.0);
+        n.fog_color = [1.0, 0.5, 0.0];
+        n.fog_distance = 1000.0;
+        n.fog_near = 100.0;
+        n.fog_near_now = 100.0;
+        let fog = n.exterior_fog();
+        assert_eq!(fog.color, 0xffff_7f00);
+        assert_eq!((fog.start, fog.end), (100.0, 1100.0));
+        n.fog_near_now = 600.0;
+        let fog = n.exterior_fog();
+        assert_eq!((fog.start, fog.end), (600.0, 11_600.0));
+        n.fog_near_now = 50.0;
+        assert_eq!(n.exterior_fog().end, 1050.0, "never below one distance");
     }
 
     fn sphere(at: [f32; 3], radius: f32) -> SpaceNebula {

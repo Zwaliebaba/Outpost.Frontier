@@ -42,6 +42,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use neuron_client::engine::Engine;
 use neuron_client::render::ff::device::Backend;
@@ -55,8 +56,10 @@ use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::to_server::SkipAutosave;
 use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
+use crate::address_book::EntryId;
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::{LocationController, LocationHost};
+use crate::base::nav_bar;
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::engine_instance::InstanceEngine;
@@ -68,8 +71,9 @@ use crate::intro::char_select_single::{
 };
 use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
-use crate::intro::server_select;
+use crate::intro::server_select::ConnectRequest;
 use crate::intro::type_select::TypeSelect;
+use crate::intro::{account_select, server_select};
 use crate::keymap::KeyMap;
 use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
 use crate::login::{self, LoginSettings};
@@ -78,9 +82,16 @@ use crate::nn_preferences::PreferencesContext;
 use crate::oracle::iclient::IClientLog;
 use crate::oracle::{ClientHost, OracleRun};
 use crate::receiver::{ClientLink, ClientReceiver};
-use crate::session::{self, LocalClientEnd, LocalServerRequest, Session, StartLocalServer};
+use crate::remote::{
+    CERTIFICATE_CHANGED, ClientEnd, JoinTarget, RemoteClientEnd, RemoteSession, RemoteWait,
+    WAIT_LIMIT, WaitKind, WaitStep, refusal_ids,
+};
+use crate::session::{self, LocalServerRequest, Session, StartLocalServer};
 use crate::space_state::{self, SpaceEntry};
 use crate::timing::ClientTiming;
+use game_sim::data::config::GameData;
+use neuron_client::net::ConnectConfig;
+use neuron_core::net::transport::DisconnectReason;
 
 /// `IServerImpl::Startup`'s `g_pClientInterface->Startup(1, 0x36d9)`: the
 /// players and the port `StartServer` gives.
@@ -451,6 +462,8 @@ const OPT_INVERSE_MOUSE: u32 = 0x17;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingError {
     pub ids: u32,
+    /// A text of the port in place of the ids'.
+    pub text: Option<&'static str>,
     pub opened: bool,
 }
 
@@ -462,7 +475,7 @@ pub struct ClientCore<'a, C: Clock> {
     pub session: Option<Box<dyn Session>>,
     /// The client's end of the session's transport and its receiver
     /// (`G_LoginMgr`'s and the event interface's state), beside the session.
-    pub link: Option<ClientLink<LocalClientEnd>>,
+    pub link: Option<ClientLink<ClientEnd>>,
     /// The oracle mode's run (decision O53 (2)).
     pub oracle: Option<OracleRun>,
     /// `G_KeyMap`.
@@ -482,6 +495,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The comm's talking heads (`G_EngineCharacterCache`) and their
+    /// animations.
+    pub portraits: crate::hud::comm::PortraitBodies,
     /// The scene scripts' particle systems on the engine.
     pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
@@ -667,6 +683,20 @@ pub struct ClientCore<'a, C: Clock> {
     /// server page.
     server_page: Option<NodeId>,
     pub servers: Option<Rc<RefCell<dyn crate::intro::server_select::ServerList>>>,
+    /// The account page (`G_PageAccountSelect`), once made, and the
+    /// multiplayer account.
+    account_page: Option<NodeId>,
+    /// The game data of the last in-process server, which a remote
+    /// server's client world runs over (the reference's client has its own
+    /// data from its start on).
+    game_data: Option<Arc<GameData>>,
+    /// `G_LoginMgr`'s current server, once the client connects to one.
+    current_server: Option<(EntryId, JoinTarget)>,
+    /// The connect or login the client waits for, and the answer of the
+    /// last one until the menu takes it.
+    remote_wait: Option<RemoteWait>,
+    remote_answer: Option<bool>,
+    pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
@@ -755,6 +785,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                portraits: crate::hud::comm::PortraitBodies::default(),
                 script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
@@ -820,6 +851,12 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 load_game_page: None,
                 server_page: None,
                 servers: None,
+                account_page: None,
+                game_data: None,
+                current_server: None,
+                remote_wait: None,
+                remote_answer: None,
+                account: None,
                 options_page: None,
                 server_count: 0,
                 rand_linked: None,
@@ -1379,6 +1416,7 @@ impl<C: Clock> ClientCore<'_, C> {
         // in-process server's, so the port builds the maps here, into the new
         // receiver's mirrors (D1702).
         let data = session.world().data_arc();
+        self.game_data = Some(Arc::clone(&data));
         self.location
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take().or_else(|| {
@@ -1390,7 +1428,7 @@ impl<C: Clock> ClientCore<'_, C> {
         });
         receiver.startup(STARTUP.0, STARTUP.1);
         self.session = Some(session);
-        let link = self.link.insert(ClientLink::new(client, receiver));
+        let link = self.link.insert(ClientLink::new(client.into(), receiver));
         let result = login::connect(link, self.session.as_deref_mut(), &mut *self.now);
         if result == 1 {
             return true;
@@ -1400,6 +1438,134 @@ impl<C: Clock> ClientCore<'_, C> {
         false
     }
 
+    /// `ConnectToServer` in multiplayer up to `CLoginMgr::Connect`'s wait:
+    /// the connection shut down, the client's own world made and the
+    /// network connection begun with the account's login name for the
+    /// server (D1314) and its `password`. False without data, an account or a started client.
+    fn begin_connect(&mut self, server: EntryId, password: &str) -> bool {
+        self.shutdown_server_connection();
+        self.multiplayer = true;
+        let target = self
+            .servers
+            .as_ref()
+            .and_then(|s| s.borrow().target(server));
+        let (Some(target), Some(data), Some(name)) =
+            (target, self.game_data.clone(), self.account.as_ref())
+        else {
+            return false;
+        };
+        let mut config = ConnectConfig::new(
+            vec![target.address],
+            game_sim::protocol::GAME_BUILD,
+            name.borrow().login_name(),
+            password,
+            target.trust,
+        );
+        // The client's own wait ends the attempt, or the player.
+        config.timing.handshake_timeout = WAIT_LIMIT;
+        let client = match RemoteClientEnd::connect(config) {
+            Ok(client) => client,
+            Err(e) => {
+                neuron_core::diag::dump(
+                    neuron_core::diag::DumpFlags::ERROR,
+                    &format!("*** ERROR: the network client did not start: {e}\n"),
+                );
+                return false;
+            }
+        };
+        self.server_count += 1;
+        let mut receiver = ClientReceiver::new(false);
+        receiver.single_player = false;
+        receiver.catalogs.clone_from(&self.text_catalogs);
+        self.location
+            .build_maps(&data.bases, &data.goods, &mut receiver.location);
+        receiver.log = self.iclient_log.take();
+        receiver.startup(STARTUP.0, STARTUP.1);
+        self.session = Some(Box::new(RemoteSession::new(data)));
+        let end = ClientEnd::Remote(Box::new(client));
+        self.link = Some(ClientLink::new(end, receiver));
+        self.current_server = Some((server, target));
+        true
+    }
+
+    /// `CLoginMgr::Login` in multiplayer up to its wait: the login name is
+    /// the one of the connection ([`Self::login_name`]), with the create
+    /// flag and no password (state 2).
+    fn begin_login(&mut self) -> bool {
+        let name = self.login_name();
+        let (Some(link), Some(name)) = (self.link.as_mut(), name) else {
+            return false;
+        };
+        login::send_login(link, &LoginSettings::remote(&name), true)
+    }
+
+    /// The account's name on the connected server (`GetServerSignature`;
+    /// D1314).
+    fn login_name(&self) -> Option<String> {
+        let ClientEnd::Remote(end) = &self.link.as_ref()?.transport else {
+            return None;
+        };
+        let certificate = end.server_fingerprint()?;
+        let account = self.account.as_ref()?.borrow();
+        Some(account.login_name().for_server(certificate))
+    }
+
+    /// The wait has the result `result` (`WaitForServerResponse`'s): what
+    /// `ConnectToServer` and `LoginToServer` do next. A failure shows its
+    /// box, which the menu waits for with the answer, and ends the
+    /// connection.
+    fn finish_wait(&mut self, kind: WaitKind, result: i32) {
+        let Some(link) = self.link.as_ref() else {
+            self.remote_answer = Some(false);
+            return;
+        };
+        let login = &link.receiver.login;
+        let ok = result == 1 && (kind == WaitKind::Connect || login.login_status == 3);
+        self.remote_answer = Some(ok);
+        if !ok {
+            let dropped = login.server_disconnected && result == 0;
+            let ids = match kind {
+                WaitKind::Connect => {
+                    refusal_ids(link.dropped).or_else(|| login::connect_error_ids(result, dropped))
+                }
+                WaitKind::Login => login::login_error_ids(0, login.login_status, dropped),
+            };
+            if link.dropped == Some(DisconnectReason::CertificateChanged) {
+                self.pending_error = Some(PendingError {
+                    ids: 0,
+                    text: Some(CERTIFICATE_CHANGED),
+                    opened: false,
+                });
+            } else {
+                self.fail_with_box(ids);
+            }
+            return;
+        }
+        let (Some((server, target)), Some(list)) =
+            (self.current_server.as_ref(), self.servers.as_ref())
+        else {
+            return;
+        };
+        match kind {
+            WaitKind::Connect => {
+                if let ClientEnd::Remote(end) = &link.transport
+                    && let Some(certificate) = end.server_fingerprint()
+                {
+                    list.borrow_mut().joined(*server, certificate);
+                }
+            }
+            // `SaveLogin`.
+            WaitKind::Login => {
+                if let Some(name) = self.login_name() {
+                    let time = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
+                    list.borrow_mut().logged_in(target.server_id, &name, time);
+                }
+            }
+        }
+    }
+
     /// The failure's end (`NnErrorRunModal(ids, true, nullptr)`, then
     /// `ShutdownServerConnection`): with a box, the box is opened by the
     /// next frame and the connection shut down once it has closed; without
@@ -1407,7 +1573,11 @@ impl<C: Clock> ClientCore<'_, C> {
     fn fail_with_box(&mut self, ids: Option<u32>) {
         match ids {
             Some(ids) => {
-                self.pending_error = Some(PendingError { ids, opened: false });
+                self.pending_error = Some(PendingError {
+                    ids,
+                    text: None,
+                    opened: false,
+                });
             }
             None => self.shutdown_server_connection(),
         }
@@ -1465,8 +1635,19 @@ impl<C: Clock> ClientCore<'_, C> {
     /// window and the new game's factions (`ReloadFactions`) have no state
     /// yet.
     fn start_single_player(&mut self, nav: &mut MenuNav) -> bool {
-        self.multiplayer = false;
         nav.flag_22d = false;
+        self.restart_single()
+    }
+
+    /// The interface blocked and the wait for the server's answer begun.
+    fn begin_wait(&mut self, ui: &mut Ui, kind: WaitKind) {
+        crate::neuronet::network_operation::open_blocking(ui);
+        self.remote_wait = Some(RemoteWait::new(kind, (self.now)()));
+    }
+
+    /// [`Self::start_single_player`] without the menu's flag.
+    fn restart_single(&mut self) -> bool {
+        self.multiplayer = false;
         if !self.connect_to_server() || !self.login_to_server() {
             return false;
         }
@@ -1893,7 +2074,7 @@ pub type ServeFx<'a> =
 /// caller can lend them beside the ones it keeps (the input router's key
 /// route, the oracle's script host).
 pub struct RequestParts<'p> {
-    pub link: &'p mut Option<ClientLink<LocalClientEnd>>,
+    pub link: &'p mut Option<ClientLink<ClientEnd>>,
     /// The KnowledgeMap (`G_KnowledgeMap`), once made.
     pub knowledge_map: Option<&'p crate::neuronet::knowledge_map::KnowledgeMap>,
     pub session: &'p mut Option<Box<dyn Session>>,
@@ -2092,6 +2273,19 @@ impl RequestParts<'_> {
             _ => false,
         }
     }
+}
+
+/// The status panel's views and the mouse pick's gate for the player's death.
+fn hud_views(ui: Option<&mut Ui>) -> space_state::HudViews {
+    ui.map(|ui| {
+        let (turret, rear) = crate::hud::status_views(ui);
+        space_state::HudViews {
+            turret,
+            rear,
+            pick_blocked: crate::hud::contact_list::mouse_pick_blocked(ui),
+        }
+    })
+    .unwrap_or_default()
 }
 
 /// `NavMapRequestFocus(id, 1)`'s walk of every system's zone list
@@ -3040,7 +3234,7 @@ impl RequestParts<'_> {
 
 /// `G_LoginMgr.SaveFailureCount`: the character list's count of the saves
 /// that failed while away, 0 without a list.
-fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
+fn save_failures(link: Option<&ClientLink<ClientEnd>>) -> u32 {
     link.and_then(|l| l.receiver.login.characters.as_ref())
         .map_or(0, |c| c.save_failure_count)
 }
@@ -3051,7 +3245,7 @@ fn save_failures(link: Option<&ClientLink<LocalClientEnd>>) -> u32 {
 /// (the system locale's, D1301) and its ship's and system's names those
 /// `ShowDetails` writes, from the session's game data.
 fn roster_rows(
-    link: Option<&ClientLink<LocalClientEnd>>,
+    link: Option<&ClientLink<ClientEnd>>,
     data: Option<&game_sim::data::config::GameData>,
     ui: &Ui,
 ) -> Vec<RosterRow> {
@@ -3118,7 +3312,7 @@ fn roster_rows(
 /// `G_LoginMgr` for the Load Game page's delete, over the client's link and
 /// server.
 struct PageLoginMgr<'l> {
-    link: &'l mut ClientLink<LocalClientEnd>,
+    link: &'l mut ClientLink<ClientEnd>,
     session: Option<&'l mut (dyn Session + 'static)>,
     now: &'l mut dyn FnMut() -> f64,
 }
@@ -3220,6 +3414,49 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .server_page
             .get_or_insert_with(|| server_select::make_page(ui));
         server_select::enter_server_page(ui, page, list).then_some(page)
+    }
+    fn enter_multiplayer(&mut self) {
+        self.shutdown_server_connection();
+        self.current_server = None;
+        self.remote_answer = None;
+        self.multiplayer = true;
+    }
+    fn restart_single_player(&mut self) -> bool {
+        self.shutdown_server_connection();
+        self.restart_single()
+    }
+    fn shutdown_server(&mut self) {
+        self.shutdown_server_connection();
+    }
+    fn connect(&mut self, ui: &mut Ui, request: &ConnectRequest) {
+        self.remote_answer = None;
+        if self.begin_connect(request.server, &request.password) {
+            self.begin_wait(ui, WaitKind::Connect);
+        } else {
+            self.remote_answer = Some(false);
+            self.fail_with_box(login::connect_error_ids(0, false));
+        }
+    }
+    fn login(&mut self, ui: &mut Ui) -> bool {
+        self.remote_answer = None;
+        let begun = self.begin_login();
+        if begun {
+            self.begin_wait(ui, WaitKind::Login);
+        }
+        begun
+    }
+    fn take_answer(&mut self) -> Option<bool> {
+        self.remote_answer.take()
+    }
+    fn account_valid(&self) -> bool {
+        self.account.as_ref().is_some_and(|a| a.borrow().valid())
+    }
+    fn enter_account(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let account = Rc::clone(self.account.as_ref()?);
+        let page = *self
+            .account_page
+            .get_or_insert_with(|| account_select::make_page(ui));
+        account_select::enter_account_page(ui, page, account).then_some(page)
     }
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId {
         let page = *self
@@ -4050,7 +4287,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let frame = core.frame;
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         let game = world.map(game_sim::object::World::data);
-        let mut portraits = std::mem::take(&mut receiver.player.comm.portraits);
+        let portraits = &mut core.portraits;
         interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
@@ -4103,7 +4340,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     dispatches: Vec::new(),
                     instances: instances.as_deref_mut().map(|i| i as _),
                     game,
-                    portraits: &mut portraits,
+                    portraits: &mut *portraits,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
@@ -4132,7 +4369,6 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
-        receiver.player.comm.portraits = portraits;
         if let Some(run) = core.oracle.as_mut() {
             let lb = &core.cinema.letterbox;
             for r in &dispatches {
@@ -4589,6 +4825,56 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
     events.main.pause = pause;
 }
 
+impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// A frame of `WaitForServerResponse` in multiplayer: the network's
+    /// messages delivered, a look at the wait and, while it goes on, the
+    /// interface's update. False when the client waits for nothing.
+    fn remote_wait_frame(&mut self, dt: f64) -> bool {
+        use crate::neuronet::network_operation;
+        let core = &mut self.core;
+        let Some(wait) = core.remote_wait else {
+            return false;
+        };
+        if let (Some(link), Some(session)) = (core.link.as_mut(), core.session.as_deref_mut()) {
+            link.deliver_all(Some(session.world()));
+        }
+        let now = (core.now)();
+        let ui = self.interface.ui();
+        let window_up = ui
+            .as_deref()
+            .is_some_and(|ui| network_operation::find(ui).is_some());
+        let step = core
+            .link
+            .as_ref()
+            .map_or(WaitStep::Done(0), |link| wait.step(link, window_up, now));
+        match step {
+            WaitStep::Wait => {}
+            WaitStep::OpenWindow => {
+                if let Some(ui) = ui {
+                    network_operation::close_blocking(ui);
+                    let _ = network_operation::open(ui, network_operation::IDS_WAITING);
+                }
+                core.remote_wait = Some(RemoteWait {
+                    window: true,
+                    ..wait
+                });
+            }
+            WaitStep::Done(result) => {
+                if let Some(ui) = ui {
+                    network_operation::close_blocking(ui);
+                    network_operation::close(ui);
+                }
+                core.remote_wait = None;
+                core.finish_wait(wait.kind, result);
+                return false;
+            }
+        }
+        self.update_interface(dt);
+        self.core.skip_frame_draw = false;
+        true
+    }
+}
+
 impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// The frame counted (D1400's frames), then the oracle's dumps and
     /// script, which see the interface; the IClient log takes the frame.
@@ -4695,6 +4981,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     /// update; once it has closed the connection is shut down
     /// (`ShutdownServerConnection`) and the frame goes on.
     fn modal_frame(&mut self, dt: f64) -> bool {
+        if self.remote_wait_frame(dt) {
+            return true;
+        }
         let Some(pending) = self.core.pending_error else {
             return false;
         };
@@ -4702,7 +4991,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             let opened = self
                 .interface
                 .ui()
-                .and_then(|ui| crate::neuronet::error::open(ui, pending.ids, None))
+                .and_then(|ui| match pending.text {
+                    Some(text) => crate::neuronet::error::open_message(ui, text.as_bytes()),
+                    None => crate::neuronet::error::open(ui, pending.ids, None),
+                })
                 .is_some();
             self.core.pending_error = opened.then_some(PendingError {
                 opened: true,
@@ -4926,6 +5218,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space {
                 let single_player = s.single_player();
+                app.hud_views = hud_views(interface.ui());
                 interface.with_fx(&mut |fx| {
                     space_state::delivered(
                         app,
@@ -6092,6 +6385,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             crate::hud::shutdown(ui, &mut hud, &cx.core.events);
         }
+        // `~HUD_Receiver`'s `G_EngineCharacterCache.DeleteAll`: the talking
+        // heads' bodies go with the HUD.
+        let portraits = &mut cx.core.portraits;
+        cx.interface
+            .with_ui_sound_and_instances(&mut |_, _, engine| {
+                if let Some(engine) = engine {
+                    portraits.delete_all(engine);
+                }
+            });
         self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
         // `StopAllClientSounds` (line 1312): every sound stopped.
@@ -6260,6 +6562,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
+        app.hud_views = hud_views(interface.ui());
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -6309,6 +6612,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     strid,
                 );
             }
+        }
+        // The views the player's death closed (`HudPostCommand(0x39)`,
+        // `HudPostCommand(0xbf)`); the cameras are the death's (PT85).
+        let closed = std::mem::take(&mut app.death_views);
+        if closed != space_state::ClosedViews::default()
+            && let Some(ui) = interface.ui()
+        {
+            crate::hud::status::set_views(
+                ui,
+                closed.turret.then_some(false),
+                closed.rear.then_some(false),
+            );
+            if closed.turret {
+                ui.post_command(0x36);
+            }
+            crate::hud::status::update_special_mode_captions(ui);
         }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
@@ -6668,13 +6987,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
-                    app.effects.band_fans.clear();
+                    app.effects.band_pieces.clear();
+                    app.effects.exclusion_shell = None;
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::field_cubes(app, fields, world, models, lighting, now);
+                    space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });
@@ -6831,6 +7152,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let now = (core.now)();
             core.loading_screen.reset(interface.ui(), now);
         }
+        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
+        // log in the frame that posts it.
+        cx.apply_story_events();
         next
     }
 }
@@ -6906,6 +7230,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_main_button,
             &mut cx.core.nn_arrival_text,
         );
+        // What the bar's windows asked for as they went: the forced
+        // mission log resumes the game it paused.
+        cx.core.serve_step_requests(ui);
     }
     // `KnowledgeMapDestroy`, `InfocardMapDestroy`.
     cx.core.knowledge_map = None;
@@ -7227,9 +7554,27 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The navigation bar's click, before the interface's update as the
+    /// reference runs it inside the input (D1721): the bar's update of the
+    /// same frame finds a character's click it left pending, and moves its
+    /// tabs.
+    fn before_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        if cx.core.quit_requested || !self.state.base_entered {
+            return;
+        }
+        let bar = cx.interface.ui().map(|ui| nav_bar::input_due(ui));
+        if !bar.is_some_and(|(clicked, _)| clicked) {
+            return;
+        }
+        let _ = self.with_location(cx, |state, controller, server, host| {
+            crate::base::gameflow::base_click(state, controller, server, host);
+        });
+    }
     /// The hotspot events of the interface update's input, and their
     /// `GFObjSelect`, before the local server's tick (D1723); the offer
-    /// boxes answered in that update, and their `MissionResponse` (D2016).
+    /// boxes answered in that update, and their `MissionResponse` (D2016);
+    /// a click the update itself gave the navigation bar, and its pending
+    /// character click once that update found it due (D1721).
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
         if cx.core.quit_requested || !self.state.base_entered {
             return;
@@ -7242,11 +7587,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             .interface
             .ui()
             .is_some_and(|ui| crate::neuronet::offer_dialog::answer_pending(ui));
-        if !pending {
+        let bar = cx.interface.ui().map(|ui| nav_bar::input_due(ui));
+        let (clicked, character_due) = bar.unwrap_or_default();
+        if !pending && !clicked && !character_due {
             return;
         }
-        let _ = self.with_location(cx, |_state, controller, server, host| {
-            crate::base::gameflow::base_input(controller, server, host);
+        let _ = self.with_location(cx, |state, controller, server, host| {
+            crate::base::gameflow::base_input(state, character_due, controller, server, host);
         });
     }
     /// The current room's camera, which `RoomControlDraw` draws the room
@@ -7896,7 +8243,7 @@ fn oracle_contact_entries(ui: &Ui) -> Vec<crate::oracle::script::ContactEntryVie
 }
 
 fn oracle_contact_views(
-    link: Option<&ClientLink<LocalClientEnd>>,
+    link: Option<&ClientLink<ClientEnd>>,
     session: Option<&dyn Session>,
 ) -> Vec<crate::oracle::script::ContactView> {
     use crate::objects::ClientObjectKind;
@@ -7931,7 +8278,7 @@ fn oracle_contact_views(
 /// (loot), 9 (dynamic asteroids) and 10 (plain objects, the debris), in
 /// bucket and link order, with their world pose from the shared world.
 fn oracle_obj_views(
-    link: Option<&ClientLink<LocalClientEnd>>,
+    link: Option<&ClientLink<ClientEnd>>,
     session: Option<&dyn Session>,
 ) -> Vec<crate::oracle::script::ObjView> {
     use crate::objects::ClientObjectKind;

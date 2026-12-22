@@ -26,6 +26,12 @@ port = 14041
 install_dir = ""
 # The user-data folder; the accounts are in its Accts/MultiPlayer. Empty for
 # My Games/OutpostFrontier in the user's Documents folder.
+#
+# The accounts folder also holds the server's certificate
+# (server_certificate.der and server_key.der). The certificate and the
+# accounts belong together: back them up, move them and restore them as one,
+# and keep server_key.der to yourself. A server with another certificate
+# starts with no accounts its players can use, and warns those who know it.
 user_data = ""
 
 [log]

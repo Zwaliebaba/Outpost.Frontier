@@ -962,8 +962,9 @@ impl World {
     }
 
     /// Marks an object dead; it stays readable until the end of the tick
-    /// (decision record 0001, point 5). The physics body leaves the
-    /// collision checks at once.
+    /// (decision record 0001, point 5). The physics body gives no contacts
+    /// from then on; the ray and sphere queries find it until it is freed,
+    /// as in the reference.
     pub fn destroy(&mut self, h: ObjHandle, killer: u32) {
         self.destroy_hooked(h, 0, killer, &mut NoServerHooks);
     }
@@ -998,7 +999,7 @@ impl World {
         let body = obj.physical.body;
         let system = obj.physical.system;
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
-            world.set_collision_state(body, false);
+            world.stop_contacts(body);
         }
         self.events.push(WorldEvent::Destroyed { id, killer });
     }
@@ -1015,7 +1016,7 @@ impl World {
         obj.dead = true;
         let (body, system) = (obj.physical.body, obj.physical.system);
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
-            world.set_collision_state(body, false);
+            world.stop_contacts(body);
         }
     }
 
@@ -1159,8 +1160,8 @@ impl World {
 
     /// The reap's hand-over (O64): the object leaves the server as
     /// [`World::remove_now`] takes it out (its id, phantom, ambient, lists
-    /// and behaviour manager, and its controllers unless it is a destroyed
-    /// ship no player owns), but its body and instance tree stay, and it
+    /// and behaviour manager, the player's ship's excepted, and its
+    /// controllers unless it is a destroyed ship), but its body and instance tree stay, and it
     /// goes back into the arena under a new handle, so every handle the
     /// server kept reads as gone. Its instances, bodies and controllers are
     /// pointed at the new handle.
@@ -1175,12 +1176,8 @@ impl World {
         let system = obj.physical.system;
         // A destroyed ship's controllers stay: nothing in the reference's
         // destroy disables them before `~CEqObj`, so its engine pushes on
-        // until the client's death destroys the equipment. A player's ship
-        // loses them here: its death is not ported (D1426), so nothing
-        // would ever stop its engine.
-        let keeps_controllers =
-            obj.dead && obj.kind == super::ObjectKind::Ship && obj.simple.owner_player == 0;
-        if !keeps_controllers {
+        // until the client's death destroys the equipment.
+        if !(obj.dead && obj.kind == super::ObjectKind::Ship) {
             for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
                 if let Some(world) = self.physics.world_mut(system) {
                     world.unregister_controller(handle);
@@ -1203,10 +1200,19 @@ impl World {
             }
         }
         self.always_update.retain(|x| *x != h);
-        self.behavior_managers.remove(&h);
+        // `EqObj::destroy_notify` disconnects the manager unless the object
+        // is a player's in single player: the player's dying ship keeps
+        // its own until the client lets go of it (PT85).
+        let manager = self
+            .behavior_managers
+            .remove(&h)
+            .filter(|_| self.config.single_player && obj.simple.owner_player != 0);
         let body = obj.physical.body;
         let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
         let new = self.objects.insert(obj);
+        if let Some(manager) = manager {
+            self.behavior_managers.insert(new, manager);
+        }
         for (owner, _) in self.controllers.values_mut() {
             if *owner == h {
                 *owner = new;

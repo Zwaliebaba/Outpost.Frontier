@@ -34,7 +34,7 @@ use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::wire::WireWidget;
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
-use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::tree::{ChildMessage, DrawHost, NodeId, Payload, Property, Ui, Widget};
 use neuron_core::math::Vector;
 
 /// The factory class and the window's name.
@@ -367,6 +367,15 @@ impl Widget for NnPrompt {
         self.answer(ui, id, result);
         true
     }
+    /// `Slot23` from the edit box: Escape is 0xf003, Enter 0xf004.
+    fn child_message(&mut self, ui: &mut Ui, id: NodeId, message: &ChildMessage) -> bool {
+        let msg = match message {
+            ChildMessage::EditEscape { .. } => 0xf003,
+            ChildMessage::EditEnter { .. } => 0xf004,
+            _ => return false,
+        };
+        self.broadcast(ui, id, msg, 0, 0)
+    }
     /// `SetProperty`'s clicks (0x26): the X box answers 0; the no box 3 in
     /// mode 2 and 0 otherwise; the OK or yes box 2 in mode 2 and 1
     /// otherwise. Each closes the window. (0x42, the offset and the
@@ -402,12 +411,7 @@ fn finish(ui: &mut Ui, id: NodeId) -> Option<PromptAnswer> {
     if let Some(answer) = &answer {
         ui.delete_tree(id);
         if let Some(caller) = caller {
-            ui.send_broadcast(
-                caller.owner,
-                MSG_MODAL_ANSWER,
-                caller.tag,
-                answer.result.cast_unsigned(),
-            );
+            answer_caller(ui, caller, answer.clone());
         }
     }
     answer
@@ -698,6 +702,42 @@ pub fn run_choice(
     Some(id)
 }
 
+/// `NnPromptRunTextEntry(ids, &text, false, ok_tooltip)`:
+/// [`open_text_entry`] as `caller`'s modal loop, as [`run_yes_no`]. The
+/// caller takes the text entered with [`take_entered_text`] while it gets
+/// its answer; it counts only for the result 1.
+pub fn run_text_entry(
+    ui: &mut Ui,
+    ids: u32,
+    text: &[u16],
+    ok_tooltip: i32,
+    caller: ModalCaller,
+) -> Option<NodeId> {
+    let id = open_text_entry(ui, ids, text, ok_tooltip)?;
+    mark_modal(ui, id, caller);
+    Some(id)
+}
+
+/// The text of the edit box of the prompt that is answering its caller
+/// (`*EditText`), once.
+#[must_use]
+pub fn take_entered_text() -> Option<Vec<u16>> {
+    ENTERED.with(std::cell::RefCell::take)
+}
+
+/// The caller answered: the text put where it can take it, then
+/// [`MSG_MODAL_ANSWER`].
+fn answer_caller(ui: &mut Ui, caller: ModalCaller, answer: PromptAnswer) {
+    ENTERED.with(|t| t.replace(answer.text));
+    ui.send_broadcast(
+        caller.owner,
+        MSG_MODAL_ANSWER,
+        caller.tag,
+        answer.result.cast_unsigned(),
+    );
+    ENTERED.with(|t| t.replace(None));
+}
+
 fn mark_modal(ui: &mut Ui, id: NodeId, caller: ModalCaller) {
     if let Some(p) = ui.widget_mut::<NnPrompt>(id) {
         p.modal = Some(caller);
@@ -708,7 +748,11 @@ thread_local! {
     /// An entry point's prompt that answered and closed during its loop's
     /// frame, whose caller the frame's end answers (the loop's test at the
     /// end of its iteration).
-    static CLOSED: std::cell::Cell<Option<(ModalCaller, i32)>> = const { std::cell::Cell::new(None) };
+    static CLOSED: std::cell::RefCell<Option<(ModalCaller, PromptAnswer)>> =
+        const { std::cell::RefCell::new(None) };
+    /// The text [`take_entered_text`] hands to the caller being answered.
+    static ENTERED: std::cell::RefCell<Option<Vec<u16>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// An entry point's modal loop is running: the prompt (`NN_Prompt`, the
@@ -716,7 +760,7 @@ thread_local! {
 /// frame and its caller has not had the answer yet.
 #[must_use]
 pub fn modal_running(ui: &Ui) -> bool {
-    CLOSED.with(std::cell::Cell::get).is_some()
+    CLOSED.with_borrow(Option::is_some)
         || find(ui)
             .and_then(|id| ui.widget::<NnPrompt>(id))
             .is_some_and(|p| p.modal.is_some())
@@ -736,7 +780,7 @@ pub fn close_answered(ui: &mut Ui) {
         return;
     };
     ui.delete_tree(id);
-    CLOSED.with(|c| c.set(Some((caller, answer.result))));
+    CLOSED.with(|c| c.replace(Some((caller, answer))));
 }
 
 /// The end of a modal loop's frame (the loop finding no prompt): a prompt
@@ -745,15 +789,10 @@ pub fn close_answered(ui: &mut Ui) {
 /// code, which may raise the next prompt. True when a caller was answered.
 pub fn finish_modal(ui: &mut Ui) -> bool {
     close_answered(ui);
-    let Some((caller, result)) = CLOSED.with(std::cell::Cell::take) else {
+    let Some((caller, answer)) = CLOSED.with(std::cell::RefCell::take) else {
         return false;
     };
-    ui.send_broadcast(
-        caller.owner,
-        MSG_MODAL_ANSWER,
-        caller.tag,
-        result.cast_unsigned(),
-    );
+    answer_caller(ui, caller, answer);
     true
 }
 

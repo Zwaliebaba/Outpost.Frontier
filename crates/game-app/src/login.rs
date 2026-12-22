@@ -40,6 +40,17 @@ pub struct LoginSettings {
 }
 
 impl LoginSettings {
+    /// A remote server's login (menu state 2): the account's `name` for the
+    /// server, no password. The difficulty is single player's alone.
+    #[must_use]
+    pub fn remote(name: &str) -> Self {
+        Self {
+            name: name.encode_utf16().collect(),
+            password: Vec::new(),
+            difficulty_scale: 0.0,
+        }
+    }
+
     /// The single-player login (`MenuNavStartSinglePlayer`): `SinglePlayer`
     /// with an empty password.
     #[must_use]
@@ -119,6 +130,28 @@ where
     wait_for_server_response(link, session, |r| r.login.connected, now)
 }
 
+/// `CLoginMgr::Login` up to its wait: false without a connection.
+pub fn send_login<T>(
+    link: &mut ClientLink<T>,
+    settings: &LoginSettings,
+    create_account: bool,
+) -> bool
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if !link.receiver.login.connected {
+        return false;
+    }
+    link.receiver.login.login_response = false;
+    let message = Login {
+        create_flag: u8::from(create_account),
+        account_name: bounded(&settings.name, 0x27),
+        second: bounded(&settings.password, 0x0f),
+    };
+    link.send(ToServer::Client(ClientMessage::Login(message)));
+    true
+}
+
 /// `CLoginMgr::Login`: nothing without a connection; otherwise the login
 /// with `create_account` as its create flag and the name and password
 /// bounded to 39 and 15 units, then the wait. A single-player login that
@@ -135,16 +168,9 @@ where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
-    if !link.receiver.login.connected {
+    if !send_login(link, settings, create_account) {
         return 0;
     }
-    link.receiver.login.login_response = false;
-    let message = Login {
-        create_flag: u8::from(create_account),
-        account_name: bounded(&settings.name, 0x27),
-        second: bounded(&settings.password, 0x0f),
-    };
-    link.send(ToServer::Client(ClientMessage::Login(message)));
     let result = wait_for_server_response(
         link,
         session.as_deref_mut(),
