@@ -25,8 +25,9 @@ use game_app::fx_host::{Hosts, RecordingSounds};
 use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects, ObjectView};
 use game_app::space_effects::SpaceEffects;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
-use game_sim::object::{ObjHandle, World};
+use game_sim::object::{Command, ObjHandle, World};
 use neuron_client::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
@@ -498,6 +499,110 @@ fn the_cloaks_effects_follow_its_activation() {
     run(&world, &mut effects, &mut fx);
     assert_eq!(count(&effects), before + 2, "cloakin_fx started");
     assert_eq!(listed(&effects), before_listed + 1, "not on the list");
+}
+
+/// D1438: `FCliCloakEquipFx::notify` runs inside each switch, so cloaks
+/// switched in one frame start their effects in the switches' order, each
+/// ahead of the last in its type's list. The opening's
+/// `fp7_attacker_recloak` cloaks its attackers 1, 3 and 2.
+#[test]
+fn cloaks_switched_in_one_frame_start_their_effects_in_the_switches_order() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let mut objects = ClientObjects::default();
+    let ships = [0.0, 100.0, 200.0].map(|x| {
+        let h = ship(
+            &mut world,
+            b"he_fighter",
+            b"MSN11_Veilborn_Helion_Light_Fighter",
+            x,
+        );
+        let key = objects.register(
+            ClientObject {
+                id: world.get(h).expect("ship").simple.id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(b"he_fighter"),
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+        let cloak = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| {
+                eq.equipment
+                    .iter()
+                    .find(|e| matches!(e.kind, EquipKind::Cloak(_)))
+                    .map(|e| e.id)
+            })
+            .expect("the cloak");
+        (h, key.watch(), cloak)
+    });
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let mut run = |world: &World, effects: &mut SpaceEffects| {
+        let mut cx = EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            fx: &mut fx,
+            dt: 1.0 / 30.0,
+            player_id: 0,
+            voices: &mut Vec::new(),
+            audio: 0,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+    };
+    // A device is made active: it is switched off first.
+    let mut switch = |on: bool, order: [usize; 3], effects: &mut SpaceEffects| {
+        for i in order {
+            let (h, _, cloak) = ships[i];
+            let _ = world.command(h, Command::ActivateEquip(cloak, on));
+        }
+        run(&world, effects);
+    };
+    switch(true, [0, 1, 2], &mut effects);
+    switch(false, [0, 1, 2], &mut effects);
+    let before: Vec<_> = effects.particles.iter().map(|(id, _)| id).collect();
+    switch(true, [0, 2, 1], &mut effects);
+    let started: Vec<_> = effects
+        .particles
+        .iter()
+        .find(|(id, _)| !before.contains(id))
+        .map(|(_, e)| e.base.type_id)
+        .into_iter()
+        .flat_map(|ty| effects.particles.bucket(ty).iter().copied())
+        .filter(|id| !before.contains(id))
+        .filter_map(|id| effects.particles.get(id)?.base.watch)
+        .map(|w| ships.iter().position(|s| s.1 == w))
+        .collect();
+    assert_eq!(started, [Some(1), Some(2), Some(0)]);
 }
 
 /// `FCliEngineEquipFx::notify(EquipDestroying)` as the frame sees it: the

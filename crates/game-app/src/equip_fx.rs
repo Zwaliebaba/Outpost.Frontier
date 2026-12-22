@@ -315,18 +315,29 @@ impl EquipFx {
                 p.set_intensity(if now { 1.0 } else { 0.0 }, cx.fx);
             }
         }
+        // `FCliCloakEquipFx::notify`, which the reference runs inside each
+        // switch: the cloaks switched since the last frame, in the order
+        // they were (m01a's `fp7_attacker_recloak` cloaks its attackers 1,
+        // 3, 2). The effects' order decides their random numbers.
+        let mut edges = Vec::new();
         for (&(h, id), w) in &mut self.wrappers {
             let EquipFxWrapper::Cloak { host, active } = w else {
                 continue;
             };
-            let Some(now) = item(cx.world, h, id).map(|e| e.active) else {
+            let Some((now, EquipKind::Cloak(cloak))) =
+                item(cx.world, h, id).map(|e| (e.active, &e.kind))
+            else {
                 continue;
             };
             if now == *active {
                 continue;
             }
             *active = now;
-            cloak_edge(cx, h, id, *host, now);
+            edges.push((cloak.switched, h, id, *host, now));
+        }
+        edges.sort_by_key(|&(switched, ..)| switched);
+        for (_, h, id, host, now) in edges {
+            cloak_edge(cx, h, id, host, now);
         }
         for (&(h, id), w) in &mut self.wrappers {
             if let EquipFxWrapper::Shield { .. } = w {
