@@ -3272,6 +3272,223 @@ mod tests {
         assert_eq!(k.event, [-1; MOTION_SLOTS]);
     }
 
+    /// A DEFORMABLE whose character's body is a chain of instances `J0`
+    /// (the root) to `J5`, each the next one's parent, with the blocks and
+    /// the queue it writes.
+    fn chain_deformable() -> (Deformable, Vec<InstanceId>, SharedDeforms, SharedBlocks) {
+        use super::super::character_object::{PartCacheEntry, test_character};
+        use neuron_core::scene::{Engine, JointPayload};
+        use neuron_core::vfs::UtfFileSystem;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../neuron-core/tests/fixtures/oracle/scene/plain.3db"
+        );
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut fs =
+            UtfFileSystem::from_bytes(bytes, b"plain.3db").unwrap_or_else(|e| panic!("{e:?}"));
+        let mut scene = Engine::new();
+        let part = scene
+            .create_archetype_handle(b"plain.3db", Some(&mut fs))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("no archetype"));
+        let chain: Vec<InstanceId> = (0..6)
+            .map(|_| {
+                scene
+                    .create_instance(part)
+                    .unwrap_or_else(|| panic!("no instance"))
+            })
+            .collect();
+        for pair in chain.windows(2) {
+            assert!(scene.create_joint(Some(pair[0]), Some(pair[1]), &JointPayload::zeroed(1)));
+        }
+        let character = test_character(1, 77, 0, 0, u32::MAX);
+        {
+            let mut c = character.borrow_mut();
+            c.root = Some(chain[0]);
+            c.lod.body = Some(DeformableId::from_index(4));
+            for (index, &part) in chain.iter().enumerate() {
+                c.part_cache[index] = PartCacheEntry {
+                    name: Some(format!("J{index}").into_bytes()),
+                    part: Some(part),
+                    used: true,
+                };
+            }
+        }
+        let deforms = SharedDeforms::default();
+        let blocks = SharedBlocks::default();
+        let deformable = Deformable::new(
+            character,
+            None,
+            false,
+            Some(SceneHandle::of_scene(scene)),
+            deforms.clone(),
+            blocks.clone(),
+            (Some(1), b"chain.thn"),
+        );
+        (deformable, chain, deforms, blocks)
+    }
+
+    fn ik(end_effector: &[u8], count_to_root: i32) -> IkArgs<'_> {
+        IkArgs {
+            end_effector,
+            count_to_root,
+            point_at: true,
+            move_to: false,
+            damping: 0.25,
+            transition_duration: 0.5,
+        }
+    }
+
+    const UNIT: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+    fn take_commands(deforms: &SharedDeforms) -> Vec<MotionCommand> {
+        std::mem::take(&mut *deforms.borrow_mut())
+            .into_iter()
+            .filter_map(|c| c.motion)
+            .collect()
+    }
+
+    /// `StartIk`, `UpdateIk`, `StopIk`: the chain from the effector up to
+    /// its `count_to_root`-th ancestor starts with its target out of the
+    /// script frame, holds its joints against a second aim, follows its
+    /// target and lets the joints go.
+    #[test]
+    fn an_ik_chain_starts_moves_its_target_and_stops() {
+        let (mut d, chain, deforms, blocks) = chain_deformable();
+        let frame = Frame {
+            pos: [10.0, 0.0, 0.0],
+            ..Frame::IDENTITY
+        };
+        let target = ([1.0, 2.0, 3.0], UNIT);
+        assert!(d.start_ik(&frame, 7, 0x80, &ik(b"j5", 2), target));
+        let commands = take_commands(&deforms);
+        let [
+            MotionCommand::StartAim {
+                slot,
+                desc,
+                transition,
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        let slot = *slot;
+        assert_eq!(slot.1, 0);
+        assert_eq!(desc.root, chain[3].index().cast_signed());
+        assert_eq!(desc.end, chain[5].index().cast_signed());
+        // The event's own flag, POINT_AT over more than one joint, and the
+        // event flag 0x80 as 0x100.
+        assert_eq!(desc.flags, 0x80 | 0x40 | 0x100);
+        assert_eq!(desc.target_pos, [11.0, 2.0, 3.0]);
+        assert_eq!((desc.damping, *transition), (0.25, 0.5));
+        assert!(
+            blocks.borrow().keys().eq([chain[4], chain[5]].iter()),
+            "the joints, the root not among them"
+        );
+
+        // J4 is taken: an aim through it does not start and its slot stays
+        // taken, so it neither moves nor stops anything.
+        assert!(!d.start_ik(&frame, 8, 0, &ik(b"J4", 1), target));
+        assert_eq!(take_commands(&deforms).len(), 1, "StartAim is still called");
+        d.update_ik(&frame, 8, target);
+        d.stop_ik(8);
+        assert!(take_commands(&deforms).is_empty());
+        assert_eq!(blocks.borrow().len(), 2);
+
+        d.update_ik(&frame, 7, ([0.0; 3], UNIT));
+        assert_eq!(
+            take_commands(&deforms),
+            [MotionCommand::AimTargets {
+                slot,
+                pos: [10.0, 0.0, 0.0],
+                orient: UNIT,
+            }]
+        );
+        d.stop_ik(7);
+        assert_eq!(take_commands(&deforms), [MotionCommand::StopAim { slot }]);
+        assert!(blocks.borrow().is_empty());
+        d.stop_ik(7);
+        assert!(take_commands(&deforms).is_empty(), "stopped once");
+        assert!(d.start_ik(&frame, 8, 0, &ik(b"J4", 1), target));
+    }
+
+    /// A chain with no such effector or ancestor, or of more joints than an
+    /// aim holds, does not start and blocks nothing.
+    #[test]
+    fn an_ik_chain_the_body_does_not_have_fails() {
+        let (mut d, _, deforms, blocks) = chain_deformable();
+        let target = ([0.0; 3], UNIT);
+        let mut start = |ik: &IkArgs<'_>| d.start_ik(&Frame::IDENTITY, 1, 0, ik, target);
+        assert!(!start(&ik(b"LHand", 1)), "no such part");
+        assert!(!start(&ik(b"J2", 3)), "past the root");
+        assert!(take_commands(&deforms).is_empty());
+        assert!(!start(&ik(b"J5", 5)), "five joints");
+        assert!(blocks.borrow().is_empty());
+        assert!(start(&ik(b"J5", 4)), "four joints");
+        assert_eq!(blocks.borrow().len(), 4);
+    }
+
+    /// A motion's locked bone keeps aims off until the motion's event
+    /// stops, and stays blocked when the DEFORMABLE stops (`Stop` destroys
+    /// the playbacks alone); a take-over lets the body's aims go, not its
+    /// locked bones.
+    #[test]
+    fn a_locked_bone_blocks_aims_until_its_motion_stops() {
+        let (mut d, chain, deforms, blocks) = chain_deformable();
+        let motion = MotionArgs {
+            animation: b"Sc_wave",
+            start_time: 0.0,
+            time_scale: 1.0,
+            trans_time: 0.0,
+            weight: 1.0,
+            trans_scale: 1.0,
+            heading: -1.0,
+        };
+        let target = ([0.0; 3], UNIT);
+        let start = |d: &mut Deformable, event| {
+            d.start_ik(&Frame::IDENTITY, event, 0, &ik(b"J5", 2), target)
+        };
+        d.start_motion(3, 0, &motion, Some(b"J5"));
+        let commands = take_commands(&deforms);
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [MotionCommand::Start { locked, .. }] if *locked == Some(chain[5])
+            ),
+            "{commands:?}"
+        );
+        assert!(!start(&mut d, 4));
+        d.stop_motion(3, Some(b"J5"));
+        assert_eq!(
+            take_commands(&deforms)[1],
+            MotionCommand::Unlock { part: chain[5] },
+            "released before the playback stops"
+        );
+        assert!(start(&mut d, 5));
+
+        d.start_motion(6, 0, &motion, Some(b"J1"));
+        release_aim_blocks(&blocks, DeformableId::from_index(9));
+        assert_eq!(blocks.borrow().len(), 3, "another body's");
+        release_aim_blocks(&blocks, DeformableId::from_index(4));
+        assert!(blocks.borrow().keys().eq([chain[1]].iter()));
+        // The taking script aims the same joints; the taken one's late stop
+        // leaves them to it.
+        let mut taker = Deformable::new(
+            d.character.clone(),
+            None,
+            false,
+            d.scene.clone(),
+            deforms.clone(),
+            blocks.clone(),
+            (Some(1), b"taker.thn"),
+        );
+        assert!(start(&mut taker, 1));
+        d.stop();
+        assert_eq!(blocks.borrow().len(), 3);
+        taker.stop();
+        assert!(blocks.borrow().keys().eq([chain[1]].iter()));
+    }
+
     /// `SceneScript_SoundReference`: its audio props reach the target sound
     /// (`SetAudioProps` forwarded), as do its own controls.
     #[test]

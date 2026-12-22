@@ -111,6 +111,13 @@ impl SceneHandle {
     pub(super) fn new(scene: SharedScene, animation: SharedAnimation) -> Self {
         Self { scene, animation }
     }
+
+    /// A handle on a scene engine of its own, with a new animation system
+    /// (for hosts and tests that have no [`Engine`]).
+    #[must_use]
+    pub fn of_scene(scene: neuron_core::scene::Engine) -> Self {
+        Self::new(Rc::new(RefCell::new(scene)), Rc::default())
+    }
 }
 
 impl std::fmt::Debug for SceneHandle {
