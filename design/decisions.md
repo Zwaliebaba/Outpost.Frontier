@@ -363,6 +363,14 @@ password, which the C++ client never sends, is part of the handshake. The
 registry values (`InstallKey`, `MPAccountName`, login history) are imported
 once into a per-user file.
 
+Amended 2026-12-22 (owner, relayed by the conductor): the login name is bound
+to the server's certificate and has a new form. Characters that a C++ client
+made on a server are not found by the port's client. A new account's key is
+random; an imported account keeps its key until the player makes a new one.
+The account page says that an account whose file and ID are both lost is lost.
+A server's certificate and its accounts belong together
+([D1314](divergences.md)).
+
 ### T17 — Wire protocol
 
 Kept from the C++: the 162 message types, their two-byte header, field

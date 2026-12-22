@@ -662,6 +662,9 @@ pub struct SceneDeformHost {
     animation: SharedAnimation,
     models: Weak<RefCell<Vec<Option<DeformInstance>>>>,
     scripts: Vec<Arc<AnimScript>>,
+    /// The scripts opened from the data's files, by path in lower case:
+    /// a file opened again gives the same script.
+    files: BTreeMap<Vec<u8>, u32>,
     /// The interned names.
     pub names: Names,
     /// The character bodies: their owners walk them (`FCharacterObject::Update`
@@ -694,6 +697,7 @@ impl SceneDeformHost {
             animation,
             models: Rc::downgrade(models),
             scripts: Vec::new(),
+            files: BTreeMap::new(),
             names: Names::default(),
             characters: BTreeSet::new(),
             ui_bodies: BTreeSet::new(),
@@ -711,6 +715,22 @@ impl SceneDeformHost {
     pub fn add_script(&mut self, script: Arc<AnimScript>) -> u32 {
         self.scripts.push(script);
         u32::try_from(self.scripts.len()).unwrap_or(0)
+    }
+
+    /// The handle of the script opened from the file `path` of the data
+    /// ([`Self::add_file_script`]), when there is one.
+    #[must_use]
+    pub fn file_script(&self, path: &[u8]) -> Option<u32> {
+        self.files.get(&path.to_ascii_lowercase()).copied()
+    }
+
+    /// [`Self::add_script`] of the script opened from the file `path`,
+    /// which [`Self::file_script`] then finds. Scripts are never changed
+    /// or taken away, so every holder of a file can share one.
+    pub fn add_file_script(&mut self, path: &[u8], script: Arc<AnimScript>) -> u32 {
+        let handle = self.add_script(script);
+        self.files.insert(path.to_ascii_lowercase(), handle);
+        handle
     }
 
     /// The script of a handle.
