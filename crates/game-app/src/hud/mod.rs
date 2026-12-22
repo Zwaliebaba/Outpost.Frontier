@@ -1255,6 +1255,27 @@ pub fn apply_panel_commands(
             common(&mut out, message);
         }
     }
+    // The target panel's group invite: the owner of the ship's target, when
+    // a player flies it (`NnGroupSendWireMessage`, command 0).
+    let invite = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_invite));
+    if invite && let Some(ship) = ship {
+        let target = world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target)
+            .and_then(|t| world.get(t))
+            .filter(|t| t.as_equipped().is_some() && t.simple.owner_player != 0);
+        if let Some(target) = target {
+            use crate::chat::group::{command, message};
+            common(
+                &mut out,
+                message(command::INVITE, target.simple.owner_player),
+            );
+        }
+    }
     // The target panel's `USER_FIRE_FORWARD`: every active launcher along
     // its barrels, fired by the space state before the server's tick (D1287).
     let forward = ui

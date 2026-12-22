@@ -472,6 +472,12 @@ impl Animation {
         Some(id)
     }
 
+    /// The playbacks made and not destroyed.
+    #[must_use]
+    pub fn playback_count(&self) -> usize {
+        self.playbacks.len()
+    }
+
     /// `DestroyScript(id)`: the playback leaves the mixer and goes.
     pub fn destroy_script(&mut self, engine: &Engine, id: u32) {
         let Some(playback) = self.playbacks.remove(&playback_key(id)) else {
