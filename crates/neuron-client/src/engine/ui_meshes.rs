@@ -22,7 +22,10 @@ use crate::render::mesh::vmesh::SharedRegistry;
 use crate::render::stack::UserFloatTable;
 use crate::ui::control::{ControlMesh, DtName, MeshLoader, UserFloats};
 
-use super::{Loaded, RenderSide, SharedLinks, SharedScene, apply_extents, load_libraries};
+use super::instances::{
+    MaterialEntry, SharedMaterialCache, release_entry, release_retired, resolve_entry, retire,
+};
+use super::{RenderSide, SharedLinks, SharedScene, apply_extents};
 
 /// [`MeshLoader`] over the engine's scene, render side and data.
 pub struct EngineMeshLoader<B: Backend + 'static> {
@@ -31,7 +34,8 @@ pub struct EngineMeshLoader<B: Backend + 'static> {
     pub(super) render: Rc<RefCell<RenderSide<B>>>,
     pub(super) scene: SharedScene,
     pub(super) links: SharedLinks,
-    pub(super) loaded: Rc<RefCell<Loaded>>,
+    /// The engine's material cache, whose entries the meshes hold.
+    pub(super) material_cache: SharedMaterialCache,
     /// The meshes made so far.
     pub(super) made: Rc<std::cell::Cell<usize>>,
     /// The render stack's user-float table (`SetInstanceUserData`), held
@@ -50,14 +54,26 @@ impl<B: Backend + 'static> EngineMeshLoader<B> {
         UtfFileSystem::open(&self.data, &FsDesc::read(path).with_implementation(b"UTF")).ok()
     }
 
-    fn libraries(&self, path: &[u8]) {
-        if let Some(fs) = self.open(path) {
-            load_libraries(
-                &self.render,
-                &self.registry,
-                &mut self.loaded.borrow_mut(),
-                fs,
-            );
+    /// `ResolveMaterialEntry(path, true, -1)`: the file's libraries, held
+    /// by the entry until its last holder lets go.
+    fn resolve(&self, path: &[u8]) -> Option<MaterialEntry> {
+        if path.is_empty() {
+            return None;
+        }
+        resolve_entry(
+            &self.material_cache,
+            &self.render,
+            &self.registry,
+            path,
+            true,
+            || self.open(path),
+        )
+    }
+
+    /// `ReleaseMaterialEntrySlot` on each of `entries`.
+    fn release(&self, entries: Vec<MaterialEntry>) {
+        for entry in entries {
+            release_entry(&self.material_cache, &self.render, &self.registry, entry);
         }
     }
 }
@@ -128,13 +144,13 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
             }
             return true;
         }
-        self.libraries(path);
-        if !aux_path.is_empty() {
-            self.libraries(aux_path);
-        }
         let Some(mut fs) = self.open(path) else {
             return false;
         };
+        // The model cache keeps both entries with the archetype, so they
+        // are never released before the teardown (`Win3DModelCacheClear`).
+        let _ = self.resolve(path);
+        let _ = self.resolve(aux_path);
         let made = self
             .scene
             .borrow_mut()
@@ -263,37 +279,46 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
         path: &[u8],
         libraries: &[Vec<u8>],
     ) -> Option<Box<dyn ControlMesh>> {
-        for library in libraries {
-            if !library.is_empty() {
-                self.libraries(library);
-            }
-        }
-        self.load(path, b"")
+        let held: Vec<MaterialEntry> = libraries.iter().filter_map(|l| self.resolve(l)).collect();
+        let mesh = self.load(path, b"");
+        self.release(held);
+        mesh
     }
 
     fn load(&mut self, path: &[u8], material_path: &[u8]) -> Option<Box<dyn ControlMesh>> {
         if path.is_empty() {
             return None;
         }
+        // A mesh dropped in a draw that is over goes first, or its archetype
+        // would be found.
+        if self.render.try_borrow_mut().is_ok() {
+            release_retired(&self.material_cache);
+        }
         // The archetype is named by the whole relative path, as
         // `FindArchetype({RelPath, GetCRC32(RelPath)})` keys it: the shipped
         // interface has files of one name in several folders.
         let name = path.to_vec();
         let found = self.scene.borrow_mut().find_archetype(name_crc32(&name));
+        // The entries of a file loaded here are the holder's
+        // (`ClientMeshHolderSetMaterials`); an archetype found again binds
+        // without any.
+        let mut held = Vec::new();
         let archetype = match found {
             Some(a) => a,
             None => {
-                if !material_path.is_empty() {
-                    self.libraries(material_path);
-                }
-                self.libraries(path);
                 let mut fs = self.open(path)?;
+                held.extend(self.resolve(path));
+                held.extend(self.resolve(material_path));
                 let made = self
                     .scene
                     .borrow_mut()
                     .create_archetype_handle(&name, Some(&mut fs))
                     .ok()
-                    .flatten()?;
+                    .flatten();
+                let Some(made) = made else {
+                    self.release(held);
+                    return None;
+                };
                 self.links.borrow_mut().take_made();
                 made
             }
@@ -303,6 +328,7 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
         apply_extents(&self.scene, &self.links);
         let Some(root) = root else {
             self.scene.borrow_mut().release_handle(archetype);
+            self.release(held);
             return None;
         };
         self.made.set(self.made.get() + 1);
@@ -334,14 +360,35 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
                 .bounds(archetype, 1.0)
                 .1
         });
+        let free = {
+            let (scene, table) = (Rc::clone(&self.scene), table.clone());
+            let cache = Rc::clone(&self.material_cache);
+            let render = Rc::clone(&self.render);
+            let registry = Rc::clone(&self.registry);
+            move || {
+                if let Ok(mut t) = table.try_borrow_mut() {
+                    for i in &instances {
+                        t.remove(&(i.index() as usize));
+                    }
+                }
+                if let Ok(mut scene) = scene.try_borrow_mut() {
+                    scene.destroy_instance(root);
+                    scene.release_handle(archetype);
+                }
+                for entry in held {
+                    release_entry(&cache, &render, &registry, entry);
+                }
+            }
+        };
+        let (cache, render) = (Rc::clone(&self.material_cache), Rc::clone(&self.render));
         Some(Box::new(EngineMesh {
+            retire: Some(Box::new(move || retire(&cache, &render, Box::new(free)))),
             scene: Rc::clone(&self.scene),
             bounds,
             root,
             archetype,
             floats,
             table,
-            instances,
         }))
     }
 }
@@ -359,10 +406,13 @@ fn tree_instances(scene: &neuron_core::scene::Engine, root: InstanceId) -> Vec<I
 }
 
 /// A control's instance tree in the engine's scene (the mesh holder); the
-/// instance is destroyed and the archetype released when it drops. Its
+/// instance is destroyed, the archetype released and then its files'
+/// material entries (`ClientMeshHolderRelease`) when it drops. Its
 /// floats are every instance's user data (the render stack's
 /// [`UserFloatTable`]).
 pub struct EngineMesh {
+    /// Frees all of it: at the drop, or after the draw it happens in.
+    retire: Option<Box<dyn FnOnce()>>,
     scene: SharedScene,
     /// The renderer's box of the root's archetype.
     bounds: Box<dyn Fn(InstanceId) -> Option<[f32; 6]>>,
@@ -370,7 +420,6 @@ pub struct EngineMesh {
     archetype: ArchetypeId,
     floats: UserFloats,
     table: UserFloatTable,
-    instances: Vec<InstanceId>,
 }
 
 impl EngineMesh {
@@ -476,14 +525,8 @@ impl ControlMesh for EngineMesh {
 
 impl Drop for EngineMesh {
     fn drop(&mut self) {
-        if let Ok(mut t) = self.table.try_borrow_mut() {
-            for i in &self.instances {
-                t.remove(&(i.index() as usize));
-            }
-        }
-        if let Ok(mut scene) = self.scene.try_borrow_mut() {
-            scene.destroy_instance(self.root);
-            scene.release_handle(self.archetype);
+        if let Some(retire) = self.retire.take() {
+            retire();
         }
     }
 }

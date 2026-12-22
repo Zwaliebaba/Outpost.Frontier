@@ -8245,16 +8245,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                     )
                 })
                 .unwrap_or(0);
-            // `TickMaterialAnimationPlayback` after `TickGameflow`, with its
-            // time, unless the local server's tick is skipped
+            // `TickMaterialAnimationPlayback` after `TickGameflow`, with the
+            // same time, unless the local server's tick is skipped
             // (`gameflow.cpp:345`).
             if !skip {
-                let dt = if frame > self.state.hold_until_frame {
-                    frame_dt
-                } else {
-                    0.0
-                };
-                cx.interface.tick_material_animations(dt as f32);
+                cx.interface
+                    .tick_material_animations(self.state.frame_time as f32);
             }
             self.room_camera = cx.core.room_camera();
             // `UpdateGameflowBaseFrame`'s `LoadingScreenReset`.
