@@ -2201,6 +2201,9 @@ struct ProbeOut {
     camera: (Option<game_app::space_camera::SpaceCameraMode>, f32),
     /// The oracle run's mission records (`mission.jsonl`'s lines).
     mission: Vec<String>,
+    /// The server's single-player autosave (`AutoSave.fl`), empty without
+    /// one.
+    autosave: String,
     /// The frames whose sound listener was checked against the camera the
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
@@ -2271,6 +2274,7 @@ fn fly_probe_with(
             last: None,
             camera: (None, 0.0),
             mission: Vec::new(),
+            autosave: String::new(),
             listener: ListenerCheck::default(),
         };
     }
@@ -2747,7 +2751,7 @@ fn fly_probe_with(
         for l in run.script.session().iter().filter(|l| {
             l.contains("\"select ")
                 || l.contains("clickat text:")
-                || l.contains("MANEUVER")
+                || l.contains("\"command ")
                 || l.contains("\"screen\"")
         }) {
             println!("SREC {l}");
@@ -2773,6 +2777,9 @@ fn fly_probe_with(
             }
         }
     }
+    let autosave = fs::read(dir.join("Accts").join("SinglePlayer").join("AutoSave.fl"))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
     if name.starts_with("m01")
         && let Some(run) = cx.core.oracle.as_ref()
@@ -2805,6 +2812,7 @@ fn fly_probe_with(
         last,
         camera,
         mission,
+        autosave,
         listener,
     }
 }
@@ -3136,6 +3144,364 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the listener left the camera: {:?}",
         &l.off[..l.off.len().min(5)]
     );
+}
+
+/// Jumps through each of `docks` in turn from a save in he01 at `pos`,
+/// without a story mission and with every gate open; [`ProbeOut`] at the
+/// end.
+fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)]) -> ProbeOut {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let made = if outdir().join("data").is_dir() {
+        let made = launch_user(&dir);
+        let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+        let text = fs::read(&save).expect("the launch save");
+        let mut out = Vec::new();
+        for line in text.split(|&b| b == b'\n') {
+            let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+            match key.trim_ascii() {
+                b"locked_gate" => continue,
+                b"base" => {
+                    let [x, y, z] = pos;
+                    out.extend_from_slice(
+                        format!("pos = {x}, {y}, {z}\nrotate = 0, 0, 0").as_bytes(),
+                    );
+                }
+                _ => out.extend_from_slice(line),
+            }
+            out.push(b'\n');
+        }
+        fs::write(&save, out).expect("the save in space");
+        Some(made)
+    } else {
+        None
+    };
+    let mut script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                      waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                      click LoadCharacter\nwaitscreen client 2 900\nwait 100\n"
+        .to_owned();
+    for (dock, frames) in docks {
+        script += &format!("select {dock}\nwait 5\ncommand USER_MANEUVER_DOCK\nwait {frames}\n");
+    }
+    script += "quit\n";
+    let out = fly_probe_with(
+        name,
+        &script,
+        made.as_deref(),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+/// The autosave's value of `key` in its `[Player]` section.
+fn saved<'a>(save: &'a str, key: &str) -> Option<&'a str> {
+    save.lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
+}
+
+/// Two jumps without a companion: through the gate to he03 and, from
+/// there, through its gate back to he01. The server's autosave at the
+/// second arrival has the player in he01, and the ship is on the ring
+/// behind he01's gate, so both jumps ended.
+#[test]
+fn a_gate_takes_the_player_there_and_back() {
+    let out = jump_through(
+        "m01-rt-gates",
+        [-13278, 0, -80576],
+        &[("he01_to_he03", 1800), ("he03_to_he01", 2400)],
+    );
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    assert_eq!(saved(&out.autosave, "system"), Some("he01"));
+    let ([x, y, z], _) = out.last.expect("the player's ship");
+    // `he01_to_he03` is at (-12831, 0, -81511): a ring of 500 m, 350 m
+    // behind it.
+    let (dx, dz) = (f64::from(x) + 12831.0, f64::from(z) + 81511.0);
+    let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
+    assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// A jump hole ends as a gate does: the ship arrives in he03 at the hole's
+/// other end, and the server's autosave there says he03.
+#[test]
+fn a_jump_hole_takes_the_player_to_the_next_system() {
+    let out = jump_through(
+        "m01-rt-hole",
+        [-55281, 0, -60828],
+        &[("he01_to_he03_hole", 2400)],
+    );
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    assert_eq!(saved(&out.autosave, "system"), Some("he03"));
+    // `he03_to_he01_hole` is at (-26292, 0, 72476).
+    let ([x, y, z], _) = out.last.expect("the player's ship");
+    let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);
+    let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
+    assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// Where [`mission_user`]'s player is: docked at `he01_01_Base`, or in
+/// space.
+enum MissionStart {
+    Docked,
+    Space {
+        system: &'static str,
+        pos: [i32; 3],
+        rotate: [i32; 3],
+    },
+}
+
+/// A user folder whose newest save is in the story mission `number` of
+/// chapter `chapter`, accepted, with only `triggers` active, as the
+/// mission's own saves have it.
+fn mission_user(
+    dir: &Path,
+    (chapter, number): (u32, u32),
+    start: &MissionStart,
+    triggers: &[&str],
+) -> PathBuf {
+    let made = launch_user(dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = fs::read(&save).expect("the launch save");
+    let mut out = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        match (key.trim_ascii(), start) {
+            (b"system", MissionStart::Space { system, .. }) => {
+                out.extend_from_slice(format!("system = {system}").as_bytes());
+            }
+            (
+                b"base",
+                MissionStart::Space {
+                    pos: [x, y, z],
+                    rotate: [a, b, c],
+                    ..
+                },
+            ) => out.extend_from_slice(
+                format!("pos = {x}, {y}, {z}\nrotate = {a}, {b}, {c}").as_bytes(),
+            ),
+            _ => out.extend_from_slice(line),
+        }
+        out.push(b'\n');
+    }
+    out.extend_from_slice(
+        format!(
+            "\n[StoryInfo]\nship_bought = false\nMission = Mission_{number:02}\n\
+             MissionNum = {chapter}\ndelta_worth = -1.000000\ndebug = 0\n\n\
+             [MissionState]\nmission_accepted = true\n"
+        )
+        .as_bytes(),
+    );
+    for name in triggers {
+        let trigger = neuron_core::id::create_id(name.as_bytes()).cast_signed();
+        out.extend_from_slice(format!("\n[TriggerSave]\ntrigger = {trigger}\n").as_bytes());
+    }
+    fs::write(&save, out).expect("the mission save");
+    made
+}
+
+/// The place of the trigger `name`'s firing among a run's mission records.
+fn fired(mission: &[String], name: &str) -> Option<usize> {
+    let id = neuron_core::id::create_id(name.as_bytes());
+    let want = format!("\"rec\":\"fire\",\"trigger\":{id},");
+    mission.iter().position(|r| r.contains(&want))
+}
+
+/// Loads [`mission_user`]'s save into space, holds the throttle-up key from
+/// frame `at` on and quits after `frames` frames there; the run's mission
+/// records, `None` without the game's data.
+fn fly_mission(
+    name: &str,
+    mission: (u32, u32),
+    start: &MissionStart,
+    triggers: &[&str],
+    at: u32,
+    frames: u32,
+) -> Option<Vec<String>> {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return None;
+    }
+    let made = mission_user(&dir, mission, start, triggers);
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\n\
+         wait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 2 900\n\
+         wait {frames}\nquit\n"
+    );
+    let out = fly_probe_with(
+        name,
+        &script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|f, _| {
+            if f == at {
+                vec![ProbeInput::Key(0x43, true)]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Some(out.mission)
+}
+
+/// The race of Mission 6 with the player's ship: three seconds after the
+/// start (`tm_go`, with `bool_2ndrace` on, which skips the question) the
+/// first ring counts (`dst_g1`, `Cnd_DistCircle = Player`) as the ship
+/// flies through it.
+#[test]
+fn the_player_flies_through_mission_6s_first_ring() {
+    // `ve05_track_ring_2` is at (-11036, 0, -11380) and turned by 120
+    // degrees, as the ship is, 400 m before it.
+    let start = MissionStart::Space {
+        system: "ve05",
+        pos: [-10690, 0, -11580],
+        rotate: [0, 120, 0],
+    };
+    let triggers = ["bool_2ndrace", "tm_go"];
+    let Some(mission) = fly_mission("m01-ring", (19, 6), &start, &triggers, 450, 900) else {
+        return;
+    };
+    let order = [fired(&mission, "tr_theyreoff"), fired(&mission, "dst_g1")];
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
+}
+
+/// `Cnd_InZone` with the player (Mission 5's pair, `OBJECT_ZONE`): inside
+/// he01's practice debris field `inz_true` fires; out of it, `inz_false`.
+#[test]
+fn the_player_leaves_a_debris_field_in_mission_5() {
+    // `Zone_he01_debris_practice_001`: a sphere of 2000 m at
+    // (117, 0, -51293); the ship is 100 m inside its edge.
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [117, 0, -53193],
+        rotate: [0, 0, 0],
+    };
+    let Some(mission) = fly_mission("m01-zone", (16, 5), &start, &["inz_true"], 300, 600) else {
+        return;
+    };
+    let order = [fired(&mission, "inz_true"), fired(&mission, "inz_false")];
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
+}
+
+/// `Cnd_PlayerLaunch` (Mission 4's `spawn_benford`): not while the player
+/// is docked, and as they launch.
+#[test]
+fn a_launch_fires_mission_4s_launch_trigger() {
+    let dir = std::env::temp_dir().join(format!("outpost-m04-launch-{}", std::process::id()));
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let made = mission_user(&dir, (13, 4), &MissionStart::Docked, &["spawn_benford"]);
+    let out = fly_probe_with(
+        "m01-launch",
+        LAUNCH_SCRIPT,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let mission = &out.mission;
+    let at = fired(mission, "spawn_benford");
+    assert!(at.is_some(), "{mission:#?}");
+}
+
+/// A whole jump through a gate in a story mission with a companion, in the
+/// whole client: Mission 2's jump to he03 with King. The battleship's talk
+/// unlocks the gate, the player docks with it, leaves he01
+/// (`Cnd_SystemExit`), arrives in he03, and King follows
+/// (`Cnd_NPCSystemEnter`), near enough for the next scene; the ship then
+/// flies on. Before the server took the ship's system from its own record,
+/// the player never came out of the tunnel (PT91).
+#[test]
+fn king_follows_the_player_through_the_gate_in_mission_2() {
+    let dir = std::env::temp_dir().join(format!("outpost-m02-gate-{}", std::process::id()));
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-13278, 0, -80576],
+        rotate: [0, 0, 0],
+    };
+    // The trigger that starts the mission's flight as the player enters
+    // space.
+    let made = mission_user(&dir, (7, 2), &start, &["spe_he01_01"]);
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 1000
+select he01_to_he03
+wait 5
+command USER_MANEUVER_DOCK
+wait 2200
+quit
+";
+    let out = fly_probe_with(
+        "m01-rt-gate",
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        // The throttle-up key, after the arrival.
+        &|f, _| match f {
+            3000 => vec![ProbeInput::Key(0x43, true)],
+            3300 => vec![ProbeInput::Key(0x43, false)],
+            _ => Vec::new(),
+        },
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    let order: Vec<Option<usize>> = [
+        // The gate unlocked by the talk, the player at it, out of he01.
+        "comm_0451_rellan",
+        "inside_jumpgate",
+        "clear_waypoint",
+        // The player and King in he03, King within 3 km of the player.
+        "jumpcolorado_end",
+        "begin_scene",
+    ]
+    .iter()
+    .map(|name| fired(&out.mission, name))
+    .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {:#?}",
+        out.mission
+    );
+    // The arrival is on a ring in the plane z = 85650; the ship has flown
+    // out of it.
+    let ([x, y, z], _) = out.last.expect("the player's ship");
+    assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
 }
 
 #[test]
