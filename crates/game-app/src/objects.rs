@@ -40,9 +40,6 @@ pub const LARGE_SOLAR_RADIUS: f32 = 200.0;
 /// which `ClientObjDb_UpdateAll` updates the partition's solars.
 pub const SPATIAL_UPDATE_RADIUS: f32 = 10000.0;
 
-/// A sphere that takes in a whole system.
-const WHOLE_SYSTEM: f32 = 1.0e9;
-
 /// The id bits an object id must have one of (`FindObject`'s gate).
 const ID_MASK: u32 = 0x3fff_ffff;
 
@@ -1064,8 +1061,8 @@ impl ClientObjects {
     /// The order `ClientObjDb_UpdateAll` (`client_objdb.cpp:489`) updates
     /// the objects in: buckets 1, 3, 4, 5 and 6 in link order, the solars,
     /// then buckets 10, 7, 8 and 9. The solars are updated only while the
-    /// partition is up: those it finds around the listener's camera in its
-    /// own order, the large ones left out,
+    /// partition is up: those it finds within [`SPATIAL_UPDATE_RADIUS`] of
+    /// the listener's camera in its own order, the large ones left out,
     /// then every large solar. Without a camera, which the reference does
     /// not test, all the partition's solars go in the order they were
     /// added.
@@ -1075,7 +1072,7 @@ impl ClientObjects {
         let mut order: Vec<GameobjKey> = UPDATED_FIRST.into_iter().flat_map(link).collect();
         if let Some(spatial) = &self.spatial {
             let near: Vec<GameobjKey> = match self.listener {
-                Some(at) => spatial.fill(at, WHOLE_SYSTEM).collect(),
+                Some(at) => spatial.fill(at, SPATIAL_UPDATE_RADIUS).collect(),
                 None => spatial.entries.iter().map(|e| e.key).collect(),
             };
             order.extend(near.into_iter().filter(|&k| !self.is_large_solar(k)));
@@ -1219,9 +1216,10 @@ mod tests {
     }
 
     /// `ClientObjDb_UpdateAll`: the solars after the ships and before the
-    /// loot, only while there is a partition, in the partition's order, the large ones last.
+    /// loot, only while there is a partition, near the camera only, in the
+    /// partition's order, the large ones last.
     #[test]
-    fn the_solars_are_updated_in_the_partitions_order() {
+    fn the_solars_are_updated_in_the_partitions_order_near_the_camera() {
         let view = Poses(vec![
             (1, pose(0.0, 300.0, 1, -1)),
             (2, pose(100.0, 50.0, 0x80, -1)),
@@ -1242,11 +1240,12 @@ mod tests {
         let all = [ship, s[1], s[2], s[3], s[4], s[5], s[0], s[6], loot];
         assert_eq!(db.update_order(), all, "no camera");
         db.listener = Some(Vector::ZERO);
-        assert_eq!(db.update_order(), all, "around the camera");
+        let near = [ship, s[1], s[2], s[3], s[5], s[0], s[6], loot];
+        assert_eq!(db.update_order(), near, "the fifth is out of reach");
         // A removed solar's place goes to the partition's last.
         db.unregister(s[6]);
         db.unregister(s[1]);
-        let after = [ship, s[5], s[2], s[3], s[4], s[0], loot];
+        let after = [ship, s[5], s[2], s[3], s[0], loot];
         assert_eq!(db.update_order(), after);
     }
 

@@ -590,7 +590,8 @@ impl ClientFuses {
     /// The fuse pass of every object's update: `Fuse::Burn(dt)` on each of
     /// its fuses in order. The objects go in the order the client updates
     /// them ([`ClientObjects::update_order`]), so that two effects started
-    /// in one frame stand in the reference's order in their bucket. A
+    /// in one frame stand in the reference's order in their bucket; a
+    /// solar out of the update's reach does not burn. A
     /// list whose object is gone is dropped, its effects' companions
     /// released.
     pub fn burn(&mut self, dt: f32, cx: &mut FuseCx<'_>) {
