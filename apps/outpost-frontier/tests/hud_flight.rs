@@ -4755,6 +4755,68 @@ fn mission_2_sends_its_objectives_on_the_battleship() {
     assert_eq!(given, restored + 1);
 }
 
+/// `Act_EnableEnc` and `Cnd_EncLaunched` (PT107): twenty seconds into the
+/// fight Mission 13 turns an encounter on (`enc_counter`), and hears of its
+/// wave when all its ships are there (`veilborn_5`).
+#[test]
+fn a_wave_of_mission_13_tells_the_mission() {
+    let start = MissionStart::Space {
+        system: "ep03",
+        pos: [9425, 7093, 10460],
+        rotate: [0, 0, 0],
+    };
+    let triggers = ["enc_counter", "veilborn_5"];
+    // The wave comes at most 30 s after the encounter is on.
+    let Some(mission) = fly_mission("m01-wave", (40, 13), &start, &triggers, 0, 1700) else {
+        return;
+    };
+    let order = triggers.map(|name| fired(&mission, name));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
+}
+
+/// A wave of Mission 13 in a save (`[MsnRandEncSave]`) is made again when the
+/// player enters space, and the mission hears of it then (PT107).
+#[test]
+fn a_saved_wave_of_mission_13_tells_the_mission() {
+    let start = MissionStart::Space {
+        system: "ep03",
+        pos: [9425, 7093, 10460],
+        rotate: [0, 0, 0],
+    };
+    let id = |name: &str| neuron_core::id::create_id(name.as_bytes()).cast_signed();
+    // Two ships of `MSN13_Veilborn_Fighter_Populator`, as a save writes them.
+    let mut classes = format!("{}, {}, ", id("unlawful"), id("fighter"));
+    for level in 1..=12 {
+        classes += &format!("{}, ", id(&format!("d{level}")));
+    }
+    let wave = format!(
+        "\n[MsnRandEncSave]\nrand_enc_owner = {}\nposition = 9425, 7093, 7460\n\
+         num_ships = 2\nol_priority = 0\nhit_pts = -1\nship_type = {classes}END\n\
+         ship_type = {classes}END\nnames = rand_enc_ship_0, rand_enc_ship_1, END\n",
+        id("se_veilborn_5"),
+    );
+    let told = |save: &dyn Fn(&str) -> String| {
+        let run = fly_scene(
+            "m01-saved-wave",
+            (40, 13),
+            &start,
+            &["veilborn_5"],
+            save,
+            "wait 60\n",
+            0,
+        );
+        run.map(|out| fired(&out.mission, "veilborn_5").is_some())
+    };
+    let Some(with) = told(&|save| save.to_owned() + &wave) else {
+        return;
+    };
+    assert!(with, "the mission hears of the saved wave");
+    assert_eq!(told(&|save| save.to_owned()), Some(false), "no wave");
+}
+
 /// The run of Mission 13's end.
 const FINALE_RUN: &str = "m01-finale";
 
