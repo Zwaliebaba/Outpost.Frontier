@@ -1356,6 +1356,61 @@ impl World {
         self.sync_shield_collisions(h);
     }
 
+    /// What an item's `Destroy` does to its shield links before the item
+    /// goes. A generator leaves its shield (`CEShieldGenerator::Destroy`:
+    /// `RemGen` on the linked shield, `Common/common_ceshield.cpp:127`),
+    /// which without a generator left has no capacity and goes offline; a
+    /// shield unlinks its generators (`CEShield::Destroy`), whose own
+    /// destruction then finds none. Nothing for any other item, or for one
+    /// already unlinked.
+    fn unlink_shield(&mut self, h: ObjHandle, id: SubObjId) {
+        let now = self.time;
+        let Some(eq) = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+        else {
+            return;
+        };
+        let shield = match eq.equipment.by_id_mut(id).map(|e| &mut e.kind) {
+            Some(EquipKind::ShieldGenerator(g)) => g.linked_shield.take(),
+            Some(EquipKind::Shield(s)) => {
+                for generator in std::mem::take(&mut s.generators) {
+                    if let Some(EquipKind::ShieldGenerator(g)) =
+                        eq.equipment.by_id_mut(generator).map(|e| &mut e.kind)
+                    {
+                        g.linked_shield = None;
+                    }
+                }
+                return;
+            }
+            _ => None,
+        };
+        let Some(shield) = shield else {
+            return;
+        };
+        let linked = match eq.equipment.by_id(shield).map(|e| &e.kind) {
+            Some(EquipKind::Shield(s)) => s.generators.clone(),
+            _ => return,
+        };
+        let remaining: Vec<_> = linked
+            .into_iter()
+            .filter_map(|g| match &eq.equipment.by_id(g)?.kind {
+                EquipKind::ShieldGenerator(state) => Some((g, state.clone())),
+                _ => None,
+            })
+            .collect();
+        let remaining: Vec<_> = remaining.iter().map(|(g, state)| (*g, state)).collect();
+        if let Some(e) = eq.equipment.by_id_mut(shield) {
+            let status = super::spawn::shield_status(e);
+            let crate::equip::Equip { kind, events, .. } = e;
+            if let EquipKind::Shield(s) = kind {
+                s.rem_gen(id, &remaining, status, now, events);
+            }
+        }
+        self.sync_shield_collisions(h);
+    }
+
     /// `CEqObj::destroy_sub_objs(List, false)`, then `CEquipManager::
     /// CleanUp` (`Common/common_ceqobj.cpp:1508-1566`,
     /// `common_carchgroup.cpp:836-920`), which a multiplayer server's
@@ -1407,6 +1462,7 @@ impl World {
                     None
                 };
                 equip.destroy();
+                self.unlink_shield(h, id);
                 if let (Some(fate), Some(attachment)) = (fate, attachment) {
                     self.disconnect_destroyed(h, attachment, fate);
                 }
@@ -1522,6 +1578,7 @@ impl World {
                 if !equip.is_destroyed() {
                     equip.destroy();
                 }
+                self.unlink_shield(h, id);
                 continue;
             };
             a.fate = entry.fate;
@@ -1533,6 +1590,7 @@ impl World {
             if !equip.is_destroyed() {
                 equip.destroy();
             }
+            self.unlink_shield(h, id);
             if let Some(attachment) = attachment
                 && let Some(separation) =
                     self.disconnect_attached(h, id, arch_id, attachment, entry.fate)
@@ -1593,6 +1651,7 @@ impl World {
                 None
             };
             equip.destroy();
+            self.unlink_shield(h, id);
             if let (Some(fate), Some(attachment)) = (fate, attachment)
                 && let Some(separation) = self.disconnect_attached(h, id, arch_id, attachment, fate)
             {

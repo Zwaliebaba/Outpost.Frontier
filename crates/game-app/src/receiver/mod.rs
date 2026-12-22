@@ -493,6 +493,10 @@ pub struct ClientReceiver {
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
+    /// The fields' mines `SendServerExplodeAsteroidMine` set off, each
+    /// with the explosion's offset, for the space frame
+    /// ([`crate::destruction::Destruction::explode_mine`]).
+    pub mine_bursts: Vec<(crate::objects::GameobjKey, neuron_core::math::Vector)>,
     /// The deaths whose object the server announced but has yet to hand
     /// over (O64; a mission's `Act_Destroy` after the step's reap): each
     /// destroy's id, type and record, queued as a death once the object is
@@ -568,6 +572,7 @@ impl ClientReceiver {
             open_bays: BTreeMap::new(),
             player_death: None,
             deaths: Vec::new(),
+            mine_bursts: Vec::new(),
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
             vanished: Vec::new(),
@@ -3330,7 +3335,7 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerExplodeAsteroidMine` (slot 52): the asteroid
     /// mine (bucket 8) explodes at its position plus the offset
-    /// (`Slot1b0`); the explosion is not ported yet.
+    /// (`Slot1b0`), queued for the space frame ([`Self::mine_bursts`]).
     fn explode_asteroid_mine(&mut self, client_id: u32, info: &ExplodeAsteroidMine) {
         let bytes = args::explode_asteroid_mine(info);
         self.call(
@@ -3340,8 +3345,10 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &bytes);
             },
         );
-        if self.objects.find(info.field_00, 8).is_some() {
-            self.unported_effect("SendServerExplodeAsteroidMine");
+        if let Some((key, _)) = self.objects.find(info.field_00, 8) {
+            let [x, y, z] = info.position;
+            self.mine_bursts
+                .push((key, neuron_core::math::Vector::new(x, y, z)));
         }
     }
 
