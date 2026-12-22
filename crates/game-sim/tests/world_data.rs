@@ -1952,9 +1952,10 @@ fn a_destroyed_object_is_held_for_the_single_player_client() {
 /// client's death destroys it (o1 f12459, ship 28): the reference's destroy
 /// disables no controller, `~CEqObj` does. The server drives it no more:
 /// its handle and id are gone, and its step leaves the held ship's controls
-/// alone. The engine stops with the death, and a release frees the ship. A
-/// player's ship, whose death the client does not handle yet, loses its
-/// controllers at the hand-over.
+/// alone. The engine stops with the death, and a release frees the ship.
+/// The player's ship goes the same way (PT85), and alone keeps its behaviour
+/// manager (`EqObj::destroy_notify`): a new one would draw from the shared
+/// `rand`.
 #[test]
 fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
     for owner in [0, 1] {
@@ -1992,26 +1993,28 @@ fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
         }
         let steady = speed(&world, ship);
         assert!(steady > 20.0, "it flies: {steady}");
+        assert!(world.ensure_behavior_manager(ship));
+        // The new manager's state graph throttles it down.
+        let o = world.get_mut(ship).and_then(|o| o.as_ship_mut());
+        o.expect("a ship").flight.throttle = 0.5;
 
         world.hold_for_client(ship);
         world.destroy(ship, 0);
         world.reap();
         let held = world.held_handle(id).expect("held for the client");
         assert!(world.get(ship).is_none() && world.find(id).is_none());
+        assert!(world.behavior_manager(ship).is_none());
+        assert_eq!(world.behavior_manager(held).is_some(), owner != 0);
         for _ in 0..3 {
             world.step(system, dt);
             world.step_physics(system, dt);
         }
         let coasting = speed(&world, held);
-        if owner == 0 {
-            assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
-            assert!(
-                (coasting - steady).abs() < steady * 0.01,
-                "{steady} to {coasting}"
-            );
-        } else {
-            assert!(coasting < steady * 0.7, "{steady} to {coasting}");
-        }
+        assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
+        assert!(
+            (coasting - steady).abs() < steady * 0.01,
+            "{steady} to {coasting}"
+        );
 
         // The client's death destroys the engine: no more thrust.
         let _ = world.client_explode_equipped(held);

@@ -27,7 +27,7 @@
 //! [`crate::player_behavior::PlayerFlight::update_mouse_flight`], the
 //! camera's update and draw) is the frame's caller's.
 
-use game_sim::equip::SubObjId;
+use game_sim::equip::{EquipEvent, SubObjId};
 use game_sim::object::world::{AiChange, Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
@@ -78,18 +78,14 @@ fn update_flags_of(
     // An object without a CSimple reads as the player's (`NarrowObject(.., 3)`
     // null gives `GetPlayerConnectionId()`).
     let own = owner.is_none_or(|o| o == player);
+    let flags = if own { Some(UPDATE_DEFAULT) } else { dumb };
     match kind {
         ClientObjectKind::Beam => Some(UPDATE_DEFAULT),
-        ClientObjectKind::Ship
-        | ClientObjectKind::Guided
-        | ClientObjectKind::Mine
-        | ClientObjectKind::CounterMeasure
-        | ClientObjectKind::Loot => {
-            if own {
-                Some(UPDATE_DEFAULT)
-            } else {
-                dumb
-            }
+        ClientObjectKind::Ship | ClientObjectKind::Loot => flags,
+        // Their clocks alone (`GameobjOwnerUpdate`): their end, fuse and
+        // steering are the server's.
+        ClientObjectKind::Guided | ClientObjectKind::Mine | ClientObjectKind::CounterMeasure => {
+            flags.map(|f| f | update_flags::CLIENT)
         }
         ClientObjectKind::Solar => dumb,
         ClientObjectKind::Asteroid
@@ -109,21 +105,16 @@ struct PlayerRequests {
 }
 
 impl ServerHooks for PlayerRequests {
-    /// A remote server's missile, mine or counter-measure whose lifetime
-    /// ran out stays until the server's destroy (`GameobjOwnerUpdate` does
-    /// not read the update's answer); a shot goes with its own.
-    fn destroy(&mut self, world: &mut World, h: ObjHandle, _kind: i32, _killer: u32) -> bool {
-        world.config().single_player
-            || !world.get(h).is_some_and(|o| {
-                matches!(
-                    o.kind,
-                    ObjectKind::Guided | ObjectKind::Mine | ObjectKind::CounterMeasure
-                )
-            })
-    }
-
     fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
         self.messages.extend(server_messages(world, &requests));
+    }
+
+    /// The server's equipment wrappers listen to the shared ship's items
+    /// (`SrvTractor::notify` takes the arm's loot into the hold).
+    fn equip_event(&mut self, world: &mut World, h: ObjHandle, equip: SubObjId, event: EquipEvent) {
+        if world.config().single_player {
+            world.leave_equip_event(h, equip, event);
+        }
     }
 
     /// `slot_70` (`client_gameobj.cpp:4064-4070`): the launch is over, with
@@ -312,8 +303,9 @@ pub struct LocalPlayer {
 }
 
 /// The simulation half of `UpdateSpaceState`: the object
-/// updates, `AnimDB::Update`, `PhySys::Update` of the active system,
-/// `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
+/// updates, `AnimDB::Update`, `PhySys::Update` of the active system (whose
+/// phantoms' listeners hear inside it what enters and leaves them,
+/// [`World::client_phantom_events`]), `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
 /// order. What the player's objects send the local server is returned:
 /// the behaviour ticks' requests ([`update_all`]), then the collision
 /// reports.
@@ -331,6 +323,7 @@ pub fn simulate(
         world.set_client_collisions(system, player.connection, player.collisions_suppressed);
     }
     world.step_physics(system, dt);
+    world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
         process_collisions(world, system, player, hits)
@@ -688,5 +681,17 @@ mod tests {
             update_flags_of(ClientObjectKind::Loot, Some(1), 1, true),
             Some(0)
         );
+        // A munition's clocks only, on a remote server a foreign one's too.
+        for k in [
+            ClientObjectKind::Guided,
+            ClientObjectKind::Mine,
+            ClientObjectKind::CounterMeasure,
+        ] {
+            let clocks = update_flags::CLIENT;
+            assert_eq!(update_flags_of(k, Some(1), 1, true), Some(clocks));
+            assert_eq!(update_flags_of(k, Some(0), 1, true), None);
+            let dumb = Some(update_flags::UPDATE_DUMB | clocks);
+            assert_eq!(update_flags_of(k, Some(0), 1, false), dumb);
+        }
     }
 }

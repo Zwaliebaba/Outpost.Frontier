@@ -9,10 +9,11 @@
 //! mine through `world::mine`. `set_target` is the server's.
 
 use neuron_core::math::{Matrix, Vector, transform_matrix};
+use neuron_core::physics::PhantomEvent;
 
 use crate::equip::{Pusher, SUBOBJ_ID_ROOT};
 use crate::object::damage::{self, CAUSE_EXPLOSION, DamageCause};
-use crate::object::{KindData, ObjHandle, Object, ObjectKind, class};
+use crate::object::{KindData, ObjHandle, Object, ObjectKind, class, update_flags};
 
 use super::{ServerHooks, TickList, World};
 
@@ -87,8 +88,15 @@ impl World {
     /// and the owner-safe time); a spent lifetime detonates; the fuse's
     /// collisions go on at the first update, and a touch latched since
     /// detonates; the wake-up; and a lock-on seeker with a target it can
-    /// see steers onto it (`seek`), one that lost it drops it.
-    pub(crate) fn update_guided(&mut self, h: ObjHandle, dt: f32, hooks: &mut dyn ServerHooks) {
+    /// see steers onto it (`seek`), one that lost it drops it. A client's
+    /// update ([`update_flags::CLIENT`]) is `CGuided::update` alone.
+    pub(crate) fn update_guided(
+        &mut self,
+        h: ObjHandle,
+        dt: f32,
+        flags: u32,
+        hooks: &mut dyn ServerHooks,
+    ) {
         let Some(o) = self.objects.get_mut(h) else {
             return;
         };
@@ -103,6 +111,9 @@ impl World {
         if expired && let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
             // `CGuided::expire_safe_time`.
             world.set_collision_group(body, b"");
+        }
+        if flags & update_flags::CLIENT != 0 {
+            return;
         }
         if !alive {
             self.kill(h, 0, hooks);
@@ -309,19 +320,47 @@ impl World {
         }
     }
 
+    /// The phantom events of the last physics step, latched
+    /// ([`World::latch_phantom_events`]); those that nothing in the world
+    /// claims go to the server ([`ServerHooks::phantom_event`]).
+    pub(crate) fn phantom_events(&mut self, system: u32, hooks: &mut dyn ServerHooks) {
+        for ev in self.latch_phantom_events(system) {
+            hooks.phantom_event(self, system, &ev);
+        }
+    }
+
+    /// The same after a physics step of the client's frame. In single
+    /// player the unclaimed events are kept for the server, whose phantoms
+    /// they are ([`World::take_left_phantom_events`]); on a remote server
+    /// the client's world holds no such phantom.
+    pub fn client_phantom_events(&mut self, system: u32) {
+        let left = self.latch_phantom_events(system);
+        if self.config.single_player {
+            let left = left.into_iter().map(|ev| (system, ev));
+            self.left_phantom_events.extend(left);
+        }
+    }
+
+    /// Takes the phantom events of the client's physics steps that belong
+    /// to the server's phantoms, each with its system, oldest first.
+    pub fn take_left_phantom_events(&mut self) -> Vec<(u32, PhantomEvent)> {
+        std::mem::take(&mut self.left_phantom_events)
+    }
+
     /// The phantom events of the last physics step: those of a field
     /// mine's phantom go to the mine ([`World::mine_phantom_event`]); an
     /// object entering a missile's fuse (`Guided::added`) latches the
     /// trigger with the id of its root (0 without one), unless it is the
-    /// missile's owner while the owner-safe time runs; the others go to the
-    /// server ([`ServerHooks::phantom_event`]).
-    pub(crate) fn phantom_events(&mut self, system: u32, hooks: &mut dyn ServerHooks) {
+    /// missile's owner while the owner-safe time runs; the others are
+    /// returned.
+    fn latch_phantom_events(&mut self, system: u32) -> Vec<PhantomEvent> {
+        let mut unclaimed = Vec::new();
         let events = match self.physics.world_mut(system) {
             Some(w) => w.take_phantom_events(),
-            None => return,
+            None => return unclaimed,
         };
         if events.is_empty() {
-            return;
+            return unclaimed;
         }
         let missiles = self.list(system, TickList::Guided);
         for ev in events {
@@ -335,7 +374,7 @@ impl World {
                     Some(KindData::Guided(g)) if g.phantom == Some(ev.phantom)
                 )
             }) else {
-                hooks.phantom_event(self, system, &ev);
+                unclaimed.push(ev);
                 continue;
             };
             if !ev.entered {
@@ -357,6 +396,7 @@ impl World {
                 g.trigger_obj = id;
             }
         }
+        unclaimed
     }
 
     /// `Guided::on_collision`: a hit on an object with an id that no
