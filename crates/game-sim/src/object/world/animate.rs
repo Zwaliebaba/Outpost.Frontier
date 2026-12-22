@@ -143,10 +143,23 @@ impl World {
             return;
         }
         let playback = self.anim_duration(&path, &name).map(Playback::new);
+        // A gate's script in the mixer as well, as the docking points': an
+        // airlock's leaves are in the ship's way until it moves them.
+        let mixer = if gate && playback.is_some() && root.is_some() {
+            self.anim_script(&path).and_then(|script| {
+                self.animation
+                    .play_script(&self.scene, &script, root, &name, 0, 0)
+            })
+        } else {
+            None
+        };
         if let Some(o) = self.objects.get_mut(h) {
             match &mut o.data {
                 KindData::Ship(s) => s.bay_anim = playback,
-                KindData::Solar(s) => s.gate_anim = playback,
+                KindData::Solar(s) => {
+                    s.gate_anim = playback;
+                    s.gate_mixer = mixer;
+                }
                 _ => {}
             }
         }
@@ -308,20 +321,26 @@ impl World {
         // `AnimDB::Add` on the mixer's playback: its channels move the
         // parts, and Phases D and E the free parts' golems (D182).
         for (id, reverse, start, add) in mixed {
-            self.animation.eval_playback(
-                &self.scene,
-                id,
-                u32::from(reverse),
-                start,
-                1.0,
-                0.0,
-                1.0,
-                1.0,
-                None,
-            );
-            if add {
-                self.ambient_add(h, id);
-            }
+            self.eval_and_add(h, id, reverse, start, add);
+        }
+    }
+
+    /// `EvalPlayback(id, reverse, start, 1, 0, 1, 1, 0)` on the mixer's
+    /// playback `id` of `h` and, with `add`, `AnimDB::Add`.
+    fn eval_and_add(&mut self, h: ObjHandle, id: u32, reverse: bool, start: f32, add: bool) {
+        self.animation.eval_playback(
+            &self.scene,
+            id,
+            u32::from(reverse),
+            start,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            None,
+        );
+        if add {
+            self.ambient_add(h, id);
         }
     }
 
@@ -448,8 +467,14 @@ impl World {
         if let (Some(reverse), Some(p)) = (step.play, s.gate_anim.as_mut()) {
             p.eval(reverse, -2.0);
         }
-        if step.play.is_some() {
+        let mixer = s.gate_mixer;
+        if let Some(reverse) = step.play {
             self.register_playback(h, AnimKind::Gate);
+            // `EvalPlayback(GateAnim, reverse, -2, 1, 0, 1, 1, 0)` and
+            // `AnimDB::Add`.
+            if let Some(id) = mixer {
+                self.eval_and_add(h, id, reverse, -2.0, true);
+            }
         }
         if let Some(code) = step.notify {
             self.events.push(WorldEvent::Gate { solar: id, code });

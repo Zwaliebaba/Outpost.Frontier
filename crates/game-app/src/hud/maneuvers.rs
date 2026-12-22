@@ -907,6 +907,18 @@ pub fn create(reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> {
     Some(Box::new(HudManeuversItem { window: id }))
 }
 
+/// `GetHudManeuvers()->RequestManeuver(id, false)` from outside the bar,
+/// applied with the bar's commands; nothing without the bar.
+pub fn request(ui: &mut Ui, id: i32) {
+    if let Some(bar) = ui
+        .find_by_name(NAME)
+        .and_then(|n| ui.widget_mut::<HudManeuvers>(n))
+    {
+        bar.pending
+            .push(super::maneuver_input::ManeuverCommand::Request(id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use neuron_client::ui::tree::{ACTIVE, VISIBLE};
