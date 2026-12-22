@@ -645,6 +645,44 @@ fn star_sys_asteroids<T>(
     }
 }
 
+/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]):
+/// the rocks of the cubes that filled get their client records, those of
+/// the cubes that went far lose theirs (`Slot15c(true)`, whose collisions
+/// go off at once and whose record `ClientObjDb_Reap` drops at the frame's
+/// end). Nothing the fields' updates do reads these records, so every
+/// field's events are applied before the first field's dynamic asteroids.
+fn field_rocks<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    fields: &mut crate::environment::entry::EntryFields,
+    weapons: &mut WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active_camera().is_none() {
+        return;
+    }
+    let gone = crate::environment::field_rocks::update(
+        &mut fields.fields,
+        app.asteroid_options,
+        app.system,
+        world,
+        &mut link.receiver.objects,
+    );
+    if gone.is_empty() {
+        return;
+    }
+    run_destruction(app, link, world, weapons, |d, cx| {
+        for key in gone {
+            if let Some(h) = cx.objects.get(key).and_then(|o| o.handle) {
+                cx.world.set_collisions(h, false);
+            }
+            d.vanish(key, cx);
+        }
+    });
+}
+
 /// `CliDynamicAsteroidDraw`'s effect part, in `CliAsteroidTickFields`'
 /// draw (`ASTEROIDS` on): with `DYN_ASTEROIDS` on, a camera and a manager
 /// with its slots and a visible rock, each active rock above the visible
@@ -3037,6 +3075,7 @@ where
         star_sys_music(app, world, ship, &music, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
+        field_rocks(app, link, world, fields, &mut weapons);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
@@ -3575,6 +3614,8 @@ pub fn follow_hand_overs<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world:
 /// first update is that frame's):
 /// - the damage lists (`Slot198`'s `destroy_sub_objs`): the groups they
 ///   destroy, and the debris of those that separate;
+/// - the fields' mines that went off (`SendServerExplodeAsteroidMine`),
+///   before the deaths their blasts cause;
 /// - the objects the server kept that the delivery took away
 ///   (`Slot15c(true)`);
 /// - the deaths of objects the server's last reap handed over (O64), then
@@ -3615,10 +3656,14 @@ fn delivered_destruction<T>(
             .and_then(|(_, o)| o.handle);
         app.arm_death_camera(world, &link.receiver.objects, ship);
     }
-    if vanished.is_empty() && deaths.is_empty() {
+    let bursts = std::mem::take(&mut link.receiver.mine_bursts);
+    if vanished.is_empty() && deaths.is_empty() && bursts.is_empty() {
         return;
     }
     run_destruction(app, link, world, weapons, |d, cx| {
+        for (key, offset) in bursts {
+            d.explode_mine(key, offset, cx);
+        }
         for key in vanished {
             d.vanish(key, cx);
         }
@@ -4051,7 +4096,7 @@ fn note_damage_flashes<T>(
 fn frame_hits<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
-    world: &World,
+    world: &mut World,
     weapons: &mut WeaponsFrame<'_>,
     hits: &crate::space_frame::FrameHits,
 ) {
@@ -4063,7 +4108,7 @@ fn frame_hits<T>(
     let data = app.weapon_data.clone();
     let mut rng = link.receiver.objects.rand.clone();
     let mut cx = crate::hit_effects::HitCx {
-        world,
+        world: &*world,
         objects: &link.receiver.objects,
         effects: &mut app.effects,
         db: &data.effects,
@@ -4090,6 +4135,14 @@ fn frame_hits<T>(
         }
     }
     link.receiver.objects.rand = rng;
+    let bursts = std::mem::take(&mut app.hit_effects.rock_bursts);
+    if !bursts.is_empty() {
+        run_destruction(app, link, world, weapons, |d, cx| {
+            for (key, at) in bursts {
+                d.explode_rock(key, at, cx);
+            }
+        });
+    }
 }
 
 /// The HUD's fire commands after the interface update, before the local
@@ -4464,6 +4517,7 @@ mod tests {
                 detail_scale: 1.0,
                 cube_rocks: Vec::new(),
                 cube_mesh: None,
+                rocks: Default::default(),
             }],
             ..crate::environment::entry::EntryFields::default()
         };
@@ -4543,6 +4597,7 @@ mod tests {
             detail_scale: 1.0,
             cube_rocks: Vec::new(),
             cube_mesh: None,
+            rocks: Default::default(),
         };
         let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
         app.effects.band_notes = Some(Vec::new());
