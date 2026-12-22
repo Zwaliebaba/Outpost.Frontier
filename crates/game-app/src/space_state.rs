@@ -957,6 +957,22 @@ pub fn draw_clouds(
     app.effects.cloud_fans = (fans, Some(fog));
 }
 
+/// `DrawScene`'s in-field `DrawExclusionShell`: with the camera in the
+/// field controller's nebula and there in an exclusion zone with a shell,
+/// the shell's model placed for the drain.
+pub fn exclusion_shell(app: &mut SpaceApp, models: &mut dyn crate::space_scene::SceneModels) {
+    let shell = app
+        .fields
+        .controller
+        .filter(|_| app.fields.enclosure != 0)
+        .and_then(|i| app.nebulae.as_ref()?.get(i))
+        .and_then(|n| {
+            let pose = n.shell_pose()?;
+            Some((n.shells.get(&pose.key)?.path.as_slice(), pose))
+        });
+    app.effects.exclusion_shell = app.scene.place_shell(models, shell);
+}
+
 /// A nebula's fog inside it: its colour, from the frame's near distance to
 /// its far distance.
 fn nebula_fog(
