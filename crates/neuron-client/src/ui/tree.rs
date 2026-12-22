@@ -1577,6 +1577,26 @@ impl Ui {
 
     /// Slot 42.
     pub fn property(&mut self, id: NodeId, property: Property<'_>) -> isize {
+        // A busy control hidden, shown or made (in)active from its own call
+        // (a button whose click its window answers by hiding it): the base
+        // control's cases, which change the node alone.
+        if let Some(n) = self.node_mut(id).filter(|n| n.widget.is_none()) {
+            match property {
+                Property::Hidden(true) => {
+                    n.flags &= !(ACTIVE | VISIBLE);
+                    return 1;
+                }
+                Property::Hidden(false) => {
+                    n.flags |= ACTIVE | VISIBLE;
+                    return 1;
+                }
+                Property::Inactive(inactive) => {
+                    n.flags = (n.flags & !ACTIVE) | u8::from(!inactive);
+                    return 1;
+                }
+                _ => {}
+            }
+        }
         if let Property::Other(0x0C, a, _) = property
             && self.node(id).is_some_and(|n| n.widget.is_none())
         {

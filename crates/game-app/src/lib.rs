@@ -7,6 +7,7 @@ pub mod account_keys;
 pub mod account_store;
 pub mod address_book;
 pub mod arch_lod;
+pub mod atmosphere;
 pub mod audio;
 pub mod base;
 pub mod best_path;
@@ -471,7 +472,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let started = std::time::Instant::now();
     let now = || started.elapsed().as_secs_f64();
     let picture = loading_screen::startup_picture_path(taken.width, taken.color_bpp);
-    let mut loading = loading_screen::LoadingScreen::default();
+    let mut loading = loading_screen::LoadingScreen {
+        hold_materials: oracle.is_some(),
+        ..loading_screen::LoadingScreen::default()
+    };
     loading.set_image(&mut engine, b"", picture);
     loading.start_screen(&mut engine, now());
     engine.present_startup_picture(b"", picture, 2);
@@ -1183,6 +1187,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             .scene_record(oracle::environment::clouds_line(at, note));
                     }
                     effects.cloud_notes = Some(Vec::new());
+                }
+            } else if let Some(run) = cx.core.oracle.as_mut()
+                && run.script.room_drawn()
+            {
+                // D1716: the effects pass' particle draws of a room.
+                let at = run.script.frame();
+                for note in &draws {
+                    run.script
+                        .room_record(oracle::environment::particle_draw_line(at, note));
                 }
             }
             // The audio device's failed calls, the first of each (the console

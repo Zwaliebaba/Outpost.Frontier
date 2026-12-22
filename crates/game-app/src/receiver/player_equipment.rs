@@ -101,7 +101,7 @@ impl PlayerState {
     /// first of its archetype when `combinable(arch)`
     /// (`arch_is_combinable`). Returns `add_equipment_item`'s answer (1
     /// folded, 0 appended), which the C++ hands to the Gf ship's
-    /// `MountEquipment` (no Gf ship in the port's bases, D1708).
+    /// `MountEquipment` (the room's ship object does not take it yet, D1725).
     pub fn add_equipment(&mut self, desc: &EquipRecord, combinable: &dyn Fn(u32) -> bool) -> i32 {
         self.equip_generation = self.equip_generation.wrapping_add(1);
         add_item(&mut self.equipment, desc, combinable(desc.arch_id))
