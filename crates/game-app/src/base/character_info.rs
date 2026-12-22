@@ -9,7 +9,9 @@
 //! when the last reference goes. The port loads each file's animations
 //! whole when the database first loads, on the first character motion of
 //! a run, and counts the references; an animation plays from its file's
-//! script by name (D1713).
+//! script by name (D1713). The reference has one database; the port's
+//! bases and its comm keep one each, over the same scripts
+//! ([`neuron_client::engine::Engine::load_animations`] reads a file once).
 
 use std::collections::BTreeMap;
 
