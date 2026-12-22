@@ -4,15 +4,16 @@
 //! the rollover (`MenuUiInitToolTipAndRollover`). Each registers itself, so
 //! this order is the interface registry's and the oracle's tree dumps'.
 //!
-//! Only the windows are made here: the briefing state's other fields, the
-//! chat's channel table and message store come with their screens.
+//! Only the windows are made here: the briefing state's other fields come
+//! with its screens, and the chat's state is the client's
+//! ([`crate::chat::state::Chat`]).
 
 use neuron_client::ui::children::{StaticInit, init_static_control};
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::tree::{ACTIVE, NodeId, Payload, Ui, VISIBLE};
 use neuron_core::math::Vector;
 
-use crate::chat::group_control;
+use crate::chat::{control, group_control, text_input};
 
 /// `kBriefingWindowMesh` (`mission_briefing.cpp`).
 pub const BRIEFING_WINDOW_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\repairblackbox.3db";
@@ -28,9 +29,11 @@ pub struct BootWindows {
     pub rollover: Option<NodeId>,
 }
 
-/// Registers the game's classes these windows need.
+/// Registers the game's classes these windows need, and the chat's others.
 pub fn register(factory: &mut Factory) {
     group_control::register(factory);
+    control::register(factory);
+    text_input::register(factory);
 }
 
 fn hide(ui: &mut Ui, id: NodeId) {

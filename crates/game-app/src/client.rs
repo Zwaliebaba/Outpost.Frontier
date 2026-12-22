@@ -735,6 +735,11 @@ pub struct ClientCore<'a, C: Clock> {
     /// The interface's string tables, for each new receiver
     /// ([`ClientReceiver::catalogs`]).
     text_catalogs: Option<Rc<neuron_core::catalog::TextCatalogs>>,
+    /// The chat's state, shared with the receivers and the chat's windows.
+    pub chat: crate::chat::state::ChatHandle,
+    /// The character last chosen on a server (`PageCharacterSelect::
+    /// CurrentCharacter`): another one starts a new chat.
+    chat_character: Option<Vec<u8>>,
     /// The dropped links' receivers' counts of the messages no handler
     /// takes and of the slots' unported effects, by name, for the oracle's
     /// `unported.jsonl`.
@@ -782,6 +787,12 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
         let text_catalogs = interface.ui().and_then(|ui| ui.catalogs.clone());
+        // `ChatInit`'s state.
+        let chat = Rc::new(RefCell::new(crate::chat::state::Chat::new(
+            text_catalogs.as_deref(),
+        )));
+        // Its command handler (`FChatCommandHandler`).
+        events.borrow_mut().chat = Rc::clone(&chat);
         if let Some(ui) = interface.ui() {
             let given = std::mem::replace(
                 &mut ui.services,
@@ -894,6 +905,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 rand_linked: None,
                 iclient_log: None,
                 text_catalogs,
+                chat,
+                chat_character: None,
                 unported_kept: (
                     std::collections::BTreeMap::new(),
                     std::collections::BTreeMap::new(),
@@ -907,6 +920,78 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// `ChatShowMsgWin(false)` of the menu's multiplayer pages.
+    fn hide_chat_window(&mut self) {
+        if self.multiplayer {
+            self.chat.borrow_mut().show_window(false);
+        }
+    }
+
+    /// Before the interface's update, what the chat reads of the client:
+    /// the clock, the connection, the systems' names and (as `MsgWin::
+    /// Update` does) the affiliation the player lost and got; then the
+    /// calls its windows wait for.
+    fn sync_chat(&mut self, ui: &mut Ui) {
+        {
+            let mut chat = self.chat.borrow_mut();
+            chat.now_ms = neuron_core::num::trunc_to_i32(ui.services.elapsed_time() * 1000.0);
+            chat.connection = self
+                .link
+                .as_ref()
+                .map_or(0, |link| link.receiver.login.connection_id);
+        }
+        if self.multiplayer
+            && crate::chat::window::find(ui).is_some()
+            && let (Some(link), Some(session)) = (self.link.as_ref(), self.session.as_deref_mut())
+        {
+            let vibe = link.receiver.player_vibe();
+            let connection = link.receiver.login.connection_id;
+            let world = session.world();
+            if self.chat.borrow().systems.is_empty() {
+                self.chat.borrow_mut().systems = world
+                    .data()
+                    .universe
+                    .systems
+                    .iter()
+                    .map(|(&id, s)| (id, s.strid_name.cast_unsigned()))
+                    .collect();
+            }
+            let changed = std::mem::take(&mut world.vibes().0.changed_affiliations);
+            if let Some(&lost) = changed.get(&connection) {
+                let now = world.vibes().0.affiliation(vibe, false).1;
+                let catalogs = self.text_catalogs.as_deref();
+                let name = |group: u32| {
+                    (group != u32::MAX).then(|| {
+                        let ids = world.data().reputation.get_name(group);
+                        crate::neuronet::arrival_text::ids_text(catalogs, ids, 0x80)
+                    })
+                };
+                self.chat
+                    .borrow_mut()
+                    .affiliation_changed(name(lost).as_deref(), name(now).as_deref());
+            }
+        }
+        crate::chat::window::sync(ui, &self.chat);
+    }
+
+    /// What the chat's windows submitted, to the server
+    /// (`IChatServer::SubmitChat`).
+    fn send_chat(&mut self) {
+        let messages = std::mem::take(&mut self.chat.borrow_mut().outbox);
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        for message in messages {
+            link.send(ToServer::Common(
+                game_sim::protocol::CommonMessage::ChatMsg(game_sim::protocol::common::ChatMsg {
+                    data: message.data,
+                    target_id: message.target,
+                    field_04: 0,
+                }),
+            ));
+        }
+    }
+
     /// The bar's panel maker over [`Self::panel_inputs`], once
     /// `NnSystemInit` made the bar, and `NnSystemInit`'s
     /// `KnowledgeMapCreate` and `InfocardMapCreate` (the two maps read
@@ -915,9 +1000,10 @@ impl<C: Clock> ClientCore<'_, C> {
         crate::neuronet::main_button::set_panel_maker(
             ui,
             self.nn_main_button,
-            Box::new(crate::neuronet::SharedPanelMaker(Rc::clone(
-                &self.panel_inputs,
-            ))),
+            Box::new(crate::neuronet::SharedPanelMaker(
+                Rc::clone(&self.panel_inputs),
+                Rc::clone(&self.chat),
+            )),
         );
         let world = self.session.as_deref().map(|s| s.world_ref());
         let source = world.and_then(|w| w.data_source());
@@ -1414,6 +1500,10 @@ impl<C: Clock> ClientCore<'_, C> {
         if self.intro_mode_request != 0 {
             return;
         }
+        // `ChatResetForDisconnect`.
+        if self.multiplayer {
+            self.chat.borrow_mut().reset();
+        }
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
@@ -1442,6 +1532,7 @@ impl<C: Clock> ClientCore<'_, C> {
         self.server_count += 1;
         let mut receiver = ClientReceiver::new(false);
         receiver.catalogs.clone_from(&self.text_catalogs);
+        receiver.chat = Rc::clone(&self.chat);
         // `InitGameflowData`'s `BuildClientLocationMaps` (gameflow.cpp:504
         // `GF::PreInit`, gameflow.cpp:670), which the reference runs once at
         // start-up over the shared game data. The client's data is the
@@ -1485,6 +1576,7 @@ impl<C: Clock> ClientCore<'_, C> {
             let mut receiver = ClientReceiver::new(false);
             receiver.single_player = false;
             receiver.catalogs.clone_from(&self.text_catalogs);
+            receiver.chat = Rc::clone(&self.chat);
             self.location
                 .build_maps(&data.bases, &data.goods, &mut receiver.location);
             let (end, _) = neuron_core::net::transport::loopback();
@@ -1546,6 +1638,7 @@ impl<C: Clock> ClientCore<'_, C> {
         let mut receiver = ClientReceiver::new(false);
         receiver.single_player = false;
         receiver.catalogs.clone_from(&self.text_catalogs);
+        receiver.chat = Rc::clone(&self.chat);
         self.location
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take();
@@ -1632,6 +1725,10 @@ impl<C: Clock> ClientCore<'_, C> {
         else {
             return;
         };
+        // `ChatResetForConnect` after the login.
+        if kind == WaitKind::Login {
+            self.chat.borrow_mut().reset();
+        }
         match kind {
             WaitKind::Connect => {
                 if let ClientEnd::Remote(end) = &link.transport
@@ -1718,9 +1815,9 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// `MenuNavStartSinglePlayer`: single player, the connection and the
-    /// login, the login manager reset, then the character list. The chat
-    /// window and the new game's factions (`ReloadFactions`) have no state
-    /// yet.
+    /// login, the login manager reset, then the character list; the chat's
+    /// window goes. The new game's factions (`ReloadFactions`) have no
+    /// state yet.
     fn start_single_player(&mut self, nav: &mut MenuNav) -> bool {
         nav.flag_22d = false;
         self.restart_single()
@@ -1826,6 +1923,7 @@ impl<C: Clock> ClientCore<'_, C> {
     /// [`Self::start_single_player`] without the menu's flag.
     fn restart_single(&mut self) -> bool {
         self.multiplayer = false;
+        self.chat.borrow_mut().destroy_window();
         if !self.connect_to_server() || !self.login_to_server() {
             return false;
         }
@@ -3579,6 +3677,8 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         enter_load_game_page(ui, page, roster).then_some(page)
     }
     fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        self.chat_character = None;
+        self.hide_chat_window();
         let list = Rc::clone(self.servers.as_ref()?);
         let page = *self
             .server_page
@@ -3590,6 +3690,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.current_server = None;
         self.remote_answer = None;
         self.multiplayer = true;
+        self.chat.borrow_mut().create_window();
     }
     fn restart_single_player(&mut self) -> bool {
         self.shutdown_server_connection();
@@ -3619,6 +3720,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.remote_answer.take()
     }
     fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        self.hide_chat_window();
         let info = self.current_server.as_ref()?.1.info.clone();
         let page = *self
             .character_page
@@ -3644,6 +3746,11 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         let record = records.and_then(|r| r.iter().find(|r| r.character_id == id).cloned());
         let found = record.is_some();
         if found {
+            // `ChatResetForConnect` for another character than the last.
+            if self.chat_character.as_deref() != Some(id) {
+                self.chat.borrow_mut().reset();
+                self.chat_character = Some(id.to_vec());
+            }
             login::send_select_character(link, id);
             self.remote_selection = record;
             self.begin_wait(ui, WaitKind::Select);
@@ -3750,6 +3857,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.account.as_ref().is_some_and(|a| a.borrow().valid())
     }
     fn enter_account(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        self.hide_chat_window();
         let account = Rc::clone(self.account.as_ref()?);
         let page = *self
             .account_page
@@ -5430,6 +5538,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let Some(ui) = self.interface.ui() else {
             return;
         };
+        self.core.sync_chat(ui);
         self.core.sync_bar(ui);
         self.refresh_scan_notice();
         let Some(ui) = self.interface.ui() else {
@@ -5444,6 +5553,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let mut parts = self.core.request_parts();
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         apply_sound_pauses(self);
+        self.core.send_chat();
         // A window's `SetClientQuitRequested(true)` (the forced mission
         // log's main menu), served in the update or the dispatch before it.
         if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
@@ -6416,6 +6526,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
         let mut app = launched_app(surface, system);
+        if cx.core.multiplayer {
+            cx.core.chat.borrow_mut().show_window(true);
+        }
         if let Some(session) = cx.core.session.as_deref_mut()
             && session.single_player()
         {
@@ -7911,6 +8024,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
                 });
             }
             self.state.base_entered = true;
+            if cx.core.multiplayer && !cx.core.quit_requested {
+                cx.core.chat.borrow_mut().show_window(true);
+            }
         }
         if !cx.core.quit_requested && self.state.base_entered {
             let skip = cx.core.clock.skip_local_server_tick(!cx.core.multiplayer);

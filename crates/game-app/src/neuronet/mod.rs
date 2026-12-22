@@ -20,6 +20,9 @@ use neuron_client::ui::tree::{NodeId, Ui};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::chat::control;
+use crate::chat::state::ChatHandle;
+
 pub mod arrival_text;
 pub mod cargo_bar;
 pub mod commodity_by_base;
@@ -107,9 +110,9 @@ pub struct PanelInputs {
 
 /// The bar's [`main_button::PanelMaker`] over shared [`PanelInputs`], which
 /// the owner keeps current: the navigation map, the own inventory, the
-/// mission log, the player information and the help window; no chat or
-/// group window (multiplayer, P6).
-pub struct SharedPanelMaker(pub Rc<RefCell<PanelInputs>>);
+/// mission log, the player information, the help window and, over the chat,
+/// the chat panel. (The group's window is there from the start.)
+pub struct SharedPanelMaker(pub Rc<RefCell<PanelInputs>>, pub ChatHandle);
 
 impl main_button::PanelMaker for SharedPanelMaker {
     fn make(&mut self, ui: &mut Ui, panel_id: i32, button: NodeId) -> Option<NodeId> {
@@ -126,6 +129,7 @@ impl main_button::PanelMaker for SharedPanelMaker {
             }
             0x65 => player_info::make(ui, button, inputs.player_info),
             0x6a => help::make(ui, button, inputs.help),
+            control::PANEL_ID => control::make(ui, button, &self.1),
             _ => None,
         }
     }

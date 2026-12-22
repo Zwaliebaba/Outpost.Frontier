@@ -42,7 +42,7 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
@@ -518,6 +518,9 @@ pub struct ClientReceiver {
     /// The string tables `FmtStrSprintf` reads (slot 66's display name);
     /// the client hands over its interface's.
     pub catalogs: Option<std::rc::Rc<neuron_core::catalog::TextCatalogs>>,
+    /// The client's chat, which the player list, the players' updates and
+    /// the messages go to.
+    pub chat: crate::chat::state::ChatHandle,
     /// The names `FmtStrSprintf`'s name escapes read (`fmt_name_ids`),
     /// built from the session's game data at first use.
     fmt_names: Option<std::rc::Rc<crate::client_services::FmtNameTable>>,
@@ -555,6 +558,7 @@ impl ClientReceiver {
             declined: Vec::new(),
             remote_fires: Vec::new(),
             munitions_created: Vec::new(),
+            chat: crate::chat::state::ChatHandle::default(),
             fuse_messages: Vec::new(),
             damage_messages: Vec::new(),
             outbox: Vec::new(),
@@ -621,6 +625,7 @@ impl ClientReceiver {
                 }
                 ServerMessage::LoadHint(m) => self.load_hint(c, &m),
                 ServerMessage::SetDirective(m) => self.set_directive(world, c, &m),
+                ServerMessage::PlayerList(m) => self.player_list(c, &m),
                 ServerMessage::MiscObjUpdate(m) => self.misc_obj_update(world, c, &m),
                 ServerMessage::SetMusic(m) => self.set_music(c, m),
                 ServerMessage::PlaySoundEffect(m) => self.play_sound_effect(c, m.value),
@@ -715,6 +720,7 @@ impl ClientReceiver {
                 CommonMessage::PopUpDialog(m) => self.pop_up_dialog(c, &m),
                 CommonMessage::TractorObjects(m) => self.tractor_objects(world, c, &m),
                 CommonMessage::JettisonCargo(m) => self.jettison_cargo(world, c, &m),
+                CommonMessage::ChatMsg(m) => self.chat_message(&m),
                 m => self.unported_message(m.name()),
             },
         }
@@ -1233,7 +1239,7 @@ impl ClientReceiver {
 
     /// `GetPlayerSpawnSystemId`: the selected character's vibe from the
     /// select answer (`NotifyCharacterSelectComplete`), -1 before one.
-    fn player_vibe(&self) -> i32 {
+    pub(crate) fn player_vibe(&self) -> i32 {
         #[allow(clippy::cast_possible_wrap)]
         self.login
             .char_select
@@ -1352,6 +1358,55 @@ impl ClientReceiver {
         }
     }
 
+    /// `PLAYERLIST`: a player there or come (slot 110), a player gone
+    /// (111), or the start of a new list (112, which the reference's client
+    /// answers with nothing). `G_PlayerListNames`, which the reference also
+    /// fills, is read by nothing.
+    fn player_list(&mut self, client_id: u32, m: &game_sim::protocol::to_client::PlayerList) {
+        let end = m.name.iter().position(|&u| u == 0);
+        let name = &m.name[..end.unwrap_or(m.name.len())];
+        match m.kind {
+            0 => self.call(112, "SendServerPlayerListClear", |a| {
+                a.uint("ClientId", client_id);
+            }),
+            1 => {
+                self.call(110, "SendServerPlayerListAdd", |a| {
+                    a.uint("ClientId", client_id)
+                        .wstr("Name", name)
+                        .uint("PlayerId", m.player_id)
+                        .bool("bAlreadyPresent", m.field_2c != 0);
+                });
+                self.chat
+                    .borrow_mut()
+                    .player_joined(name, m.player_id, m.field_2c == 0);
+            }
+            2 => {
+                self.call(111, "SendServerPlayerListRemove", |a| {
+                    a.uint("ClientId", client_id).uint("PlayerId", m.player_id);
+                });
+                self.chat.borrow_mut().player_left(m.player_id, true);
+            }
+            _ => {}
+        }
+    }
+
+    /// `IChatClient::SendCommonChatMsg`: `ChatDispatchIncoming`, a text for
+    /// the message windows. The group's own messages are the group window's,
+    /// which does not take them yet.
+    fn chat_message(&mut self, m: &game_sim::protocol::common::ChatMsg) {
+        self.call(0, "IChatClient::SendCommonChatMsg", |a| {
+            a.uint("TargetId", 1)
+                .uint("SenderId", m.field_04)
+                .uint("Size", u32::try_from(m.data.len()).unwrap_or(u32::MAX))
+                .bytes("Data", &m.data);
+        });
+        if m.field_04 == crate::chat::state::GROUP_CONTROL {
+            self.unported_effect("IChatClient::SendCommonChatMsg");
+            return;
+        }
+        self.chat.borrow_mut().receive(&m.data);
+    }
+
     /// `MISCOBJUPDATE`'s slots in the receiver's order
     /// (`rpc_server_channel_receive.cpp`, case 0x54): affiliation (116),
     /// player or object group (118, 113), mission (114), message of the day
@@ -1373,7 +1428,9 @@ impl ClientReceiver {
                         .uint("PlayerId", m.field_24)
                         .uint("GroupId", m.field_34);
                 });
-                self.unported_effect("SendServerMiscObjUpdatePlayerGroup");
+                self.chat
+                    .borrow_mut()
+                    .set_player_group(m.field_24, m.field_34);
             } else {
                 self.call(113, "SendServerMiscObjUpdateObjectGroup", |a| {
                     a.uint("ClientId", c)
@@ -1414,8 +1471,7 @@ impl ClientReceiver {
                     .uint("PlayerId", m.field_24)
                     .int("Rank", i32::from(m.field_2c));
             });
-            // The player's own rank is its vibe's too; the chat's player
-            // list is not ported (P6.1).
+            // The player's own rank is its vibe's too.
             if c == m.field_24
                 && let Some(world) = world
             {
@@ -1425,7 +1481,9 @@ impl ClientReceiver {
                     .0
                     .set_rank(vibe, i32::from(m.field_2c).cast_unsigned());
             }
-            self.unported_effect("SendServerMiscObjUpdateRank");
+            self.chat
+                .borrow_mut()
+                .set_player_rank(m.field_24, u32::from(m.field_2c));
         }
         if f & 0x80 != 0 {
             self.call(119, "SendServerMiscObjUpdateSystem", |a| {
@@ -1433,7 +1491,9 @@ impl ClientReceiver {
                     .uint("PlayerId", m.field_24)
                     .uint("SystemId", m.field_30);
             });
-            self.unported_effect("SendServerMiscObjUpdateSystem");
+            self.chat
+                .borrow_mut()
+                .set_player_system(m.field_24, m.field_30);
         }
         if f & 0x100 != 0 {
             self.call(120, "SendServerMiscObjUpdateFormation", |a| {

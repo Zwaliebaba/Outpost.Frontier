@@ -395,7 +395,10 @@ fn sheet_with(
     main_button::set_panel_maker(
         ui,
         bar,
-        Box::new(SharedPanelMaker(Rc::new(RefCell::new(inputs)))),
+        Box::new(SharedPanelMaker(
+            Rc::new(RefCell::new(inputs)),
+            Rc::default(),
+        )),
     );
     // `command USER_PLAYER_STATS`: the bar slides the button to the panel's
     // origin, grows the background and makes the window at the end.

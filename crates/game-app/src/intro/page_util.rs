@@ -82,7 +82,7 @@ pub(super) fn count(n: usize) -> f32 {
 }
 
 /// `DeviceTRC::create_image` of each file.
-pub(super) fn load_images(ui: &mut Ui, files: &[&[u8]]) -> Vec<Rc<RichImage>> {
+pub(crate) fn load_images(ui: &mut Ui, files: &[&[u8]]) -> Vec<Rc<RichImage>> {
     let Some(fonts) = ui.fonts.take() else {
         return Vec::new();
     };
