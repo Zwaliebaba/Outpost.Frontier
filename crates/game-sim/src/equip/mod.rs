@@ -929,10 +929,15 @@ impl EquipManager {
             })
     }
 
-    /// `InstToSubObjID`: the attached item whose root instance is
-    /// `instance`, 0 for none.
+    /// `InstToSubObjID`: the first attached item whose root instance is
+    /// `instance` or an ancestor of it (`IsInstOnEquip`: `is_descendant`
+    /// of the root and the instance), 0 for none.
     #[must_use]
-    pub fn inst_to_sub_obj_id(&self, instance: Option<InstanceId>) -> SubObjId {
+    pub fn inst_to_sub_obj_id(
+        &self,
+        instance: Option<InstanceId>,
+        is_descendant: &dyn Fn(InstanceId, InstanceId) -> bool,
+    ) -> SubObjId {
         let Some(instance) = instance else {
             return 0;
         };
@@ -942,7 +947,7 @@ impl EquipManager {
                     .as_ref()
                     .and_then(|a| a.attachment)
                     .and_then(|a| a.root_instance())
-                    == Some(instance)
+                    .is_some_and(|root| is_descendant(root, instance))
             {
                 return e.id;
             }

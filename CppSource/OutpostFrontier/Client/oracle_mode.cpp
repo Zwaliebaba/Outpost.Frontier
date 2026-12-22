@@ -168,6 +168,7 @@
 #include "render/IRenderPipeline.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -542,27 +543,87 @@ namespace
 
     // ---- screenshots --------------------------------------------------------------------
 
-    // PrintScreen through the pipeline's IRPTexture face, as TakeClientScreenShot does; the
-    // ".bmp" extension selects D3DX's BMP writer (D3DX 8.1 returns D3DXERR_INVALIDDATA for
-    // PNG), as TakeClientScreenShot writes BMP. Returns the file name, empty on failure.
+    void PutLittleEndian(std::vector<unsigned char>& Out, unsigned long Value, int Bytes)
+    {
+        for (int Index = 0; Index < Bytes; ++Index)
+            Out.push_back(static_cast<unsigned char>((Value >> (Index * 8)) & 0xFF));
+    }
+
+    // The last finished frame, from the back buffer (D2047): in a window the renderer presents
+    // with a copying swap effect, which leaves the back buffer as it was drawn, while the front
+    // buffer is the screen and shows a frame 2 to 3 presents older. IRenderPipeline::LockBuffer
+    // reads it when the engine INI's [RenderPipeline] sets LOCKABLE_BACKBUFFER, as the oracle
+    // job's run folder does (the shipped INI does not). Written as a 24-bit bottom-up BMP, as
+    // D3DX writes PrintScreen's. False when the buffer cannot be read.
+    bool WriteBackBuffer(IRenderPipeline* Pipe, std::string const& Path)
+    {
+        unsigned long Desc[5] = {0, 0, 0, 0, 0}; // width, height, pitch, bits, pfenum
+        if (Pipe->LockBuffer(Desc) < 0)
+            return false;
+        unsigned long const Width = Desc[0];
+        unsigned long const Height = Desc[1];
+        unsigned long const Pitch = Desc[2];
+        unsigned char const* const Bits =
+            reinterpret_cast<unsigned char const*>(static_cast<uintptr_t>(Desc[3]));
+        // pfenum 7 and 8: the two 32-bit formats, blue first.
+        bool const bReadable = (Desc[4] == 7 || Desc[4] == 8) && Bits != nullptr && Width != 0 &&
+                               Height != 0 && Pitch >= Width * 4;
+        std::vector<unsigned char> Bmp;
+        if (bReadable)
+        {
+            unsigned long const Row = (Width * 3 + 3) & ~3ul;
+            Bmp.reserve(54 + Row * Height);
+            Bmp.push_back('B');
+            Bmp.push_back('M');
+            PutLittleEndian(Bmp, 54 + Row * Height, 4);
+            PutLittleEndian(Bmp, 0, 4);
+            PutLittleEndian(Bmp, 54, 4);
+            PutLittleEndian(Bmp, 40, 4);
+            PutLittleEndian(Bmp, Width, 4);
+            PutLittleEndian(Bmp, Height, 4);
+            PutLittleEndian(Bmp, 1, 2);
+            PutLittleEndian(Bmp, 24, 2);
+            PutLittleEndian(Bmp, 0, 4);
+            PutLittleEndian(Bmp, Row * Height, 4);
+            for (int Index = 0; Index < 4; ++Index)
+                PutLittleEndian(Bmp, 0, 4);
+            for (unsigned long Y = Height; Y-- > 0;)
+            {
+                unsigned char const* const Source = Bits + static_cast<size_t>(Y) * Pitch;
+                for (unsigned long X = 0; X < Width; ++X)
+                    Bmp.insert(Bmp.end(), Source + X * 4, Source + X * 4 + 3);
+                for (unsigned long Pad = Width * 3; Pad < Row; ++Pad)
+                    Bmp.push_back(0);
+            }
+        }
+        Pipe->UnlockBuffer();
+        if (!bReadable)
+            return false;
+        FILE* const File = fopen(Path.c_str(), "wb");
+        if (File == nullptr)
+            return false;
+        bool const bWritten = fwrite(&Bmp[0], 1, Bmp.size(), File) == Bmp.size();
+        return fclose(File) == 0 && bWritten;
+    }
+
+    // The shot of the last finished frame. Returns the file name; empty on failure, with a
+    // `shotfailed` record in the session: never PrintScreen's older frame in its place, since
+    // the comparisons would not know which of the two they read.
     std::string TakeShot(std::string const& Label)
     {
         G.ShotCount += 1;
         char Name[96];
         sprintf(Name, "shot_%04u_%s.bmp", G.ShotCount, SanitizeLabel(Label).c_str());
-        std::string const Path = G.OutDir + "\\" + Name;
-
         IRenderPipeline* const Pipe = NeuronRuntime::Pipeline;
-        if (Pipe == nullptr)
-            return std::string();
-        IRPTexture* Texture = nullptr;
-        GENRESULT Result = GR_GENERIC;
-        if (Pipe->QueryInterface(Iids::RPTexture, reinterpret_cast<void**>(&Texture)) == GR_OK &&
-            Texture != nullptr)
-            Result = Texture->PrintScreen(nullptr, Path.c_str());
-        if (Texture != nullptr)
-            Texture->Release();
-        return Result == GR_OK ? std::string(Name) : std::string();
+        if (Pipe != nullptr && WriteBackBuffer(Pipe, G.OutDir + "\\" + Name))
+            return std::string(Name);
+        FOracleJson J;
+        Head(J, "shotfailed");
+        J.Str("shot", Name);
+        J.Str("why", "the back buffer could not be read or written; does the engine INI's "
+                     "[RenderPipeline] set LOCKABLE_BACKBUFFER = true?");
+        Session(J);
+        return std::string();
     }
 
     // A tree dump's interface state that its nodes do not carry (D2034): the software cursor,
@@ -2795,8 +2856,9 @@ namespace
     // (alpha, red, green, blue), the positions' bounds and the three blend states.
     void __cdecl OracleParticleDraw(FParticleFxOracleDraw const* D)
     {
-        // A space scene's draws only (OracleSceneBegin this frame), as the port drains them.
-        if (!G.bActive || G.SceneFrame != G.Frame)
+        // The draws of a space scene (OracleSceneBegin this frame) or, without one, of a room
+        // (OracleRoomBegin this frame, D1716: the effects pass), as the port drains them.
+        if (!G.bActive || (G.SceneFrame != G.Frame && G.RoomFrame != G.Frame))
             return;
         FOracleJson J;
         J.Uint("frame", OracleFrameNumber());
@@ -2815,10 +2877,13 @@ namespace
         for (unsigned Index = 0; Index < 3; ++Index)
             J.Int(nullptr, D->States[Index]);
         J.EndArray();
-        OracleSceneRecord(J.Finish());
+        if (G.SceneFrame == G.Frame)
+            OracleSceneRecord(J.Finish());
+        else
+            OracleRoomRecord(J.Finish());
     }
 
-    // The hook is set once particlefx.dll is loaded, at the first space scene after it. Its
+    // The hook is set once particlefx.dll is loaded, at the first space scene or room after it. Its
     // draws read the context's vertices and three render states, nothing else.
     void OracleInstallParticleDrawHook()
     {
@@ -2857,6 +2922,7 @@ void OracleRoomBegin()
 {
     if (!G.bActive)
         return;
+    OracleInstallParticleDrawHook();
     G.RoomRecords.clear();
     G.RoomFrame = G.Frame;
 }

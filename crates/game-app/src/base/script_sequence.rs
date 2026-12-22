@@ -36,16 +36,17 @@ use neuron_core::hash::{c_str, eq_ignore_case};
 use neuron_core::num::trunc_to_i32;
 use neuron_core::rng::CrtRand;
 
+use super::body_calls::SharedBodies;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
 };
 use super::room_camera::CameraDone;
 use super::room_data::{RoomData, petal_category};
-use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
+use super::room_runtime::{CharacterFind, LoadoutInputs, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
-    Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptLight, ScriptPsys, ScriptSound, SharedComponent, SharedDeforms, SharedPool,
-    SharedSoundEvents, SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
+    Component, ComponentKind, Compound, Controls, Deformable, Frame, ScriptArch, ScriptLight,
+    ScriptPsys, ScriptSound, SharedComponent, SharedPool, SharedSoundEvents, SharedSounds,
+    SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -219,7 +220,7 @@ fn resolve_character(
     room: Option<u32>,
     characters: &SharedSequenceCharacters,
     leftovers: &SharedLeftovers,
-    deforms: &SharedDeforms,
+    bodies: &SharedBodies,
     bind_mode: i32,
     keep_own: bool,
     template: &[u8],
@@ -235,13 +236,12 @@ fn resolve_character(
             ch.layer = 0;
             ch.render_mode = 0;
         }
-        let mark = deforms.borrow().len();
         let trace_mark = crate::oracle::trace::mark();
         if let Some(id) = c.borrow_mut().take_over_for_script(keep_own) {
+            bodies.retire(id);
             leftovers.borrow_mut().doomed.push(Doomed {
                 id,
                 character: c.clone(),
-                mark,
                 trace_mark,
             });
         }
@@ -482,6 +482,9 @@ pub struct ScriptCx<'a> {
     pub engine: Option<&'a mut dyn InstanceEngine>,
     /// The C runtime's `rand`, when the caller has it.
     pub rand: Option<&'a mut CrtRand>,
+    /// The light archetypes' client companions, for the running lights of
+    /// the scripts' ships; `None` makes none.
+    pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
 }
 
 /// The rooms' data by id (`GetRoomRuntimeRoomData`).
@@ -661,15 +664,14 @@ pub struct SpawnNote {
 /// reference destroys inside the take, before the character is taken:
 /// its DEFORMABLE's `Stop` resets the character (`ResetScriptState`)
 /// and stops its motions first. The manager destroys it after the step,
-/// so it puts those effects back in that order: the stops at `mark` in
-/// the deform queue, its `gfseq` stop record at `trace_mark` in the
-/// oracle's trace, and the take's state over the reset's.
+/// so the take stops those motions itself ([`super::body_calls::BodyCalls::retire`]), and the
+/// late teardown puts its other effects back in that order: its `gfseq`
+/// stop record at `trace_mark` in the oracle's trace, and the take's state
+/// over the reset's.
 #[derive(Debug)]
 pub struct Doomed {
     pub id: SequenceId,
     pub character: SharedCharacter,
-    /// The deform queue's length at the take.
-    pub mark: usize,
     /// The oracle trace's place at the take (`trace::mark`).
     pub trace_mark: u64,
 }
@@ -684,11 +686,14 @@ pub type SharedCreated = Rc<RefCell<BTreeMap<SequenceId, Vec<SharedComponent>>>>
 /// What a script's spawn reads besides its engine.
 /// What the scripts did to their rooms' objects, for the host: the props
 /// they gave to the rooms (`RoomControlAddProp`) and the writes to room
-/// objects (a referenced prop's, the Gf ship's, a given prop's), in order.
+/// objects (a referenced prop's, the Gf ship's, a given prop's), in order,
+/// and the material entries of the props deleted with their scripts
+/// (`~FRoomObject`), to be released.
 #[derive(Debug, Default)]
 pub struct RoomChanges {
     pub props: Vec<(u32, RuntimeProp)>,
     pub writes: Vec<super::scene_components::RoomObjectWrite>,
+    pub released: Vec<neuron_client::engine::MaterialEntry>,
 }
 
 /// The changes, shared by the scripts and the host.
@@ -703,7 +708,9 @@ struct SpawnCx<'b, 'a> {
     sounds: &'b SharedSounds,
     characters: &'b SharedSequenceCharacters,
     leftovers: &'b SharedLeftovers,
-    deforms: &'b SharedDeforms,
+    bodies: &'b SharedBodies,
+    /// The sequence the script belongs to.
+    sequence: SequenceId,
     room_props: &'b SharedRoomProps,
     psys: &'b super::scene_components::SharedPsys,
 }
@@ -1093,6 +1100,7 @@ impl GfScript {
         engine: Option<&mut SceneProgram>,
         pool: &SharedPool,
         sounds: &SharedSounds,
+        room_props: &SharedRoomProps,
     ) {
         if self.torn_down {
             return;
@@ -1104,6 +1112,13 @@ impl GfScript {
             let Some(object) = object else {
                 continue;
             };
+            // `SetScene(0)`: the character, or the prop a compound made,
+            // is lit by its room's ambient again.
+            match &object.borrow().kind {
+                ComponentKind::Deformable(d) => d.character.borrow_mut().ambient_source = None,
+                ComponentKind::Compound(k) => k.clear_scene(),
+                _ => {}
+            }
             object.borrow_mut().stop(&mut pool.borrow_mut());
             // `~FSceneScriptSound`: a background sound releases the source
             // it bound at the spawn.
@@ -1116,13 +1131,20 @@ impl GfScript {
         }
         // `ClearProps`: each prop deleted with its instance, unless the prop
         // is detached (`~FObjectProp`: joined to another object, whose
-        // instance tree it now belongs to); its material entries stay
-        // counted (D1708).
+        // instance tree it now belongs to), and its material entries
+        // released (`~FRoomObject`), by the host after the step.
         let detached = self.detached_instances();
-        for prop in self.props.drain(..) {
+        for mut prop in self.props.drain(..) {
+            room_props
+                .borrow_mut()
+                .released
+                .extend(prop.entries.drain(..).flatten());
             if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance())
                 && !detached.contains(&instance)
             {
+                for model in prop.loadout.instances.drain(..).flatten() {
+                    scene.destroy_instance(model);
+                }
                 scene.destroy_instance(instance);
             }
         }
@@ -1243,7 +1265,7 @@ impl GfScript {
                         sc.room,
                         sc.characters,
                         sc.leftovers,
-                        sc.deforms,
+                        sc.bodies,
                         self.bind_mode,
                         self.field_55,
                         snap.template_name.unwrap_or_default(),
@@ -1286,8 +1308,8 @@ impl GfScript {
                             name.clone(),
                             self.field_55,
                             self.scene.clone(),
-                            sc.deforms.clone(),
-                            (sc.room, &file),
+                            sc.bodies.clone(),
+                            (Some(sc.sequence), sc.room, &file),
                         );
                         if actor.as_deref() == Some(b"player") {
                             let frame = deformable
@@ -1391,6 +1413,26 @@ impl GfScript {
                                 sc.cx.engine.as_deref_mut(),
                                 sc.cx.reports,
                             )
+                        });
+                        let loadout = user(b"loadout").unwrap_or_default();
+                        let prop = prop.map(|mut p| {
+                            if let Some(game) = sc.cx.game {
+                                p.load_loadout(
+                                    loadout,
+                                    &Frame {
+                                        pos: snap.pos,
+                                        orient: snap.orient,
+                                    },
+                                    game,
+                                    sc.cx.engine.as_deref_mut(),
+                                    LoadoutInputs {
+                                        light_archs: sc.cx.light_archs,
+                                        rand: sc.cx.rand.as_deref_mut(),
+                                    },
+                                    sc.cx.reports,
+                                );
+                            }
+                            p
                         });
                         // The compound's object: its light group, sort group
                         // and render type (`SceneScriptGetRenderType`, bit 1
@@ -1967,8 +2009,8 @@ pub struct ScriptSequence {
     pub characters: SharedSequenceCharacters,
     /// The manager's leftovers.
     leftovers: SharedLeftovers,
-    /// The manager's deformable commands.
-    deforms: SharedDeforms,
+    /// The manager's body calls.
+    bodies: SharedBodies,
     /// The manager's props for the rooms.
     room_props: SharedRoomProps,
     psys: super::scene_components::SharedPsys,
@@ -1987,7 +2029,7 @@ impl ScriptSequence {
             sounds: SharedSounds::default(),
             characters: SharedSequenceCharacters::default(),
             leftovers: SharedLeftovers::default(),
-            deforms: SharedDeforms::default(),
+            bodies: SharedBodies::default(),
             room_props: SharedRoomProps::default(),
             psys: super::scene_components::SharedPsys::default(),
             id,
@@ -2180,7 +2222,8 @@ impl ScriptSequence {
                 sounds: &self.sounds,
                 characters: &self.characters,
                 leftovers: &self.leftovers,
-                deforms: &self.deforms,
+                bodies: &self.bodies,
+                sequence: self.id,
                 room_props: &self.room_props,
                 psys: &self.psys,
             };
@@ -2422,11 +2465,12 @@ impl ScriptSequence {
         while self.skip && !done {
             let pool = self.pool.clone();
             let sounds = self.sounds.clone();
+            let room_props = self.room_props.clone();
             let (script, engine) = self.current_parts();
             script.paused = true;
             let mut engine = engine;
             script.update(engine.as_deref_mut(), 0, cx.host);
-            script.teardown(engine, &pool, &sounds);
+            script.teardown(engine, &pool, &sounds, &room_props);
             self.created.borrow_mut().remove(&self.id);
             self.current = self.next_entry_index();
             if self.current >= self.count() {
@@ -2443,12 +2487,13 @@ impl ScriptSequence {
         if !done {
             let pool = self.pool.clone();
             let sounds = self.sounds.clone();
+            let room_props = self.room_props.clone();
             let (script, engine) = self.current_parts();
             let mut engine = engine;
             if !script.update(engine.as_deref_mut(), ms, cx.host) {
                 return !self.active;
             }
-            script.teardown(engine, &pool, &sounds);
+            script.teardown(engine, &pool, &sounds, &room_props);
             self.created.borrow_mut().remove(&self.id);
             let next = self.next_entry_index();
             self.current = next;
@@ -2483,25 +2528,8 @@ impl ScriptSequence {
         {
             let mut c = save.character.borrow_mut();
             if let Some(body) = c.lod.body {
-                let mut deforms = self.deforms.borrow_mut();
-                deforms.push(DeformCommand {
-                    body,
-                    pos: Some(save.frame.pos),
-                    orient: Some(save.frame.orient),
-                    height: None,
-                    motion: None,
-                    source: None,
-                });
-                deforms.push(DeformCommand {
-                    body,
-                    pos: None,
-                    orient: None,
-                    height: Some(save.height),
-                    motion: None,
-                    source: Some(Rc::new(super::scene_components::PoseSource::Restore {
-                        pos: save.frame.pos,
-                    })),
-                });
+                self.bodies
+                    .restore(body, save.frame.pos, save.frame.orient, save.height);
             }
             c.height = save.height;
         }
@@ -2550,7 +2578,12 @@ impl ScriptSequence {
         }
         for entry in &mut self.entries {
             if let Some(script) = entry.script.as_mut() {
-                script.teardown(entry.engine.as_mut(), &self.pool, &self.sounds);
+                script.teardown(
+                    entry.engine.as_mut(),
+                    &self.pool,
+                    &self.sounds,
+                    &self.room_props,
+                );
             }
         }
         self.created.borrow_mut().remove(&self.id);
@@ -2576,7 +2609,7 @@ impl ScriptSequence {
 
 /// A sequence's handle in the manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SequenceId(u32);
+pub struct SequenceId(pub(super) u32);
 
 /// The script manager (`FGfScriptManager`): its sequences in order.
 #[derive(Default)]
@@ -2590,15 +2623,35 @@ pub struct ScriptManager {
     pub sounds: SharedSounds,
     /// The scripts' leftovers.
     leftovers: SharedLeftovers,
-    /// The scripts' deformable commands, for the host.
-    pub deforms: SharedDeforms,
+    /// The scripts' calls on their characters' bodies.
+    pub bodies: SharedBodies,
     /// The props the scripts gave to their rooms, for the host.
     pub room_props: SharedRoomProps,
     /// The scripts' particle systems' commands, for the client.
     pub psys: super::scene_components::SharedPsys,
+    /// The particle systems of the room being drawn, by serial and in
+    /// `RoomControlDraw`'s order, for the client.
+    pub psys_draws: Vec<u32>,
 }
 
 impl ScriptManager {
+    /// `FGfScriptManager::DrawEffects(room)`: the particle systems of the
+    /// current script of each sequence of `room` that plays, by serial and
+    /// in the order their entities were spawned.
+    pub fn room_psys(&self, room: u32) -> impl Iterator<Item = u32> + '_ {
+        self.sequences
+            .iter()
+            .map(|(_, s)| s)
+            .filter(move |s| s.room == Some(room) && s.playing)
+            .filter_map(|s| s.entries.get(usize::try_from(s.current).ok()?))
+            .filter_map(|entry| entry.script.as_ref())
+            .flat_map(|script| script.spawned.iter().flatten())
+            .filter_map(|component| match &component.borrow().kind {
+                ComponentKind::Psys(p) => Some(p.serial),
+                _ => None,
+            })
+    }
+
     /// `CreateSequence(room, findable)`: a new sequence with room for
     /// 0x20 entries, appended.
     pub fn create_sequence(&mut self, room: Option<u32>, findable: bool) -> SequenceId {
@@ -2608,7 +2661,7 @@ impl ScriptManager {
             ScriptSequence::new(id, room, findable, self.pool.clone(), self.created.clone());
         sequence.sounds = self.sounds.clone();
         sequence.leftovers = self.leftovers.clone();
-        sequence.deforms = self.deforms.clone();
+        sequence.bodies = self.bodies.clone();
         sequence.room_props = self.room_props.clone();
         sequence.psys = self.psys.clone();
         self.sequences.push((id, sequence));
@@ -2635,6 +2688,14 @@ impl ScriptManager {
     /// The sequences in order.
     pub fn sequences(&self) -> impl Iterator<Item = (SequenceId, &ScriptSequence)> {
         self.sequences.iter().map(|(i, s)| (*i, s))
+    }
+
+    /// Every sequence's scripts.
+    pub fn scripts_mut(&mut self) -> impl Iterator<Item = &mut GfScript> {
+        self.sequences
+            .iter_mut()
+            .flat_map(|(_, s)| s.entries.iter_mut())
+            .filter_map(|e| e.script.as_mut())
     }
 
     /// The offer and info boxes' answers of every sequence, as the boxes'
@@ -2726,11 +2787,10 @@ impl ScriptManager {
     }
 
     /// The own scripts the take-overs let go, destroyed as the reference
-    /// destroys them inside the take (`Doomed`): each one's deform
-    /// commands (its DEFORMABLE's motion stops) moved back to the take's
-    /// place in the queue, the light group, layer and render mode the
-    /// character had before the teardown (what the taking script set)
-    /// kept, its `gfseq` stop record moved back to the take's place in the
+    /// destroys them inside the take (`Doomed`), which has stopped what
+    /// they played: the light group, layer, render mode and ambient
+    /// source the character had before the teardown (what the taking script
+    /// set) kept, its `gfseq` stop record moved back to the take's place in the
     /// oracle's trace, and the take's state put over the reset's (no
     /// self-update, state 1). The positions the destroyed sequences had,
     /// in order.
@@ -2743,9 +2803,13 @@ impl ScriptManager {
             };
             let kept = {
                 let c = doomed[n].character.borrow();
-                (c.light_group, c.layer, c.render_mode)
+                (
+                    c.light_group,
+                    c.layer,
+                    c.render_mode,
+                    c.ambient_source.clone(),
+                )
             };
-            let before = self.deforms.borrow().len();
             let traced = crate::oracle::trace::mark();
             let (_, mut sequence) = self.sequences.remove(p);
             sequence.release(host);
@@ -2753,24 +2817,13 @@ impl ScriptManager {
             let trace_mark = doomed[n].trace_mark.min(traced);
             crate::oracle::trace::move_since(traced, trace_mark);
             let trace_moved = crate::oracle::trace::mark() - traced;
-            let mark = doomed[n].mark.min(before);
-            let moved = {
-                let mut queue = self.deforms.borrow_mut();
-                let stops: Vec<_> = queue.drain(before..).collect();
-                let count = stops.len();
-                queue.splice(mark..mark, stops);
-                count
-            };
             for later in &mut doomed[n + 1..] {
-                if later.mark >= mark {
-                    later.mark += moved;
-                }
                 if later.trace_mark >= trace_mark {
                     later.trace_mark += trace_moved;
                 }
             }
             let mut c = doomed[n].character.borrow_mut();
-            (c.light_group, c.layer, c.render_mode) = kept;
+            (c.light_group, c.layer, c.render_mode, c.ambient_source) = kept;
             c.no_update = true;
             c.script_state = 1;
         }
@@ -2817,6 +2870,7 @@ impl ScriptManager {
 
 #[cfg(test)]
 mod tests {
+    use super::super::character_object::AmbientSource;
     use super::*;
 
     struct Nothing;
@@ -2906,6 +2960,7 @@ mod tests {
                 rooms: &NoRooms,
                 engine: None,
                 rand: None,
+                light_archs: None,
             };
             let s = manager.sequence_mut(id).expect("listed");
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
@@ -3131,5 +3186,166 @@ mod tests {
         manager.destroy_all(&mut NoHost);
         assert_eq!(manager.sequences().count(), 0);
         assert!(!manager.letterboxed());
+    }
+
+    /// A scene component.
+    fn scene() -> SharedComponent {
+        Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: None,
+            entity_type: entity::SCENE,
+            reference: false,
+            kind: ComponentKind::Scene { ambient: [0.5; 3] },
+        }))
+    }
+
+    /// A character of room 1 without a body, lit by `scene`, and a script
+    /// whose DEFORMABLE it is.
+    fn character_and_script(scene: &SharedComponent) -> (SharedCharacter, GfScript) {
+        let props = CharacterProperties::default();
+        let desc = CharacterDesc {
+            props: &props,
+            placement: None,
+            script_spatial: true,
+            frame: Frame::IDENTITY,
+        };
+        let mut character = CharacterObject::load(
+            1,
+            &desc,
+            &mut CharacterCx {
+                game: &GameData::default(),
+                engine: None,
+                reports: &mut Reports::default(),
+                shared: &mut CharacterLod::default(),
+            },
+        );
+        character.ambient_source = Some(AmbientSource::new(scene));
+        let character: SharedCharacter = Rc::new(RefCell::new(character));
+        let deformable = Deformable::new(
+            character.clone(),
+            None,
+            false,
+            None,
+            SharedBodies::default(),
+            (None, Some(1), b"own.thn"),
+        );
+        let mut script = GfScript::new();
+        script.spawned = vec![Some(Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: None,
+            entity_type: entity::DEFORMABLE,
+            reference: false,
+            kind: ComponentKind::Deformable(Box::new(deformable)),
+        })))];
+        (character, script)
+    }
+
+    /// `Teardown`: `SetScene(0)` takes the scene's ambient from the
+    /// character, and `ClearProps` hands the deleted props' material
+    /// entries to the host, once.
+    #[test]
+    fn a_teardown_lets_the_scene_and_the_material_entries_go() {
+        let scene = scene();
+        let (character, mut script) = character_and_script(&scene);
+        let entry = neuron_client::engine::MaterialEntry::of_path(b"a.mat");
+        let mut prop = load_prop(
+            b"gun",
+            b"gun",
+            4,
+            &Frame::IDENTITY,
+            0,
+            &GameData::default(),
+            None,
+            &mut Reports::default(),
+        );
+        prop.entries = vec![None, Some(entry)];
+        script.props = vec![prop];
+        let changes = SharedRoomProps::default();
+        for _ in 0..2 {
+            script.teardown(None, &Rc::default(), &SharedSounds::default(), &changes);
+            assert_eq!(character.borrow().ambient_source, None);
+            assert_eq!(changes.borrow().released, [entry]);
+        }
+    }
+
+    /// An own script a take-over destroyed is torn down after the step, but
+    /// as if inside the take: the taking script's scene stays the
+    /// character's ambient source.
+    #[test]
+    fn a_doomed_scripts_teardown_keeps_the_taking_scripts_scene() {
+        let taking = scene();
+        let (character, script) = character_and_script(&taking);
+        character.borrow_mut().light_group = 5;
+        let mut manager = ScriptManager::default();
+        let id = manager.create_sequence(Some(1), false);
+        let own = manager.sequence_mut(id).expect("listed");
+        own.entries.push(ScriptEntry {
+            script: Some(script),
+            ..ScriptEntry::default()
+        });
+        manager.leftovers.borrow_mut().doomed.push(Doomed {
+            id,
+            character: character.clone(),
+            trace_mark: 0,
+        });
+        manager.reap(&mut Log::default());
+        assert!(manager.sequence(id).is_none(), "destroyed");
+        let c = character.borrow();
+        assert_eq!(c.light_group, 5);
+        assert_eq!(c.ambient_source, Some(AmbientSource::new(&taking)));
+    }
+
+    /// `FGfScriptManager::DrawEffects(room)`: the particle systems of the
+    /// current script of each playing sequence of the room, sequence by
+    /// sequence in the order their entities were spawned.
+    #[test]
+    fn a_rooms_particle_systems_are_its_playing_sequences() {
+        let psys = |queue: &super::super::scene_components::SharedPsys| {
+            let bound = ScriptPsys::bind(b"smoke", queue.clone());
+            let serial = bound.serial;
+            let component = Rc::new(RefCell::new(Component {
+                frame: Frame::IDENTITY,
+                name: None,
+                entity_type: entity::PSYS,
+                reference: false,
+                kind: ComponentKind::Psys(Box::new(bound)),
+            }));
+            (serial, Some(component))
+        };
+        let mut manager = ScriptManager::default();
+        let queue = manager.psys.clone();
+        let mut add = |room: u32, playing: bool| {
+            let id = manager.create_sequence(Some(room), false);
+            let s = manager.sequence_mut(id).expect("listed");
+            let mut serials = Vec::new();
+            for _ in 0..2 {
+                let (a, first) = psys(&queue);
+                let (b, second) = psys(&queue);
+                serials.push([a, b]);
+                let mut script = GfScript::new();
+                script.spawned = vec![first, None, second];
+                s.entries.push(ScriptEntry {
+                    script: Some(script),
+                    ..ScriptEntry::default()
+                });
+            }
+            s.playing = playing;
+            s.current = 1;
+            serials[1]
+        };
+        let first = add(1, true);
+        add(1, false);
+        let other = add(2, true);
+        let last = add(1, true);
+        assert_eq!(
+            manager.room_psys(1).collect::<Vec<_>>(),
+            [first, last].concat()
+        );
+        assert_eq!(manager.room_psys(2).collect::<Vec<_>>(), other);
+        // A playing sequence without a current script draws nothing.
+        for (_, s) in &mut manager.sequences {
+            s.current = -1;
+        }
+        assert_eq!(manager.room_psys(1).count(), 0);
     }
 }

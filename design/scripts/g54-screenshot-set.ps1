@@ -32,6 +32,12 @@ $scripts = "$repo\CppSource\OutpostFrontier\oracle"
 $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
 $regKey = 'HKCU:\Software\Microsoft\Microsoft Games\OutpostFrontier'
 if (-not (Test-Path "$Bin\OutpostFrontier.exe")) { throw "no OutpostFrontier.exe in $Bin" }
+# The C++ client's screenshots read the back buffer, which its renderer gives only with this
+# option (reference-build.md section 8): set in the run folder's INI when it is not there yet.
+$engine = "$Bin\NeuronComponents.ini"
+if (-not (Select-String -Path $engine -Pattern '^\s*LOCKABLE_BACKBUFFER\s*=\s*true' -Quiet)) {
+    (Get-Content $engine) -replace '^\[RenderPipeline\]', "[RenderPipeline]`r`nLOCKABLE_BACKBUFFER = true" | Set-Content -Encoding ascii $engine
+}
 if (-not (Test-Path "$Bin\newplayer.fl")) { throw "no newplayer.fl in $Bin (the run folder's .fl templates)" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
