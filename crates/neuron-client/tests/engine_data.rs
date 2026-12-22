@@ -2748,6 +2748,139 @@ fn the_effect_pass_keeps_the_rooms_depth_test() {
     engine.destroy_model(dome);
 }
 
+/// A [`Viewer`] whose view holds only what lies left of its axis.
+struct LeftOnly;
+
+impl Camera for LeftOnly {
+    fn position(&mut self) -> [f32; 3] {
+        Viewer.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        Viewer.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        Viewer.viewport()
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        Viewer.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        Viewer.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        Viewer.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        Viewer.z_far()
+    }
+    fn aspect(&mut self) -> f32 {
+        Viewer.aspect()
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        Viewer.x_scale_over_near()
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        Viewer.y_scale_over_near()
+    }
+    fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
+        Viewer.project(world, out)
+    }
+    fn unproject(&mut self, out: &mut [f32; 3], x: f32, y: f32) {
+        Viewer.unproject(out, x, y);
+    }
+    fn classify_sphere(&mut self, center: [f32; 3], radius: f32) -> i32 {
+        if center[0] - radius < 0.0 { 4 } else { 2 }
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        Viewer.view_transform()
+    }
+}
+
+/// `RoomControlDraw`'s effects pass: of the scripts' effects the frame draws
+/// those `set_room_effects` lists, in its order whatever order they were
+/// made in, and leaves out one whose bounds lie outside the camera's view
+/// (`FLightsCameraParticles::Draw`); an unlisted one is not drawn.
+#[test]
+fn a_rooms_effects_draw_in_the_rooms_order() {
+    let base = outdir();
+    let (Ok(engine_ini), Ok(client_ini)) = (
+        fs::read(base.join("NeuronComponents.ini")),
+        fs::read(base.join("OutpostFrontier.ini")),
+    ) else {
+        println!("outdir has no INI files: nothing to run");
+        return;
+    };
+    let data = base.join("data");
+    if !data.join("FX").is_dir() {
+        println!("outdir/data is missing: nothing to run");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut config = EngineConfig::new(&data, mode);
+    config.engine_ini = Some(engine_ini);
+    config.client_ini = Some(client_ini);
+    config.font_backend = Some(Box::new(FakeBackend::default()));
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let _ = engine.load_archive(b"FX\\efx.txm");
+    let names = engine
+        .load_effects(b"FX\\ENGINES\\gf_br_csv_engine01.ale")
+        .expect("the engine effect");
+    let crc = neuron_core::fx_data::name_hash(names.first().expect("an effect"));
+    // One effect left of the camera's axis and one right of it, told apart
+    // by their draws' vertices: the right one has run for less time and
+    // has fewer particles.
+    let mut made = |x: f32, ticks: usize| {
+        let effect = engine.create_effect_crc(crc).expect("the effect is made");
+        let mut at = [0.0f32; 12];
+        at[0] = 1.0;
+        at[4] = 1.0;
+        at[8] = 1.0;
+        at[9] = x;
+        at[11] = -20.0;
+        engine.set_effect_transform_slot(effect, 1, &at);
+        for _ in 0..ticks {
+            engine.tick_effect(effect, 1.0 / 30.0);
+        }
+        effect
+    };
+    let left = made(-40.0, 10);
+    let right = made(40.0, 2);
+    // The particles' draws: blended, without depth writes.
+    let mut draws = |list: &[neuron_client::engine::EffectId], camera: &mut dyn Camera| {
+        engine.set_room_effects(list.to_vec());
+        let before = engine.device().backend.draws.len();
+        let report = engine.frame(FrameInput::idle(0.0), camera);
+        let vertices: Vec<u32> = engine.device().backend.draws[before..]
+            .iter()
+            .filter(|d| d.key.blend.is_some() && matches!(d.key.depth, Some((_, false))))
+            .map(|d| d.vertex_count)
+            .collect();
+        (report.effects, vertices)
+    };
+    assert_eq!(draws(&[], &mut Viewer), (0, Vec::new()), "none listed");
+    let (_, l) = draws(&[left], &mut Viewer);
+    let (_, r) = draws(&[right], &mut Viewer);
+    assert!(!l.is_empty() && !r.is_empty() && l != r, "{l:?} {r:?}");
+    assert_eq!(
+        draws(&[left, right], &mut Viewer),
+        (2, [l.clone(), r.clone()].concat())
+    );
+    assert_eq!(
+        draws(&[right, left], &mut Viewer),
+        (2, [r, l.clone()].concat())
+    );
+    assert_eq!(
+        draws(&[right, left], &mut LeftOnly),
+        (1, l),
+        "the right one is out of view"
+    );
+}
+
 /// `RoomControlDraw`'s layer walk holds the characters (`FCharacterObject`
 /// is a room object): a listed character's body draws inside the room pass
 /// among the room's objects, by signed layer and then its place in

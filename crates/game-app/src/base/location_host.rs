@@ -1146,6 +1146,39 @@ impl ClientLocationHost<'_> {
         *queue.borrow_mut() = out;
     }
 
+    /// The particle systems `RoomControlDraw`'s effects pass draws, by
+    /// serial and in its order: each room object's `DrawEffects`, layer by
+    /// layer, which only the player's ship has (`FObjectShip::DrawEffects`:
+    /// its engine flames by hardpoint, with `ships_on`), then the script
+    /// manager's (`FGfScriptManager::DrawEffects`).
+    fn room_effects(&self, room: u32, ships_on: bool) -> Vec<u32> {
+        let mut ships: Vec<_> = self
+            .runtimes
+            .get(&room)
+            .filter(|_| ships_on)
+            .map(|r| r.ships.iter().filter(|s| s.player).collect())
+            .unwrap_or_default();
+        ships.sort_by_key(|s| (s.object.layer.cast_signed(), s.object.order));
+        let mut serials = Vec::new();
+        for ship in ships {
+            let mut flames: Vec<_> = ship.flames.iter().collect();
+            flames.sort_by_key(|f| f.hardpoint);
+            serials.extend(flames.iter().map(|f| f.serial));
+        }
+        serials.extend(self.sequences.room_psys(room));
+        serials
+    }
+
+    /// `RtcSlider::is_enabled("fog")` for the scripts' `GfFogSetOn` calls.
+    /// Asked before each update: the slider follows an option, which no
+    /// script moves.
+    fn ask_fog_slider(&mut self) {
+        if let Some(game) = self.game {
+            self.sequences.pool.borrow_mut().fog.slider =
+                game.rtc_slider.is_enabled(b"fog", self.reports);
+        }
+    }
+
     /// `GfObjectShip()`: the player's ship on a pad of a room runtime.
     fn gf_ship_mut(&mut self) -> Option<&mut room_runtime::RoomShip> {
         self.runtimes
@@ -1372,6 +1405,7 @@ impl ClientLocationHost<'_> {
     /// leave, `LeaveIntroBase`): every sequence stopped and deleted, then
     /// the writes, sounds and characters their release queued.
     pub fn destroy_all_sequences(&mut self) {
+        self.ask_fog_slider();
         self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
@@ -1438,15 +1472,13 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(game) = self.game else {
             return;
         };
-        // The runtime's constructor resets the room fog (`GfFogReset`);
-        // the fog's slider is asked here, not at each `GfFogSetOn`.
+        // The runtime's constructor resets the room fog (`GfFogReset`).
         {
-            let slider = game.rtc_slider.is_enabled(b"fog", self.reports);
             let mut pool = self.sequences.pool.borrow_mut();
             pool.fog.reset();
-            pool.fog.slider = slider;
             pool.fog.table_fog = true;
         }
+        self.ask_fog_slider();
         let inputs = RuntimeInputs {
             game,
             market,
@@ -1902,6 +1934,11 @@ impl LocationHost for ClientLocationHost<'_> {
         // `FObjectProp::DrawTranslucent`: `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
         let ship_flares_on =
             option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) != 0;
+        // `FLightsCameraParticles::Draw`'s options, and those
+        // `FObjectShip::DrawEffects` asks before its flames.
+        let particles_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::space_effects::OPT_PARTICLES) != 0;
+        let ships_on = option(room_lights::OPT_OBJECTS) != 0 && option(room_lights::OPT_SHIPS) != 0;
         // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
         // `shadow_glare` slider (the room's shadow light below).
         let shadows_option = option(room_lights::OPT_SHADOWS) != 0;
@@ -2241,6 +2278,11 @@ impl LocationHost for ClientLocationHost<'_> {
         if let Some(engine) = self.engine.as_deref_mut() {
             engine.set_room_scene(scene);
         }
+        self.sequences.psys_draws = if particles_on && self.runtimes.contains_key(&room) {
+            self.room_effects(room, ships_on)
+        } else {
+            Vec::new()
+        };
         self.publish_hotspots(room);
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
@@ -3607,6 +3649,63 @@ mod tests {
         assert_eq!(expected.glow_color.x, 0.5);
     }
 
+    /// `ApplyObjectLighting` with `LIGHTING` off: a lit object's
+    /// `EngineLightApplyList` turns the `LIGHTING` state off under the white
+    /// ambient, an unlit object's cleared list leaves the state alone; with
+    /// the option on no object touches it.
+    #[test]
+    fn the_lighting_option_off_draws_lit_objects_unlit() {
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut host = parts.host(&source, &mut sound, None, None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        let runtime = &host.runtimes[&5];
+        let apply = |lit: bool, lighting: bool| {
+            let object = room_lights::LitObject {
+                visible: true,
+                lit,
+                fog: false,
+                light_group: 0,
+                ambient_override: None,
+            };
+            room_lights::apply_object_lighting(runtime, &object, [0.0; 3], lighting, false).lighting
+        };
+        assert!(apply(true, false).unlit);
+        assert!(!apply(false, false).unlit);
+        assert!(!apply(true, true).unlit && !apply(false, true).unlit);
+        assert_eq!(apply(true, false).ambient, apply(false, false).ambient);
+        assert_ne!(apply(true, false).ambient, apply(true, true).ambient);
+    }
+
+    /// `GfFogSetOn` asks the "fog" slider: the host answers it anew before
+    /// each update of the scripts, so an option changed in a room counts at
+    /// the next one.
+    #[test]
+    fn the_fog_slider_is_asked_before_each_script_update() {
+        let source = Nothing;
+        let mut game = GameData::default();
+        game.rtc_slider.settings.insert(
+            neuron_core::id::create_id(b"fog"),
+            game_sim::data::rtc_slider::Setting {
+                name_id: neuron_core::id::create_id(b"fog"),
+                threshold: 0.5,
+                compare_mode: 0,
+            },
+        );
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut host = parts.host(&source, &mut sound, None, None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        assert!(!host.sequences.pool.borrow().fog.slider);
+        game.rtc_slider.slider.set(1.0);
+        host.ask_fog_slider();
+        assert!(host.sequences.pool.borrow().fog.slider);
+    }
+
     /// `FSceneScriptPlayerEnginePsys` on the Gf ship (the room's player
     /// ship, D1706): `Start` makes a flame on each `HpEngine0N` hardpoint
     /// up to the ship's nozzles, `SetSparam` reaches each, `StopEffect`
@@ -3725,6 +3824,14 @@ mod tests {
         assert_eq!(queue.borrow()[0], P::Release { serial: a });
         assert_eq!(queue.borrow()[2], P::Release { serial: b });
         assert!(renewed.iter().all(|f| !f.stopping && f.lifetime == -1.0));
+        // `RoomControlDraw`'s effects pass: the flames by hardpoint, while
+        // the ships' options are on, then the scripts' particle systems.
+        assert_eq!(
+            host.room_effects(5, true),
+            [renewed[1].serial, renewed[0].serial]
+        );
+        assert!(host.room_effects(5, false).is_empty());
+        assert!(host.room_effects(6, true).is_empty(), "another room");
         queue.borrow_mut().clear();
         host.destroy_room_runtime(5);
         let released: Vec<_> = queue

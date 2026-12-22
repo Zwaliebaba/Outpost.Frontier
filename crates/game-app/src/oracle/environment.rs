@@ -1044,6 +1044,7 @@ mod tests {
             ambient: 0xff20_3040,
             lights: vec![(7, light.to_data())],
             fog: None,
+            unlit: false,
         };
         assert_eq!(
             object_light_line(

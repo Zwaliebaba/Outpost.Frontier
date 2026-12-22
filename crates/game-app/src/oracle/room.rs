@@ -797,6 +797,7 @@ mod tests {
             ambient: 0x0010_2030,
             lights: Vec::new(),
             fog: None,
+            unlit: false,
         };
         let line = room_object_light_line(
             7,

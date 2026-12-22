@@ -499,7 +499,7 @@ enum FxOwner {
     /// Made by [`Engine::create_effect_crc`] for a scene script's particle
     /// system: the script's tick composes and updates it
     /// ([`Engine::tick_effect`], `FSceneScriptPsys::Tick`), the frame
-    /// draws it.
+    /// draws it while [`Engine::set_room_effects`] lists it.
     Script,
 }
 
@@ -651,6 +651,9 @@ pub struct Engine<B: Backend + 'static> {
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
     effects: Vec<Option<LiveEffect>>,
+    /// The scene scripts' effects of the current room in draw order
+    /// ([`Engine::set_room_effects`]).
+    room_effects: Vec<EffectId>,
     /// The visual effects' references (`VisEffectArchAddRef`): by
     /// nickname, the use count and the texture libraries' material entries.
     vis_refs: std::collections::HashMap<Vec<u8>, VisRef>,
@@ -1173,6 +1176,7 @@ impl<B: Backend + 'static> Engine<B> {
             deformable_events: Vec::new(),
             appearance,
             effects,
+            room_effects: Vec::new(),
             frame_index: 0,
             fx_double_calls: 0,
             scripts,
@@ -1905,6 +1909,17 @@ impl<B: Backend + 'static> Engine<B> {
         *self.room_scene.borrow_mut() = scene;
     }
 
+    /// The effects `RoomControlDraw`'s effects pass draws, in its order: the
+    /// current room's objects' (the player's ship's engine flames), then its
+    /// playing scenes' particle systems (`FGfScriptManager::DrawEffects`).
+    /// Of the effects [`Engine::create_effect_crc`] made the frame draws
+    /// these alone, each while its bounding sphere touches the camera's view
+    /// (`FLightsCameraParticles::Draw`). They stay for the next frames until
+    /// they are replaced.
+    pub fn set_room_effects(&mut self, effects: Vec<EffectId>) {
+        self.room_effects = effects;
+    }
+
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name
     /// (`FindArchetypeChild`; "Root" for a model of one part), its render
     /// archetype handle and its level count (`GetArchetypeLodCount`, 0
@@ -2266,7 +2281,8 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// An effect of the loaded libraries by its key (a visual effect's
     /// `effect_crc`), under a folder node of its own, which the frame
-    /// draws and [`Engine::tick_effect`] steps (`ParticleEffectCreateParticleFx`
+    /// draws while [`Engine::set_room_effects`] lists it and
+    /// [`Engine::tick_effect`] steps (`ParticleEffectCreateParticleFx`
     /// for a scene script's particle system, `FSceneScriptPsys::Start`). The
     /// visual effect's libraries are the caller's ([`Engine::vis_add_ref`]).
     ///

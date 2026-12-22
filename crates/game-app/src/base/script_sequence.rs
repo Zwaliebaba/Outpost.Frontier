@@ -2629,9 +2629,29 @@ pub struct ScriptManager {
     pub room_props: SharedRoomProps,
     /// The scripts' particle systems' commands, for the client.
     pub psys: super::scene_components::SharedPsys,
+    /// The particle systems of the room being drawn, by serial and in
+    /// `RoomControlDraw`'s order, for the client.
+    pub psys_draws: Vec<u32>,
 }
 
 impl ScriptManager {
+    /// `FGfScriptManager::DrawEffects(room)`: the particle systems of the
+    /// current script of each sequence of `room` that plays, by serial and
+    /// in the order their entities were spawned.
+    pub fn room_psys(&self, room: u32) -> impl Iterator<Item = u32> + '_ {
+        self.sequences
+            .iter()
+            .map(|(_, s)| s)
+            .filter(move |s| s.room == Some(room) && s.playing)
+            .filter_map(|s| s.entries.get(usize::try_from(s.current).ok()?))
+            .filter_map(|entry| entry.script.as_ref())
+            .flat_map(|script| script.spawned.iter().flatten())
+            .filter_map(|component| match &component.borrow().kind {
+                ComponentKind::Psys(p) => Some(p.serial),
+                _ => None,
+            })
+    }
+
     /// `CreateSequence(room, findable)`: a new sequence with room for
     /// 0x20 entries, appended.
     pub fn create_sequence(&mut self, room: Option<u32>, findable: bool) -> SequenceId {
@@ -3273,5 +3293,59 @@ mod tests {
         let c = character.borrow();
         assert_eq!(c.light_group, 5);
         assert_eq!(c.ambient_source, Some(AmbientSource::new(&taking)));
+    }
+
+    /// `FGfScriptManager::DrawEffects(room)`: the particle systems of the
+    /// current script of each playing sequence of the room, sequence by
+    /// sequence in the order their entities were spawned.
+    #[test]
+    fn a_rooms_particle_systems_are_its_playing_sequences() {
+        let psys = |queue: &super::super::scene_components::SharedPsys| {
+            let bound = ScriptPsys::bind(b"smoke", queue.clone());
+            let serial = bound.serial;
+            let component = Rc::new(RefCell::new(Component {
+                frame: Frame::IDENTITY,
+                name: None,
+                entity_type: entity::PSYS,
+                reference: false,
+                kind: ComponentKind::Psys(Box::new(bound)),
+            }));
+            (serial, Some(component))
+        };
+        let mut manager = ScriptManager::default();
+        let queue = manager.psys.clone();
+        let mut add = |room: u32, playing: bool| {
+            let id = manager.create_sequence(Some(room), false);
+            let s = manager.sequence_mut(id).expect("listed");
+            let mut serials = Vec::new();
+            for _ in 0..2 {
+                let (a, first) = psys(&queue);
+                let (b, second) = psys(&queue);
+                serials.push([a, b]);
+                let mut script = GfScript::new();
+                script.spawned = vec![first, None, second];
+                s.entries.push(ScriptEntry {
+                    script: Some(script),
+                    ..ScriptEntry::default()
+                });
+            }
+            s.playing = playing;
+            s.current = 1;
+            serials[1]
+        };
+        let first = add(1, true);
+        add(1, false);
+        let other = add(2, true);
+        let last = add(1, true);
+        assert_eq!(
+            manager.room_psys(1).collect::<Vec<_>>(),
+            [first, last].concat()
+        );
+        assert_eq!(manager.room_psys(2).collect::<Vec<_>>(), other);
+        // A playing sequence without a current script draws nothing.
+        for (_, s) in &mut manager.sequences {
+            s.current = -1;
+        }
+        assert_eq!(manager.room_psys(1).count(), 0);
     }
 }

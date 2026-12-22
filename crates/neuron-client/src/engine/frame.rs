@@ -390,6 +390,9 @@ fn room_batcher_end<B: Backend + 'static>(
                     registry.link(pipe, *key);
                 }
                 MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
+                if lighting.unlit {
+                    MaterialServices::set_render_state(stack, RS_LIGHTING, 0);
+                }
             }
         };
     let _ = services
@@ -1061,6 +1064,9 @@ impl<B: Backend + 'static> Engine<B> {
                                     self.lights.link(pipe, *key);
                                 }
                                 services.set_render_state(RS_AMBIENT, lighting.ambient);
+                                if lighting.unlit {
+                                    services.set_render_state(RS_LIGHTING, 0);
+                                }
                                 report.room_lit_characters += 1;
                             }
                             let mut deformables = self.deformables.borrow_mut();
@@ -1112,6 +1118,9 @@ impl<B: Backend + 'static> Engine<B> {
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
+                        if lighting.unlit {
+                            services.set_render_state(RS_LIGHTING, 0);
+                        }
                         if !lighting.lights.is_empty() {
                             report.room_lit_objects += 1;
                         }
@@ -1287,7 +1296,8 @@ impl<B: Backend + 'static> Engine<B> {
         }
         drop(deformables);
         drop(side);
-        // The engine's own effects. In a frame whose owner draws its scene's
+        // The engine's own effects, then the room's (`RoomControlDraw`'s
+        // effects pass, in the order `set_room_effects` gave). In a frame whose owner draws its scene's
         // effects (the space state) every effect is the walk's, as every
         // space effect goes through `SpaceEffectsDrawFrame`'s buckets: one
         // the engine made is counted in the report and neither stepped nor
@@ -1298,9 +1308,15 @@ impl<B: Backend + 'static> Engine<B> {
             .flatten()
             .filter(|live| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
             .count();
+        let script_owned = self
+            .effects
+            .iter()
+            .flatten()
+            .filter(|live| live.owner == FxOwner::Script)
+            .count();
         if scene.is_some() {
             report.unowned_effects = engine_owned;
-        } else if engine_owned > 0
+        } else if (engine_owned > script_owned || !self.room_effects.is_empty())
             // After the room pass, `RoomControlDraw`'s effects pass keeps
             // the `ZFUNC` the room left; otherwise `SpaceEffectsDrawFrame`'s
             // `LESSEQUAL`.
@@ -1316,7 +1332,29 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             for live in self.effects.iter_mut().flatten() {
-                if !matches!(live.owner, FxOwner::Engine | FxOwner::Script) {
+                if live.owner != FxOwner::Engine {
+                    continue;
+                }
+                self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
+                live.effect.draw(&mut self.particles, camera, &mut services);
+                report.effects += 1;
+            }
+            // `FLightsCameraParticles::Draw`: no draw without bounds
+            // (`Slot15`) or with them outside the view
+            // (`MiscUtilSphereInView`).
+            for id in &self.room_effects {
+                let Some(live) = self.effects.get_mut(id.0).and_then(Option::as_mut) else {
+                    continue;
+                };
+                let mut sphere = [0.0; 4];
+                if !live.effect.bounds(&self.particles, &mut sphere) {
+                    continue;
+                }
+                let centre = crate::render::deformable::math::transform_xform12(
+                    &camera.view_transform(),
+                    &[sphere[0], sphere[1], sphere[2]],
+                );
+                if camera.classify_sphere(centre, sphere[3]) < 3 {
                     continue;
                 }
                 self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
@@ -2665,6 +2703,7 @@ mod field_fan_tests {
                     start: 0.0,
                     end: 1000.0,
                 }),
+                unlit: false,
             }),
             ..field.clone()
         };
