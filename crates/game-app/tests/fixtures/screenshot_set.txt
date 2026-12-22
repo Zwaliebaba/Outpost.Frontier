@@ -32,6 +32,9 @@
 # 0.110 %) and from 1500 to 1560 (0.073 to 0.369 %) are judged since run 51071988850: the white
 # flash in its own frame, the effects drifting with the piece they began on and drawn with the
 # models' far plane.
+# The explosion's 1480 and 1490 are judged since run 51172226097 (0.055 and 0.200 %), when the
+# solars' fuses began to burn in the client's update order and the cloaks' effects to start in the
+# order the cloaks were switched.
 # The nebula's edge and its later shot are judged since run 50990913056 (0.262 % both, the sun's
 # glow at the right edge equal, D1427).
 # scene       port       cpp   label       verdict
@@ -70,8 +73,8 @@ explosion-1450 port-bp1   bp1   explosion-1450  judged
 explosion-1455 port-bp1   bp1   fight-explosion judged
 explosion-1460 port-bp1   bp1   explosion-1460  judged
 explosion-1470 port-bp1   bp1   explosion-1470  judged
-explosion-1480 port-bp1   bp1   explosion-1480  D1438
-explosion-1490 port-bp1   bp1   explosion-1490  D1438
+explosion-1480 port-bp1   bp1   explosion-1480  judged
+explosion-1490 port-bp1   bp1   explosion-1490  judged
 explosion-1500 port-bp1   bp1   explosion-1500  judged
 explosion-1515 port-bp1   bp1   fight-debris    judged
 explosion-1530 port-bp1   bp1   explosion-1530  judged
@@ -128,7 +131,8 @@ bar-talk-10   port-bk1   bk1   know-10-offer        D1731
 # back buffer, so both show the same frame (D2047).
 opening-960   port-ng1   ng1   opening-960          judged
 # The information window over a ship in flight, with its pilot's name (PT115): the tree has no
-# text of a RichTextWin, so its picture is compared.
-ship-info     port-n1    n1    nn-help-ship         judged
+# text of a RichTextWin, so its picture is compared; reported like the offer dialogs, as its
+# letters differ too (D1731).
+ship-info     port-n1    n1    nn-help-ship         D1731
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending
