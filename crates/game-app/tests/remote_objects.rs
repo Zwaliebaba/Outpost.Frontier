@@ -677,3 +677,31 @@ fn another_ships_switches_are_the_servers() {
         c.r.unported_effects
     );
 }
+
+#[test]
+fn the_death_camera_drifts_on_with_the_ship() {
+    use game_app::space_camera_death::DeathCamera;
+    let mut c = client!();
+    let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+    let mut camera = game_app::space_camera::GameCamera::new(surface);
+    let at = Vector::new(0.0, 5000.0, 0.0);
+    for (id, speed) in [(0x111, 60.0), (0x112, 300.0)] {
+        let ship = c.moving_ship(id, 0, at, Vector::new(0.0, 0.0, -speed));
+        c.frame();
+        let velocity = c.world.velocity(ship);
+        let mut death = DeathCamera::default();
+        death.arm(&mut camera, Matrix::IDENTITY, at, true);
+        death.attach(&mut camera, &c.world, Some(ship));
+        let drift = death.drift_direction;
+        if speed < 100.0 {
+            assert!(velocity.z < -50.0, "it flies: {velocity:?}");
+            assert_eq!(drift, velocity);
+        } else {
+            assert!((drift.z + 100.0).abs() < 0.01, "the limit: {drift:?}");
+        }
+    }
+    // Without a ship it backs off along -X.
+    let mut death = DeathCamera::default();
+    death.attach(&mut camera, &c.world, None);
+    assert_eq!(death.drift_direction, Vector::new(-1.0, 0.0, 0.0));
+}
