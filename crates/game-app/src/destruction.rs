@@ -371,11 +371,17 @@ impl Destruction {
     /// and each one whose parts go in place as `notify(8)` does: the
     /// owner's effects on those parts are stopped where they stand
     /// ([`crate::effect_spawn::EffectList::stop_on_parts`]).
+    ///
+    /// `heard` runs between an item's destruction and its debris: in the
+    /// reference the items' wrappers hear at once what it does to the
+    /// other items (a shield that loses its last generator goes offline),
+    /// and their draws from the shared `rand` come before the debris's.
     pub fn receive_damage(
         &mut self,
         key: GameobjKey,
         list: &game_sim::protocol::records::DamageList,
         cx: &mut DestructionCx<'_>,
+        heard: &mut dyn FnMut(ObjHandle, &mut DestructionCx<'_>),
     ) {
         let Some(handle) = cx.objects.get(key).and_then(|o| o.handle) else {
             return;
@@ -394,18 +400,26 @@ impl Destruction {
             inflictor_id: list.inflictor_id,
             ..Default::default()
         };
-        // `destroy_equipment` first: each attached item that comes off is
-        // the owner's `notify(5)`, with its separation explosion (the owner
-        // lives).
-        for separation in cx.world.client_destroy_equipment(handle, &list) {
-            self.spawn_part_debris(
-                separation.piece,
-                None,
-                separation.debris_type,
-                separation.separation_explosion,
-                separation.owner,
-                cx,
-            );
+        // `destroy_equipment` first, item by item: each attached item that
+        // comes off is the owner's `notify(5)`, with its separation
+        // explosion (the owner lives).
+        for entry in &list.entries {
+            let one = game_sim::object::damage::DamageList {
+                entries: vec![*entry],
+                ..list.clone()
+            };
+            let separations = cx.world.client_destroy_equipment(handle, &one);
+            heard(handle, cx);
+            for separation in separations {
+                self.spawn_part_debris(
+                    separation.piece,
+                    None,
+                    separation.debris_type,
+                    separation.separation_explosion,
+                    separation.owner,
+                    cx,
+                );
+            }
         }
         let (separations, in_place) = cx.world.client_destroy_groups(handle, &list);
         for separation in separations {

@@ -3688,11 +3688,35 @@ fn delivered_destruction<T>(
 {
     let damages = std::mem::take(&mut link.receiver.damage_messages);
     if !damages.is_empty() {
+        let data = app.weapon_data.clone();
+        let mut equip_fx = std::mem::take(&mut app.equip_fx);
+        let audio = app.audio_option;
+        let player_id = link.receiver.player.character_id;
+        let mut voices = std::mem::take(&mut link.receiver.player.nn_voice_requests);
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
-                d.receive_damage(*key, list, cx);
+                d.receive_damage(*key, list, cx, &mut |h, cx| {
+                    equip_fx.hear_shields(
+                        h,
+                        &mut crate::equip_fx::EquipFxCx {
+                            world: &*cx.world,
+                            objects: &*cx.objects,
+                            effects: &mut *cx.effects,
+                            db: cx.db,
+                            cli: &data.cli,
+                            options: cx.options,
+                            fx: &mut *cx.fx,
+                            dt: 0.0,
+                            player_id,
+                            voices: &mut voices,
+                            audio,
+                        },
+                    );
+                });
             }
         });
+        app.equip_fx = equip_fx;
+        link.receiver.player.nn_voice_requests = voices;
     }
     let vanished = std::mem::take(&mut link.receiver.vanished);
     link.receiver.release_declined(world);
