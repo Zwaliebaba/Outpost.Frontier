@@ -2772,9 +2772,9 @@ impl ClientReceiver {
         self.unported_effect("SendServerDestroyObject");
     }
 
-    /// [`Self::destroy_object`] on a remote server: the player's ship asks
-    /// for a zero hull on type 1 (the death camera is not ported yet); any
-    /// other object becomes this connection's, so that its updates are the
+    /// [`Self::destroy_object`] on a remote server: the player's ship's
+    /// is told to the space frame ([`Self::player_death`]); any other object
+    /// becomes this connection's, so that its updates are the
     /// client's while it dies. Then its death is queued for the space
     /// frame; type 0 (`Slot15c(true)`, then the record and the object
     /// deleted) is the death that ends at once.
@@ -2791,12 +2791,8 @@ impl ClientReceiver {
         let id = info.object_id;
         self.sub_targets.retain(|&(object, _), _| object != id);
         if info.object_id == self.player.character_id {
-            if info.field_04 == 1 {
-                self.outbox.push(ToServer::Client(
-                    game_sim::protocol::to_server::ReqHullStatus { value: 0.0 }.into(),
-                ));
-            }
-            self.unported_effect("SendServerDestroyObject(player)");
+            // The zero hull and the death camera (PT85).
+            self.player_death = Some(info.field_04);
         } else if let Some(o) = handle.and_then(|h| world?.get_mut(h)) {
             o.simple.owner_player = self.login.connection_id;
         }

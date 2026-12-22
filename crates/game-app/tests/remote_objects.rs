@@ -302,18 +302,13 @@ fn dropped_munitions_and_missiles_outlive_their_lifetime_until_the_server_ends_t
 }
 
 #[test]
-fn the_players_ship_asks_for_a_zero_hull_as_it_dies() {
+fn the_players_death_is_told_to_the_space_frame() {
     let mut c = client!();
     c.deliver(DestroyObject {
         object_id: SHIP,
         field_04: 1,
     });
-    let zero = |m: &ToServer| matches!(m, ToServer::Client(ClientMessage::ReqHullStatus(h)) if h.value == 0.0);
-    assert!(
-        c.r.outbox.iter().any(zero),
-        "the zero hull: {:?}",
-        c.r.outbox
-    );
+    assert_eq!(c.r.player_death, Some(1), "the zero hull and the camera");
     assert_eq!(c.r.deaths.len(), 1);
 }
 
