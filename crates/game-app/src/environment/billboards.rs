@@ -451,6 +451,8 @@ pub struct ClientAsteroidField {
     /// The merged cube mesh: `None` until the first drawn frame makes it,
     /// then `Some(None)` when no rock's mesh was found.
     pub cube_mesh: Option<Option<neuron_client::engine::field_mesh::FieldMeshId>>,
+    /// `+0x08`, the records of the common field's rocks, by cube.
+    pub rocks: super::field_rocks::FieldRocks,
 }
 
 /// What the fields of one system entry share: the world's data source and
@@ -618,6 +620,7 @@ impl ClientAsteroidField {
             detail_scale: scale,
             cube_rocks,
             cube_mesh: None,
+            rocks: Default::default(),
         })
     }
 }

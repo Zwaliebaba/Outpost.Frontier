@@ -9,6 +9,7 @@
 //! runs the server's frame. That is why the C++ client's IClient log has the
 //! whole login at frame 0.
 
+use game_sim::object::World;
 use game_sim::protocol::to_server::{Login, ReqDifficultyScale, RequestCharInfo};
 use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -23,6 +24,9 @@ use crate::session::{Session, tick_modal_server};
 /// The single-player wait's limit in seconds (`WaitForServerResponse`'s
 /// `SpTimeout` from every caller here).
 pub const SP_TIMEOUT: f64 = 60.0;
+
+/// The pause between two looks at a remote server's answers.
+const REMOTE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// `G_LoginMgr.LoginName` in single player (`menu_enter_state.cpp:225`).
 pub const SINGLE_PLAYER_NAME: &str = "SinglePlayer";
@@ -68,6 +72,10 @@ impl LoginSettings {
 /// session ends, or `now` has moved past the limit since the start (an equal
 /// time keeps waiting, as the x87 test does). The single-player answer is
 /// always 1.
+///
+/// With a remote server the wait of a base's or the space state's entry
+/// blocks the frame as well, without the reference's window after five
+/// seconds (D1312).
 pub fn wait_for_server_response<T, S>(
     link: &mut ClientLink<T>,
     session: Option<&mut S>,
@@ -104,6 +112,11 @@ where
         refresh(now());
         if SP_TIMEOUT < now() - start {
             break;
+        }
+        // A server of its own answers through the network thread: the wait
+        // leaves it the processor.
+        if !link.receiver.single_player {
+            std::thread::sleep(REMOTE_POLL);
         }
     }
     1
@@ -379,12 +392,7 @@ where
     let Some(record) = record else {
         return false;
     };
-    link.receiver.login.char_select_verified = false;
-    link.send(ToServer::Client(ClientMessage::SelectCharacter(
-        SelectCharacter {
-            character_id: record.character_id.clone(),
-        },
-    )));
+    send_select_character(link, &record.character_id);
     wait_for_server_response(
         link,
         session.as_deref_mut(),
@@ -394,8 +402,32 @@ where
     if !link.receiver.login.char_select_verified {
         return false;
     }
-    // `ApplyCharacterSelectEquipFields`: the record's ship, equipment and
-    // money become the player's.
+    apply_selected_character(link, session.as_deref().map(|s| s.world_ref()), record);
+    true
+}
+
+/// `CLoginMgr::SelectCharacter` up to its wait.
+pub fn send_select_character<T>(link: &mut ClientLink<T>, id: &[u8])
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    link.receiver.login.char_select_verified = false;
+    link.send(ToServer::Client(ClientMessage::SelectCharacter(
+        SelectCharacter {
+            character_id: id.to_vec(),
+        },
+    )));
+}
+
+/// `ApplyCharacterSelectEquipFields`, once the server verified the
+/// selection: the record's ship, equipment and money become the player's.
+pub fn apply_selected_character<T>(
+    link: &mut ClientLink<T>,
+    world: Option<&World>,
+    record: &CharacterRecord,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     link.receiver.player.ship_arch = record.ship_archetype;
     link.receiver
         .player
@@ -406,11 +438,9 @@ where
     let mut selected = record.clone();
     if selected.base_id & 0x3fff_ffff != 0 {
         selected.system_id = 0;
-        let world = session.as_deref().map(|s| s.world_ref());
         crate::receiver::set_player_base(&mut selected, record.base_id, world);
     }
     link.receiver.login.selected = Some(selected);
-    true
 }
 
 /// `wcsncpy(dst, src, n + 1)` then `dst[n] = 0`: at most `n` units, up to
