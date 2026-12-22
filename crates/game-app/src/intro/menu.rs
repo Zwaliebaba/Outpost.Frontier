@@ -6,12 +6,12 @@
 //! path (3 → 2 → 18), state 18's entry as a hook of the host (the Load Game
 //! page of [`super::char_select_single`]), state 10's entry as a hook of the
 //! host (the Options page of [`super::options`]), states 4 and 5's (the
-//! server page of [`super::server_select`]) and state 5's poll, state 1's poll of the
-//! column, state 10's and state 18's polls of their pages, the leave of
-//! state 10, the new game's state 16 (the restart character chosen, stream
-//! D for P5.7's comm run), state 12's entry and state 20's poll (the chosen
-//! character selected and the game entered), and the first settled frame's
-//! loading-screen step. The other states (the multiplayer account
+//! server page of [`super::server_select`]) and state 5's poll, state 1's
+//! poll of the column, state 10's and state 18's polls of their pages, the
+//! leave of state 10, the new game's state 16 (the restart character chosen,
+//! stream D for P5.7's comm run), state 12's entry and state 20's poll (the
+//! chosen character selected and the game entered), and the first settled
+//! frame's loading-screen step. The other states (the multiplayer account
 //! and character pages, the return from the game) come with their screens;
 //! until then their entry leaves the state as it is (`default:` of the
 //! switch).

@@ -286,7 +286,7 @@ impl TypeSelect {
     /// made slides the column out to the server page (state 4); whether it
     /// was LAN or Internet is not kept, as neither list is there (O8,
     /// D1102).
-    fn modal_answer(ui: &mut Ui, id: NodeId, tag: u32, result: i32) {
+    fn modal_answer(&mut self, ui: &mut Ui, id: NodeId, tag: u32, result: i32) {
         let answer = crate::neuronet::prompt::PromptAnswer { result, text: None };
         match tag {
             TAG_NOTICE => {
@@ -297,10 +297,8 @@ impl TypeSelect {
             }
             TAG_CHOICE => {
                 let choice = crate::neuronet::prompt::choice_result(&answer, -1);
-                if choice.is_some()
-                    && let Some(c) = ui.widget_mut::<TypeSelect>(id)
-                {
-                    c.start_slide_out(MULTIPLAYER);
+                if choice.is_some() {
+                    self.start_slide_out(MULTIPLAYER);
                 }
             }
             _ => {}
@@ -440,7 +438,7 @@ impl Widget for TypeSelect {
     /// `TypeSelect::Slot23`: a caption's click.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
         if msg == crate::neuronet::prompt::MSG_MODAL_ANSWER {
-            Self::modal_answer(ui, id, a, b.cast_signed());
+            self.modal_answer(ui, id, a, b.cast_signed());
             return true;
         }
         if msg != MSG_CLICK {
