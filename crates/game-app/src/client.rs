@@ -83,7 +83,7 @@ use crate::oracle::{ClientHost, OracleRun};
 use crate::receiver::{ClientLink, ClientReceiver};
 use crate::remote::{
     CERTIFICATE_CHANGED, ClientEnd, JoinTarget, RemoteClientEnd, RemoteSession, RemoteWait,
-    WaitKind, WaitStep, refusal_ids,
+    WAIT_LIMIT, WaitKind, WaitStep, refusal_ids,
 };
 use crate::session::{self, LocalServerRequest, Session, StartLocalServer};
 use crate::space_state::{self, SpaceEntry};
@@ -1449,13 +1449,15 @@ impl<C: Clock> ClientCore<'_, C> {
         else {
             return false;
         };
-        let config = ConnectConfig::new(
+        let mut config = ConnectConfig::new(
             vec![target.address],
             game_sim::protocol::GAME_BUILD,
             name.borrow().server_signature(&target.signature),
             password,
             target.trust,
         );
+        // The client's own wait ends the attempt, or the player.
+        config.timing.handshake_timeout = WAIT_LIMIT;
         let client = match RemoteClientEnd::connect(config) {
             Ok(client) => client,
             Err(e) => {

@@ -8,6 +8,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use game_sim::data::config::GameData;
 use game_sim::object::World;
@@ -186,6 +187,8 @@ pub enum WaitStep {
 /// The wait's first part and its whole time (`MpTimeout`, `SpTimeout`).
 const QUIET_SECONDS: f64 = 5.0;
 const WAIT_SECONDS: f64 = 60.0;
+/// [`WAIT_SECONDS`] for the transport's handshake.
+pub const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 impl RemoteWait {
     #[must_use]

@@ -5,7 +5,7 @@
 //! server's logic. On the original data in
 //! `outdir/`; the frames are the client's own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use game_app::client_state::ClientStates;
 use game_app::frame::{FrameState, tick_client_frame};
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
-use game_app::neuronet::{self, error, prompt};
+use game_app::neuronet::{self, error, network_operation, prompt};
 use game_app::session::{LocalServerRequest, Session};
 use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
@@ -275,6 +275,8 @@ struct Game<'g, 'a> {
     cx: &'g mut Cx<'a>,
     frame: FrameState,
     remote: Option<Remote>,
+    /// How many seconds the client's waits count for a second.
+    pace: Rc<Cell<f64>>,
 }
 
 impl Game<'_, '_> {
@@ -381,14 +383,19 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         seed: 0,
         oracle: false,
     };
-    let started = Instant::now();
+    let pace = Rc::new(Cell::new(1.0));
+    let (mut last, mut seconds, at) = (Instant::now(), 0.0, Rc::clone(&pace));
     let mut cx = ClientContext::new(
         ui,
         ClientTiming::new(ManualClock::new(Some(1000))),
         None,
         &mut start,
         request,
-        Box::new(move || started.elapsed().as_secs_f64()),
+        Box::new(move || {
+            seconds += last.elapsed().as_secs_f64() * at.get();
+            last = Instant::now();
+            seconds
+        }),
     );
     let source = NetStatusSource::new(GAME_BUILD, neuron_client::net::ClientTiming::default());
     let token = format!("-s{}", remote.host.borrow().local_address());
@@ -410,6 +417,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         cx: &mut cx,
         frame: FrameState::default(),
         remote: Some(remote),
+        pace,
     };
     test(&mut game, &paths);
     let _ = fs::remove_dir_all(paths.root());
@@ -537,6 +545,36 @@ fn a_wrong_password_and_a_refused_login_leave_the_player_at_the_server_page() {
         game.until("server page", Game::on_server_page);
         assert_eq!(game.remote.as_ref().unwrap().logins.len(), 1);
         assert!(game.saved_logins(paths).records.is_empty());
+    });
+}
+
+#[test]
+fn the_wait_for_a_silent_server_shows_its_window_and_can_be_cancelled() {
+    let remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "");
+    let address = remote.host.borrow().local_address();
+    run("silent", remote, |game, _| {
+        to_the_server_page(game);
+        game.choose_server();
+        game.remote = None;
+        // Something is at the address and says nothing.
+        let silent = std::net::UdpSocket::bind(address).unwrap();
+        game.pace.set(20.0);
+        game.click(server_select::CMD_CONNECT);
+        game.until("blocked interface", |g| {
+            let blocking = network_operation::BLOCKING_CLASS;
+            g.ui().find_by_class_name(blocking).is_some()
+        });
+        assert_eq!(network_operation::find(game.ui()), None);
+        game.until("window of the wait", |g| {
+            network_operation::find(g.ui()).is_some()
+        });
+        let window = network_operation::find(game.ui()).unwrap();
+        assert_eq!(game.ui().capture(), Some(window));
+        assert!(network_operation::on_event(game.ui(), window, 0xf));
+        game.dismiss_error("box for the failed connect");
+        assert!(game.on_server_page());
+        assert_eq!(game.ui().capture(), None);
+        drop(silent);
     });
 }
 
