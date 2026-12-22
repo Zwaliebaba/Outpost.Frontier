@@ -176,6 +176,7 @@ fn after_oracle<C: FrameHost>(
         }
     }
 
+    states.before_interface_current(cx);
     cx.update_interface(dt);
     // A prompt's modal loop raised by the update (a caption's click): the
     // rest of this frame waits for it.
@@ -315,6 +316,8 @@ mod tests {
         /// answers.
         modal: bool,
         frames_to_answer: u32,
+        /// The states log their shares of the interface's input.
+        log_input: bool,
     }
 
     impl StateHost for Host {
@@ -438,6 +441,16 @@ mod tests {
             cx.log.push(format!("{:?} destroy", self.0));
         }
         fn resume(&mut self, _: &mut Host) {}
+        fn before_interface(&mut self, cx: &mut Host) {
+            if cx.log_input {
+                cx.log.push("before the interface".into());
+            }
+        }
+        fn after_interface(&mut self, cx: &mut Host) {
+            if cx.log_input {
+                cx.log.push("after the interface".into());
+            }
+        }
         fn update(&mut self, cx: &mut Host, dt: f32) -> i32 {
             cx.log.push(format!("{:?} update {dt}", self.0));
             cx.answer
@@ -499,6 +512,29 @@ mod tests {
     /// interface and the state, with no time, server or state change; once
     /// the prompt has answered the suspended frame goes on with its own
     /// frame time: the server's tick and the state's second update.
+    /// D1721: the state's share of the input runs around the interface's
+    /// update, both before the server's tick.
+    #[test]
+    fn the_states_input_runs_around_the_interfaces_update() {
+        let (mut f, mut s) = (FrameState::default(), states());
+        let mut h = Host {
+            single_player: true,
+            server: Some(1),
+            log_input: true,
+            ..Host::default()
+        };
+        s.enter(&mut h, 6);
+        let log = frame(&mut f, &mut s, &mut h);
+        let at = |what: &str| {
+            let found = log.iter().position(|l| l.starts_with(what));
+            found.unwrap_or_else(|| panic!("{what}: {log:?}"))
+        };
+        let interface = at("ui");
+        assert_eq!(at("before the interface") + 1, interface);
+        assert_eq!(at("after the interface"), interface + 1);
+        assert!(interface < at("server"));
+    }
+
     #[test]
     fn a_prompts_modal_loop_runs_in_place_of_the_frame() {
         let (mut f, mut s) = (FrameState::default(), states());
