@@ -1356,6 +1356,18 @@ impl SpaceScene {
                     && frame
                         .fields
                         .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
+                // Its solar's own node (a star takes nothing off the key).
+                let node = frame.camera.filter(|_| drawn && options.sun).map(|camera| {
+                    let raw = distance_sq(camera, pose.position);
+                    let key = narrow_f32(raw);
+                    let range = f64::from(frame.draw_range);
+                    let pass = if raw >= range * range {
+                        neuron_client::engine::ModelPass::Far
+                    } else {
+                        near_pass(frame, &pose, key, false)
+                    };
+                    (pass, key)
+                });
                 if (drawn && options.sun) || enclosed {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {
@@ -1368,6 +1380,7 @@ impl SpaceScene {
                             star,
                             glow_shape,
                             center_shape,
+                            node,
                         });
                 }
                 if let Some(entry) = self.objects.get_mut(&key)

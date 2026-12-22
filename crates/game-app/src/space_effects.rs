@@ -845,15 +845,45 @@ impl SpaceEffects {
         self.star_fans(camera)
     }
 
+    /// The suns' own draws in a field (`FClientSolarGameobj::Slot188`'s
+    /// `DrawSimple`, whole and at full strength), each at its solar's node:
+    /// partly inside a nebula a far sun is drawn in the far bucket, under
+    /// the fog overlay, and again by the star list after it.
+    fn own_stars(
+        &self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<QueuedFans> {
+        let position = camera.position();
+        let orientation = camera.orientation();
+        self.star_billboards
+            .iter()
+            .filter_map(|b| {
+                let (pass, key) = b.node?;
+                Some(QueuedFans {
+                    pass,
+                    key,
+                    runs: vec![FanRun {
+                        fans: b.fans(position, orientation, 1.0, 1.0),
+                        fog: FanFog::Keep,
+                        alpha_ref: None,
+                    }],
+                })
+            })
+            .collect()
+    }
+
     /// The owner's part of `DrawScene`'s drain (D1724): the nebulae's
-    /// exteriors, the asteroid fields' band pieces, and in a field the fog
-    /// overlay and the suns.
+    /// exteriors, the asteroid fields' band pieces, and in a field the
+    /// suns' own draws, the fog overlay and the star list's suns.
     pub fn drain(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
     ) -> SceneDrain {
         let in_field = self.in_field();
         let (mut queued, shell, bolts) = self.exteriors(camera);
+        if in_field {
+            queued.extend(self.own_stars(camera));
+        }
         queued.extend(self.band_pieces.iter().cloned());
         SceneDrain {
             in_field,
@@ -1642,6 +1672,52 @@ mod tests {
         assert!(face_a > 0.0 && face_a < 1.0, "{face_a}");
         assert_eq!(face_b, 4.0);
         assert!(!notes[0].in_view, "no anchors");
+
+        // A far sun: outside the field its solar's draw alone, in the
+        // backdrop; partly inside, at its node under the overlay and again
+        // by the star list, with the controller's factors.
+        let shape = neuron_client::engine::StarShape {
+            texture: 1,
+            has_alpha: false,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        };
+        let far = neuron_client::engine::ModelPass::Far;
+        effects.star_billboards = vec![crate::star_sphere::StarBillboard {
+            position: [0.0, 0.0, -50000.0],
+            star: crate::star_sphere::StarSphere {
+                radius: 100.0,
+                glow: crate::star_sphere::StarGlowDesc {
+                    scale: 2.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            glow_shape: Some(shape),
+            center_shape: None,
+            node: Some((far, 2.5e9)),
+        }];
+        effects.star_factors = (0.25, 1.75);
+        let mut frame = |effects: &mut SpaceEffects, enclosure| {
+            effects.field_frame.as_mut().unwrap().fields.enclosure = enclosure;
+            SceneEffects::<RecordingBackend>::scene_drain(&mut Frame::Free(effects), &mut camera)
+        };
+        let drain = frame(&mut effects, 0);
+        assert!(drain.queued.is_empty() && drain.stars.is_empty());
+        let drain = frame(&mut effects, 1);
+        assert_eq!(drain.queued.len(), 1);
+        assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));
+        let own = &drain.queued[0].runs[0].fans[0].vertices;
+        let list = &drain.stars[0].vertices;
+        assert_eq!((own[0].color[3], list[0].color[3]), (1.0, 0.25));
+        let reach = |v: &[neuron_client::engine::FanVertex]| {
+            v.iter().map(|v| v.position[0].abs()).fold(0.0, f32::max)
+        };
+        assert!(reach(list) > reach(own) * 1.7, "the list's is larger");
+        // Its solar not drawn (`SUN` off): the list alone.
+        effects.star_billboards[0].node = None;
+        let drain = frame(&mut effects, 1);
+        assert!(drain.queued.is_empty());
+        assert_eq!(drain.stars.len(), 1);
     }
 
     /// A host whose objects are all gone.
