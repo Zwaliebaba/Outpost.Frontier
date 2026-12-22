@@ -35,7 +35,7 @@ const PIECES: i32 = 8;
 const TWO_PI: f64 = 6.283_185_482_025_146_5;
 
 /// The float 1e-4 added to a piece's end before it is truncated.
-const LAST_BIAS: f32 = 9.999_999_75e-05;
+const LAST_BIAS: f32 = 1e-4;
 
 /// The lowest applied value of the `high_detail_textures` option that keeps
 /// a ring's detail shape.
