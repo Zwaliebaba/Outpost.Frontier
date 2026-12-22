@@ -461,6 +461,13 @@ pub struct World {
     /// Every guided munition's seeker step, when kept
     /// ([`World::set_guided_trace`]).
     pub(crate) guided_trace: Option<Vec<guided::GuidedTrace>>,
+    /// What the equipment of the objects a single-player client updates told
+    /// its listeners, for the server's ([`World::leave_equip_event`]).
+    client_equip_events: Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)>,
+    /// The events of the server's phantoms that a single-player client's
+    /// physics steps found, with their system
+    /// ([`World::take_left_phantom_events`]).
+    pub(crate) left_phantom_events: Vec<(u32, neuron_core::physics::PhantomEvent)>,
 }
 
 impl core::fmt::Debug for World {
@@ -588,6 +595,8 @@ impl World {
             zone_loot: BTreeMap::new(),
             fire_log: None,
             guided_trace: None,
+            client_equip_events: Vec::new(),
+            left_phantom_events: Vec::new(),
         }
     }
 
@@ -707,6 +716,25 @@ impl World {
     /// Takes the events since the last call.
     pub fn take_events(&mut self) -> Vec<WorldEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The event `equip` of the shared object `h` raised in the client's
+    /// update of it, left for the server, whose wrappers listen to the same
+    /// item (record 0002).
+    pub fn leave_equip_event(
+        &mut self,
+        h: ObjHandle,
+        equip: crate::equip::SubObjId,
+        event: crate::equip::EquipEvent,
+    ) {
+        self.client_equip_events.push((h, equip, event));
+    }
+
+    /// Takes the events the client left ([`World::leave_equip_event`]).
+    pub fn take_left_equip_events(
+        &mut self,
+    ) -> Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)> {
+        std::mem::take(&mut self.client_equip_events)
     }
 
     /// `StarSystem::load`'s physics part: the system's physics world
