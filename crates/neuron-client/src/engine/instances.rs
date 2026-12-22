@@ -222,6 +222,37 @@ pub struct EngineInstances<'a, B: Backend + 'static> {
     pub(super) flashlight_textures: &'a mut (Option<u32>, Option<u32>),
 }
 
+/// The parts `ComputeLodPick` walks for an archetype: a compound's children
+/// in part order (`EnumerateArchetypeChildren`), else itself as "Root", each
+/// with its render archetype and its level count.
+pub(super) fn archetype_lod_parts<B: Backend + 'static>(
+    scene: &SharedScene,
+    render: &Rc<RefCell<RenderSide<B>>>,
+    archetype: ArchetypeId,
+) -> Vec<(Vec<u8>, i32, i32)> {
+    let scene = scene.borrow();
+    let Some(arch) = scene.archetype(archetype) else {
+        return Vec::new();
+    };
+    let parts: Vec<(Vec<u8>, ArchetypeId)> = if arch.is_compound() {
+        arch.children
+            .iter()
+            .map(|c| (c.name.clone(), c.archetype))
+            .collect()
+    } else {
+        vec![(b"Root".to_vec(), archetype)]
+    };
+    let side = render.borrow();
+    parts
+        .into_iter()
+        .map(|(name, id)| {
+            let handle = i32::try_from(id.index()).unwrap_or(-1);
+            let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
+            (name, handle, count)
+        })
+        .collect()
+}
+
 /// The scene engine and its animation system, shared (`NeuronRuntime::Engine`
 /// and `NeuronRuntime::Anim` as a scene script's objects call them): a
 /// clone stays valid while the engine lives, so an object attached to a
@@ -924,6 +955,29 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
     /// `IEngine::ReleaseHandle`.
     pub fn release_archetype(&mut self, archetype: ArchetypeId) -> u32 {
         self.scene.borrow_mut().release_handle(archetype)
+    }
+
+    /// The mesh parts of an archetype and their level counts
+    /// ([`Engine::model_lod_parts`]).
+    #[must_use]
+    pub fn archetype_lod_parts(&self, archetype: ArchetypeId) -> Vec<(Vec<u8>, i32, i32)> {
+        archetype_lod_parts(self.scene, self.render, archetype)
+    }
+
+    /// `SetArchetypeLodRange(mesh, level, near, far)` and
+    /// `SetArchetypeRootLodSelection(mesh, -1, flags)` on a render archetype.
+    pub fn set_archetype_lod_range(
+        &mut self,
+        handle: i32,
+        level: i32,
+        near: f32,
+        far: f32,
+        flags: u32,
+    ) {
+        let mut side = self.render.borrow_mut();
+        side.manager
+            .set_archetype_lod_range(handle, level, near, far);
+        side.manager.set_archetype_root_selection(handle, flags);
     }
 
     /// `IEngine::SetInstanceMatrix` (nothing for -1).
