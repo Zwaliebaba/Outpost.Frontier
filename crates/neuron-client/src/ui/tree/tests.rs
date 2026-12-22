@@ -790,3 +790,22 @@ fn a_posted_command_reaches_the_services_and_queues_for_the_client() {
     );
     assert_eq!(order, [1, 0x63]);
 }
+
+/// A control hidden from inside its own method (a button whose click its
+/// window answers by hiding it) is hidden at once, and shown or made
+/// inactive the same way.
+#[test]
+fn a_busy_control_can_be_hidden() {
+    let mut ui = ui();
+    let id = make(&mut ui, Box::new(PlainControl::default()), None);
+    let flags = |ui: &Ui| ui.node(id).unwrap().flags & (ACTIVE | VISIBLE);
+    ui.with_widget(id, (), |_, ui| {
+        assert_eq!(ui.property(id, Property::Hidden(true)), 1);
+        assert_eq!(flags(ui), 0);
+        assert_eq!(ui.property(id, Property::Hidden(false)), 1);
+        assert_eq!(flags(ui), ACTIVE | VISIBLE);
+        assert_eq!(ui.property(id, Property::Inactive(true)), 1);
+        assert_eq!(flags(ui), VISIBLE);
+    });
+    assert_eq!(flags(&ui), VISIBLE);
+}

@@ -306,6 +306,8 @@ const GRID_ZOOMED_SCALE: f32 = 8.6;
 /// it.
 #[derive(Clone, Debug, Default)]
 pub struct NavMapInput {
+    /// `!SinglePlayer()`: the abort question's text.
+    pub multiplayer: bool,
     /// `IsMissionBriefingNavMapUp()`: the mission briefing's map.
     pub briefing: bool,
     /// `GetPlayerStarSystemIdbaseline()`.
@@ -857,6 +859,10 @@ fn static_control(
         },
     )
 }
+
+/// `AskAbortMission`'s question: single player's and multiplayer's.
+const IDS_ABORT_QUESTION: u32 = 0x4db;
+const IDS_ABORT_QUESTION_MULTIPLAYER: u32 = 0x689;
 
 /// The info text's content: the info style, then `text` through
 /// `AppendTextMaybeXmlRdl`, scrolled to its origin.
@@ -3196,6 +3202,79 @@ impl NeuroNetNavMap {
         hide(ui, c.abort_text, hide_abort);
     }
 
+    /// `AskAbortMission` (`nn_navmap_input.cpp:1061-1092`): the abort
+    /// button goes; with a route its title and the question replace the
+    /// info text, with "yes" and "no".
+    fn ask_abort_mission(&mut self, ui: &mut Ui) {
+        let c = self.c.clone();
+        hide(ui, c.abort_button, true);
+        hide(ui, c.abort_text, true);
+        let Some(route) = self.input.route.as_ref() else {
+            return;
+        };
+        let mut text = fmt_sprintf(ui, &route.title, SCRATCH_CAPACITY);
+        text.push(u16::from(b'\n'));
+        let question = if self.input.multiplayer {
+            IDS_ABORT_QUESTION_MULTIPLAYER
+        } else {
+            IDS_ABORT_QUESTION
+        };
+        if let Some(catalogs) = ui.catalogs.as_deref() {
+            let mut buffer = vec![0u16; SCRATCH_CAPACITY];
+            let n = catalogs.string_with_card_fallback_into(question, &mut buffer);
+            text.extend(buffer[..n].iter().take_while(|&&u| u != 0));
+        }
+        if let Some(n) = c.info_text.and_then(|i| ui.node_mut(i)) {
+            n.flags |= 2;
+        }
+        set_info_text(ui, c.info_text, &text);
+        self.hide_abort_answers(ui, false);
+    }
+
+    /// The abort question's "yes" and "no", hidden or shown.
+    fn hide_abort_answers(&self, ui: &mut Ui, hidden: bool) {
+        for control in [
+            self.c.abort_yes_button,
+            self.c.abort_yes_text,
+            self.c.abort_no_button,
+            self.c.abort_no_text,
+        ] {
+            hide(ui, control, hidden);
+        }
+    }
+
+    /// `ConfirmAbortMission` (`nn_navmap_input.cpp:1094-1135`): the
+    /// question and the objective rows blanked; then, with a route of a
+    /// kind other than 7 and 8, the server and the story star hear of the
+    /// abort and the map goes, as its continue button does in the briefing
+    /// and as its close button does elsewhere.
+    fn confirm_abort_mission(&mut self, ui: &mut Ui, id: NodeId) {
+        let c = self.c.clone();
+        self.hide_abort_answers(ui, true);
+        set_info_text(ui, c.info_text, &[]);
+        if let Some(n) = c.info_text.and_then(|i| ui.node_mut(i)) {
+            n.flags &= 0xfd;
+        }
+        for text in c.objective_texts {
+            prop(ui, text, Property::SetText(Some(&[])));
+        }
+        prop(ui, c.objective_scroll, Property::Inactive(true));
+        let Some(kind) = self.input.route.as_ref().map(|r| r.field_50) else {
+            return;
+        };
+        if matches!(kind, 7 | 8) {
+            return;
+        }
+        ui.request(crate::client::ClientRequest::NavMapAbortMission(u32::from(
+            kind,
+        )));
+        if self.input.briefing {
+            self.continue_briefing(ui, id);
+        } else {
+            ui.lend(id, self, super::main_button::on_modal_open);
+        }
+    }
+
     /// `SetFilterMode(mode)`.
     fn set_filter_mode(&mut self, ui: &mut Ui, mode: i32) {
         let c = self.c.clone();
@@ -3760,6 +3839,25 @@ impl Widget for NeuroNetNavMap {
             }
             Property::FromChild {
                 msg: 0x26, from, ..
+            } if self.c.abort_button == Some(from) => {
+                self.ask_abort_mission(ui);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.abort_yes_button == Some(from) => {
+                self.confirm_abort_mission(ui, id);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.abort_no_button == Some(from) => {
+                self.hide_abort_answers(ui, true);
+                self.refresh_mission_info(ui);
+                0
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
             } if self.c.close_infocard_button == Some(from) => {
                 self.set_filter_mode(ui, self.filter_mode_before_info_card);
                 0
@@ -4280,6 +4378,8 @@ mod tests {
         add(OTHER_MARKER, "Destroy the %s0");
         add(TITLE, "Mission %s0");
         add(TEXT, "Go to %s0.");
+        add(IDS_ABORT_QUESTION, "Abort it?");
+        add(IDS_ABORT_QUESTION_MULTIPLAYER, "Leave it?");
         add(10, "Manhattan");
         add(11, "convoy");
         let mut catalogs = TextCatalogs::new();
@@ -5062,9 +5162,13 @@ mod tests {
     }
 
     fn card_text(ui: &Ui, c: &Controls) -> String {
+        rich_text(ui, c.info_card)
+    }
+
+    fn rich_text(ui: &Ui, id: Option<NodeId>) -> String {
         let r = ui
-            .widget::<RichTextWin>(c.info_card.expect("made"))
-            .expect("the card");
+            .widget::<RichTextWin>(id.expect("made"))
+            .expect("the text");
         r.content
             .nodes
             .iter()
@@ -5622,6 +5726,80 @@ mod tests {
             let title = c.info_title.and_then(|t| node_text(&ui, t)).unwrap();
             assert_eq!(String::from_utf16_lossy(title), "Mission Manhattan");
         }
+    }
+
+    /// The mission's title and text, and the shown abort controls (the
+    /// button, "yes", "no").
+    fn abort_state(ui: &Ui, c: &Controls) -> (String, [bool; 3]) {
+        (
+            rich_text(ui, c.info_text),
+            [c.abort_button, c.abort_yes_button, c.abort_no_button].map(|b| shown(ui, b)),
+        )
+    }
+
+    /// The abort button asks with the mission's title; "no" brings the
+    /// mission's text and the button back; "yes" tells the client which
+    /// kind of mission goes and blanks the panel.
+    #[test]
+    fn the_abort_button_asks_before_the_mission_is_aborted() {
+        for (multiplayer, question) in [(false, "Abort it?"), (true, "Leave it?")] {
+            let mut ui = strings_ui();
+            let input = NavMapInput {
+                route: Some(route(&[0xa], TEXT)),
+                multiplayer,
+                ..NavMapInput::default()
+            };
+            let id = window(&mut ui, input);
+            let (c, _) = map(&ui, id);
+            let before = abort_state(&ui, &c);
+            assert_eq!(before, ("Go to Manhattan.".into(), [true, false, false]));
+            let _ = nav_requests(&mut ui);
+
+            click(&mut ui, id, c.abort_button);
+            let asked = (
+                format!("Mission Manhattan\n{question}"),
+                [false, true, true],
+            );
+            assert_eq!(abort_state(&ui, &c), asked);
+            click(&mut ui, id, c.abort_no_button);
+            assert_eq!(abort_state(&ui, &c), before);
+            assert_eq!(nav_requests(&mut ui), []);
+
+            click(&mut ui, id, c.abort_button);
+            click(&mut ui, id, c.abort_yes_button);
+            assert_eq!(
+                nav_requests(&mut ui),
+                [crate::client::ClientRequest::NavMapAbortMission(3)]
+            );
+            assert_eq!(abort_state(&ui, &c), (String::new(), [false; 3]));
+            let row = row_states(&ui, &c).swap_remove(0);
+            assert_eq!(row.2.as_deref(), Some(""));
+        }
+    }
+
+    /// In the briefing "yes" also continues the briefing and closes the
+    /// map.
+    #[test]
+    fn an_abort_in_the_briefing_ends_it() {
+        let mut ui = strings_ui();
+        let input = NavMapInput {
+            route: Some(route(&[0xa], TEXT)),
+            briefing: true,
+            ..NavMapInput::default()
+        };
+        let id = window(&mut ui, input);
+        let (c, _) = map(&ui, id);
+        let _ = nav_requests(&mut ui);
+        click(&mut ui, id, c.abort_button);
+        click(&mut ui, id, c.abort_yes_button);
+        assert_eq!(
+            nav_requests(&mut ui),
+            [
+                crate::client::ClientRequest::NavMapAbortMission(3),
+                crate::client::ClientRequest::MissionBriefingContinue,
+            ]
+        );
+        assert!(ui.node(id).is_none(), "closed");
     }
 
     fn update(ui: &mut Ui, id: NodeId) {

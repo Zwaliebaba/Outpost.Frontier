@@ -341,3 +341,59 @@ fn a_disruptor_ends_the_players_cruise_and_a_weak_hull_is_warned_of() {
     hit(&mut r, &mut world, 1, 0);
     assert_eq!(warnings(&r), 2, "again after it recovered");
 }
+
+/// `FClientShipGameobj::notify` on the player's ship: a cargo that expired,
+/// and an engine's collision group below a twentieth.
+#[test]
+fn expired_cargo_and_a_critical_engine_are_spoken_of() {
+    use game_sim::equip::{EquipKind, types};
+
+    let Some((mut world, ship)) = world() else {
+        println!("notice: outdir/ has no data; nothing compared");
+        return;
+    };
+    let mut r = receiver(&world, ship, create_id(b"he_fighter"), Vec::new());
+    let object_id = r.player.character_id;
+    let (cargo, group) = {
+        let eq = world
+            .get_mut(ship)
+            .unwrap()
+            .equipped
+            .as_deref_mut()
+            .unwrap();
+        let cargo = eq.equipment.traverse(types::CARGO, false);
+        let cargo = cargo.into_iter().filter_map(|s| eq.equipment.get(s));
+        let cargo = cargo
+            .filter(|e| matches!(e.kind, EquipKind::Cargo(_)))
+            .map(|e| e.id)
+            .next()
+            .expect("the loadout's cargo");
+        let g = &mut eq.arch_groups[0];
+        g.group_type |= 0x100;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            g.hit_pts = g.max_hit_pts as f32 * 0.04;
+        }
+        (cargo, g.id)
+    };
+    let mut lines = |cause: u32, sub_obj_id: u16, fate: u8| {
+        let entry = DamageEntry {
+            sub_obj_id,
+            fate,
+            hit_points: 0.0,
+        };
+        let damage = DamageList {
+            cause,
+            entries: vec![entry],
+            ..DamageList::default()
+        };
+        let message = DamageObject { object_id, damage };
+        r.deliver(Some(&mut world), 1, ToClient::Server(message.into()));
+        std::mem::take(&mut r.player.nn_voice_requests)
+    };
+    let said = |line: &[u8]| vec![(create_id(line), false)];
+    assert_eq!(lines(0x14, cargo, 0), [], "part of a stack");
+    assert_eq!(lines(1, cargo, 1), [], "shot, not expired");
+    assert_eq!(lines(0x14, cargo, 1), said(b"cargo_expired"));
+    assert_eq!(lines(1, group, 0), said(b"engine_critical"));
+}

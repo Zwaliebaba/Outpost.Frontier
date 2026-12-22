@@ -20,7 +20,7 @@
 //! server (`SPMunitionCollision`, `SPObjCollision`) is returned for the
 //! frame to send; the munitions' hits and the collisions come back in
 //! [`FrameHits`] for the hit effects and the HUD's damage arrows (D1117);
-//! the shields' hits and the dynamic asteroids' loot are not ported yet
+//! the shields' hits are not ported yet
 //! (D1423).
 //!
 //! The render half (`UpdateMouseFlightDirection` after the scene begins,
@@ -320,8 +320,9 @@ pub fn process_collisions(
 ///   Slot1ac`): the other's munition hit, then the same report;
 /// - a mine or a counter-measure: the other's munition hit, then the
 ///   collision report of any object (`FClientGameobj::Slot1ac`);
-/// - a dynamic asteroid: the other's collision (`Slot1a0`, effects only)
-///   and, for a player's shot, its loot roll, which is not ported (D1423);
+/// - a dynamic asteroid: the other's collision (`Slot1a0`, effects only),
+///   then, when the other is a projectile, the rock's end and its loot
+///   ([`RockHit`], [`crate::space_state`]);
 /// - anything else (`FClientGameobj::Slot194`): the other's collision
 ///   (`Slot1a0`), then the collision report.
 fn slot_194(
@@ -346,13 +347,22 @@ fn slot_194(
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
             munition_report(world, own, other, other_sub, contact.point, out);
         }
-        ObjectKind::DynamicAsteroid => hits.collision(CollisionHit {
-            target: other,
-            target_sub: other_sub,
-            other: own,
-            point: contact.point,
-            normal,
-        }),
+        ObjectKind::DynamicAsteroid => {
+            hits.collision(CollisionHit {
+                target: other,
+                target_sub: other_sub,
+                other: own,
+                point: contact.point,
+                normal,
+            });
+            if let Some(shot) = world.get(other).and_then(|o| o.as_projectile()) {
+                hits.rock(RockHit {
+                    rock: own,
+                    point: contact.point,
+                    shooter: shot.owner_id,
+                });
+            }
+        }
         _ => {
             hits.collision(CollisionHit {
                 target: other,
@@ -376,8 +386,22 @@ pub struct FrameHits {
     pub munitions: Vec<MunitionHit>,
     /// The collisions (`Slot1a0`).
     pub collisions: Vec<CollisionHit>,
+    /// The dynamic asteroids shot.
+    pub rocks: Vec<RockHit>,
     /// The calls in the pass's order.
     pub order: Vec<FrameHit>,
+}
+
+/// A dynamic asteroid hit by a projectile (the end of
+/// `FCliDynamicAsteroidGameobj::Slot194`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RockHit {
+    /// The rock.
+    pub rock: ObjHandle,
+    /// The contact's point.
+    pub point: Vector,
+    /// The projectile's owner (`CProjectile::OwnerId`).
+    pub shooter: u32,
 }
 
 /// One of [`FrameHits`]' calls: an index into its list.
@@ -387,6 +411,8 @@ pub enum FrameHit {
     Munition(usize),
     /// `collisions[i]`.
     Collision(usize),
+    /// `rocks[i]`.
+    Rock(usize),
 }
 
 impl FrameHits {
@@ -394,6 +420,12 @@ impl FrameHits {
     pub fn munition(&mut self, hit: MunitionHit) {
         self.order.push(FrameHit::Munition(self.munitions.len()));
         self.munitions.push(hit);
+    }
+
+    /// A dynamic asteroid shot, in order.
+    pub fn rock(&mut self, hit: RockHit) {
+        self.order.push(FrameHit::Rock(self.rocks.len()));
+        self.rocks.push(hit);
     }
 
     /// A collision, in order.
