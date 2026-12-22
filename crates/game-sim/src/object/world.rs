@@ -861,21 +861,26 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
-    /// The players' notices of the AI wrappers' changes
-    /// (`ServerRequest::Changed`) not handed to the server yet, oldest
-    /// first; the world forgets them and keeps every other request in its
-    /// order. The server tells a change a call of its own made outside a
-    /// behaviour tick at once, as the C++ wrappers notify inside the call.
-    pub fn take_changed_requests(&mut self) -> Vec<(ObjHandle, AiChange)> {
-        let mut changed = Vec::new();
-        self.server_requests.retain(|r| match r {
-            ServerRequest::Changed { ship, change } => {
-                changed.push((*ship, *change));
-                false
-            }
-            _ => true,
-        });
-        changed
+    /// The requests that the server serves as soon as a call of its own on
+    /// a behaviour manager ends, outside a behaviour tick, as the C++
+    /// wrappers run inside the call: the players' notices of the changes
+    /// (`ServerRequest::Changed`) and the request cancels (`slot_60`) of
+    /// ships no player owns. Oldest first; the world forgets them and keeps
+    /// every other request in its order. A player's ship cancels through
+    /// its client, so its cancel keeps the server's next tick.
+    pub fn take_call_requests(&mut self) -> Vec<ServerRequest> {
+        let objects = &self.objects;
+        let (now, kept) = std::mem::take(&mut self.server_requests)
+            .into_iter()
+            .partition(|r| match r {
+                ServerRequest::Changed { .. } => true,
+                ServerRequest::Cancel { ship, .. } => objects
+                    .get(*ship)
+                    .is_some_and(|o| o.simple.owner_player == 0),
+                _ => false,
+            });
+        self.server_requests = kept;
+        now
     }
 
     /// The lane stops of ships no player owns (a `LaneAction`'s end on an
@@ -1112,9 +1117,12 @@ impl World {
     /// and an unloaded system's physics world goes with the last.
     pub fn release_all_held(&mut self) {
         let held: Vec<ObjHandle> = self.held.values().copied().collect();
-        for h in held {
+        for &h in &held {
             self.release_held(h);
         }
+        // A release the frame's delivery queued for one of them
+        // ([`World::release_held_after_physics`]) has nothing left to free.
+        self.release_queue.retain(|h| !held.contains(h));
     }
 
     /// `PhySys::Shutdown` of a system the server unloaded while objects of

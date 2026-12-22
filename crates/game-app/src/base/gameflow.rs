@@ -163,6 +163,8 @@ pub fn leave_gameflow_base(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
+    // `BaseWalkLeaveBase()` (`gameflow.cpp:772`): walk mode's panel deleted.
+    host.base_walk_leave();
     controller.leave_base(server, host);
     // `G_GfScriptManager.Shutdown()` (`gameflow.cpp:777`): every sequence
     // deleted, then `UnregisterEvent(0xf)` (O54 (1)).
@@ -397,11 +399,14 @@ fn stopped_sequences(
 /// the room objects' updates, the letterbox and the fade, the room's scene
 /// published, and the started characters' selections. True when a stopped
 /// sequence asked for the mission briefing (the spaceflight location,
-/// `RequestGameflowMissionBriefing`).
+/// `RequestGameflowMissionBriefing`). `gameflow` is the base's own tick,
+/// whose walk mode panel the intro's lacks (`BaseWalkTick` returns outside
+/// the GF state, `IsBase`).
 pub(crate) fn tick_room_scene(
     remainder: &mut f32,
     controller: &mut LocationController,
     dt: f64,
+    gameflow: bool,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) -> bool {
@@ -409,6 +414,11 @@ pub(crate) fn tick_room_scene(
     host.update_scripts(ms, &*controller);
     let mission_briefing = stopped_sequences(controller, server, host);
     controller.tick(dt as f32, server, host);
+    // `BaseWalkTick(Dt)` (`gameflow.cpp:282`): walk mode's panel, in the
+    // GF state only.
+    if gameflow {
+        host.base_walk_tick();
+    }
     // The room objects' updates (`FRoomRuntime::Update`).
     // The callbacks of the moves that ended: `NavBar::ScriptDone`.
     for (_, done) in host.update_camera_moves(dt as f32) {
@@ -510,7 +520,7 @@ pub fn base_frame(
         0.0
     };
     if !skip_local_server_tick
-        && tick_room_scene(&mut state.ms_remainder, controller, dt, server, host)
+        && tick_room_scene(&mut state.ms_remainder, controller, dt, true, server, host)
     {
         state.mission_briefing = true;
     }
@@ -576,6 +586,9 @@ mod tests {
     }
 
     impl LocationHost for Host {
+        fn base_walk_tick(&mut self) {
+            self.events.push("base walk".to_owned());
+        }
         fn hold_requested(&self) -> bool {
             self.held
         }
@@ -716,6 +729,43 @@ mod tests {
         );
     }
 
+    /// `BaseWalkTick` runs in the base's own tick, after the controller's
+    /// and before the rooms (`gameflow.cpp:282`), and not in the intro
+    /// menu's (`IsBase`: the GF state only).
+    #[test]
+    fn walk_modes_panel_ticks_in_the_base_only() {
+        let mut server = Server::default();
+        let mut controller = LocationController::default();
+        controller.current_room = 5;
+        let mut rest = 0.0f32;
+        let mut host = Host::default();
+        let _ = tick_room_scene(
+            &mut rest,
+            &mut controller,
+            0.1,
+            false,
+            &mut server,
+            &mut host,
+        );
+        assert!(
+            !host.events.iter().any(|e| e == "base walk"),
+            "{:?}",
+            host.events
+        );
+        let mut host = Host::default();
+        let _ = tick_room_scene(
+            &mut rest,
+            &mut controller,
+            0.1,
+            true,
+            &mut server,
+            &mut host,
+        );
+        let at = |name: &str| host.events.iter().position(|e| e == name);
+        assert!(at("base walk").is_some(), "{:?}", host.events);
+        assert!(at("base walk") < at("rooms"), "{:?}", host.events);
+    }
+
     /// The shared tick's order, which the gameflow's base frame and the
     /// intro menu's frame both make: the scripts with the whole
     /// milliseconds, the stopped sequences' server calls, the location
@@ -732,7 +782,14 @@ mod tests {
         let mut controller = LocationController::default();
         controller.current_room = 5;
         let mut rest = 0.0005f32;
-        let briefing = tick_room_scene(&mut rest, &mut controller, 0.1, &mut server, &mut host);
+        let briefing = tick_room_scene(
+            &mut rest,
+            &mut controller,
+            0.1,
+            false,
+            &mut server,
+            &mut host,
+        );
         assert!(briefing);
         assert_eq!(
             host.events,
@@ -755,6 +812,7 @@ mod tests {
             &mut rest,
             &mut controller,
             0.1,
+            false,
             &mut server,
             &mut host
         ));
@@ -824,7 +882,20 @@ mod tests {
         );
         assert_eq!(held, 8);
         assert_eq!(host.events[0], "scripts 0");
-        assert_eq!(host.events[6], "cinema 0 0");
+        // `BaseWalkTick` after the controller's tick, before the rooms
+        // (D1231).
+        let at = |name: &str| host.events.iter().position(|e| e == name);
+        assert_eq!(
+            at("base walk"),
+            at("location change").map(|i| i + 1),
+            "{:?}",
+            host.events
+        );
+        assert!(
+            host.events.iter().any(|e| e == "cinema 0 0"),
+            "{:?}",
+            host.events
+        );
         host.events.clear();
         let _ = base_frame(
             &mut state,

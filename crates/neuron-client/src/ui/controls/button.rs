@@ -125,6 +125,10 @@ pub struct ButtonControl {
     pub colour: [u8; 4],
     pub ui_sound_slot: i32,
     pub toggle: Option<Toggle>,
+    /// A subclass's own tooltip (game-app's `FBaseWalkButton::ShowToolTip`,
+    /// a port-only control): the hover's label id and its caption, at the
+    /// node's position plus the offset; `None` for the button's own.
+    pub caption_tooltip: Option<(i32, Vec<u16>)>,
 }
 
 impl Default for ButtonControl {
@@ -187,6 +191,7 @@ impl ButtonControl {
             colour: [0; 4],
             ui_sound_slot: 0,
             toggle: None,
+            caption_tooltip: None,
         }
     }
 
@@ -576,6 +581,20 @@ impl ButtonControl {
 
     /// `ButtonControl::ShowToolTip`: the command as the record's binding.
     pub fn show_tooltip(&self, ui: &mut Ui, id: NodeId) {
+        if let Some((ids, caption)) = &self.caption_tooltip {
+            // `ToolTipHoverInit`, the label id, `ToolTipHoverSetCaption`, the
+            // position plus the offset and the half extents, live.
+            let hover = ToolTipHover {
+                key: HoverKey::Ids(*ids),
+                caption: Some(caption.clone()),
+                world_pos: add3(position(ui, id), self.control.offset),
+                half_extents: self.control.half_extents,
+                live: true,
+                ..Default::default()
+            };
+            ui.feed_tooltip_hover(&hover);
+            return;
+        }
         let world_pos = match &self.control.mesh {
             Some(mesh) => mesh.transform().translation,
             None => add3(position(ui, id), self.control.offset),

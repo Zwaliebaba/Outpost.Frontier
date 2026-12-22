@@ -100,15 +100,29 @@ pub fn ai_go_tradelane(
     fast_exit: bool,
     speed: f32,
 ) {
-    note_go(cx, ship, entrance, exit, fast_exit, speed);
+    if !is_players(cx, ship) {
+        note_go(cx, ship, entrance, exit, fast_exit, speed);
+    }
     notify_go(cx, ship, entrance, exit, fast_exit, speed);
 }
 
 /// The server's part of `stop_tradelane` on a ship the world stopped
 /// ([`ServerRequest::StopTradeLane`]).
 pub fn ai_stop_tradelane(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: u32) {
-    note_stop(cx, ship);
+    if !is_players(cx, ship) {
+        note_stop(cx, ship);
+    }
     notify_stop(cx, ship, entrance, exit);
+}
+
+/// Whether a player owns the ship. Its lane calls are its client's
+/// (`FClientShipGameobj`), which reach the server as `IServer::GoTradelane`
+/// and `StopTradelane`: they notify the system without the server's
+/// `Ship::go_tradelane` or `stop_tradelane`, so `OnAffect` is not called.
+fn is_players(cx: &Cx<'_>, ship: ObjHandle) -> bool {
+    cx.world
+        .get(ship)
+        .is_some_and(|o| o.simple.owner_player != 0)
 }
 
 /// Oracle instrumentation: `OnAffect(GoTradeLane)` as `Ship::go_tradelane`
@@ -137,7 +151,9 @@ fn note_stop(cx: &mut Cx<'_>, ship: ObjHandle) {
 /// `common_laneaction.cpp:134-137`), over whatever the behaviours that
 /// heard the notice set (a directive's next behaviour leaves 0, o1d f2890).
 fn lane_action_stop(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: u32) {
-    note_stop(cx, ship);
+    if !is_players(cx, ship) {
+        note_stop(cx, ship);
+    }
     notify_stop(cx, ship, entrance, exit);
     if cx.world.get(ship).is_some() {
         let _ = cx

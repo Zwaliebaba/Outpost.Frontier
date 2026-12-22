@@ -20,7 +20,7 @@ on:
         # The port runs are split over this many jobs; 1 runs them all in one job, one
         # after another (the serial run the sharded outputs were checked against).
         description: Port-run shards
-        default: "4"
+        default: "6"
       soak_long:
         description: Also run the two-hour single-player soak (P6.6, job port-soak-long)
         type: boolean
@@ -62,18 +62,15 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-o2 port-o3 port-r1 port-sn1 port-ng1 port-ng1t port-mv1 port-h1 port-n1 port-c1 port-f1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ng1 port-mv1 port-h1 port-n1 port-c1 port-f1 port-k1 port-soak' || '' }}
 
 jobs:
-  client:
-    name: C++ client +oracle on a hosted runner
+  cpp-build:
+    # The reference solution, built once and cached on CppSource's hash for the jobs below
+    # (2026-12-21: the C++ runs moved to four parallel jobs).
+    name: C++ build
     runs-on: windows-2025-vs2026
-    # 120 minutes (PT10, 2026-12-08): with o1b and o1c the job ran past 90 in run 48052034545
-    # (the oracle scripts 63 minutes, then the comparisons), and a job cut off by its limit
-    # counts as cancelled, so the port-run shards behind it were skipped.
-    timeout-minutes: 120
-    outputs:
-      shards: ${{ steps.stage.outputs.shards }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
@@ -101,6 +98,47 @@ jobs:
         with:
           key: ${{ steps.client-bin.outputs.cache-primary-key }}
           path: bin
+      - name: Upload the client's symbols
+        # rand.jsonl's callers (D1421) are module and RVA; the four modules that draw and
+        # their PDBs let them be named off the runner.
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-oracle-symbols
+          path: |
+            bin/OutpostFrontier.exe
+            bin/OutpostFrontier.pdb
+            bin/Common.dll
+            bin/Common.pdb
+            bin/Content.dll
+            bin/Content.pdb
+            bin/Server.dll
+            bin/Server.pdb
+          retention-days: 7
+          if-no-files-found: warn
+
+  cpp-runs:
+    # The C++ client's +oracle runs (design/reference-build.md section 8, "Hosted runner"), in
+    # four groups on their own runners (owner, 2026-12-21: the serial step took 81 of its 85
+    # minutes in run 50476327359). Each group runs the one script below with its group's set.
+    name: C++ runs, group ${{ matrix.group }}
+    needs: cpp-build
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore the C++ build
+        id: client-bin
+        uses: actions/cache/restore@v4
+        with:
+          key: client-bin-v1-${{ hashFiles('CppSource/**') }}
+          path: bin
+          fail-on-cache-miss: true
 
       - name: Describe the runner
         # What the client will find: the session it runs in (0 is the services session,
@@ -159,13 +197,13 @@ jobs:
         # Decision O54 (4): the C++ client's outputs change only with CppSource and the oracle
         # scripts (both under CppSource), so a run whose sources an earlier run already ran takes
         # its outputs. Raise the v-number when the step "Run the oracle scripts" changes; the
-        # owner's options file (bp1o's PerfOptions.ini, D1435) is an input of the runs too.
+        # owner's options file (bp1o's and la1's PerfOptions.ini, D1435) is an input of the runs too.
+        # One cache a group.
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v5-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v6-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
-
       - name: Run the oracle scripts
         if: ${{ steps.cpp-runs.outputs.cache-hit != 'true' }}
         # Section 8: the pointer parked in a screen corner, no UserKeyMap.ini, the window left
@@ -173,9 +211,7 @@ jobs:
         # tree. The runs, in order:
         #   w      menu_walk.txt from a fresh per-user state (the registry key and the user
         #          folder removed), the warm-up
-        #   a, b   menu_walk.txt again, twice: the runs compared with each other
-        #   c      menu_walk.txt after removing the registry key only
-        #   d      menu_walk.txt after removing the user folder only
+        #   a      menu_walk.txt again, from the folder w made
         #   m1     menu_flash.txt: the menu screens' creation frames shot, for the port run
         #          port-m1 (P5.1)
         #   s1, s2 single_player.txt twice, with the in-process server on the oracle clock
@@ -184,11 +220,9 @@ jobs:
         #          s2 left is put back afterwards, so l1 and the runs after it start from it
         #   ng1    new_game_opening.txt from bp1's starting user folder: NEW GAME's opening scene,
         #          a shot every 120 frames to the first base (PT9), for the port run port-ng1
-        #   ng1t   ng1 again from the same folder at the owner's options (owner_perf_options.ini),
-        #          for the port run port-ng1t (PT9: the owner's hang after the opening's attack)
         #   bp1o   basic_play.txt again from bp1's starting user folder at the owner's options
         #          (tests/fixtures/owner_perf_options.ini), for the port run port-bp1o (D1435)
-        #   l1, l2 load_game.txt twice: the newest save, the first base s2 left (P5.3)
+        #   l1     load_game.txt: the newest save, the first base s2 left (P5.3)
         #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
         #          button clicked (P5.9, D1710)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
@@ -207,10 +241,6 @@ jobs:
         #          script in the bar (if still to select) and in the Equipment room, her offer accepted (P5.11, G5.1),
         #          Cityscape's pop-up closed, the launch and 6000 frames of M01A in space
         #          (the owner's launch stall, 2026-12-04)
-        #   o2     juni_early.txt from the same folder: Juni clicked during the bar's entry scene and
-        #          with its pop-up still up, each dumped 30, 120 and 900 frames after (PT2)
-        #   o3     juni_after_entry.txt from the same folder at the owner's options: Juni clicked
-        #          after the bar's entry scene with its pop-up closed, the owner's sequence (PT2)
         #   mp1    mission_popup.txt from Mission_01a's start save: the server's pop-up after the
         #          opening's cityscape scene, the NeuroNet mission message, and its close's next
         #          objective with the mission-log icon's flight out (P5.11, Gate G5.1)
@@ -231,13 +261,15 @@ jobs:
         #          folder's deny ACE makes fail (NN_Error 0x5cd) (P5.10)
         # Each run's user folder afterwards is copied to its out\user (the saves, for the port's
         # load-game comparison, since a cache hit skips the runs).
-        # c and d tell which per-user state makes the first run's extra login response.
+        # Removed 2026-12-21 (owner): b, c and d (the repeat and the login question of
+        # reference-build.md section 8, answered), l2, ng1t (PT9, fixed) and o2 and o3 (PT2, closed).
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
-        # 70 minutes: the step took 38 of 45 in run 47413516385, before o1 ran on through the bar and M01A's launch (about 570 s more).
-        # 85 (PT10, 2026-12-08): 63 in run 48052034545 with o1b; 62 in run 48091902289 with o1b and
-        # o1c's 9400 frames (o1c 319 s), which o1c's version 3 cuts to about 3400.
-        timeout-minutes: 85
+        # The groups' runs, from main's serial run 50476327359: group 2 about 33 minutes (its
+        # first runs 10, o1 10, la1 and o1b to o1d 14), group 3 about 29, groups 1 and 4 about 21.
+        timeout-minutes: 60
         shell: pwsh
+        env:
+          ORACLE_GROUP: ${{ matrix.group }}
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $run = "$env:RUNNER_TEMP\run"
@@ -316,9 +348,36 @@ jobs:
             else { "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini" }
           }
           $script:perfFile = $null
+          # The groups (2026-12-21, the owner's go-ahead: the C++ runs in parallel jobs): each
+          # group's own runs, kept in oracle-out and cached on the group's key, and the earlier
+          # runs whose user folders its own runs start from, run again first in the script's order
+          # into oracle-prefix, which is not kept. The script below is the one serial order; a run
+          # outside the group's set is skipped, and so is a recipe that only one skipped run uses.
+          $group = $env:ORACLE_GROUP
+          $owned = @{
+            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 n1 neb1 k1 c1'
+            '2' = 'o1 la1 o1b o1c o1d'
+            '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
+            '4' = 'sn1 mv1 bk1'
+          }
+          $before = @{
+            '1' = ''
+            '2' = 'w a m1 s1 s2 l1 r1 b1 v1 j1'
+            '3' = 'w a m1 s1 s2 l1 r1 b1 v1 j1 nb1'
+            '4' = 'w a m1 s1 s2 l1 r1 b1 v1 j1 nb1'
+          }
+          if (-not $owned.ContainsKey($group)) { Write-Host "unknown group '$group'"; exit 1 }
+          $script:own = @($owned[$group] -split ' ' | Where-Object { $_ })
+          $script:runs = @($before[$group] -split ' ' | Where-Object { $_ }) + $script:own
+          Write-Host "group ${group}: $($script:own -join ', '); first, not kept: $($before[$group])"
+          function Out($name) {
+            if ($script:own -contains $name) { "$env:RUNNER_TEMP\oracle-out\$name" } else { "$env:RUNNER_TEMP\oracle-prefix\$name" }
+          }
+          function Want($name) { $script:runs -contains $name }
           function RunOracle($name, $script, $reset, $limit = 300) {
-            $out = "$env:RUNNER_TEMP\oracle-out\$name"
-            $diag = "$env:RUNNER_TEMP\oracle-out\diag-$name"
+            if (-not (Want $name)) { return }
+            $out = Out $name
+            $diag = Join-Path (Split-Path $out) "diag-$name"
             New-Item -ItemType Directory -Force (Split-Path $out), $diag | Out-Null
             Reset $reset
             # The user folder as the run starts (after any save recipe), where a port run of
@@ -360,14 +419,11 @@ jobs:
             if (Test-Path $spew) { Copy-Item $spew "$out\FLSpew.txt" }
             if (Test-Path $user) { Copy-Item $user "$out\user" -Recurse -Force }
             if ($code -ne 0 -and (Test-Path $spew)) { Get-Content $spew -Tail 30 | Write-Host }
-            "$name,$script,$reset,$code,$seconds"
+            if ($script:own -contains $name) { "$name,$script,$reset,$code,$seconds" }
           }
           $result = @()
           $result += RunOracle 'w' 'menu_walk.txt' 'all'
           $result += RunOracle 'a' 'menu_walk.txt' 'none'
-          $result += RunOracle 'b' 'menu_walk.txt' 'none'
-          $result += RunOracle 'c' 'menu_walk.txt' 'registry'
-          $result += RunOracle 'd' 'menu_walk.txt' 'files'
           $result += RunOracle 'm1' 'menu_flash.txt' 'none'
           $result += RunOracle 's1' 'single_player.txt' 'none'
           $result += RunOracle 's2' 'single_player.txt' 'none'
@@ -375,30 +431,25 @@ jobs:
           # bp1o: the same basic play from the same user folder at the owner's options
           # (crates/game-app/tests/fixtures/owner_perf_options.ini: a new install's seed on a
           # machine of score 1, the warnings skipped), for the port run port-bp1o (D1435).
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
-          $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
-          $result += RunOracle 'bp1o' 'basic_play.txt' 'none'
-          $script:perfFile = $null
+          if (Want 'bp1o') {
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$(Out 'bp1')\user-start" $user -Recurse -Force
+            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $result += RunOracle 'bp1o' 'basic_play.txt' 'none'
+            $script:perfFile = $null
+          }
           # ng1: NEW GAME's opening scene to the first base, a shot every 120 frames (PT9, the
           # owner's screenshots of the port's opening), from bp1's starting user folder, for
           # port-ng1; the runs after it start from s2's folder, put back below.
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
-          $result += RunOracle 'ng1' 'new_game_opening.txt' 'none' 600
-          # ng1t: the same opening from the same folder at the owner's options
-          # (tests/fixtures/owner_perf_options.ini, as bp1o and o3 take it), for port-ng1t: PT9's
-          # hang in the owner's play, which ng1 at the oracle's options does not show.
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\oracle-out\bp1\user-start" $user -Recurse -Force
-          $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
-          $result += RunOracle 'ng1t' 'new_game_opening.txt' 'none' 600
-          $script:perfFile = $null
+          if (Want 'ng1') {
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$(Out 'bp1')\user-start" $user -Recurse -Force
+            $result += RunOracle 'ng1' 'new_game_opening.txt' 'none' 600
+          }
           # load_game.txt loads the newest save, the first base s2 left: bp1's saves go.
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\oracle-out\s2\user" $user -Recurse -Force
+          Copy-Item "$(Out 's2')\user" $user -Recurse -Force
           $result += RunOracle 'l1' 'load_game.txt' 'none'
-          $result += RunOracle 'l2' 'load_game.txt' 'none'
           $result += RunOracle 'r1' 'base_screens.txt' 'none'
           $result += RunOracle 'b1' 'nn_bar.txt' 'none'
           $result += RunOracle 'v1' 'bar_screens.txt' 'none'
@@ -418,20 +469,6 @@ jobs:
           # ship in the base: kept before the folder is put back.
           Remove-Item "$env:RUNNER_TEMP\user-after-o1" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item $user "$env:RUNNER_TEMP\user-after-o1" -Recurse -Force
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
-          # o2: Juni clicked earlier than o1 clicks her (juni_early.txt, PT2): during the bar's
-          # entry scene and with its pop-up still up, from the same folder j1 leaves; the folder
-          # is put back after it as after o1.
-          $result += RunOracle 'o2' 'juni_early.txt' 'none' 400
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
-          # o3: the owner's sequence (PT2, 2026-12-08): Juni clicked after the bar's entry scene
-          # with its pop-up closed, at the owner's options (the transition scripts play), from
-          # the same folder; put back after it as after o2.
-          $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
-          $result += RunOracle 'o3' 'juni_after_entry.txt' 'none' 400
-          $script:perfFile = $null
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
@@ -581,36 +618,40 @@ jobs:
           # start save has none: its launch asks for the briefing at once), so la1 loads the save
           # o1 wrote after Juni's offer was accepted (in the base with M01A's ship); o1's later
           # saves, in space, are removed so that one is the newest. The folder is put back after.
-          Remove-Item "$env:RUNNER_TEMP\user-before-la1" -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item $user "$env:RUNNER_TEMP\user-before-la1" -Recurse -Force
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\user-after-o1" $user -Recurse -Force
-          Get-ChildItem "$user\Accts" -Recurse -Filter '*.fl' |
-            Where-Object { $_.Name -ne 'Restart.fl' -and -not (Select-String -Path $_.FullName -Pattern '^\s*base\s*=' -Quiet) } |
-            ForEach-Object { Write-Host "la1: removing $($_.Name) (no base)"; Remove-Item $_.FullName -Force }
-          $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
-          $result += RunOracle 'la1' 'mission_launch.txt' 'none' 600
-          $script:perfFile = $null
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\user-before-la1" $user -Recurse -Force
+          if (Want 'la1') {
+            Remove-Item "$env:RUNNER_TEMP\user-before-la1" -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item $user "$env:RUNNER_TEMP\user-before-la1" -Recurse -Force
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$env:RUNNER_TEMP\user-after-o1" $user -Recurse -Force
+            Get-ChildItem "$user\Accts" -Recurse -Filter '*.fl' |
+              Where-Object { $_.Name -ne 'Restart.fl' -and -not (Select-String -Path $_.FullName -Pattern '^\s*base\s*=' -Quiet) } |
+              ForEach-Object { Write-Host "la1: removing $($_.Name) (no base)"; Remove-Item $_.FullName -Force }
+            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $result += RunOracle 'la1' 'mission_launch.txt' 'none' 600
+            $script:perfFile = $null
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$env:RUNNER_TEMP\user-before-la1" $user -Recurse -Force
+          }
           # o1b (PT10): Mission 1A after the player's release, from M01A's saveit autosave (Act_Save
           # 32005), which o1 writes one second after tm_releaseP1 and leaves as the newest save. The
           # folder is put back after it, as after la1. Ten minutes: about 6300 frames (215 s for 6200).
-          Remove-Item "$env:RUNNER_TEMP\user-before-o1b" -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item $user "$env:RUNNER_TEMP\user-before-o1b" -Recurse -Force
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\user-after-o1" $user -Recurse -Force
-          $result += RunOracle 'o1b' 'mission_fight.txt' 'none' 600
-          # o1c (PT10): Mission 1A from the w_tutorialsave autosave (Act_Save 32010) o1b writes at the
-          # first trade lane's end, to 600 frames past the pirate ambush; from the folder o1b leaves.
-          # Ten minutes: about 3400 frames.
-          $result += RunOracle 'o1c' 'mission_convoy.txt' 'none' 600
-          # o1d (PT10): the same start as o1c (o1c writes no save), past the ambush with the oracle's
-          # `destroy pirates` every 60 frames (decision O73) to Mission 1A's end. Fifteen minutes:
-          # about 9200 frames.
-          $result += RunOracle 'o1d' 'mission_pirates.txt' 'none' 900
-          Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
-          Copy-Item "$env:RUNNER_TEMP\user-before-o1b" $user -Recurse -Force
+          if (Want 'o1b') {
+            Remove-Item "$env:RUNNER_TEMP\user-before-o1b" -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item $user "$env:RUNNER_TEMP\user-before-o1b" -Recurse -Force
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$env:RUNNER_TEMP\user-after-o1" $user -Recurse -Force
+            $result += RunOracle 'o1b' 'mission_fight.txt' 'none' 600
+            # o1c (PT10): Mission 1A from the w_tutorialsave autosave (Act_Save 32010) o1b writes at the
+            # first trade lane's end, to 600 frames past the pirate ambush; from the folder o1b leaves.
+            # Ten minutes: about 3400 frames.
+            $result += RunOracle 'o1c' 'mission_convoy.txt' 'none' 600
+            # o1d (PT10): the same start as o1c (o1c writes no save), past the ambush with the oracle's
+            # `destroy pirates` every 60 frames (decision O73) to Mission 1A's end. Fifteen minutes:
+            # about 9200 frames.
+            $result += RunOracle 'o1d' 'mission_pirates.txt' 'none' 900
+            Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item "$env:RUNNER_TEMP\user-before-o1b" $user -Recurse -Force
+          }
           # FreeSave (sn1, D2023): the base's save with no story mission (StoryInfo Mission =
           # No_Mission, the next chapter's worth out of reach, so no mission clamps the
           # population), moved to space in he01 at $Pos with the new player's ship from the run
@@ -723,7 +764,8 @@ jobs:
           $result += RunOracle 'c1' 'hud_comm.txt' 'none'
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
-          $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit.csv"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\oracle-out" | Out-Null
+          $result | Where-Object { $_ -match ',' } | Set-Content "$env:RUNNER_TEMP\oracle-out\exit-$group.csv"
 
       - name: Save the C++ runs
         if: ${{ success() && steps.cpp-runs.outputs.cache-hit != 'true' }}
@@ -731,6 +773,107 @@ jobs:
         with:
           key: ${{ steps.cpp-runs.outputs.cache-primary-key }}
           path: ${{ runner.temp }}/oracle-out
+      - name: Pack the group's runs
+        # In a tar, which keeps the files' times: an artifact does not, and the tests that take
+        # a run's newest save (bar_vendors_data among them) go by them. Windows' own tar, not
+        # Git's.
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\oracle-out"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -cf "$env:RUNNER_TEMP\client-oracle-cpp-$env:ORACLE_GROUP.tar" -C $out .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        env:
+          ORACLE_GROUP: ${{ matrix.group }}
+      - name: Upload the group's runs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-oracle-cpp-${{ matrix.group }}
+          path: ${{ runner.temp }}/client-oracle-cpp-${{ matrix.group }}.tar
+          retention-days: 1
+          if-no-files-found: warn
+
+  client:
+    # The port's client against the C++ runs of the four groups, and the port runs' stage.
+    name: Port client and stage
+    needs: cpp-runs
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    outputs:
+      shards: ${{ steps.stage.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore the C++ build
+        # The run folder the port runs use holds the C++ client's files (the stage below).
+        id: client-bin
+        uses: actions/cache/restore@v4
+        with:
+          key: client-bin-v1-${{ hashFiles('CppSource/**') }}
+          path: bin
+      - name: Prepare the runner
+        # Each change is tried and logged; the run below shows whether the client needs it.
+        # DirectPlay: section 5 enables it for single player too (the login manager uses it).
+        # The display: a windowed 1024x768 client area with its frame does not fit a
+        # 1024x768 screen, and a windowed Direct3D 8 screenshot copies the screen area.
+        shell: pwsh
+        run: |
+          DISM /Online /Enable-Feature /FeatureName:DirectPlay /All /NoRestart /Quiet
+          Write-Host "DISM DirectPlay: exit code $LASTEXITCODE"
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
+          catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+          try {
+            Set-Service Audiosrv -StartupType Automatic -ErrorAction Stop
+            Start-Service AudioEndpointBuilder, Audiosrv -ErrorAction Stop
+            Write-Host 'Audio service: started'
+          } catch { Write-Host "Audio service: $($_.Exception.Message)" }
+          Add-Type -AssemblyName System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Screen now $($screen.Width)x$($screen.Height)"
+
+      - name: Prepare the run folder
+        # The owner run's folder (section 3): bin\ with the INI files, the .fl templates and
+        # flconfigdatabase.txt beside it, data\ a junction to outdir\data. The two run-folder
+        # values are made in this checkout only: the client INI plays no startup movies, and
+        # intro.ini draws no intro scene.
+        shell: pwsh
+        run: |
+          $run = "$env:RUNNER_TEMP\run"
+          New-Item -ItemType Directory -Force $run | Out-Null
+          Copy-Item bin\* $run -Recurse
+          Copy-Item outdir\*.ini, outdir\*.fl, outdir\flconfigdatabase.txt $run
+          New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null
+          $ini = "$run\OutpostFrontier.ini"
+          (Get-Content $ini) -replace '^(movie_file\s*=)', ';$1' | Set-Content $ini
+          $intro = 'outdir\data\INTERFACE\intro.ini'
+          (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
+          Select-String -Path $ini -Pattern 'movie_file' | ForEach-Object { Write-Host $_.Line }
+          Select-String -Path $intro -Pattern 'bDrawScripts' | ForEach-Object { Write-Host $_.Line }
+
+      - name: Download the C++ runs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: client-oracle-cpp-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/cpp-tars
+      - name: Join the groups' runs and exit lists
+        # The summary's table (the compare job) reads exit.csv, in the groups' order.
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP\oracle-out"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          foreach ($tar in Get-ChildItem "$env:RUNNER_TEMP\cpp-tars" -Filter '*.tar') {
+            & "$env:SystemRoot\System32\tar.exe" -xf $tar.FullName -C $root
+            if ($LASTEXITCODE -ne 0) { Write-Host "$($tar.Name): tar exit code $LASTEXITCODE"; exit 1 }
+            Write-Host "$($tar.Name): unpacked"
+          }
+          @(1..4 | ForEach-Object { Get-Content "$root\exit-$_.csv" -ErrorAction SilentlyContinue }) | Set-Content "$root\exit.csv"
+          Get-Content "$root\exit.csv" | Write-Host
+
       - name: Prepare Rust
         if: ${{ always() }}
         run: rustup toolchain install
@@ -785,7 +928,7 @@ jobs:
 
       - name: Stage the port runs
         # The port runs go to the shard jobs below (owner, 2026-12-01: three jobs; 2026-12-08: four, for
-        # PT10's o1b and o1c, decision O68): the run
+        # PT10's o1b and o1c, decision O68; 2026-12-21: six, with the C++ runs' groups): the run
         # folder without its data junction (the port's executable and catalogs beside the C++
         # client's files), the C++ runs' starting user folders, and the registry key as the
         # runs above left it, which the port runs on one runner found before.
@@ -795,7 +938,7 @@ jobs:
         env:
           SHARDS_INPUT: ${{ github.event.inputs.shards }}
         run: |
-          $n = 4; if ($env:SHARDS_INPUT) { $n = [int]$env:SHARDS_INPUT }
+          $n = 6; if ($env:SHARDS_INPUT) { $n = [int]$env:SHARDS_INPUT }
           if ($n -lt 1) { $n = 1 }
           "shards=[$((0..($n - 1)) -join ',')]" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           $stage = "$env:RUNNER_TEMP\stage"
@@ -825,6 +968,122 @@ jobs:
           path: ${{ runner.temp }}/oracle-out
           retention-days: 1
           if-no-files-found: warn
+
+
+      - name: Compare the port's client with the C++ client
+        # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
+        # lines of frame 0 (the single-player login), and session.jsonl's display and seed records.
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP\oracle-out"
+          function Lines($path) { if (Test-Path $path) { @(Get-Content $path) } else { @() } }
+          $fail = $false
+          function Same($a, $b) { $a.Count -gt 0 -and $b.Count -eq $a.Count -and @(Compare-Object $a $b -SyncWindow 0).Count -eq 0 }
+          $a = @(Lines "$root\w\keymap.jsonl"); $b = @(Lines "$root\port\keymap.jsonl")
+          if (Same $a $b) { Write-Host "keymap.jsonl: $($a.Count) lines equal" }
+          else { Write-Host "keymap.jsonl differs ($($a.Count) and $($b.Count) lines)"; $fail = $true }
+          $a = @(Lines "$root\w\iclient.jsonl" | Where-Object { $_ -match '^\{"frame":0,' })
+          $b = @(Lines "$root\port\iclient.jsonl" | Where-Object { $_ -match '^\{"frame":0,' })
+          if (Same $a $b) { Write-Host "iclient.jsonl, frame 0: $($a.Count) lines equal" }
+          else { Write-Host "iclient.jsonl, frame 0, differs:"; $a | Write-Host; Write-Host '--- port:'; $b | Write-Host; $fail = $true }
+          foreach ($rec in 'display', 'seed') {
+            $a = @(Lines "$root\w\session.jsonl" | Where-Object { $_ -match "`"rec`":`"$rec`"" })
+            $b = @(Lines "$root\port\session.jsonl" | Where-Object { $_ -match "`"rec`":`"$rec`"" })
+            if ($a.Count -eq 1 -and $b.Count -eq 1 -and $a[0] -eq $b[0]) { Write-Host "session.jsonl $rec`: equal" }
+            else { Write-Host "session.jsonl $rec differs: $a | $b"; $fail = $true }
+          }
+          if ($fail) { exit 1 }
+
+      - name: Compare the port's client's screens with the C++ client
+        # Run port against run w (both on a fresh user folder), in game-app's
+        # tests/client_run_data.rs: session.jsonl's screen, dump and waitscreen records and the
+        # script lines' results, and every tree.jsonl dump without rtti; the screenshots' names
+        # are compared (the port's PrintScreen), and so are the intro base's room screen line and
+        # the dump heads' room. The Options page's key names, gamma row and video mode text are
+        # masked (D1111, compare::PORT_RUN). Each
+        # mask names its divergence row and the step prints the fields it hid per row (decision
+        # O53 (4)). The text windows' font-dependent heights are compared exactly: both clients
+        # draw Agency FB in Arial on the runner (O29, O59), and compare::PORT_RUN_TOLERANCES is empty.
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_FRESH_DIR: ${{ runner.temp }}\oracle-out\w
+          OUTPOST_CLIENT_ORACLE_PORT_DIR: ${{ runner.temp }}\oracle-out\port
+        run: |
+          cargo test --locked -p game-app --test client_run_data -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+
+  client-data:
+    # The port's data and its tests' runs against the C++ runs (decision O53 (2), (4), (5)), on
+    # their own runner beside the port runs' shards (2026-12-21; the step took 14 minutes in
+    # the build job before the shards could start).
+    name: Compare the port's data with the C++ runs
+    needs: client
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        # Each change is tried and logged; the run below shows whether the client needs it.
+        # DirectPlay: section 5 enables it for single player too (the login manager uses it).
+        # The display: a windowed 1024x768 client area with its frame does not fit a
+        # 1024x768 screen, and a windowed Direct3D 8 screenshot copies the screen area.
+        shell: pwsh
+        run: |
+          DISM /Online /Enable-Feature /FeatureName:DirectPlay /All /NoRestart /Quiet
+          Write-Host "DISM DirectPlay: exit code $LASTEXITCODE"
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
+          catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+          try {
+            Set-Service Audiosrv -StartupType Automatic -ErrorAction Stop
+            Start-Service AudioEndpointBuilder, Audiosrv -ErrorAction Stop
+            Write-Host 'Audio service: started'
+          } catch { Write-Host "Audio service: $($_.Exception.Message)" }
+          Add-Type -AssemblyName System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Screen now $($screen.Width)x$($screen.Height)"
+      - name: Prepare the data
+        # intro.ini's value as the C++ runs' run folder has it (the build job's step "Prepare the
+        # run folder" made it in that checkout).
+        shell: pwsh
+        run: |
+          $intro = 'outdir\data\INTERFACE\intro.ini'
+          (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
+          Select-String -Path $intro -Pattern 'bDrawScripts' | ForEach-Object { Write-Host $_.Line }
+      - name: Download the C++ runs and the port's client
+        uses: actions/download-artifact@v4
+        with:
+          name: client-oracle-runs
+          path: ${{ runner.temp }}/oracle-out
+      - name: Download the C++ runs with their times
+        uses: actions/download-artifact@v4
+        with:
+          pattern: client-oracle-cpp-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/cpp-tars
+      - name: Unpack the C++ runs over the artifact's copy
+        # The groups' tars keep the files' times, which the artifact above lost: the tests
+        # that take a run's newest save go by them (bar_vendors_data on v1's AutoSave.fl and
+        # Restart.fl).
+        shell: pwsh
+        run: |
+          foreach ($tar in Get-ChildItem "$env:RUNNER_TEMP\cpp-tars" -Filter '*.tar') {
+            & "$env:SystemRoot\System32\tar.exe" -xf $tar.FullName -C "$env:RUNNER_TEMP\oracle-out"
+            if ($LASTEXITCODE -ne 0) { Write-Host "$($tar.Name): tar exit code $LASTEXITCODE"; exit 1 }
+            Write-Host "$($tar.Name): unpacked"
+          }
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compare the port with the C++ client
         # Decision O53 (2), (4) and (5): the port's oracle files against this runner's C++
         # runs: keymap.jsonl and layout.jsonl's key and option lists, pages and navbar.ini
@@ -969,69 +1228,6 @@ jobs:
           cargo test --locked -p outpost-frontier --test base_scene_draws -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Compare the port's client with the C++ client
-        # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
-        # lines of frame 0 (the single-player login), and session.jsonl's display and seed records.
-        if: ${{ always() }}
-        shell: pwsh
-        run: |
-          $root = "$env:RUNNER_TEMP\oracle-out"
-          function Lines($path) { if (Test-Path $path) { @(Get-Content $path) } else { @() } }
-          $fail = $false
-          function Same($a, $b) { $a.Count -gt 0 -and $b.Count -eq $a.Count -and @(Compare-Object $a $b -SyncWindow 0).Count -eq 0 }
-          $a = @(Lines "$root\w\keymap.jsonl"); $b = @(Lines "$root\port\keymap.jsonl")
-          if (Same $a $b) { Write-Host "keymap.jsonl: $($a.Count) lines equal" }
-          else { Write-Host "keymap.jsonl differs ($($a.Count) and $($b.Count) lines)"; $fail = $true }
-          $a = @(Lines "$root\w\iclient.jsonl" | Where-Object { $_ -match '^\{"frame":0,' })
-          $b = @(Lines "$root\port\iclient.jsonl" | Where-Object { $_ -match '^\{"frame":0,' })
-          if (Same $a $b) { Write-Host "iclient.jsonl, frame 0: $($a.Count) lines equal" }
-          else { Write-Host "iclient.jsonl, frame 0, differs:"; $a | Write-Host; Write-Host '--- port:'; $b | Write-Host; $fail = $true }
-          foreach ($rec in 'display', 'seed') {
-            $a = @(Lines "$root\w\session.jsonl" | Where-Object { $_ -match "`"rec`":`"$rec`"" })
-            $b = @(Lines "$root\port\session.jsonl" | Where-Object { $_ -match "`"rec`":`"$rec`"" })
-            if ($a.Count -eq 1 -and $b.Count -eq 1 -and $a[0] -eq $b[0]) { Write-Host "session.jsonl $rec`: equal" }
-            else { Write-Host "session.jsonl $rec differs: $a | $b"; $fail = $true }
-          }
-          if ($fail) { exit 1 }
-
-      - name: Compare the port's client's screens with the C++ client
-        # Run port against run w (both on a fresh user folder), in game-app's
-        # tests/client_run_data.rs: session.jsonl's screen, dump and waitscreen records and the
-        # script lines' results, and every tree.jsonl dump without rtti; the screenshots' names
-        # are compared (the port's PrintScreen), and so are the intro base's room screen line and
-        # the dump heads' room. The Options page's key names, gamma row and video mode text are
-        # masked (D1111, compare::PORT_RUN). Each
-        # mask names its divergence row and the step prints the fields it hid per row (decision
-        # O53 (4)). The text windows' font-dependent heights are compared exactly: both clients
-        # draw Agency FB in Arial on the runner (O29, O59), and compare::PORT_RUN_TOLERANCES is empty.
-        if: ${{ always() }}
-        shell: pwsh
-        env:
-          OUTPOST_CLIENT_ORACLE_FRESH_DIR: ${{ runner.temp }}\oracle-out\w
-          OUTPOST_CLIENT_ORACLE_PORT_DIR: ${{ runner.temp }}\oracle-out\port
-        run: |
-          cargo test --locked -p game-app --test client_run_data -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Upload the client's symbols
-        # rand.jsonl's callers (D1421) are module and RVA; the four modules that draw and
-        # their PDBs let them be named off the runner.
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: client-oracle-symbols
-          path: |
-            bin/OutpostFrontier.exe
-            bin/OutpostFrontier.pdb
-            bin/Common.dll
-            bin/Common.pdb
-            bin/Content.dll
-            bin/Content.pdb
-            bin/Server.dll
-            bin/Server.pdb
-          retention-days: 7
-          if-no-files-found: warn
-
   port-runs:
     # The port runs of port_runs.txt, split over the jobs the build job names (owner,
     # 2026-12-01): each on its own runner, so the runs do not share a user folder, the window
@@ -1120,12 +1316,16 @@ jobs:
           # SHARDS-th line gave 45, 46 and 28 minutes; port-v1's is an estimate until its first run);
           # a run not listed counts as 300 s. Each
           # shard computes the same assignment from the same list.
-          $secs = @{ 'port-m01b' = 526; 'port-m10' = 510; 'port-m07' = 510; 'port-m13' = 506
-            'port-m06' = 506; 'port-m12' = 505; 'port-m09' = 504; 'port-m01a' = 416
-            'port-m04' = 408; 'port-b1' = 368; 'port-m02' = 341; 'port-m08' = 334
-            'port-m05' = 333; 'port-m11' = 327; 'port-m03' = 313; 'port-bp1' = 173; 'port-bp1o' = 200
-            'port-t1' = 118; 'port-e1' = 117; 'port-l1' = 96; 'port-m1' = 23
-            'port-v1' = 370; 'port-j1' = 400; 'port-bk1' = 1500; 'port-neb1' = 117; 'port-mb1' = 125; 'port-mp1' = 700; 'port-la1' = 800; 'port-o1' = 3500; 'port-o1b' = 1350; 'port-o1c' = 750; 'port-o1d' = 2050; 'port-o2' = 1150; 'port-o3' = 1000; 'port-r1' = 500; 'port-sn1' = 150; 'port-ng1' = 300; 'port-ng1t' = 300; 'port-mv1' = 300; 'port-h1' = 300; 'port-n1' = 300; 'port-c1' = 300; 'port-f1' = 300; 'port-k1' = 300; 'port-soak' = 700 }
+          # 2026-12-21: the seconds of main's run 50476327359 (a36f36ec).
+          $secs = @{ 'port-o1' = 613; 'port-bk1' = 482; 'port-soak' = 327; 'port-o1d' = 320
+            'port-r1' = 219; 'port-o1b' = 212; 'port-la1' = 184; 'port-ng1' = 144; 'port-o1c' = 120
+            'port-mp1' = 117; 'port-bp1' = 93; 'port-bp1o' = 90; 'port-m02' = 75; 'port-m01a' = 70
+            'port-m01b' = 70; 'port-m03' = 70; 'port-m04' = 72; 'port-m05' = 72; 'port-m06' = 72
+            'port-m07' = 72; 'port-m08' = 72; 'port-m09' = 72; 'port-m10' = 72; 'port-m11' = 72
+            'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
+            'port-v1' = 49; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
+            'port-h1' = 31; 'port-nb1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
+            'port-f1' = 24; 'port-neb1' = 24; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
@@ -1180,12 +1380,10 @@ jobs:
             # GPU-less runner and over 480 s on the slowest shard's.
             # port-o1 (M01A's offer through the launch and 6000 frames of space, about 16500
             # frames) gets 75 minutes.
-            # port-o2 (Juni clicked early, PT2: about 5300 frames) and port-o3 (the owner's
-            # sequence, about 4600) get 30.
             # port-o1b (PT10: M01A from the saveit autosave to w_tutorialsave, about 6300 frames) gets 45;
             # port-o1c (from w_tutorialsave to 600 frames past the ambush, about 3400 frames) gets 25.
             # port-o1d (from w_tutorialsave past the ambush to the mission's end, about 9200 frames) gets 50.
-            $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -in 'port-o2', 'port-o3') { 1800000 } elseif ($name -eq 'port-o1b') { 2700000 } elseif ($name -eq 'port-o1c') { 1500000 } elseif ($name -eq 'port-o1d') { 3000000 } elseif ($name -eq 'port-soak') { 1500000 } else { 720000 }
+            $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -eq 'port-o1b') { 2700000 } elseif ($name -eq 'port-o1c') { 1500000 } elseif ($name -eq 'port-o1d') { 3000000 } elseif ($name -eq 'port-soak') { 1500000 } else { 720000 }
             if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
@@ -1666,7 +1864,7 @@ jobs:
       - name: Compare the runs
         if: ${{ always() }}
         # The figures of every run, a against the owner run's (section 8, "Owner run"); then
-        # a against b, w against a and s1 against s2 file by file, with the IClient calls that
+        # w against a, s1 against s2 and e1 against e2 file by file, with the IClient calls that
         # differ. The start record names the output folder, so it is left out.
         shell: pwsh
         run: |
@@ -1707,13 +1905,11 @@ jobs:
             $out += "- screenshots: $same of $(@($s1).Count) byte-identical"
             $out
           }
-          $summary += Pair 'a' 'b'
           $summary += Pair 'w' 'a'
           $summary += Pair 's1' 's2'
-          $summary += Pair 'l1' 'l2'
           $summary += Pair 'e1' 'e2'
           $summary += @('', '### Login responses per run', '')
-          foreach ($n in 'w', 'a', 'c', 'd') {
+          foreach ($n in 'w', 'a') {
             $calls = Lines "$root\$n\iclient.jsonl" | Where-Object { $_ -match 'SendServerLoginResponse|"m":"Startup"|OnConnect' -and $_ -notmatch '"r":' }
             $summary += "- $n`: $(($calls | ForEach-Object { $j = $_ | ConvertFrom-Json; "$($j.m) $($j.a | ConvertTo-Json -Compress)" }) -join ' ; ')"
           }

@@ -160,6 +160,13 @@ pub trait LocationHost {
     fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb);
     /// `NavBarDestroy`.
     fn nav_bar_destroy(&mut self);
+    /// `BaseWalkTick`'s panel: walk mode's toggle made, placed and shown
+    /// or hidden ([`super::base_walk::tick`]); nothing without an
+    /// interface.
+    fn base_walk_tick(&mut self) {}
+    /// `BaseWalkLeaveBase`'s panel: walk mode's toggle deleted
+    /// ([`super::base_walk::leave`]); nothing without an interface.
+    fn base_walk_leave(&mut self) {}
     /// `NnArrivalTextDestroy`.
     fn arrival_text_destroy(&mut self);
     /// `StopAllClientSounds`: every client sound stopped.
