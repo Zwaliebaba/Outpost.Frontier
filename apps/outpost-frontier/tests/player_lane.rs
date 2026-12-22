@@ -38,6 +38,9 @@ const PLAYER: u32 = 1;
 thread_local! {
     /// `TradelaneEnter` (ship, entrance, exit, system) as the bus delivers it.
     static ENTERED: RefCell<Vec<(u32, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
+    /// The ships of `TradelaneExit`, as the bus delivers it: once for each
+    /// controller.
+    static LEFT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 fn outdir() -> PathBuf {
@@ -82,6 +85,9 @@ fn the_player_following_a_lane_entering_leader_enters_the_lane_on_the_server() {
         } = message
         {
             ENTERED.with(|e| e.borrow_mut().push((*ship, *entrance, *exit, *system)));
+        }
+        if let ControllerMessage::TradelaneExit { ship, .. } = message {
+            LEFT.with(|l| l.borrow_mut().push(*ship));
         }
     });
     // The connection and its answer.
@@ -233,5 +239,41 @@ fn the_player_following_a_lane_entering_leader_enters_the_lane_on_the_server() {
         "the player's entry (PT39): {entered:?}"
     );
     assert!(session.world_ref().is_using_tradelane(player));
+
+    // The ride ends in the client's physics step (D731), and the server
+    // hears of it once for each ship.
+    let mut frames = 0;
+    let mut stops = Vec::new();
+    while frames < 1200 {
+        frames += 1;
+        tick_local_server(Some(&mut session), false, FRAME, |s| {
+            link.deliver_all(Some(s.world()));
+        });
+        let left = LEFT.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        for ship in [leader_id, player_id] {
+            if left.contains(&ship) {
+                stops.push((ship, frames));
+            }
+        }
+        let sent = simulate(
+            session.world(),
+            &link.receiver.objects,
+            he01,
+            LocalPlayer {
+                connection: PLAYER,
+                ship: player_id,
+                ..LocalPlayer::default()
+            },
+            FRAME,
+            &mut hits,
+        );
+        session.serve_world_requests();
+        for message in sent {
+            assert!(link.send(message));
+        }
+    }
+    println!("TradelaneExit on the bus (ship, frame): {stops:?}");
+    let count = |ship: u32| stops.iter().filter(|s| s.0 == ship).count();
+    assert_eq!((count(leader_id), count(player_id)), (1, 1));
     let _ = std::fs::remove_dir_all(user);
 }

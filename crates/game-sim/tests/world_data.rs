@@ -63,6 +63,52 @@ fn a_ship_counts_the_ships_that_target_it() {
     assert_eq!(world.targeted_enemy_count(a), 0);
 }
 
+/// `Equipment::get_loot_appearance`: a commodity, a repair kit, a shield
+/// battery and a projectile lie in space as their `loot_appearance`. y-e1:
+/// a destroyed ship's counter-measure ammunition drops as its crate with
+/// the crate's hit points, holding ten units with their own.
+#[test]
+fn dropped_ammunition_lies_in_its_crate() {
+    use game_sim::data::equip_desc::EquipDesc;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to drop");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let (ammo, crate_id) = (
+        create_id(b"ge_s_cm_01_ammo"),
+        create_id(b"ge_s_cm_01_ammo_crate"),
+    );
+    let desc = EquipDesc {
+        arch_id: ammo,
+        count: 10,
+        ..EquipDesc::new(world.strings())
+    };
+    let drops = world.loot_drops(ship, &[desc]);
+    assert_eq!(drops.len(), 1);
+    let drop = &drops[0];
+    assert_eq!((drop.archetype, drop.contents), (crate_id, ammo));
+    assert_eq!((drop.units, drop.hit_pts), (10, 250.0));
+    assert_eq!(drop.contents_hit_pts, 2.0);
+
+    // The others that have one, and one that has none.
+    let db = &world.data().archetypes;
+    let lies_as = |name: &[u8]| {
+        db.loot_appearance(&db.equipment[&create_id(name)])
+            .root
+            .nickname
+    };
+    for (item, container) in [
+        (&b"ge_s_repair_01"[..], &b"ge_s_repair_01_loot"[..]),
+        (b"ge_s_battery_01", b"ge_s_battery_01_loot"),
+        (b"li_gun01_mark01", b"li_gun01_mark01"),
+    ] {
+        assert_eq!(lies_as(item), create_id(container));
+    }
+}
+
 #[test]
 fn fighter_has_its_loadout_and_flies() {
     let Some(mut world) = support::world::world(WorldConfig {
@@ -1906,9 +1952,10 @@ fn a_destroyed_object_is_held_for_the_single_player_client() {
 /// client's death destroys it (o1 f12459, ship 28): the reference's destroy
 /// disables no controller, `~CEqObj` does. The server drives it no more:
 /// its handle and id are gone, and its step leaves the held ship's controls
-/// alone. The engine stops with the death, and a release frees the ship. A
-/// player's ship, whose death the client does not handle yet, loses its
-/// controllers at the hand-over.
+/// alone. The engine stops with the death, and a release frees the ship.
+/// The player's ship goes the same way (PT85), and alone keeps its behaviour
+/// manager (`EqObj::destroy_notify`): a new one would draw from the shared
+/// `rand`.
 #[test]
 fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
     for owner in [0, 1] {
@@ -1946,26 +1993,28 @@ fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
         }
         let steady = speed(&world, ship);
         assert!(steady > 20.0, "it flies: {steady}");
+        assert!(world.ensure_behavior_manager(ship));
+        // The new manager's state graph throttles it down.
+        let o = world.get_mut(ship).and_then(|o| o.as_ship_mut());
+        o.expect("a ship").flight.throttle = 0.5;
 
         world.hold_for_client(ship);
         world.destroy(ship, 0);
         world.reap();
         let held = world.held_handle(id).expect("held for the client");
         assert!(world.get(ship).is_none() && world.find(id).is_none());
+        assert!(world.behavior_manager(ship).is_none());
+        assert_eq!(world.behavior_manager(held).is_some(), owner != 0);
         for _ in 0..3 {
             world.step(system, dt);
             world.step_physics(system, dt);
         }
         let coasting = speed(&world, held);
-        if owner == 0 {
-            assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
-            assert!(
-                (coasting - steady).abs() < steady * 0.01,
-                "{steady} to {coasting}"
-            );
-        } else {
-            assert!(coasting < steady * 0.7, "{steady} to {coasting}");
-        }
+        assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
+        assert!(
+            (coasting - steady).abs() < steady * 0.01,
+            "{steady} to {coasting}"
+        );
 
         // The client's death destroys the engine: no more thrust.
         let _ = world.client_explode_equipped(held);

@@ -49,3 +49,5 @@ port-o1d   mission_pirates.txt    o1d  o1d-end  loaded,o1d-ambush,o1d-3000,o1d-3
 # D1724 (stream C, 2026-12-22): port-neb2 to the end of nebula_edge.txt, the Badlands' fringe with
 # the camera partly in the field: its trees and the session to its last dump.
 port-neb2  nebula_edge.txt        neb2  nebula-edge-later  nebula-edge,nebula-edge-later  fade
+# port-neb3 the same, in the nebula's clear pocket around he01_04.
+port-neb3  nebula_edge.txt        neb3  nebula-edge-later  nebula-edge,nebula-edge-later  fade

@@ -80,10 +80,10 @@ fn both_soaks_repeat_one_minute_long_cycle() {
     }
 }
 
-/// The commands with their line numbers, to `dump space` inclusive: the
-/// session's `script` records carry the line, so the judged opening must
-/// keep hud_scanner.txt's numbering.
-fn numbered_opening(text: &str) -> Vec<(usize, &str)> {
+/// The commands with their line numbers, to the command `last` inclusive:
+/// the session's `script` records carry the line, so the judged opening must
+/// keep the numbering of the script it is judged against.
+fn numbered_opening<'a>(text: &'a str, last: &str) -> Vec<(usize, &'a str)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -91,7 +91,7 @@ fn numbered_opening(text: &str) -> Vec<(usize, &str)> {
             continue;
         }
         out.push((i + 1, line));
-        if line == "dump space" {
+        if line == last {
             break;
         }
     }
@@ -101,10 +101,19 @@ fn numbered_opening(text: &str) -> Vec<(usize, &str)> {
 #[test]
 fn the_opening_is_hud_scanners_line_for_line() {
     let scanner = script("hud_scanner.txt");
-    let expected = numbered_opening(&scanner);
+    let expected = numbered_opening(&scanner, "dump space");
     assert_eq!(expected.last().map(|l| l.1), Some("dump space"));
     for name in ["soak.txt", "soak_long.txt"] {
         let soak = script(name);
-        assert_eq!(numbered_opening(&soak), expected, "{name}");
+        assert_eq!(numbered_opening(&soak, "dump space"), expected, "{name}");
     }
+}
+
+#[test]
+fn the_load_before_the_quiet_after_a_fight_is_mission_fights_line_for_line() {
+    let fight = script("mission_fight.txt");
+    let expected = numbered_opening(&fight, "dump loaded");
+    assert_eq!(expected.last().map(|l| l.1), Some("dump loaded"));
+    let quiet = script("after_fight.txt");
+    assert_eq!(numbered_opening(&quiet, "dump loaded"), expected);
 }
