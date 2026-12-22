@@ -27,7 +27,7 @@
 //! `engineinst` record) is made by the runtime in one engine over the
 //! recording backend and `outdir/`'s data, the rooms in the run's order: a PetalDB
 //! prop's load comes just before its `roompropload` record, an archetype's
-//! just after it (a ship's loadout loads after that, and is not judged).
+//! just after it, a ship's attached equipment's (its loadout) after that.
 //!
 //! The ships on the pads (`FRoomShipPadTable::Build`'s `FObjectShip` and
 //! `FDealerShipObject`) load between the room's `roomanims` and
@@ -267,6 +267,15 @@ fn room_runtime_records_equal_the_cpp_client() {
                 "room {id}: the prop {name}'s engine instance"
             );
             instances += 1;
+            // `LoadLoadout`: each attached equipment's load after the
+            // ship's own.
+            for (i, (mesh, loaded)) in prop.loadout_loads.iter().enumerate() {
+                assert_eq!(
+                    lines.get(at + 2 + i).copied(),
+                    Some(engine_instance_line(cpp_frame, mesh, loaded, None, true).as_str()),
+                    "room {id}: the prop {name}'s attached equipment {i}"
+                );
+            }
         }
         let cpp_ships = ship_loads.get(runtimes).cloned().unwrap_or_default();
         let port_ships: Vec<String> = runtime
@@ -673,6 +682,121 @@ fn the_players_ship_on_its_pad_shows_its_loadout() {
                 "the item's model is destroyed with the room"
             );
         }
+    }
+}
+
+/// `FObjectProp::LoadLoadout`: a ship prop with the first mission's
+/// loadout. With `ship_loadouts` on, every attached equipment's own model
+/// is loaded and joined into the ship's tree on the hardpoint its item
+/// names, and each always-on light draws `rand()` twice and flares while
+/// the prop's running lights are on; with the slider at 0, without a
+/// loadout and for an unknown one nothing is made.
+#[test]
+fn a_ship_prop_wears_its_loadout() {
+    use game_app::base::equip_visuals::LoadoutItem;
+    use game_app::base::room_data::Frame;
+    use game_app::base::room_runtime::{LoadoutInputs, load_prop};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let mut reports = Reports::default();
+    let mut engine = engine(&root, (1024, 768));
+    let archs = game_app::equip_light::LightArchDb::from_config(&host, &config);
+    let frame = Frame {
+        pos: [100.0, 0.0, 0.0],
+        ..Frame::IDENTITY
+    };
+    for (slider, name) in [
+        (0.0, &b"msn_playerloadout"[..]),
+        (1.0, b"no_such_loadout"),
+        (1.0, b""),
+        (1.0, b"msn_playerloadout"),
+    ] {
+        data.rtc_slider.slider.set(slider);
+        let mut rand = neuron_core::rng::CrtRand::default();
+        let mut prop = load_prop(
+            b"ge_fighter",
+            b"Ship",
+            1,
+            &frame,
+            0,
+            &data,
+            Some(&mut engine),
+            &mut reports,
+        );
+        prop.load_loadout(
+            name,
+            &frame,
+            &data,
+            Some(&mut engine),
+            LoadoutInputs {
+                light_archs: Some(&archs),
+                rand: Some(&mut rand),
+            },
+            &mut reports,
+        );
+        prop.running_lights = true;
+        let mut fresh = neuron_core::rng::CrtRand::default();
+        if slider == 0.0 || name != b"msn_playerloadout" {
+            assert!(prop.loadout.instances.is_empty(), "{name:?}");
+            assert!(prop.flares(true).is_empty());
+            assert_eq!(rand.rand(), fresh.rand(), "no draw");
+            continue;
+        }
+        let items: Vec<LoadoutItem> = data
+            .loadouts
+            .get(neuron_core::id::create_id(name))
+            .expect("the first mission's loadout")
+            .items
+            .iter()
+            .map(|d| LoadoutItem::from_desc(d, &data))
+            .collect();
+        // Every attached equipment, and those that hang on the ship.
+        let attached: Vec<bool> = items
+            .iter()
+            .filter_map(|i| {
+                let equipment = data.archetypes.equipment.get(&i.arch_id)?.attached()?;
+                Some(
+                    !equipment.hp_child.is_empty()
+                        && i.hardpoint
+                            .as_deref()
+                            .is_some_and(|h| prop.loadout.summary.find_name(h).is_some()),
+                )
+            })
+            .collect();
+        assert!(attached.contains(&true), "the loadout has guns");
+        assert_eq!(prop.loadout.instances.len(), attached.len());
+        assert_eq!(prop.loadout_loads.len(), attached.len());
+        let scene = engine.scene_handle();
+        for (model, joined) in prop.loadout.instances.iter().zip(&attached) {
+            assert_eq!(
+                scene.with_scene(|s| s.instance_root(*model)) == prop.instance(),
+                *joined,
+                "an item's model is joined into the ship's tree"
+            );
+            if *joined {
+                let x = scene.instance_position(*model).x;
+                assert!((x - 100.0).abs() < 30.0, "placed with the ship: {x}");
+            }
+        }
+        assert_eq!(prop.loadout.lights.len(), 4, "its 4 running lights");
+        for _ in 0..8 {
+            fresh.rand();
+        }
+        assert_eq!(rand.rand(), fresh.rand(), "two draws a light");
+        prop.update_flash_lights(&mut engine, 1.0 / 30.0);
+        for light in &prop.loadout.lights {
+            assert!((light.pos.x - 100.0).abs() < 30.0, "at its hardpoint");
+        }
+        assert_eq!(prop.flares(true).len(), 4);
+        assert!(prop.flares(false).is_empty(), "the options off");
+        prop.running_lights = false;
+        assert!(prop.flares(true).is_empty(), "the script's flag off");
     }
 }
 

@@ -133,9 +133,98 @@ pub struct RuntimeProp {
     /// (`SetScene`, for a compound's own prop), whose ambient overrides
     /// the room's; `None` for a room's own prop.
     pub ambient_source: Option<super::character_object::AmbientSource>,
+    /// `+0x64`, `+0x68` and `+0x74`: a ship's loadout, its hardpoints, the
+    /// attached equipment's models and its always-on lights
+    /// ([`RuntimeProp::load_loadout`]).
+    pub loadout: EquipVisuals,
+    /// The attached equipment's loads, for the oracle's records.
+    pub loadout_loads: Vec<(Vec<u8>, LoadedInstance)>,
+}
+
+/// What a prop's loadout is made from beside the game data.
+pub struct LoadoutInputs<'a> {
+    /// The light archetypes' client companions; `None` makes no light.
+    pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
+    /// The C runtime's `rand`, which each light draws twice; without it
+    /// there are no lights.
+    pub rand: Option<&'a mut neuron_core::rng::CrtRand>,
 }
 
 impl RuntimeProp {
+    /// `FObjectProp::Load`'s `LoadLoadout`: a ship's named loadout, while
+    /// the `ship_loadouts` slider is on. Its hardpoints taken, each item
+    /// attached (`AttachEquipment`) and the ship placed at `frame` with
+    /// what hangs on it. Without an engine nothing is made.
+    pub fn load_loadout(
+        &mut self,
+        name: &[u8],
+        frame: &Frame,
+        game: &GameData,
+        engine: Option<&mut (dyn InstanceEngine + '_)>,
+        inputs: LoadoutInputs<'_>,
+        reports: &mut Reports,
+    ) {
+        if self.category != 1
+            || name.is_empty()
+            || !game.rtc_slider.is_enabled(b"ship_loadouts", reports)
+        {
+            return;
+        }
+        let Some(loadout) = game.loadouts.get(neuron_core::id::create_id(name)) else {
+            diag::dump(
+                DumpFlags::ERROR,
+                &format!(
+                    "{OBJECT_PROP_CPP}(344) : *** ERROR: Failed to find loadout {}\n",
+                    String::from_utf8_lossy(name)
+                ),
+            );
+            return;
+        };
+        let Some(engine) = engine else {
+            return;
+        };
+        let items: Vec<LoadoutItem> = loadout
+            .items
+            .iter()
+            .map(|d| LoadoutItem::from_desc(d, game))
+            .collect();
+        self.loadout.summary = engine.hardpoints(self.instance());
+        self.loadout_loads =
+            self.loadout
+                .attach_equipment(&items, game, engine, &mut self.entries, reports);
+        if let Some(rand) = inputs.rand {
+            self.loadout.add_flash_lights(&items, game, rand);
+        }
+        if let Some(archs) = inputs.light_archs {
+            self.loadout.make_flash_lights(archs);
+        }
+        engine.place_instance(self.instance(), &instance_matrix(frame.pos, frame.orient));
+    }
+
+    /// `FObjectProp::DrawTranslucent`'s flashlights: with `on` (the
+    /// options), the running lights' flag and its type shown, at most 32 of
+    /// its lights (`FFlashLightSet::Draw`).
+    #[must_use]
+    pub fn flares(&self, on: bool) -> Vec<neuron_client::engine::RoomFlare> {
+        if !on || !self.running_lights {
+            return Vec::new();
+        }
+        self.loadout
+            .lights
+            .iter()
+            .take(32)
+            .map(crate::flash_light::FlashLight::flare)
+            .collect()
+    }
+
+    /// `FObjectProp::Update`: its flashlights, while the running lights'
+    /// flag is set, at their hardpoints and `dt` on.
+    pub fn update_flash_lights(&mut self, engine: &mut (dyn InstanceEngine + '_), dt: f32) {
+        if self.running_lights {
+            self.loadout.update_flash_lights(engine, dt);
+        }
+    }
+
     /// The engine instance, if one was made.
     #[must_use]
     pub fn instance(&self) -> Option<InstanceId> {
@@ -564,8 +653,9 @@ pub struct RuntimeInputs<'a> {
     /// The render surface's width and height (`RoomCameraCreate`'s
     /// viewport).
     pub surface: (u32, u32),
-    /// The light archetypes' client companions, which the player's ship's
-    /// running lights are made from; `None` makes none.
+    /// The light archetypes' client companions, which the running lights
+    /// of the player's ship and the ship props are made from; `None` makes
+    /// none.
     pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
 }
 
@@ -795,10 +885,12 @@ fn resolve_prop(
 fn props(
     room: &RoomData,
     base: u32,
-    game: &GameData,
+    inputs: &RuntimeInputs<'_>,
     mut engine: Option<&mut (dyn InstanceEngine + '_)>,
     reports: &mut Reports,
+    rand: &mut neuron_core::rng::CrtRand,
 ) -> Vec<RuntimeProp> {
+    let game = inputs.game;
     let mut out = Vec::new();
     for p in &room.props {
         if !game.rtc_slider.is_enabled_id(p.priority, reports) {
@@ -812,6 +904,17 @@ fn props(
             base,
             game,
             engine.as_deref_mut(),
+            reports,
+        );
+        prop.load_loadout(
+            &p.loadout,
+            &p.frame,
+            game,
+            engine.as_deref_mut(),
+            LoadoutInputs {
+                light_archs: inputs.light_archs,
+                rand: Some(&mut *rand),
+            },
             reports,
         );
         prop.main = p.room_main;
@@ -881,6 +984,8 @@ pub fn load_prop(
         scripts,
         entries,
         ambient_source: None,
+        loadout: EquipVisuals::default(),
+        loadout_loads: Vec::new(),
     }
 }
 
@@ -1131,7 +1236,7 @@ pub fn create(
     reports: &mut Reports,
     rand: &mut neuron_core::rng::CrtRand,
 ) -> RoomRuntime {
-    let props = props(room, base_id, inputs.game, engine.as_deref_mut(), reports);
+    let props = props(room, base_id, inputs, engine.as_deref_mut(), reports, rand);
     // The last main prop's instance (`RoomControlLoadProps`).
     let main_instance = props
         .iter()
@@ -1369,6 +1474,10 @@ impl RoomRuntime {
         }
         let ships = self.ships.iter_mut().map(|s| &mut s.object);
         for prop in self.props.iter_mut().chain(ships) {
+            // `~FObjectProp`: the attached equipment's models first.
+            for model in prop.loadout.instances.drain(..).flatten() {
+                engine.destroy_instance(model);
+            }
             if let Some(instance) = prop.instance() {
                 engine.destroy_instance(instance);
             }

@@ -277,6 +277,59 @@ impl EquipVisuals {
         true
     }
 
+    /// `FObjectProp::AttachEquipment` of each item in the loadout's order,
+    /// but for its lights ([`EquipVisuals::add_flash_lights`]): an attached
+    /// equipment's own model loaded with its companion's materials, whose
+    /// entries the prop keeps, and joined by its `HP_child` to the item's
+    /// hardpoint, when it names one and the hardpoint is there (left on its
+    /// own otherwise). The loads, for the oracle's records, in order; the
+    /// models go on [`EquipVisuals::instances`]. An item whose archetype is
+    /// not equipment is passed over (the reference reads through the null
+    /// archetype).
+    pub fn attach_equipment(
+        &mut self,
+        items: &[LoadoutItem],
+        game: &GameData,
+        engine: &mut (dyn InstanceEngine + '_),
+        kept: &mut Vec<Option<MaterialEntry>>,
+        reports: &mut Reports,
+    ) -> Vec<(Vec<u8>, crate::engine_instance::LoadedInstance)> {
+        let mut loads = Vec::new();
+        for item in items {
+            let Some(arch) = game.archetypes.equipment.get(&item.arch_id) else {
+                continue;
+            };
+            let Some(attached) = arch.attached() else {
+                continue;
+            };
+            let mesh = game.strings.get(arch.root.da_archetype).to_vec();
+            let materials: Vec<Vec<u8>> = arch
+                .root
+                .material_paths
+                .iter()
+                .map(|&(p, _)| game.strings.get(p).to_vec())
+                .collect();
+            let loaded = engine.load_instance(&mesh, None, &materials, Some(kept), reports);
+            let model = loaded.instance;
+            self.instances.push(model);
+            loads.push((mesh, loaded));
+            if attached.hp_child.is_empty() {
+                continue;
+            }
+            if let Some(hardpoint) = &item.hardpoint
+                && let Some(entry) = self
+                    .summary
+                    .find_name(hardpoint)
+                    .and_then(|index| self.summary.entries.get(index))
+                && entry.instance.is_some()
+            {
+                let child = game.strings.get(attached.hp_child).to_vec();
+                engine.connect_hardpoints(entry.instance, hardpoint, model, &child);
+            }
+        }
+        loads
+    }
+
     /// `Clear`: the materials released, each model destroyed, the
     /// hardpoints forgotten.
     pub fn clear(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
