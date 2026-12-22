@@ -2412,6 +2412,24 @@ impl SpaceApp {
         }
     }
 
+    /// `SetStaticCameraTransform(csys)` (`space_state.cpp:695-708`): the
+    /// static camera's frame and view-dirty byte written, then
+    /// `SwitchSpaceCameraMode("static", null)`. The C++ writes the frame
+    /// before the cameras are ready too, but nothing reads it then: only
+    /// this switches to the camera.
+    pub fn set_static_camera_transform(
+        &mut self,
+        world: &World,
+        (position, orientation): (neuron_core::math::Vector, neuron_core::math::Matrix),
+    ) {
+        self.cameras
+            .camera_mut(SpaceCameraMode::Static)
+            .camera
+            .set_world(orientation, position);
+        let _ = self.cameras.switch_mode(b"static");
+        self.apply_camera_installs(world);
+    }
+
     /// `SetupSpaceScriptCamera(object, transform, name)`: the script
     /// camera set up, `script` switched to (the controller exists, so its
     /// cameras are ready) and the latch raised.
@@ -2430,6 +2448,7 @@ impl SpaceApp {
     /// deactivation when it goes, its activation (the script loaded from
     /// the world's data) when it comes.
     pub fn apply_camera_installs(&mut self, world: &World) {
+        use crate::space_camera_script::{LETTERBOX_SPEED, ScriptEffect};
         let installs = std::mem::take(&mut self.cameras.installs);
         for (from, to) in installs {
             if from == Some(SpaceCameraMode::Script) {
@@ -2437,6 +2456,27 @@ impl SpaceApp {
             }
             if from == Some(SpaceCameraMode::Docking) {
                 self.docking.deactivate(&mut self.script_effects);
+            }
+            // `StaticCameraDeactivate` and `StaticCameraActivate`
+            // (`space_camera_static.cpp`): the bars and the cinematic view,
+            // in the opposite order.
+            if from == Some(SpaceCameraMode::Static) {
+                self.script_effects.extend([
+                    ScriptEffect::Cinematic(false),
+                    ScriptEffect::Letterbox {
+                        target: 0.0,
+                        speed: LETTERBOX_SPEED,
+                    },
+                ]);
+            }
+            if to == Some(SpaceCameraMode::Static) {
+                self.script_effects.extend([
+                    ScriptEffect::Letterbox {
+                        target: 1.0,
+                        speed: LETTERBOX_SPEED,
+                    },
+                    ScriptEffect::Cinematic(true),
+                ]);
             }
             if to == Some(SpaceCameraMode::Docking) {
                 self.docking.activate(&mut self.script_effects);
@@ -2495,13 +2535,14 @@ impl SpaceApp {
 
     /// The active camera's `IsFinished` (slot 0x60): the script camera's
     /// own; never the docking camera's (`FDockingCamera::IsFinished`,
-    /// `space_camera_docking.cpp:186`, whose launch view watches nothing);
+    /// `space_camera_docking.cpp:186`, whose launch view watches nothing)
+    /// nor the static camera's (`FGameCamera::IsFinished`);
     /// the others' when they watch nothing.
     #[must_use]
     pub fn camera_finished(&self) -> bool {
         match self.cameras.active() {
             Some(SpaceCameraMode::Script) => self.script.is_finished(),
-            Some(SpaceCameraMode::Docking) => false,
+            Some(SpaceCameraMode::Docking | SpaceCameraMode::Static) => false,
             Some(SpaceCameraMode::Death) => self.death.is_finished(),
             Some(_) => self
                 .cameras
@@ -3281,6 +3322,9 @@ pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, wor
             }
             SpaceCameraRequest::Docking(position, orientation) => {
                 app.set_docking_camera_transform(world, (position, orientation), true);
+            }
+            SpaceCameraRequest::Static(position, orientation) => {
+                app.set_static_camera_transform(world, (position, orientation));
             }
         }
     }
@@ -4512,6 +4556,61 @@ mod tests {
         );
         requests.push(docking.clone());
         assert_eq!(requests, [script, docking]);
+    }
+
+    /// A mission's `Act_StaticCam`, then its scene script's camera or its
+    /// `Act_RevertCam`: the static camera at its frame with the bars in and
+    /// the cinematic view on, never finished, both undone as it goes.
+    #[test]
+    fn the_static_camera_holds_until_the_next_camera() {
+        use crate::space_camera_script::ScriptEffect;
+        use game_sim::object::world::WorldConfig;
+        let world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            WorldConfig::default(),
+        );
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        let _ = app.cameras.switch_mode(b"player");
+        let player = app.cameras.active();
+        app.apply_camera_installs(&world);
+        app.script_effects.clear();
+
+        let at = neuron_core::math::Vector::new(1.0, 2.0, 3.0);
+        app.set_static_camera_transform(&world, (at, neuron_core::math::Matrix::IDENTITY));
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Static));
+        assert_eq!(
+            app.cameras.active_camera().map(|c| c.camera.world_pos),
+            Some(at)
+        );
+        assert!(
+            !app.camera_finished(),
+            "it never finishes, though it watches nothing"
+        );
+        assert_eq!(
+            std::mem::take(&mut app.script_effects),
+            [
+                ScriptEffect::Letterbox {
+                    target: 1.0,
+                    speed: 3.0
+                },
+                ScriptEffect::Cinematic(true),
+            ]
+        );
+
+        let _ = app.cameras.switch_mode(b"player");
+        app.apply_camera_installs(&world);
+        assert_eq!(app.cameras.active(), player);
+        assert_eq!(
+            app.script_effects,
+            [
+                ScriptEffect::Cinematic(false),
+                ScriptEffect::Letterbox {
+                    target: 0.0,
+                    speed: 3.0
+                },
+            ]
+        );
     }
 
     /// `UpdateSpaceDocking`'s launch arm: while the player's ship is held
