@@ -236,9 +236,9 @@ impl World {
         o.engine.position
     }
 
-    /// `CEqObj::get_sub_obj_center_of_mass`: an attached item's or a
-    /// group's root instance sphere centre (`GetInstanceExtent`); `None`
-    /// for anything else.
+    /// `CEqObj::get_sub_obj_center_of_mass`: an attached item's root
+    /// instance sphere centre (`GetInstanceExtent`), or a group's own
+    /// ([`World::group_bounding_sphere`]); `None` for anything else.
     pub fn sub_obj_center_of_mass(&mut self, h: ObjHandle, sub: SubObjId) -> Option<Vector> {
         let eq = self.objects.get(h)?.equipped.as_deref()?;
         let instance = if sub_object::is_equip_id(sub) {
@@ -249,7 +249,7 @@ impl World {
             }
             equip.attached.as_ref()?.attachment?.root_instance()
         } else if sub_object::is_arch_group_id(sub) {
-            eq.arch_groups.iter().find(|g| g.id == sub)?.root_instance
+            return self.group_bounding_sphere(h, sub).map(|(_, c)| c);
         } else {
             return None;
         };
