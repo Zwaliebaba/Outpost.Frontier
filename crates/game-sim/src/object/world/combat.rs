@@ -2440,6 +2440,22 @@ impl World {
         impulse: f32,
         hooks: &mut dyn ServerHooks,
     ) {
+        for h in self.objects_in(system) {
+            let Some(o) = self.objects.get(h).filter(|o| o.kind == ObjectKind::Guided) else {
+                continue;
+            };
+            let line = format!(
+                "blast at={:?} skip={} guided id={} dead={} pos={:?} sphere={:?} hit_pts={}",
+                blast.position,
+                Some(h) == skip.0,
+                o.simple.id,
+                o.dead,
+                o.engine.position,
+                self.body_sphere(h),
+                o.simple.hit_pts
+            );
+            crate::pt10_range(12620, 12675, &line);
+        }
         self.explode_damage(system, blast, cause, inflictor, skip.0, hooks);
         if impulse == 0.0 {
             return;

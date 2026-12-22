@@ -290,6 +290,10 @@ namespace
 
     FOracleState G;
 
+    // TEMP (o1 f12623): the blasts' sphere queries (defined with OracleDeleteBody).
+    void __cdecl OracleBlastQuery(int Kind, unsigned int SystemId, CObject const* Object, float const* From,
+                                  float const* To, float Radius, int MaxHits, int HitCount,
+                                  FOracleAiHit const* Hits);
     // The psitrace command's OnSimUnitPsi (defined with the other per-frame records).
     void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
                                   int Phase, bool bMovementCheck);
@@ -2385,6 +2389,47 @@ namespace
         OracleWriteRecord(kOracleAi, J.Finish());
     }
 
+    // TEMP (o1 f12623): a "blast" record per 16 m sphere query of f12620 to f12675 (the missiles'
+    // StarSystem::explode): its centre, the ids it found, and every guided munition's place, its
+    // physical sphere, its core's position and its collision state.
+    void __cdecl OracleBlastQuery(int Kind, unsigned int, CObject const*, float const* From, float const*,
+                                  float Radius, int, int HitCount, FOracleAiHit const* Hits)
+    {
+        if (Kind != OracleAiQuerySphere || Radius != 16.0f)
+            return;
+        FOracleJson J;
+        Head(J, "blast");
+        J.FloatArray("at", From, 3);
+        J.BeginArray("found");
+        for (int I = 0; I < HitCount; ++I)
+            J.Uint(nullptr, Hits[I].ObjectId);
+        J.EndArray();
+        J.BeginArray("guided");
+        for (unsigned Id = 30; Id < 80; ++Id)
+        {
+            CObject* const Obj = CObject::Find(Id, CObject::ClassGuided);
+            if (Obj == nullptr)
+                continue;
+            J.BeginObject(nullptr);
+            J.Uint("id", Id);
+            J.FloatArray("pos", &Obj->get_position().x, 3);
+            Vector Center = {0.0f, 0.0f, 0.0f};
+            J.Float("radius", Obj->get_physical_radius_r(Center));
+            J.FloatArray("center", &Center.x, 3);
+            J.Bool("collides", PhySys::GetCollisionState(Obj));
+            FOracleSimCore CoreIn = {};
+            if (OracleSimReadCore(OracleSimCoreOf(Obj), CoreIn))
+            {
+                J.FloatArray("core", CoreIn.Matrix + 9, 3);
+                J.Float("core_radius", CoreIn.UpperLimitRadius);
+            }
+            J.Float("hit_pts", static_cast<CSimple*>(Obj)->get_hit_pts());
+            J.EndObject();
+        }
+        J.EndArray();
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
     // TEMP (PT10 o1 f11990): a "delbody" record per body PhySys_DeleteBody frees inside the
     // psitrace frames: its object's class, id (a CSimple's), archetype and whether
     // ClientObjDb_Reap is running.
@@ -2524,6 +2569,8 @@ void OracleFrameTick()
     if (!G.bActive)
         return;
     G.Frame += 1;
+    // TEMP (o1 f12623)
+    GOracleAiHooks.OnQuery = G.Frame >= 12620u && G.Frame <= 12675u ? OracleBlastQuery : nullptr;
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
     OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it
