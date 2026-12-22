@@ -1144,6 +1144,13 @@ thread_local! {
     /// The server frames with the player's ship in space after which
     /// [`KillingSession`] destroys it; `None` leaves it alone.
     static KILL_PLAYER_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The server frames with the player docked after which
+    /// [`KillingSession`] sends the player's collision groups again; the
+    /// server's frame after their delivery then begins with a `rand` draw
+    /// of this file's. `None` sends nothing.
+    static SEND_GROUPS_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The server frames until that draw, 0 for none.
+    static MARK_FRAME_IN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The local server, which destroys the player's ship as damage does
@@ -1159,6 +1166,7 @@ impl Session for KillingSession {
     }
     fn update(&mut self) {
         self.0.update();
+        send_groups(&mut self.0);
         let Some(left) = KILL_PLAYER_AFTER.get() else {
             return;
         };
@@ -1175,6 +1183,12 @@ impl Session for KillingSession {
         game_logic::world::destroy_object(&mut cx, ship, 1, id);
     }
     fn elapse_time(&mut self, dt: f32) {
+        if let left @ 1.. = MARK_FRAME_IN.get() {
+            MARK_FRAME_IN.set(left - 1);
+            if left == 1 {
+                let _ = self.0.world().rng().rand();
+            }
+        }
         self.0.elapse_time(dt);
     }
     fn single_player(&self) -> bool {
@@ -1198,6 +1212,69 @@ impl Session for KillingSession {
     fn take_affect_trace(&mut self) -> Vec<game_app::oracle::trace::Trace> {
         self.0.take_affect_trace()
     }
+}
+
+/// [`SEND_GROUPS_AFTER`]'s step, in the server's pump.
+fn send_groups(session: &mut outpost_frontier::local_server::LocalSession) {
+    let Some(left) = SEND_GROUPS_AFTER.get() else {
+        return;
+    };
+    let mut cx = session.host().cx();
+    let Some(groups) = cx
+        .logic
+        .players
+        .get(1)
+        .filter(|p| p.current_base != 0)
+        .map(|p| p.collision_groups.clone())
+    else {
+        return;
+    };
+    if left > 0 {
+        SEND_GROUPS_AFTER.set(Some(left - 1));
+        return;
+    }
+    SEND_GROUPS_AFTER.set(None);
+    game_logic::player::set_collision_groups(&mut cx, 1, &groups);
+    // This frame's own comes first, then the one after the delivery.
+    MARK_FRAME_IN.set(2);
+}
+
+/// D1430: a delivery that builds the player's ship on its pad again
+/// (`SendServerSetCollisionGroups`, `RebuildModel`) makes the flashlights'
+/// draws of the shared `rand` in the delivery, before the server's frame
+/// of the same local-server tick draws.
+#[test]
+fn a_delivered_rebuild_draws_before_the_servers_frame() {
+    let dir = std::env::temp_dir().join(format!("outpost-rebuild-{}", std::process::id()));
+    let made = launch_user(&dir);
+    // `ship_loadouts`, which adds the flashlights, is an option.
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/game-app/tests/fixtures/owner_perf_options.ini"),
+        made.join(game_app::perf_options::FILE_NAME),
+    )
+    .expect("the owner's options");
+    SEND_GROUPS_AFTER.set(Some(200));
+    neuron_core::rng::log_draws(true);
+    let run = run_client_script("launch.txt", LAUNCH_SCRIPT, LAUNCH_RUN, &made, None);
+    neuron_core::rng::log_draws(false);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(SEND_GROUPS_AFTER.get(), None, "the groups were sent");
+    let mark = run
+        .rand
+        .iter()
+        .position(|l| l.contains("hud_flight.rs"))
+        .expect("the server's frame after the delivery");
+    let frame = frame_of(&run.rand[mark]).expect("its frame");
+    let lights: Vec<usize> = run
+        .rand
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| frame_of(l) == Some(frame) && l.contains("equip_visuals.rs"))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!lights.is_empty(), "the ship's flashlights draw again");
+    assert!(lights.iter().all(|i| *i < mark), "{lights:?} before {mark}");
 }
 
 /// PT85, the player's own death: the server destroys the player's ship in

@@ -58,8 +58,9 @@ struct Row {
 }
 
 /// `G_ServerFilterRows`: the greatest ping, a known login, the client's
-/// version, no password, on the LAN. Only the first has an edit box.
-const ROWS: [Row; 5] = [
+/// version, no password. Only the first has an edit box. The reference's
+/// fifth, on the LAN, is gone (D1311).
+const ROWS: [Row; 4] = [
     Row {
         y: 0.12,
         label_ids: 0x6_0078,
@@ -79,11 +80,6 @@ const ROWS: [Row; 5] = [
         y: -0.06,
         label_ids: 0x6_0077,
         tooltip: 0x1b5c,
-    },
-    Row {
-        y: -0.12,
-        label_ids: 0x6_0075,
-        tooltip: 0x1b5d,
     },
 ];
 const CHECK_X: f32 = -0.2;
@@ -129,7 +125,7 @@ pub struct ServerFilterDialog {
     /// `+0x330` "FilterCancel".
     pub cancel: Option<NodeId>,
     /// `+0x338`.
-    pub rows: [RowControls; 5],
+    pub rows: [RowControls; 4],
     /// `*Target`.
     pub choice: FilterChoice,
     /// `+0x378`: the choice the box was opened with.
@@ -304,7 +300,7 @@ impl ServerFilterDialog {
     /// `ReadControls`: the toggles (state 0 is on) and the ping box. `told`
     /// is a toggle at work, which tells its new state itself.
     fn read_controls(&mut self, ui: &mut Ui, told: Option<(NodeId, i32)>) {
-        let mut on = [false; 5];
+        let mut on = [false; 4];
         for (on, row) in on.iter_mut().zip(&self.rows) {
             let mut state = 0;
             match (row.check, told) {
@@ -326,7 +322,6 @@ impl ServerFilterDialog {
         filter.known = on[1].then_some(true);
         filter.version = on[2].then_some((PACKED_VERSION, PACKED_VERSION));
         filter.password = on[3].then_some(false);
-        filter.listed = on[4].then_some(true);
     }
 
     /// `WriteControls`.
@@ -337,7 +332,6 @@ impl ServerFilterDialog {
             filter.known.is_some(),
             filter.version.is_some(),
             filter.password.is_some(),
-            filter.listed.is_some(),
         ];
         for (on, row) in on.into_iter().zip(&self.rows) {
             if let Some(check) = row.check {
