@@ -2865,12 +2865,11 @@ impl LocationHost for ClientLocationHost<'_> {
             ui.services.game_option(GAME_OPT_OBJECTS) != 0
                 && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
         });
-        let characters: Vec<SharedCharacter> = self
-            .runtimes
-            .values()
-            .flat_map(|r| r.character_objects.iter().flatten().cloned())
-            .filter(|c| !c.borrow().no_update)
-            .collect();
+        let characters = self_updating(
+            self.runtimes
+                .values()
+                .flat_map(|r| r.character_objects.iter().flatten().cloned()),
+        );
         if !characters.is_empty() {
             let mut host = RoomCameras {
                 skip_latch: self.skip_latch,
@@ -3520,9 +3519,38 @@ fn write_spawn_of(
     }
 }
 
+/// The characters that update themselves (`+0x04` clear) in
+/// `G_RoomObjects`' order, the order they were made in and not that of
+/// their rooms' slots: two let go in one frame restart their own scripts in
+/// it, and those draw from the shared `rand` (mp1 f2977's fidgets).
+fn self_updating(characters: impl Iterator<Item = SharedCharacter>) -> Vec<SharedCharacter> {
+    let mut characters: Vec<_> = characters.filter(|c| !c.borrow().no_update).collect();
+    characters.sort_by_key(|c| c.borrow().order);
+    characters
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mp1 f2977: the player's character, made after an extra but in a slot
+    /// before it, restarts its fidget after the extra does.
+    #[test]
+    fn characters_update_in_the_order_they_were_made() {
+        use crate::base::character_object::test_character;
+        let extra = test_character(1, 6, 0, 0, u32::MAX);
+        let player = test_character(1, 7, 0, 0, u32::MAX);
+        let held = test_character(1, 8, 0, 0, u32::MAX);
+        for (c, no_update) in [(&extra, false), (&player, false), (&held, true)] {
+            c.borrow_mut().no_update = no_update;
+        }
+        let slots = [player, held, extra];
+        let keys: Vec<_> = self_updating(slots.into_iter())
+            .iter()
+            .map(|c| c.borrow().props.key)
+            .collect();
+        assert_eq!(keys, [6, 7]);
+    }
 
     /// `RoomControlDraw` walks the signed layers in order and each layer's
     /// objects in `G_RoomObjects`' order across the kinds: e1's room at
