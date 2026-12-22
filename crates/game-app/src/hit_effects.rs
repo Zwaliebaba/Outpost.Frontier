@@ -639,8 +639,8 @@ fn object_frame(o: &game_sim::object::Object) -> Transform {
 /// object-space `direction`; with `keep`, the started effect is returned
 /// with its references for the object's slots; with `in_list`, it goes
 /// into the object's effect list (the splash) as well. Without a key the
-/// object is a dynamic asteroid, whose effects can't watch it (D1729): the
-/// one-shot is left in the world where the rock is.
+/// object is a dynamic asteroid, which its effects watch by its instance
+/// ([`crate::space_effects::rock_watch`]).
 fn attach_at(
     key: Option<GameobjKey>,
     hit: &SurfaceHit,
@@ -664,16 +664,13 @@ fn attach_at(
         lod: None,
         fields: None,
     };
-    let placement = match key {
-        Some(key) => Placement::Attached {
-            owner: Some(key.watch()),
-            engine_index,
-            local,
-        },
-        None => Placement::World {
-            local: neuron_core::math::mul_transform(&frame, &local),
-            velocity: Vector::ZERO,
-        },
+    let placement = Placement::Attached {
+        owner: key.map_or_else(
+            || crate::space_effects::rock_watch(engine_index),
+            |key| Some(key.watch()),
+        ),
+        engine_index,
+        local,
     };
     let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
     // The surface hit's effect is attached on its own and kept in the
