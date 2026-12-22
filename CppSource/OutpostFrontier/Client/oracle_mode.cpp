@@ -2795,8 +2795,9 @@ namespace
     // (alpha, red, green, blue), the positions' bounds and the three blend states.
     void __cdecl OracleParticleDraw(FParticleFxOracleDraw const* D)
     {
-        // A space scene's draws only (OracleSceneBegin this frame), as the port drains them.
-        if (!G.bActive || G.SceneFrame != G.Frame)
+        // The draws of a space scene (OracleSceneBegin this frame) or, without one, of a room
+        // (OracleRoomBegin this frame, D1716: the effects pass), as the port drains them.
+        if (!G.bActive || (G.SceneFrame != G.Frame && G.RoomFrame != G.Frame))
             return;
         FOracleJson J;
         J.Uint("frame", OracleFrameNumber());
@@ -2815,10 +2816,13 @@ namespace
         for (unsigned Index = 0; Index < 3; ++Index)
             J.Int(nullptr, D->States[Index]);
         J.EndArray();
-        OracleSceneRecord(J.Finish());
+        if (G.SceneFrame == G.Frame)
+            OracleSceneRecord(J.Finish());
+        else
+            OracleRoomRecord(J.Finish());
     }
 
-    // The hook is set once particlefx.dll is loaded, at the first space scene after it. Its
+    // The hook is set once particlefx.dll is loaded, at the first space scene or room after it. Its
     // draws read the context's vertices and three render states, nothing else.
     void OracleInstallParticleDrawHook()
     {
@@ -2857,6 +2861,7 @@ void OracleRoomBegin()
 {
     if (!G.bActive)
         return;
+    OracleInstallParticleDrawHook();
     G.RoomRecords.clear();
     G.RoomFrame = G.Frame;
 }

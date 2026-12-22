@@ -857,7 +857,7 @@ pub fn effect_walk_line(
 }
 
 /// `OracleParticleDraw` (PT47): one `pfxdraw` record per particle draw of
-/// a space scene: the context, the primitive, the vertex and index counts,
+/// a space scene or a room (D1716): the context, the primitive, the vertex and index counts,
 /// the diffuse sums (alpha, red, green, blue), the positions' bounds and
 /// the `SRCBLEND`, `DESTBLEND` and `ALPHABLENDENABLE` states.
 #[must_use]
