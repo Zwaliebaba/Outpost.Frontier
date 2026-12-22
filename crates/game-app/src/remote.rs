@@ -6,6 +6,7 @@
 //! of its own over the same game data, and the session has no server to
 //! pump or to run a frame of.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use game_sim::data::config::GameData;
@@ -13,10 +14,13 @@ use game_sim::object::World;
 use game_sim::object::world::WorldConfig;
 use game_sim::protocol::{MultiplayerToClient, MultiplayerToServer, ToClient, ToServer};
 use neuron_client::net::QuicClient;
+use neuron_core::net::frame::RejectReason;
+use neuron_core::net::pin::ServerTrust;
 use neuron_core::net::transport::{
     ConnectionId, DisconnectReason, LinkStats, Transport, TransportError, TransportEvent,
 };
 
+use crate::receiver::ClientLink;
 use crate::session::{LocalClientEnd, Session};
 
 /// The client's end of a QUIC connection (`FRemoteServerImpl`).
@@ -132,5 +136,120 @@ impl Session for RemoteSession {
     fn elapse_time(&mut self, _dt: f32) {}
     fn single_player(&self) -> bool {
         false
+    }
+}
+
+/// The server the client joins (`G_LoginMgr`'s current server).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinTarget {
+    /// The address whose status query answered.
+    pub address: SocketAddr,
+    /// The certificate to accept (decision T16).
+    pub trust: ServerTrust,
+    pub server_id: u32,
+    /// The text the login name is made of (`FServerInfo +0x64`).
+    pub signature: String,
+}
+
+/// The answer a [`RemoteWait`] waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitKind {
+    /// `CLoginMgr::Connect`: the connect response.
+    Connect,
+    /// `CLoginMgr::Login`: the login response.
+    Login,
+}
+
+/// `WaitForServerResponse(bResponse, 5.0f, 60.0f)` in multiplayer. The
+/// reference loops inside the call; here the client's frames go on, with
+/// the interface blocked, and look at the wait ([`RemoteWait::step`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RemoteWait {
+    pub kind: WaitKind,
+    /// When the wait began, in seconds.
+    pub started: f64,
+    /// `NN_NetworkOperation` has been opened.
+    pub window: bool,
+}
+
+/// What a frame of the wait finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitStep {
+    Wait,
+    /// The first seconds are over: the window with the way to cancel.
+    OpenWindow,
+    /// The result: 1 answered, 0 dropped or out of time, 2 cancelled, 4 the
+    /// server is full, 6 the wrong password, 5 any other refusal.
+    Done(i32),
+}
+
+/// The wait's first part and its whole time (`MpTimeout`, `SpTimeout`).
+const QUIET_SECONDS: f64 = 5.0;
+const WAIT_SECONDS: f64 = 60.0;
+
+impl RemoteWait {
+    #[must_use]
+    pub fn new(kind: WaitKind, now: f64) -> Self {
+        Self {
+            kind,
+            started: now,
+            window: false,
+        }
+    }
+
+    /// One look at the wait: the answer first, then the connection's end,
+    /// the player's cancel (the window opened and `window_up` no more) and
+    /// the time.
+    #[must_use]
+    pub fn step(&self, link: &ClientLink<ClientEnd>, window_up: bool, now: f64) -> WaitStep {
+        let login = &link.receiver.login;
+        let answered = match self.kind {
+            WaitKind::Connect => login.connected,
+            WaitKind::Login => login.login_response,
+        };
+        if answered {
+            return WaitStep::Done(1);
+        }
+        if login.server_disconnected {
+            return WaitStep::Done(match link.dropped {
+                Some(DisconnectReason::Rejected(RejectReason::Password)) => 6,
+                Some(DisconnectReason::Rejected(RejectReason::Full)) => 4,
+                // The handshake failed before there was a connection.
+                _ if self.kind == WaitKind::Connect => 5,
+                _ => 0,
+            });
+        }
+        let elapsed = now - self.started;
+        if self.window && !window_up {
+            WaitStep::Done(2)
+        } else if elapsed > WAIT_SECONDS {
+            WaitStep::Done(0)
+        } else if elapsed > QUIET_SECONDS && !self.window {
+            WaitStep::OpenWindow
+        } else {
+            WaitStep::Wait
+        }
+    }
+}
+
+/// What the player reads when a server's certificate is not the one kept
+/// from the first join (decision T16); port only.
+pub const CERTIFICATE_CHANGED: &str = "This server is not the one you joined before: its \
+     certificate has changed. The client did not log in. Ask the server's owner whether the \
+     change is meant.";
+
+/// The error box of a refused handshake (`ids`), where the refusal says
+/// more than `ConnectToServer`'s boxes: banned (0x742), the account in use
+/// (0x753), no new accounts (0x739).
+#[must_use]
+pub fn refusal_ids(dropped: Option<DisconnectReason>) -> Option<u32> {
+    let Some(DisconnectReason::Rejected(reason)) = dropped else {
+        return None;
+    };
+    match reason {
+        RejectReason::Banned => Some(0x742),
+        RejectReason::AlreadyConnected => Some(0x753),
+        RejectReason::NewPlayersClosed => Some(0x739),
+        _ => None,
     }
 }

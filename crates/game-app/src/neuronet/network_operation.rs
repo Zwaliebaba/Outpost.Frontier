@@ -1,7 +1,9 @@
 //! The network wait (`nn_network_operation.cpp`, the factory class
 //! "NN_NetworkOperation"): a frame with a line of text over everything,
 //! while the client waits for a server's answer. Escape (its key going up,
-//! or `USER_CANCEL`) closes it, which cancels the wait.
+//! or `USER_CANCEL`) closes it, which cancels the wait. Before it, for the
+//! wait's first seconds, an invisible window blocks the interface
+//! (`nn_blocking_dialog.cpp`, "BlockingDialog").
 //!
 //! The port: `Create`, `Close`, `KeyEvent`, `OnEvent`, `Draw` and the entry
 //! points ([`open`], [`close`], [`find`]). `ResultFn` (`+0x330`) is never
@@ -21,6 +23,10 @@ use neuron_core::math::Vector;
 pub const CLASS: &[u8] = b"NN_NetworkOperation";
 const CLASS_NAME: &str = "NN_NetworkOperation";
 
+/// The blocking window's factory class and name.
+pub const BLOCKING_CLASS: &[u8] = b"BlockingDialog";
+const BLOCKING_CLASS_NAME: &str = "BlockingDialog";
+
 const FRAME_MESH: &[u8] = b"Interface\\NeuroNet\\Options\\alt-f4window.cmp";
 /// The text `Create` gives itself, and `WaitForServerResponse`'s.
 pub const IDS_WAITING: u32 = 0x736;
@@ -28,9 +34,12 @@ pub const IDS_WAITING: u32 = 0x736;
 const EVENTS: [u32; 2] = [0xf, 0x11];
 const KEY_ESCAPE: u32 = 0x1b;
 
-/// The window (`NnNetworkOperation`).
+/// The window (`NnNetworkOperation`), and `BlockingDialog`, which has no
+/// controls, no events and nothing that closes it from inside.
 #[derive(Default)]
 pub struct NnNetworkOperation {
+    /// It is the `BlockingDialog`.
+    pub blocking: bool,
     pub control: WinControl,
     /// The cursor flag `NnModalPauseGame` returned.
     pub cursor_draw_flag: bool,
@@ -111,20 +120,26 @@ impl Widget for NnNetworkOperation {
         ui.request(crate::client::ClientRequest::TimingPause(true));
         ui.modal_capture_count += 1;
         ui.set_mouse_cursor(b"arrow", false);
-        let mut text = None;
-        ui.lend(id, self, |ui| text = Self::build(ui, id));
-        self.text = text;
+        if self.blocking {
+            self.control.half_extents = Vector::new(2.0, 2.0, 0.0);
+        } else {
+            let mut text = None;
+            ui.lend(id, self, |ui| text = Self::build(ui, id));
+            self.text = text;
+        }
         if let Some(n) = ui.node_mut(id) {
-            n.draw_layer = 0x6e;
+            n.draw_layer = if self.blocking { 0x64 } else { 0x6e };
             n.draw_sub_layer = 6;
         }
         ui.request(crate::client::ClientRequest::ModalTick(true));
         self.cursor_draw_flag = ui.cursor_drawn;
         ui.cursor_drawn = true;
         ui.set_key_focus(Some(id));
-        ui.services.push_input_focus(id);
-        for msg in EVENTS {
-            ui.services.register_event(id, msg);
+        if !self.blocking {
+            ui.services.push_input_focus(id);
+            for msg in EVENTS {
+                ui.services.register_event(id, msg);
+            }
         }
         ui.base_create(id, parent)
     }
@@ -136,9 +151,11 @@ impl Widget for NnNetworkOperation {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         ui.modal_capture_count -= 1;
         ui.set_key_focus(None);
-        ui.services.pop_input_focus(id);
-        for msg in EVENTS {
-            ui.services.unregister_event(id, msg);
+        if !self.blocking {
+            ui.services.pop_input_focus(id);
+            for msg in EVENTS {
+                ui.services.unregister_event(id, msg);
+            }
         }
         ui.request(crate::client::ClientRequest::TimingPause(false));
         base::on_delete(ui, id, &mut self.control);
@@ -153,7 +170,7 @@ impl Widget for NnNetworkOperation {
     }
     /// `KeyEvent`: Escape going up closes.
     fn key_event(&mut self, ui: &mut Ui, id: NodeId, key: u32, mods: &mut KeyMods) -> bool {
-        if mods.0 & KeyMods::DOWN != 0 || key != KEY_ESCAPE {
+        if self.blocking || mods.0 & KeyMods::DOWN != 0 || key != KEY_ESCAPE {
             return false;
         }
         self.dismiss(ui, id);
@@ -188,6 +205,12 @@ fn dismiss(ui: &mut Ui, id: NodeId) {
 /// `WINFACTORY<NN_NetworkOperation>`.
 pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || Box::new(NnNetworkOperation::default()));
+    factory.register(BLOCKING_CLASS_NAME, || {
+        Box::new(NnNetworkOperation {
+            blocking: true,
+            ..NnNetworkOperation::default()
+        })
+    });
 }
 
 /// `NnNetworkOperationIsOpen`: the window that is up.
@@ -202,11 +225,17 @@ pub fn open(ui: &mut Ui, ids: u32) -> Option<NodeId> {
     if find(ui).is_some() {
         return None;
     }
-    let id = ui.create_by_class(Some(CLASS), CLASS, None, &mut Payload::None)?;
+    let id = raise(ui, CLASS)?;
     let text = ui.widget::<NnNetworkOperation>(id).and_then(|n| n.text);
     if let Some(text) = text {
         ui.property(text, Property::Other(0x1e, ids as usize, 0));
     }
+    Some(id)
+}
+
+/// A root window of `class`, centred, with the mouse captured.
+fn raise(ui: &mut Ui, class: &[u8]) -> Option<NodeId> {
+    let id = ui.create_by_class(Some(class), class, None, &mut Payload::None)?;
     ui.with_widget(id, (), |w, ui| {
         if let Some(n) = w.as_any_mut().downcast_mut::<NnNetworkOperation>() {
             base::set_offset(ui, id, n, Vector::ZERO);
@@ -223,6 +252,20 @@ pub fn close(ui: &mut Ui) {
     }
 }
 
+/// `BlockingDialogOpen`: nothing while one is up.
+pub fn open_blocking(ui: &mut Ui) {
+    if ui.find_by_class_name(BLOCKING_CLASS).is_none() {
+        let _ = raise(ui, BLOCKING_CLASS);
+    }
+}
+
+/// `BlockingDialogClose`.
+pub fn close_blocking(ui: &mut Ui) {
+    if let Some(id) = ui.find_by_class_name(BLOCKING_CLASS) {
+        dismiss(ui, id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +278,24 @@ mod tests {
             asked.push(*request.downcast::<ClientRequest>().expect("the client's"));
         });
         asked
+    }
+
+    #[test]
+    fn the_blocking_window_takes_the_mouse_until_it_is_closed() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        register(&mut ui.factory);
+        open_blocking(&mut ui);
+        open_blocking(&mut ui);
+        let id = ui.find_by_class_name(BLOCKING_CLASS).expect("the window");
+        assert_eq!(ui.capture(), Some(id));
+        assert!(ui.children(id).is_empty() && find(&ui).is_none());
+        let escape = ui.with_widget(id, true, |w, ui| {
+            w.key_event(ui, id, KEY_ESCAPE, &mut KeyMods(KeyMods::UP))
+        });
+        assert!(!escape);
+        close_blocking(&mut ui);
+        assert_eq!((ui.capture(), ui.modal_capture_count), (None, 0));
+        assert!(!ui.contains(id));
     }
 
     #[test]

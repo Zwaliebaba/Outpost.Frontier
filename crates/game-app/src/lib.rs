@@ -591,14 +591,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let account = account_store::ClientAccount::new(
         profile.account.clone(),
         paths.clone(),
-        Box::new(neuron_client::platform::machine::WinMachine::default()),
+        Box::new(neuron_client::platform::machine::WinMachine),
     );
     cx.core.account = Some(std::rc::Rc::new(std::cell::RefCell::new(account)));
     // The address book behind the server page.
     let (servers, notices) = address_book::client_list::ClientServers::open(
         paths.clone(),
         &tokens,
-        profile.logins.clone(),
+        (profile.logins.clone(), Box::new(Dpapi)),
         profile.tables.clone(),
         address_book::query::NetStatusSource::new(
             game_sim::protocol::GAME_BUILD,

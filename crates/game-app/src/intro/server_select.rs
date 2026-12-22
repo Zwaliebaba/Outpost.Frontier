@@ -37,6 +37,7 @@ use neuron_client::ui::tree::{
     ACTIVE, ChildMessage, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget,
 };
 use neuron_core::math::Vector;
+use neuron_core::net::pin::CertificateFingerprint;
 use neuron_core::num::trunc_to_i32;
 
 use super::server_filter_dialog::{self, FilterChoice, ServerFilterDialog};
@@ -44,6 +45,7 @@ use super::type_select::{PACKED_VERSION, create_version_label};
 use crate::address_book::{Column, Entry, EntryId, State};
 use crate::login_history::LoginHistory;
 use crate::neuronet::prompt::{self, ModalCaller};
+use crate::remote::JoinTarget;
 
 /// The page file (`EnterMenuState` case 5).
 pub const PAGE_FILE: &[u8] = b"Interface\\intro\\PAGE_ServerSelect.page";
@@ -235,6 +237,15 @@ pub trait ServerList {
     fn reset(&mut self);
     /// `GetFilteredServers`.
     fn rows(&self, view: &TableView) -> Vec<ServerRow>;
+    /// `SetCurrentServer`: where and as whom to join the server; `None`
+    /// for one that has not answered.
+    fn target(&self, _server: EntryId) -> Option<JoinTarget> {
+        None
+    }
+    /// A server joined under `certificate`: the first one is kept.
+    fn joined(&mut self, _server: EntryId, _certificate: CertificateFingerprint) {}
+    /// `CLoginMgr::SaveLogin`: the login kept in the history.
+    fn logged_in(&mut self, _server_id: u32, _account: &str, _time: u32) {}
     /// What the player must be told of the list, once (port only).
     fn take_notice(&mut self) -> Option<String> {
         None
@@ -298,6 +309,9 @@ pub struct PageServerSelect {
     pub slide_t: f64,
     /// `+0x110`.
     pub leaving: bool,
+    /// `LeaveDirection` 1: the page leaves for the login, not for the main
+    /// menu.
+    to_login: bool,
     widgets: Option<Widgets>,
     /// `+0xec`: "Version".
     version: Option<NodeId>,
@@ -665,10 +679,18 @@ impl PageServerSelect {
         side
     }
 
+    /// `ConnectToServer` came back connected: the page slides out to the
+    /// login (state 2).
+    pub fn leave_connected(&mut self, ui: &mut Ui) {
+        self.begin_leave(ui);
+        self.to_login = true;
+    }
+
     /// `BeginLeave`.
     fn begin_leave(&mut self, ui: &mut Ui) {
         let Some(w) = self.widgets else { return };
         self.leaving = true;
+        self.to_login = false;
         self.slide_t = 0.0;
         for id in self.table_side(&w) {
             hide(ui, id);
@@ -1140,7 +1162,7 @@ impl Widget for PageServerSelect {
                 }
                 hide(ui, w.info_box);
                 hide(ui, w.select_box);
-                self.result = 1;
+                self.result = if self.to_login { 2 } else { 1 };
                 self.leaving = false;
             }
         }
