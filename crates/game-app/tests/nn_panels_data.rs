@@ -843,7 +843,11 @@ fn the_panels_equal_the_cpp_clients_dumps() {
                 ..BarGates::default()
             },
         );
-        main_button::set_panel_maker(ui, bar, Box::new(SharedPanelMaker(Rc::clone(&inputs))));
+        main_button::set_panel_maker(
+            ui,
+            bar,
+            Box::new(SharedPanelMaker(Rc::clone(&inputs), Rc::default())),
+        );
     }
     let mut at = script_frame(&session, "command USER_NAV_MAP");
     for (command, id, label, name, count) in [
@@ -959,7 +963,11 @@ fn the_navigation_map_equals_the_bar_runs_dump() {
                 ..BarGates::default()
             },
         );
-        main_button::set_panel_maker(ui, bar, Box::new(SharedPanelMaker(Rc::clone(&inputs))));
+        main_button::set_panel_maker(
+            ui,
+            bar,
+            Box::new(SharedPanelMaker(Rc::clone(&inputs), Rc::default())),
+        );
     }
     // The rows' nodes of the C++ dump, by name.
     let theirs = subtree(&cpp, "NeuroNetNavMap");
