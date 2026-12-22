@@ -6614,8 +6614,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
         }
+        // No answer: the space state is entered without its application
+        // (`space_state.cpp:908`, "return true"), for the one frame until
+        // the raised flag leads back to the menu or the server page. No
+        // state at all would end the client.
         if entry != SpaceEntry::Entered {
-            return false;
+            return true;
         }
         // `FadeIn(true)` (`space_state.cpp:966`, after the cameras' load):
         // the screen covered and fading in, whatever fade the state before

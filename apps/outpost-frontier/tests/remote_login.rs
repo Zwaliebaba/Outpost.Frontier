@@ -326,6 +326,8 @@ struct Game<'g, 'a> {
     remote: Rc<RefCell<Option<Remote>>>,
     /// How many seconds the client's waits count for a second.
     pace: Rc<Cell<f64>>,
+    /// The seconds they have counted.
+    clock: Rc<Cell<f64>>,
 }
 
 impl Game<'_, '_> {
@@ -598,20 +600,27 @@ impl Game<'_, '_> {
         });
     }
 
+    /// The base's own load, which its first frame does, answered.
+    fn stand_in_the_base(&mut self) {
+        self.until("base's room", |g| {
+            let core = &g.cx.core;
+            let intro = create_id(core.intro_config.intro_base().as_bytes());
+            core.location.current_base != intro && core.location.current_room != 0
+        });
+    }
+
     /// `state` entered while the server says nothing more; the seconds the
     /// client waited.
     fn enter_in_silence(&mut self, state: ClientStateId) -> f64 {
         self.remote.borrow_mut().as_mut().unwrap().silent = true;
         self.pace.set(20.0);
-        let start = (self.cx.core.now)();
+        let start = self.clock.get();
         self.states.set_pending(state.raw());
-        let current = self.states.current();
         self.until("end of the entry", |g| {
             let link = g.cx.core.link.as_ref();
-            g.states.current() != current
-                || link.is_none_or(|l| l.receiver.login.server_disconnected)
+            link.is_none_or(|l| l.receiver.login.server_disconnected)
         });
-        let waited = (self.cx.core.now)() - start;
+        let waited = self.clock.get() - start;
         self.pace.set(1.0);
         waited
     }
@@ -675,7 +684,8 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     let token = format!("-s{}", remote.host.borrow().local_address());
     let shared = Rc::new(RefCell::new(Some(remote)));
     let server = Rc::clone(&shared);
-    let (mut last, mut seconds, at) = (Instant::now(), 0.0, Rc::clone(&pace));
+    let clock = Rc::new(Cell::new(0.0));
+    let (mut last, seconds, at) = (Instant::now(), Rc::clone(&clock), Rc::clone(&pace));
     let mut cx = ClientContext::new(
         ui,
         ClientTiming::new(ManualClock::new(Some(1000))),
@@ -690,9 +700,9 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
             {
                 remote.pump();
             }
-            seconds += last.elapsed().as_secs_f64() * at.get();
+            seconds.set(seconds.get() + last.elapsed().as_secs_f64() * at.get());
             last = Instant::now();
-            seconds
+            seconds.get()
         }),
     );
     let source = NetStatusSource::new(GAME_BUILD, neuron_client::net::ClientTiming::default());
@@ -715,6 +725,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         frame: FrameState::default(),
         remote: shared,
         pace,
+        clock,
     };
     test(&mut game, &paths);
     let _ = fs::remove_dir_all(paths.root());
@@ -1042,6 +1053,9 @@ fn an_entry_on_a_silent_server_leads_back_to_the_server_page() {
             (ClientStateId::Space, false),
         ] {
             game.load_into_the_base();
+            if state == ClientStateId::Space {
+                game.stand_in_the_base();
+            }
             // Any other key does nothing.
             let keys: &[u32] = if cancelled { &[ESCAPE] } else { &[0x41, 0x0d] };
             game.cx.core.entry_wait.pump = Some(pressing(keys));
@@ -1049,12 +1063,18 @@ fn an_entry_on_a_silent_server_leads_back_to_the_server_page() {
             println!("{state:?}, cancelled {cancelled}: {waited:.1} s");
             let expected = if cancelled { 5.0..15.0 } else { 60.0..80.0 };
             assert!(expected.contains(&waited), "{state:?}: {waited} s");
+            let current = match state {
+                ClientStateId::Space => EnvironmentKind::Space,
+                _ => EnvironmentKind::Gameflow,
+            };
+            assert_eq!(game.states.current(), Some(current));
             assert!(!game.cx.core.quit_posted);
             game.remote.borrow_mut().as_mut().unwrap().silent = false;
             game.back_to_the_server_page();
         }
         // The server ends in the middle of the wait.
         game.load_into_the_base();
+        game.stand_in_the_base();
         let (remote, mut looks) = (Rc::clone(&game.remote), 0);
         game.cx.core.entry_wait.pump = Some(Box::new(move |_| {
             looks += 1;
@@ -1083,13 +1103,19 @@ fn a_window_closed_during_an_entry_ends_the_game() {
     run("closed", Remote::real(server.clone()), |game, _| {
         to_the_server_page(game);
         game.load_into_the_base();
+        game.stand_in_the_base();
         assert!(!game.cx.core.quit_posted);
-        game.cx.core.entry_wait.pump = Some(Box::new(|_| game_app::entry_wait::Pumped {
-            events: vec![neuron_client::window::WindowEvent::CloseRequested],
-            quit: false,
+        let looks = Rc::new(Cell::new(0));
+        let count = Rc::clone(&looks);
+        game.cx.core.entry_wait.pump = Some(Box::new(move |_| {
+            count.set(count.get() + 1);
+            game_app::entry_wait::Pumped {
+                events: vec![neuron_client::window::WindowEvent::CloseRequested],
+                quit: false,
+            }
         }));
-        let waited = game.enter_in_silence(ClientStateId::Space);
-        assert!(waited < 5.0, "{waited} s");
+        game.enter_in_silence(ClientStateId::Space);
+        assert_eq!(looks.get(), 1, "the wait ends at once");
         assert!(game.cx.core.quit_posted, "the client's loop ends");
     });
     let _ = fs::remove_dir_all(server);

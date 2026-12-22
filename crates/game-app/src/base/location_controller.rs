@@ -395,7 +395,13 @@ where
             &mut |_| {},
             self.look,
         );
-        done(&self.link.receiver.location)
+        let answered = done(&self.link.receiver.location);
+        // `G_bServerDisconnected` as the sync fails: the entry's later
+        // waits end at once.
+        if !answered && !self.link.receiver.single_player {
+            self.link.receiver.login.server_disconnected = true;
+        }
+        answered
     }
 
     /// The system's file read through the session's data (single player:
