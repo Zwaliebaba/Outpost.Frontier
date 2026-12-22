@@ -9,7 +9,7 @@
 //! with the exclusion zones); the field controller's radius is read from
 //! it, so the update runs before the selection.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use game_sim::data::universe::Universe;
 use game_sim::data::zone::Zone;
@@ -17,7 +17,7 @@ use game_sim::data::zone::exclusion::NebulaExclusionZoneMgr;
 use game_sim::data::{DataSource, Reports};
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::id::create_id;
-use neuron_core::math::Vector;
+use neuron_core::math::{Matrix, Transform, Vector, mul_transform};
 
 use super::nebula::{ExclusionLine, NebulaFile};
 use crate::star_system::StarSystemFile;
@@ -49,8 +49,8 @@ pub struct SpaceNebula {
     /// The exclusion zones (`ExclusionMgr`), when the file has an
     /// `[Exclusion Zones]` section.
     pub exclusions: Option<NebulaExclusionZoneMgr>,
-    /// The zone shells the sections named, by name id.
-    pub shells: BTreeSet<u32>,
+    /// The zone shells the sections named (`+0x38`), by name id.
+    pub shells: BTreeMap<u32, ZoneShell>,
     /// `+0x24`: the exclusion zone the camera is in, by its slot in the
     /// manager (the reference keeps a pointer into the manager's
     /// storage, which its sort moves under it alike).
@@ -115,6 +115,44 @@ pub struct SpaceNebula {
     pub ambient_light: Option<NebulaAmbientLight>,
 }
 
+/// An exclusion zone's shell (`FNebulaZoneShell`): the model lining the
+/// clear pocket, with the values its section gives it. One a nebula's
+/// sections name twice is the same shell, with the last values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneShell {
+    /// The `zone_shell` model file, relative to the data.
+    pub path: Vec<u8>,
+    /// `shell_scalar`, at least 1.
+    pub scalar: f32,
+    /// `max_alpha`, at most 1.
+    pub max_alpha: f32,
+    /// `exclusion_tint`, each at most 1. Without the key the reference
+    /// reads memory nothing set; white here.
+    pub tint: [f32; 3],
+}
+
+impl ZoneShell {
+    fn new(path: &[u8]) -> Self {
+        ZoneShell {
+            path: path.to_vec(),
+            scalar: 1.0,
+            max_alpha: 1.0,
+            tint: [1.0; 3],
+        }
+    }
+}
+
+/// What `DrawExclusionShell` draws a shell with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShellPose {
+    /// The shell's key in [`SpaceNebula::shells`].
+    pub key: u32,
+    /// Its instance's matrix: the zone's, scaled by the zone's radius.
+    pub transform: Transform,
+    /// Its instance's user data: the tint, 1 and the opacity.
+    pub user: [f32; 5],
+}
+
 /// The nebula's ambient light (`+0x270`, a directional game light of range
 /// 500000): what `NebulaAmbientTick` leaves on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +182,33 @@ impl Default for NebulaAmbientLight {
 const FOG_FAR_CLAMP_FLOOR: f32 = 5000.0;
 
 impl SpaceNebula {
+    /// `FNebulaEffect::DrawExclusionShell`: the shell of the exclusion zone
+    /// the camera is in, on the zone's frame scaled by its radius times
+    /// `shell_scalar` and a thousandth, in its tint, fading in from an
+    /// immersion of 0.2 to `max_alpha` at 1; `None` outside a zone with a
+    /// shell.
+    #[must_use]
+    pub fn shell_pose(&self) -> Option<ShellPose> {
+        let key = self.exclusion_shell?;
+        let shell = self.shells.get(&key)?;
+        let zone = &self.exclusions.as_ref()?.zones.get(self.exclusion?)?.zone;
+        let alpha = ((e(self.exclusion_immersion) - e(0.2)) * e(1.25)).clamp(0.0, 1.0);
+        let scale = r(e(zone.radius()) * e(shell.scalar) * e(0.001));
+        let rotation = Matrix {
+            m: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]],
+        };
+        let transform = mul_transform(
+            &Transform::new(zone.orientation, zone.pos),
+            &Transform::new(rotation, Vector::ZERO),
+        );
+        let [red, green, blue] = shell.tint;
+        Some(ShellPose {
+            key,
+            transform,
+            user: [red, green, blue, 1.0, r(alpha * e(shell.max_alpha))],
+        })
+    }
+
     /// `FNebulaEffect::DrawFogOverlay`'s quad: the fog's colour with the
     /// fog amount as its alpha, `None` when it draws none: with no fog
     /// amount, and once drawn at the full amount until it falls below 1.
@@ -230,7 +295,7 @@ impl SpaceNebula {
             fog_near_now: 0.0,
             fog_amount: 0.0,
             exclusions: None,
-            shells: BTreeSet::new(),
+            shells: BTreeMap::new(),
             exclusion: None,
             exclusion_immersion: 0.0,
             exclusion_shell: None,
@@ -435,14 +500,16 @@ fn exclusion_zones(
     parent: &Zone,
     nebula: &NebulaFile,
     reports: &mut Reports,
-) -> (Option<NebulaExclusionZoneMgr>, BTreeSet<u32>) {
-    let mut shells = BTreeSet::new();
+) -> (Option<NebulaExclusionZoneMgr>, BTreeMap<u32, ZoneShell>) {
+    let mut shells = BTreeMap::new();
     if nebula.exclusion_sections.is_empty() {
         return (None, shells);
     }
     let mut mgr = NebulaExclusionZoneMgr::default();
     for section in &nebula.exclusion_sections {
         let mut added = 0;
+        // The current shell, which the keys after its `zone_shell` set.
+        let mut current: Option<u32> = None;
         for line in section {
             match line {
                 ExclusionLine::Zone(name) => {
@@ -468,7 +535,28 @@ fn exclusion_zones(
                     if let Some(back) = mgr.back() {
                         back.set_zone_shell_name(name);
                     }
-                    shells.insert(create_id(name));
+                    let key = create_id(name);
+                    shells.entry(key).or_insert_with(|| ZoneShell::new(name));
+                    current = Some(key);
+                }
+                ExclusionLine::Shell(_) => current = None,
+                ExclusionLine::ShellScalar(v) => {
+                    if let Some(shell) = current.and_then(|k| shells.get_mut(&k)) {
+                        shell.scalar = if *v < 1.0 { 1.0 } else { *v };
+                    }
+                }
+                ExclusionLine::ShellMaxAlpha(v) => {
+                    if let Some(shell) = current.and_then(|k| shells.get_mut(&k)) {
+                        shell.max_alpha = if *v > 1.0 { 1.0 } else { *v };
+                    }
+                }
+                ExclusionLine::ShellTint(v) => {
+                    if let Some(shell) = current.and_then(|k| shells.get_mut(&k)) {
+                        shell.tint = v.map(|c| {
+                            let c = r(e(c) * e(1.0 / 255.0));
+                            if c < 1.0 { c } else { 1.0 }
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -572,7 +660,7 @@ impl SpaceNebula {
                 self.exclusion = Some(i);
                 self.exclusion_immersion = immersion;
                 let key = mgr.zones[i].zone_shell_name;
-                if self.shells.contains(&key) {
+                if self.shells.contains_key(&key) {
                     self.exclusion_shell = Some(key);
                 }
             }

@@ -98,6 +98,9 @@ pub struct SpaceEffects {
     /// The asteroid fields' cubes this frame (D1724,
     /// [`crate::environment::cube_field`]), drawn after the billboards.
     pub field_cubes: Vec<neuron_client::engine::field_mesh::FieldCubes>,
+    /// The model of the exclusion zone's shell the camera is in this frame
+    /// ([`crate::space_scene::SpaceScene::place_shell`]).
+    pub exclusion_shell: Option<usize>,
     /// The field controller's cloud puffs this frame (D1724,
     /// [`crate::environment::clouds::fans`]) and their nebula's fog, drawn
     /// after the models and tested against their depth.
@@ -479,6 +482,7 @@ impl Default for SpaceEffects {
             star_billboards: Vec::new(),
             exterior_notes: None,
             band_pieces: Vec::new(),
+            exclusion_shell: None,
             field_billboards: neuron_client::engine::BillboardFans::default(),
             field_cubes: Vec::new(),
             cloud_fans: (Vec::new(), None),
@@ -862,6 +866,10 @@ impl SpaceEffects {
                 Vec::new()
             },
             bolts,
+            exclusion: self
+                .exclusion_shell
+                .filter(|_| in_field)
+                .map(neuron_client::engine::ModelId::from_index),
         }
     }
 

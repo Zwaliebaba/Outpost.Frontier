@@ -103,6 +103,10 @@ pub trait SceneModels {
     fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
         let _ = (model, flags, bind);
     }
+    /// `SetInstanceUserData`: the five floats the model's materials read.
+    fn set_model_user_floats(&mut self, model: usize, floats: [f32; 5]) {
+        let _ = (model, floats);
+    }
     /// `DetachInstance`: the part of `model` named by the CRC `part` leaves
     /// it as a model of its own (a debris piece); `None` without the part.
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
@@ -198,6 +202,10 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     }
     fn destroy_field_mesh(&mut self, mesh: neuron_client::engine::field_mesh::FieldMeshId) {
         neuron_client::engine::Engine::destroy_field_mesh(self, mesh);
+    }
+    fn set_model_user_floats(&mut self, model: usize, floats: [f32; 5]) {
+        let model = neuron_client::engine::ModelId::from_index(model);
+        neuron_client::engine::Engine::set_model_user_floats(self, model, floats);
     }
     fn model_extent(&mut self, model: usize) -> (f32, Vector) {
         neuron_client::engine::Engine::model_extent(
@@ -704,6 +712,11 @@ pub struct SpaceScene {
     star_shapes: BTreeMap<Vec<u8>, Option<neuron_client::engine::StarShape>>,
     /// The star sphere's shapes were loaded (`LoadSolarStarArchIni`).
     star_shapes_loaded: bool,
+    /// The exclusion zones' shells' models by file (`None` for one that
+    /// did not load), made the first frame each is drawn.
+    shells: BTreeMap<Vec<u8>, Option<usize>>,
+    /// The system was left: its shells go at the next draw.
+    shells_released: bool,
     /// The stars to draw this frame, in the object pass's order
     /// (`FClientSolarGameobj::Slot188`'s `DrawSimple`).
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
@@ -749,6 +762,8 @@ impl Default for SpaceScene {
             stars: BTreeMap::new(),
             star_shapes: BTreeMap::new(),
             star_shapes_loaded: false,
+            shells: BTreeMap::new(),
+            shells_released: false,
             star_billboards: Vec::new(),
             star_factors: (1.0, 1.0),
             sun_effects: BTreeMap::new(),
@@ -831,6 +846,7 @@ impl SpaceScene {
         self.sun_effects.clear();
         self.star_billboards.clear();
         self.sun_frame.clear();
+        self.shells_released = true;
     }
 
     /// `StarSysLoadIni`'s parts the scene keeps: the `[Background]`, the
@@ -1564,6 +1580,42 @@ impl SpaceScene {
         });
     }
 
+    fn release_shells(&mut self, models: &mut dyn SceneModels) {
+        self.shells_released = false;
+        for m in std::mem::take(&mut self.shells).into_values().flatten() {
+            models.destroy_model(m);
+        }
+    }
+
+    /// `DrawExclusionShell`'s placement of the shell of the pocket the
+    /// camera is in (its model file and pose), or none: the model made the
+    /// first time and kept out of the passes, its matrix and user data set.
+    /// The model to draw at the shell's place in the drain.
+    pub fn place_shell(
+        &mut self,
+        models: &mut dyn SceneModels,
+        shell: Option<(&[u8], crate::environment::fields::ShellPose)>,
+    ) -> Option<usize> {
+        if self.shells_released {
+            self.release_shells(models);
+        }
+        let (path, pose) = shell?;
+        let model = match self.shells.get(path) {
+            Some(model) => *model,
+            None => {
+                let model = models.create_model(path);
+                if let Some(m) = model {
+                    models.set_model_visible(m, false);
+                }
+                self.shells.insert(path.to_vec(), model);
+                model
+            }
+        }?;
+        models.set_model_user_floats(model, pose.user);
+        models.place_model(model, &pose.transform);
+        Some(model)
+    }
+
     /// The space state's end (`DestroySpaceState`, and the star sphere's
     /// release when the system is left): every model destroyed.
     pub fn release(&mut self, models: &mut dyn SceneModels) {
@@ -1578,6 +1630,7 @@ impl SpaceScene {
             }
         }
         self.current_quality = 0;
+        self.release_shells(models);
         for (_, mut entry) in std::mem::take(&mut self.objects) {
             if let Some(m) = entry.model {
                 models.destroy_model(m);

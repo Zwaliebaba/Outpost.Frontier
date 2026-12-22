@@ -84,6 +84,9 @@ use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 /// `D3DRS_DITHERENABLE`.
 /// `D3DRS_AMBIENT`.
 const RS_AMBIENT: u32 = 0x8B;
+/// `D3DRS_LIGHTING` and `D3DRS_CULLMODE`.
+const RS_LIGHTING: u32 = 0x89;
+const RS_CULLMODE: u32 = 0x16;
 /// `D3DRS_ZENABLE`.
 const RS_ZENABLE: u32 = 7;
 /// `D3DRS_FOGENABLE`.
@@ -745,6 +748,32 @@ impl<B: Backend + 'static> Engine<B> {
                             draw_backdrop_fans(&mut self.win3d, &mut pipe, camera, &drain.stars);
                             report.backdrop_fans += drain.stars.len();
                         }
+                        continue;
+                    }
+                    DrainStage::Exclusion => {
+                        let Some(root) = drain.exclusion.and_then(|m| self.model_root(m)) else {
+                            continue;
+                        };
+                        let mut clipped = ClippedCamera {
+                            inner: &mut *camera,
+                            far: planes.map(|p| p.near_pass),
+                        };
+                        {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                            self.lights.clear_registered(&mut pipe.device.lights);
+                        }
+                        draw_exclusion_shell(
+                            &mut self.win3d,
+                            &mut services,
+                            &mut clipped,
+                            root.index() as usize,
+                        );
+                        report.models += 1;
                         continue;
                     }
                     DrainStage::Fields => {
@@ -1495,6 +1524,8 @@ enum DrainStage {
     Overlay,
     /// Its `DrawBoltsPass`.
     Bolts,
+    /// Its `DrawExclusionShell`.
+    Exclusion,
     /// `CliAsteroidTickFields`.
     Fields,
 }
@@ -1504,7 +1535,7 @@ enum DrainStage {
 /// 4: a Veilborn object partly in the controller's nebula is not seen.
 fn drain_order(in_field: bool) -> &'static [DrainStage] {
     use super::ModelPass::{Far, Inside, InsideVeilborn, Near, NearVeilborn};
-    use DrainStage::{Bolts, Bucket, Fields, Overlay, Plain, Shell};
+    use DrainStage::{Bolts, Bucket, Exclusion, Fields, Overlay, Plain, Shell};
     if in_field {
         &[
             Bucket(Far),
@@ -1514,6 +1545,7 @@ fn drain_order(in_field: bool) -> &'static [DrainStage] {
             Overlay,
             Bolts,
             Bucket(Inside),
+            Exclusion,
             Plain,
             Fields,
             Bucket(InsideVeilborn),
@@ -1595,6 +1627,51 @@ fn draw_fog_overlay<B: Backend>(
     layer.disable(pipe, capability::BLEND);
     layer.enable(pipe, capability::CULL_FACE);
     apply_camera(layer, pipe, camera);
+}
+
+/// `DrawExclusionShell`'s draw of the shell's instance: the batcher's
+/// translucent bin put out of order, so its faces draw at once; unlit under
+/// a white ambient, without depth writes or fog, the depth test and culling
+/// left as they are; then the states back.
+fn draw_exclusion_shell<B: Backend + 'static>(
+    layer: &mut Win3dLayer,
+    services: &mut StackAppearance<'_, B>,
+    camera: &mut dyn Camera,
+    instance: usize,
+) {
+    let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, -1));
+    services.set_render_state(RS_LIGHTING, 0);
+    let saved = services.render_state(RS_AMBIENT);
+    services.set_render_state(RS_AMBIENT, 0xffff_ffff);
+    let depth_write = |layer: &mut Win3dLayer, services: &mut StackAppearance<'_, B>, on| {
+        let shading = &mut services.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        layer.set_depth_write(&mut pipe, on);
+        if on == 0 {
+            layer.disable(&mut pipe, capability::FOG);
+        }
+    };
+    depth_write(layer, services, 0);
+    let request = crate::render::mesh::manager::DrawRequest {
+        flags: 0x108,
+        matrix: None,
+        extra: None,
+    };
+    services.manager.render_instance(
+        &mut *services.stack,
+        &mut MeshView(camera),
+        instance,
+        1.0,
+        &request,
+    );
+    let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, 1));
+    services.set_render_state(RS_CULLMODE, 2);
+    services.set_render_state(RS_LIGHTING, 1);
+    services.set_render_state(RS_AMBIENT, saved);
+    depth_write(layer, services, 1);
 }
 
 /// `NebulaDrawCloudsPanels` and `TexturePanelDrawClouds`' states around
@@ -2161,6 +2238,7 @@ mod field_fan_tests {
                     Vec::new()
                 },
                 bolts: Some(run(70, FanFog::Linear(fog))),
+                exclusion: None,
             });
             let before = {
                 let mut side = engine.render();

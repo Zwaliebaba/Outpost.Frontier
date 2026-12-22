@@ -695,3 +695,122 @@ fn the_nebulae_name_what_the_reference_would_read_unset() {
     println!("{puffs} puff shapes; misses: {misses:?}");
     assert!(puffs > 0 && misses.is_empty(), "{misses:?}");
 }
+
+/// `DrawExclusionShell` on the shipped data (D1724): in the pocket around
+/// he01's station 04 in the Badlands nebula, 1500 from its centre, the
+/// zone's shell is posed on the zone at its radius times 1.1 in its tint,
+/// faded out toward the edge; its model draws in the drain, in the instance's
+/// colour and opacity, blended, unfogged and without depth writes, and the
+/// next draw has none of it once the camera is out.
+#[test]
+fn the_badlands_pocket_draws_its_shell() {
+    use game_app::environment::fields::system_nebulae;
+    use game_app::space_scene::SpaceScene;
+    use neuron_client::engine::{
+        Engine, EngineConfig, FrameInput, ModelId, SceneDrain, SceneDraw, SceneEffects, ViewCamera,
+    };
+    use neuron_client::render::appearance::Camera;
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::window::DisplayMode;
+
+    struct Drain(Option<usize>);
+    impl SceneEffects<RecordingBackend> for Drain {
+        fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+        fn scene_drain(&mut self, _: &mut dyn Camera) -> SceneDrain {
+            SceneDrain {
+                in_field: true,
+                exclusion: self.0.map(ModelId::from_index),
+                ..SceneDrain::default()
+            }
+        }
+    }
+
+    let root = data_dir();
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let Some(config) =
+        game_sim::data::config::DataConfig::read(&Host::new(&base), b"OutpostFrontier.ini")
+    else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.clone());
+    let mut data = game_sim::data::config::GameData::new();
+    data.load(&source, &config, None);
+    let file = StarSystemFile::load(&source, b"UNIVERSE\\SYSTEMS\\LI01\\li01.ini").expect("he01");
+    let mut nebulae = system_nebulae(
+        &data.universe,
+        &file,
+        &source,
+        &mut game_sim::data::Reports::default(),
+    );
+    let n = nebulae
+        .iter_mut()
+        .find(|n| n.zone.nickname == neuron_core::id::create_id(b"Zone_he01_Badlands_Nebula"))
+        .expect("the Badlands");
+
+    // Outside every pocket, then in station 04's.
+    n.update_fog([-7460.0, 17.0, 63040.0], true, 0.03);
+    assert_eq!(n.shell_pose(), None, "neb1's camera is in no pocket");
+    let camera_at = [-10844.0, 0.0, 78091.0 + 1500.0];
+    n.update_fog(camera_at, true, 0.03);
+    let pose = n.shell_pose().expect("the pocket's shell");
+    let shell = &n.shells[&pose.key];
+    assert_eq!(shell.path, b"solar\\nebula\\exclu_generic_sphere.3db");
+    println!("immersion {} pose {pose:?}", n.exclusion_immersion);
+    // The zone's frame (turned about y) with each axis 3.3 long.
+    let words = pose.transform.to_words();
+    for c in 0..3 {
+        let length: f64 = (0..3).map(|r| f64::from(words[r * 3 + c]).powi(2)).sum();
+        assert!((length.sqrt() - 3000.0 * 1.1 * 0.001).abs() < 1e-5);
+    }
+    assert_eq!([words[9], words[10], words[11]], [-10844.0, 0.0, 78091.0]);
+    let tint = [125.0, 70.0, 250.0].map(|c: f32| c / 255.0);
+    for i in 0..3 {
+        assert!((pose.user[i] - tint[i]).abs() < 1e-6);
+    }
+    assert_eq!(pose.user[3..], [1.0, 1.0], "full opacity well inside");
+    // Toward the pocket's edge it fades out.
+    let mut faded = 0;
+    for from_centre in (2000..3000).step_by(50) {
+        #[allow(clippy::cast_precision_loss)]
+        n.update_fog([-10844.0, 0.0, 78091.0 + from_centre as f32], true, 0.03);
+        let Some(p) = n.shell_pose() else { continue };
+        let want = ((f64::from(n.exclusion_immersion) - 0.2) * 1.25).clamp(0.0, 1.0);
+        assert!((f64::from(p.user[4]) - want).abs() < 1e-6);
+        faded += usize::from(p.user[4] > 0.0 && p.user[4] < 1.0);
+    }
+    assert!(faded > 0, "some of it half faded");
+    n.update_fog(camera_at, true, 0.03);
+    let shell = &n.shells[&pose.key];
+
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut engine_config = EngineConfig::new(&root, mode);
+    engine_config.engine_ini = std::fs::read(base.join("NeuronComponents.ini")).ok();
+    engine_config.client_ini = std::fs::read(base.join("OutpostFrontier.ini")).ok();
+    engine_config.audio_device = false;
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(engine_config, RecordingBackend::default()).expect("the engine");
+    let mut scene = SpaceScene::default();
+    let model = scene.place_shell(&mut engine, Some((&shell.path, pose)));
+    assert!(model.is_some(), "the shell's model loads");
+    let mut camera = ViewCamera::new((640, 480), 35.0, 1.0, 20_000.0);
+    camera.position = camera_at;
+    let draws = |engine: &mut Engine<RecordingBackend>, camera: &mut ViewCamera, model| {
+        let before = engine.render().stack.shading.device.backend.draws.len();
+        engine.frame_scene(FrameInput::idle(0.0), camera, None, Some(&mut Drain(model)));
+        engine.render().stack.shading.device.backend.draws[before..].to_vec()
+    };
+    let shown = draws(&mut engine, &mut camera, model);
+    println!("{} draws", shown.len());
+    assert!(!shown.is_empty(), "the shell is drawn");
+    for d in &shown {
+        assert!(d.key.blend.is_some(), "blended");
+        assert!(d.constants.fog.is_none(), "unfogged");
+    }
+    assert_eq!(scene.place_shell(&mut engine, None), None);
+    assert!(draws(&mut engine, &mut camera, None).is_empty());
+}
