@@ -2025,6 +2025,9 @@ pub enum ClientRequest {
     NavMapRemoveWaypoint(i32),
     /// The "clear all" button: `ResetPlayerWaypointsbaseline`.
     NavMapResetWaypoints,
+    /// The abort question's "yes": `IServer::AbortMission` with the first
+    /// route's kind, then `StoryStarReset`.
+    NavMapAbortMission(u32),
     /// The best-path tool: `RequestBestPathbaseline(from, to, tag,
     /// system)`, the tail tag set and the 0x34-byte request (the spawn
     /// system, 2, `from`, the player's system, `to`, `system`) sent as
@@ -2762,6 +2765,20 @@ impl RequestParts<'_> {
                 if let Some(link) = self.link.as_mut() {
                     let _ = link.receiver.player.waypoints.reset();
                 }
+            }
+            ClientRequest::NavMapAbortMission(kind) => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::AbortMission(
+                        game_sim::protocol::to_server::AbortMission { value: kind },
+                    )));
+                }
+                let mut host = ClientStoryHost {
+                    ui: Some(ui),
+                    world: None,
+                    single: !self.multiplayer,
+                    sends: Vec::new(),
+                };
+                self.story_star.reset(&mut host);
             }
             ClientRequest::NavMapRequestBestPath {
                 from,
