@@ -622,6 +622,41 @@ impl ClientAsteroidField {
     }
 }
 
+impl ClientAsteroidField {
+    /// `CliAsteroidApplyDetail(detail)`, when the `Asteroids` option is
+    /// applied after the load (`CliAsteroidApplyGlobalDetail`): the fill's
+    /// scale, then, for a field whose file opened, the billboards' fade
+    /// planes and quality, their rocks rebuilt from `rand`
+    /// (`BillboardSetQuality`'s `BillboardEnsureRocks`), the client
+    /// asteroids' exclusion cut-off (`SetMaxCliDist`) and each dynamic
+    /// manager's slots at the new detail. The common field's fill is the
+    /// space frame's ([`super::entry::EntryFields::common_fills`]).
+    pub fn apply_detail(&mut self, detail: f32, mut world: Option<&mut World>, rand: &mut CrtRand) {
+        let d = f64::from(detail);
+        let scale = ((1.0 - d) * f64::from(0.65_f32) + d) as f32;
+        self.detail_scale = scale;
+        if !self.file.opened {
+            return;
+        }
+        let fill_dist = f64::from(self.file.field.fill_dist);
+        if let Some(block) = self.billboards.as_mut() {
+            let fill = (fill_dist * f64::from(scale)) as f32;
+            let far = (f64::from(self.file.field.cube_size) * f64::from(1.25_f32) + f64::from(fill))
+                as f32;
+            block.set_fade_planes(fill, far);
+            block.quality = quality(detail);
+            block.ensure_rocks(rand);
+        }
+        if let Some(mgr) = self.exclusion.as_mut() {
+            let cli = fill_dist * f64::from(scale) * f64::from(1.25_f32);
+            mgr.set_max_cliasteroid_exclusion_distance_sq((cli * cli) as f32);
+        }
+        for manager in &mut self.dynamic {
+            manager.apply_detail(detail, world.as_deref_mut());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
