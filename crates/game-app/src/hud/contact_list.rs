@@ -539,7 +539,14 @@ impl Widget for HudContactList {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The labels the list keeps for the client's objects give their font
+    /// pages back (the objects' destruction frees them in the reference,
+    /// which leaves the space state with the list), then `WinControl`'s
+    /// destructor.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        for mut label in std::mem::take(&mut self.labels).into_values() {
+            label.text.clear_contents(ui);
+        }
         base::on_delete(ui, id, &mut self.control);
     }
     /// `HUD_ContactList::Draw`: with the gate [`prepare`] took, the rows'
@@ -1899,5 +1906,27 @@ mod tests {
         ui.cursor_drawn = true;
         ui.with_widget(id, (), |w, ui| w.update_inactive(ui, id));
         assert!(shown(&ui));
+    }
+
+    /// The labels kept for the client's objects give their font pages back
+    /// with the list.
+    #[test]
+    fn the_labels_give_their_font_pages_back_with_the_list() {
+        use crate::test_fonts::{free_pages, paged_text};
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let id = ui.create_plain(None);
+        let mut list = HudContactList::default();
+        for object in [7, 9] {
+            let text = Box::new(paged_text(&mut ui));
+            let label = label::ObjectLabel {
+                text,
+                ..label::ObjectLabel::default()
+            };
+            list.labels.insert(object, label);
+        }
+        assert_eq!(free_pages(&ui), 0);
+        list.on_delete(&mut ui, id);
+        assert_eq!(free_pages(&ui), 2);
+        assert!(list.labels.is_empty());
     }
 }
