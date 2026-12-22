@@ -2476,6 +2476,11 @@ struct ProbeOut {
     rocks: Vec<String>,
     /// The comms the server sent (`SendServerSendComm`'s call records).
     comms: Vec<String>,
+    /// The mission objectives the server sent (`SendServerSetMissionObjectives`'
+    /// call records).
+    objectives: Vec<String>,
+    /// The calls of the player's landings (`SendServerLand`).
+    lands: Vec<String>,
     /// The items the server took from the hold (`SendServerSetRemoveItem`'s
     /// call records).
     removed: Vec<String>,
@@ -2594,6 +2599,8 @@ fn fly_probe_with(
             loot: Vec::new(),
             rocks: Vec::new(),
             comms: Vec::new(),
+            objectives: Vec::new(),
+            lands: Vec::new(),
             removed: Vec::new(),
             rocks_down: 0,
             bullets: BulletCount::default(),
@@ -3156,6 +3163,8 @@ fn fly_probe_with(
     };
     let loot = calls("SendServerCreateLoot");
     let comms = calls("SendServerSendComm");
+    let objectives = calls("SendServerSetMissionObjectives\"");
+    let lands = calls("SendServerLand\"");
     let removed = calls("SendServerSetRemoveItem");
     let rocks = cx.core.oracle.as_ref().map_or_else(Vec::new, |run| {
         let lines = run.effects.iter();
@@ -3179,6 +3188,8 @@ fn fly_probe_with(
         loot,
         rocks,
         comms,
+        objectives,
+        lands,
         removed,
         rocks_down,
         bullets,
@@ -4211,15 +4222,15 @@ quit
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
 }
 
-/// Loads [`mission_user`]'s save into `base`, runs `clicks` there and gives
-/// the run's mission records; `None` without the game's data.
-fn walk_in_mission(
+/// Loads [`mission_user`]'s save into `base` and runs `clicks` there; `None`
+/// without the game's data.
+fn walk_scene(
     name: &str,
     mission: (u32, u32),
     start: &MissionStart,
     triggers: &[&str],
     clicks: &str,
-) -> Option<Vec<String>> {
+) -> Option<ProbeOut> {
     let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
     if !outdir().join("data").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
@@ -4242,7 +4253,18 @@ fn walk_in_mission(
         9000,
     );
     let _ = fs::remove_dir_all(&dir);
-    Some(out.mission)
+    Some(out)
+}
+
+/// [`walk_scene`]'s mission records.
+fn walk_in_mission(
+    name: &str,
+    mission: (u32, u32),
+    start: &MissionStart,
+    triggers: &[&str],
+    clicks: &str,
+) -> Option<Vec<String>> {
+    walk_scene(name, mission, start, triggers, clicks).map(|out| out.mission)
 }
 
 /// `Cnd_LocExit` ends Mission 9 (`mission_completed`): the player leaves the
@@ -4515,7 +4537,7 @@ fn fly_scene(
     mission: (u32, u32),
     start: &MissionStart,
     triggers: &[&str],
-    edit: (&str, &str),
+    edit: &dyn Fn(&str) -> String,
     script: &str,
     at: u32,
 ) -> Option<ProbeOut> {
@@ -4527,8 +4549,7 @@ fn fly_scene(
     let made = mission_user(&dir, mission, start, triggers);
     let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
     let text = String::from_utf8_lossy(&fs::read(&save).expect("the save")).into_owned();
-    assert!(text.contains(edit.0), "{text}");
-    fs::write(&save, text.replacen(edit.0, edit.1, 1)).expect("the save");
+    fs::write(&save, edit(&text)).expect("the save");
     let script = format!(
         "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\n\
          wait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 2 900\n\
@@ -4572,7 +4593,7 @@ fn the_player_flies_into_the_lair_in_mission_12() {
         (37, 12),
         &start,
         &triggers,
-        ("", ""),
+        &|s| s.to_owned(),
         script,
         250,
     );
@@ -4603,7 +4624,7 @@ fn the_power_cell_opens_the_way_out_in_mission_12() {
         (37, 12),
         &start,
         &triggers,
-        ("", ""),
+        &|s| s.to_owned(),
         script,
         600,
     );
@@ -4634,10 +4655,10 @@ fn the_power_cell_leaves_the_hold_after_mission_12() {
     let done = "end_mission_in_space";
     let battery = "cargo = ge_s_battery_01,";
     let held = format!("cargo = lair_power_cell, 1\n{battery}");
+    let edit = |save: &str| save.replacen(battery, &held, 1);
     let script =
         "wait 100\nselect ep01_dock_ring_1\nwait 5\ncommand USER_MANEUVER_DOCK\nwait 1500\n";
-    let edit = (battery, held.as_str());
-    let run = fly_scene("m01-cell", (37, 12), &start, &[done], edit, script, 0);
+    let run = fly_scene("m01-cell", (37, 12), &start, &[done], &edit, script, 0);
     let Some(out) = run else { return };
     assert!(fired(&out.mission, done).is_some(), "{:#?}", out.mission);
     assert_eq!(out.removed.len(), 1, "{:?}", out.removed);
@@ -4654,7 +4675,7 @@ fn the_base_scene_of_mission_1b_returns_the_camera() {
         pos: [57000, 100, -52000],
         rotate: [0, 0, 0],
     };
-    let mission = ("Mission = Mission_01", "Mission = Mission_01b");
+    let mission = |save: &str| save.replacen("= Mission_01", "= Mission_01b", 1);
     let camera = |script| {
         let triggers = ["tm_destroy_cam", "tm_restore_pov"];
         let run = fly_scene(
@@ -4662,7 +4683,7 @@ fn the_base_scene_of_mission_1b_returns_the_camera() {
             (4, 1),
             &start,
             &triggers,
-            mission,
+            &mission,
             script,
             0,
         );
@@ -4680,6 +4701,58 @@ fn the_base_scene_of_mission_1b_returns_the_camera() {
         matches!(after, Some(Mode::FirstPerson | Mode::ThirdPerson)),
         "{after:?}"
     );
+}
+
+/// `Act_SetVibeOfferBaseHack` (Mission 2's `keep_door_open`): Manhattan's
+/// docking ring takes the player in whatever its people think of them; a
+/// player they hate is turned away without it.
+#[test]
+fn mission_2_keeps_manhattans_door_open() {
+    // 1200 m before the ring.
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33267, 0, -27610],
+        rotate: [0, 0, 0],
+    };
+    let script = "wait 60\nselect Dock_Ring_he01_01\nwait 5\n\
+                  command USER_MANEUVER_DOCK\nwait 900\n";
+    let hated = |save: &str| {
+        let group = "he_p_grp";
+        let line = |l: &str| match l.strip_prefix("house = ") {
+            Some(rest) if rest.trim_end().ends_with(group) => format!("house = -0.91, {group}"),
+            _ => l.to_owned(),
+        };
+        let out: Vec<String> = save.lines().map(line).collect();
+        out.join("\n") + "\n"
+    };
+    let docked = |triggers: &[&str]| {
+        let run = fly_scene("m01-door", (7, 2), &start, triggers, &hated, script, 0);
+        run.map(|out| !out.lands.is_empty())
+    };
+    let Some(open) = docked(&["keep_door_open"]) else {
+        return;
+    };
+    assert!(open, "the ring lets the player in");
+    assert_eq!(docked(&["dst_trig"]), Some(false), "only the mission does");
+}
+
+/// `Act_GiveNNObjs` (Mission 2's `bse_he01_03`): the objectives go to the
+/// player again after `Act_SetNNHidden`, which sends nothing itself.
+#[test]
+fn mission_2_sends_its_objectives_on_the_battleship() {
+    let start = MissionStart::Base {
+        system: "he01",
+        base: "he01_03_base",
+    };
+    let sent = |trigger| {
+        let run = walk_scene("m01-objectives", (7, 2), &start, &[trigger], "wait 60\n");
+        run.map(|out| out.objectives.len())
+    };
+    let Some(given) = sent("bse_he01_03") else {
+        return;
+    };
+    let restored = sent("dst_trig").expect("the data");
+    assert_eq!(given, restored + 1);
 }
 
 /// The run of Mission 13's end.
