@@ -172,9 +172,13 @@ fn a_destroyed_dome_shatters_into_debris() {
     assert!(destruction.explosions.is_empty(), "type 0 explodes nothing");
     assert!(
         world.get(other_held).is_some(),
-        "type 0 keeps the held dome for the frame's physics"
+        "type 0 keeps the held dome for the frame"
     );
-    world.release_queued_held(system);
+    assert!(
+        objects.find(other_id, 0).is_some() && objects.is_done(other_key),
+        "and its record for the draw"
+    );
+    destruction.reap(&mut cx!());
     assert!(world.held_handle(other_id).is_none() && world.get(other_held).is_none());
     assert!(objects.find(other_id, 0).is_none());
     assert_eq!(rng, rng_before, "type 0 draws nothing");
@@ -202,6 +206,7 @@ fn a_destroyed_dome_shatters_into_debris() {
             &mut Default::default(),
         ));
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
         most_debris = most_debris.max(destruction.debris.len());
     }
@@ -370,7 +375,7 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
         "each piece has a body"
     );
     // Its explosion (lifetime 0) shattered it at once.
-    assert!(objects.get(key).is_none(), "then the fighter's explosion");
+    assert!(objects.is_done(key), "then the fighter's explosion");
     let left = world.velocity(held);
     let _ = game_app::space_frame::update_all(&mut world, &objects, 1, 1.0 / 30.0);
     assert_eq!(world.velocity(held), left, "no update after the shatter");
@@ -389,6 +394,7 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
             &mut Default::default(),
         );
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
     }
     let moved = pieces
@@ -527,7 +533,7 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
     );
     destruction.explosions[0].action.lifetime = 0.15;
     let mut speeds = Vec::new();
-    while objects.get(key).is_some() {
+    while objects.is_live(key) {
         let _ = simulate(&mut world, &objects, system, 1, dt, &mut Default::default());
         speeds.push(speed(&world, held));
         assert!(speeds.len() < 10, "it shatters");
@@ -535,7 +541,7 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
         world.reap();
     }
     println!("steady {steady}, dying {speeds:?}");
-    world.release_queued_held(system);
+    destruction.reap(&mut cx!());
     assert!(
         world.get(held).is_none() && !world.client_took(held),
         "gone"
@@ -546,6 +552,287 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
     for pair in speeds.windows(2) {
         let kept = pair[1] / pair[0];
         assert!((0.997..1.0).contains(&kept), "{speeds:?}");
+    }
+}
+
+/// Shots at a ship in the frame its explosion shatters it (o1d f3102,
+/// pirate 17): `Slot15c(true)` turns the ship's collisions off as it marks
+/// it, so in that frame's physics a shot passes what is left of the hull
+/// and strikes a piece, whose hit (`Slot1a4`, a missile's too) shows the
+/// surface effect and the munition's splash with their draws from the
+/// shared `rand`. While the hull still collided there (#901 to #975), it
+/// took the shot, and was gone before the hit's effects were made.
+#[test]
+fn a_shot_in_the_frame_a_ship_shatters_strikes_its_pieces() {
+    use game_app::cli_arch::CliArchDb;
+    use game_app::hit_effects::{HitCx, HitEffects, MunitionHit, surface_records};
+    use game_sim::object::world::{ProjectileSpawn, ShipSpawn};
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let cli = CliArchDb::from_config(&source, &config);
+    let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let at = Vector::new(3000.0, 0.0, 3000.0);
+    let spawn = ShipSpawn::new(
+        create_id(b"or_elite_msn01"),
+        create_id(b"MSN01a_Order_Heavy_Fighter"),
+        at,
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship spawns");
+    let id = world.get(ship).expect("the ship").simple.id;
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"or_elite_msn01"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    world.hold_for_client(ship);
+    world.destroy(ship, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("the ship is held");
+    objects.get_mut(key).expect("its record").handle = Some(held);
+
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction {
+        debris_db: Some(std::rc::Rc::new(debris_db)),
+        ..Destruction::default()
+    };
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &effects_db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: None,
+                rng: &mut rng,
+            }
+        };
+    }
+    destruction.die(
+        Death {
+            id,
+            destroy_type: 1,
+            key,
+            handle: held,
+        },
+        &mut cx!(),
+    );
+    // The frame it shatters in: the explosion's update ends it, then the
+    // frame's physics runs with the shot on its way to the hull.
+    let dt = 1.0 / 30.0;
+    for _ in 0..60 {
+        if !objects.is_live(key) {
+            break;
+        }
+        destruction.update(dt, &mut cx!());
+    }
+    assert!(!objects.is_live(key), "it shattered");
+    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
+    // A grid of shots along the ship.
+    for (x, y) in (-8i8..=8).flat_map(|x| (-8i8..=8).map(move |y| (x, y))) {
+        world
+            .create_bullet(
+                system,
+                &ProjectileSpawn {
+                    archetype: munition,
+                    owner: 0,
+                    position: Vector::new(at.x + f32::from(x), at.y + f32::from(y), at.z + 15.0),
+                    orientation: Matrix::IDENTITY,
+                    velocity: Vector::new(0.0, 0.0, -600.0),
+                    target: None,
+                    angular_velocity: Vector::ZERO,
+                },
+            )
+            .expect("the bullet");
+    }
+    let mut hits = game_app::space_frame::FrameHits::default();
+    let _ = simulate(&mut world, &objects, system, 1, dt, &mut hits);
+    assert!(hits.munitions.len() > 20, "{}", hits.munitions.len());
+    assert!(
+        hits.munitions.iter().all(|h| h.target != held),
+        "none strikes the hull"
+    );
+
+    let shown = |world: &World, objects: &ClientObjects, hit: &MunitionHit| {
+        let mut effects = SpaceEffects::default();
+        let mut fx = game_app::fx_host::no_fx();
+        let mut rng = CrtRand::default();
+        let mut cx = HitCx {
+            world,
+            objects,
+            effects: &mut effects,
+            db: &effects_db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: None,
+            surface_hits: true,
+            splash_hits: true,
+            rock_effects: &mut std::collections::BTreeMap::new(),
+        };
+        HitEffects::default().slot_1a4(hit, &mut cx);
+        (effects.live(), rng != CrtRand::default())
+    };
+    // A piece whose archetype has surface records shows its surface effect
+    // and the splash, any other the splash.
+    let mut parts = 0;
+    for hit in &hits.munitions {
+        let part = !surface_records(&world, hit.target).is_empty();
+        parts += usize::from(part);
+        let missile = MunitionHit {
+            beam: false,
+            ..*hit
+        };
+        for h in [hit, &missile] {
+            let (live, drew) = shown(&world, &objects, h);
+            assert!(drew, "{h:?}");
+            assert_eq!(live, 1 + usize::from(part), "{h:?}");
+        }
+    }
+    assert!(parts > 0, "some strike a piece with surface records");
+}
+
+/// A ship marked done in the frame in which the server unloads its system
+/// goes once: the unload leaves the held ship to the client, the frame's
+/// reap frees it, and a second reap finds nothing. A ship the unload itself
+/// hands over is freed under its new handle, and the system's physics with
+/// it.
+#[test]
+fn a_done_ship_whose_system_goes_is_let_go_once() {
+    use game_sim::object::world::ShipSpawn;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    // The death reaches the client after the server's reap, or before it.
+    for reaped in [true, false] {
+        world.load_system(system);
+        let spawn = ShipSpawn::new(
+            create_id(b"or_elite_msn01"),
+            create_id(b"MSN01a_Order_Heavy_Fighter"),
+            Vector::new(3000.0, 0.0, 3000.0),
+            Matrix::IDENTITY,
+        );
+        let ship = world.spawn_ship(system, &spawn).expect("the ship spawns");
+        let id = world.get(ship).expect("the ship").simple.id;
+        let mut objects = ClientObjects::default();
+        let key = objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(b"or_elite_msn01"),
+                handle: Some(ship),
+                remote_physics: false,
+            },
+            &world,
+        );
+        world.hold_for_client(ship);
+        world.destroy(ship, 0);
+        let mut handle = ship;
+        if reaped {
+            world.reap();
+            handle = world.held_handle(id).expect("the ship is held");
+            let _ = world.take_handed_over();
+        }
+        let mut effects = SpaceEffects::default();
+        let mut fx = game_app::fx_host::no_fx();
+        let mut rng = CrtRand::default();
+        let mut destruction = Destruction::default();
+        macro_rules! cx {
+            () => {
+                DestructionCx {
+                    world: &mut world,
+                    objects: &mut objects,
+                    effects: &mut effects,
+                    db: &effects_db,
+                    fx: &mut fx,
+                    options: SpawnOptions {
+                        effects: true,
+                        particles: true,
+                    },
+                    player: None,
+                    rng: &mut rng,
+                }
+            };
+        }
+        destruction.die(
+            Death {
+                id,
+                destroy_type: 0,
+                key,
+                handle,
+            },
+            &mut cx!(),
+        );
+        assert!(objects.is_done(key) && destruction.reap_pending());
+
+        world.unload_system(system);
+        for (old, new) in world.take_handed_over() {
+            destruction.follow_hand_over(old, new);
+            handle = new;
+        }
+        assert_eq!(world.held_handle(id), Some(handle), "the client's still");
+        // What the unload hands over keeps the system's physics.
+        assert_eq!(world.physics(system).is_some(), !reaped);
+
+        destruction.reap(&mut cx!());
+        assert!(world.get(handle).is_none() && world.held_handle(id).is_none());
+        assert!(world.physics(system).is_none(), "the physics goes with it");
+        assert!(objects.find(id, 1).is_none(), "and the record");
+        assert!(!destruction.reap_pending());
+        let left = world.objects_in(system).len();
+        destruction.reap(&mut cx!());
+        assert_eq!(world.objects_in(system).len(), left, "nothing more goes");
     }
 }
 
@@ -768,15 +1055,16 @@ fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
         &mut cx!(),
     );
     assert!(destruction.explosions.is_empty(), "no tractored explosion");
+    assert!(objects.is_done(taken.1), "marked, but drawn once more");
+    assert!(
+        world.held_handle(taken.0).is_some(),
+        "the world's hold stays for the frame"
+    );
+    destruction.reap(&mut cx!());
     assert!(
         objects.find(taken.0, 0).is_none(),
         "taken out of the records"
     );
-    assert!(
-        world.held_handle(taken.0).is_some(),
-        "the world's hold stays for the frame's physics"
-    );
-    world.release_queued_held(system);
     assert!(world.held_handle(taken.0).is_none(), "and goes after it");
 
     destruction.die(
@@ -791,15 +1079,11 @@ fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
     assert_eq!(destruction.explosions.len(), 1, "the crate's explosion");
     for _ in 0..30 * 6 {
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
     }
     assert!(objects.find(shot.0, 0).is_none(), "the shot crate is done");
-    assert!(
-        world.held_handle(shot.0).is_some(),
-        "its held object waits for the frame's physics"
-    );
-    world.release_queued_held(system);
-    assert!(world.held_handle(shot.0).is_none(), "and is freed after it");
+    assert!(world.held_handle(shot.0).is_none(), "and its object freed");
 }
 
 /// A container of `crate_arch` (boron) at `at`.
@@ -1065,6 +1349,8 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
         },
         &mut cx!(),
     );
+    assert!(objects.is_done(second_key), "the second is done");
+    destruction.reap(&mut cx!());
     assert!(objects.get(second_key).is_none(), "the second vanished");
     // The space state's teardown (`~FClientDebrisGameobj` for every live
     // piece): one `free` note per piece, after its make, and no debris.
@@ -1104,6 +1390,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
             &mut Default::default(),
         );
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
         let host = game_app::space_effects::ObjectEffects {
             objects: &objects,
@@ -1248,5 +1535,5 @@ fn a_destroyed_missile_shows_its_impact() {
     );
     // Its explosion (lifetime 0, `process = disappear`) finished the
     // missile at once.
-    assert!(objects.get(key).is_none(), "the missile is done");
+    assert!(objects.is_done(key), "the missile is done");
 }
