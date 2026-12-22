@@ -115,7 +115,7 @@ rock-hit      port-ast1  ast1  rock-hit           D1724
 rock-hit-later port-ast1 ast1  rock-hit-later     D1724
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
-# the offer dialog, whose text and frame differ (D1731).
+# the offer dialog, whose text differs (D1731).
 bar-talk-1    port-bk1   bk1   know-1-offer         judged
 bar-talk-2    port-bk1   bk1   know-2-offer         judged
 bar-talk-3    port-bk1   bk1   know-3-offer         judged
@@ -126,5 +126,8 @@ bar-talk-7    port-bk1   bk1   know-7-offer         judged
 bar-talk-8    port-bk1   bk1   know-8-offer         judged
 bar-talk-9    port-bk1   bk1   know-9-offer         D1731
 bar-talk-10   port-bk1   bk1   know-10-offer        D1731
+# The opening's torpedo flash (PT47), judged since run 51122036016 (0.001 %): the C++ shot reads the
+# back buffer, so both show the same frame (D2047).
+opening-960   port-ng1   ng1   opening-960          judged
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending

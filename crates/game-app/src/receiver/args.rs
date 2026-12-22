@@ -8,8 +8,8 @@
 //! sets are written as zeros where rpclocal zeroes them.
 
 use game_sim::protocol::common::{
-    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, SetTarget,
-    TractorObjects,
+    ActivateCruise, ActivateEquip, ActivateThrusters, FireWeapon, GoTradeLane, JettisonCargo,
+    SetTarget, TractorObjects,
 };
 use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
@@ -73,6 +73,17 @@ pub fn set_target(info: &SetTarget) -> Vec<u8> {
     out.extend_from_slice(&info.target_id.to_le_bytes());
     out.extend_from_slice(&info.target_sub_obj_id.to_le_bytes());
     out.extend_from_slice(&[0; 2]);
+    out
+}
+
+/// `XJettisonCargo` (0xc bytes): the ship, the item and two bytes of
+/// padding, the count.
+pub fn jettison_cargo(info: &JettisonCargo) -> Vec<u8> {
+    let mut out = Vec::with_capacity(0xc);
+    out.extend_from_slice(&info.object_id.to_le_bytes());
+    out.extend_from_slice(&info.item_id.to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&info.count.to_le_bytes());
     out
 }
 

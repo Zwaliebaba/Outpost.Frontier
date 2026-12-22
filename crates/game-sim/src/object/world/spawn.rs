@@ -182,6 +182,12 @@ pub struct SolarSpawn {
     /// `bDynamic`: made at run time (`StarSystem::create_solar`), not read
     /// from the system file.
     pub dynamic: bool,
+    /// Equipment after the loadout's (`Parms.Equipment`): what a create
+    /// packet brings a multiplayer client.
+    pub equipment: Vec<crate::data::equip_desc::EquipDesc>,
+    /// The collision groups (`ArchGroupDescs`), as
+    /// [`ShipSpawn::collision_groups`].
+    pub collision_groups: Option<Vec<(crate::equip::SubObjId, f32)>>,
 }
 
 impl Default for SolarSpawn {
@@ -212,6 +218,8 @@ impl Default for SolarSpawn {
             vibe: 0,
             hit_pts: -1.0,
             dynamic: false,
+            equipment: Vec::new(),
+            collision_groups: None,
         }
     }
 }
@@ -1231,18 +1239,7 @@ impl World {
     }
 
     /// `CEqObj::init`'s equipment part: the collision groups, the loadout's
-    /// items, the shields, the power.
-    fn init_equipped(
-        &mut self,
-        h: ObjHandle,
-        eq_arch: &crate::data::archetype::eq_obj::EqObj,
-        loadout: u32,
-        ship: bool,
-    ) {
-        self.init_equipped_with(h, eq_arch, loadout, &[], ship);
-    }
-
-    /// [`World::init_equipped`] with `extra` after the loadout's items.
+    /// items and `extra` after them, the shields, the power.
     fn init_equipped_with(
         &mut self,
         h: ObjHandle,
@@ -1652,7 +1649,10 @@ impl World {
         {
             world.add_to_angular_velocity_os(body, s.angular_velocity);
         }
-        self.init_equipped(h, &arch.eq_obj, s.loadout, false);
+        self.init_equipped_with(h, &arch.eq_obj, s.loadout, &s.equipment, false);
+        if let Some(descs) = &s.collision_groups {
+            self.load_arch_groups(h, descs);
+        }
         if let Some(eq) = self
             .objects
             .get_mut(h)
@@ -1868,6 +1868,32 @@ impl World {
         system: u32,
         s: &ProjectileSpawn,
     ) -> Result<ObjHandle, SpawnError> {
+        self.make_guided(system, s, None)
+    }
+
+    /// A remote client's own missile of `id` (`SendServerCreateGuided`'s
+    /// multiplayer arm: `CGuided::init`): made as [`World::create_guided`]
+    /// makes it, but not armed (`Guided::arm` is the server's: no motor and
+    /// no proximity fuse), and its target's behaviour does not hear of it.
+    ///
+    /// # Errors
+    ///
+    /// An unknown archetype or system.
+    pub fn client_guided(
+        &mut self,
+        system: u32,
+        s: &ProjectileSpawn,
+        id: u32,
+    ) -> Result<ObjHandle, SpawnError> {
+        self.make_guided(system, s, Some(id))
+    }
+
+    fn make_guided(
+        &mut self,
+        system: u32,
+        s: &ProjectileSpawn,
+        own_id: Option<u32>,
+    ) -> Result<ObjHandle, SpawnError> {
         self.require_system(system)?;
         let arch = self
             .data
@@ -1901,7 +1927,7 @@ impl World {
             trigger_obj: 0,
         };
         let mut obj = self.base_object(ObjectKind::Guided, &arch.root, KindData::Guided(guided));
-        let id = self.allocate_id();
+        let id = own_id.unwrap_or_else(|| self.allocate_id());
         World::init_simple(&mut obj, system, id, 0, -1.0, s.position, s.orientation);
         let h = self.insert(system, obj);
         self.sync_instance(h);
@@ -1926,6 +1952,9 @@ impl World {
             world.set_single_contact(body, true);
         }
         self.add_initial_velocity(h, s.velocity, Vector::ZERO);
+        if own_id.is_some() {
+            return Ok(h);
+        }
         // `Guided::arm`: the motor's controller, and with a detonation
         // distance the proximity fuse, a ball phantom of that radius in the
         // missile's collision group, merged into its core (collisions off
@@ -1978,6 +2007,30 @@ impl World {
         system: u32,
         s: &ProjectileSpawn,
     ) -> Result<ObjHandle, SpawnError> {
+        self.make_mine(system, s, None)
+    }
+
+    /// A remote client's own mine of `id` (`CreateDroppedProjectile`'s
+    /// multiplayer arm).
+    ///
+    /// # Errors
+    ///
+    /// An unknown archetype or system.
+    pub fn client_mine(
+        &mut self,
+        system: u32,
+        s: &ProjectileSpawn,
+        id: u32,
+    ) -> Result<ObjHandle, SpawnError> {
+        self.make_mine(system, s, Some(id))
+    }
+
+    fn make_mine(
+        &mut self,
+        system: u32,
+        s: &ProjectileSpawn,
+        own_id: Option<u32>,
+    ) -> Result<ObjHandle, SpawnError> {
         self.require_system(system)?;
         let arch = self
             .data
@@ -2007,7 +2060,7 @@ impl World {
             ..MineData::default()
         };
         let mut obj = self.base_object(ObjectKind::Mine, &arch.root, KindData::Mine(data));
-        let id = self.allocate_id();
+        let id = own_id.unwrap_or_else(|| self.allocate_id());
         World::init_simple(&mut obj, system, id, 0, -1.0, s.position, s.orientation);
         let h = self.insert(system, obj);
         self.sync_instance(h);
@@ -2031,6 +2084,30 @@ impl World {
         &mut self,
         system: u32,
         s: &ProjectileSpawn,
+    ) -> Result<ObjHandle, SpawnError> {
+        self.make_counter_measure(system, s, None)
+    }
+
+    /// A remote client's own counter-measure of `id`
+    /// (`CreateDroppedProjectile`'s multiplayer arm).
+    ///
+    /// # Errors
+    ///
+    /// An unknown archetype or system.
+    pub fn client_counter_measure(
+        &mut self,
+        system: u32,
+        s: &ProjectileSpawn,
+        id: u32,
+    ) -> Result<ObjHandle, SpawnError> {
+        self.make_counter_measure(system, s, Some(id))
+    }
+
+    fn make_counter_measure(
+        &mut self,
+        system: u32,
+        s: &ProjectileSpawn,
+        own_id: Option<u32>,
     ) -> Result<ObjHandle, SpawnError> {
         self.require_system(system)?;
         let arch = self
@@ -2060,7 +2137,7 @@ impl World {
             &arch.root,
             KindData::CounterMeasure(data),
         );
-        let id = self.allocate_id();
+        let id = own_id.unwrap_or_else(|| self.allocate_id());
         World::init_simple(&mut obj, system, id, 0, -1.0, s.position, s.orientation);
         let h = self.insert(system, obj);
         self.sync_instance(h);
