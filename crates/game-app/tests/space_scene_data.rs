@@ -169,6 +169,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         pieces: &[],
         pilots: Some(&cli),
         jump_tunnel: false,
+        tunnel_lighting: Default::default(),
         frustum: None,
     };
     scene.update(&mut engine, &frame);
@@ -468,6 +469,7 @@ fn the_cockpit_is_drawn_behind_what_follows_it() {
         pieces: &[],
         pilots: None,
         jump_tunnel: false,
+        tunnel_lighting: Default::default(),
         frustum: None,
     };
     let mut camera = Camera::new(Surface::default());

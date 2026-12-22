@@ -1618,6 +1618,10 @@ pub fn update_scene<T>(
         pieces: &pieces,
         pilots: Some(&*app.weapon_data.cli),
         jump_tunnel: in_tunnel.is_some(),
+        tunnel_lighting: link
+            .receiver
+            .jumps
+            .player_tunnel_lighting(link.receiver.player.character_id),
         frustum: view.zip(app.cameras.active_camera().map(|c| &c.camera)),
     };
     let player = frame.player;
