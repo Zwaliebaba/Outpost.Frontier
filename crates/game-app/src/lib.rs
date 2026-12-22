@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 pub mod account_keys;
+pub mod address_book;
 pub mod arch_lod;
 pub mod audio;
 pub mod base;
