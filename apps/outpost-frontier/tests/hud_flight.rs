@@ -2912,6 +2912,9 @@ fn fly_probe_with(
         if name.starts_with(HAIL_RUN) {
             target_a_ship(&mut cx);
         }
+        if name.starts_with(HELD_RUN) {
+            hold_a_ship(&mut cx, name);
+        }
         if name.starts_with(MINING_RUN) {
             rocks_down = rocks_down.max(hold_a_rock(&mut cx, name == FOREIGN_MINING_RUN));
         }
@@ -4033,6 +4036,203 @@ quit
     // out of it.
     let ([x, y, z], _) = out.last.expect("the player's ship");
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
+}
+
+/// The runs that hold a mission's ship before the player's ([`hold_a_ship`]).
+const HELD_RUN: &str = "m01-held";
+const HELD_COSMO_RUN: &str = "m01-held-cosmo";
+
+/// Holds a mission's ship 100 m before the player's, at rest, and targets
+/// it: a script cannot fly after it. In [`HELD_COSMO_RUN`] it is Mission 2's
+/// Cosmo, the `he_fighter` nearest to his convoy's start (the traffic has
+/// others); else one of Mission 6's `dexboys`, the nearest `fr_fighter`. The
+/// target stays until it is gone. The ship is hostile, as the missions make
+/// Cosmo after King's talk (`comm_0340_king`) and the `dexboys` in the race
+/// (`dst_P1_winning15`): a missile at a friend fails the mission at once
+/// (`OnMessage1005`).
+fn hold_a_ship<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+    run: &str,
+) {
+    use neuron_core::math::Vector;
+    let ship = cx.core.link.as_ref().and_then(|l| {
+        let player = l.receiver.player.character_id;
+        l.receiver.objects.find(player, 1)?.1.handle
+    });
+    let world = cx.core.session.as_deref_mut().map(|s| s.world());
+    let (Some(ship), Some(world)) = (ship, world) else {
+        return;
+    };
+    let Some(me) = world.inspect(ship) else {
+        return;
+    };
+    let (system, archetype, place): (&[u8], &[u8], Vector) = if run == HELD_COSMO_RUN {
+        (b"he03", b"he_fighter", Vector::new(-13296.0, 0.0, 56203.0))
+    } else {
+        (
+            b"ve05",
+            b"fr_fighter",
+            Vector::new(-11550.0, 100.0, -12190.0),
+        )
+    };
+    let archetype = neuron_core::id::create_id(archetype);
+    let nearest = world
+        .objects_in(neuron_core::id::create_id(system))
+        .into_iter()
+        .filter(|&h| h != ship)
+        .filter_map(|h| {
+            let i = world.inspect(h)?;
+            let p = i.position;
+            let far = (p.x - place.x).hypot(p.y - place.y).hypot(p.z - place.z);
+            (i.archetype == archetype && !i.dead && far < 600.0).then_some((h, far))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(h, _)| h);
+    let target = me.ship.and_then(|s| s.target);
+    let Some(other) = target.or(nearest) else {
+        return;
+    };
+    let (p, m) = (me.position, me.orientation.m);
+    let ahead = Vector::new(
+        p.x - 100.0 * m[0][2],
+        p.y - 100.0 * m[1][2],
+        p.z - 100.0 * m[2][2],
+    );
+    world.beam_object(other, ahead, neuron_core::math::Matrix::IDENTITY);
+    let vibe = |h| Some(world.get(h)?.equipped.as_deref()?.vibe);
+    if let (Some(theirs), Some(mine)) = (vibe(other), vibe(ship)) {
+        let (vibes, reputation) = world.vibes();
+        let _ = vibes.adjust_attitude(theirs, mine, -0.6, reputation);
+    }
+    if target.is_none() {
+        let _ = game_app::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(other),
+            game_app::player_target::SUBOBJ_ID_NONE,
+        );
+    }
+}
+
+/// Loads [`mission_user`]'s save into space, the ship's two guns replaced by
+/// `gun` (the new player's are too weak for a script), and runs `script`
+/// there with a mission's ship held before the player's; the run's mission
+/// records, `None` without the game's data.
+fn hold_in_mission(
+    name: &str,
+    mission: (u32, u32),
+    start: &MissionStart,
+    triggers: &[&str],
+    gun: &str,
+    script: &str,
+) -> Option<Vec<String>> {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return None;
+    }
+    let made = mission_user(&dir, mission, start, triggers);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = String::from_utf8_lossy(&fs::read(&save).expect("the save")).into_owned();
+    let mut text = text.replace("li_gun01_mark01", gun);
+    if gun.starts_with("missile") {
+        let battery = "cargo = ge_s_battery_01,";
+        text = text.replace(battery, &format!("cargo = {gun}_ammo, 20\n{battery}"));
+    }
+    fs::write(&save, text).expect("the save");
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\n\
+         wait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 2 900\n\
+         {script}quit\n"
+    );
+    let out = fly_probe_with(
+        name,
+        &script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Some(out.mission)
+}
+
+/// Mission 2's convoy: the player comes to the meeting point, scans Cosmo
+/// (`Cnd_CargoScanned = Player, PEscort1`), and shoots him down to half
+/// (`Cnd_HealthDec = PEscort1, 0.5`), where he gives up. The mission keeps
+/// him above nine tenths under anyone's shots but the player's, so the shots
+/// must be the player's to the server too.
+#[test]
+fn the_player_scans_cosmo_and_shoots_him_down_in_mission_2() {
+    // `dst_trig`'s place, 200 m around (6311, 0, 81989).
+    let start = MissionStart::Space {
+        system: "he03",
+        pos: [6311, 0, 81989],
+        rotate: [0, 0, 0],
+    };
+    let script = "wait 200\ncommand USER_SCAN_CARGO\nwait 60\n".to_owned()
+        + &"fire 100\nwait 10\n".repeat(100);
+    let triggers = ["dst_trig", "give_up_cosmo"];
+    let Some(mission) = hold_in_mission(
+        HELD_COSMO_RUN,
+        (7, 2),
+        &start,
+        &triggers,
+        "br_gun01_mark02",
+        &script,
+    ) else {
+        return;
+    };
+    let order = [
+        "king_scanned",
+        "cosmo_scanned",
+        "convoyapproach_init",
+        "give_up_cosmo",
+    ]
+    .map(|name| fired(&mission, name));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
+}
+
+/// Mission 6's `pjh_dexboy` (`Cnd_ProjHitShipToLbl = dexboys, 2, Player`):
+/// whether it fires before the scene fails, eight seconds in.
+fn hit_dexters_friend(name: &str, gun: &str, shots: &str) {
+    // `winner` (`Cnd_SpaceEnter`) moves the player there itself.
+    let start = MissionStart::Space {
+        system: "ve05",
+        pos: [-11231, 0, -11180],
+        rotate: [0, 0, 0],
+    };
+    let script = format!("wait 20\n{shots}");
+    let Some(mission) = hold_in_mission(name, (19, 6), &start, &["winner"], gun, &script) else {
+        return;
+    };
+    let order = ["winner", "pjh_dexboy"].map(|name| fired(&mission, name));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
+}
+
+/// `Cnd_ProjHitShipToLbl` with the player as the shooter: two hits on either
+/// of Dexter's friends.
+#[test]
+fn two_hits_on_dexters_friends_count_in_mission_6() {
+    let shots = "fire 100\nwait 10\n".repeat(15);
+    hit_dexters_friend("m01-held-dexboy-guns", "li_gun01_mark01", &shots);
+}
+
+/// The same with the player's missiles, which fly at the target under the
+/// cursor and go off beside it: the server's proximity fuse and blast.
+#[test]
+fn the_players_missiles_count_in_mission_6() {
+    let shots = "cursor 512 384\nwait 5\n".to_owned()
+        + &"command USER_LAUNCH_MISSILES\nwait 70\n".repeat(3);
+    hit_dexters_friend("m01-held-dexboy-missiles", "missile01_mark01", &shots);
 }
 
 /// The hail run's name.
