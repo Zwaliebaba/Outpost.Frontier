@@ -272,6 +272,29 @@ fn target(world: &mut World, me: ObjHandle, other: ObjHandle) {
     let _ = crate::player_target::set_target(world, me, Some(other), SUBOBJ_ID_NONE);
 }
 
+/// `CShip::get_pilot_name`: the display name of the ship's vibe.
+#[test]
+fn the_information_window_names_a_ships_pilot() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let other = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 500.0));
+    target(&mut world, me, other);
+    let vibe = 77;
+    world
+        .get_mut(other)
+        .unwrap()
+        .as_equipped_mut()
+        .unwrap()
+        .vibe = vibe;
+    let juni: Vec<u16> = "Juni".encode_utf16().collect();
+    let none = game_sim::protocol::fmtstr::FmtStr::default();
+    let vibes = world.vibes().0;
+    vibes.ensure_exists(vibe);
+    vibes.set_name(vibe, &none, &none, Some(&juni));
+    let view = view_of(&mut world, me).unwrap();
+    assert_eq!(view.info.pilot.as_deref(), Some(juni.as_slice()));
+}
+
 #[test]
 fn the_view_reads_a_cloaked_or_far_target() {
     let mut world = crate::player_behavior::formation_tests::world();

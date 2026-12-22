@@ -327,7 +327,7 @@ fn draw_waypoint_arrow(
 /// waypoint. The waypoints not targeted get their diamond and caption on
 /// screen or their arrow off it; every scan entry's contact its edge arrow
 /// off screen, the reticle when it is the target (not a waypoint), and a
-/// player's ship within 3000 its name label's place. A target the scan
+/// player's ship within 3000 its name label. A target the scan
 /// did not draw gets a fresh record, drawn on or off screen. The text is
 /// hidden at the end.
 pub fn draw_target_reticle(
@@ -429,9 +429,11 @@ pub fn draw_target_reticle(
         if !look.ship {
             continue;
         }
-        // The name label's string (`NameLabels`, the faction's short name
-        // and the pilot's name) is P6.1's; its place is kept.
         ui.property(label, Property::Position(point));
+        if let Some(pilot) = scene.pilots.get(&look.id) {
+            out.labels.name_label(ui, out.captions, look.id, pilot);
+            out.list.label(LabelText::PlayerName(look.id), point);
+        }
     }
     if target_seen && !target_waypoint {
         ui.property(label, Property::Hidden(true));
