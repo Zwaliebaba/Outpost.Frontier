@@ -21,7 +21,7 @@ use game_app::boot_interface;
 use game_app::client::{ClientContext, client_states};
 use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
-use game_app::hud_events::{USER_CHAT, dispatch};
+use game_app::hud_events::{USER_CHAT, USER_PAUSE, dispatch};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
@@ -600,6 +600,38 @@ impl Game<'_, '_> {
         });
     }
 
+    /// The row of the pause menu clicked, once the menu can open.
+    fn pause_menu(&mut self, row: usize) {
+        let events = Rc::clone(&self.cx.core.events);
+        self.until("pause menu", |g| {
+            let _ = dispatch(g.ui(), &events, USER_PAUSE, 1);
+            neuronet::pause::find(g.ui()).is_some()
+        });
+        let menu = neuronet::pause::find(self.ui()).unwrap();
+        let _ = neuronet::pause::click_row(self.ui(), menu, row);
+    }
+
+    /// The players on the real server.
+    fn players(&self) -> usize {
+        let remote = self.remote.borrow();
+        let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+        logic.logic.players.active_ids().count()
+    }
+
+    /// The first character of the page loaded into its base.
+    fn load_the_first(&mut self) {
+        let table = self.find::<UiFastTable>().unwrap();
+        self.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 1);
+        });
+        self.click(char_select::CMD_LOAD);
+        self.until("base", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+        self.stand_in_the_base();
+    }
+
     /// The base's own load, which its first frame does, answered.
     fn stand_in_the_base(&mut self) {
         self.until("base's room", |g| {
@@ -1087,6 +1119,146 @@ fn an_entry_on_a_silent_server_leads_back_to_the_server_page() {
         println!("lost: {waited:.1} s");
         assert!(waited < 60.0, "{waited} s");
         game.back_to_the_server_page();
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Leaving a base on a server: the address book row goes to the character
+/// page of the same server, the disconnect asks first, then leaves it.
+#[test]
+fn the_pause_menu_leaves_a_server() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-leave-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("leave", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        for _ in 0..2 {
+            game.pause_menu(1);
+            let page = game.character_page();
+            assert_eq!(game.characters(page).0, ["Juni"]);
+            assert_eq!(game.players(), 1, "still on the server");
+            game.load_the_first();
+        }
+        for yes in [false, true] {
+            game.pause_menu(2);
+            let question = neuronet::confirm::find(game.ui()).expect("the question");
+            neuronet::confirm::click(game.ui(), question, yes);
+            if !yes {
+                let mut frames = 0;
+                game.until("frames", |_| {
+                    frames += 1;
+                    frames > 30
+                });
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                assert_eq!(game.players(), 1);
+                let menu = neuronet::pause::find(game.ui()).expect("the menu stays");
+                neuronet::pause::click_row(game.ui(), menu, 0);
+            }
+        }
+        game.until("server page", Game::on_server_page);
+        game.until("logout", |g| g.players() == 0);
+        assert!(game.cx.core.link.is_none());
+        assert_eq!(error::find(game.ui()), None, "no box");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The player's death in space on a server: the mission log's three ways
+/// on, of which the respawn leads back into the base.
+#[test]
+fn a_dead_player_respawns_on_the_server() {
+    use game_app::neuronet::story_star::{self, NeuroNetStoryStar};
+    use neuron_client::ui::tree::Property;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-respawn-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("respawn", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        for (life, button) in [0, 0, 1, 2].into_iter().enumerate() {
+            game.stand_in_the_base();
+            let base = game.cx.core.location.current_base;
+            game.states.set_pending(ClientStateId::Space.raw());
+            game.until("space", |g| {
+                g.states.current() == Some(EnvironmentKind::Space)
+            });
+            let mut frames = 0;
+            game.until("flight", |_| {
+                frames += 1;
+                frames > 60
+            });
+            let id = game
+                .cx
+                .core
+                .link
+                .as_ref()
+                .unwrap()
+                .receiver
+                .player
+                .character_id;
+            {
+                let mut remote = game.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let mut cx = logic.cx();
+                let ship = cx.world.find(id).expect("the ship on the server");
+                let o = cx.world.get(ship).unwrap();
+                println!("DBG before: owner {} dead {} sys {:?} sp {}", o.simple.owner_player, o.dead, o.simple.system, cx.world.config().single_player);
+                game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+                println!("DBG after: obj {:?} players {:?}", cx.world.get(ship).map(|o| (o.dead, o.simple.hit_pts, o.simple.owner_player)), cx.logic.players.active_ids().map(|p| { let s = cx.logic.players.get(p).unwrap(); (p, s.ship_object_id, s.system_id, s.relative_health) }).collect::<Vec<_>>());
+            }
+            let mut n = 0;
+            game.until("dbg", |g| {
+                n += 1;
+                if n % 30 == 1 || n < 4 {
+                    let core = &g.cx.core;
+                    let l = core.link.as_ref();
+                    println!("DBG {n}: link {} dropped {:?} pd {:?} deaths {} obj {} cd {:?} unported {:?} names {:?}", l.is_some(), l.map(|l| l.dropped), l.map(|l| l.receiver.player_death.is_some()), l.map_or(0,|l| l.receiver.deaths.len()), l.is_some_and(|l| l.receiver.objects.find(id,1).is_some()), core.quit_requested, l.map(|l| l.receiver.unported.clone()), g.states.current());
+                }
+                n > 300
+            });
+            game.until("the mission log", |g| {
+                let log = g.ui().find_by_name(story_star::CLASS);
+                log.and_then(|l| g.ui().widget::<NeuroNetStoryStar>(l))
+                    .is_some_and(|l| l.main_menu_button.is_some())
+            });
+            let log = game.ui().find_by_name(story_star::CLASS).unwrap();
+            let window = game.ui().widget::<NeuroNetStoryStar>(log).unwrap();
+            assert!(window.load_autosave_button.is_none(), "single player's");
+            let from = window.multiplayer_buttons[button].expect("the button");
+            let click = Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            };
+            game.ui().property(log, click);
+            match button {
+                0 => {
+                    game.until("base again", |g| {
+                        g.states.current() == Some(EnvironmentKind::Gameflow)
+                    });
+                    game.stand_in_the_base();
+                    assert_eq!(game.cx.core.location.current_base, base, "life {life}");
+                    assert_eq!(game.players(), 1);
+                }
+                1 => {
+                    let page = game.character_page();
+                    assert_eq!(game.characters(page).0, ["Juni"]);
+                    game.load_the_first();
+                }
+                _ => {
+                    game.until("server page", Game::on_server_page);
+                    game.until("logout", |g| g.players() == 0);
+                }
+            }
+        }
     });
     let _ = fs::remove_dir_all(server);
 }
