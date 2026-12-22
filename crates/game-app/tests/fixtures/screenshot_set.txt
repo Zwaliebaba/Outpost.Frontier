@@ -102,8 +102,18 @@ planet-ring-later port-rg1 rg1 nebula-edge-later  judged
 # since run 51055555925 (0.344 %), with the HUD steady (#974).
 ring-dust     port-rg2   rg2   nebula-edge        judged
 ring-dust-later port-rg2 rg2   nebula-edge-later  judged
-# A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
-rock-hit      port-ast1  ast1  rock-hit           D1724
-rock-hit-later port-ast1 ast1  rock-hit-later     D1724
+# The talks with the bar's characters (PT95): the camera and the player's place are the room's for
+# each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
+# the offer dialog, whose text and frame differ (D1731).
+bar-talk-1    port-bk1   bk1   know-1-offer         judged
+bar-talk-2    port-bk1   bk1   know-2-offer         judged
+bar-talk-3    port-bk1   bk1   know-3-offer         judged
+bar-talk-4    port-bk1   bk1   know-4-offer         judged
+bar-talk-5    port-bk1   bk1   know-5-offer         judged
+bar-talk-6    port-bk1   bk1   know-6-offer         judged
+bar-talk-7    port-bk1   bk1   know-7-offer         judged
+bar-talk-8    port-bk1   bk1   know-8-offer         judged
+bar-talk-9    port-bk1   bk1   know-9-offer         D1731
+bar-talk-10   port-bk1   bk1   know-10-offer        D1731
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending

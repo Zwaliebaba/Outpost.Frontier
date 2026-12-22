@@ -138,18 +138,6 @@ pub struct HitEffects {
     /// a new one takes a slot from the oldest, and the object's end stops
     /// the rest ([`HitEffects::prune_surface`]).
     pub surface: BTreeMap<GameobjKey, [Option<Companion>; SURFACE_SLOTS]>,
-    /// The field rocks that kill on contact and met a ship in the pass,
-    /// with the contact's point (`Slot1b0`), for the space frame
-    /// ([`crate::destruction::Destruction::explode_field_rock`]). No shipped
-    /// field has such a rock.
-    pub rock_bursts: Vec<(GameobjKey, Vector)>,
-}
-
-/// A field's rock with `instant_kill` (`FCliMedAsteroidGameobj`'s
-/// `bWatchListed`, which `ApplyEvent` takes from the marker).
-#[must_use]
-pub fn kills_on_contact(o: &game_sim::object::Object) -> bool {
-    matches!(&o.data, game_sim::object::KindData::Asteroid(a) if a.instant_kill)
 }
 
 /// `kHitEffectSlotCount`.
@@ -200,16 +188,7 @@ pub struct HitCx<'a> {
     pub surface_hits: bool,
     /// `SPLASH_HIT_EFFECTS` (option 0x39, off by default).
     pub splash_hits: bool,
-    /// The dynamic asteroids' effect lists, which take the splashes on
-    /// them.
-    pub rock_effects: &'a mut RockEffects,
 }
-
-/// Each dynamic asteroid's effect list and the companion of its own effect
-/// (`FCliDynamicAsteroidGameobj`'s `EffectList` and `Companion`), by the
-/// rock's world object.
-pub type RockEffects =
-    std::collections::BTreeMap<ObjHandle, (crate::effect_spawn::EffectList, Companion)>;
 
 /// `kGameOptSurfaceHitEffects`, "SURFACE_HIT_EFFECTS".
 pub const OPT_SURFACE_HIT_EFFECTS: u32 = 0x38;
@@ -248,17 +227,17 @@ impl HitEffects {
             ObjectKind::Solar if o.simple.type_bits & 0xf != 0 => return,
             _ => {}
         }
-        // A dynamic asteroid has no record here (D1729), but its hit is
-        // `FClientGameobj::Slot1a4`'s: the picks, then the splash in the
-        // rock's own list. No shipped one has surface effects.
-        if o.kind == ObjectKind::DynamicAsteroid {
-            let hull_damage = munition_hull_damage(cx.world, hit.munition);
-            let records = surface_records(cx.world, hit.target);
-            let _ = pick_record(&records, hull_damage, cx.db, cx.rng);
-            munition_splash(None, hit, cx);
-            return;
-        }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
+            // A field's rock: the reference's client makes a `MedAsteroid`
+            // gameobj for each live rock of its active cubes, whose hit is
+            // `FClientGameobj::Slot1a4`'s; the port has no client record
+            // for them, so the hit makes its picks and shows nothing (D1423).
+            if o.kind == ObjectKind::Asteroid {
+                let hull_damage = munition_hull_damage(cx.world, hit.munition);
+                let records = surface_records(cx.world, hit.target);
+                let _ = pick_record(&records, hull_damage, cx.db, cx.rng);
+                let _ = munition_splash_pick(hit, cx);
+            }
             return;
         };
         // `FClientShipGameobj::Slot1a4`, after the equipped object's: a
@@ -285,16 +264,15 @@ impl HitEffects {
         let records = surface_records(cx.world, hit.target);
         let surface = pick_record(&records, hull_damage, cx.db, cx.rng);
         self.spawn_surface_hit(key, &hit.surface(), surface, cx);
-        munition_splash(Some(key), hit, cx);
+        munition_splash(key, hit, cx);
     }
 
     /// `FClientGameobj::Slot1a0` and its overrides for `hit` (the struck
     /// side of a collision):
     /// - a projectile (`FClientProjectileGameobj`) and a solar of type bits
-    ///   0 to 3 show nothing;
-    /// - a field's rock that kills on contact goes off at the contact when
-    ///   a ship meets it (`FCliMedAsteroidGameobj::Slot1a0`), and shows no
-    ///   surface hit;
+    ///   0 to 3 show nothing; an asteroid shows nothing (the medium
+    ///   asteroid's watch-list break, `FCliMedAsteroidGameobj::Slot1a0`,
+    ///   is not ported, D1423);
     /// - a shield sub-object whose item is a shield takes the shield's
     ///   path (`CliShieldEquipFxCollisionHit`);
     /// - any other the hull's: the surface record for
@@ -308,21 +286,17 @@ impl HitEffects {
             ObjectKind::Beam
             | ObjectKind::Guided
             | ObjectKind::Mine
-            | ObjectKind::CounterMeasure => return,
+            | ObjectKind::CounterMeasure
+            | ObjectKind::Asteroid => return,
             ObjectKind::Solar if o.simple.type_bits & 0xf != 0 => return,
             _ => {}
         }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
             return;
         };
-        let Some(other) = cx.world.get(hit.other) else {
+        let Some(other_id) = cx.world.get(hit.other).map(|other| other.simple.id) else {
             return;
         };
-        if kills_on_contact(o) && other.kind == ObjectKind::Ship {
-            self.rock_bursts.push((key, hit.point));
-            return;
-        }
-        let other_id = other.simple.id;
         let surface = SurfaceHit {
             target: hit.target,
             source: other_id,
@@ -396,7 +370,7 @@ impl HitEffects {
         let damage = r(e(hull) * e(factor) + e(energy));
         let surface = pick_record(&records, damage, cx.db, cx.rng);
         self.spawn_surface_hit(key, &hit.surface(), surface, cx);
-        munition_splash(Some(key), hit, cx);
+        munition_splash(key, hit, cx);
     }
 
     /// `SpawnSurfaceHitEffect(owner, effect, point, normal)`: the visual
@@ -425,7 +399,7 @@ impl HitEffects {
                 ..arch.clone()
             };
             let normal = neuron_core::math::inverse_rotate(&object_frame(o), hit.normal);
-            if let Some(effect) = attach_at(Some(key), hit, &visual, normal, true, false, cx) {
+            if let Some(effect) = attach_at(key, hit, &visual, normal, true, false, cx) {
                 self.keep_surface(key, effect, cx);
             }
         }
@@ -592,7 +566,7 @@ impl HitEffects {
 /// velocity reflected on the surface (`2 (N.I) N - I` of the incoming
 /// `I = -v`), when the effect's type is within the performance options.
 fn spawn_splash_hit(
-    key: Option<GameobjKey>,
+    key: GameobjKey,
     hit: &MunitionHit,
     effect: Option<&EffectArch>,
     cx: &mut HitCx<'_>,
@@ -638,11 +612,9 @@ fn object_frame(o: &game_sim::object::Object) -> Transform {
 /// in its frame, turned by `BuildHitEffectTransform` along the
 /// object-space `direction`; with `keep`, the started effect is returned
 /// with its references for the object's slots; with `in_list`, it goes
-/// into the object's effect list (the splash) as well. Without a key the
-/// object is a dynamic asteroid, whose effects can't watch it (D1729): the
-/// one-shot is left in the world where the rock is.
+/// into the object's effect list (the splash) as well.
 fn attach_at(
-    key: Option<GameobjKey>,
+    key: GameobjKey,
     hit: &SurfaceHit,
     arch: &EffectArch,
     direction: Vector,
@@ -664,16 +636,10 @@ fn attach_at(
         lod: None,
         fields: None,
     };
-    let placement = match key {
-        Some(key) => Placement::Attached {
-            owner: Some(key.watch()),
-            engine_index,
-            local,
-        },
-        None => Placement::World {
-            local: neuron_core::math::mul_transform(&frame, &local),
-            velocity: Vector::ZERO,
-        },
+    let placement = Placement::Attached {
+        owner: Some(key.watch()),
+        engine_index,
+        local,
     };
     let (db, options, fx) = (cx.db, cx.options, &mut *cx.fx);
     // The surface hit's effect is attached on its own and kept in the
@@ -687,21 +653,6 @@ fn attach_at(
     // The splash: `CliCreateEffectOneShot(arch, this, ...)`, into the
     // struck object's effect list, which its draw sweeps
     // (`GameobjSweepEffectList`).
-    let Some(key) = key else {
-        let (list, _) = cx.rock_effects.entry(hit.target).or_default();
-        return create_one_shot(
-            cx.effects,
-            db,
-            arch,
-            placement,
-            Some(list),
-            options,
-            keep,
-            &host,
-            fx,
-        )
-        .flatten();
-    };
     cx.effects
         .with_object_list(key.watch(), |effects, list| {
             create_one_shot(
@@ -798,7 +749,7 @@ fn calc_collision_damage(
 
 /// `CliMunitionPickLiveEffect` on the munition's companion (one `rand()`
 /// for a companion with live hit effects), then `SpawnSplashHitEffect`.
-fn munition_splash(key: Option<GameobjKey>, hit: &MunitionHit, cx: &mut HitCx<'_>) {
+fn munition_splash(key: GameobjKey, hit: &MunitionHit, cx: &mut HitCx<'_>) {
     let splash = munition_splash_pick(hit, cx);
     spawn_splash_hit(key, hit, splash.as_ref(), cx);
 }

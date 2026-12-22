@@ -231,16 +231,6 @@ pub trait OracleHost {
         let _ = arg;
         Err("not ported yet".into())
     }
-    /// `DoRock(arg)` (PT94): the first active drifting asteroid put at
-    /// rest ahead of the player's ship. The note either way.
-    ///
-    /// # Errors
-    ///
-    /// The note when the line did not run.
-    fn rock(&mut self, arg: &str) -> Result<String, String> {
-        let _ = arg;
-        Err("not ported yet".into())
-    }
     /// `DoSelect(nickname)` (PT10, o1d): the select-target command 0x1c
     /// for the object with the nickname's id, as the contact list's
     /// `SelectEntry` sends a row's; the note gives the id.
@@ -1250,7 +1240,6 @@ impl OracleScript {
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
             "fire" => return host.fire(rest),
-            "rock" => return host.rock(rest),
             "select" => {
                 if rest.is_empty() {
                     return Err("usage: select <nickname>".into());

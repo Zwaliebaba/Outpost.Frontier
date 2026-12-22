@@ -147,9 +147,15 @@ pub struct ClientLocationHost<'a> {
     /// The light archetypes' client companions (the player's ship's
     /// running lights in a room); `None` makes no light.
     pub light_archs: Option<std::rc::Rc<crate::equip_light::LightArchDb>>,
+    /// The archetypes' level of detail companions and the option's
+    /// globals; `None` leaves the models' own ranges.
+    pub lods: Option<crate::arch_lod::ArchLods>,
     /// `GetPlayerEquipDescList`: the player's equipment, which the
     /// player's ship on its pad shows.
     pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
+    /// `GetPlayerCollisionGroupListbaseline`: the player's collision
+    /// groups, whose destroyed ones the player's ship on its pad has lost.
+    pub player_collision_groups: Vec<game_sim::protocol::records::CollisionGroup>,
     /// `NnRepair::PlayerNeedsRepair`: the player's hull, a collision group
     /// or an item of equipment is damaged.
     pub player_needs_repair: bool,
@@ -316,7 +322,9 @@ impl LocationParts {
             game: None,
             player_ship_archetype: 0,
             light_archs: None,
+            lods: None,
             player_equipment: Vec::new(),
+            player_collision_groups: Vec::new(),
             player_needs_repair: false,
             player_connection: 0,
             engine: None,
@@ -730,6 +738,7 @@ impl ClientLocationHost<'_> {
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
                     light_archs: self.light_archs.as_deref(),
+                    lods: self.lods.as_ref(),
                 };
                 set_own_script(
                     &shared,
@@ -793,6 +802,7 @@ impl ClientLocationHost<'_> {
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
                     light_archs: self.light_archs.as_deref(),
+                    lods: self.lods.as_ref(),
                 };
                 let shared = Rc::new(RefCell::new(object));
                 start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
@@ -1070,14 +1080,17 @@ impl ClientLocationHost<'_> {
     /// engine's sources take the earlier one's places without releasing
     /// them, as the reference's do.
     fn start_engine_sound(&mut self) {
-        let Some(ship) = self.runtimes.values().find_map(runtime_player_ship) else {
+        let Some(ship) = self
+            .runtimes
+            .values()
+            .find_map(|r| r.ships.iter().find(|s| s.player))
+        else {
             return;
         };
         let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
             return;
         };
-        let mut summary = game_sim::object::bounds::HardpointSummary::default();
-        scene.with_scene(|s| summary.analyze_instance(s, ship));
+        let summary = &ship.equipment.summary;
         let Some(s) = self.sound.script_sounds() else {
             return;
         };
@@ -1184,6 +1197,103 @@ impl ClientLocationHost<'_> {
         self.runtimes
             .values_mut()
             .find_map(|r| r.ships.iter_mut().find(|s| s.player))
+    }
+
+    /// `GfObjectShip() != nullptr`.
+    #[must_use]
+    pub fn gf_ship_stands(&self) -> bool {
+        self.runtimes
+            .values()
+            .any(|r| r.ships.iter().any(|s| s.player))
+    }
+
+    /// The calls the client's messages and windows made on the Gf ship
+    /// since the last step, in order (`SetEquipment`, `SetShipArchetype`,
+    /// `RebuildModel`, `MountEquipment`, `UnmountEquipment`), with the
+    /// player's collision groups as they are now.
+    pub fn run_gf_ship_calls(&mut self, calls: &[crate::receiver::player_equipment::GfShipCall]) {
+        use crate::receiver::player_equipment::GfShipCall as C;
+        let Some(game) = self.game.filter(|_| !calls.is_empty()) else {
+            return;
+        };
+        for call in calls {
+            if matches!(call, C::Rebuild { .. })
+                && let Some(ship) = self.gf_ship_mut()
+            {
+                let flames = std::mem::take(&mut ship.flames);
+                self.drop_engine_arrays(&flames);
+            }
+            let Some(ship) = self
+                .runtimes
+                .values_mut()
+                .find_map(|r| r.ships.iter_mut().find(|s| s.player))
+            else {
+                return;
+            };
+            let Some(engine) = self.engine.as_deref_mut() else {
+                return;
+            };
+            match call {
+                C::Rebuild {
+                    ship: arch,
+                    equipment,
+                } => {
+                    if let Some(equipment) = equipment {
+                        ship.loadout = equipment
+                            .iter()
+                            .map(super::equip_visuals::LoadoutItem::from_record)
+                            .collect();
+                    }
+                    if let Some(arch) = arch {
+                        ship.archetype = *arch;
+                    }
+                    ship.rebuild_model(
+                        &self.player_collision_groups,
+                        self.light_archs.as_deref(),
+                        self.lods.as_ref(),
+                        game,
+                        engine,
+                        self.reports,
+                        self.rand,
+                    );
+                    if let Some((lines, frame)) = self.layout.as_mut()
+                        && let Some(l) = &ship.object.loaded
+                    {
+                        let mesh = ship.object.mesh.as_deref().unwrap_or_default();
+                        lines.push(engine_instance_line(*frame, mesh, l, None, true));
+                    }
+                }
+                C::Mount {
+                    combined,
+                    arch_id,
+                    hardpoint,
+                } => {
+                    ship.mount_equipment(*combined, *arch_id, hardpoint, game, engine, self.reports)
+                }
+                C::Unmount { erased, hardpoint } => {
+                    ship.unmount_equipment(*erased, hardpoint, engine);
+                }
+            }
+        }
+    }
+
+    /// The Gf ship's `EngineFx`, `LoopSounds` and `RumbleSounds` deleted
+    /// (`RebuildModel`, `~FObjectShip`): each flame's
+    /// `Particles.Destroy()`, each sound's looping off.
+    fn drop_engine_arrays(&mut self, flames: &[room_runtime::EngineFlame]) {
+        self.sequences.psys.borrow_mut().extend(
+            flames
+                .iter()
+                .map(|f| super::scene_components::PsysCommand::Release { serial: f.serial }),
+        );
+        let sources = std::mem::take(self.engine_sources);
+        if let Some(s) = self.sound.script_sounds() {
+            for (lp, rumble) in sources.into_values() {
+                for key in [lp, rumble].into_iter().flatten() {
+                    s.set_source_looping(key, false);
+                }
+            }
+        }
     }
 
     /// `StartEngineEffects`: with an engine in the player's list, each
@@ -1484,8 +1594,10 @@ impl LocationHost for ClientLocationHost<'_> {
             market,
             player_ship_archetype: self.player_ship_archetype,
             player_equipment: &self.player_equipment,
+            player_collision_groups: &self.player_collision_groups,
             surface: self.surface,
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let runtime = room_runtime::create(
             room,
@@ -1546,14 +1658,11 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };
-        // `~FObjectShip`'s `EngineFx` array: each flame's
-        // `Particles.Destroy()`.
-        let releases = runtime
-            .ships
-            .iter_mut()
-            .flat_map(|s| std::mem::take(&mut s.flames))
-            .map(|f| super::scene_components::PsysCommand::Release { serial: f.serial });
-        self.sequences.psys.borrow_mut().extend(releases);
+        // `~FObjectShip`'s engine arrays.
+        if let Some(ship) = runtime.ships.iter_mut().find(|s| s.player) {
+            let flames = std::mem::take(&mut ship.flames);
+            self.drop_engine_arrays(&flames);
+        }
         if let Some(engine) = self.engine.as_deref_mut() {
             runtime.destroy(engine);
         }
@@ -1641,6 +1750,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
                 light_archs: self.light_archs.as_deref(),
+                lods: self.lods.as_ref(),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.sequences.reap(cx.host);
@@ -1871,6 +1981,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         self.sequences.update(ms, &mut cx);
         // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
@@ -2618,12 +2729,43 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             self.sequences.psys.borrow_mut().extend(out);
         }
+        // Its engine sounds at their hardpoints' instances (slot 35), its
+        // `MixerWalk` and `UpdateInstance`; a dealer's ship
+        // (`FDealerShipObject::Update`) has the last alone, whatever the
+        // options.
+        if let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) {
+            for ship in self.runtimes.values().flat_map(|r| &r.ships) {
+                if ship.player && !ships_on {
+                    continue;
+                }
+                if ship.player
+                    && let Some(s) = self.sound.script_sounds()
+                {
+                    for (&index, &(lp, rumble)) in &*self.engine_sources {
+                        let Some(entry) = ship.equipment.summary.entries.get(index) else {
+                            continue;
+                        };
+                        let at = scene.instance_position(entry.instance);
+                        for key in [lp, rumble].into_iter().flatten() {
+                            s.set_source_position(key, [at.x, at.y, at.z]);
+                        }
+                    }
+                }
+                let Some(instance) = ship.object.instance() else {
+                    continue;
+                };
+                if ship.player {
+                    scene.mixer_walk(Some(instance), dt);
+                }
+                scene.update_instance(Some(instance), 0);
+            }
+        }
         // `FObjectShip::Update`'s `Visuals.UpdateFlashLights(delta)` while
         // `Flag14` is set (a script's `running_lights`).
         if let Some(engine) = self.engine.as_deref_mut() {
             for runtime in self.runtimes.values_mut() {
                 for ship in &mut runtime.ships {
-                    if ship.object.running_lights {
+                    if ships_on && ship.object.running_lights {
                         ship.equipment.update_flash_lights(engine, dt);
                     }
                 }
@@ -2698,6 +2840,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             .map(|e| -> &mut dyn InstanceEngine { e }),
                         rand: Some(self.rand),
                         light_archs: self.light_archs.as_deref(),
+                        lods: self.lods.as_ref(),
                     };
                     let _ = runtime.start_behavior_script(
                         character,
@@ -2722,12 +2865,11 @@ impl LocationHost for ClientLocationHost<'_> {
             ui.services.game_option(GAME_OPT_OBJECTS) != 0
                 && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
         });
-        let characters: Vec<SharedCharacter> = self
-            .runtimes
-            .values()
-            .flat_map(|r| r.character_objects.iter().flatten().cloned())
-            .filter(|c| !c.borrow().no_update)
-            .collect();
+        let characters = self_updating(
+            self.runtimes
+                .values()
+                .flat_map(|r| r.character_objects.iter().flatten().cloned()),
+        );
         if !characters.is_empty() {
             let mut host = RoomCameras {
                 skip_latch: self.skip_latch,
@@ -2759,23 +2901,25 @@ impl LocationHost for ClientLocationHost<'_> {
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
                 light_archs: self.light_archs.as_deref(),
+                lods: self.lods.as_ref(),
             };
             for character in &characters {
-                let before = character.borrow().own_script;
+                let made = self.sequences.spawns_made();
                 update_character(character, options_on, self.sequences, &mut cx);
                 // Then its body walked by the frame's time, in order with
                 // what the restarted script asked of it.
                 if options_on && let Some(body) = character.borrow().lod.body {
                     self.sequences.bodies.advance(body, dt as f32, None);
                 }
-                // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
-                // made spawned (a live one's `RestartCurrent` spawns
-                // nothing).
-                let after = character.borrow().own_script;
-                if after != before
-                    && let Some(id) = after
-                {
-                    write_spawn_of(self.sequences, &mut self.layout, id);
+                // `OracleOnScriptSpawn` at its turn: the spawn of the own
+                // script `RestartOwnScript` made, or of a kept one it
+                // plays for the first time (mp1 f2977's extra; a
+                // `RestartCurrent` spawns nothing).
+                let notes = self.sequences.take_spawns_since(made);
+                if let Some((lines, frame)) = self.layout.as_mut() {
+                    for note in &notes {
+                        lines.extend(spawn_note_lines(*frame, note));
+                    }
                 }
             }
             for r in std::mem::take(&mut host.character_scripts) {
@@ -3143,6 +3287,7 @@ impl ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3206,6 +3351,7 @@ impl ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3282,6 +3428,7 @@ impl ClientLocationHost<'_> {
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
             light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
         };
         let _ = runtime.start_behavior_script(
             character,
@@ -3373,9 +3520,38 @@ fn write_spawn_of(
     }
 }
 
+/// The characters that update themselves (`+0x04` clear) in
+/// `G_RoomObjects`' order, the order they were made in and not that of
+/// their rooms' slots: two let go in one frame restart their own scripts in
+/// it, and those draw from the shared `rand`.
+fn self_updating(characters: impl Iterator<Item = SharedCharacter>) -> Vec<SharedCharacter> {
+    let mut characters: Vec<_> = characters.filter(|c| !c.borrow().no_update).collect();
+    characters.sort_by_key(|c| c.borrow().order);
+    characters
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The player's character, made after an extra but in a slot before it,
+    /// restarts its fidget after the extra does.
+    #[test]
+    fn characters_update_in_the_order_they_were_made() {
+        use crate::base::character_object::test_character;
+        let extra = test_character(1, 6, 0, 0, u32::MAX);
+        let player = test_character(1, 7, 0, 0, u32::MAX);
+        let held = test_character(1, 8, 0, 0, u32::MAX);
+        for (c, no_update) in [(&extra, false), (&player, false), (&held, true)] {
+            c.borrow_mut().no_update = no_update;
+        }
+        let slots = [player, held, extra];
+        let keys: Vec<_> = self_updating(slots.into_iter())
+            .iter()
+            .map(|c| c.borrow().props.key)
+            .collect();
+        assert_eq!(keys, [6, 7]);
+    }
 
     /// `RoomControlDraw` walks the signed layers in order and each layer's
     /// objects in `G_RoomObjects`' order across the kinds: e1's room at
@@ -3736,6 +3912,7 @@ mod tests {
             0,
             &game,
             None,
+            None,
             &mut reports,
         );
         let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
@@ -3763,6 +3940,8 @@ mod tests {
                 player: true,
                 archetype: 0,
                 shadow_height: 0.0,
+                frame: Frame::IDENTITY,
+                loadout: Vec::new(),
                 object,
                 equipment,
                 flames: Vec::new(),

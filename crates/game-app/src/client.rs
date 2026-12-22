@@ -658,8 +658,6 @@ pub struct ClientCore<'a, C: Clock> {
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
     pub oracle_fire: Option<u32>,
-    /// The oracle's `rock` command (PT94), served before the fire.
-    pub oracle_rock: Option<u32>,
     /// The HUD's fire commands (`hud::apply_commands`), for the space
     /// state's `after_interface`, before the server's tick (D1287).
     pub hud_fires: Vec<crate::hud::fire::FireRequest>,
@@ -859,7 +857,6 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 ship_cameras: None,
                 weapon_data: None,
                 oracle_fire: None,
-                oracle_rock: None,
                 hud_fires: Vec::new(),
                 status_toggles: crate::hud::status::StatusToggles::default(),
                 status_latches: crate::hud::status::StatusLatches::default(),
@@ -1102,7 +1099,27 @@ impl<C: Clock> ClientCore<'_, C> {
                             records: records.clone(),
                         }),
                     ));
+                    // `GfShip->SetEquipment(&Ship.Loadout)` and
+                    // `RebuildModel()`.
+                    link.receiver.player.tell_gf_ship(
+                        crate::receiver::player_equipment::GfShipCall::Rebuild {
+                            ship: None,
+                            equipment: Some(records.clone()),
+                        },
+                    );
                     link.receiver.player.sync_equipment(records);
+                }
+                if !change.gf_ship.is_empty() {
+                    let player = &mut link.receiver.player;
+                    let equipment = change
+                        .gf_ship
+                        .iter()
+                        .filter_map(|id| player.equipment.iter().find(|r| r.id == *id).cloned())
+                        .collect();
+                    player.tell_gf_ship(crate::receiver::player_equipment::GfShipCall::Rebuild {
+                        ship: None,
+                        equipment: Some(equipment),
+                    });
                 }
             }
             if let Some(voice) = change.voice {
@@ -4064,12 +4081,11 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             run.take_draws();
             neuron_core::rng::set_draw_frame(core.frame);
         }
-        let (pending_state, keymap, events, fire, rock) = (
+        let (pending_state, keymap, events, fire) = (
             &mut core.pending_state,
             &core.keymap,
             &core.events,
             &mut core.oracle_fire,
-            &mut core.oracle_rock,
         );
         let (nn_screen_up, in_transition) = (core.nn_screen_up, core.location.in_transition);
         let room_view = oracle_room_view(&core.location_parts, core.location.current_base);
@@ -4154,7 +4170,6 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 keymap,
                 events,
                 fire: &mut *fire,
-                rock: &mut *rock,
                 nn_screen_up,
                 in_transition,
                 server_tick_paused: std::rc::Rc::clone(&server_tick_paused),
@@ -5439,6 +5454,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let skip = self.skip_local_server_tick();
         self.note_unexplained_pause(skip);
         let single = self.core.single_precision();
+        // The windows' calls on the Gf ship, made in the interface update.
+        run_gf_ship_calls(self);
         let core = &mut self.core;
         if let Some(session) = core.session.as_deref_mut() {
             session.set_single_precision(single);
@@ -5457,7 +5474,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 != 0,
         };
         let interface = &mut self.interface;
-        session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
+        session::deliver_to_client(core.session.as_deref_mut(), skip, |s| {
             link.deliver_all(Some(s.world()));
             // `HUD_Maneuvers::OnResult` runs inside the delivery of its
             // `RequestReturned` (the player's ship's request callback): its
@@ -5497,6 +5514,14 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 });
             }
         });
+        // The delivery's calls on the Gf ship, which draw from the shared
+        // `rand` before the server's frame does.
+        run_gf_ship_calls(self);
+        let core = &mut self.core;
+        session::run_local_server(core.session.as_deref_mut(), skip, dt);
+        let Some(link) = core.link.as_mut() else {
+            return;
+        };
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.
         if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut()) {
@@ -6110,6 +6135,9 @@ impl<C: Clock> ClientCore<'_, C> {
                             })
                             .unwrap_or_default(),
                     ),
+                    lods: std::rc::Rc::new(crate::arch_lod::ArchLodDb::from_config(
+                        source, &config,
+                    )),
                 }
             }));
         }
@@ -6146,22 +6174,6 @@ fn graph_library<C: Clock>(core: &mut ClientCore<'_, C>) -> neuron_core::graph::
         neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, report);
     }
     library
-}
-
-/// The solar, asteroid and ship archetypes' LOD companions of the client
-/// INI's `[Data]` files, read through the shared world's data; empty
-/// without a world.
-fn arch_lods<C: Clock>(core: &mut ClientCore<'_, C>) -> crate::arch_lod::ArchLodDb {
-    let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
-    let config = game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini");
-    match (config, core.session.as_deref_mut()) {
-        (Some(config), Some(session)) => session
-            .world()
-            .data_source()
-            .map(|source| crate::arch_lod::ArchLodDb::from_config(source, &config))
-            .unwrap_or_default(),
-        _ => crate::arch_lod::ArchLodDb::default(),
-    }
 }
 
 /// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
@@ -6411,7 +6423,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.scene.graphs = graph_library(&mut cx.core);
-        app.scene.lods = arch_lods(&mut cx.core);
+        app.scene.lods = (*app.weapon_data.lods).clone();
         apply_space_perf(&mut app, &cx.core.preferences.perf);
         cx.core.space_perf_due = false;
         // The system's scene libraries, which the port loads here rather
@@ -6660,8 +6672,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// The fires the frame's dispatch asked for, before the local server's
     /// tick, where the reference's `CliShipFireWeapons` runs inside the
-    /// dispatch (D1287): the oracle's `rock` line (`DoRock`), its `fire`
-    /// lines (`DoFire`) and the
+    /// dispatch (D1287): the oracle's `fire` lines (`DoFire`) and the
     /// HUD's fire commands, in that order. Nothing without the space app or
     /// the client's link.
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
@@ -6673,14 +6684,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
         };
-        if let Some(distance) = core.oracle_rock.take()
-            && let Some(session) = core.session.as_deref_mut()
-            && let Some(run) = core.oracle.as_mut()
-        {
-            let at = run.script.frame();
-            let line = space_state::oracle_rock(link, session, &core.entry_fields, distance, at);
-            run.effects.extend(line);
-        }
         if let Some(distance) = core.oracle_fire.take()
             && let Some(session) = core.session.as_deref_mut()
         {
@@ -7574,6 +7577,21 @@ impl Gameflow {
     }
 }
 
+/// The calls waiting on the Gf ship (`GfObjectShip()`), made by an empty
+/// step of the location's host; nothing without one.
+fn run_gf_ship_calls<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let waiting = cx.core.link.as_ref().is_some_and(|l| {
+        l.receiver
+            .player
+            .gf_ship
+            .as_ref()
+            .is_some_and(|calls| !calls.is_empty())
+    });
+    if waiting {
+        let _ = with_location_host(cx, |_, _, _| ());
+    }
+}
+
 /// `f` with the location controller, its server over the client's link and
 /// its host over the client's parts; then the host's base change goes to
 /// the selected character (`G_PlayerBaseId`, `G_PlayerFactionScratch`) and
@@ -7628,6 +7646,15 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let weapon_data = core.weapon_data();
     let cli = weapon_data.cli;
     let light_archs = weapon_data.lights;
+    let lods = crate::arch_lod::ArchLods {
+        db: weapon_data.lods,
+        globals: core
+            .preferences
+            .perf
+            .applied(b"level_of_detail")
+            .filter(|&v| v >= 0.0)
+            .map_or((false, 1.0), crate::arch_lod::LodContext::level_of_detail),
+    };
     let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
         let engines = l
             .receiver
@@ -7685,6 +7712,19 @@ fn with_location_host<I: Interface, C: Clock, R>(
             &game.archetypes.equipment,
         )
     });
+    // The player's collision groups, whose destroyed ones the player's
+    // ship on its pad has lost.
+    let player_collision_groups = core
+        .link
+        .as_ref()
+        .and_then(|l| l.receiver.login.selected.as_ref())
+        .map_or_else(Vec::new, |r| r.collision_groups.clone());
+    // The calls on the Gf ship since the last step.
+    let gf_ship_calls = core
+        .link
+        .as_mut()
+        .and_then(|l| l.receiver.player.gf_ship.take())
+        .unwrap_or_default();
     // `CheckLaunchEquipment`'s finds in the player's equipment.
     let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
         crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
@@ -7695,6 +7735,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let mut failed = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
     let mut voices = Vec::new();
+    let mut gf_ship_stands = false;
     interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
         let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
             return;
@@ -7738,7 +7779,9 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
         host.light_archs = Some(light_archs.clone());
+        host.lods = Some(lods.clone());
         host.player_equipment = player_equipment.clone();
+        host.player_collision_groups = player_collision_groups.clone();
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
@@ -7751,12 +7794,17 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.launch_equipment = launch_equipment;
         host.engine_sounds = engine_sounds.clone();
         host.events = Some(&core.events);
+        host.run_gf_ship_calls(&gf_ship_calls);
         out = Some(f(&mut core.location, &mut server, &mut host));
+        gf_ship_stands = host.gf_ship_stands();
         change = host.base_change;
         failed = host.sync_failed;
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    if let Some(l) = core.link.as_mut() {
+        l.receiver.player.gf_ship = gf_ship_stands.then(Vec::new);
+    }
     // The windows' requests the base's step queued (the navigation bar's
     // `HudPostCommand`, decision O70), served as the step returns.
     if let Some(ui) = interface.ui() {

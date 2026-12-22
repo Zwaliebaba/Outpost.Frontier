@@ -63,13 +63,6 @@
 //                                      hardpoint list at the point <distance> (default 1000)
 //                                      ahead of the ship. effects.jsonl gets a "fire" record of
 //                                      the ship and a "gun" record per gun first
-//   rock [distance]                    (PT94) the first active drifting asteroid (in the order
-//                                      of the fields, their managers and the managers' slots)
-//                                      put at rest <distance> (default 80) ahead of the
-//                                      player's ship, for `fire` to hit: PhySys::BeamR, no
-//                                      rand(). effects.jsonl gets a "rock" record of the
-//                                      manager's zone, the slot (-1 without an active one) and
-//                                      the place
 //   destroy <label>                    (PT10) every live object a story mission keeps under the
 //                                      mission label <label> (the rest of the line) destroyed
 //                                      through the server's normal destroy path, as Act_Destroy's
@@ -144,7 +137,6 @@
 #include "space_letterbox.h"       // GetLetterboxAmount (the hudgate record)
 #include "hud_status_core.h"       // G_HudTargetPanel (the hudgate record)
 #include "cli_projectile_fx.h"     // CliShipFireWeapons (the fire command)
-#include "cli_asteroid_dynamic.h"  // FCliDynamicAsteroidGameobj (the rock command)
 #include "client_gameobj.h"        // FClientEquippedObj (the fire command)
 #include "common_cequip.h"         // CEGun, CEquipTraverser (the fire command)
 #include "common_cobject.h"        // CEqObj (the fire command)
@@ -167,7 +159,6 @@
 #include "oracle_ai.h"             // OracleAiReadManager (the ai records)
 #include "oracle_particlefx.h"     // the particle module's draw hook (the pfxdraw records)
 #include "common_archetype.h"      // Archetype::Root (the objview command)
-#include "common_universe.h"       // Universe::IZone (the rock command)
 
 #include "NeuronRuntime.h"
 #include "common_csys.h"           // Csys
@@ -1354,81 +1345,6 @@ namespace
         return true;
     }
 
-    // Oracle instrumentation (PT94, rock): the first active drifting asteroid of a field, for
-    // CliAsteroidForEach; a field after the one that had it adds nothing.
-    struct FFirstRock
-    {
-        FCliDynamicAsteroid* Manager;
-        FCliDynamicAsteroidGameobj* Rock;
-        int Slot;
-    };
-
-    void FindFirstRock(FCliAsteroid* Field, void* Ctx)
-    {
-        FFirstRock* const Found = static_cast<FFirstRock*>(Ctx);
-        if (Field == nullptr)
-            return;
-        for (void** It = Field->DynBegin; It != Field->DynEnd && Found->Rock == nullptr; ++It)
-        {
-            FCliDynamicAsteroid* const Manager = static_cast<FCliDynamicAsteroid*>(*It);
-            if (Manager == nullptr || Manager->SlotPtrs == nullptr)
-                continue;
-            for (int Slot = 0; Slot < Manager->SlotCount && Found->Rock == nullptr; ++Slot)
-            {
-                FCliDynamicAsteroidGameobj* const Rock = Manager->SlotPtrs[Slot];
-                if (Rock == nullptr || Rock->bActive == 0 || Rock->GetObject() == nullptr)
-                    continue;
-                Found->Manager = Manager;
-                Found->Rock = Rock;
-                Found->Slot = Slot;
-            }
-        }
-    }
-
-    // Oracle instrumentation (PT94, rock): the first active drifting asteroid put at rest
-    // <distance> (default 80) ahead of the player's ship, and a "rock" record of it.
-    bool DoRock(std::string const& Arg, std::string* Note)
-    {
-        unsigned Distance = 80;
-        if (!Arg.empty() && !ParseUnsigned(Arg, &Distance))
-        {
-            *Note = "bad distance";
-            return false;
-        }
-        IObjRW* const Player = static_cast<IObjRW*>(GetPlayerObjRW());
-        CObject* const Ship =
-            (Player != nullptr) ? static_cast<FClientGameobj*>(Player)->GetObject() : nullptr;
-        if (Ship == nullptr)
-        {
-            *Note = "no player ship";
-            return false;
-        }
-        FFirstRock Found = {nullptr, nullptr, -1};
-        CliAsteroidForEach(&FindFirstRock, &Found);
-        Matrix const& M = Ship->Orientation;
-        Vector const Pos = Ship->WorldPosition;
-        // ahead is the ship's -Z, as DoFire's aim.
-        Vector At;
-        At.x = static_cast<float>(Pos.x - static_cast<double>(M.E[0][2]) * Distance);
-        At.y = static_cast<float>(Pos.y - static_cast<double>(M.E[1][2]) * Distance);
-        At.z = static_cast<float>(Pos.z - static_cast<double>(M.E[2][2]) * Distance);
-        if (Found.Rock != nullptr)
-        {
-            Matrix const Identity(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
-            PhySys::BeamR(Found.Rock->GetObject(), At, Identity, false);
-        }
-        float const At3[3] = {At.x, At.y, At.z};
-        FOracleJson J;
-        Head(J, "rock");
-        J.Uint("zone", Found.Manager != nullptr && Found.Manager->Zone != nullptr
-                           ? Found.Manager->Zone->GetId()
-                           : 0u);
-        J.Int("slot", Found.Slot);
-        J.FloatArray("at", At3, 3);
-        OracleWriteRecord(kOracleEffects, J.Finish());
-        return true;
-    }
-
     // Runs one script line. Returns false for an unknown command or bad arguments.
     bool Execute(std::string const& Command, std::string const& Rest, std::string* Note)
     {
@@ -1525,8 +1441,6 @@ namespace
             return DoKey(Rest, Note);
         if (Command == "fire")
             return DoFire(Rest, Note);
-        if (Command == "rock")
-            return DoRock(Rest, Note);
         if (Command == "select")
             return DoSelect(Rest, Note);
         // Oracle instrumentation (PT10, destroy): the label waits for OracleDestroyPending.

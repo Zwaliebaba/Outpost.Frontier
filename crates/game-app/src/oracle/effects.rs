@@ -72,17 +72,6 @@ pub fn fire_line(frame: u32, ship: &FireShip) -> String {
     j.finish()
 }
 
-/// The `rock` command's record (PT94): the moved rock's manager's zone, its
-/// slot (-1 without an active rock) and the place.
-#[must_use]
-pub fn rock_line(frame: u32, zone: u32, slot: i32, at: Vector) -> String {
-    let mut j = head(frame, "rock");
-    j.uint("zone", zone)
-        .int("slot", slot)
-        .float_array("at", &v3(at));
-    j.finish()
-}
-
 /// A `gun` record.
 #[must_use]
 pub fn gun_line(frame: u32, gun: &FireGun) -> String {
@@ -113,14 +102,6 @@ pub fn bolt_line(frame: u32, bolt: &BoltRecord) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_rock_line_reads_as_the_cpp_writes_it() {
-        assert_eq!(
-            rock_line(7, 9, -1, Vector::new(1.0, 0.0, -2.0)),
-            r#"{"frame":7,"rec":"rock","zone":9,"slot":-1,"at":["3f800000","00000000","c0000000"]}"#
-        );
-    }
 
     #[test]
     fn a_bolt_line_reads_as_the_cpp_writes_it() {
