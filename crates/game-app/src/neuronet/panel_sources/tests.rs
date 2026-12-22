@@ -323,6 +323,40 @@ fn the_navigation_map_gets_the_players_waypoints_and_the_first_route() {
     assert_eq!(inputs.navmap.route, Some(route(10)));
 }
 
+/// The mission log's best path (D1260): the first route's markers, each
+/// through `StoryStarResolveIds`; a route without waypoints still counts
+/// as one (`G_BestPaths.empty()`).
+#[test]
+fn the_mission_log_gets_the_first_routes_resolved_markers() {
+    use crate::best_path::{BestPath, BestPathWaypoint};
+    let (data, files) = world();
+    let (mut player, market) = (player(), market());
+    let mut sources = PanelSources::default();
+    let mut inputs = PanelInputs::default();
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert!(!inputs.story_star.has_best_path && inputs.story_star.best_path.is_empty());
+
+    let mut marker = FmtStr::new(0x50);
+    marker.append_base(create_id(BASE));
+    marker.append_system(create_id(SYSTEM));
+    let route = |marker: FmtStr| BestPath {
+        waypoints: vec![BestPathWaypoint { marker, state: 1 }],
+        ..BestPath::default()
+    };
+    player.best_paths.paths.insert(9, route(FmtStr::new(0x99)));
+    player.best_paths.paths.insert(4, route(marker));
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    let mut resolved = FmtStr::new(0x50);
+    resolved.append_base(0x3001);
+    resolved.append_system(0x2001);
+    assert!(inputs.story_star.has_best_path);
+    assert_eq!(inputs.story_star.best_path, [resolved]);
+
+    player.best_paths.paths.insert(2, BestPath::default());
+    sources.fill(&docked(&data, &files, &player, &market, 1), &mut inputs);
+    assert!(inputs.story_star.has_best_path && inputs.story_star.best_path.is_empty());
+}
+
 #[test]
 fn the_rank_level_is_the_receivers() {
     let (data, files) = world();

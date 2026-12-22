@@ -170,6 +170,15 @@ impl NebulaClouds {
         clouds
     }
 
+    /// `LocalNebulaCloudsApplyDetail(detail)`, when the `Nebula` option is
+    /// applied after the load: the puff table freed, the factors at the
+    /// new detail and the puffs rebuilt from `rand`.
+    pub fn apply_detail(&mut self, detail: f32, rand: &mut CrtRand) {
+        self.puffs.clear();
+        self.factors = detail_factors(detail);
+        self.rebuild(rand);
+    }
+
     /// `LocalNebulaCloudsRebuildBits`: `ftol(puff_count * factor + 0.5)`
     /// puffs.
     fn rebuild(&mut self, rand: &mut CrtRand) {
