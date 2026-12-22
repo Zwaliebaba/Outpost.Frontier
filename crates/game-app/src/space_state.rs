@@ -868,13 +868,23 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
     let (fields, queue) =
         crate::environment::fields::select_field_controllers(nebulae, options, pos, app.draw_range);
     app.fields = fields;
+    // `DrawFogOverlay`, with the camera in the controller's field.
+    let overlay = if fields.enclosure == 0 {
+        None
+    } else {
+        fields
+            .controller
+            .and_then(|i| app.nebulae.as_mut()?.get_mut(i))
+            .and_then(crate::environment::fields::SpaceNebula::fog_overlay)
+    };
     // The particle effects' field rules read the same frame (P5.6, D1405).
     app.effects.field_frame = Some(crate::space_effects::FieldFrame {
         queue,
-        nebulae: nebulae.to_vec(),
-        fields: app.fields,
+        nebulae: app.nebulae.clone().unwrap_or_default(),
+        fields,
         options,
         camera: p,
+        overlay,
     });
 }
 
@@ -947,21 +957,12 @@ pub fn draw_clouds(
     app.effects.cloud_fans = (fans, Some(fog));
 }
 
-/// A nebula's fog as `FogApplyColorAndRange` sets it: the colour (each
-/// channel times 255, truncated and clamped), the frame's near and the
-/// far.
+/// A nebula's fog inside it: its colour, from the frame's near distance to
+/// its far distance.
 fn nebula_fog(
     n: &crate::environment::fields::SpaceNebula,
 ) -> neuron_client::engine::light::ModelFog {
-    let [r, g, b] = n.fog_color.map(|c| {
-        u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
-            .unwrap_or(0)
-    });
-    neuron_client::engine::light::ModelFog {
-        color: 0xff00_0000 | r << 16 | g << 8 | b,
-        start: n.fog_near_now,
-        end: n.fog_far,
-    }
+    n.fog(n.fog_near_now, n.fog_far)
 }
 
 /// The fog the scene's draws leave set while the camera is in the field
@@ -1143,8 +1144,8 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
 /// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
 /// `ASTEROID_EXT` not 0), then
 /// `CliAsteroidDrawFarPiece` for each of its pieces the camera's sphere
-/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`) into the backdrop
-/// pass.
+/// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`), queued among the
+/// models.
 fn band_frame(
     app: &mut SpaceApp,
     field: &mut crate::environment::billboards::ClientAsteroidField,
@@ -1223,7 +1224,7 @@ fn band_frame(
         .map(|ring| ring.spokes.len())
         .sum();
     let mut camera = app.cameras.active_camera().map(|c| c.camera);
-    let mut fans = Vec::new();
+    let mut queued = Vec::new();
     for ring in field
         .band
         .iter_mut()
@@ -1231,8 +1232,16 @@ fn band_frame(
     {
         let lights = lights_at(ring.zone_pos);
         for piece in 0..ring.spokes.len() {
+            let spoke = ring.spokes[piece];
+            let (pass, key) = if pieces == 1 {
+                match field.field_zone.as_ref() {
+                    Some(zone) => band::zone_key(zone, cam_pos, app.draw_range),
+                    None => continue,
+                }
+            } else {
+                band::piece_key(spoke.pos, cam_pos, app.draw_range)
+            };
             if let Some(cam) = camera.as_mut().filter(|_| pieces != 1) {
-                let spoke = ring.spokes[piece];
                 let world =
                     neuron_core::math::Vector::new(spoke.pos[0], spoke.pos[1], spoke.pos[2]);
                 let view = neuron_core::math::transform_xform(&cam.view_transform(), world);
@@ -1242,14 +1251,22 @@ fn band_frame(
             }
             let quads = ring.draw_piece(piece, &lights);
             if let Some(Some(texture)) = ring.texture {
-                fans.extend(band::fans(&quads, texture));
+                queued.push(neuron_client::engine::QueuedFans {
+                    pass,
+                    key,
+                    runs: vec![neuron_client::engine::FanRun {
+                        fans: band::fans(&quads, texture),
+                        fog: neuron_client::engine::FanFog::Keep,
+                        alpha_ref: Some(5),
+                    }],
+                });
             }
         }
     }
     if let (Some(note), Some(notes)) = (note, app.effects.band_notes.as_mut()) {
         notes.push(note);
     }
-    app.effects.band_fans.extend(fans);
+    app.effects.band_pieces.extend(queued);
 }
 
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
@@ -1267,7 +1284,7 @@ pub fn billboard_fans(
     now: f32,
 ) {
     use crate::environment::billboard_draw;
-    app.effects.band_fans.clear();
+    app.effects.band_pieces.clear();
     app.effects.field_billboards = neuron_client::engine::BillboardFans::default();
     let Some(camera) = app.cameras.active_camera() else {
         return;
@@ -1601,6 +1618,7 @@ pub fn update_scene<T>(
         .cameras
         .active_camera_mut()
         .map(|c| c.camera.view_transform());
+    let cockpit_inputs = cockpit_inputs(app, link, world, in_tunnel.is_some());
     let frame = crate::space_scene::SceneFrame {
         options,
         objects,
@@ -1623,6 +1641,11 @@ pub fn update_scene<T>(
     let first_person = frame.first_person;
     let camera = frame.camera;
     app.scene.update(models, &frame);
+    app.effects.first_person = cockpit_inputs.map(|inputs| {
+        app.scene
+            .cockpit
+            .draw(models, &mut app.scene.lights, &frame, &inputs)
+    });
     // `FClientDebrisGameobj::Slot17c`'s flag: the pieces the pick saw out
     // of view or past their `LodPick` end once they lived their minimum.
     for key in &app.scene.debris_out_of_view {
@@ -1658,6 +1681,41 @@ pub fn update_scene<T>(
         None => next_clear_color(app),
     };
     end_draw_pass(app);
+}
+
+/// What the first-person view's cockpit pass reads this frame; `None` from
+/// another camera, or without an object watched (the draw returns at once).
+fn cockpit_inputs<T>(
+    app: &SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    in_tunnel: bool,
+) -> Option<crate::cockpit_pass::CockpitInputs> {
+    let camera = app.cameras.active_camera()?;
+    if app.cameras.active() != Some(SpaceCameraMode::FirstPerson)
+        || camera.watched.and_then(|h| world.get(h)).is_none()
+    {
+        return None;
+    }
+    let player = link.receiver.player.character_id;
+    let ship = link
+        .receiver
+        .objects
+        .find(player, 1)
+        .and_then(|(_, o)| o.handle)
+        .and_then(|h| world.get(h))
+        .map(|o| o.engine.position);
+    Some(crate::cockpit_pass::CockpitInputs {
+        pose: neuron_core::math::Transform::new(
+            app.first_person.mesh_orientation,
+            app.first_person.mesh_position,
+        ),
+        option: app.cockpit_option,
+        effect_perf_one_minus: 1.0 - f64::from(app.effects.walk.generic_effect_perf),
+        ship,
+        tunnel: in_tunnel.then(|| link.receiver.jumps.player_tunnel_ambient(player)),
+        base_ambient: app.scene.base_ambient(),
+    })
 }
 
 /// The end of `SpaceObjDrawPass`, on the jump arm as on the scene's: the

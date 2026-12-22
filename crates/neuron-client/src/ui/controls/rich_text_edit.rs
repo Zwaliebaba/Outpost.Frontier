@@ -541,7 +541,10 @@ impl RichTextEditWin {
                         } else {
                             ChildMessage::EditEscape { from: id }
                         };
-                        ui.send_child_message(parent, &message);
+                        // The parent may read or drop this box.
+                        ui.lend(id, self, |ui| {
+                            ui.send_child_message(parent, &message);
+                        });
                     }
                     return true;
                 }
@@ -857,7 +860,10 @@ impl Widget for RichTextEditWin {
     /// Slot 19: to the parent's slot 19, else `WinControl`'s.
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         if ui.parent(id).is_some() {
-            return ui.base_mouse_event(id, event);
+            // The parent may test or activate this box.
+            let mut taken = false;
+            ui.lend(id, self, |ui| taken = ui.base_mouse_event(id, event));
+            return taken;
         }
         base::mouse_event(ui, id, self, event)
     }

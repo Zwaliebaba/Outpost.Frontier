@@ -71,6 +71,10 @@ port-bp1o  basic_play.txt         bp1o main-menu  main-menu  iclient,fade
 # port-neb1 is Gate G5.4's nebula (screenshot_set.txt): environment_visit.txt from the save
 # SpaceSave puts inside he01's Badlands nebula, judged as port-e1 is.
 port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
+# port-neb2 is the same nebula's fringe, looking out (nebula_edge.txt, D1724): the fog overlay at
+# about half the fog. Judged to the main menu only; its space dumps are reported first
+# (port_run_reports.txt, screenshot_set.txt).
+port-neb2  nebula_edge.txt        neb2  main-menu  main-menu  fade
 # port-mb1 is Gate G5.1's story-star windows (P5.11): the objective banner shown again
 # (MissionObjectiveWindow) and the mission-log icon's flight into the NeuroNet's mission-log
 # button as it goes (MissionLogMoveToNNWindow).
@@ -92,8 +96,13 @@ port-o1b   mission_fight.txt      o1b  loaded      -
 # (mission_convoy.txt): judged to its load's dump, the rest reported (port_run_reports.txt).
 port-o1c   mission_convoy.txt     o1c  loaded      -
 # port-o1d is PT10's Mission 1A from the same save past the ambush with `destroy pirates`
-# (mission_pirates.txt, O73): judged to its load's dump, the rest reported (port_run_reports.txt).
-port-o1d   mission_pirates.txt    o1d  loaded      -
+# (mission_pirates.txt, O73): its session, mission, fade, hudgate and audio records judged to
+# o1d-7500 (f7500, before the docking letterbox, which starts 6 frames early: the land then comes
+# 3 frames early and the base's gap after it is the C++'s, D2043), the load's tree and the base's
+# trees from o1d-7800 on; the rest reported (port_run_reports.txt). Not judged yet: iclient (its
+# SendServerLaunch's one byte at f191, then the fire's TargetPos bits from f2972) and the space trees
+# (ReticleRangeText's last bits, items 3 and 4's contact and comm buttons after the combat drift).
+port-o1d   mission_pirates.txt    o1d  o1d-7500    loaded,o1d-7800,o1d-8100,o1d-8400,o1d-8700,o1d-9000  audio,fade,hudgate,mission
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
 # 2026-12-04): Juni clicked by her idle script in the bar (where the save has her still to
 # select) and in the Equipment room, her offer accepted, Cityscape's pop-up closed, the launch and
@@ -159,6 +168,10 @@ port-c1    hud_comm.txt           c1   comm-later  main-menu,space-start,comm-op
 # a commodity's trade routes from the own inventory, then the load and save window's error boxes
 # (cargo_screens.txt, P5.10). Every dump's tree is compared; the last ends the session comparison.
 port-f1    weapons_fire.txt       f1   fired  fired  iclient,fade
+# port-fp1 (stream D, 2026-12-22, D2046): the cockpit in the first-person view, then the chase
+# camera again (first_person.txt), from the space save at the owner's options, which turn the
+# `cockpit` option on; the first-person dump's screenshot is in screenshot_set.txt.
+port-fp1   first_person.txt       fp1  third-person  space,first-person,third-person  iclient,fade
 # port-k1 is judged to error-loadsave-closed with iclient: the port shard gives it k1's failed save
 # (the account folder's deny ACE), whose NN_Error box closes on its OK click (stream A's A1, #922),
 # then the load and save window closes on USER_CANCEL through its read-only edit box (#923);

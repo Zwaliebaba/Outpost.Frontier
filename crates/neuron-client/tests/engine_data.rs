@@ -324,6 +324,18 @@ fn the_engine_draws_frames_of_the_original_data() {
         .load_animations(b"CHARACTERS\\ANIMATIONS\\bodygenericmale.anm")
         .expect("the body animations");
     assert!(!names.is_empty());
+    // The file opened again is the script it already is, not a second copy
+    // (the bases and the comm each open the characters' files).
+    assert_eq!(
+        engine
+            .load_animations(b"characters\\animations\\BodyGenericMale.anm")
+            .expect("the same file"),
+        (animations, names.clone())
+    );
+    let (hands, _) = engine
+        .load_animations(b"CHARACTERS\\ANIMATIONS\\handmale.anm")
+        .expect("another file");
+    assert_ne!(hands, animations);
     let mut played = None;
     for name in &names {
         if let Ok(id) = engine.play_deformable_animation(body, animations, name, true) {

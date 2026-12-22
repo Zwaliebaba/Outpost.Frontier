@@ -8,16 +8,22 @@
 //! `LESSEQUAL` and no dithering around `BeginDraw` and `EndDraw`, with the
 //! `BATCH_PARTICLES` option handed to `SetUseMaterialBatcher`.
 
-use crate::render::appearance::Camera;
+use crate::render::appearance::{Camera, MeshView};
 use crate::render::effects::batch::EffectVertexBatch;
 use crate::render::effects::flush::flush;
-use crate::render::ff::device::Backend;
+use crate::render::ff::device::{Backend, ClearFlags};
+use crate::render::material::MaterialServices;
+use crate::render::mesh::manager::{DRAW_NO_CULL, DrawRequest};
 use crate::render::particles::ParticleDraw;
 use crate::ui::quad_batch::QuadDevice;
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer};
 
+use super::frame::{
+    ClippedCamera, RS_AMBIENT, RS_ZENABLE, RS_ZWRITEENABLE, apply_camera, apply_model_lighting,
+};
+use super::light::ModelLighting;
 use super::space_fx::EngineFx;
-use super::{EffectServices, Engine, RenderSide};
+use super::{EffectServices, Engine, ModelId, RenderSide};
 
 /// `D3DRS_ZFUNC`.
 const RS_ZFUNC: u32 = 23;
@@ -38,6 +44,15 @@ pub trait SceneEffects<B: Backend + 'static> {
     fn backdrop_fans(&mut self, camera: &mut dyn Camera) -> Vec<SceneFan> {
         let _ = camera;
         Vec::new()
+    }
+
+    /// What the owner puts among the models for this frame
+    /// ([`SceneDrain`]): the fans queued in the models' passes, the field
+    /// controller's exterior and fog, and the order of the passes.
+    /// `camera` is the frame's camera.
+    fn scene_drain(&mut self, camera: &mut dyn Camera) -> SceneDrain {
+        let _ = camera;
+        SceneDrain::default()
     }
 
     /// The owner's field fans for this frame, drawn after the models'
@@ -70,6 +85,73 @@ pub trait SceneEffects<B: Backend + 'static> {
         let _ = camera;
         Vec::new()
     }
+}
+
+/// The owner's part of `DrawScene`'s drain. With the camera outside every
+/// field the passes run [`ModelPass::Far`], the `shell`,
+/// [`ModelPass::Inside`], the `bolts`, [`ModelPass::Near`], the asteroid
+/// fields and [`ModelPass::NearVeilborn`]; in one (`in_field`) `Far`,
+/// `Near`, `NearVeilborn`, the `shell`, the `overlay`, the `stars`, the
+/// `bolts`, `Inside`, the asteroid fields, `InsideVeilborn` and the field
+/// fans (`DrainBucket2Special`, `DrainMeshAndAsteroids`).
+///
+/// [`ModelPass::Far`]: super::ModelPass::Far
+/// [`ModelPass::Inside`]: super::ModelPass::Inside
+/// [`ModelPass::Near`]: super::ModelPass::Near
+/// [`ModelPass::NearVeilborn`]: super::ModelPass::NearVeilborn
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneDrain {
+    /// The camera is in a field (`G_FieldEnclosure` not 0).
+    pub in_field: bool,
+    /// The fans drawn among the models of their pass, by their keys; at
+    /// equal keys before the models, in this order (the nebulae and the
+    /// fields' pieces are queued before the objects).
+    pub queued: Vec<QueuedFans>,
+    /// The field controller's `DrawFogShell`.
+    pub shell: Option<FanRun>,
+    /// Its `DrawFogOverlay`: a quad of this colour and alpha over the
+    /// camera's viewport.
+    pub overlay: Option<[f32; 4]>,
+    /// In a field, the suns' billboards, which [`SceneEffects::backdrop_fans`]
+    /// has otherwise.
+    pub stars: Vec<SceneFan>,
+    /// The field controller's `DrawBoltsPass`.
+    pub bolts: Option<FanRun>,
+}
+
+/// Fans queued in a pass as one node (`FZItemNebula`,
+/// `FZItemAsteroidField`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedFans {
+    /// The pass.
+    pub pass: super::ModelPass,
+    /// The sort key: a squared distance, as a model's.
+    pub key: f32,
+    /// What it draws, in order.
+    pub runs: Vec<FanRun>,
+}
+
+/// Fans drawn as a backdrop fan is ([`SceneFan`]: no culling, depth test or
+/// depth writes, the far plane at [`BACKDROP_FAR`]), with their own fog and
+/// alpha reference.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanRun {
+    /// The fans.
+    pub fans: Vec<SceneFan>,
+    /// Their fog.
+    pub fog: FanFog,
+    /// Their alpha reference, put back after them; `None` keeps the one
+    /// set.
+    pub alpha_ref: Option<u32>,
+}
+
+/// The fog of a [`FanRun`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FanFog {
+    /// The fog the draw before left.
+    Keep,
+    /// This one (`FogApplyColorAndRange`), and none after the run.
+    Linear(super::light::ModelFog),
 }
 
 /// The asteroid billboards' two passes (`BillboardDraw`), each fan a rock's
@@ -157,6 +239,35 @@ pub struct SceneDraw<'f, B: Backend + 'static> {
     /// Effects drawn, for the frame's report.
     pub(super) drawn: usize,
 }
+
+/// The cockpit mesh of the first-person view for a frame
+/// ([`SceneDraw::cockpit_pass`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CockpitDraw {
+    /// The mesh's model; `None` (a cockpit whose mesh did not load) runs
+    /// the pass's camera, lights and depth range alone. The model is kept
+    /// hidden, so the frame's own model passes leave it.
+    pub model: Option<ModelId>,
+    /// How the mesh is lit.
+    pub lighting: CockpitLighting,
+}
+
+/// The cockpit mesh's lighting.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CockpitLighting {
+    /// `SpaceApplyObjectLighting` about the mesh.
+    Object(ModelLighting),
+    /// The jump tunnel's: no registered light, and the jump effect's packed
+    /// ambient when it has one (the state left as it is otherwise).
+    Tunnel(Option<u32>),
+}
+
+/// The cockpit pass's near and far planes.
+const COCKPIT_PLANES: (f32, f32) = (0.05, 500.0);
+/// The cockpit's part of the depth range, and the one the pass leaves to
+/// what is drawn after it, in front of the cockpit.
+const COCKPIT_DEPTH: (f32, f32) = (0.75, 1.0);
+const AFTER_COCKPIT_DEPTH: (f32, f32) = (0.0, 0.75);
 
 /// The render states the particle pass saved.
 pub(super) struct PassStates {
@@ -273,6 +384,83 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
     /// and UV rect.
     pub fn effect_shape_frame(&mut self, name: &[u8]) -> Option<(u32, [f32; 4])> {
         self.engine.effect_shape_frame(name)
+    }
+
+    /// `ClearWin3DBuffers(depth)`: the whole depth range, then the clear.
+    pub fn clear_depth(&mut self) {
+        let mut side = self.engine.render.borrow_mut();
+        let device = &mut side.stack.shading.device;
+        device.set_depth_range(0.0, 1.0);
+        device.clear(ClearFlags::DEPTH, None);
+    }
+
+    /// `FirstPersonCameraSceneDraw`'s cockpit mesh pass, after
+    /// [`Self::clear_depth`]: the camera between 0.05 and 500, the mesh's
+    /// lights, then the mesh without a view cull (`RenderInstance` with
+    /// flags 0x100) in the far quarter of the depth range, and the near
+    /// three quarters left for what follows; the camera's own planes last
+    /// (`HudCameraDraw`'s `Win3DApplyCamera`). Answers whether a mesh was
+    /// drawn.
+    pub fn cockpit_pass(&mut self, draw: &CockpitDraw) -> bool {
+        let root = draw.model.and_then(|m| self.engine.model_root(m));
+        let engine = &mut *self.engine;
+        let mut side = engine.render.borrow_mut();
+        let RenderSide { stack, manager } = &mut *side;
+        let view = neuron_core::math::Transform::from_words(self.camera.view_transform());
+        let mut near = ClippedCamera {
+            inner: &mut *self.camera,
+            near: Some(COCKPIT_PLANES.0),
+            far: Some(COCKPIT_PLANES.1),
+        };
+        {
+            let shading = &mut stack.shading;
+            let mut pipe = FfPipeline {
+                device: &mut shading.device,
+                handles: &shading.handles,
+            };
+            apply_camera(&mut engine.win3d, &mut pipe, &mut near);
+        }
+        match &draw.lighting {
+            CockpitLighting::Object(lighting) => {
+                apply_model_lighting(&mut engine.lights, stack, lighting, &view);
+            }
+            CockpitLighting::Tunnel(ambient) => {
+                engine
+                    .lights
+                    .clear_registered(&mut stack.shading.device.lights);
+                if let Some(ambient) = ambient {
+                    MaterialServices::set_render_state(stack, RS_AMBIENT, *ambient);
+                }
+            }
+        }
+        let (min, max) = COCKPIT_DEPTH;
+        stack.shading.device.set_depth_range(min, max);
+        if let Some(root) = root {
+            // The states the scene's effects end with.
+            MaterialServices::set_render_state(stack, RS_ZENABLE, 1);
+            MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, 1);
+            let request = DrawRequest {
+                flags: DRAW_NO_CULL,
+                matrix: None,
+                extra: None,
+            };
+            manager.render_instance(
+                stack,
+                &mut MeshView(&mut near),
+                root.index() as usize,
+                1.0,
+                &request,
+            );
+        }
+        let (min, max) = AFTER_COCKPIT_DEPTH;
+        stack.shading.device.set_depth_range(min, max);
+        let shading = &mut stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        apply_camera(&mut engine.win3d, &mut pipe, &mut *self.camera);
+        root.is_some()
     }
 
     /// The Win3D immediate layer in the scene, the frame's camera applied

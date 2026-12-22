@@ -518,7 +518,9 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
 
     /// The animations of an `.anm` file of the data (`OpenScript`,
     /// [`Engine::load_animations`]): the script and the names of its
-    /// animations.
+    /// animations. A file is read once: opened again, it gives the script
+    /// it gave before, so the bases and the comm, which each keep a
+    /// database of the characters' animations, hold them once.
     ///
     /// # Errors
     ///
@@ -528,14 +530,24 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
         path: &[u8],
     ) -> Result<(AnimationsId, Vec<Vec<u8>>), EngineError> {
         let lossy = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+        let names = |script: &neuron_core::anim::AnimScript| {
+            script.entries().map(|(_, e)| e.name.clone()).collect()
+        };
+        if let Some(handle) = self.deform_host.file_script(path)
+            && let Some(script) = self.deform_host.script(handle)
+        {
+            return Ok((AnimationsId(handle as usize), names(script)));
+        }
         let mut fs = self
             .open_file(path)
             .ok_or_else(|| EngineError::Open(lossy(path)))?;
         let script = neuron_core::anim::AnimScript::open(&mut fs)
             .map_err(|e| EngineError::Animation(format!("{}: {e:?}", lossy(path))))?
             .ok_or_else(|| EngineError::Animation(format!("{}: no animations", lossy(path))))?;
-        let names = script.entries().map(|(_, e)| e.name.clone()).collect();
-        let handle = self.deform_host.add_script(std::sync::Arc::new(script));
+        let names = names(&script);
+        let handle = self
+            .deform_host
+            .add_file_script(path, std::sync::Arc::new(script));
         Ok((AnimationsId(handle as usize), names))
     }
 

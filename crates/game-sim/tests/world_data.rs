@@ -1902,6 +1902,84 @@ fn a_destroyed_object_is_held_for_the_single_player_client() {
     }
 }
 
+/// A destroyed ship's engine pushes on after the hand-over until the
+/// client's death destroys it (o1 f12459, ship 28): the reference's destroy
+/// disables no controller, `~CEqObj` does. The server drives it no more:
+/// its handle and id are gone, and its step leaves the held ship's controls
+/// alone. The engine stops with the death, and a release frees the ship. A
+/// player's ship, whose death the client does not handle yet, loses its
+/// controllers at the hand-over.
+#[test]
+fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
+    for owner in [0, 1] {
+        let config = WorldConfig {
+            single_player: true,
+            server_physics: false,
+            client_hand_over: true,
+            ..WorldConfig::default()
+        };
+        let Some(mut world) = support::world::world(config) else {
+            println!("outdir/ is missing: nothing to destroy");
+            return;
+        };
+        let system = create_id(b"he01");
+        world.load_system(system);
+        let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+        let id = world.get(ship).expect("the fighter").simple.id;
+        let throttle = |world: &game_sim::object::World, h| {
+            world
+                .get(h)
+                .and_then(|o| o.as_ship())
+                .map(|s| s.flight.throttle)
+        };
+        let speed = |world: &game_sim::object::World, h| {
+            let v = world.velocity(h);
+            (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+        };
+        let o = world.get_mut(ship).expect("the fighter");
+        o.simple.owner_player = owner;
+        o.as_ship_mut().expect("a ship").flight.throttle = 0.5;
+        let dt = 1.0 / 30.0;
+        for _ in 0..240 {
+            world.update_object(ship, dt, 0);
+            world.step_physics(system, dt);
+        }
+        let steady = speed(&world, ship);
+        assert!(steady > 20.0, "it flies: {steady}");
+
+        world.hold_for_client(ship);
+        world.destroy(ship, 0);
+        world.reap();
+        let held = world.held_handle(id).expect("held for the client");
+        assert!(world.get(ship).is_none() && world.find(id).is_none());
+        for _ in 0..3 {
+            world.step(system, dt);
+            world.step_physics(system, dt);
+        }
+        let coasting = speed(&world, held);
+        if owner == 0 {
+            assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
+            assert!(
+                (coasting - steady).abs() < steady * 0.01,
+                "{steady} to {coasting}"
+            );
+        } else {
+            assert!(coasting < steady * 0.7, "{steady} to {coasting}");
+        }
+
+        // The client's death destroys the engine: no more thrust.
+        let _ = world.client_explode_equipped(held);
+        for _ in 0..30 {
+            world.step_physics(system, dt);
+        }
+        let dead = speed(&world, held);
+        assert!(dead < steady * 0.1, "{steady} to {dead}");
+        assert!(world.release_held(held));
+        assert!(world.get(held).is_none());
+        world.step_physics(system, dt);
+    }
+}
+
 #[test]
 fn an_object_reads_its_radius_from_its_root_instance() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
