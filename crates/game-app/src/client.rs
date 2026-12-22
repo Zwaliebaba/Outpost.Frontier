@@ -7251,7 +7251,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
-                    app.effects.band_fans.clear();
+                    app.effects.band_pieces.clear();
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);

@@ -220,6 +220,13 @@ pub fn update_all(
                 .get(h)
                 .filter(|o| o.kind != game_sim::object::ObjectKind::DynamicAsteroid)
                 .map(|o| o.simple.owner_player);
+            // `SendServerDestroyObject`'s `SetOwnerPlayer`: a destroyed
+            // object is the player's from its death on.
+            let owner = if world.client_took(h) {
+                Some(player)
+            } else {
+                owner
+            };
             if let Some(flags) = update_flags_of(kind, owner, player, single_player) {
                 world.update_object_hooked(h, dt, flags, &mut hooks);
             }
