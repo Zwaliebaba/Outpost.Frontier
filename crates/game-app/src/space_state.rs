@@ -3838,6 +3838,40 @@ pub fn delivered<T>(
     remote_fire(app, link, world, &mut weapons, single_player);
 }
 
+/// What the local server's pump did to the objects the client shares with
+/// it, heard before the server's frame: a shield the pump's damage took
+/// down plays its collapse sound, whose random pitch the reference draws
+/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
+/// ahead of the server's shots (dr1 f307). Nothing without an active
+/// camera, as [`delivered`].
+pub fn server_pumped<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active().is_none() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut cx = crate::equip_fx::EquipFxCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        options: weapons.options,
+        fx: weapons.fx,
+        dt: 0.0,
+        player_id: link.receiver.player.character_id,
+        voices: &mut link.receiver.player.nn_voice_requests,
+        audio: app.audio_option,
+    };
+    app.equip_fx.hear_shields(None, &mut cx);
+}
+
 /// The objects the server's reap handed over (O64) since the last frame:
 /// the client records and the deaths begun on the server's handle (their
 /// destroy reached the client's pump before the reap, D2040) follow the
@@ -3896,7 +3930,7 @@ fn delivered_destruction<T>(
             for (key, list) in &damages {
                 d.receive_damage(*key, list, cx, &mut |h, cx| {
                     equip_fx.hear_shields(
-                        h,
+                        Some(h),
                         &mut crate::equip_fx::EquipFxCx {
                             world: &*cx.world,
                             objects: &*cx.objects,
