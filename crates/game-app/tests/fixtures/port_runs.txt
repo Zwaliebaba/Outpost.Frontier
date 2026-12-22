@@ -182,3 +182,8 @@ port-k1    cargo_screens.txt      k1   error-loadsave-closed  base,cargo-invento
 # the HUD's and the NeuroNet's commands; tests/soak_data.rs (the compare job's "Judge the soak")
 # judges its memory record. The two-hour soak_long.txt is the dispatch-only job port-soak-long.
 port-soak  soak.txt               n1   space  space  iclient,fade
+# port-af1 is P6.6's memory after a fight (after_fight.txt): port-o1b's start and its fight, then
+# the player idle; only the load is judged, against o1b, and tests/soak_data.rs prints the memory
+# record (report only). No C++ run of its own. It takes over four minutes, so branches leave it
+# out (client-oracle.yml's OUTPOST_PORT_RUNS) and main runs it.
+port-af1   after_fight.txt        o1b  loaded      -
