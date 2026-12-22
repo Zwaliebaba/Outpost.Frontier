@@ -111,6 +111,66 @@ impl Joint {
     }
 }
 
+/// `coverage` moved by whole pixels; what comes in from outside is empty.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn moved(coverage: &[u8], width: usize, dx: isize, dy: isize) -> Vec<u8> {
+    let rows = coverage.len() / width.max(1);
+    let mut out = vec![0; coverage.len()];
+    for y in 0..rows {
+        for x in 0..width {
+            let from = (x.checked_add_signed(-dx), y.checked_add_signed(-dy));
+            if let (Some(fx), Some(fy)) = from
+                && fx < width
+                && fy < rows
+            {
+                out[y * width + x] = coverage[fy * width + fx];
+            }
+        }
+    }
+    out
+}
+
+/// Each `scale` x `scale` block of `fine` as one pixel, its mean.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn averaged(fine: &[u8], width: usize, scale: usize) -> Vec<u8> {
+    let (wide, rows) = (width * scale, fine.len() / (width * scale).max(1) / scale);
+    let samples = (scale * scale) as u32;
+    let mut out = Vec::with_capacity(width * rows);
+    for y in 0..rows {
+        for x in 0..width {
+            let sum: u32 = (0..scale)
+                .flat_map(|j| (0..scale).map(move |i| (i, j)))
+                .map(|(i, j)| u32::from(fine[(y * scale + j) * wide + x * scale + i]))
+                .sum();
+            out.push(((sum + samples / 2) / samples) as u8);
+        }
+    }
+    out
+}
+
+/// A 24-bit BMP file of gray `pixels`, top row first.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn bitmap_file(width: usize, pixels: &[u8]) -> Vec<u8> {
+    let height = pixels.len() / width.max(1);
+    let stride = (width * 3).next_multiple_of(4);
+    let size = stride * height;
+    let word = |v: usize| u32::try_from(v).expect("a small picture").to_le_bytes();
+    let mut out = b"BM".to_vec();
+    for v in [54 + size, 0, 54, 40, width, height] {
+        out.extend(word(v));
+    }
+    out.extend([1, 0, 24, 0]);
+    out.extend(word(0));
+    out.extend(word(size));
+    out.extend([0; 16]);
+    for row in pixels.chunks_exact(width).rev() {
+        let start = out.len();
+        out.extend(row.iter().flat_map(|&v| [v, v, v]));
+        out.resize(start + stride, 0);
+    }
+    out
+}
+
 /// The five-bit level of each coverage.
 #[derive(Clone)]
 struct Curve([u8; 256]);
@@ -225,6 +285,20 @@ fn a_record_reads_back() {
 }
 
 #[test]
+fn pixels_move_shrink_and_become_a_file() {
+    let coverage = [1, 2, 3, 4, 5, 6];
+    assert_eq!(moved(&coverage, 3, 1, 0), [0, 1, 2, 0, 4, 5]);
+    assert_eq!(moved(&coverage, 3, -1, 1), [0, 0, 0, 2, 3, 0]);
+    assert_eq!(moved(&coverage, 3, 0, 0), coverage);
+    let fine = [255, 255, 0, 0, 255, 0, 0, 0];
+    assert_eq!(averaged(&fine, 2, 2), [191, 0]);
+    let file = bitmap_file(3, &coverage);
+    assert_eq!(file.len(), 54 + 2 * 12);
+    assert_eq!(&file[54..57], [4, 4, 4], "the bottom row first");
+    assert_eq!(file[18..26], [3, 0, 0, 0, 2, 0, 0, 0]);
+}
+
+#[test]
 fn a_curve_undoes_a_change_of_levels() {
     // GDI's level 13 wherever the coverage is 32 (level 4), 31 at 255.
     let coverage = [0, 32, 32, 255, 0];
@@ -249,10 +323,12 @@ fn a_curve_undoes_a_change_of_levels() {
 
 #[cfg(windows)]
 mod measure {
-    use neuron_client::platform::dwrite::{DWriteBackend, Raster, Rendering};
+    use neuron_client::platform::dwrite::{DWriteBackend, Placement, Raster, Rendering};
     use neuron_client::text::font::{FontBackend, LogFont};
 
-    use super::{Curve, Difference, Drawn, Joint, drawn, field, widen};
+    use super::{
+        Curve, Difference, Drawn, Joint, averaged, bitmap_file, drawn, field, moved, widen,
+    };
 
     /// Every rasterisation tried, the client's first.
     fn rasters() -> Vec<Raster> {
@@ -303,6 +379,16 @@ mod measure {
     /// DirectWrite's coverage of a string over GDI's bitmap, or why there is
     /// none to compare.
     fn cover(dw: &mut DWriteBackend, raster: Raster, d: &Drawn) -> Result<Vec<u8>, String> {
+        cover_placed(dw, raster, Placement::default(), d)
+    }
+
+    /// [`cover`] at a placement; a larger scale is averaged down again.
+    fn cover_placed(
+        dw: &mut DWriteBackend,
+        raster: Raster,
+        place: Placement,
+        d: &Drawn,
+    ) -> Result<Vec<u8>, String> {
         let lf = LogFont::new(
             d.face.as_bytes(),
             d.height,
@@ -314,7 +400,7 @@ mod measure {
         let text: Vec<u16> = d.text.encode_utf16().collect();
         let family = dw.family(face).unwrap_or_default().to_owned();
         let extent = dw.text_extent(face, &text);
-        let coverage = dw.draw_text_as(raster, face, 0, 0, d.width, d.rows, &text);
+        let coverage = dw.draw_text_placed(raster, place, face, d.width, d.rows, &text);
         dw.delete_font(face);
         if !family.eq_ignore_ascii_case(&d.text_face) {
             return Err(format!("GDI drew {}, DirectWrite {family}", d.text_face));
@@ -324,7 +410,239 @@ mod measure {
         if extent != Some(d.extent) {
             return Err(format!("GDI's extent {:?}, ours {extent:?}", d.extent));
         }
-        coverage.ok_or_else(|| "DirectWrite drew nothing".to_owned())
+        let coverage = coverage.ok_or_else(|| "DirectWrite drew nothing".to_owned())?;
+        Ok(match place.scale {
+            1 => coverage,
+            scale => averaged(&coverage, d.width as usize, scale as usize),
+        })
+    }
+
+    /// The strings' levels beside a rasterisation's coverage, `None` when
+    /// one of them is not drawn.
+    fn joint(
+        dw: &mut DWriteBackend,
+        raster: Raster,
+        place: Placement,
+        by: (isize, isize),
+        strings: &[&Drawn],
+    ) -> Option<Joint> {
+        let mut out = Joint::new();
+        for d in strings {
+            let coverage = cover_placed(dw, raster, place, d).ok()?;
+            let coverage = moved(&coverage, d.width as usize, by.0, by.1);
+            out.count(&coverage, &d.channels[0]);
+        }
+        Some(out)
+    }
+
+    /// `joint` with its own levels and with a table of its own.
+    fn both_ways(joint: &Joint) -> (Difference, Difference) {
+        let own = joint.difference(&Curve::own());
+        (own, joint.difference(&joint.curve()))
+    }
+
+    /// Whether the letters lie elsewhere: every string moved by whole pixels
+    /// and drawn at parts of a pixel, then each string's and each letter's
+    /// own best move.
+    fn shifts(dw: &mut DWriteBackend, raster: Raster, white: &[&Drawn]) {
+        println!(
+            "\nMoved by whole pixels ({}): own levels; with a table",
+            name(raster)
+        );
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(j) = joint(dw, raster, Placement::default(), (dx, dy), white) {
+                    let (own, with) = both_ways(&j);
+                    println!("  x {dx:+} y {dy:+}: {own}; {with}");
+                }
+            }
+        }
+        println!("Drawn at parts of a pixel: own levels; with a table");
+        for (dx, dy) in [-0.5f32, -0.25, 0.0, 0.25, 0.5]
+            .into_iter()
+            .flat_map(|dy| [-0.5f32, -0.25, 0.0, 0.25, 0.5].map(|dx| (dx, dy)))
+        {
+            let place = Placement { dx, dy, scale: 1 };
+            if let Some(j) = joint(dw, raster, place, (0, 0), white) {
+                let (own, with) = both_ways(&j);
+                println!("  x {dx:+.2} y {dy:+.2}: {own}; {with}");
+            }
+        }
+        println!("Each string's best whole move, and how many letters like which move best:");
+        for d in white {
+            let Ok(coverage) = cover(dw, raster, d) else {
+                continue;
+            };
+            let width = d.width as usize;
+            // The steps a move leaves in the columns `from..to`.
+            let steps = |coverage: &[u8], from: usize, to: usize| -> u64 {
+                let pixels = coverage.iter().zip(&d.channels[0]).enumerate();
+                pixels
+                    .filter(|(at, _)| (from..to).contains(&(at % width)))
+                    .map(|(_, (&c, &g))| u64::from((c >> 3).abs_diff(g)))
+                    .sum()
+            };
+            let moves: Vec<((isize, isize), Vec<u8>)> = (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                .map(|(dx, dy)| ((dx, dy), moved(&coverage, width, dx, dy)))
+                .collect();
+            // No move first, so that it wins a draw.
+            let best = |from: usize, to: usize| {
+                let still = moves.iter().filter(|m| m.0 == (0, 0));
+                let others = moves.iter().filter(|m| m.0 != (0, 0));
+                still
+                    .chain(others)
+                    .min_by_key(|m| steps(&m.1, from, to))
+                    .map_or((0, 0), |m| m.0)
+            };
+            let mut letters = std::collections::BTreeMap::new();
+            let mut pen = 0;
+            for advance in advances(dw, d) {
+                let to = (pen + advance).min(width);
+                if steps(&vec![0; coverage.len()], pen, to) != 0 {
+                    *letters.entry(best(pen, to)).or_insert(0) += 1;
+                }
+                pen = to;
+            }
+            println!("  {}: {:?}; {letters:?}", heading(d), best(0, width));
+        }
+    }
+
+    /// The whole-pixel advances the port places the letters by.
+    fn advances(dw: &mut DWriteBackend, d: &Drawn) -> Vec<usize> {
+        let bold = d.weight >= 700;
+        let lf = LogFont::new(d.face.as_bytes(), d.height, bold, d.italic, false);
+        let Some(face) = dw.create_font(&lf) else {
+            return Vec::new();
+        };
+        let widths = d.text.encode_utf16().map(|ch| {
+            let width = dw.char_width(face, ch).unwrap_or(0);
+            usize::try_from(width).unwrap_or(0)
+        });
+        let widths = widths.collect();
+        dw.delete_font(face);
+        widths
+    }
+
+    /// The strings sampled finer through a transform, as GDI samples its
+    /// gray glyphs four by four: the closest is returned.
+    fn sampled(dw: &mut DWriteBackend, white: &[&Drawn]) -> Option<(Raster, Placement, Curve)> {
+        println!("\nSampled finer through a transform: own levels; with a table");
+        let mut best: Option<(u64, (Raster, Placement, Curve))> = None;
+        for scale in [4, 8] {
+            for rendering in [
+                Rendering::Aliased,
+                Rendering::GdiClassic,
+                Rendering::Natural,
+            ] {
+                for grid_fit in [true, false] {
+                    let raster = Raster {
+                        rendering,
+                        grid_fit,
+                        ..Raster::CLIENT
+                    };
+                    let place = Placement {
+                        scale,
+                        ..Placement::default()
+                    };
+                    let Some(j) = joint(dw, raster, place, (0, 0), white) else {
+                        println!("  {scale} x {scale}, {}: not drawn", name(raster));
+                        continue;
+                    };
+                    let (own, with) = both_ways(&j);
+                    println!("  {scale} x {scale}, {}: {own}; {with}", name(raster));
+                    if best.as_ref().is_none_or(|b| with.steps < b.0) {
+                        best = Some((with.steps, (raster, place, j.curve())));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// The font's `gasp` table beside whether GDI smoothed the string.
+    fn gasps(dw: &mut DWriteBackend, records: &[Drawn]) {
+        println!(
+            "\nThe font's gasp ranges (last em size: 1 grid fitting, 2 gray), the em size, and GDI:"
+        );
+        for d in records.iter().filter(|d| d.colour == [255; 3]) {
+            let bold = d.weight >= 700;
+            let lf = LogFont::new(d.face.as_bytes(), d.height, bold, d.italic, false);
+            let Some(face) = dw.create_font(&lf) else {
+                continue;
+            };
+            let (gasp, ppem) = (dw.gasp(face), dw.ppem(face));
+            dw.delete_font(face);
+            let drew = if d.aliased() {
+                "not smoothed"
+            } else {
+                "smoothed"
+            };
+            println!("  {}: {gasp:?}, em {ppem:?}, {drew}", heading(d));
+        }
+    }
+
+    /// For the owner's eye: the longest string at 19, 28 and 38 pixels, each
+    /// as GDI drew it, as the client draws it now, and as it would with each
+    /// of `others` (a string GDI did not smooth: without smoothing), one
+    /// below the other; at its size and four times as large, two pictures
+    /// beside the record file.
+    fn pictures(
+        dw: &mut DWriteBackend,
+        path: &str,
+        strings: &[Drawn],
+        others: &[(Raster, Placement, Curve)],
+    ) {
+        let place = Placement::default();
+        let own = (Raster::CLIENT, place, Curve::own());
+        let unsmoothed = Raster {
+            rendering: Rendering::Aliased,
+            ..Raster::CLIENT
+        };
+        let unsmoothed = [(unsmoothed, place, Curve::own())];
+        let mut lines: Vec<(usize, Vec<u8>)> = Vec::new();
+        println!("\nThe pictures' lines, from the top:");
+        for height in [19, 28, 38] {
+            let plain = |d: &&Drawn| d.colour == [255; 3] && d.weight == 400 && d.height == height;
+            let Some(d) = strings.iter().filter(plain).max_by_key(|d| d.width) else {
+                continue;
+            };
+            let width = d.width as usize;
+            let gdi = d.channels[0].iter().map(|&level| widen(level)).collect();
+            lines.push((width, gdi));
+            println!("  {}: GDI", heading(d));
+            let others = if d.aliased() { &unsmoothed } else { others };
+            for (raster, place, curve) in std::iter::once(&own).chain(others) {
+                if let Ok(coverage) = cover_placed(dw, *raster, *place, d) {
+                    let levels = coverage.iter().map(|&c| widen(curve.0[usize::from(c)]));
+                    lines.push((width, levels.collect()));
+                    println!("    {}, scale {}", name(*raster), place.scale);
+                }
+            }
+            // A gray rule between the strings.
+            lines.push((1, vec![96; 2]));
+        }
+        let width = lines.iter().map(|l| l.0).max().unwrap_or(1);
+        for times in [1, 4] {
+            let mut pixels = Vec::new();
+            for (wide, line) in &lines {
+                for row in line.chunks_exact(*wide) {
+                    let fill = if *wide == 1 { row[0] } else { 0 };
+                    let mut out: Vec<u8> = row
+                        .iter()
+                        .flat_map(|&v| std::iter::repeat_n(v, times))
+                        .collect();
+                    out.resize(width * times, fill);
+                    for _ in 0..times {
+                        pixels.extend_from_slice(&out);
+                    }
+                }
+            }
+            let file =
+                std::path::Path::new(path).with_file_name(format!("gdi_glyphs_{times}x.bmp"));
+            std::fs::write(&file, bitmap_file(width * times, &pixels)).expect("the picture");
+            println!("  {}", file.display());
+        }
     }
 
     /// The five-bit channels the port's rich text gives a coverage in a
@@ -362,6 +680,7 @@ mod measure {
         for d in &records {
             println!("  {}: {}", heading(d), d.levels8);
         }
+        gasps(&mut dw, &records);
         println!("\nStrings left out:");
         let mut compared = Vec::new();
         for d in records {
@@ -429,6 +748,13 @@ mod measure {
         println!("  mode:  {} ({})", mode.3, name(mode.0));
         println!("  curve: {}", client.4);
         println!("  both:  {} ({})", both.4, name(both.0));
+
+        shifts(&mut dw, client.0, &white);
+        shifts(&mut dw, both.0, &white);
+        let fine = sampled(&mut dw, &white);
+        let mut others = vec![(both.0, Placement::default(), both.2.clone())];
+        others.extend(fine);
+        pictures(&mut dw, &path, &compared, &others);
 
         for (title, (raster, joint, curve, ..)) in [("now", client), ("both", both)] {
             println!(

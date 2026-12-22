@@ -29,14 +29,15 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN,
-    DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MEASURING_MODE_GDI_CLASSIC,
-    DWRITE_MEASURING_MODE_GDI_NATURAL, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_GDI_CLASSIC,
-    DWRITE_RENDERING_MODE_GDI_NATURAL, DWRITE_RENDERING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
-    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1, DWRITE_TEXTURE_CLEARTYPE_3x1,
-    DWRITE_TEXTURE_TYPE, DWriteCreateFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFont,
-    IDWriteFontCollection1, IDWriteFontFace, IDWriteGdiInterop, IDWriteGdiInterop1,
+    DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX,
+    DWRITE_MEASURING_MODE_GDI_CLASSIC, DWRITE_MEASURING_MODE_GDI_NATURAL,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE_ALIASED,
+    DWRITE_RENDERING_MODE_GDI_CLASSIC, DWRITE_RENDERING_MODE_GDI_NATURAL,
+    DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+    DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    DWRITE_TEXTURE_ALIASED_1x1, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_TEXTURE_TYPE,
+    DWriteCreateFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFont, IDWriteFontCollection1,
+    IDWriteFontFace, IDWriteGdiInterop, IDWriteGdiInterop1,
 };
 use windows::Win32::Graphics::Gdi::{
     FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, LOGFONTW,
@@ -77,6 +78,26 @@ pub struct Raster {
     /// texture (of the one-byte texture where that is empty), else of the
     /// one-byte texture alone.
     pub subpixels: bool,
+}
+
+/// Where and how large [`DWriteBackend::draw_text_placed`] draws: moved by
+/// parts of a pixel, and through a transform that makes everything `scale`
+/// times as large. For the measurement only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub dx: f32,
+    pub dy: f32,
+    pub scale: u32,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            dx: 0.0,
+            dy: 0.0,
+            scale: 1,
+        }
+    }
 }
 
 impl Raster {
@@ -459,6 +480,38 @@ impl DWriteBackend {
         height: u32,
         text: &[u16],
     ) -> Option<Vec<u8>> {
+        let place = Placement {
+            dx: x as f32,
+            dy: y as f32,
+            scale: 1,
+        };
+        self.draw_text_placed(raster, place, face, width, height, text)
+    }
+
+    /// The font's `gasp` table: for each range its last em size in pixels
+    /// and what it asks for there (1 grid fitting, 2 gray), `None` without
+    /// one.
+    #[must_use]
+    pub fn gasp(&self, face: FaceHandle) -> Option<Vec<(u16, u16)>> {
+        let data = Self::table(&self.faces.get(&face.0)?.face, b"gasp")?;
+        let word = |at: usize| Some(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]));
+        (0..usize::from(word(2)?))
+            .map(|i| Some((word(4 + 4 * i)?, word(6 + 4 * i)?)))
+            .collect()
+    }
+
+    /// [`DWriteBackend::draw_text_as`] at a [`Placement`], into a bitmap of
+    /// `width` times `height` pixels, each `scale` times as many.
+    pub fn draw_text_placed(
+        &mut self,
+        raster: Raster,
+        place: Placement,
+        face: FaceHandle,
+        width: u32,
+        height: u32,
+        text: &[u16],
+    ) -> Option<Vec<u8>> {
+        let (width, height) = (width * place.scale, height * place.scale);
         let mut out = vec![0u8; (width as usize) * (height as usize)];
         let mut indices = Vec::with_capacity(text.len());
         let mut advances = Vec::with_capacity(text.len());
@@ -510,12 +563,27 @@ impl DWriteBackend {
         } else {
             DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE
         };
-        let baseline = (y + entry.metrics.ascent) as f32;
+        let (x, baseline) = (place.dx, entry.metrics.ascent as f32 + place.dy);
+        // The transform moves the scaled run to its place itself.
+        let scale = place.scale as f32;
+        let transform = DWRITE_MATRIX {
+            m11: scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: scale,
+            dx: x * scale,
+            dy: baseline * scale,
+        };
+        let (transform, x, baseline) = if place.scale == 1 {
+            (None, x, baseline)
+        } else {
+            (Some(&raw const transform), 0.0, 0.0)
+        };
         // SAFETY: the run's arrays live until the call returns; the font
         // face reference in the run is released below.
         let analysis = unsafe {
             self.factory.CreateGlyphRunAnalysis(
-                &run, None, rendering, measuring, grid_fit, antialias, x as f32, baseline,
+                &run, transform, rendering, measuring, grid_fit, antialias, x, baseline,
             )
         };
         drop(ManuallyDrop::into_inner(run.fontFace));
