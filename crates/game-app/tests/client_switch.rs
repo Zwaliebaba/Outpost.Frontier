@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::ClientReceiver;
+use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
@@ -23,6 +24,13 @@ use game_sim::protocol::to_client::{SystemSwitchIn, SystemSwitchOut};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
+
+/// The player's connection; no test here has a ship of the player's.
+const PLAYER: LocalPlayer = LocalPlayer {
+    connection: 1,
+    ship: 0,
+    collisions_suppressed: false,
+};
 
 fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
@@ -35,12 +43,17 @@ fn world() -> Option<(World, u32)> {
 /// The test world, with single player's hand-over of objects to the client
 /// (O64) on or off.
 fn world_with(client_hand_over: bool) -> Option<(World, u32)> {
+    client_world(true, client_hand_over)
+}
+
+/// The test world, shared with the local server or a remote client's own.
+fn client_world(single_player: bool, client_hand_over: bool) -> Option<(World, u32)> {
     let root = outdir();
     let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
     let mut data = GameData::new();
     data.load(&Host::new(root.join("data")), &config, None);
     let wc = WorldConfig {
-        single_player: true,
+        single_player,
         server_physics: false,
         client_hand_over,
         ..WorldConfig::default()
@@ -232,11 +245,11 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     assert!(world.jump_out_state(ship).is_some(), "the jump-out action");
     let frames = (jump.jump_out_time * 30.0) as u32 + 10;
     for _ in 0..frames {
-        let _ = game_app::space_frame::simulate(
+        let _ = simulate(
             &mut world,
             &r.objects,
             system,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
@@ -484,8 +497,19 @@ fn a_land_after_the_unload_runs_on_the_handed_over_ship_and_dock() {
 /// off; the player's request is not touched and no camera is asked for.
 #[test]
 fn another_ships_landing_ends_with_it_reaped() {
+    another_ship_lands(true);
+}
+
+/// The same on a remote server, whose client's world is its own: the landed
+/// ship goes from it with the record.
+#[test]
+fn another_ships_landing_ends_it_in_a_remote_clients_world() {
+    another_ship_lands(false);
+}
+
+fn another_ship_lands(single_player: bool) {
     use game_sim::protocol::to_client::Land;
-    let Some((mut world, system)) = world() else {
+    let Some((mut world, system)) = client_world(single_player, false) else {
         println!("notice: outdir/ has no data; nothing was run");
         return;
     };
@@ -515,7 +539,7 @@ fn another_ships_landing_ends_with_it_reaped() {
     let ship = world.spawn_ship(system, &spawn).expect("the ship");
     let id = world.get(ship).expect("ship").simple.id;
     let dock_id = world.get(dock).expect("dock").simple.id;
-    let mut r = ClientReceiver::new(true);
+    let mut r = ClientReceiver::new(single_player);
     r.objects.physics_active = true;
     for (oid, kind, h) in [
         (id, ClientObjectKind::Ship, ship),
@@ -548,6 +572,8 @@ fn another_ships_landing_ends_with_it_reaped() {
         frames += 1;
     }
     reap_landed(&mut r, &mut world, id, &landed);
+    let ended = world.get(ship).is_none_or(|o| o.dead);
+    assert_eq!(ended, !single_player, "the server ends a shared ship");
     assert_eq!(r.player.pending_land_base, 0);
     assert!(r.lands.is_empty() && world.land_state(ship).is_none());
 }
@@ -619,11 +645,15 @@ fn the_players_dock_answer_reaches_its_behaviour_and_is_voiced() {
     let mut frames = 0;
     while !pending(&world) && frames < 3000 {
         world.step(system, 1.0 / 30.0);
-        let _ = game_app::space_frame::simulate(
+        let _ = simulate(
             &mut world,
             &r.objects,
             system,
-            id,
+            LocalPlayer {
+                connection: id,
+                ship: id,
+                collisions_suppressed: false,
+            },
             1.0 / 30.0,
             &mut Default::default(),
         );

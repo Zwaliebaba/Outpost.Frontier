@@ -420,7 +420,7 @@ impl Destruction {
     /// its pose, and released; one the world has removed since is
     /// detached first, D1416), the client's record goes, and the world
     /// lets go of its object: a held one is freed (O64), any other
-    /// destroyed; one the server kept stays.
+    /// destroyed; one the server kept stays, in single player.
     ///
     /// The reference walks the kinds' lists; here the objects go in the
     /// order they were marked. Nothing in it draws from the shared `rand`.
@@ -449,7 +449,9 @@ impl Destruction {
                 // the object over (O64): let go of it there, so that reap
                 // frees it.
                 cx.world.cancel_hand_over(h);
-                if reap.destroys && cx.world.get(h).is_some() {
+                // A remote client's world is its own: nobody else ends one.
+                let own = !cx.world.config().single_player;
+                if (reap.destroys || own) && cx.world.get(h).is_some() {
                     cx.world.destroy(h, 0);
                 }
             }
@@ -462,7 +464,7 @@ impl Destruction {
         !self.reaps.is_empty()
     }
 
-    /// `FClientEquippedObj`'s damage slot (`Slot198`) in single player:
+    /// `FClientEquippedObj`'s damage slot (`Slot198`), its last part:
     /// `destroy_sub_objs(Damage, true)` disconnects the attached items the
     /// list gives a fate, each one that comes off answered as `notify(5)`
     /// does, then destroys the groups the list gives a fate, each one that
@@ -486,15 +488,7 @@ impl Destruction {
             return;
         };
         let list = game_sim::object::damage::DamageList {
-            entries: list
-                .entries
-                .iter()
-                .map(|e| game_sim::object::damage::DamageEntry {
-                    sub_obj_id: e.sub_obj_id,
-                    hit_pts: e.hit_points,
-                    fate: game_sim::equip::Fate::from_value(i32::from(e.fate)),
-                })
-                .collect(),
+            entries: crate::receiver::damage::entries(list),
             destroyed: list.destroyed != 0,
             inflictor_id: list.inflictor_id,
             ..Default::default()
@@ -542,6 +536,9 @@ impl Destruction {
             cx.effects.with_object_list(key.watch(), |effects, list| {
                 list.stop_on_parts(&parts, effects, &host, fx);
             });
+        }
+        if !cx.world.config().single_player {
+            cx.world.client_clean_up(handle, &list);
         }
     }
 
