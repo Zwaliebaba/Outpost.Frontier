@@ -12,7 +12,7 @@ use neuron_core::scene::InstanceId;
 use neuron_core::scene::typed::MixerKey;
 use neuron_core::vfs::{FsDesc, UtfFileSystem};
 
-use crate::object::ObjHandle;
+use crate::object::{KindData, ObjHandle, Object};
 
 use super::World;
 
@@ -153,6 +153,34 @@ impl World {
             self.animation
                 .destroy_script(&self.scene, u32::from_ne_bytes(key.to_ne_bytes()));
         }
+    }
+
+    /// The playbacks an object keeps of its own go with it, moving or not:
+    /// `CEqObj::flush_animations`' `DestroyScript` of each docking point's
+    /// and the destructor of a gate's `FAnimScriptRef`. (One that is in the
+    /// ambient map has gone with [`Self::end_ambient`]; its id is unknown
+    /// by now and nothing happens.)
+    pub(crate) fn end_playbacks(&mut self, obj: &mut Object) {
+        let points = obj
+            .equipped
+            .as_deref_mut()
+            .map(|eq| eq.docking_points.iter_mut())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.mixer.take());
+        let mut ids: Vec<u32> = points.collect();
+        if let KindData::Solar(s) = &mut obj.data {
+            ids.extend(s.gate_mixer.take());
+        }
+        for id in ids {
+            self.animation.destroy_script(&self.scene, id);
+        }
+    }
+
+    /// The animation playbacks the world's mixer holds.
+    #[must_use]
+    pub fn playback_count(&self) -> usize {
+        self.animation.playback_count()
     }
 
     /// `AnimDB::Update` Phase A for the ambient playbacks: `MixerWalk` of
