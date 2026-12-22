@@ -18,6 +18,8 @@
 //                                     OracleSeedRandom after srand
 //   client_timing.cpp TickFrameTimer  OracleFrameSeconds pacing and the fixed dt
 //   client_frame_tick.cpp             OracleFrameTick at the start of TickClientFrame
+//   oracle_mode.cpp TakeShot          the screenshots read the back buffer: the engine INI of
+//                                     the run folder must set LOCKABLE_BACKBUFFER (D2047)
 //   loading_screen.cpp LoadingScreen::Update
 //                                     force: the material animations stand still during a load
 //   nn_prompt.cpp PumpWhilePromptUp   OracleFrameTick in the prompt's modal loop

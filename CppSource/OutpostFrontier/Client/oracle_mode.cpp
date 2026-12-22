@@ -606,30 +606,24 @@ namespace
         return fclose(File) == 0 && bWritten;
     }
 
-    // The back buffer when it can be read; else PrintScreen (the front buffer) through the
-    // pipeline's IRPTexture face, as TakeClientScreenShot does; the
-    // ".bmp" extension selects D3DX's BMP writer (D3DX 8.1 returns D3DXERR_INVALIDDATA for
-    // PNG), as TakeClientScreenShot writes BMP. Returns the file name, empty on failure.
+    // The shot of the last finished frame. Returns the file name; empty on failure, with a
+    // `shotfailed` record in the session: never PrintScreen's older frame in its place, since
+    // the comparisons would not know which of the two they read.
     std::string TakeShot(std::string const& Label)
     {
         G.ShotCount += 1;
         char Name[96];
         sprintf(Name, "shot_%04u_%s.bmp", G.ShotCount, SanitizeLabel(Label).c_str());
-        std::string const Path = G.OutDir + "\\" + Name;
-
         IRenderPipeline* const Pipe = NeuronRuntime::Pipeline;
-        if (Pipe == nullptr)
-            return std::string();
-        if (WriteBackBuffer(Pipe, Path))
+        if (Pipe != nullptr && WriteBackBuffer(Pipe, G.OutDir + "\\" + Name))
             return std::string(Name);
-        IRPTexture* Texture = nullptr;
-        GENRESULT Result = GR_GENERIC;
-        if (Pipe->QueryInterface(Iids::RPTexture, reinterpret_cast<void**>(&Texture)) == GR_OK &&
-            Texture != nullptr)
-            Result = Texture->PrintScreen(nullptr, Path.c_str());
-        if (Texture != nullptr)
-            Texture->Release();
-        return Result == GR_OK ? std::string(Name) : std::string();
+        FOracleJson J;
+        Head(J, "shotfailed");
+        J.Str("shot", Name);
+        J.Str("why", "the back buffer could not be read or written; does the engine INI's "
+                     "[RenderPipeline] set LOCKABLE_BACKBUFFER = true?");
+        Session(J);
+        return std::string();
     }
 
     // A tree dump's interface state that its nodes do not carry (D2034): the software cursor,

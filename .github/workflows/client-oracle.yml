@@ -427,7 +427,7 @@ jobs:
             Write-Host "Run $name ($script, reset $reset): exit $code after $seconds s"
             New-Item -ItemType Directory -Force $out | Out-Null
             if (Test-Path $spew) { Copy-Item $spew "$out\FLSpew.txt" }
-            if ((Test-Path $spew) -and (Select-String -Path $spew -Pattern 'lock_buffer' -Quiet)) { Write-Host "::warning::Run ${name}: the back buffer could not be read, so its screenshots are the front buffer's (D2047)" }
+            if ((Test-Path "$out\session.jsonl") -and (Select-String -Path "$out\session.jsonl" -Pattern '"shotfailed"' -Quiet)) { Write-Host "::error::Run ${name}: a screenshot failed, the back buffer could not be read (D2047)" }
             if (Test-Path $user) { Copy-Item $user "$out\user" -Recurse -Force }
             if ($code -ne 0 -and (Test-Path $spew)) { Get-Content $spew -Tail 30 | Write-Host }
             if ($script:own -contains $name) { "$name,$script,$reset,$code,$seconds" }
