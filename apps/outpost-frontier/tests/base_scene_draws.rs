@@ -1347,9 +1347,24 @@ fn the_intro_scenes_particle_effects_are_drawn() {
     }
     let user = user_folder("intro-effects");
     let mut judged = None;
-    drive("basic_play.txt", &user, INTRO_FRAME, &mut |cx, drawn| {
+    // Each frame's effects and particle draws, as the oracle's `pfxdraw`
+    // records of the room count them, up to the script's first dump.
+    let mut frames = std::collections::BTreeMap::new();
+    let mut dumped = None;
+    drive("basic_play.txt", &user, 200, &mut |cx, drawn| {
+        let particles = &mut cx.interface.particles.draw.oracle;
+        let draws = particles.replace(Vec::new()).unwrap_or_default().len();
+        let run = cx.core.oracle.as_ref().expect("the oracle run");
+        assert!(run.script.room_drawn() || draws == 0, "the room's draws");
+        frames.insert(run.script.frame(), (drawn.report.effects, draws));
+        dumped = run
+            .script
+            .scene_dumps()
+            .iter()
+            .find(|l| l.contains(r#""rec":"roomdump""#) && l.contains(r#""main-menu""#))
+            .cloned();
         if cx.core.frame != INTRO_FRAME {
-            return false;
+            return dumped.is_some();
         }
         let names: Vec<String> = cx
             .core
@@ -1359,8 +1374,19 @@ fn the_intro_scenes_particle_effects_are_drawn() {
             .collect();
         let listed = cx.core.location_parts.sequences.psys_draws.len();
         judged = Some((drawn.camera, names, listed, drawn.report.effects));
-        true
+        false
     });
+    let dumped = dumped.expect("the main menu's dump holds the room's records");
+    let drawn_at: u32 = dumped
+        .split(r#""drawn":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .expect("the dump's frame");
+    println!("{dumped}: {:?}", frames[&drawn_at]);
+    // What the C++ client's `pfxdraw` records under this head (run bp1)
+    // confirm or refute: thirteen effects in the view, 33 draws.
+    assert_eq!(frames[&drawn_at], (13, 33), "the main menu's dump");
     let (camera, names, listed, drawn) = judged.expect("the intro's frame was reached");
     println!(
         "intro frame {INTRO_FRAME}: {} script effects {names:?}, {drawn} drawn",
