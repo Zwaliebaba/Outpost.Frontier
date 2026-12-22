@@ -2825,6 +2825,39 @@ fn a_gates_leaves_open_and_close() {
     }
 }
 
+/// The playbacks of a system's gates, stations and rings go with their
+/// objects (`CEqObj::flush_animations`, `~CSolar`), whether they ever moved
+/// or not: he01 leaves none behind, loaded and unloaded twice.
+#[test]
+fn a_systems_playbacks_go_with_it() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        step_mode: StepMode::SinglePlayer,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no gates");
+        return;
+    };
+    let system = create_id(b"he01");
+    for round in 0..2 {
+        let solars = world.load_system_solars_where(system, |_| true);
+        let loaded = world.playback_count();
+        // One gate opens; the others never do.
+        let mut gates = solars.into_iter().filter(|&h| {
+            let archetype = world.get(h).map(|o| o.archetype);
+            archetype == Some(create_id(b"jumpgate"))
+        });
+        let gate = gates.next().expect("a gate");
+        world.set_always_update(gate, true);
+        assert_eq!(world.activate_gate(gate, true), Some(true));
+        play(&mut world, 30);
+        world.unload_system(system);
+        println!("round {round}: {loaded}, then {}", world.playback_count());
+        assert!(loaded > 5, "he01 has gates and docks: {loaded}");
+        assert_eq!(world.playback_count(), 0);
+    }
+}
+
 /// The gates without an opening animation answer as before and have nothing
 /// to move.
 #[test]
