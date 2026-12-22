@@ -4696,7 +4696,7 @@ pub fn sweep_weapons<T, S>(
     S: Session + ?Sized,
 {
     let data = app.weapon_data.clone();
-    app.weapons.sweep(
+    let spent = app.weapons.sweep(
         session.world_ref(),
         &mut link.receiver.objects,
         &mut app.effects,
@@ -4706,6 +4706,12 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    // `Slot1b0`'s `Slot15c(true)` on a bullet that hit: its client object is
+    // gone, so no update would end it, and the world's next reap takes it
+    // (PT104).
+    for bullet in spent {
+        session.world().retire_client_object(bullet);
+    }
     {
         // The other items' equip-FX wrappers follow the equipment and
         // update (`FClientEquippedObj::update`'s list walk).

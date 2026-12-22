@@ -4,9 +4,10 @@
 //! (`common_csolar.cpp`) and `CEqObj::update_docking_animations`
 //! (`common_ceqobj.cpp`), over a [`Playback`] that stands for the
 //! animation playback they drive (`EvalPlayback`, `GetStoredDuration`,
-//! `GetScriptDuration`, `FilterObjects`). No channel is evaluated: the
+//! `GetScriptDuration`, `FilterObjects`). No channel is evaluated here: the
 //! playback's time runs at speed 1 between 0 and the script's duration
-//! (divergence register).
+//! (divergence register). The channels that move the parts of a docking
+//! point or a gate run in the world's animation mixer.
 
 fn e(v: f32) -> f64 {
     f64::from(v)
