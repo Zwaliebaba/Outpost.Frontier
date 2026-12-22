@@ -344,6 +344,7 @@ impl Game<'_, '_> {
                 remote.pump();
             }
             tick_client_frame(&mut self.frame, self.states, self.cx, 1.0 / 30.0);
+            self.states.after_draw_current(self.cx);
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1161,9 +1162,20 @@ fn the_pause_menu_leaves_a_server() {
             }
         }
         game.until("server page", Game::on_server_page);
-        game.until("logout", |g| g.players() == 0);
         assert!(game.cx.core.link.is_none());
         assert_eq!(error::find(game.ui()), None, "no box");
+
+        // Back at once with the same character, in the frame the page comes:
+        // the server has let it go.
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        assert_eq!(error::find(game.ui()), None, "not in use any more");
+        assert_eq!(game.players(), 1, "the old login is gone");
+        game.pause_menu(2);
+        let question = neuronet::confirm::find(game.ui()).expect("the question");
+        neuronet::confirm::click(game.ui(), question, true);
+        game.until("logout", |g| g.players() == 0);
+        game.until("server page", Game::on_server_page);
     });
     let _ = fs::remove_dir_all(server);
 }
@@ -1209,21 +1221,8 @@ fn a_dead_player_respawns_on_the_server() {
                 let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
                 let mut cx = logic.cx();
                 let ship = cx.world.find(id).expect("the ship on the server");
-                let o = cx.world.get(ship).unwrap();
-                println!("DBG before: owner {} dead {} sys {:?} sp {}", o.simple.owner_player, o.dead, o.simple.system, cx.world.config().single_player);
                 game_logic::world::destroy_object(&mut cx, ship, 1, 0);
-                println!("DBG after: obj {:?} players {:?}", cx.world.get(ship).map(|o| (o.dead, o.simple.hit_pts, o.simple.owner_player)), cx.logic.players.active_ids().map(|p| { let s = cx.logic.players.get(p).unwrap(); (p, s.ship_object_id, s.system_id, s.relative_health) }).collect::<Vec<_>>());
             }
-            let mut n = 0;
-            game.until("dbg", |g| {
-                n += 1;
-                if n % 30 == 1 || n < 4 {
-                    let core = &g.cx.core;
-                    let l = core.link.as_ref();
-                    println!("DBG {n}: link {} dropped {:?} pd {:?} deaths {} obj {} cd {:?} unported {:?} names {:?}", l.is_some(), l.map(|l| l.dropped), l.map(|l| l.receiver.player_death.is_some()), l.map_or(0,|l| l.receiver.deaths.len()), l.is_some_and(|l| l.receiver.objects.find(id,1).is_some()), core.quit_requested, l.map(|l| l.receiver.unported.clone()), g.states.current());
-                }
-                n > 300
-            });
             game.until("the mission log", |g| {
                 let log = g.ui().find_by_name(story_star::CLASS);
                 log.and_then(|l| g.ui().widget::<NeuroNetStoryStar>(l))
