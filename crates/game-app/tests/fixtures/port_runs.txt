@@ -96,7 +96,7 @@ port-o1c   mission_convoy.txt     o1c  loaded      -
 # o1d-7500 (f7500, before the docking letterbox, which starts 6 frames early: the land then comes
 # 3 frames early and the base's gap after it is the C++'s, D2043), the load's tree and the base's
 # trees from o1d-7800 on; the rest reported (port_run_reports.txt). Not judged yet: iclient (its
-# SendServerLaunch's one byte at f191, then f2893's ActivateObject order) and the space trees
+# SendServerLaunch's one byte at f191, then the fire's TargetPos bits from f2972) and the space trees
 # (ReticleRangeText's last bits, items 3 and 4's contact and comm buttons after the combat drift).
 port-o1d   mission_pirates.txt    o1d  o1d-7500    loaded,o1d-7800,o1d-8100,o1d-8400,o1d-8700,o1d-9000  audio,fade,hudgate,mission
 # port-o1 is Gate G5.1's offer box (P5.11) and Mission_01a's first launch (the owner's play-test,
