@@ -2480,6 +2480,8 @@ struct ProbeOut {
     rocks_down: usize,
     /// The bullets in the world after each frame.
     bullets: BulletCount,
+    /// The jettison run's frames from the first with the cargo aboard.
+    holds: Vec<Hold>,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2591,6 +2593,7 @@ fn fly_probe_with(
             comms: Vec::new(),
             rocks_down: 0,
             bullets: BulletCount::default(),
+            holds: Vec::new(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
         };
@@ -2604,6 +2607,7 @@ fn fly_probe_with(
     }
     let mut rocks_down = 0;
     let mut bullets = BulletCount::default();
+    let mut holds = Vec::new();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -2915,6 +2919,9 @@ fn fly_probe_with(
         if name.starts_with(HAIL_RUN) {
             target_a_ship(&mut cx);
         }
+        if name == JETTISON_RUN {
+            drop_cargo(&mut cx, &mut holds);
+        }
         if name.starts_with(MINING_RUN) {
             rocks_down = rocks_down.max(hold_a_rock(&mut cx, name == FOREIGN_MINING_RUN));
         }
@@ -3166,6 +3173,7 @@ fn fly_probe_with(
         comms,
         rocks_down,
         bullets,
+        holds,
         autosave,
         listener,
     }
@@ -3678,6 +3686,155 @@ fn an_asteroid_shot_by_another_gives_nothing() {
     };
     assert!(run.rocks_down > 0, "no rock went out of play");
     assert!(run.loot.is_empty(), "{:?}", run.loot);
+}
+
+/// The jettison run's name.
+const JETTISON_RUN: &str = "m01-jettison";
+/// The goods it drops: the first from the inventory, the second as the scan
+/// notice's Drop Cargo.
+const DROPPED: [&[u8]; 2] = [b"commodity_luxury_food", b"commodity_gold"];
+/// The frames of the hold's record that ask for a drop: 2 of the food, the
+/// rest of it, one more of it, the scanned gold, and that once more.
+const DROPS: [usize; 5] = [60, 330, 600, 870, 1140];
+
+/// A frame of the jettison run.
+#[derive(Clone, Debug, PartialEq)]
+struct Hold {
+    /// The food's item in the player's list.
+    item: Option<u16>,
+    /// The units of [`DROPPED`] in the ship.
+    ship: [u32; 2],
+    /// Those in the player's list (`G_PlayerEquipment`).
+    list: [i32; 2],
+    /// The bay's door and its open requests.
+    bay: (game_sim::object::ship::BayState, i32),
+    /// The containers with one of the goods: which, and the units.
+    loot: Vec<(usize, u32)>,
+}
+
+/// Asks for the drops of [`DROPS`] as the windows do and records the hold.
+fn drop_cargo<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+    holds: &mut Vec<Hold>,
+) {
+    let goods = DROPPED.map(neuron_core::id::create_id);
+    let Some(link) = cx.core.link.as_ref() else {
+        return;
+    };
+    let player = &link.receiver.player;
+    let ship = link.receiver.objects.find(player.character_id, 1);
+    let ship = ship.and_then(|(_, o)| o.handle);
+    let item = player.equipment.iter().find(|i| i.arch_id == goods[0]);
+    let item = item.map(|i| i.id);
+    let list = goods.map(|g| {
+        let items = player.equipment.iter().filter(|i| i.arch_id == g);
+        items.map(|i| i.count).sum()
+    });
+    let world = cx.core.session.as_deref().map(Session::world_ref);
+    let (Some(ship), Some(world)) = (ship, world) else {
+        return;
+    };
+    let Some(o) = world.get(ship) else { return };
+    let items = &o.as_equipped().expect("the hold").equipment;
+    let units = goods.map(|g| {
+        let items = items.iter().filter(|e| e.arch_id == g);
+        items
+            .map(|e| match &e.kind {
+                game_sim::equip::EquipKind::Cargo(c) => c.count,
+                _ => 0,
+            })
+            .sum()
+    });
+    let state = o.as_ship().expect("the player's ship");
+    let mut loot: Vec<(usize, u32)> = world
+        .objects_in(neuron_core::id::create_id(b"he01"))
+        .into_iter()
+        .filter_map(|h| match &world.get(h)?.data {
+            game_sim::object::KindData::Loot(l) => Some(l),
+            _ => None,
+        })
+        .filter_map(|l| Some((goods.iter().position(|&g| g == l.contents_arch)?, l.units)))
+        .collect();
+    loot.sort_unstable();
+    holds.push(Hold {
+        item,
+        ship: units,
+        list,
+        bay: (state.bay_state, state.bay_door_counter),
+        loot,
+    });
+    let good = world.data().goods.arch_to_good(goods[1]);
+    let Some(drop) = DROPS.iter().position(|&f| f == holds.len()) else {
+        return;
+    };
+    let ui = cx.interface.ui().expect("the interface");
+    if drop < 3 {
+        // The item as a window that is still open knows it, gone or not.
+        let item_id = holds[0].item.expect("the food");
+        let count = [2, 3, 1][drop];
+        ui.request(game_app::client::ClientRequest::Jettison { item_id, count });
+    } else {
+        cx.core.scan_notice_good = good;
+        ui.request(game_app::client::ClientRequest::DropScannedCargo);
+    }
+}
+
+/// PT103: cargo dropped in space leaves the ship and the player's list, once:
+/// two of five crates of food, then the rest, and the scan notice's gold.
+#[test]
+fn dropped_cargo_leaves_the_hold() {
+    use game_sim::object::ship::BayState;
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-jettison-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = String::from_utf8_lossy(&fs::read(&save).expect("the launch save")).into_owned();
+    // With the cargo, far above he01's traffic and its shots.
+    let text = text.replace(
+        "base = he01_01_Base",
+        "pos = 15000, 40000, -25000\nrotate = 0, 0, 0\n\
+         cargo = commodity_luxury_food, 5\ncargo = commodity_gold, 4",
+    );
+    fs::write(&save, text).expect("the save in space");
+    let script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                  waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                  click LoadCharacter\nwaitscreen client 2 900\nwait 1500\nquit\n";
+    let run = fly_probe_with(
+        JETTISON_RUN,
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        4000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let holds = &run.holds;
+    assert!(DROPS[4] + 270 < holds.len(), "{} frames", holds.len());
+    // Before each drop and at the end: what is aboard, what floats beside
+    // the ship, and the bay closed again.
+    let aboard = [[5, 4], [3, 4], [0, 4], [0, 4], [0, 0], [0, 0]];
+    let ends = DROPS.iter().map(|d| d - 1).chain([holds.len() - 1]);
+    for (i, (at, aboard)) in ends.zip(aboard).enumerate() {
+        let hold = &holds[at];
+        assert_eq!(hold.ship, aboard, "the ship before drop {i}");
+        assert_eq!(hold.list.map(i32::cast_unsigned), aboard, "the list, {i}");
+        assert_eq!(hold.bay, (BayState::Closed, 0), "the bay before drop {i}");
+    }
+    let last = holds.last().expect("a frame");
+    assert_eq!(last.loot, [(0, 2), (0, 3), (1, 4)]);
+    let opened = |from: usize, to: usize| {
+        let frames = &holds[from..to];
+        frames.iter().any(|h| h.bay.0 == BayState::Open)
+    };
+    assert!(opened(DROPS[0], DROPS[1]) && opened(DROPS[1], DROPS[2]));
+    assert!(!opened(DROPS[2], DROPS[3]), "a drop of nothing");
+    assert!(opened(DROPS[3], DROPS[4]));
+    assert!(!opened(DROPS[4], holds.len()), "a second drop of nothing");
 }
 
 /// Jumps through each of `docks` in turn from a save in he01 at `pos`,

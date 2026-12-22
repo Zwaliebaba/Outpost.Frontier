@@ -26,9 +26,14 @@ use super::batcher::{DrawArgs, SubmitContext};
 use super::{GR_GENERIC, GR_OK};
 
 /// A material in [`Materials`]: a slot index and the generation of the
-/// slot's current occupant.
+/// slot's current occupant. Handles are ordered by creation, also when a
+/// slot is reused: the batcher's queue goes by that order where the
+/// reference goes by address (divergence D305).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaterialId {
+    /// Which material of the arena this was, counted from its first; the
+    /// first field, so the derived order goes by it.
+    created: u64,
     index: u32,
     generation: u32,
 }
@@ -253,6 +258,8 @@ pub trait MaterialFactory<S: ?Sized> {
 }
 
 struct Entry<S: ?Sized> {
+    /// [`MaterialId`]'s `created`.
+    created: u64,
     refs: u32,
     /// `None` while [`Materials::take`] has it out.
     object: Option<Box<dyn Material<S>>>,
@@ -267,6 +274,8 @@ struct Slot<S: ?Sized> {
 pub struct Materials<S: ?Sized> {
     slots: Vec<Slot<S>>,
     free: Vec<u32>,
+    /// The materials made so far.
+    created: u64,
 }
 
 impl<S: ?Sized> Default for Materials<S> {
@@ -290,13 +299,17 @@ impl<S: ?Sized> Materials<S> {
         Materials {
             slots: Vec::new(),
             free: Vec::new(),
+            created: 0,
         }
     }
 
     /// Takes `object` with `refs` references (the reference's object
     /// starts with one, held by whoever created it).
     pub fn insert(&mut self, object: Box<dyn Material<S>>, refs: u32) -> MaterialId {
+        let created = self.created;
+        self.created += 1;
         let entry = Some(Entry {
+            created,
             refs,
             object: Some(object),
         });
@@ -304,6 +317,7 @@ impl<S: ?Sized> Materials<S> {
             let slot = &mut self.slots[index as usize];
             slot.entry = entry;
             return MaterialId {
+                created,
                 index,
                 generation: slot.generation,
             };
@@ -314,6 +328,7 @@ impl<S: ?Sized> Materials<S> {
             entry,
         });
         MaterialId {
+            created,
             index,
             generation: 0,
         }
@@ -416,7 +431,8 @@ impl<S: ?Sized> Materials<S> {
     /// The live materials in slot order.
     pub fn live(&self) -> impl Iterator<Item = MaterialId> + '_ {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
-            slot.entry.as_ref().map(|_| MaterialId {
+            slot.entry.as_ref().map(|e| MaterialId {
+                created: e.created,
                 index: index as u32,
                 generation: slot.generation,
             })
@@ -428,4 +444,56 @@ impl<S: ?Sized> Materials<S> {
 #[must_use]
 pub fn succeeded(result: i32) -> bool {
     result >= GR_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plain;
+
+    impl Material<()> for Plain {
+        fn initialize(&mut self, _: &mut ()) -> i32 {
+            GR_OK
+        }
+        fn set_name(&mut self, _: &[u8]) -> i32 {
+            GR_OK
+        }
+        fn load(&mut self, _: &mut (), _: &mut dyn FileSystem) -> i32 {
+            GR_OK
+        }
+        fn apply_verify(&mut self, _: &mut ()) -> i32 {
+            GR_OK
+        }
+        fn resolve_textures(&mut self, _: &mut (), _: f32) -> i32 {
+            GR_OK
+        }
+        fn render_flags(&mut self, _: &mut ()) -> u32 {
+            0
+        }
+        fn submit(&mut self, _: &mut (), _: &SubmitContext<'_>, _: &DrawArgs) -> i32 {
+            GR_OK
+        }
+    }
+
+    /// Handles are ordered by creation, also in slots that earlier
+    /// materials left, whatever order those were freed in (D305): a room
+    /// entered after others keeps its materials in its file's order.
+    #[test]
+    fn handles_are_ordered_by_creation_in_reused_slots() {
+        let mut arena: Materials<()> = Materials::new();
+        let first: Vec<MaterialId> = (0..4).map(|_| arena.insert(Box::new(Plain), 1)).collect();
+        for id in [first[1], first[2], first[3]] {
+            assert_eq!(arena.release(id, &mut ()), 0);
+        }
+        let later: Vec<MaterialId> = (0..3).map(|_| arena.insert(Box::new(Plain), 1)).collect();
+        assert_eq!(
+            later.iter().map(|m| m.index()).collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+        assert!(first[0] < later[0] && later[0] < later[1] && later[1] < later[2]);
+        let mut live: Vec<MaterialId> = arena.live().collect();
+        live.sort_unstable();
+        assert_eq!(live, [first[0], later[0], later[1], later[2]]);
+    }
 }

@@ -35,6 +35,8 @@ use neuron_client::ui::message::{ButtonAction, Input, KeyMods, MouseButton};
 use neuron_client::ui::services::{HudRecord, ImeBox, MontageTile, SystemCursor, UiServices};
 use neuron_client::ui::tree::{NodeId, Ui};
 
+use crate::chat::state::ChatHandle;
+use crate::chat::text_input::ChatTextInput;
 use crate::intro::account_select::PageAccountSelect;
 use crate::intro::char_create::PageCharacterCreate;
 use crate::intro::char_select::PageCharacterSelect;
@@ -79,6 +81,9 @@ pub const MAIN_COMMAND_EVENTS: [u32; 5] = [
     USER_FULLSCREEN,
     USER_SCREEN_SHOT,
 ];
+
+/// `USER_CHAT`: the chat's input line opens.
+pub const USER_CHAT: u32 = 0x5d;
 
 /// The Win3D input handler's events, in the order its constructor
 /// registers them.
@@ -147,6 +152,8 @@ pub struct HudEvents {
     pub turret: crate::space_camera_turret::SharedTurret,
     /// The main command handler's state.
     pub main: MainCommandState,
+    /// The chat, for its command handler.
+    pub chat: ChatHandle,
     /// The Win3D input handler's mouse state.
     pub win3d: Win3DInputState,
     /// `KeyMapIsCommandHeld` of the strafe commands 0x85 to 0x88 as the
@@ -188,6 +195,9 @@ pub enum Handler {
     HudCamera,
     /// `FMainCommandHandler` (`main_command_handler.cpp`).
     MainCommand,
+    /// `FChatCommandHandler` (`chat_init.cpp`), registered for
+    /// [`USER_CHAT`].
+    Chat,
     /// `FWin3DInputHandler` (`win3d.cpp`).
     Win3DInput,
     /// `G_GfScriptManager`'s face (`gf_script_object.cpp`), registered for
@@ -216,10 +226,10 @@ impl PartialEq<NodeId> for Handler {
 }
 
 impl HudEvents {
-    /// The registry as the C++ client starts: the two static constructors
-    /// register their events, the Win3D input handler's (`win3d.cpp`) and
-    /// the main command handler's. Their events are disjoint, so the order
-    /// of the two constructors changes no dispatch.
+    /// The registry as the C++ client starts: the static constructors
+    /// register their events, the Win3D input handler's (`win3d.cpp`), the
+    /// main command handler's and the chat's. Their events are disjoint, so
+    /// the order of the constructors changes no dispatch.
     #[must_use]
     pub fn with_static_handlers() -> Self {
         let mut events = Self::default();
@@ -234,6 +244,7 @@ impl HudEvents {
         for msg in MAIN_COMMAND_EVENTS {
             events.register_handler(Handler::MainCommand, msg);
         }
+        events.register_handler(Handler::Chat, USER_CHAT);
         events
     }
 
@@ -478,6 +489,11 @@ fn on_event(
                 .downcast_mut::<UiTextEdit>()
                 .is_some_and(|t| t.edit.on_event(ui, node, msg, record));
         }
+        if any.is::<ChatTextInput>() {
+            return any
+                .downcast_mut::<ChatTextInput>()
+                .is_some_and(|line| line.on_event(ui, node, msg, record));
+        }
         any.downcast_mut::<RichTextEditWin>()
             .is_some_and(|edit| edit.on_event(ui, node, msg, record))
     })
@@ -508,6 +524,18 @@ fn main_command_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> 
         }
         _ => false,
     }
+}
+
+/// `FChatCommandHandler::OnEvent` for [`USER_CHAT`]: the input line opens
+/// while the chat's window is wanted, which it only is outside single
+/// player.
+fn chat_on_event(ui: &mut Ui, events: &RefCell<HudEvents>) -> bool {
+    let chat = Rc::clone(&events.borrow().chat);
+    if !chat.borrow().window_wanted {
+        return false;
+    }
+    crate::chat::text_input::set_open(ui, &chat, true);
+    true
 }
 
 /// `FGfScriptManager::OnEvent` (`gf_script_object.cpp:1640-1660`): only
@@ -656,6 +684,7 @@ pub fn dispatch_serving(
                 crate::hud_camera::on_event(ui, &mut camera, msg, &record)
             }
             Handler::MainCommand => main_command_on_event(ui, events, msg),
+            Handler::Chat => chat_on_event(ui, events),
             Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
             Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
             Handler::SpaceApp => space_app_on_event(ui, msg, &record),
@@ -1270,7 +1299,7 @@ mod tests {
             ]
             .map(|m| (m, Handler::MainCommand))
         );
-        assert_eq!(events.borrow().registry.len(), 19);
+        assert_eq!(events.borrow().registry.len(), 20);
         assert_eq!(MAIN_COMMAND_EVENTS, [0xc5, 0x14, 0x15, 0x17, 0xcb]);
         // A screen registered later is called first for the same event.
         let screen = ui.alloc(None);
