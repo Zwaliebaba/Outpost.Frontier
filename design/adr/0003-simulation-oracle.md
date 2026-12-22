@@ -1,6 +1,6 @@
 # 0003 — Replay and scenario oracle; G2 envelope method
 
-Status: accepted by the owner on 2026-11-17 (P2.0); decision O23; implements decision O20. Revised 2026-11-19: points 9 and 10 replaced by the seed ensemble (owner, 2026-11-19); the 5 % bound on `ram_ship`'s first-contact damage and the outcome bounds of point 10 (median margin 0.44 × IQR) are approved by the owner. Revised 2026-12-22 (owner, relayed by the conductor): `dogfight` runs over 240 seeds with a median margin of 0.22 × IQR, and its kill tick is judged only from 5 kills on each side.
+Status: accepted by the owner on 2026-11-17 (P2.0); decision O23; implements decision O20. Revised 2026-11-19: points 9 and 10 replaced by the seed ensemble (owner, 2026-11-19); the 5 % bound on `ram_ship`'s first-contact damage and the outcome bounds of point 10 (median margin 0.44 × IQR) are approved by the owner. Revised 2026-12-22 (owner, relayed by the conductor): `dogfight` runs over 240 seeds with a median margin of 0.22 × IQR (0.44 for the kill tick), and its kill tick is judged only from 5 kills on each side.
 
 ## Context
 
@@ -171,21 +171,22 @@ the oracle repeat itself across processes and machines).
     - the median margin is max(floor, 0.22 × the oracle's interquartile
       range), half the old one, as four times the seeds halve the standard
       error; the floors and the levels of the two tests stay;
+    - the kill tick keeps 0.44 × the interquartile range, because its sample
+      is the kills and not the seeds (a second decision of the same day);
     - the kill tick is judged only when both sides have at least 5 kills,
       and otherwise reported. The survival count is always judged.
 
     This was proposed after a result, not before it: `rogue: kill_tick` had
     failed with the 60 seeds (#965: 15 kills against the oracle's 13, median
-    +198 ticks against a margin of 147), so the limit was tightened together
-    with the larger number, and the rule of 5 kills came from the same
+    +198 ticks against a margin of 147), so the limit of the other metrics
+    was tightened together with the larger number, and the rule of 5 kills came from the same
     240-seed runs, where the police's one kill on each side failed on `main`
     too. With 240 seeds and #965 every metric is inside: the rogue is killed
     59 times against the oracle's 54, its median kill tick is +62 against a
-    margin of 75, and its median hull −47 against 209 (run 50987530331). The
-    kill tick's sample is the kills, not the seeds, so for the rogue its
-    margin is about 1.3 standard errors, as it was with 60 seeds, and not
-    the 2.5 of the other metrics: it can fail by chance, so read a failure
-    there beside the survival count and the Kolmogorov–Smirnov test.
+    margin of 150, and its median hull −47 against 209 (run 50987530331).
+    With the oracle's 54 kills the kill tick's 0.44 is about 2.5 standard
+    errors, the level of the other metrics; with 60 seeds and 13 kills it
+    was about 1.2.
 
     Why these numbers. Both sides are reproducible (the Rust world on every
     machine; the oracle since points 11 to 13), so a verdict does not

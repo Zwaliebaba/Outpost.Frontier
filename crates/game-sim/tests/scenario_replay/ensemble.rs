@@ -59,6 +59,9 @@ struct Bounds {
     /// proposal used 0.75, the same level at 20 seeds.) `dogfight`'s 240
     /// seeds halve the standard error, and so the factor.
     iqr: f64,
+    /// `kill_tick`'s factor in place of `iqr`: its sample is the kills, not
+    /// the seeds, so more seeds do not make it as sharp.
+    kill_iqr: f64,
     /// The kills both sides need for `kill_tick` to be judged; with fewer
     /// on either side it is reported. The survival count is always judged.
     min_kills: usize,
@@ -68,6 +71,7 @@ struct Bounds {
 const BOUNDS: Bounds = Bounds {
     alpha: 0.01,
     iqr: 0.44,
+    kill_iqr: 0.44,
     min_kills: 0,
 };
 
@@ -75,6 +79,7 @@ const BOUNDS: Bounds = Bounds {
 const DOGFIGHT_BOUNDS: Bounds = Bounds {
     alpha: 0.01,
     iqr: 0.22,
+    kill_iqr: 0.44,
     min_kills: 5,
 };
 
@@ -581,7 +586,12 @@ fn compare_metric(
         );
     }
     let iqr = quantile(&oracle, 0.75) - quantile(&oracle, 0.25);
-    let margin = floor.max(bounds.iqr * iqr);
+    let factor = if metric == "kill_tick" {
+        bounds.kill_iqr
+    } else {
+        bounds.iqr
+    };
+    let margin = floor.max(factor * iqr);
     let dm = quantile(&rust, 0.5) - quantile(&oracle, 0.5);
     let d = ks_statistic(&rust, &oracle);
     let p = ks_p_value(rust.len(), oracle.len(), d);
@@ -931,7 +941,8 @@ fn ensemble_seeds_and_bounds() {
         }
     }
 
-    // Quartiles 0 and 400: a margin of 176, 88 for the dogfight.
+    // Quartiles 0 and 400: a margin of 176; 88 for the dogfight, but for its
+    // kill tick.
     let oracle = vec![-400.0, 0.0, 200.0, 400.0, 800.0];
     let shifted = |by: f64| oracle.iter().map(|v| v + by).collect::<Vec<_>>();
     let outside = |name: &str, metric: &str, by: f64| {
@@ -940,9 +951,11 @@ fn ensemble_seeds_and_bounds() {
     for metric in ["kill_tick", "hull"] {
         assert!(!outside("skirmish", metric, 170.0));
         assert!(outside("skirmish", metric, 180.0));
-        assert!(!outside("dogfight", metric, 80.0));
-        assert!(outside("dogfight", metric, 90.0));
     }
+    assert!(!outside("dogfight", "hull", 80.0));
+    assert!(outside("dogfight", "hull", 90.0));
+    assert!(!outside("dogfight", "kill_tick", 170.0));
+    assert!(outside("dogfight", "kill_tick", 180.0));
 
     // Four kills on one side: reported in the dogfight, judged elsewhere.
     let few = |name: &str, metric: &str| {
