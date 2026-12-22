@@ -638,3 +638,74 @@ fn the_players_missile_spends_a_round_of_its_list() {
         pass(&mut f.world, &objects.clone(), 150);
     }
 }
+
+/// `FClientGuidedGameobj::Slot1c0`: a guided munition's `const_effect` sits
+/// on its `HP_trail_parent` hardpoint, not at the munition's origin. Every
+/// munition of the data with a motor names a hardpoint its mesh has, so the
+/// C++'s other way (the renderer's centroid and bounds) is never taken; the
+/// missile's position is the one the C++'s o1 run recorded for a missile's
+/// drive effect.
+#[test]
+fn a_missiles_trail_sits_on_its_exhaust() {
+    use game_app::space_state::const_effect_frame;
+    use game_sim::data::archetype::equipment::EquipmentKind;
+    use game_sim::object::world::ProjectileSpawn;
+    let Some(mut f) = fixture() else {
+        println!("notice: outdir/ has no data; nothing was launched");
+        return;
+    };
+    let guided: Vec<u32> = f
+        .world
+        .data()
+        .archetypes
+        .equipment
+        .iter()
+        .filter(|(_, e)| matches!(&e.kind, EquipmentKind::Munition(m) if m.motor != 0))
+        .map(|(&id, _)| id)
+        .collect();
+    assert!(guided.len() > 50, "{} guided munitions", guided.len());
+    let mut missile = None;
+    for id in guided {
+        let companion = f.cli.projectile(id).expect("a companion");
+        assert!(!companion.trail_parent.is_empty(), "{id} names a hardpoint");
+        let h = f
+            .world
+            .create_guided(
+                create_id(b"he01"),
+                &ProjectileSpawn {
+                    archetype: id,
+                    owner: 0,
+                    position: Vector::new(3000.0, 0.0, 3000.0),
+                    orientation: Matrix::IDENTITY,
+                    velocity: Vector::ZERO,
+                    target: None,
+                    angular_velocity: Vector::ZERO,
+                },
+            )
+            .expect("it is made");
+        let instance = f.world.get(h).expect("it lives").engine.instance;
+        let (_, hardpoint) = f
+            .world
+            .find_hardpoint_ps(instance, &companion.trail_parent)
+            .expect("its mesh has the hardpoint");
+        assert_eq!(
+            const_effect_frame(&f.world, h, &companion.trail_parent),
+            hardpoint
+        );
+        assert_eq!(
+            const_effect_frame(&f.world, h, b""),
+            neuron_core::math::Transform::IDENTITY,
+            "none named"
+        );
+        if id == create_id(b"missile01_mark01_ammo") {
+            missile = Some(hardpoint.translation);
+        }
+        f.world.destroy(h, 0);
+        f.world.reap();
+    }
+    let at = missile.expect("missile01_mark01_ammo");
+    println!("the missile's exhaust: {at:?}");
+    assert!(at.x.abs() < 1e-6, "{at:?}");
+    assert!((at.y + 0.0062).abs() < 1e-4, "{at:?}");
+    assert!((at.z - 0.504).abs() < 1e-3, "{at:?}");
+}

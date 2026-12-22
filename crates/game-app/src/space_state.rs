@@ -1019,6 +1019,50 @@ pub struct FogClearNote {
     pub clear: [u8; 3],
 }
 
+/// The `Nebula` and `Asteroids` options' applies while in space
+/// (`NebulaApplyGlobalDetail`, `CliAsteroidApplyGlobalDetail`), for each
+/// whose applied value moved, in the options' order: the active camera's
+/// cut raised, then every nebula's clouds and exterior, or every field's
+/// billboards, exclusion cut-off and dynamic asteroids, made again at the
+/// new detail from the client's shared `rand`.
+pub fn apply_field_details<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: Option<&mut World>,
+    fields: &mut crate::environment::entry::EntryFields,
+    asteroids: Option<f32>,
+    nebula: Option<f32>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let moved =
+        |new: Option<f32>, old: f32| new.filter(|v| *v >= 0.0 && v.to_bits() != old.to_bits());
+    let nebula = moved(nebula, fields.nebula_detail);
+    let asteroids = moved(asteroids, fields.asteroid_detail);
+    if nebula.is_none() && asteroids.is_none() {
+        return;
+    }
+    if let Some(camera) = app.cameras.active_camera_mut() {
+        camera.cut = true;
+    }
+    let rand = &mut link.receiver.objects.rand;
+    if let Some(detail) = nebula {
+        fields.nebula_detail = detail;
+        if let Some(nebulae) = app.nebulae.as_mut() {
+            for n in nebulae {
+                n.apply_detail(detail, rand);
+            }
+        } else if let Some(world) = world.as_deref() {
+            // Before the space state's first frame takes them.
+            fields.apply_nebula_detail(detail, &world.data().universe, rand);
+            app.entry_exteriors = entry_exteriors(fields);
+        }
+    }
+    if let Some(detail) = asteroids {
+        fields.apply_asteroid_detail(detail, world, rand);
+    }
+}
+
 /// The exteriors of the nebulae the system entry made (D1724): by zone,
 /// each nebula's placed bolt anchors, `[Exterior]` and base alpha, with its
 /// shape files and its clouds; the space state attaches them to its
@@ -3294,14 +3338,39 @@ pub fn cargo_jettisons<T>(
     }
 }
 
+/// A munition's frame for its `const_effect` (`Slot1c0`), in its own
+/// space. `FClientProjectileGameobj`'s is the identity; a guided one's
+/// (`FClientGuidedGameobj`) is its companion's `HP_trail_parent` hardpoint
+/// (`FindHardpoint_PS`). Without that hardpoint the C++ asks the renderer
+/// for the mesh's centroid and bounds, which is not ported (D1424): the
+/// identity then. Every guided munition of the data names `HPExhaust`,
+/// which its mesh has.
+#[must_use]
+pub fn const_effect_frame(
+    world: &World,
+    munition: game_sim::object::ObjHandle,
+    trail_parent: &[u8],
+) -> neuron_core::math::Transform {
+    let identity = neuron_core::math::Transform::IDENTITY;
+    let Some(o) = world.get(munition) else {
+        return identity;
+    };
+    if o.kind != game_sim::object::ObjectKind::Guided || trail_parent.is_empty() {
+        return identity;
+    }
+    world
+        .find_hardpoint_ps(o.engine.instance, trail_parent)
+        .map_or(identity, |(_, frame)| frame)
+}
+
 /// The munitions the delivery made in single player
 /// ([`ClientReceiver::munitions_created`]), then the trails whose delay
 /// ran out this frame:
 ///
 /// - `FClientProjectileGameobj::Slot170`: the companion's `const_effect`
 ///   (`CliProjConstEffect`), at once when `const_effect_delay` is 0, else
-///   armed; started as a one-shot on the munition at the identity
-///   (`Slot1c0`) into its effect list;
+///   armed; started as a one-shot on the munition at its `Slot1c0` frame
+///   ([`const_effect_frame`]) into its effect list;
 /// - the launcher that let it go (`FindRemoteLauncher`: an owner that is
 ///   set and not the player's ship, with that launcher) fires at the
 ///   message's point (`FireDirect`: its muzzle flash and sound);
@@ -3381,6 +3450,11 @@ pub fn munitions_created<T>(
             .get(h)
             .and_then(|o| o.engine.instance)
             .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+        let trail_parent = world
+            .get(h)
+            .and_then(|o| data.cli.projectile(o.archetype))
+            .map_or(&[][..], |p| &p.trail_parent);
+        let local = const_effect_frame(world, h, trail_parent);
         let host = crate::space_effects::ObjectEffects {
             objects: &link.receiver.objects,
             view: &*world,
@@ -3397,7 +3471,7 @@ pub fn munitions_created<T>(
                 crate::effect_spawn::Placement::Attached {
                     owner: Some(key.watch()),
                     engine_index,
-                    local: neuron_core::math::Transform::IDENTITY,
+                    local,
                 },
                 Some(list),
                 options,
