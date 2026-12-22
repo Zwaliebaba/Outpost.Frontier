@@ -3782,10 +3782,14 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
     assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
 }
 
-/// Where [`mission_user`]'s player is: docked at `he01_01_Base`, or in
-/// space.
+/// Where [`mission_user`]'s player is: docked at `he01_01_Base` or another
+/// base, or in space.
 enum MissionStart {
     Docked,
+    Base {
+        system: &'static str,
+        base: &'static str,
+    },
     Space {
         system: &'static str,
         pos: [i32; 3],
@@ -3809,7 +3813,7 @@ fn mission_user(
     for line in text.split(|&b| b == b'\n') {
         let key = line.split(|&b| b == b'=').next().unwrap_or_default();
         match (key.trim_ascii(), start) {
-            (b"system", MissionStart::Space { system, .. }) => {
+            (b"system", MissionStart::Space { system, .. } | MissionStart::Base { system, .. }) => {
                 out.extend_from_slice(format!("system = {system}").as_bytes());
             }
             (
@@ -3822,6 +3826,9 @@ fn mission_user(
             ) => out.extend_from_slice(
                 format!("pos = {x}, {y}, {z}\nrotate = {a}, {b}, {c}").as_bytes(),
             ),
+            (b"base", MissionStart::Base { base, .. }) => {
+                out.extend_from_slice(format!("base = {base}").as_bytes());
+            }
             _ => out.extend_from_slice(line),
         }
         out.push(b'\n');
@@ -4036,6 +4043,122 @@ quit
     // out of it.
     let ([x, y, z], _) = out.last.expect("the player's ship");
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
+}
+
+/// `Cnd_TetherBroke = juni, Player, 1500, 30, 2500` (Mission 4's
+/// `juni_tether`): not at once, but as the player flies away from Juni for
+/// half a minute.
+#[test]
+fn the_player_leaves_juni_behind_in_mission_4() {
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33445, 0, -27520],
+        rotate: [0, 0, 0],
+    };
+    let triggers = ["key_save_first_navy_attack"];
+    let Some(mission) = fly_mission("m01-tether", (13, 4), &start, &triggers, 300, 2800) else {
+        return;
+    };
+    let tether = fired(&mission, "juni_tether");
+    assert!(tether.is_some(), "{mission:#?}");
+}
+
+/// Loads [`mission_user`]'s save into `base`, runs `clicks` there and gives
+/// the run's mission records; `None` without the game's data.
+fn walk_in_mission(
+    name: &str,
+    mission: (u32, u32),
+    start: &MissionStart,
+    triggers: &[&str],
+    clicks: &str,
+) -> Option<Vec<String>> {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return None;
+    }
+    let made = mission_user(&dir, mission, start, triggers);
+    let script = format!(
+        "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\n\
+         wait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwaitscreen client 3 900\n\
+         wait 300\n{clicks}quit\n"
+    );
+    let out = fly_probe_with(
+        name,
+        &script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Some(out.mission)
+}
+
+/// `Cnd_LocExit` ends Mission 9 (`mission_completed`): the player leaves the
+/// Cityscape, where the save starts, for the bar.
+#[test]
+fn leaving_the_cityscape_completes_mission_9() {
+    let start = MissionStart::Base {
+        system: "or06",
+        base: "or06_01_base",
+    };
+    let clicks = "clickat ButtonControl2\nwait 200\n";
+    let done = "mission_completed";
+    let Some(mission) = walk_in_mission("m01-room", (28, 9), &start, &[done], clicks) else {
+        return;
+    };
+    assert!(fired(&mission, done).is_some(), "{mission:#?}");
+}
+
+/// `Cnd_LocExit` ends Mission 5 (`mission_succeed`) at the equipment
+/// dealer's: not on the way in, but as the player leaves.
+#[test]
+fn leaving_the_equipment_dealer_completes_mission_5() {
+    let start = MissionStart::Base {
+        system: "ve04",
+        base: "ve04_01_Base",
+    };
+    let done = "mission_succeed";
+    let run = |clicks| walk_in_mission("m01-room", (16, 5), &start, &[done], clicks);
+    let Some(inside) = run("clickat ButtonControl4\nwait 200\n") else {
+        return;
+    };
+    assert!(fired(&inside, done).is_none(), "{inside:#?}");
+    let left = run("clickat ButtonControl4\nwait 600\nclickat ButtonControl1\nwait 200\n")
+        .expect("the data");
+    assert!(fired(&left, done).is_some(), "{left:#?}");
+}
+
+/// `Cnd_TLEntered` and `Cnd_TLExited` with the player over a whole lane, in
+/// the form with both rings (Mission 4's `unlock_out_maneuvers_134_to_140`):
+/// the mission locks the maneuvers as the player enters and gives them back
+/// where the lane ends.
+#[test]
+fn a_lane_ridden_to_its_end_unlocks_the_maneuvers_in_mission_4() {
+    // 600 m before `he01_Trade_Lane_Ring_134`, on the lane's line.
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-35034, 0, 29405],
+        rotate: [0, -158, 0],
+    };
+    let triggers = [
+        "lock_out_maneuvers_134_to_140",
+        "unlock_out_maneuvers_134_to_140",
+    ];
+    let script = "wait 60\nselect he01_Trade_Lane_Ring_134\nwait 5\n\
+                  command USER_MANEUVER_DOCK\nwait 1500\n";
+    let gun = "li_gun01_mark01";
+    let Some(mission) = hold_in_mission("m01-lane", (13, 4), &start, &triggers, gun, script) else {
+        return;
+    };
+    let order = triggers.map(|name| fired(&mission, name));
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {mission:#?}"
+    );
 }
 
 /// The runs that hold a mission's ship before the player's ([`hold_a_ship`]).
