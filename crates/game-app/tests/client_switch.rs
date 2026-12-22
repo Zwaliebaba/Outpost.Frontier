@@ -43,12 +43,17 @@ fn world() -> Option<(World, u32)> {
 /// The test world, with single player's hand-over of objects to the client
 /// (O64) on or off.
 fn world_with(client_hand_over: bool) -> Option<(World, u32)> {
+    client_world(true, client_hand_over)
+}
+
+/// The test world, shared with the local server or a remote client's own.
+fn client_world(single_player: bool, client_hand_over: bool) -> Option<(World, u32)> {
     let root = outdir();
     let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
     let mut data = GameData::new();
     data.load(&Host::new(root.join("data")), &config, None);
     let wc = WorldConfig {
-        single_player: true,
+        single_player,
         server_physics: false,
         client_hand_over,
         ..WorldConfig::default()
@@ -57,6 +62,36 @@ fn world_with(client_hand_over: bool) -> Option<(World, u32)> {
     let system = create_id(b"he01");
     world.load_system(system);
     Some((world, system))
+}
+
+/// The frame's end of a landed ship `id`: it is marked done, stays in the
+/// client's records for the draw, and goes in the reap after it.
+fn reap_landed(
+    r: &mut ClientReceiver,
+    world: &mut World,
+    id: u32,
+    landed: &[(game_app::objects::GameobjKey, ObjHandle)],
+) {
+    let mut destruction = game_app::destruction::Destruction::default();
+    for &(key, h) in landed {
+        destruction.landed(key, h, &mut r.objects);
+        assert!(r.objects.is_done(key) && r.objects.get(key).is_some());
+    }
+    let mut rng = neuron_core::rng::CrtRand::default();
+    destruction.reap(&mut game_app::destruction::DestructionCx {
+        world,
+        objects: &mut r.objects,
+        effects: &mut game_app::space_effects::SpaceEffects::default(),
+        db: &Default::default(),
+        fx: &mut game_app::fx_host::no_fx(),
+        options: game_app::effect_spawn::SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        player: None,
+        rng: &mut rng,
+    });
+    assert!(r.objects.find(id, 1).is_none(), "reaped after the draw");
 }
 
 #[test]
@@ -355,7 +390,8 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     let mut frames = 0;
     while r.player.pending_land_base == 0 && frames < 200 {
         world.step(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        let landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        assert!(landed.is_empty(), "the player's ship stays");
         frames += 1;
     }
     assert_eq!(r.player.pending_land_base, base, "after {frames} frames");
@@ -443,7 +479,8 @@ fn a_land_after_the_unload_runs_on_the_handed_over_ship_and_dock() {
     let mut frames = 0;
     while r.player.pending_land_base == 0 && frames < 200 {
         world.step_physics(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        let landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        assert!(landed.is_empty(), "the player's ship stays");
         frames += 1;
     }
     assert_eq!(r.player.pending_land_base, base);
@@ -460,8 +497,19 @@ fn a_land_after_the_unload_runs_on_the_handed_over_ship_and_dock() {
 /// off; the player's request is not touched and no camera is asked for.
 #[test]
 fn another_ships_landing_ends_with_it_reaped() {
+    another_ship_lands(true);
+}
+
+/// The same on a remote server, whose client's world is its own: the landed
+/// ship goes from it with the record.
+#[test]
+fn another_ships_landing_ends_it_in_a_remote_clients_world() {
+    another_ship_lands(false);
+}
+
+fn another_ship_lands(single_player: bool) {
     use game_sim::protocol::to_client::Land;
-    let Some((mut world, system)) = world() else {
+    let Some((mut world, system)) = client_world(single_player, false) else {
         println!("notice: outdir/ has no data; nothing was run");
         return;
     };
@@ -491,7 +539,7 @@ fn another_ships_landing_ends_with_it_reaped() {
     let ship = world.spawn_ship(system, &spawn).expect("the ship");
     let id = world.get(ship).expect("ship").simple.id;
     let dock_id = world.get(dock).expect("dock").simple.id;
-    let mut r = ClientReceiver::new(true);
+    let mut r = ClientReceiver::new(single_player);
     r.objects.physics_active = true;
     for (oid, kind, h) in [
         (id, ClientObjectKind::Ship, ship),
@@ -517,15 +565,15 @@ fn another_ships_landing_ends_with_it_reaped() {
     assert_eq!(r.lands, [(id, false)]);
     assert!(r.docking_camera.is_none(), "no camera for another ship");
     let mut frames = 0;
-    while r.objects.find(id, 1).is_some() && frames < 200 {
+    let mut landed = Vec::new();
+    while landed.is_empty() && frames < 200 {
         world.step(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
         frames += 1;
     }
-    assert!(
-        r.objects.find(id, 1).is_none(),
-        "reaped after {frames} frames"
-    );
+    reap_landed(&mut r, &mut world, id, &landed);
+    let ended = world.get(ship).is_none_or(|o| o.dead);
+    assert_eq!(ended, !single_player, "the server ends a shared ship");
     assert_eq!(r.player.pending_land_base, 0);
     assert!(r.lands.is_empty() && world.land_state(ship).is_none());
 }
@@ -744,15 +792,13 @@ fn a_held_ship_that_lands_is_released_with_its_body() {
     r.deliver(Some(&mut world), 1, ToClient::Server(land.into()));
     assert_eq!(r.lands, [(id, false)]);
     let mut frames = 0;
-    while r.objects.find(id, 1).is_some() && frames < 200 {
+    let mut landed = Vec::new();
+    while landed.is_empty() && frames < 200 {
         world.step(system, 1.0 / 30.0);
-        game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
+        landed = game_app::space_state::update_lands(&mut r, &mut world, 1.0 / 30.0);
         frames += 1;
     }
-    assert!(
-        r.objects.find(id, 1).is_none(),
-        "reaped after {frames} frames"
-    );
+    reap_landed(&mut r, &mut world, id, &landed);
     assert_eq!(world.held_handle(id), None, "no longer held");
     assert!(world.get(held).is_none(), "the world's object went");
 }

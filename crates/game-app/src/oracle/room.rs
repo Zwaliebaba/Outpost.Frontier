@@ -852,6 +852,7 @@ mod tests {
             0,
             &game,
             None,
+            None,
             &mut reports,
         );
         assert_eq!(prop_load_lines(7, &prop).len(), 1);
