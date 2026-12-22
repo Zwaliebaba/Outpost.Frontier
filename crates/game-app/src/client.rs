@@ -6240,6 +6240,30 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
     }
 
+    /// `ClientObjDb_Reap` after the frame's draw.
+    fn after_draw(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let (interface, core) = (&mut cx.interface, &mut cx.core);
+        let (Some(app), Some(link), Some(session)) = (
+            self.app.as_mut(),
+            core.link.as_mut(),
+            core.session.as_deref_mut(),
+        ) else {
+            return;
+        };
+        let options = crate::effect_spawn::SpawnOptions {
+            effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+            particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
+        };
+        interface.with_fx(&mut |fx| {
+            space_state::reap(
+                app,
+                link,
+                session.world(),
+                space_state::WeaponsFrame { options, fx },
+            );
+        });
+    }
+
     /// The controller's effects, walked in the engine's draw phase
     /// (`SpaceEffectsDrawFrame`, P5.6).
     fn scene_effects(&mut self) -> Option<&mut crate::space_effects::SpaceEffects> {
@@ -7214,7 +7238,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
                 link.receiver.objects.rand = rng;
-                let fields = &core.entry_fields;
+                let fields = &mut core.entry_fields;
                 interface.with_fx(&mut |fx| space_state::sweep_dynamic_rocks(app, fields, fx));
             }
             app.scene.record = core.oracle.is_some();
