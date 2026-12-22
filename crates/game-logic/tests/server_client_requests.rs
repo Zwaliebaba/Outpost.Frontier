@@ -28,7 +28,7 @@ use game_sim::protocol::common::{
 use game_sim::protocol::to_client::ServerMessage;
 use game_sim::protocol::to_server::{
     BadlandsObjCollision, Dock, MineAsteroid, MunCollision, ObjCollision, ReqInvincibility,
-    RequestUseItem, SetManeuver,
+    RequestCancel, RequestUseItem, SetManeuver,
 };
 use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::id::create_id;
@@ -921,4 +921,45 @@ fn a_munition_report_whose_shooter_left_the_system_names_no_shooter() {
     let away_id = id(&cx, away);
     deliver_client(&mut cx, 1, report(away_id));
     assert_eq!(munition_hits(&mut cx), [(target_id, 0)]);
+}
+
+/// The last byte of a request's cancel (`REQUEST_CANCEL`): rpclocal's
+/// `DeliverRequestCancel` reads it unsigned (single player), `RemoteClient`
+/// signed. The behaviour's -1 is the value in play (o1d f2899).
+#[test]
+fn a_cancels_byte_is_unsigned_in_single_player_only() {
+    for (single_player, expected) in [(true, 0xff), (false, 0xffff_ffff_u32)] {
+        let sink = Shared::default();
+        let Some((mut world, mut logic)) = setup("a cancel's byte", single_player, &sink) else {
+            return;
+        };
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        let ship = scene(&mut cx).ship;
+        let ship_id = id(&cx, ship);
+        game_logic::affect_trace::start(cx.logic);
+        let files = game_logic::login::ServerFiles {
+            exe_dir: outdir(),
+            data_dir: outdir().join("data"),
+            initial_world: Vec::new(),
+            accounts: neuron_server::account::AccountsRoot::new(&outdir(), !single_player),
+        };
+        let cancel = RequestCancel {
+            event_type: 1,
+            arg1: ship_id,
+            arg2: ship_id,
+            field_0c: 0xff,
+        };
+        let message = ToServer::Client(ClientMessage::RequestCancel(cancel));
+        assert!(game_logic::session::route(&mut cx, &files, 1, &message));
+        let notes = game_logic::affect_trace::take(cx.logic);
+        let bits: Vec<u32> = notes
+            .iter()
+            .flat_map(|n| n.values.iter().flatten())
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(bits, [ship_id, expected], "single player {single_player}");
+    }
 }

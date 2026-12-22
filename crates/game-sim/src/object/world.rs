@@ -428,6 +428,9 @@ pub struct World {
     release_queue: Vec<ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
+    /// The destroyed objects whose death the client has begun
+    /// ([`World::client_takes`]).
+    client_taken: std::collections::BTreeSet<ObjHandle>,
     /// The systems the server unloaded while it handed objects of theirs
     /// over ([`World::unload_system`]): their physics world stays until
     /// the client lets go of the last one ([`World::release_held`]).
@@ -572,6 +575,7 @@ impl World {
             handed_over: Vec::new(),
             release_queue: Vec::new(),
             held: BTreeMap::new(),
+            client_taken: std::collections::BTreeSet::new(),
             held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -871,21 +875,26 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
-    /// The players' notices of the AI wrappers' changes
-    /// (`ServerRequest::Changed`) not handed to the server yet, oldest
-    /// first; the world forgets them and keeps every other request in its
-    /// order. The server tells a change a call of its own made outside a
-    /// behaviour tick at once, as the C++ wrappers notify inside the call.
-    pub fn take_changed_requests(&mut self) -> Vec<(ObjHandle, AiChange)> {
-        let mut changed = Vec::new();
-        self.server_requests.retain(|r| match r {
-            ServerRequest::Changed { ship, change } => {
-                changed.push((*ship, *change));
-                false
-            }
-            _ => true,
-        });
-        changed
+    /// The requests that the server serves as soon as a call of its own on
+    /// a behaviour manager ends, outside a behaviour tick, as the C++
+    /// wrappers run inside the call: the players' notices of the changes
+    /// (`ServerRequest::Changed`) and the request cancels (`slot_60`) of
+    /// ships no player owns. Oldest first; the world forgets them and keeps
+    /// every other request in its order. A player's ship cancels through
+    /// its client, so its cancel keeps the server's next tick.
+    pub fn take_call_requests(&mut self) -> Vec<ServerRequest> {
+        let objects = &self.objects;
+        let (now, kept) = std::mem::take(&mut self.server_requests)
+            .into_iter()
+            .partition(|r| match r {
+                ServerRequest::Changed { .. } => true,
+                ServerRequest::Cancel { ship, .. } => objects
+                    .get(*ship)
+                    .is_some_and(|o| o.simple.owner_player == 0),
+                _ => false,
+            });
+        self.server_requests = kept;
+        now
     }
 
     /// The lane stops of ships no player owns (a `LaneAction`'s end on an
@@ -1112,6 +1121,24 @@ impl World {
         self.held.get(&id).copied()
     }
 
+    /// The client begins the death of an object the server destroyed:
+    /// `SendServerDestroyObject` gives it to the local player
+    /// (`SetOwnerPlayer`), so the client's frame updates a dying ship as
+    /// one of the player's own (`FClientShipGameobj::update`) until the
+    /// client lets go of it.
+    pub fn client_takes(&mut self, h: ObjHandle) {
+        if self.objects.get(h).is_some_and(|o| o.dead) {
+            self.client_taken.insert(h);
+        }
+    }
+
+    /// Whether the client has begun the death of the held object `h`
+    /// ([`World::client_takes`]).
+    #[must_use]
+    pub fn client_took(&self, h: ObjHandle) -> bool {
+        self.client_taken.contains(&h) && self.held.values().any(|&held| held == h)
+    }
+
     /// The client lets go of a held object: it is freed as the reap frees
     /// any other (its body, its instance tree). False for a handle not
     /// held.
@@ -1139,9 +1166,12 @@ impl World {
     /// and an unloaded system's physics world goes with the last.
     pub fn release_all_held(&mut self) {
         let held: Vec<ObjHandle> = self.held.values().copied().collect();
-        for h in held {
+        for &h in &held {
             self.release_held(h);
         }
+        // A release the frame's delivery queued for one of them
+        // ([`World::release_held_after_physics`]) has nothing left to free.
+        self.release_queue.retain(|h| !held.contains(h));
     }
 
     /// `PhySys::Shutdown` of a system the server unloaded while objects of
@@ -1203,10 +1233,11 @@ impl World {
     }
 
     /// The reap's hand-over (O64): the object leaves the server as
-    /// [`World::remove_now`] takes it out (its id, controllers, phantom,
-    /// ambient, lists and behaviour manager), but its body and instance tree
-    /// stay, and it goes back into the arena under a new handle, so every
-    /// handle the server kept reads as gone. Its instances and bodies are
+    /// [`World::remove_now`] takes it out (its id, phantom, ambient, lists
+    /// and behaviour manager, and its controllers unless it is a destroyed
+    /// ship no player owns), but its body and instance tree stay, and it
+    /// goes back into the arena under a new handle, so every handle the
+    /// server kept reads as gone. Its instances, bodies and controllers are
     /// pointed at the new handle.
     fn hand_over_now(&mut self, h: ObjHandle) {
         let Some(mut obj) = self.objects.remove(h) else {
@@ -1218,11 +1249,20 @@ impl World {
             self.ids.remove(&id);
         }
         let system = obj.physical.system;
-        for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
-            if let Some(world) = self.physics.world_mut(system) {
-                world.unregister_controller(handle);
+        // A destroyed ship's controllers stay: nothing in the reference's
+        // destroy disables them before `~CEqObj`, so its engine pushes on
+        // until the client's death destroys the equipment. A player's ship
+        // loses them here: its death is not ported (D1426), so nothing
+        // would ever stop its engine.
+        let keeps_controllers =
+            obj.dead && obj.kind == super::ObjectKind::Ship && obj.simple.owner_player == 0;
+        if !keeps_controllers {
+            for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
+                if let Some(world) = self.physics.world_mut(system) {
+                    world.unregister_controller(handle);
+                }
+                self.controllers.remove(&key);
             }
-            self.controllers.remove(&key);
         }
         let phantom = match &mut obj.data {
             super::KindData::Guided(g) => g.phantom.take(),
@@ -1243,6 +1283,14 @@ impl World {
         let body = obj.physical.body;
         let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
         let new = self.objects.insert(obj);
+        for (owner, _) in self.controllers.values_mut() {
+            if *owner == h {
+                *owner = new;
+            }
+        }
+        if self.client_taken.remove(&h) {
+            self.client_taken.insert(new);
+        }
         for owner in self.instances.values_mut() {
             if *owner == h {
                 *owner = new;
@@ -1306,6 +1354,7 @@ impl World {
             &format!("remove_now body={}", obj.physical.body.is_some()),
             obj.simple.id,
         );
+        self.client_taken.remove(&h);
         if self.ids.get(&obj.simple.id) == Some(&h) {
             self.ids.remove(&obj.simple.id);
         }

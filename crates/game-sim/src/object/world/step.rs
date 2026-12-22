@@ -945,6 +945,12 @@ impl World {
             return;
         };
         if obj.dead {
+            // A dying ship the client has taken (`client_takes`) updates
+            // until it is let go of. Its behaviour manager went with the
+            // server's destroy (`CEqObj::disconnect`).
+            if obj.kind == crate::object::ObjectKind::Ship && self.client_took(h) {
+                self.update_ship(h, dt, flags | update_flags::NO_BEHAVIOR, hooks);
+            }
             return;
         }
         match obj.kind {

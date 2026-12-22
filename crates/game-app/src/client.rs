@@ -5228,7 +5228,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             // and the gameflow's time hold are gameflow globals that
             // `EnterGameflowBase` sets again.
             let _ = with_location_host(cx, |controller, server, host| {
-                crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
+                crate::base::gameflow::tick_room_scene(
+                    remainder, controller, dt, false, server, host,
+                )
             });
             // `TickMaterialAnimationPlayback` with the uncapped time
             // (`menu_enter_state.cpp:909`).
@@ -6001,14 +6003,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(session) = cx.core.session.as_deref_mut() {
             session.world().release_all_held();
         }
-        // The asteroid fields (their merged cube meshes released) and the
+        // The asteroid fields (their cube and dynamic rock meshes released) and the
         // sound and voice preloads go with the system (`StarSysLeave`).
         let meshes: Vec<_> = cx
             .core
             .entry_fields
             .fields
             .iter()
-            .filter_map(|f| f.cube_mesh.flatten())
+            .flat_map(|f| {
+                f.cube_mesh
+                    .flatten()
+                    .into_iter()
+                    .chain(f.dynamic.iter().filter_map(|m| m.mesh.flatten()))
+            })
             .collect();
         if !meshes.is_empty() {
             cx.interface.with_scene(&mut |models| {
@@ -6611,7 +6618,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
-                    space_state::field_cubes(app, fields, models, lighting, now);
+                    space_state::field_cubes(app, fields, world, models, lighting, now);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });

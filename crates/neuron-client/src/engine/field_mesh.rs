@@ -115,6 +115,10 @@ pub struct FieldCubes {
     /// The lights, ambient and fog of the field's ambient pass
     /// (`CliAsteroidAmbientPass`); `None` keeps the device's.
     pub lighting: Option<ModelLighting>,
+    /// A dynamic asteroid manager's rocks (`CliDynamicAsteroidDraw`)
+    /// rather than the field's cubes: no cull table, the opaque table
+    /// with `ALPHAREF` 5 first, depth writes left alone, never fading.
+    pub dynamic: bool,
 }
 
 /// Turns and moves one rock's vertices in place (`TransformMatrix` of the
@@ -182,6 +186,10 @@ pub(super) fn upload_states(fading: bool) -> StateTable {
         (RS_OPAQUE, 0x7f)
     }
 }
+
+/// `CliDynamicAsteroidDraw`'s first tables: the opaque table, then
+/// `ALPHAREF` 5.
+pub(super) const DYNAMIC_STATES: StateTable = (RS_OPAQUE, 5);
 
 /// The material block (`D3DMATERIAL8`, 17 words): diffuse and ambient with
 /// the cube's alpha in the diffuse (the ambient's alpha 0, or the diffuse's
