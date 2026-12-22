@@ -1978,6 +1978,7 @@ fn run_client_script(
             },
             &mut Viewer,
         );
+        states.after_draw_current(&mut cx);
         drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
             frame: cx.core.frame,

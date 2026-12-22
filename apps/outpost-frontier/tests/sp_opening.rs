@@ -357,6 +357,7 @@ fn the_opening_reaches_the_first_base_on_the_cpp_clients_frames() {
     let mut frame = FrameState::default();
     while !cx.core.quit_posted && cx.core.frame < LAST_FRAME {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        states.after_draw_current(&mut cx);
     }
     let _ = fs::remove_dir_all(&user);
     let lines = cx

@@ -355,6 +355,7 @@ fn drive_with(
         };
         let camera = scene_camera.is_some();
         let packets = cx.interface.device().backend.draws[before..].to_vec();
+        states.after_draw_current(&mut cx);
         if judge(
             &mut cx,
             Drawn {
