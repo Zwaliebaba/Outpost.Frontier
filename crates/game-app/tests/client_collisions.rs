@@ -14,6 +14,9 @@
 //!   each report the other (`SPObjCollision`: the reporter as the source,
 //!   the other as the target, the collision damage of their relative
 //!   speed).
+//! - `a_fields_rock_shows_what_hits_it_once_its_cube_is_told` and
+//!   `a_fields_mine_goes_off_and_stays`: the asteroid fields' rocks
+//!   ([`game_app::environment::field_rocks`], PT97).
 //!
 //! Without the data it prints a notice.
 
@@ -281,6 +284,7 @@ fn a_collision_tells_both_ships_where_it_struck() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     let mut slots = HitEffects::default();
     for c in &hits.collisions {
@@ -312,6 +316,7 @@ fn a_collision_tells_both_ships_where_it_struck() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     for c in &hits.collisions {
         let hull = game_app::hit_effects::CollisionHit {
@@ -414,6 +419,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
             player: player.then_some(target),
             surface_hits: surface,
             splash_hits: splash,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         HitEffects::default().slot_1a4(hit, &mut cx);
         let visuals: Vec<Vec<u8>> = effects
@@ -469,6 +475,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
             player: None,
             surface_hits: true,
             splash_hits: false,
+            rock_effects: &mut std::collections::BTreeMap::new(),
         };
         voices.slot_1a4(h, &mut cx);
         let taken = voices.take_ship_hits(target);
@@ -533,6 +540,7 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
     HitEffects::default().slot_1a4(&shield_hit, &mut cx);
     let visuals: Vec<Vec<u8>> = effects
@@ -562,67 +570,154 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     );
 }
 
-/// A munition's hit on a field's rock, which has no client record (the
-/// reference's `MedAsteroid` gameobjs are not ported, D1423): the hit
-/// makes `FClientGameobj::Slot1a4`'s picks (the rock's surface record and
-/// the munition's splash) and shows nothing.
+/// What a field's rocks need of the data beside the world: the effect
+/// archetypes and the client's companions.
+fn effect_data(
+    world: &World,
+) -> (
+    game_app::effect_arch::EffectArchDb,
+    game_app::cli_arch::CliArchDb,
+) {
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config");
+    let source = Host::new(root.join("data"));
+    let mut strings = world.data().strings.clone();
+    (
+        game_app::effect_arch::EffectArchDb::from_config(&source, &config, &|_| true, &mut strings),
+        game_app::cli_arch::CliArchDb::from_config(&source, &config),
+    )
+}
+
+/// The zones of the system's fields that have cube events.
+fn changed_zones(world: &World, system: u32) -> Vec<u32> {
+    world
+        .asteroid_fields(system)
+        .iter()
+        .filter_map(|f| f.field.zone)
+        .filter(|&z| !world.asteroid_field_changes(system, z).is_empty())
+        .collect()
+}
+
+/// PT97: a field's rock is a client object from its cube's event on
+/// (`FCliAsteroidCube::ApplyEvent`). Before it the collision pass drops
+/// the rock's contacts (`ResolveCollisionSide`): a bullet flies on and
+/// reports nothing. With it a bullet ends on the rock and reports it, the
+/// rock shows the munition's splash. A cube that went far ends its records.
 #[test]
-fn a_hit_on_a_fields_rock_makes_its_picks() {
-    use game_app::cli_arch::CliArchDb;
-    use game_app::effect_arch::EffectArchDb;
+fn a_fields_rock_shows_what_hits_it_once_its_cube_is_told() {
     use game_app::effect_spawn::SpawnOptions;
+    use game_app::environment::field_rocks::FieldRocks;
     use game_app::hit_effects::{HitCx, HitEffects};
     use game_app::space_effects::SpaceEffects;
+    use game_app::space_frame::FrameHits;
     use game_sim::object::ObjectKind;
     let Some((mut world, _)) = world() else {
         println!("notice: outdir/ has no data; nothing was run");
         return;
     };
-    let root = outdir();
-    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini").expect("config");
-    let source = Host::new(root.join("data"));
-    let mut strings = world.data().strings.clone();
-    let db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
-    let cli = CliArchDb::from_config(&source, &config);
+    let (db, cli) = effect_data(&world);
     // `ram_asteroid`'s start, in Keswick's ice field (ve03).
     let system = create_id(b"ve03");
     world.load_system(system);
     world.load_asteroid_fields(system);
     let pos = Vector::new(53637.0, 0.0, -25391.0);
-    let _ = ship(&mut world, system, pos);
+    let observer = ship(&mut world, system, pos);
     world.step(system, 1.0 / 30.0);
-    let rock = world
-        .objects_in(system)
-        .into_iter()
-        .find(|&h| {
-            world
-                .get(h)
-                .is_some_and(|o| o.kind == ObjectKind::Asteroid && !o.dead)
-        })
-        .expect("a rock of the field");
-    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
-    let splashes = cli
-        .projectile(munition)
-        .and_then(|c| c.hit_effects.clone())
-        .unwrap_or_default();
-    assert!(
-        splashes.iter().any(|&id| db.find(id).is_some()),
-        "the munition has a live splash"
-    );
-    let hit = MunitionHit {
-        target: rock,
-        target_sub: 1,
-        munition,
-        owner: 0,
-        beam: false,
-        point: pos,
-        normal: Vector::new(0.0, 1.0, 0.0),
-        velocity: Vector::new(0.0, 0.0, -600.0),
+    let zones = changed_zones(&world, system);
+    let [zone] = zones.as_slice() else {
+        panic!("one field about the ship: {zones:?}");
     };
-    let objects = ClientObjects::default();
+    let events = world.asteroid_field_changes(system, *zone);
+    let rock = world
+        .find_field_rock(events[0].object_id)
+        .expect("a rock of the field");
+    let (at, radius) = {
+        let o = world.get(rock).expect("the rock");
+        (o.engine.position, world.physical_radius_r(rock).0)
+    };
+
+    // A bullet into the rock, once before its record and once after.
+    let munition = create_id(b"veilborn_torpedo01_rtc_ammo");
+    let shoot = |world: &mut World, objects: &ClientObjects| {
+        let bullet = world
+            .create_bullet(
+                system,
+                &ProjectileSpawn {
+                    archetype: munition,
+                    owner: 77,
+                    position: Vector::new(at.x, at.y, at.z + radius + 30.0),
+                    orientation: Matrix::IDENTITY,
+                    velocity: Vector::new(0.0, 0.0, -600.0),
+                    target: None,
+                    angular_velocity: Vector::ZERO,
+                },
+            )
+            .expect("the bullet");
+        let mut hits = FrameHits::default();
+        let mut reports = Vec::new();
+        for _ in 0..12 {
+            reports.extend(simulate(
+                world,
+                objects,
+                system,
+                PLAYER,
+                1.0 / 30.0,
+                &mut hits,
+            ));
+            if !reports.is_empty() {
+                break;
+            }
+        }
+        let alive = matches!(
+            world.get(bullet).map(|o| &o.data),
+            Some(KindData::Beam(b)) if b.projectile.is_alive()
+        );
+        world.destroy(bullet, 0);
+        (reports, hits, alive)
+    };
+    let mut objects = ClientObjects::default();
+    let (reports, hits, alive) = shoot(&mut world, &objects);
+    assert!(reports.is_empty() && hits.order.is_empty(), "{reports:?}");
+    assert!(alive, "the bullet flies on");
+
+    let mut rocks = FieldRocks::default();
+    let mut gone = Vec::new();
+    rocks.apply(&events, &world, &mut objects, &mut gone);
+    let count = rocks.keys().count();
+    assert!(gone.is_empty() && count > 0);
+    assert_eq!(
+        objects
+            .bucket(game_app::objects::ClientObjectKind::Asteroid)
+            .count(),
+        count
+    );
+    let (_, record) = objects
+        .find_by_handle(ObjectKind::Asteroid, rock)
+        .expect("the rock's record");
+    assert_eq!(record.id, events[0].object_id);
+    assert!(
+        objects.find(record.id, 0).is_none() && objects.find(record.id, 8).is_some(),
+        "bucket 8 only"
+    );
+    // The same events again (a frame without a server's step) add none.
+    rocks.apply(&events, &world, &mut objects, &mut gone);
+    assert_eq!((rocks.keys().count(), objects.len()), (count, count));
+
+    let (reports, hits, alive) = shoot(&mut world, &objects);
+    let [ToServer::Client(ClientMessage::MunCollision(report))] = reports.as_slice() else {
+        panic!("one munition report: {reports:?}");
+    };
+    assert_eq!(report.object_id, events[0].object_id);
+    assert!(!alive, "the bullet ends on it");
+    let [hit] = hits.munitions.as_slice() else {
+        panic!("one munition hit: {hits:?}");
+    };
+    assert_eq!(hit.target, rock);
+
     let mut effects = SpaceEffects::default();
     let mut fx = game_app::fx_host::no_fx();
     let mut rng = neuron_core::rng::CrtRand::default();
+    let mut shown = HitEffects::default();
     let mut cx = HitCx {
         world: &world,
         objects: &objects,
@@ -638,9 +733,228 @@ fn a_hit_on_a_fields_rock_makes_its_picks() {
         player: None,
         surface_hits: true,
         splash_hits: false,
+        rock_effects: &mut std::collections::BTreeMap::new(),
     };
-    HitEffects::default().slot_1a4(&hit, &mut cx);
-    assert_eq!(effects.live(), 0, "nothing shows");
-    let first = neuron_core::rng::CrtRand::default().rand();
-    assert_ne!(rng.rand(), first, "the splash pick drew");
+    shown.slot_1a4(hit, &mut cx);
+    assert!(cx.effects.live() > 0, "the splash shows");
+    // The ship's collision: the rock's own surface record, which no shipped
+    // asteroid has, so nothing shows and nothing is drawn; and no explosion
+    // (the shipped fields' rocks do not kill on contact).
+    let live = cx.effects.live();
+    assert!(
+        world
+            .data()
+            .archetypes
+            .asteroids
+            .values()
+            .all(|a| a.root.surface_hit_effects.is_empty())
+    );
+    let mut before = cx.rng.clone();
+    shown.slot_1a0(
+        &game_app::hit_effects::CollisionHit {
+            target: rock,
+            target_sub: 1,
+            other: observer,
+            point: hit.point,
+            normal: hit.normal,
+        },
+        &mut cx,
+    );
+    assert_eq!(cx.effects.live(), live);
+    assert_eq!(cx.rng.rand(), before.rand());
+    assert!(shown.rock_bursts.is_empty());
+
+    // The ship leaves the field: the cubes go far, their records end.
+    if let Some(o) = world.get_mut(observer) {
+        o.engine.position = Vector::new(-50_000.0, 40_000.0, 50_000.0);
+    }
+    for _ in 0..600 {
+        world.step(system, 1.0 / 30.0);
+        let events = world.asteroid_field_changes(system, *zone);
+        rocks.apply(&events, &world, &mut objects, &mut gone);
+        if gone.len() == count {
+            break;
+        }
+    }
+    assert_eq!(gone.len(), count, "every rock's record ends");
+    assert_eq!(rocks.keys().count(), 0);
+}
+
+/// PT97: a shot at a dynamic asteroid shows the munition's splash where it
+/// hit, in the rock's own effect list, and draws `rand()` once for its
+/// pick (`FClientGameobj::Slot1a4`; no shipped one has surface effects).
+#[test]
+fn a_shot_dynamic_rock_takes_the_splash() {
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::hit_effects::{HitCx, HitEffects, MunitionHit};
+    use game_app::space_effects::SpaceEffects;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let (db, cli) = effect_data(&world);
+    let archetypes = &world.data().archetypes;
+    assert!(
+        archetypes
+            .dynamic_asteroids
+            .values()
+            .all(|a| a.surface_hit_effects.is_empty())
+    );
+    let rock = world
+        .spawn_dynamic_asteroid(system, create_id(b"DAsteroid_badlands_small1"))
+        .expect("the rock");
+    let at = Vector::new(1000.0, 200.0, -3000.0);
+    world.beam_object(rock, at, neuron_core::math::Matrix::IDENTITY);
+    let point = Vector::new(1002.0, 200.0, -3000.0);
+    let hit = MunitionHit {
+        target: rock,
+        target_sub: 1,
+        munition: create_id(b"veilborn_torpedo01_rtc_ammo"),
+        owner: 1,
+        beam: true,
+        point,
+        normal: Vector::new(1.0, 0.0, 0.0),
+        velocity: Vector::new(-600.0, 0.0, 0.0),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut expected = rng.clone();
+    let mut lists = std::collections::BTreeMap::new();
+    HitEffects::default().slot_1a4(
+        &hit,
+        &mut HitCx {
+            world: &world,
+            objects: &ClientObjects::default(),
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx: &mut fx,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            rng: &mut rng,
+            player: None,
+            surface_hits: true,
+            splash_hits: false,
+            rock_effects: &mut lists,
+        },
+    );
+    let (list, _) = lists.get(&rock).expect("the rock's list");
+    let [node] = list.nodes.as_slice() else {
+        panic!("one splash: {list:?}");
+    };
+    let splash = node
+        .particle
+        .and_then(|id| effects.particles.get(id))
+        .expect("its particle");
+    assert_eq!(splash.base.instance, -1, "in the world");
+    assert_eq!(splash.base.local.translation, point);
+    let _ = expected.rand();
+    assert_eq!(rng.rand(), expected.rand(), "one draw");
+}
+
+/// PT97: a mine of a field that goes off (`SendServerExplodeAsteroidMine`)
+/// explodes on the client at its place plus the offset, once while its
+/// explosion runs, and stays.
+#[test]
+fn a_fields_mine_goes_off_and_stays() {
+    use game_app::destruction::{Destruction, DestructionCx};
+    use game_app::effect_spawn::SpawnOptions;
+    use game_app::environment::field_rocks::FieldRocks;
+    use game_app::space_effects::SpaceEffects;
+    let Some((mut world, _)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let (db, _) = effect_data(&world);
+    // The Newgate minefield.
+    let system = create_id(b"ve02");
+    world.load_system(system);
+    world.load_asteroid_fields(system);
+    let mines =
+        |f: &game_sim::object::field::FieldRuntime| f.field.arch_list.iter().any(|a| a.mine);
+    let zone = world
+        .asteroid_fields(system)
+        .iter()
+        .find(|f| mines(f))
+        .and_then(|f| f.field.zone)
+        .expect("a field with mines");
+    let (centre, size) = {
+        let z = &world.data().universe.zones[&zone];
+        (z.pos, z.size.x)
+    };
+    // A ship along the field's x axis until a cube of mines fills by it.
+    let observer = ship(&mut world, system, centre);
+    let mut events = Vec::new();
+    for i in 0..20u8 {
+        if let Some(o) = world.get_mut(observer) {
+            let x = f64::from(centre.x) + f64::from(size) * f64::from(i) / 20.0;
+            o.engine.position = Vector::new(x as f32, centre.y, centre.z);
+        }
+        world.step(system, 1.0 / 30.0);
+        events = world.asteroid_field_changes(system, zone);
+        events.retain(|e| e.cube_active);
+        if events.iter().any(|e| e.mine) {
+            break;
+        }
+    }
+    let mut objects = ClientObjects::default();
+    let mut rocks = FieldRocks::default();
+    let mut gone = Vec::new();
+    rocks.apply(&events, &world, &mut objects, &mut gone);
+    let mine = events
+        .iter()
+        .find(|e| e.mine)
+        .expect("a mine about the ship");
+    let (key, _) = objects.find(mine.object_id, 8).expect("the mine's record");
+    let at = objects
+        .get(key)
+        .and_then(|o| world.get(o.handle?))
+        .expect("the mine")
+        .engine
+        .position;
+
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut destruction = Destruction::default();
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: Some(observer),
+                rng: &mut rng,
+            }
+        };
+    }
+    let offset = Vector::new(0.0, 5.0, 0.0);
+    destruction.explode_mine(key, offset, &mut cx!());
+    let [running] = destruction.explosions.as_slice() else {
+        panic!("one explosion: {:?}", destruction.explosions);
+    };
+    assert_eq!(running.action.position, Vector::new(at.x, at.y + 5.0, at.z));
+    assert!(effects.live() > 0, "it shows");
+    // While it runs a second one is dropped.
+    destruction.explode_mine(key, offset, &mut cx!());
+    assert_eq!(destruction.explosions.len(), 1);
+    destruction.update(1.0 / 30.0, &mut cx!());
+    assert!(destruction.explosions.is_empty(), "a lifetime of 0");
+    assert!(objects.get(key).is_some(), "the mine stays");
+    // Its record's end drops a running one.
+    destruction.explode_mine(key, offset, &mut cx!());
+    assert_eq!(destruction.explosions.len(), 1);
+    destruction.vanish(key, &mut objects);
+    assert!(objects.is_done(key), "marked, and there until the reap");
+    destruction.reap(&mut cx!());
+    assert!(destruction.explosions.is_empty() && objects.get(key).is_none());
 }

@@ -390,6 +390,10 @@ pub struct World {
     ids: BTreeMap<u32, ObjHandle>,
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
+    /// The ships whose lane ended in the physics step and whose
+    /// `LaneAction::stop` has its `set_throttle(1)` left
+    /// ([`World::throttle_after_lanes`]).
+    lanes_stopped: Vec<ObjHandle>,
     /// While the client destroys groups ([`World::client_destroy_groups`]):
     /// the groups whose parts go in place, as `notify(8)` reports them.
     pub(crate) in_place_sink: Option<Vec<combat::InPlaceDetach>>,
@@ -574,6 +578,7 @@ impl World {
             ids: BTreeMap::new(),
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
+            lanes_stopped: Vec::new(),
             in_place_sink: None,
             scene,
             beam_arch,

@@ -125,6 +125,45 @@ impl PhysicsSystems {
         self.accumulator
     }
 
+    /// [`PhysicsSystems::update`] in single-player stepping up to the first
+    /// controller that pauses the step ([`PhysicsWorld::start_step`]); true
+    /// when one did, for [`PhysicsSystems::resume_update`].
+    pub fn start_update(
+        &mut self,
+        system_id: u32,
+        dt: f32,
+        host: &mut dyn ControllerHost,
+        sync: &mut dyn FnMut(&PhysicsWorld),
+    ) -> bool {
+        let Some((world, _)) = self.systems.get_mut(&system_id) else {
+            return false;
+        };
+        world.clear_collisions();
+        let paused = world.start_step(single_player_step(dt), host, &mut self.random);
+        if !paused {
+            sync(world);
+        }
+        paused
+    }
+
+    /// Goes on with a paused update; true when it paused again. A system
+    /// that went in the pause has nothing left to do.
+    pub fn resume_update(
+        &mut self,
+        system_id: u32,
+        host: &mut dyn ControllerHost,
+        sync: &mut dyn FnMut(&PhysicsWorld),
+    ) -> bool {
+        let Some((world, _)) = self.systems.get_mut(&system_id) else {
+            return false;
+        };
+        let paused = world.resume_step(host, &mut self.random);
+        if !paused {
+            sync(world);
+        }
+        paused
+    }
+
     /// `PhySys::Update` / `PhysicalSystem::Update`: clear the system's
     /// collisions, step it in `mode`, and call `sync` where the reference
     /// copies the moving bodies into their objects (after every
@@ -143,12 +182,7 @@ impl PhysicsSystems {
         world.clear_collisions();
         match mode {
             StepMode::SinglePlayer => {
-                let step = if f64::from(dt) > 0.0999 {
-                    0.0999f64 as f32
-                } else {
-                    dt
-                };
-                world.simulate_dtime(step, host, &mut self.random);
+                world.simulate_dtime(single_player_step(dt), host, &mut self.random);
             }
             StepMode::Multiplayer => {
                 self.accumulator += f64::from(dt);
@@ -166,6 +200,15 @@ impl PhysicsSystems {
             }
         }
         sync(world);
+    }
+}
+
+/// A single-player frame's step: at most 0.0999 s.
+fn single_player_step(dt: f32) -> f32 {
+    if f64::from(dt) > 0.0999 {
+        0.0999f64 as f32
+    } else {
+        dt
     }
 }
 

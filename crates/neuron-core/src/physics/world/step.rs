@@ -66,22 +66,78 @@ struct Impact {
     part_b: u32,
 }
 
+/// Where a PSI is between two of its controllers: the simulation units it
+/// runs, the one it is in and what its end needs of those it ran.
+#[derive(Clone, Debug)]
+pub(super) struct PsiProgress {
+    units: Vec<super::Index>,
+    next: usize,
+    unit: Option<UnitProgress>,
+    simulated: Vec<super::Index>,
+    trace: Option<Vec<(u64, bool)>>,
+    trace_cores: bool,
+    cores_trace: Vec<super::UnitCore>,
+}
+
+/// A unit of a PSI under way: its controllers still to run, the next one
+/// last.
+#[derive(Clone, Debug)]
+struct UnitProgress {
+    index: super::Index,
+    before: Option<crate::physics::replay::CoreRecord>,
+    motion_check: bool,
+    controllers: Vec<ControllerKind>,
+}
+
 impl PhysicsWorld {
     /// `IVP_Environment_SimulateDTime`: one PSI of the clamped step, then
     /// the contacts and phantoms of that PSI. The collision list holds the
     /// events of this step only when the caller clears it first
     /// ([`PhysicsWorld::clear_collisions`]), as `PhysicalSystem::Update` does.
+    /// A controller's pause is passed over.
     pub fn simulate_dtime(
         &mut self,
         delta_time: f32,
         host: &mut dyn ControllerHost,
         random: &mut IvpRandom,
     ) {
+        let mut paused = self.start_step(delta_time, host, random);
+        while paused {
+            paused = self.resume_step(host, random);
+        }
+    }
+
+    /// [`PhysicsWorld::simulate_dtime`] up to the first controller that
+    /// pauses it ([`ControllerContext::pause_step`]). True when it paused:
+    /// the game acts, then [`PhysicsWorld::resume_step`] goes on with the
+    /// next controller. The units and each unit's controllers are those the
+    /// PSI began with.
+    pub fn start_step(
+        &mut self,
+        delta_time: f32,
+        host: &mut dyn ControllerHost,
+        random: &mut IvpRandom,
+    ) -> bool {
         self.seed_fresh_phantom_overlaps();
-        let mut clock = self.clock;
-        clock.simulate_dtime(delta_time, |c| self.simulate_psi(c, host, random));
-        self.clock = clock;
+        self.clock.begin_dtime(delta_time);
+        self.psi = Some(self.begin_psi());
+        self.resume_step(host, random)
+    }
+
+    /// Goes on with a paused step ([`PhysicsWorld::start_step`]); true when
+    /// another controller pauses it. Nothing without one.
+    pub fn resume_step(&mut self, host: &mut dyn ControllerHost, random: &mut IvpRandom) -> bool {
+        let Some(mut psi) = self.psi.take() else {
+            return false;
+        };
+        if self.run_units(&mut psi, host, random) {
+            self.psi = Some(psi);
+            return true;
+        }
+        self.end_psi(psi);
+        self.clock.end_dtime();
         self.update_phantoms();
+        false
     }
 
     /// Empties the collision list (`Collisions.clear()` at the start of
@@ -101,14 +157,11 @@ impl PhysicsWorld {
         std::mem::take(&mut self.phantom_events)
     }
 
-    fn simulate_psi(
-        &mut self,
-        clock: &PsiClock,
-        host: &mut dyn ControllerHost,
-        random: &mut IvpRandom,
-    ) {
-        self.clock = *clock;
-        let now = clock.current_time;
+    /// The PSI's start: the wake queue, then the simulation units it runs,
+    /// in `simulate_sim_units_psi`'s order.
+    fn begin_psi(&mut self) -> PsiProgress {
+        let clock = self.clock;
+        let clock = &clock;
         // The wake queue (`IVP_Environment_Process_Wake_Queue`), from the
         // last queued core to the first: each revived unit goes to the
         // front of the simulated list, so the list starts in queue order.
@@ -131,104 +184,179 @@ impl PhysicsWorld {
             self.active.retain(|c| *c != index);
             self.active.insert(0, index);
         }
-        // The simulation units, in `simulate_sim_units_psi`'s order.
-        let event = clock.event_sim();
-        let mut simulated = Vec::new();
-        let mut trace = self.unit_trace.is_some().then(Vec::new);
-        let trace_cores = self
-            .unit_trace
-            .as_ref()
-            .is_some_and(|t| t.len() < super::UNIT_CORE_PSIS);
-        let mut cores_trace = Vec::new();
-        for index in super::unit_run_order(&self.active) {
-            let Some(slot) = self.cores.get_mut(index) else {
-                continue;
-            };
-            if slot.simulation_disabled || slot.core.is_frozen() {
-                continue;
-            }
-            let before = trace_cores.then(|| crate::physics::replay::CoreRecord {
-                core: slot.core.clone(),
-                unit_state: slot.unit_state,
-            });
-            unit_psi_begin(&mut slot.core, &mut slot.unit_state, now);
-            let motion_check = self.movement_check.tick(random);
-            let mut controllers = slot.buckets.clone();
-            controllers.sort_by_key(|(priority, _, _)| *priority);
-            for (_, _, kind) in controllers.iter().rev() {
-                self.run_controller(index, *kind, event, now, host);
-            }
-            if let Some(t) = trace.as_mut() {
-                t.push((self.unit_key(index).unwrap_or(0), motion_check));
-            }
-            let Some(slot) = self.cores.get_mut(index) else {
-                continue;
-            };
-            simulated.push(index);
-            let slept = unit_psi_end(
-                &mut slot.core,
-                &mut slot.unit_state,
-                now,
-                motion_check,
-                MOTION_IDLE_TIME,
-            );
-            if self.psi_notes.is_some() {
-                let note = super::PsiUnitNote {
-                    keys: slot
-                        .objects
-                        .iter()
-                        .filter_map(|b| self.bodies.get(b.0).map(|b| b.user_key))
-                        .collect(),
-                    check: motion_check,
-                    movement: slot.core.movement_byte(),
-                    slept,
-                    counter: self.movement_check.counter,
-                    seed: random.seed,
-                    last_motion: [
-                        slot.core.time_of_last_motion.base,
-                        slot.core.time_of_last_motion.offset,
-                    ],
-                    last_long_motion: [
-                        slot.core.time_of_last_long_motion.base,
-                        slot.core.time_of_last_long_motion.offset,
-                    ],
-                    now: [now.base, now.offset],
-                    pos: slot.core.pos_world_f_core_last_psi,
+        PsiProgress {
+            units: super::unit_run_order(&self.active).into_iter().collect(),
+            next: 0,
+            unit: None,
+            simulated: Vec::new(),
+            trace: self.unit_trace.is_some().then(Vec::new),
+            trace_cores: self
+                .unit_trace
+                .as_ref()
+                .is_some_and(|t| t.len() < super::UNIT_CORE_PSIS),
+            cores_trace: Vec::new(),
+        }
+    }
+
+    /// Runs the units from where the PSI is; true when a controller paused
+    /// it.
+    fn run_units(
+        &mut self,
+        psi: &mut PsiProgress,
+        host: &mut dyn ControllerHost,
+        random: &mut IvpRandom,
+    ) -> bool {
+        let event = self.clock.event_sim();
+        let now = self.clock.current_time;
+        loop {
+            if psi.unit.is_none() {
+                let Some(&index) = psi.units.get(psi.next) else {
+                    return false;
                 };
-                if let Some(notes) = self.psi_notes.as_mut() {
-                    notes.push(note);
+                psi.next += 1;
+                psi.unit = self.begin_unit(index, psi.trace_cores, now, random);
+            }
+            let Some(unit) = psi.unit.as_mut() else {
+                continue;
+            };
+            while let Some(kind) = unit.controllers.pop() {
+                if self.run_controller(unit.index, kind, event, now, host) {
+                    return true;
                 }
             }
-            let Some(slot) = self.cores.get_mut(index) else {
-                continue;
-            };
-            if slept {
-                let objects = slot.objects.clone();
-                self.moving.retain(|m| !objects.contains(m));
-                self.active.retain(|c| *c != index);
-            }
-            if let (Some(before), Some(slot)) = (before, self.cores.get(index)) {
-                let golem = slot
-                    .objects
-                    .first()
-                    .and_then(|b| self.bodies.get(b.0))
-                    .and_then(|b| match &b.golem {
-                        Some(GolemKind::Part(g)) => {
-                            let (t, c) = (g.target_quat, g.current_target_quat);
-                            Some([t.x, t.y, t.z, t.w, c.x, c.y, c.z, c.w])
-                        }
-                        _ => None,
-                    });
-                cores_trace.push((
-                    before,
-                    crate::physics::replay::CoreRecord {
-                        core: slot.core.clone(),
-                        unit_state: slot.unit_state,
-                    },
-                    golem,
-                ));
+            if let Some(unit) = psi.unit.take() {
+                self.end_unit(unit, psi, now, random);
             }
         }
+    }
+
+    /// `simulate_single_sim_unit_psi` before the unit's controllers; `None`
+    /// for one that is gone, disabled or asleep.
+    fn begin_unit(
+        &mut self,
+        index: super::Index,
+        trace_cores: bool,
+        now: IvpTime,
+        random: &mut IvpRandom,
+    ) -> Option<UnitProgress> {
+        let slot = self.cores.get_mut(index)?;
+        if slot.simulation_disabled || slot.core.is_frozen() {
+            return None;
+        }
+        let before = trace_cores.then(|| crate::physics::replay::CoreRecord {
+            core: slot.core.clone(),
+            unit_state: slot.unit_state,
+        });
+        unit_psi_begin(&mut slot.core, &mut slot.unit_state, now);
+        let motion_check = self.movement_check.tick(random);
+        let mut controllers = slot.buckets.clone();
+        controllers.sort_by_key(|(priority, _, _)| *priority);
+        Some(UnitProgress {
+            index,
+            before,
+            motion_check,
+            controllers: controllers.into_iter().map(|(_, _, kind)| kind).collect(),
+        })
+    }
+
+    /// `simulate_single_sim_unit_psi` after the unit's controllers.
+    fn end_unit(
+        &mut self,
+        unit: UnitProgress,
+        psi: &mut PsiProgress,
+        now: IvpTime,
+        random: &IvpRandom,
+    ) {
+        let UnitProgress {
+            index,
+            before,
+            motion_check,
+            ..
+        } = unit;
+        if let Some(t) = psi.trace.as_mut() {
+            t.push((self.unit_key(index).unwrap_or(0), motion_check));
+        }
+        let Some(slot) = self.cores.get_mut(index) else {
+            return;
+        };
+        psi.simulated.push(index);
+        let slept = unit_psi_end(
+            &mut slot.core,
+            &mut slot.unit_state,
+            now,
+            motion_check,
+            MOTION_IDLE_TIME,
+        );
+        if self.psi_notes.is_some() {
+            let note = super::PsiUnitNote {
+                keys: slot
+                    .objects
+                    .iter()
+                    .filter_map(|b| self.bodies.get(b.0).map(|b| b.user_key))
+                    .collect(),
+                check: motion_check,
+                movement: slot.core.movement_byte(),
+                slept,
+                counter: self.movement_check.counter,
+                seed: random.seed,
+                last_motion: [
+                    slot.core.time_of_last_motion.base,
+                    slot.core.time_of_last_motion.offset,
+                ],
+                last_long_motion: [
+                    slot.core.time_of_last_long_motion.base,
+                    slot.core.time_of_last_long_motion.offset,
+                ],
+                now: [now.base, now.offset],
+                pos: slot.core.pos_world_f_core_last_psi,
+            };
+            if let Some(notes) = self.psi_notes.as_mut() {
+                notes.push(note);
+            }
+        }
+        let Some(slot) = self.cores.get_mut(index) else {
+            return;
+        };
+        if slept {
+            let objects = slot.objects.clone();
+            self.moving.retain(|m| !objects.contains(m));
+            self.active.retain(|c| *c != index);
+        }
+        if let (Some(before), Some(slot)) = (before, self.cores.get(index)) {
+            let golem = slot
+                .objects
+                .first()
+                .and_then(|b| self.bodies.get(b.0))
+                .and_then(|b| match &b.golem {
+                    Some(GolemKind::Part(g)) => {
+                        let (t, c) = (g.target_quat, g.current_target_quat);
+                        Some([t.x, t.y, t.z, t.w, c.x, c.y, c.z, c.w])
+                    }
+                    _ => None,
+                });
+            psi.cores_trace.push((
+                before,
+                crate::physics::replay::CoreRecord {
+                    core: slot.core.clone(),
+                    unit_state: slot.unit_state,
+                },
+                golem,
+            ));
+        }
+    }
+
+    /// The PSI's end: the cores' next matrices, then the contacts.
+    fn end_psi(&mut self, psi: PsiProgress) {
+        let clock = self.clock;
+        let clock = &clock;
+        let now = clock.current_time;
+        let PsiProgress {
+            simulated,
+            trace,
+            trace_cores,
+            cores_trace,
+            ..
+        } = psi;
         if trace_cores {
             self.unit_core_trace.push(cores_trace);
         }
@@ -257,7 +385,7 @@ impl PhysicsWorld {
         event: psi::EventSim,
         now: IvpTime,
         host: &mut dyn ControllerHost,
-    ) {
+    ) -> bool {
         match kind {
             ControllerKind::Standard => {
                 if let Some(slot) = self.cores.get_mut(core) {
@@ -266,42 +394,45 @@ impl PhysicsWorld {
                 }
             }
             ControllerKind::External { key, handle } => {
-                let beam = if let Some(slot) = self.cores.get_mut(core) {
+                let (beam, pause) = if let Some(slot) = self.cores.get_mut(core) {
                     let mut context = ControllerContext {
                         event,
                         current_time: now,
                         core: &mut slot.core,
                         beam: None,
+                        pause: false,
                     };
                     host.do_simulation_controller(key, &mut context);
-                    context.beam
+                    (context.beam, context.pause)
                 } else {
-                    None
+                    (None, false)
                 };
                 if let Some((position, orientation, optimize)) = beam
                     && let Some(&body) = self.controllers.get(handle.0)
                 {
                     self.beam(body, position, &orientation, optimize);
                 }
+                return pause;
             }
             ControllerKind::Golem(body) => {
                 let Some(b) = self.bodies.get_mut(body.0) else {
-                    return;
+                    return false;
                 };
                 let shift = b.shift_core_f_object;
                 let Some(slot) = self.cores.get_mut(core) else {
-                    return;
+                    return false;
                 };
                 let outcome = match &mut b.golem {
                     Some(GolemKind::Part(g)) => g.simulate(&mut slot.core, event, now, shift),
                     Some(GolemKind::Remote(rc)) => rc.simulate(&slot.core, event, shift),
-                    None => return,
+                    None => return false,
                 };
                 if let GolemOutcome::Beam { rotation, position } = outcome {
                     self.beam_body(body, rotation, position, true);
                 }
             }
         }
+        false
     }
 
     // ---- contacts (the port's solver, decision O19) --------------------

@@ -340,6 +340,8 @@ pub struct ClientHost<'a> {
     pub events: &'a RefCell<HudEvents>,
     /// The `fire` command's distance, for the space state's next update.
     pub fire: &'a mut Option<u32>,
+    /// The `rock` command's distance, for the same update.
+    pub rock: &'a mut Option<u32>,
     /// `G_bNnScreenUp`, for the `cmdgates` record.
     pub nn_screen_up: bool,
     /// `IsClientLocationInTransition()`, for the `cmdgates` record.
@@ -690,6 +692,17 @@ impl script::OracleHost for ClientHost<'_> {
         *self.fire = Some(distance);
         Ok(String::new())
     }
+    /// The distance (80 when none is given) handed to the space state,
+    /// which moves the rock where it fires, before the shot.
+    fn rock(&mut self, arg: &str) -> Result<String, String> {
+        let distance = if arg.is_empty() {
+            80
+        } else {
+            script::parse_unsigned(arg).ok_or("bad distance")?
+        };
+        *self.rock = Some(distance);
+        Ok(String::new())
+    }
 }
 
 #[cfg(test)]
@@ -823,7 +836,7 @@ mod tests {
     ) -> R {
         let keymap = key_map::KeyMap::default();
         let events = RefCell::new(HudEvents::default());
-        let (mut pending, mut fire) = (None, None);
+        let (mut pending, mut fire, mut rock) = (None, None, None);
         f(&mut ClientHost {
             device,
             out,
@@ -832,6 +845,7 @@ mod tests {
             keymap: &keymap,
             events: &events,
             fire: &mut fire,
+            rock: &mut rock,
             nn_screen_up: false,
             in_transition: false,
             server_tick_paused: std::rc::Rc::default(),
