@@ -101,6 +101,8 @@ pub struct SceneDrain {
     /// equal keys before the models, in this order (the nebulae and the
     /// fields' pieces are queued before the objects).
     pub queued: Vec<QueuedFans>,
+    /// The planet rings' pieces among them, after `queued` at equal keys.
+    pub panels: Vec<QueuedPanels>,
     /// The field controller's `DrawFogShell`.
     pub shell: Option<FanRun>,
     /// Its `DrawFogOverlay`: a quad of this colour and alpha over the
@@ -127,6 +129,66 @@ pub struct QueuedFans {
     pub key: f32,
     /// What it draws, in order.
     pub runs: Vec<FanRun>,
+}
+
+/// A planet ring's piece queued in a pass (`FZItemPlanetRing`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedPanels {
+    /// The pass.
+    pub pass: super::ModelPass,
+    /// The sort key: a squared distance, as a model's.
+    pub key: f32,
+    /// What it draws.
+    pub strip: PanelStrip,
+}
+
+/// A planet ring's piece (`FTexturePanels::DrawPiece`): a triangle strip
+/// in world space of one colour, blended by its alpha, its texture times
+/// a detail texture and doubled where it has one, without culling, light
+/// or depth writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelStrip {
+    /// The texture's handle.
+    pub texture: u32,
+    /// The detail texture's.
+    pub detail: Option<u32>,
+    /// Red, green, blue and alpha.
+    pub color: [u8; 4],
+    /// The strip's vertices.
+    pub vertices: Vec<PanelVertex>,
+}
+
+impl PanelStrip {
+    /// The vertices' format: position, diffuse and two texture
+    /// coordinates.
+    pub(super) const FVF: u32 = 0x242;
+
+    /// The vertices in [`Self::FVF`].
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        let [r, g, b, a] = self.color;
+        let mut out = Vec::with_capacity(self.vertices.len() * 0x20);
+        for v in &self.vertices {
+            out.extend(v.position.iter().flat_map(|w| w.to_le_bytes()));
+            out.extend([b, g, r, a]);
+            out.extend(
+                v.uv.iter()
+                    .chain(&v.detail_uv)
+                    .flat_map(|w| w.to_le_bytes()),
+            );
+        }
+        out
+    }
+}
+
+/// A vertex of a [`PanelStrip`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelVertex {
+    /// The world position.
+    pub position: [f32; 3],
+    /// The texture's coordinates.
+    pub uv: [f32; 2],
+    /// The detail texture's.
+    pub detail_uv: [f32; 2],
 }
 
 /// Fans drawn as a backdrop fan is ([`SceneFan`]: no culling, depth test or

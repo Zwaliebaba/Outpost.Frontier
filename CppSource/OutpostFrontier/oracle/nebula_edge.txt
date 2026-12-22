@@ -7,7 +7,8 @@
 # does for environment_visit.txt, the player at -34000,0,32800 (SpaceSave,
 # .github/workflows/client-oracle.yml, step "Run the oracle scripts"): run neb2. Run neb3 starts at
 # -10844,0,79591 instead, in the nebula's clear pocket around he01_04, for the exclusion zone's
-# shell (DrawExclusionShell).
+# shell (DrawExclusionShell). Run rg1 starts in or03 at -37257,2000,-30576, above the ring of the
+# planet Aso, for a planet's ring (FTexturePanels, D1730).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\nebula_edge.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 

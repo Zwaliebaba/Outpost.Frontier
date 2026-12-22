@@ -5726,6 +5726,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+        // The planet rings' `FindPerfOptionByIds(0x658)`.
+        if let Some(applied) = perf.applied(b"high_detail_textures") {
+            core.entry_fields.texture_detail = applied;
+        }
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry = space_state::enter_space(
@@ -6618,12 +6622,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
                     app.effects.band_pieces.clear();
+                    app.effects.ring_pieces.clear();
                     app.effects.exclusion_shell = None;
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::ring_pieces(app, fields, models);
                     space_state::field_cubes(app, fields, world, models, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);

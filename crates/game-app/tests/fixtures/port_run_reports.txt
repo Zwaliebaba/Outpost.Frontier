@@ -51,3 +51,5 @@ port-o1d   mission_pirates.txt    o1d  o1d-end  loaded,o1d-ambush,o1d-3000,o1d-3
 port-neb2  nebula_edge.txt        neb2  nebula-edge-later  nebula-edge,nebula-edge-later  fade
 # port-neb3 the same, in the nebula's clear pocket around he01_04.
 port-neb3  nebula_edge.txt        neb3  nebula-edge-later  nebula-edge,nebula-edge-later  fade
+# D1730: port-rg1 the same, in or03 above the ring of the planet Aso.
+port-rg1   nebula_edge.txt        rg1   nebula-edge-later  nebula-edge,nebula-edge-later  fade

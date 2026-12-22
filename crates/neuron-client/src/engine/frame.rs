@@ -87,6 +87,8 @@ const RS_AMBIENT: u32 = 0x8B;
 /// `D3DRS_LIGHTING` and `D3DRS_CULLMODE`.
 const RS_LIGHTING: u32 = 0x89;
 const RS_CULLMODE: u32 = 0x16;
+/// `D3DRS_SPECULARENABLE`.
+const RS_SPECULARENABLE: u32 = 0x1D;
 /// `D3DRS_ZENABLE`.
 const RS_ZENABLE: u32 = 7;
 /// `D3DRS_FOGENABLE`.
@@ -681,6 +683,9 @@ impl<B: Backend + 'static> Engine<B> {
             for q in &drain.queued {
                 buckets.push((q.pass, q.key, DrainEntry::Fans(&q.runs)));
             }
+            for q in &drain.panels {
+                buckets.push((q.pass, q.key, DrainEntry::Panels(&q.strip)));
+            }
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
@@ -700,7 +705,7 @@ impl<B: Backend + 'static> Engine<B> {
             // The fog is off when the frame's scene starts (the last
             // frame's effects and interface leave it so); the first queued
             // fans may draw before any object sets it.
-            if !drain.queued.is_empty() || drain.shell.is_some() {
+            if !drain.queued.is_empty() || !drain.panels.is_empty() || drain.shell.is_some() {
                 services.set_render_state(RS_FOGENABLE, 0);
             }
             for &stage in drain_order(drain.in_field) {
@@ -856,6 +861,11 @@ impl<B: Backend + 'static> Engine<B> {
                             // each node.
                             services.set_render_state(RS_ZENABLE, u32::from(depth));
                             services.set_render_state(RS_ZWRITEENABLE, u32::from(depth));
+                            continue;
+                        }
+                        DrainEntry::Panels(strip) => {
+                            draw_panel_strip(&mut self.win3d, &mut services, &mut clipped, strip);
+                            report.backdrop_fans += 1;
                             continue;
                         }
                     };
@@ -1509,6 +1519,8 @@ enum DrainEntry<'d> {
     Model(usize),
     /// The owner's queued fans.
     Fans(&'d [super::FanRun]),
+    /// A planet ring's piece.
+    Panels(&'d super::PanelStrip),
 }
 
 /// One stage of `DrawScene`'s drain.
@@ -1593,6 +1605,94 @@ fn draw_fan_run<B: Backend>(
     }
     if matches!(run.fog, super::FanFog::Linear(_)) {
         layer.disable(pipe, capability::FOG);
+    }
+}
+
+/// The stage states of a planet ring's texture (`COLOROP` to `ALPHAARG2`):
+/// the texture times the diffuse colour and alpha.
+const PANEL_STAGE: [u32; 6] = [4, 2, 0, 4, 2, 0];
+/// Its detail texture's: times the first stage, the colour doubled.
+const PANEL_DETAIL_STAGE: [u32; 6] = [5, 2, 1, 4, 2, 1];
+/// The stage after the last.
+const PANEL_STAGE_OFF: [u32; 6] = [1, 2, 1, 1, 2, 1];
+/// `D3DTSS_TEXCOORDINDEX`.
+const TSS_TEXCOORDINDEX: u32 = 0xB;
+
+/// `FTexturePanels::DrawPiece`: a planet ring's piece as a triangle strip
+/// in the world, its two textures in two stages, blended by its alpha,
+/// unlit, without culling or depth writes. The fog, the alpha test, the
+/// depth test and the far plane stay as the pass has them.
+fn draw_panel_strip<B: Backend + 'static>(
+    layer: &mut Win3dLayer,
+    services: &mut StackAppearance<'_, B>,
+    camera: &mut dyn Camera,
+    strip: &super::PanelStrip,
+) {
+    use crate::render::ff::fvf::Fvf;
+    use crate::render::material::MaterialServices;
+    /// `D3DPT_TRIANGLESTRIP`.
+    const TRIANGLE_STRIP: u32 = 5;
+    let Ok(count) = u32::try_from(strip.vertices.len()) else {
+        return;
+    };
+    let saved = [(RS_CULLMODE, 1), (RS_ZWRITEENABLE, 0), (rs::ZFUNC, 4)].map(|(state, value)| {
+        let old = AppearanceServices::render_state(services, state);
+        AppearanceServices::set_render_state(services, state, value);
+        (state, old)
+    });
+    {
+        let shading = &mut services.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        layer.set_texture_filter_linear(&mut pipe);
+        layer.set_texture_filter_point(&mut pipe);
+        let identity = neuron_core::math::Transform::IDENTITY.to_words();
+        let view = neuron_core::math::Transform::from_words(camera.view_transform());
+        layer.bind_modelview(&mut pipe, Some(&view), &identity, &identity);
+    }
+    let stack = &mut *services.stack;
+    let stage = |stack: &mut _, stage: u32, table: &[u32; 6]| {
+        for (state, &value) in (1u32..).zip(table) {
+            MaterialServices::set_stage_state(stack, stage, state, value);
+        }
+    };
+    stack.set_stage_texture(0, strip.texture);
+    MaterialServices::set_stage_state(stack, 0, TSS_TEXCOORDINDEX, 0);
+    if let Some(detail) = strip.detail {
+        stack.set_stage_texture(1, detail);
+        MaterialServices::set_stage_state(stack, 1, TSS_TEXCOORDINDEX, 1);
+        stage(stack, 0, &PANEL_STAGE);
+        stage(stack, 1, &PANEL_DETAIL_STAGE);
+        stage(stack, 2, &PANEL_STAGE_OFF);
+    } else {
+        stage(stack, 0, &PANEL_STAGE);
+        stage(stack, 1, &PANEL_STAGE_OFF);
+    }
+    for (state, value) in [
+        (RS_LIGHTING, 0),
+        (RS_SPECULARENABLE, 0),
+        (rs::ALPHABLENDENABLE, 1),
+        (rs::SRCBLEND, BLEND_SRC_ALPHA),
+        (rs::DESTBLEND, BLEND_INV_SRC_ALPHA),
+    ] {
+        MaterialServices::set_render_state(stack, state, value);
+    }
+    if count != 0 {
+        let _ = stack.shading.device.draw_up(
+            TRIANGLE_STRIP,
+            Fvf(super::PanelStrip::FVF),
+            &strip.bytes(),
+            count,
+        );
+    }
+    if strip.detail.is_some() {
+        stage(stack, 1, &PANEL_STAGE_OFF);
+    }
+    MaterialServices::set_render_state(stack, rs::ALPHABLENDENABLE, 0);
+    for (state, old) in saved.into_iter().rev() {
+        MaterialServices::set_render_state(stack, state, old);
     }
 }
 
@@ -2196,6 +2296,23 @@ mod field_fan_tests {
             key,
             runs: vec![run(mark, FanFog::Keep)],
         };
+        // A planet ring's piece, at the pass's alpha reference.
+        let panel = super::super::QueuedPanels {
+            pass: ModelPass::Near,
+            key: 70.0,
+            strip: super::super::PanelStrip {
+                texture: 0,
+                detail: None,
+                color: [255, 0, 0, 128],
+                vertices: [[0.0f32, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]]
+                    .map(|position| super::super::PanelVertex {
+                        position,
+                        uv: [0.0; 2],
+                        detail_uv: [0.0; 2],
+                    })
+                    .to_vec(),
+            },
+        };
         let fog = super::super::light::ModelFog {
             color: 0xff10_2030,
             start: 100.0,
@@ -2216,8 +2333,11 @@ mod field_fan_tests {
             super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
 
         for (in_field, want) in [
-            (false, vec![22, 21, 60, 10, 70, 2, 1, 30]),
-            (true, vec![22, 21, 2, 1, 30, 60, 0x33, 0x33, 70, 10, 40]),
+            (false, vec![22, 21, 60, 10, 70, 2, 0x33, 1, 30]),
+            (
+                true,
+                vec![22, 21, 2, 0x33, 1, 30, 60, 0x33, 0x33, 70, 10, 40],
+            ),
         ] {
             let mut scene = Drain(super::super::SceneDrain {
                 in_field,
@@ -2239,6 +2359,7 @@ mod field_fan_tests {
                 },
                 bolts: Some(run(70, FanFog::Linear(fog))),
                 exclusion: None,
+                panels: vec![panel.clone()],
             });
             let before = {
                 let mut side = engine.render();
