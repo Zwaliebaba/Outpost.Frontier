@@ -326,24 +326,30 @@ pub fn panel_slot(panel_id: i32) -> usize {
     }
 }
 
-/// The group button's meshes, by `SetGroupButtonMesh`'s mode 0 and 2 (1, a
-/// trade request's, comes with the trade between players).
-const GROUP_MESHES: [&[u8]; 2] = [
+/// The group button's meshes, by `SetGroupButtonMesh`'s mode: none waits, a
+/// request for a trade, an invitation to a group.
+const GROUP_MESHES: [&[u8]; 3] = [
     b"interface\\NeuroNet\\icons\\NN_request.3db",
+    b"interface\\NeuroNet\\icons\\NN_traderequest.3db",
     b"interface\\NeuroNet\\icons\\NN_grouprequest.3db",
 ];
 
 /// `SetGroupButtonAlert` and `SetGroupButtonMesh`: the group button and its
-/// root red with the invitation's icon while one waits, plain otherwise.
+/// root red with the request's icon while one waits (`Some`, true for a
+/// trade's), plain otherwise.
 /// Nothing without the buttons (single player).
-pub fn set_group_request(ui: &mut Ui, waits: bool) {
-    let mesh = GROUP_MESHES[usize::from(waits)];
+pub fn set_group_request(ui: &mut Ui, waits: Option<bool>) {
+    let mesh = GROUP_MESHES[match waits {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }];
     for name in [&b"NNGroupButton"[..], b"NNGroupButtonRoot"] {
         let Some(id) = ui.find_by_name(name) else {
             continue;
         };
         let red = neuron_client::ui::pulse::palette::RED.to_le_bytes();
-        ui.property(id, Property::Colour(red, waits));
+        ui.property(id, Property::Colour(red, waits.is_some()));
         ui.with_widget(id, (), |w, ui| {
             let Some(control) = w.win_control_mut() else {
                 return;

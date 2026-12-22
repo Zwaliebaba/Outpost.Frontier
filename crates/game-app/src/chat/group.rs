@@ -11,6 +11,8 @@ use game_sim::protocol::common::{ChatMsg, CommonMessage};
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_core::catalog::TextCatalogs;
 
+use crate::neuronet::trade::book as trade;
+
 use super::state::{Chat, GROUP_CONTROL, NONE, append_ids_text, player_chat_id, rounded};
 
 /// The group's commands (`FNnGroupWireMessage::Opcode`, 0 to 2) of a
@@ -112,8 +114,11 @@ const TEXTS: [(u16, u32, &str); 25] = [
 pub(super) mod text {
     pub const LEAVE: usize = 0;
     pub const INVITE_FROM: usize = 1;
+    pub const TRADE_FROM: usize = 2;
     pub const ACCEPT: usize = 3;
     pub const DECLINE: usize = 4;
+    pub const ACCEPT_TRADE: usize = 5;
+    pub const DECLINE_TRADE: usize = 6;
     pub const NO_INVITATIONS: usize = 7;
     pub const INVITE_SENT: usize = 8;
     pub const JOINED: usize = 9;
@@ -150,12 +155,14 @@ pub(super) fn load_texts(catalogs: Option<&TextCatalogs>) -> Vec<Rc<RenderDispla
         .collect()
 }
 
-/// An invitation (`FNnGroupRequest` without a ship).
+/// An invitation to a group or a trade (`FNnGroupRequest`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub timestamp_ms: i32,
     /// The player's chat address.
     pub from: u32,
+    /// The ship that asks for a trade; 0 for an invitation to a group.
+    pub ship: u32,
 }
 
 /// `NnGroupSendWireMessage`: a command to the server's group channel.
@@ -215,21 +222,26 @@ impl Chat {
         let player = player_chat_id(payload);
         match opcode {
             4 => {
-                if self.requests.iter().any(|r| r.from == player) {
+                if self
+                    .requests
+                    .iter()
+                    .any(|r| r.from == player && r.ship == 0)
+                {
                     return;
                 }
                 self.requests.push_back(Request {
                     timestamp_ms: rounded(self.now_ms),
                     from: player,
+                    ship: 0,
                 });
             }
             5 => {
-                self.requests.retain(|r| r.from == NONE);
+                self.requests.retain(|r| r.from == NONE || r.ship != 0);
                 self.group.insert(player);
             }
             6 => {
                 if player != NONE {
-                    self.requests.retain(|r| r.from != player);
+                    self.requests.retain(|r| r.from != player || r.ship != 0);
                 }
                 self.group.insert(player);
             }
@@ -276,6 +288,9 @@ impl Chat {
         while let Some(first) = self.requests.front()
             && now.wrapping_sub(first.timestamp_ms).cast_unsigned() > REQUEST_AGE_MS.cast_unsigned()
         {
+            if first.from != NONE && first.ship != 0 {
+                self.outbox.push(trade::stop_request(first.from));
+            }
             self.requests.pop_front();
             changed = true;
         }
@@ -284,14 +299,60 @@ impl Chat {
         }
     }
 
+    /// `AddTradeRequest`: the player `from` asks for a trade from its ship,
+    /// unless the ship asked already. The chat gets a line when it knows
+    /// the player.
+    pub fn trade_request(&mut self, from: u32, ship: u32) {
+        if self.requests.iter().any(|r| r.ship != 0 && r.ship == ship) {
+            return;
+        }
+        let from = player_chat_id(from);
+        self.requests.push_back(Request {
+            timestamp_ms: rounded(self.now_ms),
+            from,
+            ship,
+        });
+        self.requests_changed();
+        self.store.make_room(self.now_ms);
+        let prefix = self.group_texts.get(text::TRADE_FROM).cloned();
+        let nodes = [RdlNode::Style(NOTICE_STYLE)].into_iter();
+        self.named_line(nodes.chain(prefix.map(RdlNode::Ref)).collect(), from);
+    }
+
+    /// `ChatGroupTradeRequestRemoved`: the ship asks no more.
+    pub fn trade_request_gone(&mut self, ship: u32) {
+        let at = self
+            .requests
+            .iter()
+            .position(|r| r.ship != 0 && r.ship == ship);
+        if let Some(at) = at {
+            self.requests.remove(at);
+            self.requests_changed();
+        }
+    }
+
+    /// A line of `nodes` and the player's name; none for a player the chat
+    /// does not know.
+    pub fn named_line(&mut self, mut nodes: Vec<RdlNode>, player: u32) {
+        if let Some(name) = self.table.name(player_chat_id(player)) {
+            nodes.extend(name.nodes.iter().cloned());
+            self.post(RenderDisplayList { nodes });
+        }
+    }
+
     /// The oldest invitation answered: accepted, the server is asked to
-    /// join its player's group; declined, it only goes. False without one.
+    /// join its player's group, or the client to begin the trade
+    /// ([`Chat::accepted_trades`]); declined, a trade's player hears it and
+    /// a group's only goes. False without one.
     pub fn answer_request(&mut self, accept: bool) -> bool {
         let Some(request) = self.requests.pop_front() else {
             return false;
         };
-        if accept {
-            self.outbox.push(message(command::JOIN, request.from));
+        match (accept, request.ship) {
+            (true, 0) => self.outbox.push(message(command::JOIN, request.from)),
+            (true, ship) => self.accepted_trades.push((request.from, ship)),
+            (false, 0) => {}
+            (false, _) => self.outbox.push(trade::stop_request(request.from)),
         }
         self.requests_changed();
         true
@@ -358,6 +419,36 @@ mod tests {
         assert_eq!(chat.requests.len(), 1);
         chat.now_ms = 21_000;
         chat.expire_requests();
+        assert!(chat.requests.is_empty());
+    }
+
+    #[test]
+    fn a_trade_request_waits_beside_the_invitations() {
+        let mut chat = chat();
+        chat.group_message(&wire(4, 5));
+        chat.trade_request(5, 77);
+        chat.trade_request(5, 77);
+        assert_eq!(chat.requests.len(), 2);
+        assert!(last(&chat).ends_with("trade request from:Ada"));
+        // Joining a group leaves the trade.
+        chat.group_message(&wire(5, 5));
+        assert_eq!(chat.requests.len(), 1);
+        assert!(chat.answer_request(true));
+        assert_eq!(chat.accepted_trades, [(5, 77)]);
+        // Declined, or grown old, its player hears of it.
+        for old in [false, true] {
+            chat.trade_request(6, 78);
+            if old {
+                chat.now_ms = 60_000;
+                chat.expire_requests();
+            } else {
+                chat.answer_request(false);
+            }
+            assert_eq!(chat.outbox.pop(), Some(trade::stop_request(6)));
+            assert!(chat.requests.is_empty());
+        }
+        chat.trade_request(6, 78);
+        chat.trade_request_gone(78);
         assert!(chat.requests.is_empty());
     }
 
