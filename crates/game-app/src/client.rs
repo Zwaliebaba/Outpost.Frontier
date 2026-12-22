@@ -492,6 +492,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The key map's held keys (`GHeldKeys`): a key down's live
     /// modifiers, which its key up borrows.
     pub held_keys: Vec<(u32, u32)>,
+    /// The window during an entry's waits on a remote server (D1312).
+    pub entry_wait: crate::entry_wait::EntryWait,
     /// The client's state the interface's services answer
     /// ([`ClientServices`]).
     pub services: Rc<RefCell<ClientServiceState>>,
@@ -826,6 +828,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 keymap: KeyMap::new(),
                 events,
                 held_keys: Vec::new(),
+                entry_wait: crate::entry_wait::EntryWait::default(),
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
@@ -6559,6 +6562,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
+        let entry_wait = &mut core.entry_wait;
         let entry = space_state::enter_space(
             link,
             core.session.as_deref_mut(),
@@ -6566,7 +6570,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &mut core.entry_fields,
             &mut *core.now,
             &mut |now| loading_screen.refresh(interface, now),
+            &mut |elapsed| entry_wait.look(elapsed),
         );
+        // A window closed in the waits: the game ends as from its frame.
+        core.quit_posted |= core.entry_wait.end(&mut core.held_keys);
         // PT81 (owner, 2026-12-16; D1442): the player's saved Turn
         // Sensitivity on the launched ship's behaviour manager. The
         // reference applies the option only when it changes, so each launch
@@ -7992,6 +7999,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
             link,
             session: core.session.as_deref_mut(),
             now: &mut *core.now,
+            look: &mut |elapsed| core.entry_wait.look(elapsed),
         };
         let (oracle, layout, audio) = match core.oracle.as_mut() {
             Some(r) => (
@@ -8050,6 +8058,8 @@ fn location_host_step<I: Interface, C: Clock, R>(
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
+    // A window closed in the waits: the game ends as from its frame.
+    core.quit_posted |= core.entry_wait.end(&mut core.held_keys);
     if let Some(l) = core.link.as_mut() {
         l.receiver.player.gf_ship = gf_ship_stands.then(Vec::new);
     }

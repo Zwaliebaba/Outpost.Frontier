@@ -30,6 +30,7 @@ pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
 pub mod engine_sound;
+pub mod entry_wait;
 pub mod environment;
 pub mod equip_fx;
 pub mod equip_light;
@@ -684,6 +685,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 
     let mut camera = cameras::StillCamera::new(mode.back_buffer());
     let mut window = Some(window);
+    cx.core.entry_wait.pump = Some(entry_wait::window_pump());
     let mut frame_state = frame::FrameState::default();
     // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
@@ -847,7 +849,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         wheel,
                     )
                     .serving(&mut serve);
-                    let pumped = w.pump_routed(&mut router);
+                    // What the window said during an entry's waits (D1312).
+                    for event in cx.core.entry_wait.take_events() {
+                        router.window_event(&event);
+                    }
+                    let pumped = w.pump_routed(&mut entry_wait::AfterWait {
+                        wait: &mut cx.core.entry_wait,
+                        router: &mut router,
+                    });
                     let events = match &pumped {
                         Pump::Events(events) | Pump::Quit(_, events) => events,
                     };
