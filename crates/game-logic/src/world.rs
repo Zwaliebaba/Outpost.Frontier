@@ -947,12 +947,20 @@ pub fn physics_update(cx: &mut Cx<'_>, dt: f32) {
 /// ship's leaving ([`World::object_left_event`]); the lookup cache is not
 /// ported (record 0007 point 4).
 pub fn remove_ship(cx: &mut Cx<'_>, ship: ObjHandle) -> Option<CreateParms> {
-    crate::replication::ship_removed(cx, ship);
-    if let Some((system, id)) = cx
+    let system = cx.world.get(ship)?.physical.system;
+    remove_ship_from(cx, system, ship)
+}
+
+/// [`remove_ship`] of the star system `system`, the server's own system of
+/// the ship: in single player the client has already moved a jumping
+/// player's ship, which both share, to the destination.
+pub fn remove_ship_from(cx: &mut Cx<'_>, system: u32, ship: ObjHandle) -> Option<CreateParms> {
+    crate::replication::ship_removed(cx, system, ship);
+    if let Some(id) = cx
         .world
         .get(ship)
         .filter(|_| !cx.world.in_transit(ship))
-        .map(|o| (o.physical.system, o.simple.id))
+        .map(|o| o.simple.id)
     {
         cx.world.object_left_event(system, id, Some(ship));
     }

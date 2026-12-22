@@ -7,6 +7,7 @@ pub mod account_keys;
 pub mod account_store;
 pub mod address_book;
 pub mod arch_lod;
+pub mod atmosphere;
 pub mod audio;
 pub mod base;
 pub mod best_path;
