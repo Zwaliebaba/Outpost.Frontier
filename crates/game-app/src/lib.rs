@@ -379,6 +379,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         // `WINFACTORY<NavBar>`: the base's navigation bar (`NavBarEnsure`
         // makes it on entering a room).
         base::nav_bar::register(&mut ui.factory);
+        // Walk mode's panel (`base_walk.cpp`, `FBaseWalkPanel`; O7).
+        base::base_walk::register(&mut ui.factory);
         boot_interface::create(ui);
     }
     // InitializeEngine's first run (no current PerfOptions.ini):
