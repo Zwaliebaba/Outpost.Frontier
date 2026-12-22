@@ -93,6 +93,19 @@ fn get_miss_by_name(reports: &mut Reports, id: u32) {
 }
 
 impl ArchetypeDb {
+    /// `Archetype::Equipment::get_loot_appearance` of `contents`: the
+    /// equipment it lies in space as, its `loot_appearance` when it has one
+    /// (`Commodity`, `RepairKit`, `ShieldBattery`,
+    /// `Common/common_archetype_equipment.cpp:383-430`; `Projectile`,
+    /// `common_archetype_weapons.cpp:43-49`), else itself.
+    #[must_use]
+    pub fn loot_appearance<'a>(&'a self, contents: &'a Equipment) -> &'a Equipment {
+        contents
+            .loot_appearance_id()
+            .and_then(|id| self.equipment.get(&id))
+            .unwrap_or(contents)
+    }
+
     /// `RegisterLargeId`.
     fn register(&mut self, id: u32) {
         if self.large_to_small.contains_key(&id) {

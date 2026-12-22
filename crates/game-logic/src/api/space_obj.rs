@@ -177,24 +177,6 @@ fn atmosphere_of(cx: &Cx<'_>, h: ObjHandle) -> Option<f32> {
     }
 }
 
-/// `get_loot_appearance`: a commodity's loot appearance, else the item.
-fn loot_appearance(cx: &Cx<'_>, contents: u32) -> u32 {
-    match cx
-        .world
-        .data()
-        .archetypes
-        .equipment
-        .get(&contents)
-        .map(|a| &a.kind)
-    {
-        Some(EquipmentKind::Commodity {
-            loot_appearance: Some(id),
-            ..
-        }) if cx.world.data().archetypes.equipment.contains_key(id) => *id,
-        _ => contents,
-    }
-}
-
 /// `HpTypeCargoPod`: the hardpoint type a transport's cargo pods hang on.
 pub const HP_TYPE_CARGO_POD: u32 = 0x0e;
 
@@ -536,14 +518,9 @@ pub fn create_loot(cx: &mut Cx<'_>, info: &LootInfo) -> Result<u32, PubError> {
     let Some(contents) = data.archetypes.equipment.get(&info.contents) else {
         return Err(PubError::BAD_ARGUMENT);
     };
-    let appearance = loot_appearance(cx, info.contents);
-    let appearance_hit_pts = data
-        .archetypes
-        .equipment
-        .get(&appearance)
-        .map_or(0.0, |a| a.root.hit_pts);
+    let appearance = data.archetypes.loot_appearance(contents);
     let spawn = LootSpawn {
-        archetype: appearance,
+        archetype: appearance.root.nickname,
         contents: info.contents,
         units: info.units,
         contents_hit_pts: contents.root.hit_pts,
@@ -551,7 +528,7 @@ pub fn create_loot(cx: &mut Cx<'_>, info: &LootInfo) -> Result<u32, PubError> {
         position: info.position,
         velocity: info.velocity,
         id: Some(id),
-        hit_pts: r(e(appearance_hit_pts) * e(info.hit_pts_scale)),
+        hit_pts: r(e(appearance.root.hit_pts) * e(info.hit_pts_scale)),
         orientation: info.orientation,
         angular_velocity: info.angular_velocity,
         name_id: info.name_id as i32,

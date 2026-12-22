@@ -63,6 +63,52 @@ fn a_ship_counts_the_ships_that_target_it() {
     assert_eq!(world.targeted_enemy_count(a), 0);
 }
 
+/// `Equipment::get_loot_appearance`: a commodity, a repair kit, a shield
+/// battery and a projectile lie in space as their `loot_appearance`. y-e1:
+/// a destroyed ship's counter-measure ammunition drops as its crate with
+/// the crate's hit points, holding ten units with their own.
+#[test]
+fn dropped_ammunition_lies_in_its_crate() {
+    use game_sim::data::equip_desc::EquipDesc;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to drop");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let (ammo, crate_id) = (
+        create_id(b"ge_s_cm_01_ammo"),
+        create_id(b"ge_s_cm_01_ammo_crate"),
+    );
+    let desc = EquipDesc {
+        arch_id: ammo,
+        count: 10,
+        ..EquipDesc::new(world.strings())
+    };
+    let drops = world.loot_drops(ship, &[desc]);
+    assert_eq!(drops.len(), 1);
+    let drop = &drops[0];
+    assert_eq!((drop.archetype, drop.contents), (crate_id, ammo));
+    assert_eq!((drop.units, drop.hit_pts), (10, 250.0));
+    assert_eq!(drop.contents_hit_pts, 2.0);
+
+    // The others that have one, and one that has none.
+    let db = &world.data().archetypes;
+    let lies_as = |name: &[u8]| {
+        db.loot_appearance(&db.equipment[&create_id(name)])
+            .root
+            .nickname
+    };
+    for (item, container) in [
+        (&b"ge_s_repair_01"[..], &b"ge_s_repair_01_loot"[..]),
+        (b"ge_s_battery_01", b"ge_s_battery_01_loot"),
+        (b"li_gun01_mark01", b"li_gun01_mark01"),
+    ] {
+        assert_eq!(lies_as(item), create_id(container));
+    }
+}
+
 #[test]
 fn fighter_has_its_loadout_and_flies() {
     let Some(mut world) = support::world::world(WorldConfig {
