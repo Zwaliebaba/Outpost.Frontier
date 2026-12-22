@@ -96,7 +96,6 @@ impl neuron_client::platform::window::InputRouter for AfterWait<'_, '_> {
 
 /// The pump of the calling thread's windows.
 #[cfg(windows)]
-#[must_use]
 pub fn window_pump() -> WaitPump {
     use neuron_client::platform::window::{Pump, pump_routed};
     Box::new(|keys| match pump_routed(keys) {
