@@ -642,3 +642,103 @@ fn a_pending_map_focus_posts_the_maps_open() {
         assert_eq!(posted.contains(&0x63), requested, "requested: {requested}");
     }
 }
+
+/// The mission log's best path (D1260): with a route it opens on the
+/// objectives page, the first entry that reads as one of the route's
+/// markers highlighted and only that one; without a route on the log. The
+/// open window reads the route anew as a new entry rebuilds its text.
+#[test]
+fn the_mission_log_highlights_the_current_objective() {
+    use game_sim::protocol::fmtstr::FmtStr;
+    use neuron_client::text::rdl::RdlNode;
+    let wide = |t: &str| t.encode_utf16().collect::<Vec<u16>>();
+    let mut catalog = neuron_core::catalog::TextCatalog::new();
+    for (ids, text) in [
+        (0x50_u16, "Objective: fly to %B0"),
+        (0x51, "Objective: dock"),
+        (0x52, "Freeport 7"),
+        (0x53, "Pittsburgh"),
+        (0x54, "*A log line:"),
+    ] {
+        catalog.add_string(ids, wide(text)).unwrap();
+    }
+    let mut catalogs = neuron_core::catalog::TextCatalogs::new();
+    catalogs.register(Some(catalog));
+    let catalogs = std::rc::Rc::new(catalogs);
+    let fly = |base: u32| {
+        let mut text = FmtStr::new(0x50);
+        text.append_base(base);
+        text
+    };
+    // Each text of the page with the style it is shown in.
+    let shown = |ui: &mut Ui, id: NodeId| -> Vec<(u16, String)> {
+        let text = ui
+            .widget::<story_star::NeuroNetStoryStar>(id)
+            .and_then(|w| w.history_text)
+            .expect("the text");
+        let win = ui
+            .widget::<neuron_client::ui::controls::rich_text_win::RichTextWin>(text)
+            .expect("the rich text");
+        let mut style = 0;
+        let mut out = Vec::new();
+        for node in &win.content.nodes {
+            match node {
+                RdlNode::Style(s) => style = *s,
+                RdlNode::Text(t) => {
+                    let t = String::from_utf16_lossy(t);
+                    if !t.trim().is_empty() {
+                        out.push((style, t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let (plain, highlight) = (0x9ca4, 0x3d0a);
+    let mut input = story_star::StoryStarInput {
+        single_player: true,
+        history: vec![fly(0x52), FmtStr::new(0x54), fly(0x53), fly(0x52)],
+        has_best_path: true,
+        best_path: vec![FmtStr::new(0x51), fly(0x52)],
+        ..story_star::StoryStarInput::default()
+    };
+    let (mut ui, button) = ui();
+    ui.catalogs = Some(catalogs.clone());
+    let id = story_star::make(&mut ui, button, input.clone()).expect("the mission log");
+    let freeport = "Objective: fly to Freeport 7".to_owned();
+    let pittsburgh = "Objective: fly to Pittsburgh".to_owned();
+    assert_eq!(
+        shown(&mut ui, id),
+        [
+            (highlight, freeport.clone()),
+            (plain, pittsburgh.clone()),
+            (plain, freeport.clone())
+        ]
+    );
+
+    // The route moved on with a new entry: the open window's text follows.
+    input.best_path = vec![fly(0x53)];
+    input.history.insert(0, FmtStr::new(0x51));
+    story_star::refresh_input(&mut ui, &input);
+    ui.update_node(id);
+    assert_eq!(
+        shown(&mut ui, id),
+        [
+            (plain, "Objective: dock".to_owned()),
+            (plain, freeport.clone()),
+            (highlight, pittsburgh),
+            (plain, freeport)
+        ]
+    );
+
+    // No route: the log page.
+    let (mut ui, button) = self::ui();
+    ui.catalogs = Some(catalogs);
+    input.has_best_path = false;
+    input.best_path.clear();
+    let id = story_star::make(&mut ui, button, input).expect("the mission log");
+    let w = ui.widget::<story_star::NeuroNetStoryStar>(id).unwrap();
+    assert!(!w.mission_mode);
+    assert_eq!(shown(&mut ui, id), [(plain, "A log line:".to_owned())]);
+}
