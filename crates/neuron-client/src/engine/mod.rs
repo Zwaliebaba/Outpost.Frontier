@@ -708,7 +708,7 @@ pub struct Engine<B: Backend + 'static> {
     /// The scene passes' far planes ([`Engine::set_scene_planes`]).
     scene_planes: Option<ScenePlanes>,
     loaded: Rc<RefCell<Loaded>>,
-    material_cache: instances::MaterialCache,
+    material_cache: instances::SharedMaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
     batchers: crate::ui::win3d_renderables::LineBatchers,
     quads: crate::ui::quad_batch::QuadBatcher,
@@ -1125,6 +1125,7 @@ impl<B: Backend + 'static> Engine<B> {
         log(Stage::ImageRoot);
         apply_extents(&scene, &links);
         let ui_meshes = Rc::new(std::cell::Cell::new(0));
+        let material_cache = instances::SharedMaterialCache::default();
         // The control meshes through the scene engine (`ClientMeshLoadFromPath`).
         ui.mesh_loader = Some(Box::new(ui_meshes::EngineMeshLoader {
             data: data.clone(),
@@ -1132,7 +1133,7 @@ impl<B: Backend + 'static> Engine<B> {
             render: Rc::clone(&render),
             scene: Rc::clone(&scene),
             links: Rc::clone(&links),
-            loaded: Rc::clone(&loaded),
+            material_cache: Rc::clone(&material_cache),
             made: Rc::clone(&ui_meshes),
             user_floats: render.borrow().stack.user_floats.clone(),
             cache: Vec::new(),
@@ -1204,7 +1205,7 @@ impl<B: Backend + 'static> Engine<B> {
             starspheres: Vec::new(),
             scene_planes: None,
             loaded,
-            material_cache: instances::MaterialCache::default(),
+            material_cache,
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
             quads: crate::ui::quad_batch::QuadBatcher::new(),
