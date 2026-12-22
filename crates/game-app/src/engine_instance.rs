@@ -248,8 +248,33 @@ pub trait InstanceEngine {
     }
     /// `IDeformable::DestroyHandle` (slot 10): the body's playback stopped.
     fn stop_character_motion(&mut self, _body: DeformableId, _handle: u32) {}
+    /// `IAnimation2::RegisterHandle` (`on`) or `HasAnyHandle` of a part: it
+    /// is blocked against aims, or no longer.
+    fn block_part(&mut self, _part: InstanceId, _on: bool) {}
+    /// `IDeformable::StartAim` (slot 11): the aim's node, `None` when it
+    /// did not start.
+    fn start_character_aim(
+        &mut self,
+        _body: DeformableId,
+        _desc: &neuron_client::engine::AimDesc,
+        _transition: f32,
+    ) -> Option<u32> {
+        None
+    }
+    /// The target the aim follows, moved.
+    fn set_character_aim(
+        &mut self,
+        _body: DeformableId,
+        _node: u32,
+        _pos: [f32; 3],
+        _orient: [f32; 9],
+    ) {
+    }
+    /// `IDeformable::StopAim` (slot 12).
+    fn stop_character_aim(&mut self, _body: DeformableId, _node: u32) {}
     /// `FCharacterObject::Update`'s walk of the body by `dt` seconds
-    /// ([`neuron_client::engine::Engine::walk_character`]); whether it walked. whether it walked.
+    /// ([`neuron_client::engine::Engine::walk_character`]); whether the
+    /// body was there to walk.
     fn walk_character(&mut self, _body: DeformableId, _dt: f32) -> bool {
         false
     }
@@ -323,6 +348,30 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     }
     fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
         self.destroy_deformable_motion(body, handle);
+    }
+    fn block_part(&mut self, part: InstanceId, on: bool) {
+        self.block_animation_part(part, on);
+    }
+    fn start_character_aim(
+        &mut self,
+        body: DeformableId,
+        desc: &neuron_client::engine::AimDesc,
+        transition: f32,
+    ) -> Option<u32> {
+        self.start_deformable_aim(body, desc, transition.to_bits())
+            .ok()
+    }
+    fn set_character_aim(
+        &mut self,
+        body: DeformableId,
+        node: u32,
+        pos: [f32; 3],
+        orient: [f32; 9],
+    ) {
+        self.set_deformable_aim_targets(body, node, pos, orient);
+    }
+    fn stop_character_aim(&mut self, body: DeformableId, node: u32) {
+        self.stop_deformable_aim(body, node);
     }
     fn walk_character(&mut self, body: DeformableId, dt: f32) -> bool {
         EngineInstances::walk_character(self, body, dt)
@@ -444,6 +493,30 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     }
     fn stop_character_motion(&mut self, body: DeformableId, handle: u32) {
         self.destroy_deformable_motion(body, handle);
+    }
+    fn block_part(&mut self, part: InstanceId, on: bool) {
+        self.block_animation_part(part, on);
+    }
+    fn start_character_aim(
+        &mut self,
+        body: DeformableId,
+        desc: &neuron_client::engine::AimDesc,
+        transition: f32,
+    ) -> Option<u32> {
+        self.start_deformable_aim(body, desc, transition.to_bits())
+            .ok()
+    }
+    fn set_character_aim(
+        &mut self,
+        body: DeformableId,
+        node: u32,
+        pos: [f32; 3],
+        orient: [f32; 9],
+    ) {
+        self.set_deformable_aim_targets(body, node, pos, orient);
+    }
+    fn stop_character_aim(&mut self, body: DeformableId, node: u32) {
+        self.stop_deformable_aim(body, node);
     }
     fn walk_character(&mut self, body: DeformableId, dt: f32) -> bool {
         Engine::walk_character(self, body, dt)

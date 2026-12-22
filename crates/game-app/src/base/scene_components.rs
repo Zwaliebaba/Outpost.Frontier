@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sim::object::bounds::HardpointSummary;
-use neuron_client::engine::{DeformableId, SceneHandle};
+use neuron_client::engine::{AimDesc, DeformableId, SceneHandle};
 
 use super::character_object::SharedCharacter;
 use crate::gf_fog::GfFog;
@@ -681,10 +681,31 @@ pub enum MotionCommand {
         script: u32,
         animation: Vec<u8>,
         play: neuron_client::engine::DeformablePlay,
+        /// The event's locked bone, blocked once the animation plays
+        /// (`IAnimation2::RegisterHandle`).
+        locked: Option<InstanceId>,
     },
     /// `IDeformable::DestroyHandle` of the slot's playback, then
     /// `CharacterInfoDb::ReleaseScript`.
     Stop { slot: (u32, usize), script: u32 },
+    /// The event's locked bone released (`HasAnyHandle`), before its
+    /// playback stops.
+    Unlock { part: InstanceId },
+    /// `IDeformable::StartAim` into the aim slot (the DEFORMABLE's serial
+    /// and the slot), its channels blending in over `transition` seconds.
+    StartAim {
+        slot: (u32, usize),
+        desc: Box<AimDesc>,
+        transition: f32,
+    },
+    /// `UpdateIk`: the aim's target moved.
+    AimTargets {
+        slot: (u32, usize),
+        pos: [f32; 3],
+        orient: [f32; 9],
+    },
+    /// `IDeformable::StopAim` of the slot's aim.
+    StopAim { slot: (u32, usize) },
     /// `AdvanceTime(delta)`: the character's `Update` by the script time
     /// since the last one, which walks its body (with the OBJECTS and
     /// CHARACTERS options on).
@@ -701,6 +722,43 @@ struct MotionSlot {
     active: bool,
     event: i32,
     script: u32,
+}
+
+/// `kAimSlots` of `FSceneScriptDeformable`.
+const DEFORMABLE_AIM_SLOTS: usize = 32;
+
+/// One of a DEFORMABLE's aims (`FAimSlot`): the event that keys it,
+/// whether it started, and the chain's joints it blocks.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct AimSlot {
+    active: bool,
+    started: bool,
+    event: i32,
+    joints: Vec<InstanceId>,
+}
+
+/// Who blocks a part ([`SharedBlocks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocker {
+    /// A motion's locked bone.
+    Motion,
+    /// An aim of the DEFORMABLE of that serial, on that body.
+    Aim { serial: u32, body: DeformableId },
+}
+
+/// The parts blocked against aims, as the animation system holds them once
+/// the scripts' commands queued so far are made (`IAnimation2`'s
+/// `RegisterHandle`, `HasHandle` and `HasAnyHandle`): `StartIk` must answer
+/// inside the script's step whether its aim starts, and the aim itself is
+/// started after it.
+pub type SharedBlocks = Rc<RefCell<std::collections::BTreeMap<InstanceId, Blocker>>>;
+
+/// A take-over stops the character's own script, whose aims let their
+/// joints go; its locked bones stay blocked, as in the reference.
+pub fn release_aim_blocks(blocks: &SharedBlocks, of: DeformableId) {
+    blocks
+        .borrow_mut()
+        .retain(|_, b| !matches!(b, Blocker::Aim { body, .. } if *body == of));
 }
 
 /// The DEFORMABLEs made, for their motion slots' keys.
@@ -727,6 +785,9 @@ pub struct Deformable {
     serial: u32,
     /// `Motions`.
     motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
+    /// `Aims`.
+    aims: [AimSlot; DEFORMABLE_AIM_SLOTS],
+    blocks: SharedBlocks,
     /// Its commands' oracle source.
     source: Rc<PoseSource>,
 }
@@ -741,6 +802,7 @@ impl Deformable {
         release: bool,
         scene: Option<SceneHandle>,
         deforms: SharedDeforms,
+        blocks: SharedBlocks,
         owner: (Option<u32>, &[u8]),
     ) -> Deformable {
         let source = Rc::new(PoseSource::Deformable {
@@ -758,6 +820,8 @@ impl Deformable {
             deforms,
             serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
+            aims: Default::default(),
+            blocks,
             source,
         }
     }
@@ -767,8 +831,14 @@ impl Deformable {
     /// the body with the event's start time, transition, time scale,
     /// weight, flags and heading. With all 32 slots busy the reference
     /// plays into slot -1 (`Motions[-1]`); the port plays nothing (D1713).
-    /// A locked bone is not blocked (D1713).
-    pub fn start_motion(&mut self, event: i32, flags: i32, motion: &MotionArgs<'_>) {
+    /// A locked bone the body has is blocked against aims.
+    pub fn start_motion(
+        &mut self,
+        event: i32,
+        flags: i32,
+        motion: &MotionArgs<'_>,
+        locked_bone: Option<&[u8]>,
+    ) {
         let script = neuron_core::id::create_id(motion.animation);
         let Some(slot) = self.motions.iter().position(|m| !m.active) else {
             return;
@@ -781,6 +851,13 @@ impl Deformable {
         let Some(body) = self.character.borrow().lod.body else {
             return;
         };
+        let locked = locked_bone.and_then(|bone| self.find_part(bone));
+        if let Some(part) = locked {
+            self.blocks
+                .borrow_mut()
+                .entry(part)
+                .or_insert(Blocker::Motion);
+        }
         self.deforms.borrow_mut().push(DeformCommand {
             body,
             pos: None,
@@ -798,6 +875,7 @@ impl Deformable {
                     flags: flags.cast_unsigned(),
                     twist: motion.heading,
                 },
+                locked,
             }),
             source: Some(self.source.clone()),
         });
@@ -826,10 +904,185 @@ impl Deformable {
         });
     }
 
-    /// `StopMotion`: the active slot of the event has its playback
-    /// destroyed, its animation released and is reset; none, nothing (the
-    /// reference reads `Motions[-1]`).
-    pub fn stop_motion(&mut self, event: i32) {
+    /// `Character->FindPart(name)`.
+    fn find_part(&self, name: &[u8]) -> Option<InstanceId> {
+        self.scene
+            .as_ref()?
+            .with_scene(|e| self.character.borrow_mut().find_part(e, name))
+    }
+
+    /// A command for the character's body, made after the step.
+    fn command(&self, motion: MotionCommand) {
+        if let Some(body) = self.character.borrow().lod.body {
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos: None,
+                orient: None,
+                height: None,
+                motion: Some(motion),
+                source: Some(self.source.clone()),
+            });
+        }
+    }
+
+    /// `StartIk`: the chain from the named end effector up to its
+    /// `count_to_root`-th ancestor aimed at the target (out of the script
+    /// frame) in the first idle slot. True when the aim starts: the
+    /// effector and the ancestor are there, a slot is idle, and
+    /// `StartAim`'s own tests, a chain of at most four joints of which
+    /// none is blocked. A slot whose aim does not start stays taken.
+    pub fn start_ik(
+        &mut self,
+        frame: &Frame,
+        event: i32,
+        flags: i32,
+        ik: &IkArgs<'_>,
+        target: ([f32; 3], [f32; 9]),
+    ) -> bool {
+        let Some(body) = self.character.borrow().lod.body else {
+            return false;
+        };
+        let Some(end) = self.find_part(ik.end_effector) else {
+            return false;
+        };
+        // `GfEngineInstanceAncestor`; the joints are the chain's, the root
+        // excluded.
+        let mut joints = Vec::new();
+        let mut root = Some(end);
+        if let Some(scene) = self.scene.as_ref() {
+            scene.with_scene(|e| {
+                for _ in 0..ik.count_to_root {
+                    joints.extend(root);
+                    root = root.and_then(|i| e.instance_parent(Some(i)));
+                }
+            });
+        }
+        let Some(root) = root else {
+            return false;
+        };
+        let Some(slot) = self.aims.iter().position(|a| !a.active) else {
+            return false;
+        };
+        let aim_flags = {
+            let event_flags = flags.cast_unsigned();
+            let mut out = event_flags;
+            if ik.point_at {
+                out |= 0x40;
+                if ik.count_to_root == 1 {
+                    out |= 0x80;
+                }
+            }
+            if ik.move_to {
+                out |= 0x20;
+            }
+            if event_flags & 0x80 != 0 {
+                out |= 0x100;
+            }
+            out
+        };
+        // `IkEvent::start` walks the joints from the effector up, blocking
+        // each: a blocked one lets the ones before it go again, and so
+        // does a chain too long.
+        let started = {
+            let mut blocks = self.blocks.borrow_mut();
+            let blocked = joints.iter().any(|j| blocks.contains_key(j));
+            let started = !blocked && joints.len() <= neuron_client::engine::AIM_MAX_JOINTS;
+            if started {
+                let by = Blocker::Aim {
+                    serial: self.serial,
+                    body,
+                };
+                blocks.extend(joints.iter().map(|&j| (j, by)));
+            }
+            started
+        };
+        self.aims[slot] = AimSlot {
+            active: true,
+            started,
+            event,
+            joints,
+        };
+        let (pos, orient) = (
+            frame.pos_from_frame(target.0),
+            frame.orient_from_frame(&target.1),
+        );
+        self.command(MotionCommand::StartAim {
+            slot: (self.serial, slot),
+            desc: Box::new(AimDesc {
+                root: root.index().cast_signed(),
+                end: end.index().cast_signed(),
+                flags: aim_flags,
+                target_pos: pos,
+                target_orient: orient,
+                damping: ik.damping,
+                locks: Vec::new(),
+            }),
+            transition: ik.transition_duration,
+        });
+        if !started {
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::TRACE_1,
+                &format!(
+                    "{SCRIPT_DEFORMABLE}(531) : TRACE_1:General:Invalid Deform::start_aim() command"
+                ),
+            );
+        }
+        started
+    }
+
+    /// `UpdateIk`: a started aim's target moved.
+    pub fn update_ik(&mut self, frame: &Frame, event: i32, target: ([f32; 3], [f32; 9])) {
+        let Some(slot) = self
+            .aims
+            .iter()
+            .position(|a| a.active && a.event == event)
+            .filter(|&slot| self.aims[slot].started)
+        else {
+            return;
+        };
+        self.command(MotionCommand::AimTargets {
+            slot: (self.serial, slot),
+            pos: frame.pos_from_frame(target.0),
+            orient: frame.orient_from_frame(&target.1),
+        });
+    }
+
+    /// `StopIk`: the event's aim stopped, when it started, and its slot
+    /// free again.
+    pub fn stop_ik(&mut self, event: i32) {
+        if let Some(slot) = self.aims.iter().position(|a| a.active && a.event == event) {
+            self.stop_aim(slot);
+        }
+    }
+
+    fn stop_aim(&mut self, slot: usize) {
+        let aim = std::mem::take(&mut self.aims[slot]);
+        if aim.started {
+            // Only what is still this DEFORMABLE's: an own script a
+            // take-over destroyed is stopped after the step, when its
+            // joints may be the taking script's ([`release_aim_blocks`]).
+            let mut blocks = self.blocks.borrow_mut();
+            for joint in &aim.joints {
+                if matches!(blocks.get(joint), Some(Blocker::Aim { serial, .. }) if *serial == self.serial)
+                {
+                    blocks.remove(joint);
+                }
+            }
+            drop(blocks);
+            self.command(MotionCommand::StopAim {
+                slot: (self.serial, slot),
+            });
+        }
+    }
+
+    /// `StopMotion`: the event's locked bone released, then the active slot
+    /// of the event has its playback destroyed, its animation released and
+    /// is reset; none, nothing (the reference reads `Motions[-1]`).
+    pub fn stop_motion(&mut self, event: i32, locked_bone: Option<&[u8]>) {
+        if let Some(part) = locked_bone.and_then(|bone| self.find_part(bone)) {
+            self.blocks.borrow_mut().remove(&part);
+            self.command(MotionCommand::Unlock { part });
+        }
         let Some(slot) = self
             .motions
             .iter()
@@ -957,7 +1210,8 @@ impl Deformable {
     }
 
     /// `Stop` (slot 14): the actor name freed, every active motion's
-    /// playback destroyed and its animation released, the character's
+    /// playback destroyed and its animation released (its locked bone stays
+    /// blocked), every started aim stopped, the character's
     /// light group, layer and render mode cleared, and its script state
     /// reset with the owning script's flag.
     pub fn stop(&mut self) {
@@ -966,6 +1220,9 @@ impl Deformable {
             if self.motions[slot].active {
                 self.stop_slot(slot);
             }
+        }
+        for slot in 0..DEFORMABLE_AIM_SLOTS {
+            self.stop_aim(slot);
         }
         let mut c = self.character.borrow_mut();
         c.light_group = 0;
@@ -1677,6 +1934,16 @@ impl Compound {
         self.playing = [false; MOTION_SLOTS];
         self.write_room_object(RoomObjectChange::Reset);
     }
+}
+
+/// A START_IK event's arguments (`FSceneScriptStartIkDesc`).
+pub struct IkArgs<'a> {
+    pub end_effector: &'a [u8],
+    pub count_to_root: i32,
+    pub point_at: bool,
+    pub move_to: bool,
+    pub damping: f32,
+    pub transition_duration: f32,
 }
 
 /// A START_MOTION event's arguments.
@@ -2527,6 +2794,7 @@ impl EntityControls for Controls {
             animation,
             trans_scale,
             heading,
+            locked_bone,
             ..
         } = &event.desc.payload
         {
@@ -2542,7 +2810,9 @@ impl EntityControls for Controls {
             let flags = event.desc.common.event_flags;
             self.with(|c, _| match &mut c.kind {
                 ComponentKind::Compound(k) => k.start_motion(event.id, flags, &args),
-                ComponentKind::Deformable(d) => d.start_motion(event.id, flags, &args),
+                ComponentKind::Deformable(d) => {
+                    d.start_motion(event.id, flags, &args, locked_bone.as_deref());
+                }
                 _ => {}
             });
         }
@@ -2550,10 +2820,65 @@ impl EntityControls for Controls {
     }
 
     fn stop_motion(&mut self, event: EventRef<'_>) {
+        let locked_bone = match &event.desc.payload {
+            EventPayload::Motion { locked_bone, .. } => locked_bone.as_deref(),
+            _ => None,
+        };
         self.with(|c, _| match &mut c.kind {
             ComponentKind::Compound(k) => k.stop_motion(event.id),
-            ComponentKind::Deformable(d) => d.stop_motion(event.id),
+            ComponentKind::Deformable(d) => d.stop_motion(event.id, locked_bone),
             _ => {}
+        });
+    }
+
+    fn start_ik(&mut self, event: EventRef<'_>, position: [f32; 3], orientation: [f32; 9]) -> i32 {
+        let EventPayload::Ik {
+            count_to_root,
+            damping,
+            point_at,
+            move_to,
+            transition_duration,
+            end_effector,
+            ..
+        } = &event.desc.payload
+        else {
+            return -1;
+        };
+        let ik = IkArgs {
+            end_effector: end_effector.as_deref().unwrap_or_default(),
+            count_to_root: *count_to_root,
+            point_at: *point_at != 0,
+            move_to: *move_to != 0,
+            damping: *damping,
+            transition_duration: *transition_duration,
+        };
+        let flags = event.desc.common.event_flags;
+        let started = self.with(|c, _| {
+            let frame = c.frame;
+            match &mut c.kind {
+                ComponentKind::Deformable(d) => {
+                    d.start_ik(&frame, event.id, flags, &ik, (position, orientation))
+                }
+                _ => false,
+            }
+        });
+        if started == Some(true) { 0 } else { -1 }
+    }
+
+    fn stop_ik(&mut self, event: EventRef<'_>) {
+        self.with(|c, _| {
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.stop_ik(event.id);
+            }
+        });
+    }
+
+    fn update_ik(&mut self, event: EventRef<'_>, position: [f32; 3], orientation: [f32; 9]) {
+        self.with(|c, _| {
+            let frame = c.frame;
+            if let ComponentKind::Deformable(d) = &mut c.kind {
+                d.update_ik(&frame, event.id, (position, orientation));
+            }
         });
     }
 

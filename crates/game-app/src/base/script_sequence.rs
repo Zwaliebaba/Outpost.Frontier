@@ -44,8 +44,9 @@ use super::room_data::{RoomData, petal_category};
 use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
     Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
-    ScriptLight, ScriptPsys, ScriptSound, SharedComponent, SharedDeforms, SharedPool,
+    ScriptLight, ScriptPsys, ScriptSound, SharedBlocks, SharedComponent, SharedDeforms, SharedPool,
     SharedSoundEvents, SharedSounds, SoundCommand, SoundEventNode, SpawnRecord, entity, key_flags,
+    release_aim_blocks,
 };
 use crate::engine_instance::InstanceEngine;
 use neuron_core::anim::AnimScript;
@@ -219,7 +220,7 @@ fn resolve_character(
     room: Option<u32>,
     characters: &SharedSequenceCharacters,
     leftovers: &SharedLeftovers,
-    deforms: &SharedDeforms,
+    (deforms, blocks): (&SharedDeforms, &SharedBlocks),
     bind_mode: i32,
     keep_own: bool,
     template: &[u8],
@@ -234,6 +235,9 @@ fn resolve_character(
             ch.light_group = 0;
             ch.layer = 0;
             ch.render_mode = 0;
+            if let Some(body) = ch.lod.body {
+                release_aim_blocks(blocks, body);
+            }
         }
         let mark = deforms.borrow().len();
         let trace_mark = crate::oracle::trace::mark();
@@ -707,6 +711,7 @@ struct SpawnCx<'b, 'a> {
     characters: &'b SharedSequenceCharacters,
     leftovers: &'b SharedLeftovers,
     deforms: &'b SharedDeforms,
+    blocks: &'b SharedBlocks,
     room_props: &'b SharedRoomProps,
     psys: &'b super::scene_components::SharedPsys,
 }
@@ -1258,7 +1263,7 @@ impl GfScript {
                         sc.room,
                         sc.characters,
                         sc.leftovers,
-                        sc.deforms,
+                        (sc.deforms, sc.blocks),
                         self.bind_mode,
                         self.field_55,
                         snap.template_name.unwrap_or_default(),
@@ -1302,6 +1307,7 @@ impl GfScript {
                             self.field_55,
                             self.scene.clone(),
                             sc.deforms.clone(),
+                            sc.blocks.clone(),
                             (sc.room, &file),
                         );
                         if actor.as_deref() == Some(b"player") {
@@ -1984,6 +1990,8 @@ pub struct ScriptSequence {
     leftovers: SharedLeftovers,
     /// The manager's deformable commands.
     deforms: SharedDeforms,
+    /// The parts the characters' motions and aims block.
+    blocks: SharedBlocks,
     /// The manager's props for the rooms.
     room_props: SharedRoomProps,
     psys: super::scene_components::SharedPsys,
@@ -2003,6 +2011,7 @@ impl ScriptSequence {
             characters: SharedSequenceCharacters::default(),
             leftovers: SharedLeftovers::default(),
             deforms: SharedDeforms::default(),
+            blocks: SharedBlocks::default(),
             room_props: SharedRoomProps::default(),
             psys: super::scene_components::SharedPsys::default(),
             id,
@@ -2196,6 +2205,7 @@ impl ScriptSequence {
                 characters: &self.characters,
                 leftovers: &self.leftovers,
                 deforms: &self.deforms,
+                blocks: &self.blocks,
                 room_props: &self.room_props,
                 psys: &self.psys,
             };
@@ -2614,6 +2624,8 @@ pub struct ScriptManager {
     leftovers: SharedLeftovers,
     /// The scripts' deformable commands, for the host.
     pub deforms: SharedDeforms,
+    /// The parts the characters' motions and aims block.
+    blocks: SharedBlocks,
     /// The props the scripts gave to their rooms, for the host.
     pub room_props: SharedRoomProps,
     /// The scripts' particle systems' commands, for the client.
@@ -2631,6 +2643,7 @@ impl ScriptManager {
         sequence.sounds = self.sounds.clone();
         sequence.leftovers = self.leftovers.clone();
         sequence.deforms = self.deforms.clone();
+        sequence.blocks = self.blocks.clone();
         sequence.room_props = self.room_props.clone();
         sequence.psys = self.psys.clone();
         self.sequences.push((id, sequence));
@@ -3200,6 +3213,7 @@ mod tests {
             false,
             None,
             SharedDeforms::default(),
+            SharedBlocks::default(),
             (Some(1), b"own.thn"),
         );
         let mut script = GfScript::new();
