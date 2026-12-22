@@ -26,11 +26,16 @@
 # On 2026-12-22 (run 50961735053) the nebula (0.246 %, D2037 removed), four approach shots
 # (0.016 to 0.404 %) and the explosion's last two (0.402 and 0.438 %) went to judged; the
 # explosion's 1770, 1830 and 1860 pass too close to the limit (0.488 to 0.496 %) and stay reported.
+# The nebula's edge and its later shot are judged since run 50990913056 (0.262 % both, the sun's
+# glow at the right edge equal, D1427).
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  D2036
+# The cockpit in the first-person view, at the owner's options (0.250 % at first, D2046 removed
+# 2026-12-22): two struts in the lower corners, behind the HUD's panels.
+first-person  port-fp1   fp1   first-person  judged
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
 # decloaking (their fade is the cloak's draw, D1437 removed).
@@ -81,5 +86,18 @@ explosion-1920 port-bp1   bp1   explosion-1920  D1438
 explosion-1950 port-bp1   bp1   explosion-1950  judged
 explosion-1980 port-bp1   bp1   explosion-1980  judged
 nebula        port-neb1  neb1  space       judged
+# The Badlands' fringe, the camera partly in the field (the fog overlay, D1724): compare each
+# shot's fog amount and enclosure (layout.jsonl's spacefields) before its picture.
+nebula-edge   port-neb2  neb2  nebula-edge        judged
+nebula-edge-later port-neb2 neb2 nebula-edge-later judged
+# The same script in the nebula's clear pocket around he01_04 (the exclusion zone's shell).
+nebula-pocket port-neb3  neb3  nebula-edge        D1724
+nebula-pocket-later port-neb3 neb3 nebula-edge-later D1724
+# The same script in or03 above the ring of the planet Aso, at the owner's options.
+planet-ring   port-rg1   rg1   nebula-edge        D1730
+planet-ring-later port-rg1 rg1 nebula-edge-later  D1730
+# The same in that ring: its dust.
+ring-dust     port-rg2   rg2   nebula-edge        D1730
+ring-dust-later port-rg2 rg2   nebula-edge-later  D1730
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending

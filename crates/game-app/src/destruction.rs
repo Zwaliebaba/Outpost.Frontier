@@ -173,6 +173,7 @@ impl Destruction {
     /// its archetype's `tractored_explosion` at its position, without the
     /// hit points' reset or the effects' clear; without one it is done.
     pub fn die(&mut self, death: Death, cx: &mut DestructionCx<'_>) {
+        cx.world.client_takes(death.handle);
         if death.destroy_type == 2 {
             let arch = tractored_explosion_arch(cx.world, death.handle);
             match cx.world.data().archetypes.explosions.get(&arch).cloned() {

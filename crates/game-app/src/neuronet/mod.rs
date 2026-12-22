@@ -39,6 +39,7 @@ pub mod mission_message;
 pub mod mission_objective;
 pub mod mission_vendor;
 pub mod navmap;
+pub mod network_operation;
 pub mod news;
 pub mod offer_dialog;
 pub mod panel_sources;
@@ -75,7 +76,9 @@ pub fn register(factory: &mut Factory) {
     confirm::register(factory);
     exit::register(factory);
     prompt::register(factory);
+    crate::intro::server_filter_dialog::register(factory);
     error::register(factory);
+    network_operation::register(factory);
     offer_dialog::register(factory);
     mission_message::register(factory);
     player_info::register(factory);

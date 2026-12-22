@@ -5,8 +5,8 @@
 //! `LocalNebulaCloudsRebuildBits`). Every puff draws from the client's
 //! shared `rand` (D1421): its place in the clouds' sphere (three draws),
 //! its size, tint, shape and pick (four), its drift (three) and, with a
-//! lightning duration, its lightning phase (one). The puffs are not moved
-//! or drawn here (D1724).
+//! lightning duration, its lightning phase (one). A planet ring's dust is
+//! the same clouds with a ring for its zone (D1730).
 
 use game_sim::object::csys::random_inside_sphere;
 use neuron_core::math::Vector;
@@ -64,6 +64,8 @@ pub struct Puff {
 pub struct NebulaClouds {
     /// What the section read.
     pub params: Clouds,
+    /// The visibilities the update compares with.
+    pub limits: CloudsLimits,
     /// The detail factors (+0x08, +0xac).
     pub factors: [f32; 2],
     /// The puffs.
@@ -118,11 +120,35 @@ fn ftol_byte(v: f64) -> u8 {
     low
 }
 
-/// `+0x104`, `+0x108`, `+0x10c`: the constructor's visibilities of full
-/// fade, of the whole budget and of an unchecked respawn.
-const FULL_VISIBILITY: f32 = 0.1;
-const BUDGET_VISIBILITY: f32 = 0.3;
-const ACCEPT_VISIBILITY: f32 = 0.3;
+/// `+0x104`, `+0x108`, `+0x10c`: the visibilities of full fade, of the
+/// whole budget and of an unchecked respawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudsLimits {
+    pub full: f32,
+    pub budget: f32,
+    pub accept: f32,
+}
+
+/// The parse's, which a nebula keeps.
+const LIMITS: CloudsLimits = CloudsLimits {
+    full: 0.1,
+    budget: 0.3,
+    accept: 0.3,
+};
+
+/// The clouds' owner (`+0xc4`, `IZoneImmersion`): a nebula's zone, or a
+/// planet's ring.
+pub trait Immersion {
+    /// `GetImmersion(point)`.
+    fn immersion(&self, point: Vector) -> f64;
+}
+
+impl Immersion for game_sim::data::zone::Zone {
+    fn immersion(&self, point: Vector) -> f64 {
+        game_sim::data::zone::Zone::immersion(self, point)
+    }
+}
+
 /// `kCloudsCullSlack`, `kCloudsExclusionDepth`, `kCloudsDriftSpan`,
 /// `kCloudsDriftBase`, `kCloudsTwoPi`, `kCloudsDriftSpeed`.
 const CULL_SLACK: f32 = 1.02;
@@ -138,10 +164,11 @@ pub struct CloudsFrame<'a> {
     pub camera: &'a neuron_core::math::Transform,
     pub camera_pos: [f32; 3],
     pub dt: f32,
-    /// The nebula's fog amount (`+0x294`).
+    /// The nebula's fog amount (`+0x294`), or the camera's immersion in the
+    /// ring.
     pub visibility: f32,
-    /// The nebula's zone (`+0xc4`) and its exclusion manager.
-    pub zone: &'a game_sim::data::zone::Zone,
+    /// The clouds' owner (`+0xc4`) and the nebula's exclusion manager.
+    pub zone: &'a dyn Immersion,
     pub exclusions: Option<&'a game_sim::data::zone::exclusion::NebulaExclusionZoneMgr>,
 }
 
@@ -150,6 +177,7 @@ impl NebulaClouds {
     /// built from `rand` (`LocalNebulaCloudsRebuildBits`).
     pub fn build(params: Clouds, detail: f32, rand: &mut CrtRand) -> Self {
         let mut clouds = NebulaClouds {
+            limits: LIMITS,
             factors: detail_factors(detail),
             params,
             puffs: Vec::new(),
@@ -224,15 +252,15 @@ impl NebulaClouds {
     pub fn update(&mut self, f: &CloudsFrame<'_>, rand: &mut CrtRand) {
         let count = i32::try_from(self.puffs.len()).unwrap_or(i32::MAX);
         let budget = trunc_to_i32_via_i64(
-            f64::from(f.visibility) / f64::from(BUDGET_VISIBILITY) * f64::from(count),
+            f64::from(f.visibility) / f64::from(self.limits.budget) * f64::from(count),
         );
         self.budget = budget.clamp(0, count);
-        self.fade = if f.visibility > FULL_VISIBILITY {
+        self.fade = if f.visibility > self.limits.full {
             1.0
         } else if f.visibility <= 0.0 {
             0.0
         } else {
-            f.visibility / FULL_VISIBILITY
+            f.visibility / self.limits.full
         };
         let radius = self.sphere;
         let ahead = (f64::from(self.near_reach) + f64::from(radius)) as f32;
@@ -283,6 +311,7 @@ impl NebulaClouds {
         let restart = self.params.lightning_gap.unwrap_or(0.0);
         let drift_radius = self.params.puff_drift;
         let cam = f.camera_pos;
+        let accept_above = self.limits.accept;
         for p in &mut self.puffs {
             if !p.active && active < self.budget {
                 let on = crate::explosion::random_on_unit_sphere(rand);
@@ -293,8 +322,8 @@ impl NebulaClouds {
                     (f64::from(sz) + f64::from(centre.z)) as f32,
                 );
                 p.drift = random_inside_sphere(drift_radius, rand);
-                let accept = f.visibility >= ACCEPT_VISIBILITY
-                    || (f.zone.immersion(p.position) as f32) > 0.0;
+                let accept =
+                    f.visibility >= accept_above || (f.zone.immersion(p.position) as f32) > 0.0;
                 if accept {
                     active += 1;
                     p.active = true;
@@ -376,7 +405,7 @@ impl NebulaClouds {
     /// in an exclusion zone.
     pub fn regen_excluded(
         &mut self,
-        zone: &game_sim::data::zone::Zone,
+        zone: &dyn Immersion,
         exclusions: Option<&game_sim::data::zone::exclusion::NebulaExclusionZoneMgr>,
         rand: &mut CrtRand,
     ) {
@@ -422,15 +451,24 @@ impl NebulaClouds {
         camera: &neuron_core::math::Transform,
         cut: bool,
         shapes: &[Option<PuffShape>],
-        zone: &game_sim::data::zone::Zone,
+        zone: &dyn Immersion,
         exclusions: Option<&game_sim::data::zone::exclusion::NebulaExclusionZoneMgr>,
         rand: &mut CrtRand,
     ) -> Vec<PuffQuad> {
-        use neuron_core::math::{inverse_rotate, inverse_transform, rotate};
-        let e = f64::from;
         if cut {
             self.regen_excluded(zone, exclusions, rand);
         }
+        self.quads(camera, shapes)
+    }
+
+    /// [`Self::draw`] past the camera's cut.
+    pub fn quads(
+        &mut self,
+        camera: &neuron_core::math::Transform,
+        shapes: &[Option<PuffShape>],
+    ) -> Vec<PuffQuad> {
+        use neuron_core::math::{inverse_rotate, inverse_transform, rotate};
+        let e = f64::from;
         let Some(Some(first)) = shapes.first().copied() else {
             return Vec::new();
         };

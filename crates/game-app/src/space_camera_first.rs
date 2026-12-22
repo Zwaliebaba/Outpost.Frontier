@@ -12,7 +12,8 @@
 //! Not here: the cockpit file's loader (`FirstPersonCameraLoad`: the
 //! mesh, its material library, `head_turn`, and the `cam` part's
 //! transform out of the engine, which [`FirstPersonCamera::set_head`]
-//! takes) and the scene draw (slot 0x78). The cockpit mesh's pose
+//! takes; [`crate::cockpit_load`]) and the scene draw (slot 0x78;
+//! [`crate::cockpit_pass`]). The cockpit mesh's pose
 //! ([`FirstPersonCamera::mesh_position`], `mesh_orientation`) is kept
 //! here for the renderer to place the instance; the engine hands back
 //! what it was given, so the update reads it back unchanged.
