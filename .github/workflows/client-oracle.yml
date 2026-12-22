@@ -62,7 +62,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ng1 port-mv1 port-h1 port-n1 port-c1 port-f1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ng1 port-mv1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -247,6 +247,8 @@ jobs:
         #   f1     weapons_fire.txt: the same space save, the player's guns fired twice (P5.6)
         #   f2     hud_fire.txt: a fresh space save, the HUD's USER_FIRE_FORWARD twice, for the
         #          port run port-f2 (the fire before the local server's tick, D1287, O70)
+        #   fp1    first_person.txt: a fresh space save at the owner's options, the cockpit in the
+        #          first-person view and the chase camera again, for the port run port-fp1 (D2046)
         #   neb1   environment_visit.txt after SpaceSave has put the player inside he01's
         #          Badlands nebula: Gate G5.4's nebula shot (decision O62)
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
@@ -355,7 +357,7 @@ jobs:
           # outside the group's set is skipped, and so is a recipe that only one skipped run uses.
           $group = $env:ORACLE_GROUP
           $owned = @{
-            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 n1 neb1 k1 c1'
+            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 k1 c1'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
             '4' = 'sn1 mv1 bk1'
@@ -520,6 +522,14 @@ jobs:
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
           SpaceSave
           $result += RunOracle 'f2' 'hud_fire.txt' 'none'
+          # The cockpit in the first-person view (D2046), at the owner's options: the runner's
+          # own leave the `cockpit` option off.
+          if (Want 'fp1') {
+            SpaceSave
+            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $result += RunOracle 'fp1' 'first_person.txt' 'none'
+            $script:perfFile = $null
+          }
           # The cargo scanner in flight (P5.11): SpaceSave with the player about 1 km from he01's
           # parked ships (4495,709..723,-21608..-21633), inside the new player's scanner's cargo
           # scan range of 2000.
@@ -1325,7 +1335,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-neb1' = 24; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
