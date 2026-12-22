@@ -354,7 +354,8 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// object's render set-up (the companions' `Load`, the instance tree's
 /// materials) is the renderer's; of slot 92 (`Slot170`) the port makes the
 /// local player's ship its behaviour interface for the "Player" state
-/// graph, as the reference does before `PlayerLaunch`.
+/// graph, as the reference does before `PlayerLaunch`, and turns the ship's
+/// collisions on.
 pub fn spawn_player_ship<T, S>(link: &mut ClientLink<T>, session: Option<&mut S>)
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -427,6 +428,13 @@ where
                     .state_graphs
                     .find(b"Player", game_sim::ai::state_graph::GraphType::Leader);
                 let _ = world.create_behavior_interface(h, graph);
+                // Its last step (`:2826-2827`): collisions back on unless
+                // the ship is launching or jumping. The spawn left them
+                // off, and only a launch or a jump-in ends with them on, so
+                // a ship that starts in open space needs this.
+                if !world.is_launching(h) && !world.is_jumping(h) {
+                    world.set_collisions(h, true);
+                }
             }
         }
         None => {
