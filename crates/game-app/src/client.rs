@@ -746,6 +746,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The character last chosen on a server (`PageCharacterSelect::
     /// CurrentCharacter`): another one starts a new chat.
     chat_character: Option<Vec<u8>>,
+    /// The ship of the player the open trade is with (`TargetObjectId`).
+    trade_partner: Option<u32>,
     /// The dropped links' receivers' counts of the messages no handler
     /// takes and of the slots' unported effects, by name, for the oracle's
     /// `unported.jsonl`.
@@ -918,6 +920,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 text_catalogs,
                 chat,
                 chat_character: None,
+                trade_partner: None,
                 unported_kept: (
                     std::collections::BTreeMap::new(),
                     std::collections::BTreeMap::new(),
@@ -5617,6 +5620,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             return;
         };
         self.core.sync_chat(ui);
+        self.core.sync_trade(ui);
         self.core.sync_bar(ui);
         self.refresh_scan_notice();
         let Some(ui) = self.interface.ui() else {
@@ -5632,6 +5636,9 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         ui.update_all_serving(dt, &mut |ui, request| parts.serve(ui, None, request));
         apply_sound_pauses(self);
         self.core.send_chat();
+        if let Some(ui) = self.interface.ui() {
+            self.core.send_trade(ui);
+        }
         // A window's `SetClientQuitRequested(true)` (the forced mission
         // log's main menu), served in the update or the dispatch before it.
         if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
@@ -8686,6 +8693,8 @@ fn apply_camera_effects(
         }
     }
 }
+
+mod trade;
 
 #[cfg(test)]
 mod tests;

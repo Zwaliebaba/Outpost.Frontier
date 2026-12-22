@@ -655,8 +655,9 @@ impl World {
     }
 
     /// `PhySys::GenerateCollisions` of every bullet of the system that is
-    /// not dead: its ray from where it last was to where it is. The client
-    /// (`client`) also skips a bullet whose life is below 0 or NaN.
+    /// not dead: its ray from where it last was to where it is, and a hit
+    /// takes the bullet back to its point. The client (`client`) also skips
+    /// a bullet whose life is below 0 or NaN.
     fn generate_beam_collisions(&mut self, system: u32, client: bool) {
         for h in self.list(system, TickList::Beams) {
             let Some(o) = self.objects.get(h) else {
@@ -689,8 +690,18 @@ impl World {
                 collision_group: b.collision_group.clone(),
                 velocity: b.velocity,
             };
-            if let Some(world) = self.physics.world_mut(system) {
-                let _ = world.generate_beam_collision(&query);
+            let hit = self
+                .physics
+                .world_mut(system)
+                .and_then(|world| world.generate_beam_collision(&query));
+            // The hit point becomes the bullet's `WorldPosition`, so what
+            // it leaves behind (its trail) stays there and not where the
+            // move had put it, through what it hit.
+            if let Some(hit) = hit
+                && let Some(o) = self.objects.get_mut(h)
+            {
+                o.engine.position = hit.point;
+                self.sync_instance(h);
             }
         }
     }
