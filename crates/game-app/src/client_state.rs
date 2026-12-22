@@ -86,6 +86,13 @@ pub trait Environment<C> {
     }
     /// Slot 10: states 4 and 5 resume the base or space in place.
     fn resume(&mut self, cx: &mut C);
+    /// The state's share of the input the interface took, just before the
+    /// interface's update: what the reference does inside the click itself,
+    /// so that the update of the same frame finds it done. Nothing by
+    /// default.
+    fn before_interface(&mut self, cx: &mut C) {
+        let _ = cx;
+    }
     /// What the interface update's input dispatch does inside the state
     /// in the reference, run after the frame's interface update and before
     /// the local server's tick (the base's hotspot events, D1723). The
@@ -336,6 +343,13 @@ impl<C: StateHost> ClientStates<C> {
     pub fn resize_current(&mut self, cx: &mut C, width: i32, height: i32) {
         if let Some(kind) = self.current {
             self.state(kind).resize(cx, width, height);
+        }
+    }
+
+    /// The current state's [`Environment::before_interface`].
+    pub fn before_interface_current(&mut self, cx: &mut C) {
+        if let Some(kind) = self.current {
+            self.state(kind).before_interface(cx);
         }
     }
 

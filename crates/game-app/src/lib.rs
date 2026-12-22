@@ -74,6 +74,7 @@ pub mod session;
 pub mod session_flags;
 pub mod ship_damage;
 pub mod space_camera;
+pub mod space_camera_death;
 pub mod space_camera_docking;
 pub mod space_camera_first;
 pub mod space_camera_rear;
@@ -469,7 +470,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let started = std::time::Instant::now();
     let now = || started.elapsed().as_secs_f64();
     let picture = loading_screen::startup_picture_path(taken.width, taken.color_bpp);
-    let mut loading = loading_screen::LoadingScreen::default();
+    let mut loading = loading_screen::LoadingScreen {
+        hold_materials: oracle.is_some(),
+        ..loading_screen::LoadingScreen::default()
+    };
     loading.set_image(&mut engine, b"", picture);
     loading.start_screen(&mut engine, now());
     engine.present_startup_picture(b"", picture, 2);
