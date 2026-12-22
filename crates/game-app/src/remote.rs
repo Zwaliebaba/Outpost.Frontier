@@ -148,8 +148,6 @@ pub struct JoinTarget {
     /// The certificate to accept (decision T16).
     pub trust: ServerTrust,
     pub server_id: u32,
-    /// The text the login name is made of (`FServerInfo +0x64`).
-    pub signature: String,
 }
 
 /// The answer a [`RemoteWait`] waits for.

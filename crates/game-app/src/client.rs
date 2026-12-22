@@ -494,6 +494,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The comm's talking heads (`G_EngineCharacterCache`) and their
+    /// animations.
+    pub portraits: crate::hud::comm::PortraitBodies,
     /// The scene scripts' particle systems on the engine.
     pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
@@ -781,6 +784,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                portraits: crate::hud::comm::PortraitBodies::default(),
                 script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
@@ -1435,8 +1439,8 @@ impl<C: Clock> ClientCore<'_, C> {
 
     /// `ConnectToServer` in multiplayer up to `CLoginMgr::Connect`'s wait:
     /// the connection shut down, the client's own world made and the
-    /// network connection begun with the login name of the server and its
-    /// `password`. False without data, an account or a started client.
+    /// network connection begun with the account's login name for the
+    /// server (D1314) and its `password`. False without data, an account or a started client.
     fn begin_connect(&mut self, server: EntryId, password: &str) -> bool {
         self.shutdown_server_connection();
         self.multiplayer = true;
@@ -1452,7 +1456,7 @@ impl<C: Clock> ClientCore<'_, C> {
         let mut config = ConnectConfig::new(
             vec![target.address],
             game_sim::protocol::GAME_BUILD,
-            name.borrow().server_signature(&target.signature),
+            name.borrow().login_name(),
             password,
             target.trust,
         );
@@ -1484,18 +1488,25 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 
     /// `CLoginMgr::Login` in multiplayer up to its wait: the login name is
-    /// the account's signature for the server, with the create flag and no
-    /// password (state 2).
+    /// the one of the connection ([`Self::login_name`]), with the create
+    /// flag and no password (state 2).
     fn begin_login(&mut self) -> bool {
-        let (Some(link), Some((_, target)), Some(account)) = (
-            self.link.as_mut(),
-            self.current_server.as_ref(),
-            self.account.as_ref(),
-        ) else {
+        let name = self.login_name();
+        let (Some(link), Some(name)) = (self.link.as_mut(), name) else {
             return false;
         };
-        let name = account.borrow().server_signature(&target.signature);
         login::send_login(link, &LoginSettings::remote(&name), true)
+    }
+
+    /// The account's name on the connected server (`GetServerSignature`;
+    /// D1314).
+    fn login_name(&self) -> Option<String> {
+        let ClientEnd::Remote(end) = &self.link.as_ref()?.transport else {
+            return None;
+        };
+        let certificate = end.server_fingerprint()?;
+        let account = self.account.as_ref()?.borrow();
+        Some(account.login_name().for_server(certificate))
     }
 
     /// The wait has the result `result` (`WaitForServerResponse`'s): what
@@ -1544,8 +1555,7 @@ impl<C: Clock> ClientCore<'_, C> {
             }
             // `SaveLogin`.
             WaitKind::Login => {
-                if let Some(account) = self.account.as_ref() {
-                    let name = account.borrow().server_signature(&target.signature);
+                if let Some(name) = self.login_name() {
                     let time = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
@@ -4263,7 +4273,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let frame = core.frame;
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         let game = world.map(game_sim::object::World::data);
-        let mut portraits = std::mem::take(&mut receiver.player.comm.portraits);
+        let portraits = &mut core.portraits;
         interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
@@ -4316,7 +4326,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     dispatches: Vec::new(),
                     instances: instances.as_deref_mut().map(|i| i as _),
                     game,
-                    portraits: &mut portraits,
+                    portraits: &mut *portraits,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
@@ -4345,7 +4355,6 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
-        receiver.player.comm.portraits = portraits;
         if let Some(run) = core.oracle.as_mut() {
             let lb = &core.cinema.letterbox;
             for r in &dispatches {
@@ -6341,6 +6350,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             crate::hud::shutdown(ui, &mut hud, &cx.core.events);
         }
+        // `~HUD_Receiver`'s `G_EngineCharacterCache.DeleteAll`: the talking
+        // heads' bodies go with the HUD.
+        let portraits = &mut cx.core.portraits;
+        cx.interface
+            .with_ui_sound_and_instances(&mut |_, _, engine| {
+                if let Some(engine) = engine {
+                    portraits.delete_all(engine);
+                }
+            });
         self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
         // `StopAllClientSounds` (line 1312): every sound stopped.
