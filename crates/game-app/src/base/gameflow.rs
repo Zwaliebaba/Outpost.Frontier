@@ -452,14 +452,29 @@ fn run_hotspot_events(
     }
 }
 
+/// The bar's click before the interface's update, with the script of the
+/// character it clicks and that one's selection (D1721).
+pub fn base_click(
+    state: &mut GameflowState,
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    if let Some(click) = host.take_nav_click() {
+        nav_button_clicked(&click, controller, server, host);
+    }
+    take_launch(state, host);
+    send_obj_selects(server, host);
+}
+
 /// The gameflow's hotspot handler's work inside the interface update's
 /// input dispatch: the characters' hotspot events run, and a click's
 /// `GFObjSelect` is sent before the local server's tick, as the
 /// reference's `Slot12` sends it from inside the dispatch (D1723).
 ///
-/// The bar's click runs here as well, with the script of the character it
-/// clicks. With `character_due`, the update found the bar's pending
-/// character click due: it follows, after what else that update left for
+/// A click the update itself gave the bar runs here as well (one of the
+/// input before it is [`base_click`]'s). With `character_due`, the update
+/// found the bar's pending character click due: it follows, after what else that update left for
 /// the base frame, in the reference's order (D1721,
 /// [`super::nav_bar::input_due`]).
 pub fn base_input(
@@ -1093,6 +1108,11 @@ mod tests {
         base_input(&mut state, true, &mut controller, &mut server, &mut host);
         assert_eq!(selects(&server), 1);
         assert!(host.nav_click.is_none());
+        // The click's own pass, before the interface's update, leaves what
+        // that update decides alone.
+        host.nav_click = Some((0x55, 0));
+        base_click(&mut state, &mut controller, &mut server, &mut host);
+        assert!(selects(&server) == 1 && host.nav_click.is_some());
     }
 
     /// The bar's vendor hotspots open their windows over the current
