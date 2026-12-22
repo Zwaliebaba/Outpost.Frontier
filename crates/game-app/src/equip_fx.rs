@@ -273,15 +273,18 @@ impl EquipFx {
         }
     }
 
-    /// The shield wrappers of `h` hear what a damage list just did to
-    /// their items (`FCliShieldEquipFx::notify`), where the frame's update
-    /// would hear it after the pieces' debris and their draws (D1417).
-    pub fn hear_shields(&mut self, h: ObjHandle, cx: &mut EquipFxCx<'_>) {
+    /// The shield wrappers of `h`, of every object without one, hear what
+    /// was just done to their items (`FCliShieldEquipFx::notify`): a damage
+    /// list the client delivers, before the pieces' debris and their
+    /// draws, and the damage the local server's pump wrote to the shared
+    /// shields, before the server's frame and its draws. The frame's
+    /// update would hear both too late (D1417).
+    pub fn hear_shields(&mut self, h: Option<ObjHandle>, cx: &mut EquipFxCx<'_>) {
         for (&(host, id), w) in &mut self.wrappers {
-            if host == h
+            if h.is_none_or(|h| h == host)
                 && let EquipFxWrapper::Shield { .. } = w
             {
-                shield_events(cx, h, id, w);
+                shield_events(cx, host, id, w);
             }
         }
     }

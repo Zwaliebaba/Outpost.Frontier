@@ -80,6 +80,18 @@ pub trait Session {
     }
 }
 
+/// Where the client acts within [`tick_local_server_steps`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalServerStep {
+    /// The client's delivery of the server's messages (rpclocal's
+    /// client-bound drain).
+    Deliver,
+    /// The server's pump has run, its frame not yet: what the pump did to
+    /// the objects both share is the client's to hear, as the reference's
+    /// wrappers hear it inside the pump.
+    Pumped,
+}
+
 /// `TickLocalServer` (`server_connect.cpp:155-162`): nothing without a
 /// server or while the single-player server tick is paused
 /// (`ShouldSkipLocalServerTick`); otherwise the client's delivery of the
@@ -91,14 +103,32 @@ pub fn tick_local_server<S: Session + ?Sized>(
     dt: f32,
     deliver: impl FnOnce(&mut S),
 ) {
+    let mut deliver = Some(deliver);
+    tick_local_server_steps(session, skip, dt, |s, step| {
+        if step == LocalServerStep::Deliver
+            && let Some(deliver) = deliver.take()
+        {
+            deliver(s);
+        }
+    });
+}
+
+/// [`tick_local_server`] with the client's part at each of its steps.
+pub fn tick_local_server_steps<S: Session + ?Sized>(
+    session: Option<&mut S>,
+    skip: bool,
+    dt: f32,
+    mut client: impl FnMut(&mut S, LocalServerStep),
+) {
     let Some(session) = session else {
         return;
     };
     if skip {
         return;
     }
-    deliver(session);
+    client(session, LocalServerStep::Deliver);
     session.update();
+    client(session, LocalServerStep::Pumped);
     session.elapse_time(dt);
 }
 
@@ -152,6 +182,19 @@ mod tests {
         let mut s = Recording::default();
         tick_local_server(Some(&mut s), false, 0.5, |s| s.calls.push("deliver".into()));
         assert_eq!(s.calls, ["deliver", "update", "elapse 0.5"]);
+    }
+
+    /// The client hears what the pump did before the server's frame.
+    #[test]
+    fn the_client_acts_after_the_pump_and_before_the_frame() {
+        let mut s = Recording::default();
+        tick_local_server_steps(Some(&mut s), false, 0.5, |s, step| {
+            s.calls.push(format!("{step:?}"));
+        });
+        assert_eq!(s.calls, ["Deliver", "update", "Pumped", "elapse 0.5"]);
+        s.calls.clear();
+        tick_local_server_steps(Some(&mut s), true, 0.5, |_, _| unreachable!());
+        assert!(s.calls.is_empty());
     }
 
     #[test]

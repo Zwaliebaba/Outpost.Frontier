@@ -5460,7 +5460,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 != 0,
         };
         let interface = &mut self.interface;
-        session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
+        let mut space = space;
+        let session = core.session.as_deref_mut();
+        session::tick_local_server_steps(session, skip, dt, |s, step| {
+            if step == session::LocalServerStep::Pumped {
+                if let Some(app) = space.as_deref_mut() {
+                    interface.with_fx(&mut |fx| {
+                        let weapons = space_state::WeaponsFrame { options, fx };
+                        space_state::server_pumped(app, link, s.world(), weapons);
+                    });
+                }
+                return;
+            }
             link.deliver_all(Some(s.world()));
             // `HUD_Maneuvers::OnResult` runs inside the delivery of its
             // `RequestReturned` (the player's ship's request callback): its
@@ -5486,7 +5497,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             }
             // `RpcClientPump`'s handlers draw inside the delivery, before
             // the server's frame: the shots it queued (`slot_34`, D1421).
-            if let Some(app) = space {
+            if let Some(app) = space.as_deref_mut() {
                 let single_player = s.single_player();
                 app.hud_views = hud_views(interface.ui());
                 interface.with_fx(&mut |fx| {
