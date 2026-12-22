@@ -215,6 +215,9 @@ pub struct ArchGroup {
     /// The instances under the group's root (for `IsInstInGroup`), root
     /// first.
     pub instances: Vec<InstanceId>,
+    /// +0x20 the bounding sphere cache (`bBoundsValid`, `BoundRadius`,
+    /// `BoundCenter`), in the root instance's space.
+    pub bounds: Option<(f32, neuron_core::math::Vector)>,
     /// `mass`, the separated piece's.
     pub mass: f32,
     /// `rotation_inertia`, when given.
@@ -258,6 +261,7 @@ impl ArchGroup {
             linked_equip_health: arch.linked_equip_health,
             explosion_resistance: arch.explosion_resistance,
             instances: Vec::new(),
+            bounds: None,
             mass: arch.mass,
             rotation_inertia: arch.has_rotation_inertia.then_some(arch.rotation_inertia),
             parent_impulse: arch.parent_impulse,

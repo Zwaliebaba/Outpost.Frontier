@@ -311,14 +311,18 @@ The mode forces four things and nothing else:
 | What | How |
 | --- | --- |
 | Display | Windowed, 1024x768, 32-bit colour: InitializeEngine's render mode after `ApplyDisplayCmdlineOverrides`, the same fields `+W` and `+M1024` set. `SavePerfOptions` then writes that mode to `PerfOptions.ini`, so run the oracle from its own copy of the run folder |
-| Time step | `TickFrameTimer` paces frames at 1/30 s of real time and reports exactly 1/30 s as the measured and capped frame time; every caller of `GetClientFrameTimeCapped`, the local server tick and `Timing::UpdateGlobalTime` see it |
+| Time step | `TickFrameTimer` paces frames at 1/30 s of real time and reports exactly 1/30 s as the measured and capped frame time; every caller of `GetClientFrameTimeCapped`, the local server tick and `Timing::UpdateGlobalTime` see it. The loading screen reads the real clock (`Timing::read_ticks`) for when it draws and for its bar; `LoadingScreen::Update` ticks the material animations by 0 in place of that time (2026-12-22), so that their phase after a load, the light stripe over the HUD's panels among them, does not depend on how long the load took. The port's `LoadingScreen` does the same (`hold_materials`) |
 | Random seed | `srand(0x4f524143)` right after InitializeEngine's `srand(timeGetTime())` |
 | Server clock | Decision O53 (record 0009 question 3, commit `2c37d7b1`): the scenario oracle's fixed-clock hooks (`GOracleSimHooks`) set with the seed, so the in-process server adds 1/30 s per frame to its time, seeds `rand()` with `0x4f524143` in `IServerImpl::Startup` and reads its damage times from a clock starting at 1000 s that each frame advances; the `seed` record adds `server_seed` and `server_clock` |
 
-The window must stay in front and uncovered: a windowed Direct3D 8 screenshot
-copies the screen area of the window, and the client skips frames while it is
-not the active application. Use a run folder whose INI files play no startup
-movies (section 3). Leave out `UserKeyMap.ini` in the user folder, or the
+The window must stay in front: the client skips frames while it is not the
+active application. The run folder's `NeuronComponents.ini` must set
+`LOCKABLE_BACKBUFFER = true` in `[RenderPipeline]` (2026-12-22): a screenshot is
+the back buffer, the last finished frame, read through
+`IRenderPipeline::LockBuffer`, which the shipped INI does not allow. Without the
+option every screenshot fails with a `shotfailed` record in `session.jsonl`.
+Before, a screenshot was a copy of the window's area of the screen, 2 to 3
+frames older (divergence D2047). Use a run folder whose INI files play no startup movies (section 3). Leave out `UserKeyMap.ini` in the user folder, or the
 `user` phase of the key-map dump carries local bindings. Park the mouse
 pointer outside the window (a screen corner) before the start: the menu's
 software cursor follows the real pointer and is drawn into the screenshots.
@@ -393,8 +397,9 @@ Examples: `menu_walk.txt` (main menu, Load Game, back, Options),
 whose asteroid fields and nebulae the client then reads; the job edits the
 runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
 scene leaves the player without one, and commits no save, decision O15),
-`nebula_edge.txt` (the same load, in the fringe of the Badlands nebula and in
-its clear pocket around `he01_04`, D1724), and
+`nebula_edge.txt` (the same load, in the fringe of the Badlands nebula, in
+its clear pocket around `he01_04`, D1724, and in `or03` above a planet's ring and
+in it, D1730), and
 `weapons_fire.txt` (the same space save, the player's guns fired twice with
 `fire`), and `mission_start.txt` (Gate G5.3: the same load, of each story
 mission's start save, which the job's `MissionSave` recipe makes from the
@@ -425,7 +430,7 @@ written during start-up have frame 0.
 | `effects.jsonl` | `fire` per `fire` command (P5.6): ship (its id), pos, ori (row-major), vel, angvel and aim, the ship as the command found it; `gun` per gun of the ship, in the equipment traverser's order: id, active, yaw and pitch (the turret joints' current angles), barrelpos and barreldir (barrel 0 in world space); `bolt` per barrel `CliLauncherFireProjectiles` launches, after `CliBeamActivateEffects`: barrel, owner (the shooter's id), look (the bolt looks along its barrel: the player's own launcher), pos, ori (row-major) and vel (the launch record), denom (the beam's progress denominator, -1 without a beam) |
 | `rand.jsonl` | `rand` per `rand()` the main thread makes, from the seed on (P5.3, divergence D1421), written as the CRT's own `rand` returns: i (draw number from 1), v (the value), mod (the caller's module), rva (the return address less the module's base), fn and off (the function DbgHelp names for it from the module's PDB, and the offset in it; `""` and 0 without one). The port writes the same file from its generators' log (`neuron_core::rng`), with at (the call site, `file:line`) and linked (the generator draws from the single-player shared state) in place of mod, rva, fn and off; the two files are diffed on frame, i and v |
 | `ai.jsonl` | `ai` per ship with a behaviour manager (PT31), from the client's ship bucket (1) in id order, at the start of each frame before its script lines: every 15 frames, and in between when its behaviour, state graph, directive, in-sights target, thrust manager's flags or thrusters changed. Fields: id; behavior, state_graph, directive (three words), in_sights and thrust as `Oracle.exe sim`'s `ai_in` names them (`OracleAiReadManager`); thrusters (whether any thruster is active); throttle (`CShip` +0x29c); timers (`BehaviorTimerA`, `B`, `C`); pos (`get_position`), vel (`get_velocity`) and target (`get_target`'s id, 0 for none). The port writes the same records from each client ship's `game_sim` behaviour manager (`oracle::ai::ai_rows`). After them, `shipview` (PT10) per ship a `shipview` line watches, in id order: id; pos (`get_position`), orient (`get_orientation`, row order), vel (`get_velocity`), angvel_os (`PhySys::GetAngularVelocityOS`, the body's object-space angular velocity, zero without a body); and what the ship was last told: throttle (`get_throttle`), axis_throttle (`get_axis_throttle`, the steering), nudge (`get_nudge_vec`), strafe (`get_strafe_dir`) and thrust_power (`get_thrust_power`); then its body's core: movement (the movement state's low byte, signed; 2 and up damps 0.1 harder in `IVP_Core::damp_velocities`, -1 without a core), movement_check (the environment's `next_movement_check`, -1 without a core) and ivp_seed (`IVP_FastRandomFloat`'s seed, 0 without a core). The port's are `oracle::ai::ship_views`. After them, `debrisview` (PT48): inst (the object's engine instance, `get_index`, -1 for none; the two clients number them differently), ipos (that instance's world position, left out without one), pos (`get_position`), orient (`get_orientation`, row order), vel (`get_velocity`) and damp (the body's core `SpeedDamp` and `RotSpeedDamp`, all -1 without a body). The port's are `oracle::ai::debris_views`. After them, `psiunit` (PT10, `OnSimUnitPsi` in the C++ client, `PhysicsWorld::take_psi_notes` in the port): n (its number in the frame), ids (the unit's objects), check (whether the movement check came to it), movement (its first core's movement byte afterwards, signed, -1 without one), slept (8 and up), count (the environment's `next_movement_check` after it), seed (`IVP_FastRandomFloat`'s), tlm and tllm (the core's times of last motion and last long motion, base and offset), now (the PSI's time) and pos (the core's position); the C++ also gives class (the first object's `ObjectClass`, as a non-`CSimple` object's id is not one), the port the system. The comparison job's "Print the view records" step writes every run's `shipview` and `debrisview` lines to its log, each prefixed with the run's name |
-| `shot_NNNN_<label>.bmp` | screenshots through `IRPTexture::PrintScreen`, NNNN from 0001: the window's client area, 1024x768, 24-bit (D3DX 8.1 saves no PNG) |
+| `shot_NNNN_<label>.bmp` | screenshots, NNNN from 0001, 1024x768, 24-bit: the back buffer (above) |
 
 IClient arguments: scalars by value; `const unsigned int&` dereferenced;
 byte blocks as hex of `Size` bytes; `TextIds` as an array of `TextCount`;
@@ -584,7 +589,7 @@ runners, each cached on its own key:
 
 | Group | Its runs | Trial run 50744156884 |
 | --- | --- | --- |
-| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, neb2, neb3, k1, c1 | 22 min |
+| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, neb2, neb3, rg1, rg2, k1, c1 | 22 min |
 | 2 | o1, la1, o1b, o1c, o1d | 34 min |
 | 3 | m01a to m13, mp1 | 30 min |
 | 4 | sn1, mv1, bk1 (and lb1 since 2026-12-22) | 21 min |
@@ -875,7 +880,8 @@ run records `S` as `reseed` in `session.jsonl`'s `start` and `server`
 records and in `load_rand.jsonl`'s `reseed` record. With `--runs N` each
 child gets the same `--seed`. The options come after the three paths, in
 any order. The data job runs the ensemble of
-`crates/game-sim/tests/fixtures/g2_ensemble.txt` this way:
+`crates/game-sim/tests/fixtures/g2_ensemble.txt` this way (a `seed` line
+that names a scenario runs for that scenario only):
 
 ```powershell
 .\bin\Oracle.exe sim "$PWD\outdir" CppSource\Oracle\scenarios\dogfight.txt "$env:TEMP\ens\seed_3985226492\dogfight" --seed 3985226492
