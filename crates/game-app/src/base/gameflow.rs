@@ -456,17 +456,53 @@ fn run_hotspot_events(
 /// input dispatch: the characters' hotspot events run, and a click's
 /// `GFObjSelect` is sent before the local server's tick, as the
 /// reference's `Slot12` sends it from inside the dispatch (D1723).
+///
+/// The bar's click runs here as well, with the script of the character it
+/// clicks. With `character_due`, the update found the bar's pending
+/// character click due: it follows, after what else that update left for
+/// the base frame, in the reference's order (D1721,
+/// [`super::nav_bar::input_due`]).
 pub fn base_input(
+    state: &mut GameflowState,
+    character_due: bool,
     controller: &mut LocationController,
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
+    if let Some(click) = host.take_nav_click() {
+        nav_button_clicked(&click, controller, server, host);
+    }
     run_hotspot_events(controller, server, host);
+    if character_due {
+        run_update_actions(controller, server, host);
+    }
+    take_launch(state, host);
     send_obj_selects(server, host);
     // The offer boxes' callbacks, which run inside the answering click
     // (D2016): their `IServer::MissionResponse` before the server's tick.
     host.poll_offer_dialogs();
     send_mission_responses(server, host);
+}
+
+/// What the interface update's `NavBar::Update` left (D1721).
+fn run_update_actions(
+    controller: &mut LocationController,
+    server: &mut dyn LocationServer,
+    host: &mut dyn LocationHost,
+) {
+    with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
+        nav.run_update_actions(ui, room, calls);
+    });
+}
+
+/// The launch tab's `RequestGameflowMissionBriefing`, or the launch
+/// script's `RequestGameflowStateFive`.
+fn take_launch(state: &mut GameflowState, host: &mut dyn LocationHost) {
+    match host.take_launch() {
+        Some(super::location_controller::Launch::Briefing) => state.mission_briefing = true,
+        Some(super::location_controller::Launch::Script) => state.state_five = true,
+        None => {}
+    }
 }
 
 /// `IServer::MissionResponse` of each offer box answered.
@@ -492,24 +528,17 @@ pub fn base_frame(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) -> i32 {
-    // The NavBar's click of the interface update before this frame, then
-    // what that update's `NavBar::Update` left (D1721).
+    // What the interface update's `NavBar::Update` left, unless `base_input`
+    // ran it before a pending character's click (D1721), after a click of
+    // the NavBar's it did not take.
     if let Some(click) = host.take_nav_click() {
         nav_button_clicked(&click, controller, server, host);
     }
     // The characters' hotspot events the interface update left after
     // `base_input` ran (none in a frame that ran it).
     run_hotspot_events(controller, server, host);
-    with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
-        nav.run_update_actions(ui, room, calls);
-    });
-    // The launch tab's `RequestGameflowMissionBriefing`, or the launch
-    // script's `RequestGameflowStateFive`.
-    match host.take_launch() {
-        Some(super::location_controller::Launch::Briefing) => state.mission_briefing = true,
-        Some(super::location_controller::Launch::Script) => state.state_five = true,
-        None => {}
-    }
+    run_update_actions(controller, server, host);
+    take_launch(state, host);
     // The frame's time, zero while the frame count has not passed the
     // hold. The reference's click ran in the interface update, before this
     // frame: a `HoldGameflowTime` it made (two frames on from this one)
@@ -1035,10 +1064,35 @@ mod tests {
         let mut server = Server::default();
         let mut host = Offer(Host::default(), Vec::new());
         let mut controller = LocationController::default();
-        base_input(&mut controller, &mut server, &mut host);
+        let mut state = GameflowState::default();
+        base_input(&mut state, false, &mut controller, &mut server, &mut host);
         assert_eq!(server.sent.len(), 1);
         assert!(server.sent[0].starts_with("MissionResponse"));
         assert!(server.sent[0].contains("field_00: 4"), "{}", server.sent[0]);
+    }
+
+    /// A pending character's click the bar found due goes to the server in
+    /// the input pass, before the server's tick; without one the bar's
+    /// actions stay for the base frame (D1721).
+    #[test]
+    fn a_due_character_click_is_sent_with_the_input() {
+        let mut server = Server::default();
+        let mut host = Host {
+            nav_click: Some((0x55, 0)),
+            ..Host::default()
+        };
+        let mut controller = LocationController::default();
+        let mut state = GameflowState::default();
+        // (The test host answers an offer in every pass.)
+        let selects = |s: &Server| {
+            let sent = s.sent.iter();
+            sent.filter(|m| m.starts_with("GfSelectObject")).count()
+        };
+        base_input(&mut state, false, &mut controller, &mut server, &mut host);
+        assert!(selects(&server) == 0 && host.nav_click.is_some());
+        base_input(&mut state, true, &mut controller, &mut server, &mut host);
+        assert_eq!(selects(&server), 1);
+        assert!(host.nav_click.is_none());
     }
 
     /// The bar's vendor hotspots open their windows over the current

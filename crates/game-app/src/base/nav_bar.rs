@@ -21,8 +21,9 @@
 //! character (`FCharacterObject::Slot12`), which the bar may hold until
 //! the room is entered (`CharacterClicked`, then `Update`'s pending
 //! click); the behaviour script's stop opens the dealer's tab
-//! (`NavBarOpenButton`). `Update`'s return to the desk tab and its pending
-//! click are run by the base frame ([`NavBar::run_update_actions`]).
+//! (`NavBarOpenButton`). The clicks run as the interface update returns
+//! (`gameflow::base_input`), `Update`'s return to the desk tab in the base
+//! frame ([`NavBar::run_update_actions`]).
 //! A room button can enter a virtual room (`SelectRoomButton`, with the
 //! bar's fade to the room's desk and back, or once the location changes);
 //! the bar's scripts are made after its step (D1721).
@@ -226,7 +227,7 @@ pub struct NavBar {
     /// ([`NavBar::run_update_actions`]).
     pub service_calls: Vec<super::nav_services::ServiceCall>,
     /// A button's click (`SetProperty(0x26)`) the bar took this frame, for
-    /// the base frame to run ([`NavBar::take_click`]): its index in
+    /// `gameflow::base_input` to run ([`NavBar::take_click`]): its index in
     /// [`Self::buttons`].
     pub clicked: Option<usize>,
     /// `bScriptRunning`: a script of [`NavBar::start_script`] plays.
@@ -239,8 +240,9 @@ pub struct NavBar {
     /// The desk tab `Update`'s return to the desk activates, for the base
     /// frame to run ([`NavBar::run_update_actions`]; D1721).
     pub desk_due: Option<usize>,
-    /// `Update` found the pending click due: the base frame clicks
-    /// [`Self::pending_character`] ([`NavBar::run_update_actions`]; D1721).
+    /// `Update` found the pending click due: [`Self::pending_character`] is
+    /// clicked as the interface update returns ([`input_due`],
+    /// `gameflow::base_input`; D1721).
     pub character_due: bool,
     /// `bFadingOut`, `bFadingIn` and `FadeTimer`: `SelectRoomButton`'s
     /// fade to black and back.
@@ -751,6 +753,16 @@ pub fn ensure(ui: &mut Ui) -> Option<NodeId> {
     ui.create_by_class(Some(NAME), NAME, None, &mut Payload::None)
 }
 
+/// What the bar left for the pass after the interface update
+/// (`gameflow::base_input`): whether it took a click, and whether its update
+/// found the pending character click due.
+#[must_use]
+pub fn input_due(ui: &Ui) -> (bool, bool) {
+    ui.find_by_name(NAME)
+        .and_then(|id| ui.widget::<NavBar>(id))
+        .map_or((false, false), |b| (b.clicked.is_some(), b.character_due))
+}
+
 impl Widget for NavBar {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -841,9 +853,9 @@ impl Widget for NavBar {
     /// pending virtual room once the location changed; the repair
     /// redirect; with the bar up the pending character click (the mover
     /// finished); the queued services. The desk tab's `ActivateButton`,
-    /// the fade's ends, the virtual room's desk and the character's click
-    /// are left for the base frame ([`NavBar::run_update_actions`],
-    /// D1721).
+    /// the fade's ends and the virtual room's desk are left for the base
+    /// frame, the character's click for the end of the interface update
+    /// ([`NavBar::run_update_actions`], D1721).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let up = ui.cursor_drawn && !self.fading() && !ui.services.nn_screen_up();
@@ -898,7 +910,7 @@ impl Widget for NavBar {
     }
     /// `SetProperty(0x26)`, a button's click: nothing with a NeuroNet screen
     /// up; swallowed while the bar animates; otherwise the clicked button
-    /// is kept for the base frame ([`NavBar::take_click`]), which runs the
+    /// is kept for `gameflow::base_input` ([`NavBar::take_click`]), which runs the
     /// rest ([`NavBar::click`], with the room camera's test). Every other
     /// message is the control's.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
@@ -957,8 +969,9 @@ impl NavBar {
 
     /// `Update`'s pending character click, with the cursor drawn: the
     /// slide finished (`ButtonMover::Finish`) and the character clicked
-    /// by the base frame ([`NavBar::run_update_actions`]), the click still
-    /// pending while it runs. Without a character the click stays
+    /// once the interface update has returned, before the local server's
+    /// tick (`gameflow::base_input`, [`NavBar::run_update_actions`]), the
+    /// click still pending while it runs. Without a character the click stays
     /// pending.
     pub fn update_character_pending(&mut self, ui: &mut Ui) {
         if !(self.character_pending

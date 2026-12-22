@@ -57,6 +57,7 @@ use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::{LocationController, LocationHost};
+use crate::base::nav_bar;
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::engine_instance::InstanceEngine;
@@ -7205,7 +7206,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
     /// The hotspot events of the interface update's input, and their
     /// `GFObjSelect`, before the local server's tick (D1723); the offer
-    /// boxes answered in that update, and their `MissionResponse` (D2016).
+    /// boxes answered in that update, and their `MissionResponse` (D2016);
+    /// the navigation bar's click, and its pending character click once that
+    /// update found it due (D1721).
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
         if cx.core.quit_requested || !self.state.base_entered {
             return;
@@ -7218,11 +7221,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             .interface
             .ui()
             .is_some_and(|ui| crate::neuronet::offer_dialog::answer_pending(ui));
-        if !pending {
+        let bar = cx.interface.ui().map(|ui| nav_bar::input_due(ui));
+        let (clicked, character_due) = bar.unwrap_or_default();
+        if !pending && !clicked && !character_due {
             return;
         }
-        let _ = self.with_location(cx, |_state, controller, server, host| {
-            crate::base::gameflow::base_input(controller, server, host);
+        let _ = self.with_location(cx, |state, controller, server, host| {
+            crate::base::gameflow::base_input(state, character_due, controller, server, host);
         });
     }
     /// The current room's camera, which `RoomControlDraw` draws the room
