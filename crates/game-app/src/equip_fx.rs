@@ -10,9 +10,14 @@
 //! `use_sound`) and the thruster (`FCliThrusterEquipFx`: its exhaust on
 //! `hp_particles`, at full intensity while the thruster is active), the
 //! engine, the cloak, the shield (`FCliShieldEquipFx`: its collapse and
-//! rebuilt sounds and its lines) and its generator
-//! (`FCliShieldGenEquipFx`: the line of its end). The other wrappers come
-//! with later increments.
+//! rebuilt sounds and its lines), its generator
+//! (`FCliShieldGenEquipFx`: the line of its end) and the tractor
+//! (`FCliTractorEquipFx`: its beam, operating effect and sound).
+//!
+//! Of `EquippedObjCreateEquipFx`'s other kinds the lights are
+//! `game-app::equip_light`'s and the trade lanes' `game-app::tradelane`'s.
+//! The repair droid's (`FCliRepairDroidEquipFx`) is not ported: the game's
+//! data has no `[RepairDroid]`.
 //!
 //! The reference's wrappers hear their item's events at once
 //! (`CEquip::Notify`); here each frame compares the item's state with
@@ -100,6 +105,26 @@ pub enum EquipFxWrapper {
         /// The item read as destroyed once (its `EquipDestroying`, D1417).
         destroyed: bool,
     },
+    /// `FCliTractorEquipFx` (0x38 bytes): the beam and the operating effect
+    /// while the tractor is on, and the sound of its switching off. Its
+    /// failure lines are the player's update's
+    /// ([`crate::space_frame::update_all`]).
+    Tractor {
+        /// The host's watch, whose effect list holds the operating effect.
+        host: u32,
+        /// The item's active flag as last seen (D1417).
+        active: bool,
+        /// The item read as destroyed once (its `EquipDestroying`, D1417).
+        destroyed: bool,
+        /// +0x10 the beam ([`crate::tractor_beam`]) while it is on: which
+        /// of the client's beams it is, the last started being drawn first
+        /// (its bucket's order).
+        beam: Option<u64>,
+        /// +0x20 the operating effect's companion.
+        operating: Option<Companion>,
+        /// +0x34 `tractor_complete_snd`, acquired.
+        complete_sound: Option<u32>,
+    },
     /// `FCliInternalFxEquipFx` (0x14 bytes).
     InternalFx {
         /// +0x10 the looping voice, when the sound is known.
@@ -160,6 +185,8 @@ pub struct EquipFx {
     /// hands over to the client (decision O64) is found again under its
     /// new handle by it (PT62).
     hosts: BTreeMap<ObjHandle, u32>,
+    /// The tractor beams started so far.
+    beams_started: u64,
 }
 
 impl EquipFx {
@@ -192,6 +219,7 @@ impl EquipFx {
                             EquipKind::Engine(_) => Some((e.id, Item::Engine)),
                             EquipKind::Cloak(_) => Some((e.id, Item::Cloak)),
                             EquipKind::Shield(_) => Some((e.id, Item::Shield)),
+                            EquipKind::Tractor(_) => Some((e.id, Item::Tractor)),
                             EquipKind::ShieldGenerator(_) => Some((e.id, Item::ShieldGenerator)),
                             _ => None,
                         })
@@ -212,6 +240,7 @@ impl EquipFx {
                         active: item(cx.world, h, id).is_some_and(|e| e.active),
                     },
                     Item::Shield => shield(cx, h, id),
+                    Item::Tractor => tractor(cx, h, id, watch),
                     Item::ShieldGenerator => EquipFxWrapper::ShieldGenerator {
                         destroyed: item(cx.world, h, id).is_some_and(|e| e.is_destroyed()),
                     },
@@ -366,6 +395,9 @@ impl EquipFx {
         }
         self.hear_damage(None, cx);
         for (&(h, id), w) in &mut self.wrappers {
+            tractor_events(cx, h, id, w, &mut self.beams_started);
+        }
+        for (&(h, id), w) in &mut self.wrappers {
             if let EquipFxWrapper::Engine {
                 host,
                 nozzles,
@@ -419,6 +451,24 @@ impl EquipFx {
     }
 }
 
+impl EquipFx {
+    /// The tractors whose beam is on, the last started first (the order of
+    /// the effects' bucket).
+    #[must_use]
+    pub fn beams(&self) -> Vec<(ObjHandle, SubObjId)> {
+        let mut on: Vec<_> = self
+            .wrappers
+            .iter()
+            .filter_map(|(&key, w)| match w {
+                EquipFxWrapper::Tractor { beam: Some(at), .. } => Some((*at, key)),
+                _ => None,
+            })
+            .collect();
+        on.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
+        on.into_iter().map(|(_, key)| key).collect()
+    }
+}
+
 /// The kinds of item this module wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
@@ -429,6 +479,7 @@ enum Item {
     Cloak,
     Shield,
     ShieldGenerator,
+    Tractor,
 }
 
 /// What a wrapper follows of its shield item.
@@ -674,6 +725,90 @@ fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut Equ
     if rose && let Some(sound) = *rebuilt_sound {
         let frame = shield_world_frame(cx, h, id);
         let _ = cx.fx.play_positioned(sound, frame.translation.to_words());
+    }
+}
+
+/// `CliTractorEquipFxConstruct`: the wrapper with its complete sound looked
+/// up and acquired. The reference has made it before its tractor can switch
+/// on; a tractor found on gets its beam in the next update.
+fn tractor(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> EquipFxWrapper {
+    let equip = item(cx.world, h, id);
+    let sound = match equip.and_then(|e| cx.cli.equipment(e.arch_id)) {
+        Some(EqCompanion::Tractor { complete_sound, .. }) => *complete_sound,
+        _ => 0,
+    };
+    EquipFxWrapper::Tractor {
+        host: watch,
+        active: false,
+        destroyed: equip.is_some_and(|e| e.is_destroyed()),
+        beam: None,
+        operating: None,
+        complete_sound: (sound != 0 && cx.fx.preload(sound)).then_some(sound),
+    }
+}
+
+/// `FCliTractorEquipFx::notify` as the frame sees the item (D1417):
+/// `EquipActivating` starts the beam and the companion's
+/// `operating_effect` on the host at its root; `EquipDeactivating` plays
+/// the complete sound at the beam's source and ends both;
+/// `EquipDestroying` only ends both.
+fn tractor_events(
+    cx: &mut EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+    w: &mut EquipFxWrapper,
+    started: &mut u64,
+) {
+    let EquipFxWrapper::Tractor {
+        host,
+        active,
+        destroyed,
+        beam,
+        operating,
+        complete_sound,
+    } = w
+    else {
+        return;
+    };
+    let Some((now, gone, arch)) =
+        item(cx.world, h, id).map(|e| (e.active, e.is_destroyed(), e.arch_id))
+    else {
+        return;
+    };
+    let was = std::mem::replace(active, now);
+    let ended = gone && !std::mem::replace(destroyed, gone);
+    if now && !was && !gone {
+        *started += 1;
+        *beam = Some(*started);
+        let effect = match cx.cli.equipment(arch) {
+            Some(EqCompanion::Tractor {
+                operating_effect, ..
+            }) => *operating_effect,
+            _ => 0,
+        };
+        if effect != 0 {
+            // `GetIndex` of the host.
+            let root = cx
+                .world
+                .get(h)
+                .and_then(|o| o.engine.instance)
+                .and_then(|i| i32::try_from(i.index()).ok())
+                .unwrap_or(-1);
+            *operating = spawn_on_host(cx, effect, *host, root, Transform::IDENTITY);
+        }
+    }
+    let off = was && !now;
+    if off
+        && let Some(sound) = *complete_sound
+        && let Some(source) = cx.world.tractor_source_pos(h, id)
+    {
+        let _ = cx.fx.play_positioned(sound, source.to_words());
+    }
+    if off || ended {
+        *beam = None;
+        if let Some(mut companion) = operating.take() {
+            remove_from_host(cx, *host, &mut companion);
+        }
     }
 }
 
@@ -1360,6 +1495,25 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         } => {
             for sound in [collapse_sound, rebuilt_sound].into_iter().flatten() {
                 cx.fx.release_arch(sound);
+            }
+        }
+        // `~FCliTractorEquipFx`: the sound released, the effects' references
+        // dropped; the host's list goes with the host.
+        EquipFxWrapper::Tractor {
+            host,
+            operating,
+            complete_sound,
+            ..
+        } => {
+            if let Some(sound) = complete_sound {
+                cx.fx.release_arch(sound);
+            }
+            if let Some(mut companion) = operating {
+                if host_present {
+                    remove_from_host(cx, host, &mut companion);
+                } else {
+                    companion.clear(cx.effects, cx.fx);
+                }
             }
         }
         EquipFxWrapper::InternalFx { voice } => {

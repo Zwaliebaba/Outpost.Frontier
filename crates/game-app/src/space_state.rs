@@ -1049,6 +1049,49 @@ pub fn draw_clouds(
     app.effects.cloud_fans = (fans, Some(fog));
 }
 
+/// The tractor beams' lines for the frame's draw
+/// ([`crate::tractor_beam::beam`]), with their draws from the shared
+/// `rand`, which the reference makes in the effects' walk after the rest of
+/// the scene. A beam whose reach (its tractor's `max_length`) is out of the
+/// camera's view is not drawn; its type exists off screen, so it goes on.
+pub fn draw_tractor_beams(app: &mut SpaceApp, world: &World, rand: &mut neuron_core::rng::CrtRand) {
+    app.effects.tractor_beams.clear();
+    let data = app.weapon_data.clone();
+    let Some(camera) = app.cameras.active_camera_mut() else {
+        return;
+    };
+    let camera = &mut camera.camera;
+    let view = camera.view_transform();
+    let eye = camera.world_pos.to_words();
+    for (h, id) in app.equip_fx.beams() {
+        let Some(tractor) = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| eq.equipment.by_id(id))
+        else {
+            continue;
+        };
+        let game_sim::equip::EquipKind::Tractor(state) = &tractor.kind else {
+            continue;
+        };
+        let Some(source) = world.tractor_source_pos(h, id) else {
+            continue;
+        };
+        let centre = neuron_core::math::transform_xform(&view, source).to_words();
+        if camera.classify_sphere(centre, state.max_length) < 3 {
+            continue;
+        }
+        let color = match data.cli.equipment(tractor.arch_id) {
+            Some(crate::cli_arch::EqCompanion::Tractor { color, .. }) => *color,
+            _ => continue,
+        };
+        let color = crate::tractor_beam::beam_color(color);
+        app.effects
+            .tractor_beams
+            .extend(crate::tractor_beam::beam(world, h, id, color, eye, rand));
+    }
+}
+
 /// Each `puff_shape` of the clouds as the shared shape database finds it
 /// (`+0x28`, a name not found keeping its slot).
 fn puff_shapes(
@@ -3048,13 +3091,18 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
+        let (requests, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             local,
             dt,
         );
+        let mut reports = requests.messages;
+        link.receiver
+            .player
+            .nn_voice_requests
+            .extend(requests.voices);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::

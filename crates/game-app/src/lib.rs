@@ -98,6 +98,7 @@ pub mod table_layouts;
 #[cfg(test)]
 mod test_fonts;
 pub mod timing;
+pub mod tractor_beam;
 pub mod tradelane;
 pub mod ui_sounds;
 pub mod weapons_fx;

@@ -61,6 +61,8 @@ pub struct SpaceEffects {
     /// The frame's camera as the effects read it; `None` draws nothing
     /// (no space camera is active).
     pub camera: Option<EffectCamera>,
+    /// The tractor beams' lines this frame ([`crate::tractor_beam`]).
+    pub tractor_beams: Vec<crate::tractor_beam::BeamDraw>,
     /// `G_BeamEffectTexture`'s frame 0, once the `code_beam` shape is
     /// loaded.
     pub beam_texture: Option<u32>,
@@ -481,6 +483,7 @@ impl Default for SpaceEffects {
             batch: EffectVertexBatch::default(),
             types: walk_types(&crate::effect_arch::EFFECT_TYPES),
             camera: None,
+            tractor_beams: Vec::new(),
             beam_texture: None,
             walk: WalkState::default(),
             lod: None,
@@ -1447,6 +1450,12 @@ impl SpaceEffects {
                 self.beams
                     .walk(type_id, dt, &cam, &frame, &mut self.batch, &mut fx);
             }
+        }
+        // The tractor beams (type 0x2d) draw at once in the walk.
+        if !self.tractor_beams.is_empty()
+            && let Some(texture) = scene.effect_shape_handle(crate::tractor_beam::LINE_SHAPE, 0)
+        {
+            scene.immediate(|im| crate::tractor_beam::draw(im, &self.tractor_beams, texture));
         }
         if flush && let Some(texture) = self.beam_texture {
             scene.flush_beams(&self.batch, &cam.view.to_words(), texture);

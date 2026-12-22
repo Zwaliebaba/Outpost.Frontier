@@ -80,9 +80,32 @@ fn update_flags_of(
 /// launch or a jump-in. In single player the server skips
 /// the player's ship's update (game-logic's `ship::object_update`), so
 /// the client's update is the only one that runs its behaviour.
-#[derive(Default)]
-struct PlayerRequests {
-    messages: Vec<ToServer>,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerRequests {
+    /// The messages, in order.
+    pub messages: Vec<ToServer>,
+    /// The voice lines the player's tractor asked for (`NnVoiceEnqueue(id,
+    /// 0)`), in order.
+    pub voices: Vec<(u32, bool)>,
+}
+
+/// `FCliTractorEquipFx::notify`'s lines of the player's tractor: loot
+/// refused while no arm is out (`Event_0x14`), or lost by the only arm that
+/// is (`Event_0x15`). Without contents there is no line.
+fn tractor_line(event: EquipEvent) -> Option<&'static [u8]> {
+    use game_sim::equip::misc::TractorFailure as F;
+    let code = match event {
+        EquipEvent::TractorRefused { code, arms: 0 }
+        | EquipEvent::TractorArmLost { code, arms: 1 } => code,
+        _ => return None,
+    };
+    match code {
+        F::OutOfRange => Some(b"target_out_of_range"),
+        F::CargoFull | F::ShieldBattFull | F::RepairKitFull | F::AmmoFull => {
+            Some(b"nnv_tractor_failure")
+        }
+        F::Ok | F::NoContents => None,
+    }
 }
 
 impl ServerHooks for PlayerRequests {
@@ -91,8 +114,14 @@ impl ServerHooks for PlayerRequests {
     }
 
     /// The server's equipment wrappers listen to the shared ship's items
-    /// (`SrvTractor::notify` takes the arm's loot into the hold).
+    /// (`SrvTractor::notify` takes the arm's loot into the hold), and the
+    /// client's own to the player's ship's (only it is updated here).
     fn equip_event(&mut self, world: &mut World, h: ObjHandle, equip: SubObjId, event: EquipEvent) {
+        if let Some(line) = tractor_line(event)
+            && world.get(h).is_some_and(|o| o.as_ship().is_some())
+        {
+            self.voices.push((neuron_core::id::create_id(line), false));
+        }
         if world.config().single_player {
             world.leave_equip_event(h, equip, event);
         }
@@ -200,13 +229,13 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
 /// ([`ClientObjects::update_order`]). `player` is the connection id
 /// (`GetPlayerConnectionId`). The requests the updates' behaviour ticks
 /// made of the server come back, in order, as the messages
-/// [`server_messages`] makes of them.
+/// [`server_messages`] makes of them, with the lines its tractor asked for.
 pub fn update_all(
     world: &mut World,
     objects: &ClientObjects,
     player: u32,
     dt: f32,
-) -> Vec<ToServer> {
+) -> PlayerRequests {
     let mut hooks = PlayerRequests::default();
     let single_player = world.config().single_player;
     for key in objects.update_order() {
@@ -244,7 +273,7 @@ pub fn update_all(
             world.update_object_hooked(h, dt, flags, &mut hooks);
         }
     }
-    hooks.messages
+    hooks
 }
 
 /// Who the local player is, as the client's objects read it.
@@ -278,13 +307,13 @@ pub fn simulate(
     while paused {
         paused = world.resume_physics(system);
     }
-    end_simulation(world, objects, system, player, dt, hits, &mut out);
-    out
+    end_simulation(world, objects, system, player, dt, hits, &mut out.messages);
+    out.messages
 }
 
 /// [`simulate`] up to the first lane that ends in the physics step
-/// ([`World::begin_physics`]): the messages so far, and whether it paused
-/// there for the server to serve the stop before
+/// ([`World::begin_physics`]): the messages and the lines so far, and
+/// whether it paused there for the server to serve the stop before
 /// [`World::resume_physics`].
 pub fn begin_simulation(
     world: &mut World,
@@ -292,7 +321,7 @@ pub fn begin_simulation(
     system: u32,
     player: LocalPlayer,
     dt: f32,
-) -> (Vec<ToServer>, bool) {
+) -> (PlayerRequests, bool) {
     let out = update_all(world, objects, player.connection, dt);
     world.update_anim(dt);
     if !world.config().single_player {
