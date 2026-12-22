@@ -1,5 +1,7 @@
-//! `FClientEquippedObj`'s damage slot (`Slot198`) as the receiver sees it:
-//! in single player a damage list for a client object is queued for the
+//! The client objects' damage slot (`Slot198`) as the receiver sees it: on
+//! a remote server the list's entries are written to the client's own
+//! object at once ([`write_entries`]; in single player the server wrote the
+//! shared one). Then a damage list for a client object is queued for the
 //! space frame, which runs the groups' part of the client's
 //! `destroy_sub_objs(Damage, true)` and the separations' debris
 //! ([`crate::destruction::Destruction::receive_damage`]). The rest of the
@@ -7,13 +9,36 @@
 //! (`FClientShipGameobj::Slot198`): a cruise disruptor ends its cruise, and
 //! a hull below a fifth is warned of.
 
-use game_sim::equip::{EquipKind, types};
+use game_sim::equip::{EquipKind, Fate, types};
+use game_sim::object::damage::DamageEntry;
 use game_sim::object::{Command, ObjHandle, World};
-use game_sim::protocol::records::{DamageEntry, DamageList};
+use game_sim::protocol::records::{DamageEntry as PacketEntry, DamageList};
 use neuron_core::id::create_id;
 use neuron_core::id::sub_object::{is_arch_group_id, is_equip_id};
 
 use super::ClientReceiver;
+
+/// The cause of a shield battery's list (`Damage.Cause == 0x13`).
+const CAUSE_SHIELD_BATTERY: u32 = 0x13;
+
+/// The entries of a remote server's list
+/// ([`World::client_apply_damage_entries`]).
+pub(super) fn write_entries(world: &mut World, h: ObjHandle, damage: &DamageList) {
+    world.client_apply_damage_entries(h, &entries(damage), damage.cause == CAUSE_SHIELD_BATTERY);
+}
+
+/// The packet's entries as the simulation reads them.
+pub(crate) fn entries(damage: &DamageList) -> Vec<DamageEntry> {
+    damage
+        .entries
+        .iter()
+        .map(|e| DamageEntry {
+            sub_obj_id: e.sub_obj_id,
+            hit_pts: e.hit_points,
+            fate: Fate::from_value(i32::from(e.fate)),
+        })
+        .collect()
+}
 
 /// The cause of a cruise disruptor's list.
 pub(super) const CAUSE_CRUISE_DISRUPTOR: u32 = 6;
@@ -42,7 +67,7 @@ pub(super) fn notices(world: &World, ship: ObjHandle, damage: &DamageList) -> Ve
     let Some(eq) = world.get(ship).and_then(|o| o.as_equipped()) else {
         return Vec::new();
     };
-    let line = |entry: &DamageEntry| -> Option<&'static [u8]> {
+    let line = |entry: &PacketEntry| -> Option<&'static [u8]> {
         let id = entry.sub_obj_id;
         if is_equip_id(id) && entry.fate != 0 && damage.cause == CAUSE_EXPIRED {
             return Some(match eq.equipment.by_id(id)?.kind {
@@ -98,13 +123,9 @@ impl ClientReceiver {
         }
     }
 
-    /// `Slot198` of the object `object_id` names: in single player its list
-    /// is queued (`damage_messages`); nothing without the object or
-    /// outside single player.
+    /// `Slot198` of the object `object_id` names: its list is queued
+    /// (`damage_messages`); nothing without the object.
     pub(super) fn queue_damage(&mut self, object_id: u32, damage: &DamageList) {
-        if !self.single_player {
-            return;
-        }
         if let Some((key, _)) = self.objects.find(object_id, 0) {
             self.damage_messages.push((key, damage.clone()));
         }

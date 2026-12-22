@@ -36,6 +36,10 @@ pub struct GameflowState {
     /// `G_GameflowHoldUntilFrame`: the base frame's time is 0 until the
     /// frame count passes it.
     pub hold_until_frame: u32,
+    /// The last base frame's time (`UpdateGameflowBaseFrame`'s `Dt`): taken
+    /// before its tick, so a hold the tick asks for (a room it loads)
+    /// leaves it, and the material animations still tick by it.
+    pub frame_time: f64,
     /// `G_GameflowMsRemainder`: the script manager's tick's sub-millisecond
     /// rest.
     pub ms_remainder: f32,
@@ -560,6 +564,7 @@ pub fn base_frame(
     } else {
         0.0
     };
+    state.frame_time = dt;
     if skip_local_server_tick {
         // `DrawClientLocation` draws the room each frame, a paused one too,
         // with the options as they are.
@@ -626,6 +631,8 @@ mod tests {
         buttons: Vec<crate::base::room_runtime::RoomButton>,
         /// `HoldGameflowTime` was called in the frame's calls.
         held: bool,
+        /// The tick's scripts call `HoldGameflowTime`.
+        hold_in_tick: bool,
     }
 
     impl LocationHost for Host {
@@ -657,6 +664,7 @@ mod tests {
         fn screen_room(&mut self, _: u32) {}
         fn update_scripts(&mut self, ms: i32, _: &dyn RoomSource) {
             self.events.push(format!("scripts {ms}"));
+            self.held |= self.hold_in_tick;
         }
         fn take_rtc_done(&mut self) -> Vec<u32> {
             self.events.push("rtc done".into());
@@ -980,7 +988,33 @@ mod tests {
                 &mut host,
             );
             assert_eq!(host.events[0], ticked, "held {held}");
+            assert_eq!(state.frame_time, if held { 0.0 } else { 0.1 });
         }
+    }
+
+    /// `Dt` is taken before `TickGameflow` (`gameflow.cpp:337-345`): the
+    /// frame whose tick loads a room and holds the time still ticks the
+    /// material animations by it, so the new room's scrolling textures are
+    /// one step on when the hold begins.
+    #[test]
+    fn a_hold_the_tick_made_leaves_its_own_frames_time() {
+        let mut state = GameflowState::default();
+        let mut host = Host {
+            hold_in_tick: true,
+            ..Host::default()
+        };
+        let _ = base_frame(
+            &mut state,
+            &mut LocationController::default(),
+            20,
+            0.1,
+            false,
+            &mut Server::default(),
+            &mut host,
+        );
+        assert_eq!(host.events[0], "scripts 100");
+        assert!(host.held);
+        assert_eq!(state.frame_time, 0.1);
     }
 
     /// `EnterGameflowBase` sets the audio mode to 3 (`gameflow.cpp:704`),

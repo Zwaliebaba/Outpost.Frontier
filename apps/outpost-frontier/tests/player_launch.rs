@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::{ClientLink, ClientReceiver};
 use game_app::session::{Session, tick_local_server};
-use game_app::space_frame::{FrameHits, simulate};
+use game_app::space_frame::{FrameHits, LocalPlayer, simulate};
 use game_logic::events::ControllerMessage;
 use game_logic::startup::LocalStartupInfo;
 use game_logic::{ship as server_ship, world as server_world};
@@ -51,7 +51,12 @@ where
             link.deliver_all(Some(s.world()));
         });
         let objects = &link.receiver.objects;
-        let sent = simulate(session.world(), objects, he01, PLAYER, FRAME, &mut hits);
+        let me = LocalPlayer {
+            connection: PLAYER,
+            ship: link.receiver.player.character_id,
+            ..LocalPlayer::default()
+        };
+        let sent = simulate(session.world(), objects, he01, me, FRAME, &mut hits);
         for message in sent {
             assert!(link.send(message));
         }

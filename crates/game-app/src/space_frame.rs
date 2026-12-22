@@ -46,20 +46,30 @@ use crate::objects::{ClientObjectKind, ClientObjects};
 pub const UPDATE_DEFAULT: u32 = 0;
 
 /// The `CObject::update` flags a game object's `update` runs its object
-/// with in single player; `None` for no update.
-fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) -> Option<u32> {
+/// with; `None` for no update. Another player's or the server's object is
+/// the server's in single player, and gets the dumb update on a remote
+/// server, a solar with them.
+fn update_flags_of(
+    kind: ClientObjectKind,
+    owner: Option<u32>,
+    player: u32,
+    single_player: bool,
+) -> Option<u32> {
+    let dumb = (!single_player).then_some(update_flags::UPDATE_DUMB);
     // An object without a CSimple reads as the player's (`NarrowObject(.., 3)`
     // null gives `GetPlayerConnectionId()`).
     let own = owner.is_none_or(|o| o == player);
+    let flags = if own { Some(UPDATE_DEFAULT) } else { dumb };
     match kind {
         ClientObjectKind::Beam => Some(UPDATE_DEFAULT),
-        ClientObjectKind::Ship
-        | ClientObjectKind::Guided
-        | ClientObjectKind::Mine
-        | ClientObjectKind::CounterMeasure
-        | ClientObjectKind::Loot => own.then_some(UPDATE_DEFAULT),
-        ClientObjectKind::Solar
-        | ClientObjectKind::Asteroid
+        ClientObjectKind::Ship | ClientObjectKind::Loot => flags,
+        // Their clocks alone (`GameobjOwnerUpdate`): their end, fuse and
+        // steering are the server's.
+        ClientObjectKind::Guided | ClientObjectKind::Mine | ClientObjectKind::CounterMeasure => {
+            flags.map(|f| f | update_flags::CLIENT)
+        }
+        ClientObjectKind::Solar => dumb,
+        ClientObjectKind::Asteroid
         | ClientObjectKind::DynamicAsteroid
         | ClientObjectKind::Object => None,
     }
@@ -186,11 +196,11 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
     out
 }
 
-/// `ClientObjDb_UpdateAll(dt)` in single player: every object in the
-/// reference's order ([`ClientObjects::update_order`]). `player` is the
-/// connection id (`GetPlayerConnectionId`). The requests the updates'
-/// behaviour ticks made of the server come back, in order, as the
-/// messages [`server_messages`] makes of them.
+/// `ClientObjDb_UpdateAll(dt)`: every object in the reference's order
+/// ([`ClientObjects::update_order`]). `player` is the connection id
+/// (`GetPlayerConnectionId`). The requests the updates' behaviour ticks
+/// made of the server come back, in order, as the messages
+/// [`server_messages`] makes of them.
 pub fn update_all(
     world: &mut World,
     objects: &ClientObjects,
@@ -198,6 +208,7 @@ pub fn update_all(
     dt: f32,
 ) -> Vec<ToServer> {
     let mut hooks = PlayerRequests::default();
+    let single_player = world.config().single_player;
     for key in objects.update_order() {
         let Some(object) = objects.get(key) else {
             continue;
@@ -229,14 +240,26 @@ pub fn update_all(
         } else {
             owner
         };
-        if let Some(flags) = single_player_flags(kind, owner, player) {
+        if let Some(flags) = update_flags_of(kind, owner, player, single_player) {
             world.update_object_hooked(h, dt, flags, &mut hooks);
         }
     }
     hooks.messages
 }
 
-/// The simulation half of `UpdateSpaceState` in single player: the object
+/// Who the local player is, as the client's objects read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalPlayer {
+    /// The connection's id (`GetPlayerConnectionId`).
+    pub connection: u32,
+    /// The player's ship's id (`GetPlayerCharacterId`).
+    pub ship: u32,
+    /// The player's collisions are suppressed
+    /// (`StarSysSuppressPlayerCollisions`; read on a remote server only).
+    pub collisions_suppressed: bool,
+}
+
+/// The simulation half of `UpdateSpaceState`: the object
 /// updates, `AnimDB::Update`, `PhySys::Update` of the active system (whose
 /// phantoms' listeners hear inside it what enters and leaves them,
 /// [`World::client_phantom_events`]), `ClientObjDb_MoveBeams` and `ClientObjDb_ProcessCollisions`, in that
@@ -247,7 +270,7 @@ pub fn simulate(
     world: &mut World,
     objects: &ClientObjects,
     system: u32,
-    player: u32,
+    player: LocalPlayer,
     dt: f32,
     hits: &mut FrameHits,
 ) -> Vec<ToServer> {
@@ -255,7 +278,7 @@ pub fn simulate(
     while paused {
         paused = world.resume_physics(system);
     }
-    end_simulation(world, objects, system, dt, hits, &mut out);
+    end_simulation(world, objects, system, player, dt, hits, &mut out);
     out
 }
 
@@ -267,11 +290,14 @@ pub fn begin_simulation(
     world: &mut World,
     objects: &ClientObjects,
     system: u32,
-    player: u32,
+    player: LocalPlayer,
     dt: f32,
 ) -> (Vec<ToServer>, bool) {
-    let out = update_all(world, objects, player, dt);
+    let out = update_all(world, objects, player.connection, dt);
     world.update_anim(dt);
+    if !world.config().single_player {
+        world.set_client_collisions(system, player.connection, player.collisions_suppressed);
+    }
     let paused = world.begin_physics(system, dt);
     (out, paused)
 }
@@ -281,6 +307,7 @@ pub fn end_simulation(
     world: &mut World,
     objects: &ClientObjects,
     system: u32,
+    player: LocalPlayer,
     dt: f32,
     hits: &mut FrameHits,
     out: &mut Vec<ToServer>,
@@ -288,13 +315,13 @@ pub fn end_simulation(
     world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
-        process_collisions(world, objects, system, hits)
+        process_collisions(world, objects, system, player, hits)
             .into_iter()
             .map(ToServer::Client),
     );
 }
 
-/// `ClientObjDb_ProcessCollisions` in single player: the system's contacts
+/// `ClientObjDb_ProcessCollisions`: the system's contacts
 /// ([`World::client_contacts`]), each to side `a`'s `Slot194` with `b`, then
 /// to side `b`'s with `a`. A contact with a field's rock that has no client
 /// record is dropped for both sides (`ResolveCollisionSide`;
@@ -304,10 +331,14 @@ pub fn end_simulation(
 /// local server come back in order, the munitions' hits for their
 /// effects ([`crate::hit_effects`]) in `hits`. Side `a`'s record carries
 /// the contact's normal negated, side `b`'s as it is.
+///
+/// On a remote server each client reports only what is its own: its ship's
+/// shots, and what hits an object of its own ([`reports`]).
 pub fn process_collisions(
     world: &mut World,
     objects: &ClientObjects,
     system: u32,
+    player: LocalPlayer,
     hits: &mut FrameHits,
 ) -> Vec<ClientMessage> {
     let mut out = Vec::new();
@@ -326,7 +357,7 @@ pub fn process_collisions(
             ((c.b, c.sub_b), (c.a, c.sub_a), n),
         ];
         for (own, other, normal) in sides {
-            slot_194(world, own, other, &c, normal, &mut out, hits);
+            slot_194(world, player, own, other, &c, normal, &mut out, hits);
         }
     }
     out
@@ -347,8 +378,10 @@ pub fn process_collisions(
 ///   ([`RockHit`], [`crate::space_state`]);
 /// - anything else (`FClientGameobj::Slot194`): the other's collision
 ///   (`Slot1a0`), then the collision report.
+#[allow(clippy::too_many_arguments)]
 fn slot_194(
     world: &mut World,
+    player: LocalPlayer,
     (own, own_sub): (ObjHandle, SubObjId),
     (other, other_sub): (ObjHandle, SubObjId),
     contact: &Contact,
@@ -362,12 +395,16 @@ fn slot_194(
     match kind {
         ObjectKind::Beam => {
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
-            munition_report(world, own, other, other_sub, contact.point, out);
+            if reports(world, player, own, other) {
+                munition_report(world, own, other, other_sub, contact.point, out);
+            }
             let _ = world.end_bullet(own);
         }
         ObjectKind::Guided => {
             munition_hit(world, own, (other, other_sub), contact.point, normal, hits);
-            munition_report(world, own, other, other_sub, contact.point, out);
+            if reports(world, player, own, other) {
+                munition_report(world, own, other, other_sub, contact.point, out);
+            }
         }
         ObjectKind::DynamicAsteroid => {
             hits.collision(CollisionHit {
@@ -393,9 +430,28 @@ fn slot_194(
                 point: contact.point,
                 normal,
             });
-            collision_report(world, (own, own_sub), (other, other_sub), out);
+            if reports(world, player, own, other) {
+                collision_report(world, (own, own_sub), (other, other_sub), out);
+            }
         }
     }
+}
+
+/// Whether this client reports the hit of `own` on `other` (`Slot1ac`):
+/// always in single player; on a remote server a shot of the player's ship
+/// (`FClientBeamGameobj`), and any other object's hit on an object of this
+/// connection's (its `OwnerPlayer`; one without counts as the player's).
+fn reports(world: &World, player: LocalPlayer, own: ObjHandle, other: ObjHandle) -> bool {
+    if world.config().single_player {
+        return true;
+    }
+    if let Some(KindData::Beam(b)) = world.get(own).map(|o| &o.data) {
+        return b.projectile.owner_id == player.ship;
+    }
+    world
+        .get(other)
+        .filter(|o| o.kind != ObjectKind::DynamicAsteroid)
+        .is_none_or(|o| o.simple.owner_player == player.connection)
 }
 
 /// What the collision pass hands the client's objects' effects: the
@@ -556,7 +612,7 @@ fn collision_report(
 }
 
 /// [`update_flags::UPDATE_DUMB`], the multiplayer update of foreign
-/// objects (P5.10).
+/// objects.
 pub const UPDATE_DUMB: u32 = update_flags::UPDATE_DUMB;
 
 #[cfg(test)]
@@ -645,20 +701,32 @@ mod tests {
     #[test]
     fn single_player_updates_only_the_players_own_and_beams() {
         let k = ClientObjectKind::Ship;
-        assert_eq!(single_player_flags(k, Some(1), 1), Some(0));
-        assert_eq!(single_player_flags(k, Some(0), 1), None);
-        assert_eq!(single_player_flags(k, None, 1), Some(0));
+        assert_eq!(update_flags_of(k, Some(1), 1, true), Some(0));
+        assert_eq!(update_flags_of(k, Some(0), 1, true), None);
+        assert_eq!(update_flags_of(k, None, 1, true), Some(0));
         assert_eq!(
-            single_player_flags(ClientObjectKind::Beam, Some(0), 1),
+            update_flags_of(ClientObjectKind::Beam, Some(0), 1, true),
             Some(0)
         );
         assert_eq!(
-            single_player_flags(ClientObjectKind::Solar, Some(1), 1),
+            update_flags_of(ClientObjectKind::Solar, Some(1), 1, true),
             None
         );
         assert_eq!(
-            single_player_flags(ClientObjectKind::Loot, Some(1), 1),
+            update_flags_of(ClientObjectKind::Loot, Some(1), 1, true),
             Some(0)
         );
+        // A munition's clocks only, on a remote server a foreign one's too.
+        for k in [
+            ClientObjectKind::Guided,
+            ClientObjectKind::Mine,
+            ClientObjectKind::CounterMeasure,
+        ] {
+            let clocks = update_flags::CLIENT;
+            assert_eq!(update_flags_of(k, Some(1), 1, true), Some(clocks));
+            assert_eq!(update_flags_of(k, Some(0), 1, true), None);
+            let dumb = Some(update_flags::UPDATE_DUMB | clocks);
+            assert_eq!(update_flags_of(k, Some(0), 1, false), dumb);
+        }
     }
 }
