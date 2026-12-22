@@ -312,6 +312,11 @@ jobs:
             Get-Content oracle-out-neuron-client\gdi_fonts.jsonl
             Remove-Item oracle-out-neuron-client\gdi_fonts.jsonl
           }
+          # The glyphs of tests/fixtures/oracle/gdi_glyphs.list, measured by a later step and
+          # not a vector: what GDI draws depends on the machine's smoothing settings (first line).
+          New-Item -ItemType Directory -Force oracle-out-gdi-glyphs | Out-Null
+          Move-Item -Force oracle-out-neuron-client\gdi_glyphs.jsonl oracle-out-gdi-glyphs\gdi_glyphs.jsonl
+          Get-Content oracle-out-gdi-glyphs\gdi_glyphs.jsonl -TotalCount 1
       - name: Run the neuron-client suites and compare
         # Work package P4.14: the scene-script Lua state through the reference's
         # own Lua 3.2 (CppSource/Oracle/oracle_scene_script.cpp); P4.12-P4.14:
@@ -415,6 +420,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The effect archetypes of P5.6 are not compared here: the tree has no engine INI, so
           # data_dump_effect_arch would judge nothing (data.yml compares them on outdir/).
+      - name: Measure GDI's glyphs against DirectWrite's
+        # Divergence D290 (crates/neuron-client/tests/gdi_glyphs.rs): the strings GDI drew
+        # above, drawn in each of DirectWrite's modes on the same machine, and the pixels that
+        # differ. It prints and judges nothing.
+        shell: pwsh
+        run: |
+          rustup toolchain install
+          $env:OUTPOST_GDI_GLYPHS = "$PWD\oracle-out-gdi-glyphs\gdi_glyphs.jsonl"
+          cargo test --locked -p neuron-client --test gdi_glyphs -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare the text catalogs with the resource DLLs
         # Work package P1.6: the catalogs built from outdir/data/text must hold
         # what the game reads from the DLLs built from CppSource/Resources.
@@ -488,5 +503,6 @@ jobs:
             oracle-out
             oracle-out-game-sim
             oracle-out-neuron-client
+            oracle-out-gdi-glyphs
             oracle-out-render
           if-no-files-found: ignore
