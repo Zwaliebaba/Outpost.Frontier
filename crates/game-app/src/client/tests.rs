@@ -169,7 +169,7 @@ fn run_with_prefs(
 
 fn starter(
     calls: &Calls,
-) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
+) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, crate::session::LocalClientEnd)> {
     starter_with(calls, 3)
 }
 
@@ -177,7 +177,7 @@ fn starter(
 fn starter_with(
     calls: &Calls,
     login_status: u8,
-) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
+) -> impl FnMut(&LocalServerRequest) -> Option<(Box<dyn Session>, crate::session::LocalClientEnd)> {
     let calls = Rc::clone(calls);
     move |_| {
         calls.borrow_mut().push("start".into());
@@ -366,6 +366,7 @@ fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
             cx.core.pending_error,
             Some(PendingError {
                 ids: 0x739,
+                text: None,
                 opened: false
             })
         );
@@ -590,12 +591,12 @@ fn the_cockpit_option_is_minus_one_until_applied() {
     let calls = Calls::default();
     let mut start = starter(&calls);
     run_with(plain_ui(), "quit\n", &calls, &mut start, |_, cx| {
-        assert!(cx.core.cockpit_option() == -1.0);
+        assert!(super::cockpit_option(&cx.core.preferences.perf) == -1.0);
         let perf = &mut cx.core.preferences.perf;
         let index = crate::perf_options::PerfOptions::find(b"cockpit").expect("cockpit");
         perf.options[index].value = 1.0;
         perf.apply_changed();
-        assert!(cx.core.cockpit_option() == 1.0);
+        assert!(super::cockpit_option(&cx.core.preferences.perf) == 1.0);
     });
 }
 

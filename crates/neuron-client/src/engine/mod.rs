@@ -118,8 +118,9 @@ pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
 pub use scene_fx::{
-    BACKDROP_FAR, BillboardFans, FanVertex, SceneDraw, SceneEffects, SceneFan, SceneImmediate,
-    ScreenBatch,
+    BACKDROP_FAR, BillboardFans, CockpitDraw, CockpitLighting, FanFog, FanRun, FanVertex,
+    PanelStrip, PanelVertex, QueuedFans, QueuedPanels, SceneDrain, SceneDraw, SceneEffects,
+    SceneFan, SceneImmediate, ScreenBatch,
 };
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
@@ -445,15 +446,23 @@ pub struct RoomCharacterDraw {
     pub lighting: Option<light::ModelLighting>,
 }
 
-/// A model's pass in the scene (`DrawScene`'s buckets).
+/// A model's pass in the scene (`DrawScene`'s buckets), each drawn far to
+/// near by its keys; [`SceneDrain::in_field`] says in which order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelPass {
     /// Bucket 2: the far solars, drawn first without depth through the far
     /// pass's plane (`DrainBucket2Special`).
     Far,
-    /// The near buckets, drawn after with depth through the near pass's
-    /// plane (`DrainMeshAndAsteroids`).
+    /// Bucket 0: the near objects, drawn with depth through the near
+    /// pass's plane (`DrainMeshAndAsteroids`), as the ones below.
     Near,
+    /// Bucket 1: the near objects in the field controller's nebula, and
+    /// those close to a camera in a field.
+    Inside,
+    /// Bucket 3: bucket 0's Veilborn objects.
+    NearVeilborn,
+    /// Bucket 4: bucket 1's Veilborn objects.
+    InsideVeilborn,
 }
 
 /// The far planes of the scene's two passes (`CameraSetNearFar`).
@@ -2131,6 +2140,23 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `SetInstanceUserData(root, floats)`: the five floats the model's
+    /// materials read from its root (`ExclusionZoneMaterial`'s colour and
+    /// opacity).
+    pub fn set_model_user_floats(&mut self, model: ModelId, floats: [f32; 5]) {
+        let Some(root) = self.model_root(model) else {
+            return;
+        };
+        self.render
+            .borrow()
+            .stack
+            .user_floats
+            .borrow_mut()
+            .entry(root.index() as usize)
+            .or_default()
+            .set(floats);
+    }
+
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model's instance tree; -1 and the origin for a model
     /// that is gone.
@@ -2161,6 +2187,12 @@ impl<B: Backend + 'static> Engine<B> {
             .shading
             .values
             .remove(m.root.index().cast_signed());
+        self.render
+            .borrow()
+            .stack
+            .user_floats
+            .borrow_mut()
+            .remove(&(m.root.index() as usize));
         let mut instances = self.instances();
         for entry in m.materials {
             instances.release_material_entry(entry);
