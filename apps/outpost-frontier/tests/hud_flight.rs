@@ -429,7 +429,7 @@ fn report_behavior(run_dir: &Path, ours: &[(u32, ManagerState)]) {
                 let v = after(key)?;
                 u32::from_str_radix(&v[..v.find('"')?], 16).ok()
             };
-            let frame = u32::try_from(int("\"frame\":")?).ok()?;
+            let frame = u32::try_from(int("frame")?).ok()?;
             let index = i32::try_from(int("\"index\":")?).ok()?;
             let dirty = after("\"dirty\":")?.starts_with("true");
             Some((
@@ -605,7 +605,7 @@ fn report_cruise(run_dir: &Path, ours: &[(u32, (bool, u32))]) -> bool {
         .filter(|l| l.contains("\"rec\":\"cruise\""))
         .filter_map(|l| {
             let after = |key: &str| l.find(key).map(|at| &l[at + key.len()..]);
-            let frame = after("\"frame\":")?;
+            let frame = after("frame")?;
             let frame = frame[..frame.find(',')?].parse().ok()?;
             let active = after("\"active\":")?.starts_with("true");
             let elapsed = after("\"elapsed\":\"")?;
@@ -2202,6 +2202,8 @@ struct ProbeOut {
     mission: Vec<String>,
     /// The loot the server made (`SendServerCreateLoot`'s call records).
     loot: Vec<String>,
+    /// The comms the server sent (`SendServerSendComm`'s call records).
+    comms: Vec<String>,
     /// The most dynamic asteroids out of play at once in a mining run.
     rocks_down: usize,
     /// The frames whose sound listener was checked against the camera the
@@ -2275,6 +2277,7 @@ fn fly_probe_with(
             camera: (None, 0.0),
             mission: Vec::new(),
             loot: Vec::new(),
+            comms: Vec::new(),
             rocks_down: 0,
             listener: ListenerCheck::default(),
         };
@@ -2591,6 +2594,9 @@ fn fly_probe_with(
                 );
             }
         }
+        if name.starts_with(HAIL_RUN) {
+            target_a_ship(&mut cx);
+        }
         if name.starts_with(MINING_RUN) {
             rocks_down = rocks_down.max(hold_a_rock(&mut cx, name == FOREIGN_MINING_RUN));
         }
@@ -2801,19 +2807,15 @@ fn fly_probe_with(
         }
     }
     let last = player_pose(&mut cx).or(last);
-    let loot = cx
-        .core
-        .link
-        .as_ref()
-        .and_then(|l| l.receiver.log.as_ref())
-        .map(|log| {
-            log.lines()
-                .iter()
-                .filter(|l| l.contains("SendServerCreateLoot"))
-                .cloned()
-                .collect()
+    let calls = |method: &str| -> Vec<String> {
+        let log = cx.core.link.as_ref().and_then(|l| l.receiver.log.as_ref());
+        log.map_or_else(Vec::new, |log| {
+            let lines = log.lines().iter();
+            lines.filter(|l| l.contains(method)).cloned().collect()
         })
-        .unwrap_or_default();
+    };
+    let loot = calls("SendServerCreateLoot");
+    let comms = calls("SendServerSendComm");
     let mission = cx
         .core
         .oracle
@@ -2827,6 +2829,7 @@ fn fly_probe_with(
         camera,
         mission,
         loot,
+        comms,
         rocks_down,
         listener,
     }
@@ -3294,6 +3297,116 @@ fn an_asteroid_shot_by_another_gives_nothing() {
     };
     assert!(run.rocks_down > 0, "no rock went out of play");
     assert!(run.loot.is_empty(), "{:?}", run.loot);
+}
+
+/// The hail run's name.
+const HAIL_RUN: &str = "m01-hail";
+
+/// Keeps the player's ship 400 m above its target and, without one, targets
+/// the nearest ship: the traffic leaves a script's ship behind.
+fn target_a_ship<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) {
+    let ship = cx.core.link.as_ref().and_then(|l| {
+        let player = l.receiver.player.character_id;
+        l.receiver.objects.find(player, 1)?.1.handle
+    });
+    let world = cx.core.session.as_deref_mut().map(|s| s.world());
+    let (Some(ship), Some(world)) = (ship, world) else {
+        return;
+    };
+    let at = |world: &game_sim::object::World, h| world.get(h).map(|o| o.engine.position);
+    let Some(me) = at(world, ship) else { return };
+    let target = world
+        .inspect(ship)
+        .and_then(|i| i.ship)
+        .and_then(|s| s.target);
+    let nearest = || {
+        world
+            .objects_in(neuron_core::id::create_id(b"he01"))
+            .into_iter()
+            .filter(|&h| h != ship && world.get(h).is_some_and(|o| o.as_ship().is_some()))
+            .filter_map(|h| {
+                let p = at(world, h)?;
+                Some((h, (p.x - me.x).hypot(p.y - me.y).hypot(p.z - me.z)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(h, _)| h)
+    };
+    let Some(other) = target.or_else(nearest) else {
+        return;
+    };
+    if let Some(p) = at(world, other) {
+        world.beam_object(
+            ship,
+            neuron_core::math::Vector::new(p.x, p.y + 400.0, p.z),
+            neuron_core::math::Matrix::IDENTITY,
+        );
+    }
+    if target.is_none() {
+        let _ = game_app::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(other),
+            game_app::player_target::SUBOBJ_ID_NONE,
+        );
+    }
+}
+
+/// PT96: the target panel's comm button hails the target, which answers
+/// the player: who it is, then what it is about. Hailed again within 15 s,
+/// it has one line of refusal (`FGcsPlayerHailConversation`).
+#[test]
+fn a_hailed_ship_answers() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-hail-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = String::from_utf8_lossy(&fs::read(&save).expect("the launch save")).into_owned();
+    // In space by Manhattan, among its traffic.
+    let text = text.replace(
+        "base = he01_01_Base",
+        "pos = -34680, -110, -26410\nrotate = 0, 0, 0",
+    );
+    fs::write(&save, text).expect("the save in space");
+    let script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                  waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                  click LoadCharacter\nwaitscreen client 2 900\nwait 300\n\
+                  command USER_SWITCH_TO_TARGET\nwait 60\n\
+                  clickat TargetCommButton\nwait 300\n\
+                  clickat TargetCommButton\nwait 30\nquit\n";
+    let run = fly_probe_with(
+        HAIL_RUN,
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        3000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let number = |line: &str, key: &str| -> u32 { field(line, key).parse().expect(key) };
+    // The refusal is the run's last comm to the player, by the ship hailed.
+    let last = run.comms.last().expect("an answer");
+    let hailed = number(last, "SenderId");
+    let answers: Vec<(u32, u32)> = run
+        .comms
+        .iter()
+        .filter(|l| number(l, "SenderId") == hailed)
+        .map(|l| (number(l, "frame"), number(l, "TextCount")))
+        .collect();
+    let (refusal, first) = answers.split_last().expect("an answer");
+    assert!(first.len() >= 2, "a name and more: {answers:?}");
+    assert!(
+        first.iter().all(|a| a.0 < first[0].0 + 30),
+        "one conversation: {answers:?}"
+    );
+    assert_eq!(refusal.0, first[0].0 + 300, "the second hail: {answers:?}");
+    assert_eq!(refusal.1, 1, "a line of one text: {answers:?}");
 }
 
 #[test]
