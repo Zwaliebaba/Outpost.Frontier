@@ -1657,12 +1657,8 @@ pub fn object_destroyed(cx: &mut Cx<'_>, h: ObjHandle, kind: i32) {
 
 /// `StarSystem::remove_ship`'s observer part: every player of the system
 /// but the owner hears of the ship as destroyed with kind 0.
-pub fn ship_removed(cx: &mut Cx<'_>, h: ObjHandle) {
-    let Some((system, owner)) = cx
-        .world
-        .get(h)
-        .map(|o| (o.physical.system, o.simple.owner_player))
-    else {
+pub fn ship_removed(cx: &mut Cx<'_>, system: u32, h: ObjHandle) {
+    let Some(owner) = cx.world.get(h).map(|o| o.simple.owner_player) else {
         return;
     };
     let mut index = 0;

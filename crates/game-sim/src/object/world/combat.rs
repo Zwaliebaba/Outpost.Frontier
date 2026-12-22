@@ -2653,10 +2653,7 @@ impl World {
                                 )
                             })
                             .collect(),
-                        eq.arch_groups
-                            .iter()
-                            .map(|g| (g.id, g.root_instance))
-                            .collect(),
+                        eq.arch_groups.iter().map(|g| g.id).collect(),
                     ),
                     None => (Vec::new(), Vec::new()),
                 };
@@ -2672,8 +2669,8 @@ impl World {
                     spheres.equipment.push((id, r, c));
                 }
             }
-            for (id, instance) in groups {
-                if let Some((r, c)) = self.instance_sphere(instance) {
+            for id in groups {
+                if let Some((r, c)) = self.group_bounding_sphere(h, id) {
                     spheres.groups.push((id, r, c));
                 }
             }

@@ -2307,6 +2307,9 @@ pub enum ClientRequest {
     NavMapRemoveWaypoint(i32),
     /// The "clear all" button: `ResetPlayerWaypointsbaseline`.
     NavMapResetWaypoints,
+    /// The abort question's "yes": `IServer::AbortMission` with the first
+    /// route's kind, then `StoryStarReset`.
+    NavMapAbortMission(u32),
     /// The best-path tool: `RequestBestPathbaseline(from, to, tag,
     /// system)`, the tail tag set and the 0x34-byte request (the spawn
     /// system, 2, `from`, the player's system, `to`, `system`) sent as
@@ -3044,6 +3047,20 @@ impl RequestParts<'_> {
                 if let Some(link) = self.link.as_mut() {
                     let _ = link.receiver.player.waypoints.reset();
                 }
+            }
+            ClientRequest::NavMapAbortMission(kind) => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::AbortMission(
+                        game_sim::protocol::to_server::AbortMission { value: kind },
+                    )));
+                }
+                let mut host = ClientStoryHost {
+                    ui: Some(ui),
+                    world: None,
+                    single: !self.multiplayer,
+                    sends: Vec::new(),
+                };
+                self.story_star.reset(&mut host);
             }
             ClientRequest::NavMapRequestBestPath {
                 from,
@@ -5345,16 +5362,25 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(run) = self.core.oracle.as_mut() {
             run.layout.extend(trace);
         }
-        let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
-        if commands.is_empty() {
-            return;
-        }
-        let effects = self.core.weapon_data().effects;
+        let sequences = &self.core.location_parts.sequences;
+        let commands = std::mem::take(&mut *sequences.psys.borrow_mut());
+        let effects = (!commands.is_empty()).then(|| self.core.weapon_data().effects);
         let runner = &mut self.core.script_psys;
+        let serials = &self.core.location_parts.sequences.psys_draws;
         let mut commands = Some(commands);
-        self.interface.with_script_psys(&mut |engine| {
-            if let Some(commands) = commands.take() {
-                runner.apply(commands, &effects, engine);
+        self.interface.with_script_psys(&mut |mut engine| {
+            if let (Some(commands), Some(effects)) = (commands.take(), &effects) {
+                runner.apply(
+                    commands,
+                    effects,
+                    match engine.as_mut() {
+                        Some(engine) => Some(&mut **engine),
+                        None => None,
+                    },
+                );
+            }
+            if let Some(engine) = engine {
+                engine.set_draws(runner.draws(serials));
             }
         });
     }
@@ -6491,6 +6517,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+        // The planet rings' `FindPerfOptionByIds(0x658)`.
+        if let Some(applied) = perf.applied(b"high_detail_textures") {
+            core.entry_fields.texture_detail = applied;
+        }
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry = space_state::enter_space(
@@ -7100,11 +7130,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 dt,
             );
         }
-        // The space frame's `UpdateFade(dt)`, with a positive step and the
-        // server's tick running; its `DrawFade` is the engine frame's.
-        if dt > 0.0 && !core.clock.server_tick_paused() {
-            core.cinema.fade.update(dt);
-        }
+        // The camera-particles flashes of the space update and of the
+        // scene's draw, then the space frame's `UpdateFade(dt)`, with a
+        // positive step and the server's tick running
+        // (`space_state.cpp:1125-1138`); its `DrawFade` is the engine
+        // frame's.
+        let camera = app.cameras.active().map(crate::cinema::space_camera_key);
+        app.flashes.frame(
+            &mut core.cinema.fade,
+            dt,
+            camera,
+            !skip,
+            dt > 0.0 && !core.clock.server_tick_paused(),
+        );
         core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
@@ -7129,15 +7167,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     dt,
                 );
             });
-        }
-        if !skip {
-            // The camera-particles flashes: the fades their starts asked
-            // for, then their draw ticks (`FCameraParticles::TickDraw`) and
-            // the fades back in.
-            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
-            let camera = app.cameras.active().map(crate::cinema::space_camera_key);
-            app.flashes.tick(dt, camera, core.cinema.fade.opaque());
-            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
         }
         // What the HUD reads of the player's ship at the next interface
         // update (`GetPlayerObjRW`; nothing changes the world before it).
@@ -7401,6 +7430,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             space_state::select_draw_fields(app, in_tunnel);
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+                space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
                 link.receiver.objects.rand = rng;
                 let fields = &core.entry_fields;
@@ -7419,12 +7449,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
                     app.effects.band_pieces.clear();
+                    app.effects.ring_pieces.clear();
+                    app.effects.ring_dust.clear();
                     app.effects.exclusion_shell = None;
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::ring_pieces(app, fields, models);
+                    space_state::ring_dust(app, fields, models);
                     space_state::field_cubes(app, fields, world, models, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
@@ -8610,21 +8644,6 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
             ui.reparent(id, None);
             ui.delete_tree(id);
             crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
-        }
-    }
-}
-
-/// The fades the camera-particles flashes asked for, in order
-/// (`FadeOutColoured`, `FadeInColoured` in white over 0.4 s).
-fn apply_flash_fades(
-    fade: &mut crate::cinema::FadeToBlack,
-    flashes: &mut crate::camera_particles::CameraFlashes,
-) {
-    use crate::camera_particles::{FADE_TIME, FlashFade, WHITE};
-    for request in std::mem::take(&mut flashes.fades) {
-        match request {
-            FlashFade::Out => fade.fade_out_coloured(WHITE, FADE_TIME),
-            FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
 }
