@@ -172,9 +172,13 @@ fn a_destroyed_dome_shatters_into_debris() {
     assert!(destruction.explosions.is_empty(), "type 0 explodes nothing");
     assert!(
         world.get(other_held).is_some(),
-        "type 0 keeps the held dome for the frame's physics"
+        "type 0 keeps the held dome for the frame"
     );
-    world.release_queued_held(system);
+    assert!(
+        objects.find(other_id, 0).is_some() && objects.is_done(other_key),
+        "and its record for the draw"
+    );
+    destruction.reap(&mut cx!());
     assert!(world.held_handle(other_id).is_none() && world.get(other_held).is_none());
     assert!(objects.find(other_id, 0).is_none());
     assert_eq!(rng, rng_before, "type 0 draws nothing");
@@ -202,6 +206,7 @@ fn a_destroyed_dome_shatters_into_debris() {
             &mut Default::default(),
         ));
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
         most_debris = most_debris.max(destruction.debris.len());
     }
@@ -370,7 +375,7 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
         "each piece has a body"
     );
     // Its explosion (lifetime 0) shattered it at once.
-    assert!(objects.get(key).is_none(), "then the fighter's explosion");
+    assert!(objects.is_done(key), "then the fighter's explosion");
     let left = world.velocity(held);
     let _ = game_app::space_frame::update_all(&mut world, &objects, 1, 1.0 / 30.0);
     assert_eq!(world.velocity(held), left, "no update after the shatter");
@@ -389,6 +394,7 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
             &mut Default::default(),
         );
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
     }
     let moved = pieces
@@ -527,7 +533,7 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
     );
     destruction.explosions[0].action.lifetime = 0.15;
     let mut speeds = Vec::new();
-    while objects.get(key).is_some() {
+    while objects.is_live(key) {
         let _ = simulate(&mut world, &objects, system, 1, dt, &mut Default::default());
         speeds.push(speed(&world, held));
         assert!(speeds.len() < 10, "it shatters");
@@ -535,7 +541,7 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
         world.reap();
     }
     println!("steady {steady}, dying {speeds:?}");
-    world.release_queued_held(system);
+    destruction.reap(&mut cx!());
     assert!(
         world.get(held).is_none() && !world.client_took(held),
         "gone"
@@ -768,15 +774,16 @@ fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
         &mut cx!(),
     );
     assert!(destruction.explosions.is_empty(), "no tractored explosion");
+    assert!(objects.is_done(taken.1), "marked, but drawn once more");
+    assert!(
+        world.held_handle(taken.0).is_some(),
+        "the world's hold stays for the frame"
+    );
+    destruction.reap(&mut cx!());
     assert!(
         objects.find(taken.0, 0).is_none(),
         "taken out of the records"
     );
-    assert!(
-        world.held_handle(taken.0).is_some(),
-        "the world's hold stays for the frame's physics"
-    );
-    world.release_queued_held(system);
     assert!(world.held_handle(taken.0).is_none(), "and goes after it");
 
     destruction.die(
@@ -791,15 +798,11 @@ fn a_shot_container_explodes_and_a_tractored_one_is_taken_in() {
     assert_eq!(destruction.explosions.len(), 1, "the crate's explosion");
     for _ in 0..30 * 6 {
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
     }
     assert!(objects.find(shot.0, 0).is_none(), "the shot crate is done");
-    assert!(
-        world.held_handle(shot.0).is_some(),
-        "its held object waits for the frame's physics"
-    );
-    world.release_queued_held(system);
-    assert!(world.held_handle(shot.0).is_none(), "and is freed after it");
+    assert!(world.held_handle(shot.0).is_none(), "and its object freed");
 }
 
 /// A container of `crate_arch` (boron) at `at`.
@@ -1064,6 +1067,8 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
         },
         &mut cx!(),
     );
+    assert!(objects.is_done(second_key), "the second is done");
+    destruction.reap(&mut cx!());
     assert!(objects.get(second_key).is_none(), "the second vanished");
     // The space state's teardown (`~FClientDebrisGameobj` for every live
     // piece): one `free` note per piece, after its make, and no debris.
@@ -1103,6 +1108,7 @@ fn an_exploded_elites_pieces_leave_no_effect_on_a_gone_object() {
             &mut Default::default(),
         );
         destruction.update(1.0 / 30.0, &mut cx!());
+        destruction.reap(&mut cx!());
         world.reap();
         let host = game_app::space_effects::ObjectEffects {
             objects: &objects,
@@ -1247,5 +1253,5 @@ fn a_destroyed_missile_shows_its_impact() {
     );
     // Its explosion (lifetime 0, `process = disappear`) finished the
     // missile at once.
-    assert!(objects.get(key).is_none(), "the missile is done");
+    assert!(objects.is_done(key), "the missile is done");
 }

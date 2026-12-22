@@ -215,13 +215,18 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
 /// ship's `ActionDB`): each landing's clock runs by the step; once it is
 /// due the player's ship asks for the dock's base (`SetPendingLandBase`)
 /// and the action goes; any other ship's goes too and the ship leaves the
-/// client's records (`Slot15c(true)` marks it reaped, `ClientObjDb_Reap`
-/// removes it; its collisions are already off), the server destroying the
-/// ship (D1290). Deleting the game object releases the world's: one the
-/// server held for the client (O64) is freed with its body, and one it was
-/// to hand over is left to the server's reap. A ship that is gone takes its
-/// landing with it.
-pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+/// client's records in the frame's reap (`Slot15c(true)` marks it,
+/// `ClientObjDb_Reap` removes it; its collisions are already off), the
+/// server destroying the ship (D1290): these ships are returned, for
+/// [`crate::destruction::Destruction::landed`]. A ship that is gone takes
+/// its landing with it.
+#[must_use]
+pub fn update_lands(
+    receiver: &mut crate::receiver::ClientReceiver,
+    world: &mut World,
+    dt: f32,
+) -> Vec<(crate::objects::GameobjKey, game_sim::object::ObjHandle)> {
+    let mut landed = Vec::new();
     let lands = std::mem::take(&mut receiver.lands);
     for (id, player) in lands {
         let Some((key, h)) = receiver
@@ -238,25 +243,17 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
                 if player {
                     receiver.player.pending_land_base = base;
                 } else {
-                    // `Slot15c(true)` marks the game object reaped
-                    // (`Slot158`), and `ClientObjDb_Reap` at the frame's
-                    // end unregisters and deletes it: the landed ship
-                    // leaves the client's records.
-                    let _ = receiver.objects.unregister(key);
+                    // `Slot15c(true)`: the landed ship leaves the client's
+                    // records in the frame's reap.
+                    landed.push((key, h));
                     world.end_land(h);
-                    // `ClientObjDb_Reap` deletes the game object, which
-                    // releases the world's object: one the server held for
-                    // the client (O64) goes with its body, and one it was
-                    // to hand over is freed by its reap instead.
-                    if !world.release_held(h) {
-                        world.cancel_hand_over(h);
-                    }
                     continue;
                 }
                 world.end_land(h);
             }
         }
     }
+    landed
 }
 
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
@@ -2637,7 +2634,9 @@ where
             link.send(m);
         }
         update_jumps(app, link, world, dt);
-        update_lands(&mut link.receiver, world, dt);
+        for (key, h) in update_lands(&mut link.receiver, world, dt) {
+            app.destruction.landed(key, h, &mut link.receiver.objects);
+        }
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
@@ -3278,12 +3277,27 @@ fn delivered_destruction<T>(
     }
     run_destruction(app, link, world, weapons, |d, cx| {
         for key in vanished {
-            d.vanish(key, cx);
+            d.vanish(key, cx.objects);
         }
         for death in deaths {
             d.die(death, cx);
         }
     });
+}
+
+/// `ClientObjDb_Reap` at the end of `UpdateSpaceState`, after
+/// `DrawScene`: the objects the frame marked done go
+/// ([`crate::destruction::Destruction::reap`]). The client runs it once
+/// the engine has drawn the frame.
+pub fn reap<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    mut weapons: WeaponsFrame<'_>,
+) {
+    if app.destruction.reap_pending() {
+        run_destruction(app, link, world, &mut weapons, |d, cx| d.reap(cx));
+    }
 }
 
 /// The shots of other sources the delivery queued

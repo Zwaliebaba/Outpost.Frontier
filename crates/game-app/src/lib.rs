@@ -1178,6 +1178,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     effects.cloud_notes = Some(Vec::new());
                 }
             }
+            // `UpdateSpaceState`'s end: the objects done go after the draw.
+            states.after_draw_current(&mut cx);
             // The audio device's failed calls, the first of each (the console
             // is the only place they show).
             if let Some(device) = cx.interface.audio_device_mut() {
