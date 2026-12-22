@@ -25,6 +25,9 @@ use crate::session::{Session, tick_modal_server};
 /// `SpTimeout` from every caller here).
 pub const SP_TIMEOUT: f64 = 60.0;
 
+/// The pause between two looks at a remote server's answers.
+const REMOTE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// `G_LoginMgr.LoginName` in single player (`menu_enter_state.cpp:225`).
 pub const SINGLE_PLAYER_NAME: &str = "SinglePlayer";
 
@@ -69,6 +72,10 @@ impl LoginSettings {
 /// session ends, or `now` has moved past the limit since the start (an equal
 /// time keeps waiting, as the x87 test does). The single-player answer is
 /// always 1.
+///
+/// With a remote server the wait of a base's or the space state's entry
+/// blocks the frame as well, without the reference's window after five
+/// seconds (D1312).
 pub fn wait_for_server_response<T, S>(
     link: &mut ClientLink<T>,
     session: Option<&mut S>,
@@ -105,6 +112,11 @@ where
         refresh(now());
         if SP_TIMEOUT < now() - start {
             break;
+        }
+        // A server of its own answers through the network thread: the wait
+        // leaves it the processor.
+        if !link.receiver.single_player {
+            std::thread::sleep(REMOTE_POLL);
         }
     }
     1

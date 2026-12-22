@@ -41,6 +41,7 @@
 //! menu's column reads when it is built and when it is updated.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -687,7 +688,7 @@ pub struct ClientCore<'a, C: Clock> {
     /// The game data of the last in-process server, which a remote
     /// server's client world runs over (the reference's client has its own
     /// data from its start on).
-    game_data: Option<Arc<GameData>>,
+    game_data: Option<(Arc<GameData>, PathBuf)>,
     /// `G_LoginMgr`'s current server, once the client connects to one.
     current_server: Option<(EntryId, JoinTarget)>,
     /// The connect or login the client waits for, and the answer of the
@@ -1435,7 +1436,10 @@ impl<C: Clock> ClientCore<'_, C> {
         // in-process server's, so the port builds the maps here, into the new
         // receiver's mirrors (D1702).
         let data = session.world().data_arc();
-        self.game_data = Some(Arc::clone(&data));
+        self.game_data = session
+            .world()
+            .data_host()
+            .map(|host| (Arc::clone(&data), host.cwd().to_path_buf()));
         self.location
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take().or_else(|| {
@@ -1468,7 +1472,7 @@ impl<C: Clock> ClientCore<'_, C> {
             .servers
             .as_ref()
             .and_then(|s| s.borrow().target(server));
-        let (Some(target), Some(data), Some(name)) =
+        let (Some(target), Some((data, root)), Some(name)) =
             (target, self.game_data.clone(), self.account.as_ref())
         else {
             return false;
@@ -1500,7 +1504,7 @@ impl<C: Clock> ClientCore<'_, C> {
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take();
         receiver.startup(STARTUP.0, STARTUP.1);
-        self.session = Some(Box::new(RemoteSession::new(data)));
+        self.session = Some(Box::new(RemoteSession::new(data, &root)));
         let end = ClientEnd::Remote(Box::new(client));
         self.link = Some(ClientLink::new(end, receiver));
         self.current_server = Some((server, target));

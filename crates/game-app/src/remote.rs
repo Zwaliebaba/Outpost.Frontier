@@ -7,12 +7,13 @@
 //! pump or to run a frame of.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use game_sim::data::config::GameData;
 use game_sim::object::World;
-use game_sim::object::world::WorldConfig;
+use game_sim::object::world::{Assets, WorldConfig};
 use game_sim::protocol::{MultiplayerToClient, MultiplayerToServer, ToClient, ToServer};
 use neuron_client::net::QuicClient;
 use neuron_core::net::frame::RejectReason;
@@ -113,16 +114,17 @@ pub struct RemoteSession {
 }
 
 impl RemoteSession {
-    /// An empty client world over `data`.
+    /// An empty client world over `data`, with the files of `root`, the data
+    /// root the data was read from.
     #[must_use]
-    pub fn new(data: Arc<GameData>) -> Self {
+    pub fn new(data: Arc<GameData>, root: &Path) -> Self {
         let config = WorldConfig {
             single_player: false,
             server_physics: false,
             ..WorldConfig::default()
         };
         Self {
-            world: World::new(data, config),
+            world: World::new(data, config).with_assets(Assets::new(root)),
         }
     }
 }
