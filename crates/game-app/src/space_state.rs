@@ -2266,6 +2266,8 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The jump gates' glow rings (D1425).
+    pub gate_rings: crate::doors::GateRings,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
@@ -2476,6 +2478,7 @@ impl SpaceApp {
             audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            gate_rings: crate::doors::GateRings::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
@@ -3867,7 +3870,12 @@ pub fn hear_doors<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
-    crate::doors::hear(&notices, &mut cx);
+    crate::doors::hear(
+        &notices,
+        &mut app.gate_rings,
+        &link.receiver.jumps.descs,
+        &mut cx,
+    );
 }
 
 /// What the local server's pump did to the objects the client shares with
@@ -4709,6 +4717,8 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        // `FClientSolarGameobj::update`: a gate's rings after its items.
+        app.gate_rings.update(&mut cx);
     }
     // The doors the client's own update of its objects moved.
     hear_doors(

@@ -1,16 +1,19 @@
 //! The doors' sounds over the original data (PT108): the docking ring's,
 //! the jump gate's and a ship's bay doors', as the client's object hears its
 //! doors start to open and to close (`FClientSolarGameobj::notify`,
-//! `FClientShipGameobj::notify`).
+//! `FClientShipGameobj::notify`); and the glow rings of an opening jump gate
+//! (`FJumpGateEffect`, D1425).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use game_app::cli_arch::CliArchDb;
+use game_app::doors::GateRings;
 use game_app::effect_arch::EffectArchDb;
 use game_app::effect_spawn::SpawnOptions;
 use game_app::equip_fx::EquipFxCx;
 use game_app::fx_host::{Hosts, RecordingSounds};
+use game_app::jump::{JumpEffectDesc, load_jump_effects};
 use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use game_app::space_effects::SpaceEffects;
 use game_sim::data::config::{DataConfig, GameData};
@@ -56,6 +59,8 @@ struct Fixture {
     objects: ClientObjects,
     effects: SpaceEffects,
     fx: Hosts<Particles, RecordingSounds>,
+    descs: Vec<JumpEffectDesc>,
+    rings: GateRings,
 }
 
 /// The sounds of the data the tests listen for.
@@ -78,6 +83,7 @@ impl Fixture {
         data.load(&data_root, &config, None);
         let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
         let cli = CliArchDb::from_config(&data_root, &config);
+        let descs = load_jump_effects(&data_root, b"fx\\jumpeffect.ini");
         let wc = WorldConfig {
             single_player: true,
             ..WorldConfig::default()
@@ -99,6 +105,8 @@ impl Fixture {
                     ..RecordingSounds::default()
                 },
             },
+            descs,
+            rings: GateRings::default(),
         })
     }
 
@@ -145,29 +153,29 @@ impl Fixture {
         out
     }
 
-    /// The client hears what the doors said.
+    /// The client hears what the doors said, then its gates' rings update.
     fn hear(&mut self) -> Vec<&'static str> {
         let notices = self.world.take_door_notices();
         self.fx.sounds.calls.clear();
-        game_app::doors::hear(
-            &notices,
-            &mut EquipFxCx {
-                world: &self.world,
-                objects: &self.objects,
-                effects: &mut self.effects,
-                db: &self.db,
-                cli: &self.cli,
-                options: SpawnOptions {
-                    effects: true,
-                    particles: true,
-                },
-                fx: &mut self.fx,
-                dt: DT,
-                player_id: 0,
-                voices: &mut Vec::new(),
-                audio: 0,
+        let mut voices = Vec::new();
+        let mut cx = EquipFxCx {
+            world: &self.world,
+            objects: &self.objects,
+            effects: &mut self.effects,
+            db: &self.db,
+            cli: &self.cli,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
             },
-        );
+            fx: &mut self.fx,
+            dt: DT,
+            player_id: 0,
+            voices: &mut voices,
+            audio: 0,
+        };
+        game_app::doors::hear(&notices, &mut self.rings, &self.descs, &mut cx);
+        self.rings.update(&mut cx);
         self.fx
             .sounds
             .calls
@@ -249,4 +257,63 @@ fn a_ships_bay_doors_sound() {
     assert!(f.hear().is_empty(), "one request is left");
     f.world.close_bay(ship);
     assert_eq!(f.hear(), ["cargo_doors_close"]);
+}
+
+/// The gate's four glow rings start 3 seconds after it starts to open
+/// (`glow_create_time`), at its hardpoints and on its instance, and go when
+/// it is closed. A gate that starts to close before that gets none.
+#[test]
+fn an_opening_jump_gate_gets_its_glow_rings() {
+    let Some(mut f) = Fixture::new() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let default = f
+        .descs
+        .iter()
+        .find(|d| d.nickname == create_id(b"jump_effect_default"))
+        .expect("the default");
+    assert_eq!(default.rings.len(), 4, "four values of each key");
+    assert_eq!(default.rings[3].hardpoint, b"HpFX5");
+    let gate = f.solar(b"jumpgate", create_id(b"he02"));
+    let instance = f.world.get(gate).and_then(|o| o.engine.instance);
+    let instance = i32::try_from(instance.expect("its instance").index()).expect("small");
+    // The rings on the gate, by their places.
+    let rings = |f: &Fixture| -> Vec<[f32; 3]> {
+        f.effects
+            .particles
+            .iter()
+            .filter(|(_, e)| e.base.instance == instance)
+            .map(|(_, e)| e.base.local.translation.to_words())
+            .collect()
+    };
+    assert_eq!(f.rings.started(gate), None);
+    f.world.activate_gate(gate, true);
+    f.run(90);
+    assert_eq!(f.rings.started(gate), Some(0));
+    assert!(rings(&f).is_empty(), "not before 3 s");
+    f.run(3);
+    assert_eq!(f.rings.started(gate), Some(4));
+    let places = rings(&f);
+    assert_eq!(places.len(), 4);
+    for hp in [b"HpFX2", b"HpFX3", b"HpFX4", b"HpFX5"] {
+        let root = f.world.get(gate).and_then(|o| o.engine.instance);
+        let (_, local) = f.world.find_hardpoint_ps(root, hp).expect("the hardpoint");
+        assert!(places.contains(&local.translation.to_words()), "{places:?}");
+    }
+    // Open until the ship is through; closed about 11 s after that.
+    f.world.activate_gate(gate, false);
+    f.run(200);
+    assert_eq!(f.rings.started(gate), Some(4), "while it closes");
+    f.run(300);
+    assert_eq!(f.rings.started(gate), None, "closed");
+    // The effects were told to stop (`Kill`), which leaves them to run out.
+    let left = f
+        .effects
+        .object_lists
+        .values()
+        .flat_map(|l| &l.nodes)
+        .filter(|n| n.particle.is_some())
+        .count();
+    assert_eq!(left, 0, "off the gate's list");
 }
