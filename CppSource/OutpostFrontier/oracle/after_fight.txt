@@ -1,0 +1,297 @@
+# Oracle script (P6.6, decision O65 (4); stream D): the client's memory after a fight. Mission 1A
+# from M01A's `saveit` autosave (Act_Save 32005), the start of o1b (mission_fight.txt): the Order's
+# fight, which ends with no player fire (trigger `d_order`, C++ f2096). The player then stays where it
+# is, so nothing but the mission's talk follows until the nag timers fail the mission
+# (dst_kingteach1 to 4, m01a.ini:2163, 155 seconds and the lines between them after King's last one):
+# the script ends before that. The pop-ups are closed by a click every 60 frames (a click that finds
+# none only notes "not found"). No weapon is fired.
+# What the run is for: the client's private memory must be level again once the fight's effects,
+# sounds, wrecks and loot are gone, and must stay level while nothing happens. soak.txt cannot show
+# it, because its cycle has no fight, and o1b cannot either, because the player leaves for the
+# trade lane soon after the fight, which loads new things.
+#
+# The commands to `dump loaded` are mission_fight.txt's, command for command on the same lines: the
+# session's records carry the script's line, and the run is judged against o1b's there. Keep this
+# header at 23 lines when it is edited (tests/soak_script.rs checks the numbering).
+#
+# How long it runs: the fight's end is at about f2015 in the port, and the script quits at about
+# f8000, so the quiet stretch is a little over two minutes after the minute that follows the fight.
+# The port runs it from the user folder o1b starts from, judged against o1b to `dump loaded`
+# (port-af1); tests/soak_data.rs prints its memory record (memory.jsonl) in the fight, the minute
+# after it and the quiet stretch. The C++ client could run it; no job does.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\after_fight.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 30
+dump loaded
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+dump after-fight
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+wait 60
+clickat MissionCloseButton
+dump quiet-end
+
+quit

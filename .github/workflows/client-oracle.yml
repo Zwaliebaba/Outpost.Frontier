@@ -1336,7 +1336,7 @@ jobs:
           # shard computes the same assignment from the same list.
           # 2026-12-21: the seconds of main's run 50476327359 (a36f36ec).
           $secs = @{ 'port-o1' = 613; 'port-bk1' = 482; 'port-soak' = 327; 'port-o1d' = 320
-            'port-r1' = 219; 'port-o1b' = 212; 'port-la1' = 184; 'port-ng1' = 144; 'port-o1c' = 120
+            'port-af1' = 277; 'port-r1' = 219; 'port-o1b' = 212; 'port-la1' = 184; 'port-ng1' = 144; 'port-o1c' = 120
             'port-mp1' = 117; 'port-bp1' = 93; 'port-bp1o' = 90; 'port-m02' = 75; 'port-m01a' = 70
             'port-m01b' = 70; 'port-m03' = 70; 'port-m04' = 72; 'port-m05' = 72; 'port-m06' = 72
             'port-m07' = 72; 'port-m08' = 72; 'port-m09' = 72; 'port-m10' = 72; 'port-m11' = 72
@@ -1828,6 +1828,8 @@ jobs:
         shell: pwsh
         env:
           OUTPOST_SOAK_DIR: ${{ runner.temp }}\oracle-out\port-soak
+          # P6.6's memory after a fight (port-af1), printed and not judged.
+          OUTPOST_AFTER_FIGHT_DIR: ${{ runner.temp }}\oracle-out\port-af1
         run: |
           cargo test --locked -p game-app --test soak_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

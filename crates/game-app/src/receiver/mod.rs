@@ -283,6 +283,9 @@ pub struct PlayerState {
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship whose hull warning was spoken and has not recovered since
+    /// (`FClientShipGameobj` +0x154).
+    pub hull_warned: Option<game_sim::object::ObjHandle>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -2972,12 +2975,14 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage slot's groups ([`Self::queue_damage`]; the
-    /// rest of `Slot198` is not ported yet), then for the player's ship its
-    /// records ([`Self::player_damage_records`]).
+    /// the object. Its damage slot: a cruise disruptor's list on the
+    /// player's ship ends its cruise ([`damage::stop_player_cruise`]), the
+    /// groups ([`Self::queue_damage`]; D1429), the player's hull warning
+    /// ([`Self::hull_warning`]). Then for the player's ship its records
+    /// ([`Self::player_damage_records`]).
     fn damage_object(
         &mut self,
-        world: Option<&mut World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         object_id: u32,
         damage: &DamageList,
@@ -2990,17 +2995,21 @@ impl ClientReceiver {
             return;
         };
         self.unported_effect("SendServerDamageObject");
-        let mut world = world;
+        let own = handle.filter(|_| object_id == self.player.character_id);
+        if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
+            && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
+        {
+            damage::stop_player_cruise(world, ship);
+        }
         if !self.single_player
             && let (Some(world), Some(handle)) = (world.as_deref_mut(), handle)
         {
             damage::write_entries(world, handle, damage);
         }
         self.queue_damage(object_id, damage);
-        if object_id == self.player.character_id
-            && let (Some(world), Some(handle)) = (world, handle)
-        {
-            self.player_damage_records(world, handle, damage);
+        if let (Some(world), Some(ship)) = (world, own) {
+            self.hull_warning(world, ship, damage.destroyed != 0);
+            self.player_damage_records(world, ship, damage);
         }
     }
 

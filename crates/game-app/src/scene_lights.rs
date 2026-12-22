@@ -26,6 +26,23 @@ pub const OPT_AMBIENT: u32 = 0x3b;
 /// a pipeline light by its address, D205).
 const LIGHT_KEY_BASE: u64 = 0x5359_534c_0000_0000;
 
+/// The jump tunnel's light's pipeline key.
+const TUNNEL_LIGHT_KEY: u64 = 0x5455_4e4c_0000_0000;
+
+/// The range of the tunnel's light (`FGateTunnel::EnterState1`).
+const TUNNEL_LIGHT_RANGE: f32 = 500_000.0;
+
+/// What lights the player's ship in the jump tunnel
+/// (`FClientShipGameobj::Slot184`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TunnelLighting {
+    /// `FJumpShipEffect::Ambient`, the jump effect's `jump_ambient`.
+    pub ambient: Option<[u8; 3]>,
+    /// `FGateTunnel::Light`: its direction and colour; `None` without a
+    /// tunnel or a light.
+    pub light: Option<([f32; 3], [u8; 3])>,
+}
+
 /// The most lights an object is lit by (`CollectNearbyLights`' four slots).
 const MAX_OBJECT_LIGHTS: usize = 4;
 
@@ -390,6 +407,61 @@ impl SceneLights {
         }
     }
 
+    /// `FClientShipGameobj::Slot184`'s jump arm: the player's ship at `pos`
+    /// while its jump is in the tunnel. No light of the system reaches it:
+    /// the registered list is cleared, `AMBIENT` is the jump effect's
+    /// (`EngineLightSetAmbientRgbBytes`), and the tunnel's light, moved to
+    /// the ship, is the only one applied (`EngineLightApplyList`, which
+    /// draws unlit with the `LIGHTING` option off).
+    ///
+    /// Without a jump effect's ambient the reference leaves `AMBIENT` as
+    /// the last draw set it; `base_ambient` stands for that here.
+    #[must_use]
+    pub fn tunnel_lighting(
+        tunnel: &TunnelLighting,
+        pos: [f32; 3],
+        base_ambient: [u8; 3],
+        options: LightingOptions,
+        now: f32,
+    ) -> ModelLighting {
+        if !options.lighting {
+            return ModelLighting {
+                ambient: ambient_bytes([0xff; 3]),
+                lights: Vec::new(),
+                fog: None,
+            };
+        }
+        let packed = ambient_bytes(tunnel.ambient.unwrap_or(base_ambient));
+        let Some((direction, colour)) = tunnel.light else {
+            return ModelLighting {
+                ambient: packed,
+                lights: Vec::new(),
+                fog: None,
+            };
+        };
+        // `FGateTunnel::EnterState1`'s light with the flicker's colour and
+        // direction; the tunnel's draw, which comes before the ship's, has
+        // switched it on.
+        let mut light = EngineLight::new(-1);
+        light.set_type(neuron_client::engine::light::LIGHT_DIRECTIONAL, false);
+        light.set_color_bytes(colour);
+        light.d3d.range = TUNNEL_LIGHT_RANGE;
+        light.set_direction(direction);
+        light.enable();
+        light.set_position(pos);
+        let mut ambient = ambient_fractions(packed);
+        let near = light.apply_nearby(pos, &mut ambient, now);
+        ModelLighting {
+            ambient: pack_ambient(ambient),
+            lights: near
+                .lit
+                .then_some((TUNNEL_LIGHT_KEY, near.data))
+                .into_iter()
+                .collect(),
+            fog: None,
+        }
+    }
+
     /// `BillboardComputeLighting`'s lights (D1724): the directional ones of
     /// `SpaceCollectNearbyLights(16, pos, 100, 0)`, in its order, each as
     /// `EngineLightSample` gives it; a disabled light repeats the previous
@@ -532,6 +604,59 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         lights.game.clear();
         lights.rebuild_grid();
         assert_eq!(lights.nearby([5000.0, 0.0, 5000.0], 100.0, true), [0]);
+    }
+
+    /// `FClientShipGameobj::Slot184` in the tunnel: the jump effect's
+    /// ambient without the option's, and the tunnel's directional light
+    /// alone, white-blue as its flicker left it.
+    #[test]
+    fn the_tunnel_lights_the_ship_with_its_own_light() {
+        let tunnel = TunnelLighting {
+            ambient: Some([10, 20, 30]),
+            light: Some(([0.0, -0.6, 0.8], [102, 102, 128])),
+        };
+        let bright = LightingOptions {
+            lighting: true,
+            ambient: 200,
+        };
+        let at = [7.0, 8.0, 9.0];
+        let lit = SceneLights::tunnel_lighting(&tunnel, at, [30, 50, 80], bright, 0.0);
+        assert_eq!(lit.ambient, ambient_bytes([10, 20, 30]));
+        assert_eq!(lit.fog, None);
+        let [(TUNNEL_LIGHT_KEY, light)] = lit.lights[..] else {
+            panic!("the tunnel's light alone: {:?}", lit.lights);
+        };
+        let mut expected = EngineLight::new(-1);
+        expected.set_type(neuron_client::engine::light::LIGHT_DIRECTIONAL, false);
+        expected.set_color_bytes([102, 102, 128]);
+        expected.d3d.range = 500_000.0;
+        expected.set_direction([0.0, -0.6, 0.8]);
+        assert_eq!(light, expected.light_data());
+
+        // No light: the ambient alone. No ambient: what was there.
+        let dark = TunnelLighting {
+            light: None,
+            ..tunnel
+        };
+        let lit = SceneLights::tunnel_lighting(&dark, at, [30, 50, 80], bright, 0.0);
+        assert_eq!(
+            (lit.ambient, lit.lights.len()),
+            (ambient_bytes([10, 20, 30]), 0)
+        );
+        let none = TunnelLighting::default();
+        let lit = SceneLights::tunnel_lighting(&none, at, [30, 50, 80], bright, 0.0);
+        assert_eq!(lit.ambient, ambient_bytes([30, 50, 80]));
+
+        // `LIGHTING` off: unlit.
+        let off = LightingOptions {
+            lighting: false,
+            ambient: 0,
+        };
+        let lit = SceneLights::tunnel_lighting(&tunnel, at, [30, 50, 80], off, 0.0);
+        assert_eq!(
+            (lit.ambient, lit.lights.len()),
+            (ambient_bytes([0xff; 3]), 0)
+        );
     }
 
     #[test]
