@@ -42,7 +42,7 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 (`SendCommonRequestBestPath`); the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
