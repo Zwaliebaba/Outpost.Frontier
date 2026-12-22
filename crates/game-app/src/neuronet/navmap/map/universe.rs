@@ -5,6 +5,7 @@
 //! `DrawJumpLinks`' bands (`nn_navmap.cpp:1213`, `nn_navmap_panels.cpp:37`,
 //! `nn_navmap_update.cpp:411`, `nn_navmap_draw.cpp:438`, `:1085`).
 
+use neuron_client::ui::controls::text_control::ControlText;
 use neuron_client::ui::immediate::{capability, primitive};
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{DrawHost, Ui};
@@ -106,10 +107,15 @@ fn scaled_rand(rng: &mut neuron_core::rng::CrtRand, n: i32) -> i32 {
 
 impl MapState {
     /// The `Enter…View`s' clear: the jump links, the items and the marker
-    /// slots.
-    pub fn clear_items(&mut self) {
+    /// slots. Each item's label gives its font pages back
+    /// (`~FNavMapItem`'s `delete Label`).
+    pub fn clear_items(&mut self, ui: &mut Ui) {
         self.jump_links.clear();
-        self.items.clear();
+        for item in self.items.drain(..) {
+            if let Some(mut label) = item.label {
+                label.clear_contents(ui);
+            }
+        }
         self.player_item = None;
         self.waypoint_items.iter_mut().for_each(|s| *s = None);
         self.best_path_items.iter_mut().for_each(|s| *s = None);

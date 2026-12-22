@@ -88,6 +88,8 @@ pub mod sun_effect;
 pub mod swapped_material;
 pub mod system_preloads;
 pub mod table_layouts;
+#[cfg(test)]
+mod test_fonts;
 pub mod timing;
 pub mod tradelane;
 pub mod ui_sounds;
