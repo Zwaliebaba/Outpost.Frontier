@@ -371,7 +371,7 @@ impl Game<'_, '_> {
     }
 
     /// The character page at rest.
-    fn to_the_characters(&mut self) -> NodeId {
+    fn character_page(&mut self) -> NodeId {
         self.until("character page", |g| {
             g.find::<PageCharacterSelect>().is_some_and(|page| {
                 let ui = g.ui();
@@ -384,7 +384,7 @@ impl Game<'_, '_> {
 
     /// Back from the character page: the player is logged out.
     fn leave_character_page(&mut self) {
-        self.to_the_characters();
+        self.character_page();
         self.click(char_select::CMD_BACK);
     }
 
@@ -577,7 +577,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         to_the_server_page(game);
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
-        let page = game.to_the_characters();
+        let page = game.character_page();
         let (names, motd) = game.characters(page);
         assert_eq!(names, ["Juni", "King", "trent"]);
         assert!(motd.ends_with("Fly safe"), "{motd:?}");
@@ -640,7 +640,7 @@ fn the_real_server_takes_the_clients_login() {
                 logic.as_ref().unwrap().logic.players.active_ids().count() == 1
             });
             game.until("saved login", |g| !g.saved_logins(paths).records.is_empty());
-            let page = game.to_the_characters();
+            let page = game.character_page();
             assert!(game.characters(page).0.is_empty(), "a new account");
             game.leave_character_page();
             game.until("logout", |g| {
