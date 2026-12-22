@@ -899,6 +899,102 @@ fn launch_user(dir: &Path) -> PathBuf {
     made
 }
 
+/// The abort run's name and frame limit.
+const ABORT_RUN: &str = "abort";
+const ABORT_MAX_FRAMES: u32 = 2400;
+
+/// The abort run's script: a job from the bar's mission board (as
+/// `mission_board.txt` takes it), aborted on the navigation map, then
+/// another.
+const ABORT_SCRIPT: &str = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+clickat ButtonControl2
+wait 300
+clickat RoomControl2
+wait 180
+clickat MissionVendorSummaryBox0
+wait 30
+clickat MissionVendorAcceptButton
+wait 120
+command USER_NAV_MAP
+wait 90
+dump map-job
+clickat NavMapAbortMissionButton
+wait 5
+dump map-asked
+clickat NavMapAbortYesButton
+wait 120
+dump aborted
+command USER_NAV_MAP
+wait 90
+dump map-none
+command USER_CANCEL
+wait 60
+clickat RoomControl2
+wait 180
+clickat MissionVendorSummaryBox0
+wait 30
+clickat MissionVendorAcceptButton
+wait 120
+command USER_NAV_MAP
+wait 90
+dump map-again
+quit
+";
+
+/// PT93: a job taken at the bar's mission board and given up on the
+/// navigation map, in the whole client with its server: the map asks, the
+/// server fails the mission and drops its route, and the board gives
+/// another job.
+#[test]
+fn a_job_is_aborted_on_the_map_and_another_taken() {
+    let dir = std::env::temp_dir().join(format!("outpost-abort-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let run = run_client_script("abort.txt", ABORT_SCRIPT, ABORT_RUN, &made, None);
+    let _ = fs::remove_dir_all(&dir);
+    // Whether the abort button and the question's "yes" show in each dump.
+    let shown = |label: &str| {
+        let head = format!("\"label\":\"{label}\"");
+        let dump = run
+            .session
+            .iter()
+            .filter(|l| l.contains("\"rec\":\"dump\""))
+            .find(|l| l.contains(&head))
+            .and_then(|l| l.split("\"dump\":").nth(1))
+            .and_then(|l| l.split(',').next())
+            .unwrap_or_else(|| panic!("no dump {label}"));
+        let node = format!("{{\"dump\":{dump},");
+        [
+            "\"name\":\"NavMapAbortMissionButton\"",
+            "\"name\":\"NavMapAbortYesButton\"",
+        ]
+        .map(|name| {
+            run.tree
+                .iter()
+                .any(|l| l.starts_with(&node) && l.contains(name) && l.contains("\"vis\":true"))
+        })
+    };
+    assert_eq!(shown("map-job"), [true, false], "the job");
+    assert_eq!(shown("map-asked"), [false, true], "the question");
+    assert_eq!(shown("aborted"), [false, false], "the map closed");
+    assert_eq!(shown("map-none"), [false, false], "no job");
+    assert_eq!(shown("map-again"), [true, false], "another job");
+    let taken = run
+        .iclient
+        .iter()
+        .filter(|l| l.contains("SendServerGFMissionVendorAcceptance"))
+        .count();
+    assert_eq!(taken, 2, "the board's answers");
+}
+
 /// The owner's bug of 2026-12-03, "When I leave for space, the screen
 /// remains black": a launch from a base with a ship, through the launch
 /// script (client state 5, whose sequence fades to black), the mission
@@ -1895,6 +1991,8 @@ fn run_client_script(
     let mut frame = FrameState::default();
     let max_frames = if run == LAUNCH_RUN {
         LAUNCH_MAX_FRAMES
+    } else if run == ABORT_RUN {
+        ABORT_MAX_FRAMES
     } else if run == BASIC_PLAY_RUN {
         BASIC_PLAY_MAX_FRAMES
     } else {
