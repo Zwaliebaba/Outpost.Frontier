@@ -74,6 +74,28 @@ pub struct ExteriorNote {
     pub bolts: Vec<([f32; 3], f32, f32)>,
 }
 
+/// `NebulaRebuild` when the `Nebula` option is applied after the load:
+/// the anchors dropped, then, at a detail of at least 0.05, the base alpha
+/// at `detail`, the anchors drawn from `rand` and placed on `zone`. Below
+/// 0.05 the base alpha keeps its value.
+pub fn rebuild(
+    exterior: &mut Exterior,
+    anchors: &mut Vec<BoltAnchor>,
+    base_alpha: &mut f32,
+    detail: f32,
+    zone: &Zone,
+    rand: &mut neuron_core::rng::CrtRand,
+) {
+    anchors.clear();
+    if f64::from(detail) < 0.05 {
+        return;
+    }
+    *base_alpha = exterior.base_alpha(detail);
+    let mut made = exterior.rebuild_anchors(detail, rand);
+    exterior.place_anchors(&mut made, detail, zone.pos, |p| zone.surface_point(p));
+    *anchors = made;
+}
+
 /// A nebula's exterior state in space: the entry's anchors and exterior.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NebulaExterior {
@@ -96,6 +118,19 @@ impl NebulaExterior {
             base_alpha,
             facing_mode: 1,
         }
+    }
+
+    /// `NebulaRebuild` when the `Nebula` option is applied after the load
+    /// ([`rebuild`]).
+    pub fn rebuild(&mut self, detail: f32, zone: &Zone, rand: &mut neuron_core::rng::CrtRand) {
+        rebuild(
+            &mut self.exterior,
+            &mut self.anchors,
+            &mut self.base_alpha,
+            detail,
+            zone,
+            rand,
+        );
     }
 
     /// `NebulaOrientBolts(target)`: each anchor's axis re-aimed square to

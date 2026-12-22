@@ -463,3 +463,157 @@ fn the_badlands_dynamic_rock_mesh_has_the_cpp_clients_vertices() {
         "the C++ client's counts"
     );
 }
+
+/// The `Nebula` and `Asteroids` options applied while in space
+/// (`NebulaApplyGlobalDetail`, `CliAsteroidApplyGlobalDetail`; D1724): in
+/// he01, entered at detail 0, both moved to 1 raise the camera's cut and
+/// make the nebulae's clouds and anchors, then the fields' rocks, again
+/// from the shared `rand`, leaving what an entry at detail 1 leaves; the
+/// same values again draw nothing; and a nebula detail below 0.05 leaves
+/// no anchor and keeps the base alpha.
+#[test]
+fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
+    use game_app::environment::clouds::NebulaClouds;
+    use game_app::environment::fields::system_nebulae;
+    use game_app::receiver::{ClientLink, ClientReceiver};
+    use game_app::space_state::{SpaceApp, apply_field_details, entry_exteriors};
+    use neuron_core::rng::CrtRand;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let data = Arc::new(data);
+    let system = create_id(b"he01");
+    let enter = |detail: f32| {
+        let wc = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world =
+            World::new(Arc::clone(&data), wc).with_assets(Assets::new(root.join("data")));
+        let mut objects = ClientObjects::default();
+        let mut fields = EntryFields::default();
+        fields.set_details(Some(detail), Some(detail));
+        let file =
+            game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
+        (world, fields, file.expect("he01's file"))
+    };
+    let (mut world, mut fields, file) = enter(0.0);
+    let (_, full, _) = enter(1.0);
+    let low = (fields.rock_count(), fields.puff_count());
+
+    let (client, _server) = neuron_core::net::transport::loopback();
+    let mut link = ClientLink::new(client, ClientReceiver::new(true));
+    let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+    let mut app = SpaceApp::new(surface, system);
+    let _ = app.cameras.switch_mode(b"third_person");
+    app.cameras.active_camera_mut().expect("a camera").cut = false;
+    app.entry_exteriors = entry_exteriors(&fields);
+    link.receiver.objects.rand = CrtRand::with_seed(77);
+
+    log_draws(true);
+    let _ = take_draws();
+    apply_field_details(
+        &mut app,
+        &mut link,
+        Some(&mut world),
+        &mut fields,
+        Some(1.0),
+        Some(1.0),
+    );
+    let drawn = take_draws();
+    assert!(app.cameras.active_camera().expect("a camera").cut);
+    assert_eq!((fields.asteroid_detail, fields.nebula_detail), (1.0, 1.0));
+    assert!(fields.rock_count() > low.0 && fields.puff_count() > low.1);
+    // The nebulae's draws come before the rocks' five each.
+    let first_rock = drawn
+        .iter()
+        .position(|d| d.at.file().ends_with("billboards.rs"))
+        .expect("the rocks' draws");
+    assert_eq!(drawn.len() - first_rock, fields.rock_count() * 5);
+
+    // Each nebula's clouds, then its anchors, in the system's order.
+    let mut rand = CrtRand::with_seed(77);
+    for (n, f) in fields.nebulae.iter().zip(&full.nebulae) {
+        for c in &n.clouds {
+            assert_eq!(*c, NebulaClouds::build(c.params.clone(), 1.0, &mut rand));
+        }
+        let mut exterior = n.exterior.clone();
+        let anchors = exterior.rebuild_anchors(1.0, &mut rand);
+        assert_eq!(anchors.len(), n.anchors.len());
+        assert_eq!(n.anchors.len(), f.anchors.len());
+        assert_eq!(n.base_alpha.to_bits(), f.base_alpha.to_bits());
+    }
+    assert_eq!(
+        app.entry_exteriors,
+        entry_exteriors(&fields),
+        "the space state takes the rebuilt ones"
+    );
+    for (a, b) in fields.fields.iter().zip(&full.fields) {
+        assert_eq!(a.detail_scale.to_bits(), b.detail_scale.to_bits());
+        assert_eq!(a.exclusion, b.exclusion);
+        assert_eq!(a.billboards.is_some(), b.billboards.is_some());
+        if let (Some(a), Some(b)) = (&a.billboards, &b.billboards) {
+            assert_eq!((a.quality, a.start), (b.quality, b.start));
+            assert_eq!(a.fade_planes, b.fade_planes);
+            assert_eq!(a.rocks.len(), b.rocks.len());
+        }
+        for (a, b) in a.dynamic.iter().zip(&b.dynamic) {
+            assert_eq!(a.slots.as_ref().map(Vec::len), Some(b.slot_count()));
+        }
+    }
+
+    // The same values: no apply (the draws expected above are dropped).
+    let _ = take_draws();
+    app.cameras.active_camera_mut().expect("a camera").cut = false;
+    apply_field_details(
+        &mut app,
+        &mut link,
+        Some(&mut world),
+        &mut fields,
+        Some(1.0),
+        Some(1.0),
+    );
+    assert!(take_draws().is_empty());
+    assert!(!app.cameras.active_camera().expect("a camera").cut);
+
+    // Once the space state has its nebulae, those are rebuilt.
+    let mut nebulae = system_nebulae(
+        &world.data().universe,
+        &file,
+        &source,
+        &mut game_sim::data::Reports::default(),
+    );
+    for (n, (zone, exterior, _, clouds)) in nebulae.iter_mut().zip(&app.entry_exteriors) {
+        assert_eq!(n.zone.nickname, *zone);
+        n.exterior = Some(exterior.clone());
+        n.clouds.clone_from(clouds);
+    }
+    app.nebulae = Some(nebulae);
+    apply_field_details(&mut app, &mut link, None, &mut fields, None, Some(0.0));
+    let drawn = take_draws();
+    log_draws(false);
+    assert!(
+        drawn
+            .iter()
+            .all(|d| !d.at.file().ends_with("billboards.rs")),
+        "the Asteroids option did not move"
+    );
+    let nebulae = app.nebulae.as_ref().expect("the nebulae");
+    let puffs: usize = nebulae
+        .iter()
+        .flat_map(|n| &n.clouds)
+        .map(|c| c.puffs.len())
+        .sum();
+    assert_eq!(puffs, low.1);
+    for (n, f) in nebulae.iter().zip(&full.nebulae) {
+        let x = n.exterior.as_ref().expect("its exterior");
+        assert!(x.anchors.is_empty(), "none below 0.05");
+        assert_eq!(x.base_alpha.to_bits(), f.base_alpha.to_bits(), "kept");
+    }
+}

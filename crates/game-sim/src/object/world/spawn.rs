@@ -1003,8 +1003,25 @@ impl World {
         }
     }
 
-    /// `CEqObj::inst_to_subobj_id`: the collision group whose tree holds the
-    /// instance, else the attached item mounted there, else the root.
+    /// `Hierarchy::GetDepth`: how many parents up from `child` `parent` is,
+    /// 0 for itself; `None` when it is no ancestor.
+    fn instance_depth(&self, parent: InstanceId, child: InstanceId) -> Option<usize> {
+        let mut at = Some(child);
+        let mut depth = 0;
+        while let Some(i) = at {
+            if i == parent {
+                return Some(depth);
+            }
+            depth += 1;
+            at = self.scene.instance_parent(Some(i));
+        }
+        None
+    }
+
+    /// `CEqObj::inst_to_subobj_id`: the root for the object's own instance;
+    /// else the attached item whose tree holds the instance; else the
+    /// nearest live collision group above it
+    /// (`CArchGroupManager::InstToSubObjID`); else the root.
     #[must_use]
     pub fn inst_to_sub_obj_id(&self, h: ObjHandle, instance: Option<InstanceId>) -> SubObjId {
         let Some(obj) = self.objects.get(h) else {
@@ -1013,18 +1030,21 @@ impl World {
         let Some(eq) = obj.equipped.as_deref() else {
             return crate::equip::SUBOBJ_ID_ROOT;
         };
-        if let Some(g) = eq
-            .arch_groups
-            .iter()
-            .find(|g| g.root_instance.is_some() && g.root_instance == instance)
-        {
-            return g.id;
-        }
-        let id = eq.equipment.inst_to_sub_obj_id(instance);
+        let Some(instance) = instance.filter(|&i| obj.engine.instance != Some(i)) else {
+            return crate::equip::SUBOBJ_ID_ROOT;
+        };
+        let id = eq.equipment.inst_to_sub_obj_id(Some(instance), &|root, i| {
+            self.instance_depth(root, i).is_some()
+        });
         if id != 0 {
             return id;
         }
-        crate::equip::SUBOBJ_ID_ROOT
+        eq.arch_groups
+            .iter()
+            .filter(|g| g.state != crate::object::damage::GroupState::Destroyed)
+            .filter_map(|g| Some((self.instance_depth(g.root_instance?, instance)?, g.id)))
+            .min()
+            .map_or(crate::equip::SUBOBJ_ID_ROOT, |(_, id)| id)
     }
 
     /// `CEqObj::link_shields`: each shield link whose generators are fitted

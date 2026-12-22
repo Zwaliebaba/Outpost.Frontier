@@ -2856,3 +2856,58 @@ fn a_split_piece_takes_the_objects_under_it_into_its_core() {
     }
     assert!(linked > 0, "no group's piece held another object");
 }
+
+/// A collision group's sphere is that of its own parts
+/// (`CArchGroup::GetBoundingSphere`), and a part belongs to the nearest
+/// group above it (`CArchGroupManager::InstToSubObjID`). The server's parts
+/// have no sphere of their own (no VMesh plugin), so a group of one part has
+/// radius 0 at that part: the two turrets on the Dornmark cruiser's tower do
+/// not count, though its instance tree with them is 20 m wide (o1 f12623:
+/// they put the tower in reach of blasts that miss it).
+#[test]
+fn a_collision_group_is_measured_and_found_by_its_own_parts() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no groups to measure");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let mut ship = |name: &[u8]| {
+        let at = Vector::new(0.0, 9000.0, 0.0);
+        let spawn = ShipSpawn::new(create_id(name), create_id(name), at, Matrix::IDENTITY);
+        let h = world.spawn_ship(system, &spawn).expect("the ship spawns");
+        let eq = world.get(h).and_then(|o| o.as_equipped()).expect("a ship");
+        (h, eq.arch_groups.clone())
+    };
+    let (cruiser, cruiser_groups) = ship(b"rh_cruiser");
+    let (battleship, battleship_groups) = ship(b"ku_battleship");
+
+    let tower = cruiser_groups.iter().find(|g| g.id == 8).expect("group 8");
+    assert_eq!(tower.name, b"Rh_port_tower_lod1");
+    let root = tower.root_instance.expect("its part");
+    let (radius, center) = world
+        .group_bounding_sphere(cruiser, 8)
+        .expect("a live group");
+    assert_eq!(radius, 0.0, "without its turrets");
+    let part = world.scene().instance_transform(Some(root)).translation;
+    let off = [center.x - part.x, center.y - part.y, center.z - part.z];
+    assert!(off.iter().all(|d| d.abs() < 0.01), "{center:?} at {part:?}");
+    assert_eq!(world.sub_obj_center_of_mass(cruiser, 8), Some(center));
+
+    // The battleship's engine group has two more parts of its own and four
+    // groups below it.
+    let engine = battleship_groups
+        .iter()
+        .find(|g| g.id == 8)
+        .expect("group 8");
+    let ids: Vec<_> = engine
+        .instances
+        .iter()
+        .map(|&i| world.inst_to_sub_obj_id(battleship, Some(i)))
+        .collect();
+    assert_eq!(ids, [8, 9, 10, 8, 13, 14, 8]);
+    let (radius, _) = world
+        .group_bounding_sphere(battleship, 8)
+        .expect("a live group");
+    assert!((radius - 39.23).abs() < 0.01, "its three parts: {radius}");
+}
