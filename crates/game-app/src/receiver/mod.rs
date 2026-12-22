@@ -2626,6 +2626,10 @@ impl ClientReceiver {
         }
         self.queue_damage(object_id, damage);
         if let (Some(world), Some(ship)) = (world, own) {
+            for line in damage::notices(world, ship, damage) {
+                let line = neuron_core::id::create_id(line);
+                self.player.nn_voice_requests.push((line, false));
+            }
             self.hull_warning(world, ship, damage.destroyed != 0);
             self.player_damage_records(world, ship, damage);
         }

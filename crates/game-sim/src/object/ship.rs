@@ -198,6 +198,9 @@ pub struct Lane {
     pub exit_state: i32,
     /// +0x94 the leaving turn (`bExitFlag`).
     pub exit_flag: bool,
+    /// The port's own: a player's ship left because the exit ring is
+    /// damaged and has not reported it yet.
+    pub cut: bool,
     /// +0x96 the lane runs in the rings' forward direction
     /// (`bHpLeftLane`): the ring after the entrance ring is the exit ring.
     pub forward: bool,
