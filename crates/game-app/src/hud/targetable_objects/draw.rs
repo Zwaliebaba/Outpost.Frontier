@@ -200,6 +200,23 @@ impl Captions {
         }
     }
 
+    /// The strings' font pages given back, as the strings' destructors do.
+    pub fn release(&mut self, ui: &mut Ui) {
+        let Captions {
+            waypoint,
+            best_path,
+            target_name,
+            target_info,
+            toughness,
+        } = std::mem::take(self);
+        for mut text in [waypoint, best_path, target_name, target_info, toughness]
+            .into_iter()
+            .flatten()
+        {
+            text.clear_contents(ui);
+        }
+    }
+
     /// The text of a label's string (`None` for the control's own or an
     /// empty string).
     #[must_use]

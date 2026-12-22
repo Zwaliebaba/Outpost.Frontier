@@ -713,7 +713,9 @@ impl Widget for HudTargetableObjects {
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
         base::destroy(ui, id, &mut self.control);
     }
+    /// The captions' font pages, then `WinControl`'s destructor.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        self.captions.release(ui);
         base::on_delete(ui, id, &mut self.control);
     }
     /// The calls the last `Render` recorded, replayed once (D1284), then
@@ -994,5 +996,20 @@ mod tests {
             ui.win_control(children[3]).unwrap().half_extents,
             Vector::new(0.018, 0.018, 0.0)
         );
+    }
+
+    /// The captions give their font pages back with the element.
+    #[test]
+    fn the_captions_give_their_font_pages_back_with_the_element() {
+        use crate::test_fonts::{free_pages, paged_text};
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let id = ui.create_plain(None);
+        let mut element = HudTargetableObjects::default();
+        element.captions.waypoint = Some(Box::new(paged_text(&mut ui)));
+        element.captions.target_name = Some(Box::new(paged_text(&mut ui)));
+        assert_eq!(free_pages(&ui), 0);
+        element.on_delete(&mut ui, id);
+        assert_eq!(free_pages(&ui), 2);
+        assert!(element.captions.waypoint.is_none());
     }
 }

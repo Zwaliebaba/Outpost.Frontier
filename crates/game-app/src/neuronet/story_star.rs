@@ -9,8 +9,7 @@
 //! main menu buttons stand in for the close button and the toggles. Their
 //! choices are the client's ([`crate::client::ClientRequest::LoadAutosave`],
 //! `OpenLoadSave(3)`, `QuitRequested`). The multiplayer rows (respawn, new
-//! player, new server) are P6.1's; the best path's markers are compared
-//! without `StoryStarResolveIds` (D1260). The history's upkeep is
+//! player, new server) are P6.1's. The history's upkeep is
 //! `story_star_model`'s.
 
 use game_sim::protocol::fmtstr::FmtStr;
@@ -75,8 +74,11 @@ pub struct StoryStarInput {
     /// `G_StoryStarHistory`, newest first, as `StoryStarLoadHistory` reads
     /// it from the player's mission log (`SendCommonSetMissionLog`).
     pub history: Vec<FmtStr>,
+    /// `!G_BestPaths.empty()`: a mission's route is there, with or without
+    /// waypoints, and the window opens on the objectives.
+    pub has_best_path: bool,
     /// The current best path's waypoint texts (`BestPathGetWaypoint`'s
-    /// markers, resolved); empty when `G_BestPaths` is.
+    /// markers through `StoryStarResolveIds`).
     pub best_path: Vec<FmtStr>,
 }
 
@@ -482,10 +484,7 @@ impl Widget for NeuroNetStoryStar {
             });
         });
         let mut mission = true;
-        if self.input.best_path.is_empty()
-            && !self.input.force_mission_log
-            && self.input.single_player
-        {
+        if !self.input.has_best_path && !self.input.force_mission_log && self.input.single_player {
             self.mission_mode = false;
             mission = false;
         }
@@ -610,6 +609,22 @@ impl Widget for NeuroNetStoryStar {
             }
         }
         0
+    }
+}
+
+/// The history and the best path for the open window, each frame (the
+/// reference's window reads its globals as it rebuilds its text); its
+/// `Update` rebuilds the text when the history's size changes. The rest is
+/// what it was made with.
+pub fn refresh_input(ui: &mut Ui, input: &StoryStarInput) {
+    if let Some(id) = ui.find_by_name(CLASS)
+        && let Some(w) = ui.widget_mut::<NeuroNetStoryStar>(id)
+    {
+        if w.input.history != input.history {
+            w.input.history.clone_from(&input.history);
+        }
+        w.input.has_best_path = input.has_best_path;
+        w.input.best_path.clone_from(&input.best_path);
     }
 }
 

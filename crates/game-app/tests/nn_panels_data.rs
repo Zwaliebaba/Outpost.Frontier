@@ -488,6 +488,7 @@ fn story_star_input(dir: &Path, frame: u32) -> StoryStarInput {
         single_player: true,
         force_mission_log: false,
         history: story_star::load_history(&hex_bytes(string_field(log, "Data"))),
+        has_best_path: false,
         best_path: Vec::new(),
     }
 }
