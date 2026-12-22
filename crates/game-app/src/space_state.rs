@@ -1584,6 +1584,7 @@ pub fn billboard_fans(
             lights: 0,
             center: [0.0; 3],
             corner: [0.0; 3],
+            light: None,
         };
         let texture = match block.texture {
             Some(Some(texture)) if block.placed => Some(texture),
@@ -1605,6 +1606,7 @@ pub fn billboard_fans(
             note.blended = list.blended.len();
             note.center = colors.center;
             note.corner = colors.corners[0];
+            note.light = Some((colors.corners, lit.as_ref().and_then(|l| l.fog)));
             let draw = &mut app.effects.asteroid_fields[index];
             draw.billboards = billboard_draw::fans(&list, texture);
             draw.fog = lit.and_then(|l| l.fog);

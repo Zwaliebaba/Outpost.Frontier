@@ -374,6 +374,12 @@ pub struct BillboardNote {
     pub lights: usize,
     pub center: [f32; 3],
     pub corner: [f32; 3],
+    /// The four corners' colours and the fog they are drawn under, once the
+    /// rocks were drawn: both clients' `bblight` record.
+    pub light: Option<(
+        [[f32; 3]; 4],
+        Option<neuron_client::engine::light::ModelFog>,
+    )>,
 }
 
 /// `D3DBLEND_SRCALPHA` and `D3DBLEND_INVSRCALPHA`.
