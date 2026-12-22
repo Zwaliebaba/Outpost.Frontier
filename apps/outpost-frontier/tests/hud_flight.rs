@@ -2478,6 +2478,8 @@ struct ProbeOut {
     comms: Vec<String>,
     /// The most dynamic asteroids out of play at once in a mining run.
     rocks_down: usize,
+    /// The bullets in the world after each frame.
+    bullets: BulletCount,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2485,6 +2487,39 @@ struct ProbeOut {
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
     listener: ListenerCheck,
+}
+
+/// [`ProbeOut::bullets`].
+#[derive(Debug, Default)]
+struct BulletCount {
+    /// The most at once.
+    most: usize,
+    /// The most at once that were over, by a hit or by their life's end, and
+    /// still there a frame later.
+    kept: usize,
+    /// Those over at the last frame, by where they are: the world's next
+    /// step takes them.
+    over: std::collections::HashSet<[u32; 3]>,
+}
+
+impl BulletCount {
+    fn count(&mut self, world: &game_sim::object::World) {
+        let (mut all, mut over) = (0, std::collections::HashSet::new());
+        for h in world.objects_in(neuron_core::id::create_id(b"he01")) {
+            if let Some(o) = world.get(h)
+                && let game_sim::object::KindData::Beam(b) = &o.data
+            {
+                all += 1;
+                if o.dead || !b.projectile.is_alive() {
+                    let p = o.engine.position;
+                    over.insert([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+                }
+            }
+        }
+        self.most = self.most.max(all);
+        self.kept = self.kept.max(over.intersection(&self.over).count());
+        self.over = over;
+    }
 }
 
 /// [`ProbeOut::listener`].
@@ -2555,6 +2590,7 @@ fn fly_probe_with(
             rocks: Vec::new(),
             comms: Vec::new(),
             rocks_down: 0,
+            bullets: BulletCount::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
         };
@@ -2567,6 +2603,7 @@ fn fly_probe_with(
         copy_dir(from, &dir);
     }
     let mut rocks_down = 0;
+    let mut bullets = BulletCount::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -2878,6 +2915,11 @@ fn fly_probe_with(
         if name.starts_with(MINING_RUN) {
             rocks_down = rocks_down.max(hold_a_rock(&mut cx, name == FOREIGN_MINING_RUN));
         }
+        if states.space_app().is_some()
+            && let Some(session) = cx.core.session.as_deref()
+        {
+            bullets.count(session.world_ref());
+        }
         if name.starts_with("m01-rt") && f.is_multiple_of(150) {
             let app_system = states.space_app().map(|a| a.system);
             if let Some(l) = cx.core.link.as_ref() {
@@ -3120,6 +3162,7 @@ fn fly_probe_with(
         rocks,
         comms,
         rocks_down,
+        bullets,
         autosave,
         listener,
     }
@@ -3606,6 +3649,22 @@ fn the_rock_script_gives_loot() {
     assert_eq!(held.len(), 15, "{slots:?}");
     assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
     assert!(!run.loot.is_empty(), "no crate");
+}
+
+/// PT104: no bullet stays in the world once it has hit or its life is over,
+/// the player's or another's (ships fight near the field).
+/// The first shots hit the rocks held before the ship; when all fifteen are
+/// out of play the others miss.
+#[test]
+fn a_spent_bullet_leaves_the_world() {
+    let script = mining_script().replace("quit\n", "wait 60\nquit\n");
+    let Some(run) = mine("m01-mining-bullets", &script) else {
+        return;
+    };
+    assert!(run.rocks_down > 0, "no shot hit");
+    let count = &run.bullets;
+    assert!(count.most > 0, "{count:?}");
+    assert_eq!(count.kept, 0, "{count:?}");
 }
 
 /// PT94: a rock shot by another is out of play as well and gives nothing.
