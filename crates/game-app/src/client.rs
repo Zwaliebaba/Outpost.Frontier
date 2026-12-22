@@ -59,6 +59,7 @@ use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 use crate::address_book::EntryId;
 use crate::audio::{Silent, SoundCalls, SoundLayer};
 use crate::base::location_controller::{LocationController, LocationHost};
+use crate::base::nav_bar;
 use crate::client_services::{ClientServiceState, ClientServices};
 use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost};
 use crate::engine_instance::InstanceEngine;
@@ -2395,6 +2396,19 @@ impl RequestParts<'_> {
             _ => false,
         }
     }
+}
+
+/// The status panel's views and the mouse pick's gate for the player's death.
+fn hud_views(ui: Option<&mut Ui>) -> space_state::HudViews {
+    ui.map(|ui| {
+        let (turret, rear) = crate::hud::status_views(ui);
+        space_state::HudViews {
+            turret,
+            rear,
+            pick_blocked: crate::hud::contact_list::mouse_pick_blocked(ui),
+        }
+    })
+    .unwrap_or_default()
 }
 
 /// `NavMapRequestFocus(id, 1)`'s walk of every system's zone list
@@ -5440,6 +5454,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space {
                 let single_player = s.single_player();
+                app.hud_views = hud_views(interface.ui());
                 interface.with_fx(&mut |fx| {
                     space_state::delivered(
                         app,
@@ -6759,6 +6774,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
+        app.hud_views = hud_views(interface.ui());
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -6809,6 +6825,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 );
             }
         }
+        // The views the player's death closed (`HudPostCommand(0x39)`,
+        // `HudPostCommand(0xbf)`); the cameras are the death's (PT85).
+        let closed = std::mem::take(&mut app.death_views);
+        if closed != space_state::ClosedViews::default()
+            && let Some(ui) = interface.ui()
+        {
+            crate::hud::status::set_views(
+                ui,
+                closed.turret.then_some(false),
+                closed.rear.then_some(false),
+            );
+            if closed.turret {
+                ui.post_command(0x36);
+            }
+            crate::hud::status::update_special_mode_captions(ui);
+        }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
             match step {
@@ -6849,11 +6881,19 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 dt,
             );
         }
-        // The space frame's `UpdateFade(dt)`, with a positive step and the
-        // server's tick running; its `DrawFade` is the engine frame's.
-        if dt > 0.0 && !core.clock.server_tick_paused() {
-            core.cinema.fade.update(dt);
-        }
+        // The camera-particles flashes of the space update and of the
+        // scene's draw, then the space frame's `UpdateFade(dt)`, with a
+        // positive step and the server's tick running
+        // (`space_state.cpp:1125-1138`); its `DrawFade` is the engine
+        // frame's.
+        let camera = app.cameras.active().map(crate::cinema::space_camera_key);
+        app.flashes.frame(
+            &mut core.cinema.fade,
+            dt,
+            camera,
+            !skip,
+            dt > 0.0 && !core.clock.server_tick_paused(),
+        );
         core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
         let broadcasts = std::mem::take(&mut app.hud_camera.borrow_mut().fire_broadcasts);
         if let Some(ui) = interface.ui() {
@@ -6878,15 +6918,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     dt,
                 );
             });
-        }
-        if !skip {
-            // The camera-particles flashes: the fades their starts asked
-            // for, then their draw ticks (`FCameraParticles::TickDraw`) and
-            // the fades back in.
-            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
-            let camera = app.cameras.active().map(crate::cinema::space_camera_key);
-            app.flashes.tick(dt, camera, core.cinema.fade.opaque());
-            apply_flash_fades(&mut core.cinema.fade, &mut app.flashes);
         }
         // What the HUD reads of the player's ship at the next interface
         // update (`GetPlayerObjRW`; nothing changes the world before it).
@@ -7168,12 +7199,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
                     app.effects.band_pieces.clear();
+                    app.effects.exclusion_shell = None;
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::field_cubes(app, fields, world, models, lighting, now);
+                    space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });
@@ -7330,6 +7363,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let now = (core.now)();
             core.loading_screen.reset(interface.ui(), now);
         }
+        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
+        // log in the frame that posts it.
+        cx.apply_story_events();
         next
     }
 }
@@ -7405,6 +7441,9 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
             &mut cx.core.nn_main_button,
             &mut cx.core.nn_arrival_text,
         );
+        // What the bar's windows asked for as they went: the forced
+        // mission log resumes the game it paused.
+        cx.core.serve_step_requests(ui);
     }
     // `KnowledgeMapDestroy`, `InfocardMapDestroy`.
     cx.core.knowledge_map = None;
@@ -7726,9 +7765,27 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
         self.room_camera = None;
     }
     fn resume(&mut self, _cx: &mut ClientContext<'_, I, C>) {}
+    /// The navigation bar's click, before the interface's update as the
+    /// reference runs it inside the input (D1721): the bar's update of the
+    /// same frame finds a character's click it left pending, and moves its
+    /// tabs.
+    fn before_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        if cx.core.quit_requested || !self.state.base_entered {
+            return;
+        }
+        let bar = cx.interface.ui().map(|ui| nav_bar::input_due(ui));
+        if !bar.is_some_and(|(clicked, _)| clicked) {
+            return;
+        }
+        let _ = self.with_location(cx, |state, controller, server, host| {
+            crate::base::gameflow::base_click(state, controller, server, host);
+        });
+    }
     /// The hotspot events of the interface update's input, and their
     /// `GFObjSelect`, before the local server's tick (D1723); the offer
-    /// boxes answered in that update, and their `MissionResponse` (D2016).
+    /// boxes answered in that update, and their `MissionResponse` (D2016);
+    /// a click the update itself gave the navigation bar, and its pending
+    /// character click once that update found it due (D1721).
     fn after_interface(&mut self, cx: &mut ClientContext<'_, I, C>) {
         if cx.core.quit_requested || !self.state.base_entered {
             return;
@@ -7741,11 +7798,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             .interface
             .ui()
             .is_some_and(|ui| crate::neuronet::offer_dialog::answer_pending(ui));
-        if !pending {
+        let bar = cx.interface.ui().map(|ui| nav_bar::input_due(ui));
+        let (clicked, character_due) = bar.unwrap_or_default();
+        if !pending && !clicked && !character_due {
             return;
         }
-        let _ = self.with_location(cx, |_state, controller, server, host| {
-            crate::base::gameflow::base_input(controller, server, host);
+        let _ = self.with_location(cx, |state, controller, server, host| {
+            crate::base::gameflow::base_input(state, character_due, controller, server, host);
         });
     }
     /// The current room's camera, which `RoomControlDraw` draws the room
@@ -8310,21 +8369,6 @@ impl crate::story_star_model::StoryStarHost for ClientStoryHost<'_> {
             ui.reparent(id, None);
             ui.delete_tree(id);
             crate::neuronet::mission_objective::on_banner_deleted(ui, pending_empty);
-        }
-    }
-}
-
-/// The fades the camera-particles flashes asked for, in order
-/// (`FadeOutColoured`, `FadeInColoured` in white over 0.4 s).
-fn apply_flash_fades(
-    fade: &mut crate::cinema::FadeToBlack,
-    flashes: &mut crate::camera_particles::CameraFlashes,
-) {
-    use crate::camera_particles::{FADE_TIME, FlashFade, WHITE};
-    for request in std::mem::take(&mut flashes.fades) {
-        match request {
-            FlashFade::Out => fade.fade_out_coloured(WHITE, FADE_TIME),
-            FlashFade::In { start_opaque } => fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque),
         }
     }
 }

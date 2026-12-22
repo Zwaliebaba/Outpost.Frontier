@@ -1952,9 +1952,10 @@ fn a_destroyed_object_is_held_for_the_single_player_client() {
 /// client's death destroys it (o1 f12459, ship 28): the reference's destroy
 /// disables no controller, `~CEqObj` does. The server drives it no more:
 /// its handle and id are gone, and its step leaves the held ship's controls
-/// alone. The engine stops with the death, and a release frees the ship. A
-/// player's ship, whose death the client does not handle yet, loses its
-/// controllers at the hand-over.
+/// alone. The engine stops with the death, and a release frees the ship.
+/// The player's ship goes the same way (PT85), and alone keeps its behaviour
+/// manager (`EqObj::destroy_notify`): a new one would draw from the shared
+/// `rand`.
 #[test]
 fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
     for owner in [0, 1] {
@@ -1992,26 +1993,28 @@ fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
         }
         let steady = speed(&world, ship);
         assert!(steady > 20.0, "it flies: {steady}");
+        assert!(world.ensure_behavior_manager(ship));
+        // The new manager's state graph throttles it down.
+        let o = world.get_mut(ship).and_then(|o| o.as_ship_mut());
+        o.expect("a ship").flight.throttle = 0.5;
 
         world.hold_for_client(ship);
         world.destroy(ship, 0);
         world.reap();
         let held = world.held_handle(id).expect("held for the client");
         assert!(world.get(ship).is_none() && world.find(id).is_none());
+        assert!(world.behavior_manager(ship).is_none());
+        assert_eq!(world.behavior_manager(held).is_some(), owner != 0);
         for _ in 0..3 {
             world.step(system, dt);
             world.step_physics(system, dt);
         }
         let coasting = speed(&world, held);
-        if owner == 0 {
-            assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
-            assert!(
-                (coasting - steady).abs() < steady * 0.01,
-                "{steady} to {coasting}"
-            );
-        } else {
-            assert!(coasting < steady * 0.7, "{steady} to {coasting}");
-        }
+        assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
+        assert!(
+            (coasting - steady).abs() < steady * 0.01,
+            "{steady} to {coasting}"
+        );
 
         // The client's death destroys the engine: no more thrust.
         let _ = world.client_explode_equipped(held);
@@ -2901,4 +2904,59 @@ fn a_split_piece_takes_the_objects_under_it_into_its_core() {
         }
     }
     assert!(linked > 0, "no group's piece held another object");
+}
+
+/// A collision group's sphere is that of its own parts
+/// (`CArchGroup::GetBoundingSphere`), and a part belongs to the nearest
+/// group above it (`CArchGroupManager::InstToSubObjID`). The server's parts
+/// have no sphere of their own (no VMesh plugin), so a group of one part has
+/// radius 0 at that part: the two turrets on the Dornmark cruiser's tower do
+/// not count, though its instance tree with them is 20 m wide (o1 f12623:
+/// they put the tower in reach of blasts that miss it).
+#[test]
+fn a_collision_group_is_measured_and_found_by_its_own_parts() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no groups to measure");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let mut ship = |name: &[u8]| {
+        let at = Vector::new(0.0, 9000.0, 0.0);
+        let spawn = ShipSpawn::new(create_id(name), create_id(name), at, Matrix::IDENTITY);
+        let h = world.spawn_ship(system, &spawn).expect("the ship spawns");
+        let eq = world.get(h).and_then(|o| o.as_equipped()).expect("a ship");
+        (h, eq.arch_groups.clone())
+    };
+    let (cruiser, cruiser_groups) = ship(b"rh_cruiser");
+    let (battleship, battleship_groups) = ship(b"ku_battleship");
+
+    let tower = cruiser_groups.iter().find(|g| g.id == 8).expect("group 8");
+    assert_eq!(tower.name, b"Rh_port_tower_lod1");
+    let root = tower.root_instance.expect("its part");
+    let (radius, center) = world
+        .group_bounding_sphere(cruiser, 8)
+        .expect("a live group");
+    assert_eq!(radius, 0.0, "without its turrets");
+    let part = world.scene().instance_transform(Some(root)).translation;
+    let off = [center.x - part.x, center.y - part.y, center.z - part.z];
+    assert!(off.iter().all(|d| d.abs() < 0.01), "{center:?} at {part:?}");
+    assert_eq!(world.sub_obj_center_of_mass(cruiser, 8), Some(center));
+
+    // The battleship's engine group has two more parts of its own and four
+    // groups below it.
+    let engine = battleship_groups
+        .iter()
+        .find(|g| g.id == 8)
+        .expect("group 8");
+    let ids: Vec<_> = engine
+        .instances
+        .iter()
+        .map(|&i| world.inst_to_sub_obj_id(battleship, Some(i)))
+        .collect();
+    assert_eq!(ids, [8, 9, 10, 8, 13, 14, 8]);
+    let (radius, _) = world
+        .group_bounding_sphere(battleship, 8)
+        .expect("a live group");
+    assert!((radius - 39.23).abs() < 0.01, "its three parts: {radius}");
 }
