@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use neuron_client::net::{
-    ClientTiming, ConnectConfig, QuicClient, SERVER_CONNECTION, StatusQuery, verify,
+    ClientTiming, ConnectConfig, LoginName, QuicClient, SERVER_CONNECTION, StatusQuery, verify,
 };
 use neuron_core::net::frame::{
     ALPN, Compression, Frame, FrameDecoder, Hello, HelloIntent, PROTOCOL_VERSION, Reject,
@@ -327,6 +327,23 @@ fn the_handshake_opens_the_game_stream() {
     let stats = client.link_stats(SERVER_CONNECTION).unwrap();
     assert!(stats.round_trip.is_some());
     assert!(client.since_last_receive().unwrap() < WAIT);
+}
+
+#[test]
+fn a_bound_name_is_made_for_the_server_that_answers() {
+    let rt = runtime();
+    let name = LoginName::Bound(b"account".to_vec());
+    let mut hellos = Vec::new();
+    for _ in 0..2 {
+        let server = RawServer::new(&rt);
+        let mut config = config(vec![server.address], ServerTrust::FirstUse);
+        config.account = name.clone();
+        let _client = Client::connect(config).unwrap();
+        let session = server.session(&rt);
+        assert_eq!(session.hello.account, name.for_server(server.fingerprint));
+        hellos.push(session.hello.account.clone());
+    }
+    assert_ne!(hellos[0], hellos[1], "two certificates");
 }
 
 #[test]

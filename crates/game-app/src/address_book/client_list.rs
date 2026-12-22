@@ -143,7 +143,6 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
                 .pin()
                 .map_or(ServerTrust::FirstUse, ServerTrust::Pinned),
             server_id: answer.status.server_id,
-            signature: answer.status.server_signature.clone(),
         })
     }
 

@@ -140,7 +140,13 @@ fn last_four(text: &str) -> &str {
 /// `GenerateTextKey`: the MD5 text of the machine seed, `-`, and the last
 /// four characters of the MD5 text of that text.
 pub fn generate_text_key(machine: &mut dyn MachineIdentity) -> String {
-    let raw = seed_machine_hash(machine).calc_value().to_text();
+    text_key_of(seed_machine_hash(machine).calc_value())
+}
+
+/// The text key of the hash `value`: its text, `-` and the check.
+#[must_use]
+pub fn text_key_of(value: Md5Words) -> String {
+    let raw = value.to_text();
     let check = md5_text(raw.as_bytes());
     format!("{raw}-{}", last_four(&check))
 }

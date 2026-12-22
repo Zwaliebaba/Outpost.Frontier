@@ -589,11 +589,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
     // The multiplayer account of the account page and the logins.
-    let account = account_store::ClientAccount::new(
-        profile.account.clone(),
-        paths.clone(),
-        Box::new(neuron_client::platform::machine::WinMachine),
-    );
+    let account = account_store::ClientAccount::new(profile.account.clone(), paths.clone());
     cx.core.account = Some(std::rc::Rc::new(std::cell::RefCell::new(account)));
     // The address book behind the server page.
     let (servers, notices) = address_book::client_list::ClientServers::open(

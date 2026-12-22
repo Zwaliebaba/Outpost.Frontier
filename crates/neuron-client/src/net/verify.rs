@@ -19,15 +19,20 @@ use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 
-/// The SHA-256 digest of `certificate`, through the TLS provider's hash.
-#[must_use]
-pub fn fingerprint_of(certificate: &[u8]) -> CertificateFingerprint {
+/// The SHA-256 digest of `data`, through the TLS provider's hash.
+pub(super) fn sha256(data: &[u8]) -> [u8; FINGERPRINT_LEN] {
     let mut bytes = [0; FINGERPRINT_LEN];
     if let Some(suite) = TLS13_AES_128_GCM_SHA256.tls13() {
-        let digest = suite.common.hash_provider.hash(certificate);
+        let digest = suite.common.hash_provider.hash(data);
         bytes.copy_from_slice(digest.as_ref());
     }
-    CertificateFingerprint::from_bytes(bytes)
+    bytes
+}
+
+/// The SHA-256 digest of `certificate`.
+#[must_use]
+pub fn fingerprint_of(certificate: &[u8]) -> CertificateFingerprint {
+    CertificateFingerprint::from_bytes(sha256(certificate))
 }
 
 /// The verifier of one connection attempt: remembers the certificate it
