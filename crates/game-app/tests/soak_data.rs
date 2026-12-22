@@ -14,6 +14,14 @@
 //! figures, which the test prints, go to the owner for the bounds that replace
 //! them (as P6.2 does for the server).
 //!
+//! Beside the verdict the test prints the same figures for the bytes the
+//! oracle run holds until it writes its files (the record's `held`) and
+//! for the private bytes less those, the share that is the client's own,
+//! with the renderer's counts at both ends (pipelines, textures made and
+//! bytes uploaded; textures and buffers its backend and its model hold). They split
+//! a rise between the oracle's buffers and the client; the verdict is still
+//! on the private bytes.
+//!
 //! `OUTPOST_SOAK_DIR` names the run's folder; without it the test prints a
 //! notice and returns.
 
@@ -34,18 +42,76 @@ const MIN_SAMPLES: usize = 10;
 
 const MIB: f64 = 1_048_576.0;
 
+/// A field of a `mem` line, `None` when missing.
+fn field(line: &str, key: &str) -> Option<u64> {
+    let at = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let digits: String = line[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
 /// A `mem` line's frame and private bytes.
 fn sample(line: &str) -> Option<(u32, u64)> {
-    let field = |key: &str| -> Option<u64> {
-        let at = line.find(&format!("\"{key}\":"))? + key.len() + 3;
-        let digits: String = line[at..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        digits.parse().ok()
-    };
+    sample_of(line, "private")
+}
+
+/// A `mem` line's frame and its field `key`.
+fn sample_of(line: &str, key: &str) -> Option<(u32, u64)> {
     line.contains("\"rec\":\"mem\"").then_some(())?;
-    Some((u32::try_from(field("frame")?).ok()?, field("private")?))
+    Some((
+        u32::try_from(field(line, "frame")?).ok()?,
+        field(line, key)?,
+    ))
+}
+
+/// The renderer's counts a `mem` line carries, as the split prints them.
+const COUNTS: [&str; 8] = [
+    "pipelines",
+    "textures",
+    "texture_bytes",
+    "live_textures",
+    "live_buffers",
+    "live_buffer_bytes",
+    "model_textures",
+    "model_texture_bytes",
+];
+
+/// The split of a rise: the held bytes' figures, the private bytes'
+/// less the held, and the renderer's counts at the first and last sample
+/// from `from` on; `None` for lines without `held`.
+fn split(memory: &str, from: u32) -> Option<String> {
+    let mem: Vec<&str> = memory
+        .lines()
+        .filter(|l| l.contains("\"rec\":\"mem\""))
+        .filter(|l| field(l, "frame").is_some_and(|f| f >= u64::from(from)))
+        .collect();
+    let held: Vec<(u32, u64)> = mem.iter().filter_map(|l| sample_of(l, "held")).collect();
+    let own: Vec<(u32, u64)> = mem
+        .iter()
+        .filter_map(|l| Some((sample(l)?, field(l, "held")?)))
+        .map(|((f, p), h)| (f, p.saturating_sub(h)))
+        .collect();
+    let (h, o) = (figures(&held, from)?, figures(&own, from)?);
+    let counts = |l: &str| {
+        COUNTS
+            .map(|k| field(l, k).unwrap_or(0))
+            .map(|v| v.to_string())
+            .join("/")
+    };
+    Some(format!(
+        "held {:.1} -> {:.1} MiB, slope {:.3} MiB a minute; private less held {:.1} -> {:.1} MiB, slope {:.3} MiB a minute; {} {} -> {}",
+        h.first_mib,
+        h.last_mib,
+        h.slope_mib_per_minute,
+        o.first_mib,
+        o.last_mib,
+        o.slope_mib_per_minute,
+        COUNTS.join("/"),
+        counts(mem.first()?),
+        counts(mem.last()?)
+    ))
 }
 
 /// The frame of the session's `dump` labelled `label`.
@@ -138,6 +204,9 @@ fn verdict(dir: &Path) -> Vec<String> {
                 "soak from frame {from}: {} samples, private {:.1} -> {:.1} MiB, peak {:.1} MiB, slope {:.3} MiB a minute",
                 f.samples, f.first_mib, f.last_mib, f.peak_mib, f.slope_mib_per_minute
             );
+            if let Some(split) = split(&memory, from) {
+                println!("soak from frame {from}: {split}");
+            }
             if f.samples < MIN_SAMPLES {
                 problems.push(format!("{} samples after the warm-up", f.samples));
             }
@@ -185,6 +254,29 @@ fn the_figures_and_the_gaps_read_the_samples() {
         Some((600, 7))
     );
     assert_eq!(sample(r#"{"frame":600,"rec":"dump"}"#), None);
+    let line = |f: u32, p: u64, h: u64, s: u32| {
+        format!(
+            r#"{{"frame":{f},"rec":"mem","ws":1,"private":{},"held":{},"pipelines":{s},"textures":9,"texture_bytes":99}}"#,
+            mib(p),
+            mib(h)
+        )
+    };
+    let memory = [
+        line(300, 300, 1, 20),
+        line(600, 304, 2, 22),
+        line(900, 308, 3, 22),
+    ]
+    .join("\n");
+    assert_eq!(
+        split(&memory, 600).as_deref(),
+        Some(
+            "held 2.0 -> 3.0 MiB, slope 6.000 MiB a minute; private less held 302.0 -> 305.0 MiB, slope 18.000 MiB a minute; pipelines/textures/texture_bytes/live_textures/live_buffers/live_buffer_bytes/model_textures/model_texture_bytes 22/9/99/0/0/0/0/0 -> 22/9/99/0/0/0/0/0"
+        )
+    );
+    assert_eq!(
+        split(r#"{"frame":600,"rec":"mem","ws":5,"private":7}"#, 0),
+        None
+    );
     assert_eq!(
         dump_frame(
             "{\"frame\":12,\"rec\":\"dump\",\"label\":\"space\"}\n",

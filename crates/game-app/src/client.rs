@@ -1273,6 +1273,29 @@ impl<C: Clock> ClientCore<'_, C> {
             .unwrap_or_default()
     }
 
+    /// The IClient log's lines so far, taken (`OracleRun::spill`).
+    pub fn take_iclient_lines(&mut self) -> Vec<String> {
+        self.link
+            .as_mut()
+            .and_then(|l| l.receiver.log.as_mut())
+            .or(self.iclient_log.as_mut())
+            .map(crate::oracle::iclient::IClientLog::take_lines)
+            .unwrap_or_default()
+    }
+
+    /// The bytes of the IClient log's lines, held until the run writes
+    /// `iclient.jsonl` at its end (the `mem` record's `held`, P6.6).
+    #[must_use]
+    pub fn iclient_held_bytes(&self) -> u64 {
+        let bytes: usize = self
+            .link
+            .as_ref()
+            .and_then(|l| l.receiver.log.as_ref())
+            .or(self.iclient_log.as_ref())
+            .map_or(0, |log| log.lines().iter().map(String::len).sum());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
     /// The oracle's `unported.jsonl` (port only, no C++ counterpart): one
     /// line per message no receiver handler takes (`kind` "message") and per
     /// slot effect left unported (`kind` "effect"), with the run's count,
@@ -3437,6 +3460,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             if let Some(session) = core.session.as_deref_mut() {
                 run.mission
                     .extend(session.take_mission_trace(run.script.frame()));
+                crate::oracle::trace::note_all(session.take_affect_trace());
             }
             // The bolts the last frame made, at that frame (`OracleOnBoltFired`
             // writes each as it is made); the first tick in space starts the
@@ -4902,6 +4926,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             session.start_mission_trace();
             run.mission
                 .extend(session.take_mission_trace(run.script.frame()));
+            // The server's `affect` notes of the tick, at this frame
+            // (`layout.jsonl`, reported only).
+            session.start_affect_trace();
+            crate::oracle::trace::note_all(session.take_affect_trace());
         }
         // `SetFadeImmediate` from the delivery (`RequestLand`'s cut).
         if let Some(level) = link.receiver.player.fade_immediate.take() {
@@ -5966,8 +5994,29 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
         }
-        // The asteroid fields and the sound and voice preloads go with the
-        // system (`StarSysLeave`).
+        // Deleting the game objects lets go of the last references on the
+        // objects the server handed over to the client (O64): the world
+        // frees them, and the physics world of a system the server
+        // unloaded under them (the landing ship and its dock, D2043).
+        if let Some(session) = cx.core.session.as_deref_mut() {
+            session.world().release_all_held();
+        }
+        // The asteroid fields (their merged cube meshes released) and the
+        // sound and voice preloads go with the system (`StarSysLeave`).
+        let meshes: Vec<_> = cx
+            .core
+            .entry_fields
+            .fields
+            .iter()
+            .filter_map(|f| f.cube_mesh.flatten())
+            .collect();
+        if !meshes.is_empty() {
+            cx.interface.with_scene(&mut |models| {
+                for &mesh in &meshes {
+                    models.destroy_field_mesh(mesh);
+                }
+            });
+        }
         cx.core.entry_fields.clear();
         let system_preloads = &mut cx.core.system_preloads;
         cx.interface.with_sound(&mut |s| {
@@ -6558,9 +6607,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 if in_tunnel {
                     app.effects.band_fans.clear();
                     app.effects.field_billboards = Default::default();
+                    app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::field_cubes(app, fields, models, lighting, now);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
             });

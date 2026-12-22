@@ -58,6 +58,8 @@ pub fn go_tradelane(
     if !is_ship(cx, ship) {
         return -3;
     }
+    let ids = (id_of(cx, entrance), id_of(cx, exit));
+    note_go(cx, ship, ids.0, ids.1, fast_exit, speed);
     if cx
         .world
         .go_tradelane(ship, entrance, exit, fast_exit, speed)
@@ -80,6 +82,7 @@ pub fn stop_tradelane(cx: &mut Cx<'_>, ship: ObjHandle) -> i32 {
     if !is_ship(cx, ship) {
         return -3;
     }
+    note_stop(cx, ship);
     cx.world.stop_tradelane(ship);
     let exit = cx.world.tradelane_exit_ring(ship);
     let entrance = cx.world.tradelane_entrance_ring(ship);
@@ -97,13 +100,36 @@ pub fn ai_go_tradelane(
     fast_exit: bool,
     speed: f32,
 ) {
+    note_go(cx, ship, entrance, exit, fast_exit, speed);
     notify_go(cx, ship, entrance, exit, fast_exit, speed);
 }
 
 /// The server's part of `stop_tradelane` on a ship the world stopped
 /// ([`ServerRequest::StopTradeLane`]).
 pub fn ai_stop_tradelane(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: u32) {
+    note_stop(cx, ship);
     notify_stop(cx, ship, entrance, exit);
+}
+
+/// Oracle instrumentation: `OnAffect(GoTradeLane)` as `Ship::go_tradelane`
+/// begins (the AI's own call's server part comes after its tick, D730).
+fn note_go(
+    cx: &mut Cx<'_>,
+    ship: ObjHandle,
+    entrance: u32,
+    exit: u32,
+    fast_exit: bool,
+    speed: f32,
+) {
+    use crate::affect_trace::{GO_TRADELANE, id_value, note};
+    let values = vec![id_value(entrance), id_value(exit), speed];
+    note(cx, ship, GO_TRADELANE, i32::from(fast_exit), Some(values));
+}
+
+/// Oracle instrumentation: `OnAffect(StopTradeLane)` as
+/// `Ship::stop_tradelane` begins.
+fn note_stop(cx: &mut Cx<'_>, ship: ObjHandle) {
+    crate::affect_trace::note(cx, ship, crate::affect_trace::STOP_TRADELANE, 0, None);
 }
 
 /// A `LaneAction`'s stop: `Ship::stop_tradelane`'s notice, then the
@@ -111,6 +137,7 @@ pub fn ai_stop_tradelane(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: 
 /// `common_laneaction.cpp:134-137`), over whatever the behaviours that
 /// heard the notice set (a directive's next behaviour leaves 0, o1d f2890).
 fn lane_action_stop(cx: &mut Cx<'_>, ship: ObjHandle, entrance: u32, exit: u32) {
+    note_stop(cx, ship);
     notify_stop(cx, ship, entrance, exit);
     if cx.world.get(ship).is_some() {
         let _ = cx

@@ -428,6 +428,10 @@ pub struct World {
     release_queue: Vec<ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
+    /// The systems the server unloaded while it handed objects of theirs
+    /// over ([`World::unload_system`]): their physics world stays until
+    /// the client lets go of the last one ([`World::release_held`]).
+    held_physics: std::collections::BTreeSet<u32>,
     /// The requests the AI made of the server since they were last handed
     /// to it ([`ServerHooks::server_requests`]), oldest first.
     server_requests: Vec<ServerRequest>,
@@ -568,6 +572,7 @@ impl World {
             handed_over: Vec::new(),
             release_queue: Vec::new(),
             held: BTreeMap::new(),
+            held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
             anim_channels: Vec::new(),
@@ -1120,8 +1125,40 @@ impl World {
         };
         self.held.remove(&id);
         crate::pt10_trace("release_held", id);
+        let system = self.objects.get(h).map(|o| o.physical.system);
         self.remove_now(h);
+        if let Some(system) = system {
+            self.end_held_physics(system);
+        }
         true
+    }
+
+    /// The client lets go of every object held for it, as its space
+    /// state's `ClientObjDb_ClearExcept` deletes every game object and with
+    /// them the last references on their `CObject`s (O64): each is freed,
+    /// and an unloaded system's physics world goes with the last.
+    pub fn release_all_held(&mut self) {
+        let held: Vec<ObjHandle> = self.held.values().copied().collect();
+        for h in held {
+            self.release_held(h);
+        }
+    }
+
+    /// `PhySys::Shutdown` of a system the server unloaded while objects of
+    /// it were held, once none of them is left.
+    fn end_held_physics(&mut self, system: u32) {
+        if !self.held_physics.contains(&system) {
+            return;
+        }
+        let any = self.held.values().any(|&h| {
+            self.objects
+                .get(h)
+                .is_some_and(|o| o.physical.system == system)
+        });
+        if !any {
+            self.held_physics.remove(&system);
+            self.physics.shutdown(system);
+        }
     }
 
     /// The client lets go of a held object in its delivery, before the

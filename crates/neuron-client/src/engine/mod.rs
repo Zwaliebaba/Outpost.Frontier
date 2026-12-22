@@ -44,6 +44,7 @@
 pub mod camera;
 pub mod deform_anim;
 mod effects;
+pub mod field_mesh;
 mod frame;
 mod instances;
 pub mod light;
@@ -671,6 +672,8 @@ pub struct Engine<B: Backend + 'static> {
     /// The engine lights' registered list.
     pub lights: lights::EngineLights,
     models: Vec<Option<Model>>,
+    /// The asteroid fields' merged cube meshes ([`Engine::create_field_mesh`]).
+    field_meshes: Vec<Option<field_mesh::FieldMesh>>,
     /// The room's objects the frame draws after the models
     /// ([`Engine::set_room_scene`]).
     room_scene: std::cell::RefCell<RoomScene>,
@@ -1171,6 +1174,7 @@ impl<B: Backend + 'static> Engine<B> {
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
             models: Vec::new(),
+            field_meshes: Vec::new(),
             room_scene: std::cell::RefCell::new(RoomScene::default()),
             deformables,
             backdrop: None,
@@ -1999,6 +2003,119 @@ impl<B: Backend + 'static> Engine<B> {
         side.manager
             .set_archetype_lod_range(handle, level, near, far);
         side.manager.set_archetype_root_selection(handle, flags);
+    }
+
+    /// `CliAsteroidMergeCubeMesh`: every rock's model is made (with its
+    /// material files) and kept hidden; face group 0 of its first part
+    /// gives the material (the first rock with one) and the primitive type
+    /// (the last rock's), its archetype's level is set to `lod` clamped to
+    /// its levels (the clamp carried to the next rock), and its vertices
+    /// in [`field_mesh::FIELD_FVF`] and its indices are copied, turned and
+    /// moved ([`field_mesh::place_rock`]) and merged in order. `None`
+    /// without any rock's mesh.
+    pub fn create_field_mesh(
+        &mut self,
+        rocks: &[field_mesh::FieldMeshRock],
+        lod: i32,
+    ) -> Option<field_mesh::FieldMeshId> {
+        let mut lod = lod;
+        let mut material = None;
+        let mut primitive = 0;
+        let mut chunks = Vec::new();
+        let mut models = Vec::new();
+        for rock in rocks {
+            let Ok(model) = self.create_model_with_materials(&rock.path, &rock.materials) else {
+                continue;
+            };
+            self.set_model_visible(model, false);
+            models.push(model);
+            let Some(&(_, handle, _)) = self.model_lod_parts(model).first() else {
+                continue;
+            };
+            let mut side = self.render.borrow_mut();
+            let side = &mut *side;
+            let Ok(face) = side.manager.directory().archetype_face(handle) else {
+                continue;
+            };
+            let _ = face.open_face_group(0, 1);
+            if material.is_none() {
+                material = face.face_group_material(&mut side.stack).ok().flatten();
+            }
+            if let Ok(p) = face.primitive_type() {
+                primitive = p;
+            }
+            let _ = face.close_face_group();
+            let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
+            if lod + 1 > count {
+                lod = count - 1;
+            }
+            if lod < 0 {
+                lod = 0;
+            }
+            side.manager.set_archetype_lod(handle, lod);
+            let vertex_count = face.vertex_count().max(0).cast_unsigned();
+            let mut bytes = vec![0u8; vertex_count as usize * field_mesh::FIELD_STRIDE];
+            face.copy_vertex_data(
+                &mut side.stack,
+                &mut bytes,
+                field_mesh::FIELD_FVF,
+                0,
+                vertex_count,
+            );
+            let indices = face
+                .total_index_count()
+                .and_then(|n| face.copy_indices(n))
+                .unwrap_or_default();
+            field_mesh::place_rock(&mut bytes, &rock.orient, rock.offset);
+            chunks.push((bytes, vertex_count, indices));
+        }
+        if chunks.is_empty() {
+            for model in models {
+                self.destroy_model(model);
+            }
+            return None;
+        }
+        let (vertices, vertex_count, indices) = field_mesh::merge(chunks);
+        let mesh = field_mesh::FieldMesh {
+            vertices,
+            vertex_count,
+            indices,
+            material,
+            primitive,
+            models,
+        };
+        let slot = self.field_meshes.iter().position(Option::is_none);
+        let index = match slot {
+            Some(i) => {
+                self.field_meshes[i] = Some(mesh);
+                i
+            }
+            None => {
+                self.field_meshes.push(Some(mesh));
+                self.field_meshes.len() - 1
+            }
+        };
+        Some(field_mesh::FieldMeshId(index))
+    }
+
+    /// A field mesh ([`Engine::create_field_mesh`]).
+    #[must_use]
+    pub fn field_mesh(&self, id: field_mesh::FieldMeshId) -> Option<&field_mesh::FieldMesh> {
+        self.field_meshes.get(id.0).and_then(Option::as_ref)
+    }
+
+    /// Releases a field mesh: its material reference and its rocks' models.
+    pub fn destroy_field_mesh(&mut self, id: field_mesh::FieldMeshId) {
+        let Some(mesh) = self.field_meshes.get_mut(id.0).and_then(Option::take) else {
+            return;
+        };
+        if let Some(material) = mesh.material {
+            let mut side = self.render.borrow_mut();
+            crate::render::mesh::MeshServices::release_material(&mut side.stack, material);
+        }
+        for model in mesh.models {
+            self.destroy_model(model);
+        }
     }
 
     /// Whether the frame draws `model` (a hidden model keeps its instance

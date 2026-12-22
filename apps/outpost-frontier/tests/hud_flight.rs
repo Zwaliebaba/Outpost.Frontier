@@ -1347,7 +1347,9 @@ fn run_flight(spec: &FlightRun) {
 /// `navclick`; `game_app::oracle::trace`), which both clients write in
 /// the menu too (the intro scene's sequences), reported only.
 fn is_trace(line: &str) -> bool {
-    line.contains("\"rec\":\"gfseq\"") || line.contains("\"rec\":\"navclick\"")
+    ["gfseq", "navclick", "affect"]
+        .iter()
+        .any(|rec| line.contains(&format!("\"rec\":\"{rec}\"")))
 }
 
 /// A `rand.jsonl` record's frame and value.
@@ -1647,6 +1649,7 @@ fn run_client_script(
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
+        spill: None,
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
@@ -2097,6 +2100,7 @@ fn fly_probe_with(
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
+        spill: None,
     };
     oracle.script.note_seed(seed, 1000.0);
     let mut probe_engine = engine();

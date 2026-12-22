@@ -271,6 +271,13 @@ mod tests {
             band: None,
             exclusion_bands: Vec::new(),
             band_zone: None,
+            common: game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            ),
+            field_zone: None,
+            detail_scale: 1.0,
+            cube_rocks: Vec::new(),
+            cube_mesh: None,
         }
     }
 

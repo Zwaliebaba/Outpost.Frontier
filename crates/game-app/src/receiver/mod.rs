@@ -1366,6 +1366,32 @@ impl ClientReceiver {
         self.call(59, "SendServerLand", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
         });
+        // The server's unload of the system the player's ship docks out of
+        // came just before, and in single player the world handed the ship
+        // and its dock over to the client there (O64, D2043), as the
+        // reference's client keeps their `CObject`s: their records follow
+        // the new handles now, before the landing runs on them.
+        if let Some(w) = world.as_deref() {
+            for id in [info.field_00, info.field_04] {
+                let (Some(new), Some(old)) = (
+                    w.held_handle(id),
+                    self.objects.find(id, 0).and_then(|(_, o)| o.handle),
+                ) else {
+                    continue;
+                };
+                let keys: Vec<_> = self
+                    .objects
+                    .iter()
+                    .filter(|(_, o)| o.handle == Some(old))
+                    .map(|(k, _)| k)
+                    .collect();
+                for key in keys {
+                    if let Some(o) = self.objects.get_mut(key) {
+                        o.handle = Some(new);
+                    }
+                }
+            }
+        }
         let Some((ship_key, ship)) = self.objects.find(info.field_00, 0) else {
             return;
         };
@@ -1407,11 +1433,12 @@ impl ClientReceiver {
         }
         // The player's landing at a dock found its ship or its dock gone
         // from the shared world: the server's unload of the system the
-        // player left took them first (D613), where the C++ client keeps
-        // its `CObject`s and runs `Action_Land` on them. No landing can
-        // run, so the player's ship asks for the land's base at once, as a
-        // land without a dock does (PT60, D2043), with no docking camera
-        // (PT69: the reference's lands without a dock start none).
+        // player left took them first (D613) without handing them over (a
+        // world without the client's hand-over, O64), where the C++ client
+        // keeps its `CObject`s and runs `Action_Land` on them. No landing
+        // can run, so the player's ship asks for the land's base at once,
+        // as a land without a dock does (PT60, D2043), with no docking
+        // camera (PT69: the reference's lands without a dock start none).
         if shared && is_player && dock.is_some() && !landing {
             self.docking_camera = None;
             self.request_land(false, true, info.field_08);

@@ -781,6 +781,20 @@ impl<B: Backend + 'static> Engine<B> {
                     report.backdrop_fans += billboards.len();
                 }
             }
+            // The owner's asteroid field cubes (`CliAsteroidDrawNearField`),
+            // after the billboards.
+            if let Some(scene) = scene.as_deref_mut() {
+                let fields = scene.field_cubes(camera);
+                let view = camera.view_transform();
+                for field in &fields {
+                    let Some(mesh) = self.field_meshes.get(field.mesh.0).and_then(Option::as_ref)
+                    else {
+                        continue;
+                    };
+                    report.models +=
+                        draw_field_cubes(services.stack, &mut self.lights, mesh, field, &view);
+                }
+            }
             // The owner's field fans (the nebula's cloud puffs), after the
             // models and tested against their depth.
             if let Some(scene) = scene.as_deref_mut() {
@@ -1413,6 +1427,110 @@ fn draw_field_fans<B: Backend>(
     layer.disable(pipe, capability::FOG);
 }
 
+/// `CliAsteroidDrawNearField`'s draw of one field's cubes: the ALPHAREF
+/// and depth-write states saved; a fading field draws without depth
+/// writes, lights and with a white ambient, any other with its ambient
+/// pass's lights; the mesh uploaded once, the material bound
+/// (`Bind(nullptr)`), the cull table and the opaque or blend table; then
+/// each cube under the view times its frame with its material block,
+/// switching tables by its alpha; then the two states back. The cubes
+/// drawn.
+fn draw_field_cubes<B: Backend + 'static>(
+    stack: &mut crate::render::stack::RenderStack<B>,
+    lights: &mut super::lights::EngineLights,
+    mesh: &super::field_mesh::FieldMesh,
+    field: &super::field_mesh::FieldCubes,
+    view: &[f32; 12],
+) -> usize {
+    use super::field_mesh::{FIELD_FVF, RS_CULL, cube_states, material_block, upload_states};
+    use crate::render::material::MaterialServices;
+    if field.cubes.is_empty() || mesh.vertex_count == 0 {
+        return 0;
+    }
+    let saved_ref = MaterialServices::render_state(stack, RS_ALPHAREF);
+    let saved_write = MaterialServices::render_state(stack, RS_ZWRITEENABLE);
+    let view_t = neuron_core::math::Transform::from_words(*view);
+    {
+        let pipe = &mut stack.shading.device.lights;
+        lights.clear_registered(pipe);
+    }
+    if field.fading {
+        MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, 0);
+        MaterialServices::set_render_state(stack, RS_AMBIENT, 0xffff_ffff);
+    } else if let Some(lighting) = &field.lighting {
+        {
+            let pipe = &mut stack.shading.device.lights;
+            for (key, data) in &lighting.lights {
+                pipe.set_light(*key, super::light::camera_rewrite(*data, &view_t));
+                lights.link(pipe, *key);
+            }
+        }
+        MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
+    }
+    // The scene's fog the draw inherits: linear table fog (`FOGTABLEMODE`
+    // 3, `FOGVERTEXMODE` 0, as the reference's trace has it), or none.
+    match field.lighting.as_ref().and_then(|l| l.fog) {
+        Some(fog) => {
+            MaterialServices::set_render_state(stack, RS_FOGTABLEMODE, 3);
+            MaterialServices::set_render_state(stack, RS_FOGVERTEXMODE, 0);
+            MaterialServices::set_render_state(stack, RS_FOGCOLOR, fog.color);
+            MaterialServices::set_render_state(stack, RS_FOGSTART, fog.start.to_bits());
+            MaterialServices::set_render_state(stack, RS_FOGEND, fog.end.to_bits());
+            MaterialServices::set_render_state(stack, RS_FOGENABLE, 1);
+        }
+        None => MaterialServices::set_render_state(stack, RS_FOGENABLE, 0),
+    }
+    // `AsteroidUploadMesh`.
+    let Ok(mut lock) = MaterialServices::lock_vertex_memory(stack, FIELD_FVF, mesh.vertex_count)
+    else {
+        MaterialServices::set_render_state(stack, RS_ALPHAREF, saved_ref);
+        MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, saved_write);
+        return 0;
+    };
+    let source = mesh.source();
+    let fvf = lock.listing.fvf;
+    MaterialServices::copy_vertex_data(stack, &mut lock.bytes, fvf, &source, 0, mesh.vertex_count);
+    let (buffer, base) = (lock.listing.vertex_buffer, lock.listing.base_vertex);
+    MaterialServices::unlock_vertex_memory(stack, lock);
+    if let Some(material) = mesh.material {
+        stack.bind_material(material);
+    }
+    let (table, alpha_ref) = upload_states(field.fading);
+    for &(state, value) in RS_CULL.iter().chain(table) {
+        MaterialServices::set_render_state(stack, state, value);
+    }
+    MaterialServices::set_render_state(stack, RS_ALPHAREF, alpha_ref);
+    let mut blending = field.fading;
+    let mut drawn = 0;
+    for (world, alpha) in &field.cubes {
+        let world_t = neuron_core::math::Transform::from_words(*world);
+        let modelview = neuron_core::math::mul_transform(&view_t, &world_t).to_words();
+        crate::render::material::batcher::BatchDevice::set_modelview(stack, &modelview);
+        if let Some((table, alpha_ref)) = cube_states(*alpha, &mut blending) {
+            for &(state, value) in table {
+                MaterialServices::set_render_state(stack, state, value);
+            }
+            MaterialServices::set_render_state(stack, RS_ALPHAREF, alpha_ref);
+        }
+        MaterialServices::set_material(
+            stack,
+            &material_block(field.diffuse, field.ambient, *alpha),
+        );
+        MaterialServices::draw_indexed_vb(
+            stack,
+            mesh.primitive,
+            buffer,
+            base,
+            mesh.vertex_count,
+            &mesh.indices,
+        );
+        drawn += 1;
+    }
+    MaterialServices::set_render_state(stack, RS_ALPHAREF, saved_ref);
+    MaterialServices::set_render_state(stack, RS_ZWRITEENABLE, saved_write);
+    drawn
+}
+
 /// `BillboardDraw`'s states around the asteroid billboards: no culling,
 /// the alpha reference saved and set to `0x80`, depth tested; the opaque
 /// rocks without blending and writing depth; then, when there are any, the
@@ -1739,5 +1857,103 @@ mod field_fan_tests {
         assert!(after.key.depth.is_some_and(|(_, write)| write));
         assert_ne!(after.key.cull, Cull::None, "culling back on");
         assert!(after.key.blend.is_none(), "blending off");
+    }
+
+    /// `CliAsteroidDrawNearField`'s cube draws: one indexed draw per cube;
+    /// an opaque cube without blending at alpha reference 0x7f, a cube
+    /// below alpha 1 with the blend table at 5 (set once until an opaque
+    /// cube), and the two saved states back after the field.
+    #[test]
+    fn the_field_cubes_switch_tables_by_alpha() {
+        use super::super::field_mesh::{FIELD_STRIDE, FieldCubes, FieldMesh, FieldMeshId};
+        use crate::render::material::MaterialServices;
+        let dir = std::env::temp_dir().join(format!("outpost-field-cubes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mode = crate::window::DisplayMode {
+            width: 64,
+            height: 64,
+            fullscreen: false,
+        };
+        let mut config = super::super::EngineConfig::new(&dir, mode);
+        config.font_backend = Some(Box::new(crate::text::font::fake::FakeBackend::default()));
+        config.audio_device = false;
+        let engine: super::super::Engine<RecordingBackend> =
+            super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
+        let mut vertices = vec![0u8; FIELD_STRIDE * 3];
+        for (i, p) in [[0.0f32, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]]
+            .iter()
+            .enumerate()
+        {
+            for (k, w) in p.iter().enumerate() {
+                let at = i * FIELD_STRIDE + k * 4;
+                vertices[at..at + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        let mesh = FieldMesh {
+            vertices,
+            vertex_count: 3,
+            indices: vec![0, 1, 2],
+            material: None,
+            primitive: 4,
+            models: Vec::new(),
+        };
+        let identity = neuron_core::math::Transform::IDENTITY.to_words();
+        let field = FieldCubes {
+            mesh: FieldMeshId(0),
+            diffuse: [15.0 / 255.0; 3],
+            ambient: [15.0 / 255.0; 3],
+            fading: false,
+            cubes: vec![
+                (identity, 1.0),
+                (identity, 0.5),
+                (identity, 0.25),
+                (identity, 1.0),
+            ],
+            lighting: None,
+        };
+        let mut side = engine.render();
+        let stack = &mut side.stack;
+        MaterialServices::set_render_state(stack, 0x0F, 1);
+        MaterialServices::set_render_state(stack, 0x19, 5);
+        MaterialServices::set_render_state(stack, RS_ALPHAREF, 0x33);
+        let before = stack.shading.device.backend.draws.len();
+        let mut lights = super::super::lights::EngineLights::default();
+        let drawn = draw_field_cubes(stack, &mut lights, &mesh, &field, &identity);
+        assert_eq!(drawn, 4);
+        let draws = &stack.shading.device.backend.draws[before..];
+        assert_eq!(draws.len(), 4, "one draw per cube");
+        let refs: Vec<_> = draws
+            .iter()
+            .map(|d| d.constants.alpha_test.map(|(_, r)| r))
+            .collect();
+        assert_eq!(refs, [Some(0x7f), Some(5), Some(5), Some(0x7f)]);
+        let blended: Vec<bool> = draws.iter().map(|d| d.key.blend.is_some()).collect();
+        assert_eq!(blended, [false, true, true, false]);
+        assert_eq!(
+            MaterialServices::render_state(stack, RS_ALPHAREF),
+            0x33,
+            "put back"
+        );
+        // The scene's fog, when the field carries it.
+        let fogged = FieldCubes {
+            cubes: vec![(identity, 1.0)],
+            lighting: Some(super::super::light::ModelLighting {
+                ambient: 0xff0f_0a2d,
+                lights: Vec::new(),
+                fog: Some(super::super::light::ModelFog {
+                    color: 0xff0a_071e,
+                    start: 0.0,
+                    end: 1000.0,
+                }),
+            }),
+            ..field.clone()
+        };
+        let before = stack.shading.device.backend.draws.len();
+        assert_eq!(
+            draw_field_cubes(stack, &mut lights, &mesh, &fogged, &identity),
+            1
+        );
+        let draw = &stack.shading.device.backend.draws[before];
+        assert!(draw.constants.fog.is_some(), "fogged");
     }
 }

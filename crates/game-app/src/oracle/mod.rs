@@ -72,6 +72,23 @@ pub struct OracleRun {
     /// `mission.jsonl`: the in-process server's live mission trace, taken
     /// after each local-server tick ([`crate::session::Session::take_mission_trace`]).
     pub mission: Vec<String>,
+    /// Port only (P6.6): the files [`Self::spill`] writes as the run goes;
+    /// `None` until its first call, and in runs that never call it.
+    pub spill: Option<Spill>,
+}
+
+/// The streams [`OracleRun::spill`] writes as the run goes, by their index
+/// in [`FILES`]: all but `session.jsonl` and `tree.jsonl`, which stay with
+/// the script.
+const SPILLED: [usize; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+
+/// The open files of the spilled streams, in [`SPILLED`] order.
+#[derive(Debug)]
+pub struct Spill {
+    files: Vec<std::io::BufWriter<std::fs::File>>,
+    /// The `rand` records already written: the next record's `i` counts on
+    /// from them.
+    rand_written: usize,
 }
 
 impl OracleRun {
@@ -105,6 +122,7 @@ impl OracleRun {
             effects: Vec::new(),
             rand: Vec::new(),
             mission: Vec::new(),
+            spill: None,
         })
     }
 
@@ -130,7 +148,8 @@ impl OracleRun {
     pub fn take_draws(&mut self) {
         for d in neuron_core::rng::take_draws() {
             let mut j = json::OracleJson::new();
-            let i = u32::try_from(self.rand.len() + 1).unwrap_or(u32::MAX);
+            let written = self.spill.as_ref().map_or(0, |s| s.rand_written);
+            let i = u32::try_from(written + self.rand.len() + 1).unwrap_or(u32::MAX);
             j.uint("frame", d.frame)
                 .str("rec", "rand")
                 .uint("i", i)
@@ -141,7 +160,77 @@ impl OracleRun {
         }
     }
 
-    /// The ten files written, each line ended by `\n`.
+    /// The bytes of the lines the run holds until [`Self::write`] at the
+    /// end: the `mem` record's share of the private bytes that is the
+    /// oracle's own (P6.6). The IClient log's are the client's
+    /// ([`crate::client::ClientCore::iclient_held_bytes`]).
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        let streams: [&[String]; 10] = [
+            self.script.session(),
+            self.script.tree(),
+            self.script.ai(),
+            self.script.scene_dumps(),
+            &self.keymap,
+            &self.layout,
+            &self.audio.lines,
+            &self.effects,
+            &self.rand,
+            &self.mission,
+        ];
+        let bytes: usize = streams.iter().flat_map(|s| s.iter()).map(String::len).sum();
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    /// Port only (P6.6): the lines of every stream but the script's own
+    /// (`session.jsonl`, `tree.jsonl`) appended to their files and flushed,
+    /// then let go, so that a long run holds no more than a frame of them
+    /// and a run killed at its limit leaves whole lines; `iclient` is the
+    /// IClient log's lines taken since the last call. The first call makes
+    /// the files. [`Self::write`] at the end appends what came after the
+    /// last call, so each file ends with the same bytes as without spills.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be made or written.
+    pub fn spill(&mut self, iclient: Vec<String>) -> std::io::Result<()> {
+        if self.spill.is_none() {
+            let files = SPILLED
+                .iter()
+                .map(|&k| {
+                    std::fs::File::create(self.out.join(FILES[k])).map(std::io::BufWriter::new)
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
+            self.spill = Some(Spill {
+                files,
+                rand_written: 0,
+            });
+        }
+        let streams: [Vec<String>; SPILLED.len()] = [
+            std::mem::take(&mut self.keymap),
+            std::mem::take(&mut self.layout),
+            iclient,
+            std::mem::take(&mut self.audio.lines),
+            std::mem::take(&mut self.effects),
+            std::mem::take(&mut self.rand),
+            std::mem::take(&mut self.mission),
+            self.script.take_ai(),
+        ];
+        let spill = self.spill.as_mut().expect("made above");
+        spill.rand_written += streams[5].len();
+        for (file, lines) in spill.files.iter_mut().zip(&streams) {
+            for line in lines {
+                file.write_all(line.as_bytes())?;
+                file.write_all(b"\n")?;
+            }
+            file.flush()?;
+        }
+        Ok(())
+    }
+
+    /// The ten files written, each line ended by `\n`; after
+    /// [`Self::spill`], its streams' remaining lines appended to the lines
+    /// it wrote.
     ///
     /// # Errors
     ///
@@ -165,12 +254,19 @@ impl OracleRun {
             &self.mission,
             self.script.ai(),
         ];
-        for (name, lines) in FILES.iter().zip(streams) {
-            let mut file = std::fs::File::create(self.out.join(name))?;
+        for (k, (name, lines)) in FILES.iter().zip(streams).enumerate() {
+            let path = self.out.join(name);
+            let file = if self.spill.is_some() && SPILLED.contains(&k) {
+                std::fs::OpenOptions::new().append(true).open(path)?
+            } else {
+                std::fs::File::create(path)?
+            };
+            let mut file = std::io::BufWriter::new(file);
             for line in lines {
                 file.write_all(line.as_bytes())?;
                 file.write_all(b"\n")?;
             }
+            file.flush()?;
         }
         Ok(())
     }
@@ -600,6 +696,98 @@ impl script::OracleHost for ClientHost<'_> {
 mod tests {
     use super::*;
     use script::OracleHost as _;
+
+    /// A run in a fresh folder under the system's temporary one.
+    fn run_in(name: &str) -> OracleRun {
+        let dir = std::env::temp_dir().join(format!("outpost-spill-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let script = dir.join("script.txt");
+        std::fs::write(&script, "quit\n").expect("the script");
+        let out = dir.join("out");
+        OracleRun::open(
+            script.to_str().expect("a path"),
+            out.to_str().expect("a path"),
+        )
+        .expect("the run")
+    }
+
+    /// One frame's lines in every spilled stream, and two `rand` draws.
+    fn frame_lines(run: &mut OracleRun, frame: u32, rng: &mut neuron_core::rng::CrtRand) {
+        neuron_core::rng::set_draw_frame(frame);
+        let _ = (rng.rand(), rng.rand());
+        run.take_draws();
+        run.keymap
+            .push(format!("{{\"frame\":{frame},\"rec\":\"key\"}}"));
+        run.layout
+            .push(format!("{{\"frame\":{frame},\"rec\":\"playerpose\"}}"));
+        run.layout.push(format!(
+            "{{\"frame\":{frame},\"rec\":\"playerpose\",\"n\":2}}"
+        ));
+        run.audio
+            .lines
+            .push(format!("{{\"frame\":{frame},\"rec\":\"snd\"}}"));
+        run.effects
+            .push(format!("{{\"frame\":{frame},\"rec\":\"fx\"}}"));
+        run.mission
+            .push(format!("{{\"frame\":{frame},\"rec\":\"mission\"}}"));
+    }
+
+    /// The files' text but `session.jsonl`'s, whose start record names
+    /// the run's own folder.
+    fn files(run: &OracleRun) -> Vec<(String, String)> {
+        FILES[1..]
+            .iter()
+            .map(|name| {
+                let text = std::fs::read_to_string(run.out.join(name)).expect("the file");
+                ((*name).to_owned(), text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spilled_streams_end_as_the_unspilled_write_them() {
+        neuron_core::rng::log_draws(true);
+        let (mut whole, mut spilled) = (run_in("whole"), run_in("spilled"));
+        let (mut a, mut b) = (
+            neuron_core::rng::CrtRand::default(),
+            neuron_core::rng::CrtRand::default(),
+        );
+        let mut iclient = Vec::new();
+        for frame in 1..=5 {
+            frame_lines(&mut whole, frame, &mut a);
+            frame_lines(&mut spilled, frame, &mut b);
+            let line = format!("{{\"frame\":{frame},\"seq\":{frame}}}");
+            iclient.push(line.clone());
+            // Spilled after frames 1 to 3: the last two frames' lines are
+            // still held when the run writes.
+            if frame <= 3 {
+                spilled.spill(vec![line]).expect("spilled");
+                let own: usize = [spilled.script.session(), spilled.script.tree()]
+                    .iter()
+                    .flat_map(|s| s.iter())
+                    .map(String::len)
+                    .sum();
+                assert_eq!(
+                    spilled.held_bytes(),
+                    own as u64,
+                    "only the script's own lines held after a spill"
+                );
+            }
+        }
+        neuron_core::rng::log_draws(false);
+        assert_eq!(spilled.rand.len(), 4, "frames 4 and 5's draws");
+        assert!(spilled.rand[0].contains("\"i\":7,"), "{}", spilled.rand[0]);
+        whole.write(&iclient).expect("written");
+        spilled.write(&iclient[3..]).expect("written");
+        assert_eq!(files(&spilled), files(&whole));
+        let rand = files(&whole)[6].1.clone();
+        assert_eq!(rand.lines().count(), 10);
+        assert!(
+            rand.lines().last().is_some_and(|l| l.contains("\"i\":10,")),
+            "{rand}"
+        );
+    }
 
     /// A device that gives `bytes` as every screenshot (none without) and
     /// answers `posted` to every key, recording the keys.

@@ -1305,6 +1305,24 @@ impl World {
     /// `PhySys::Update(system, dt)` with the controller hook and the sync,
     /// then the instance trees of the moved objects.
     pub fn step_physics(&mut self, system: u32, dt: f32) {
+        // TEMP (PT10 f12460): the dying ships' velocity and damping before the step.
+        for (h, o) in self.objects.iter() {
+            if !(28..=32).contains(&o.simple.id) || o.physical.system != system {
+                continue;
+            }
+            let v = self.velocity(h);
+            let damp = self
+                .body(h)
+                .and_then(|(s, b)| self.physics.world(s).and_then(|w| w.damping(b)));
+            crate::pt10_range(
+                12450,
+                12466,
+                &format!(
+                    "shipdamp id={} h={h:?} dead={} kind={:?} vel=({:.4},{:.4},{:.4}) damp={damp:?} dt={dt}",
+                    o.simple.id, o.dead, o.kind, v.x, v.y, v.z
+                ),
+            );
+        }
         let mode = self.config.step_mode;
         let consts = self.data.constants.engine.clone();
         self.prepare_lanes(system);

@@ -832,7 +832,11 @@ shipview 33 25
 shipview 34 25
 wait 131
 tree space-1200
-wait 257
+wait 187
+shipview 28 16
+shipview 31 16
+shipview 32 16
+wait 70
 shipview 34 20
 wait 43
 tree space-1500

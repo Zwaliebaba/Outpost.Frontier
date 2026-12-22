@@ -62,6 +62,20 @@ pub trait SceneModels {
         let _ = materials;
         self.create_model(path)
     }
+    /// `CliAsteroidMergeCubeMesh`: an asteroid field's merged cube mesh
+    /// from its `[Cube]` rocks at `lod` (D1724); `None` without one.
+    fn create_field_mesh(
+        &mut self,
+        rocks: &[neuron_client::engine::field_mesh::FieldMeshRock],
+        lod: i32,
+    ) -> Option<neuron_client::engine::field_mesh::FieldMeshId> {
+        let _ = (rocks, lod);
+        None
+    }
+    /// Releases a field mesh ([`SceneModels::create_field_mesh`]).
+    fn destroy_field_mesh(&mut self, mesh: neuron_client::engine::field_mesh::FieldMeshId) {
+        let _ = mesh;
+    }
     /// `GetInstanceExtent(root, 0)`: the radius and centre of the sphere
     /// around the model.
     fn model_extent(&mut self, model: usize) -> (f32, Vector);
@@ -174,6 +188,16 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
         neuron_client::engine::Engine::create_model_with_materials(self, path, materials)
             .ok()
             .map(neuron_client::engine::ModelId::index)
+    }
+    fn create_field_mesh(
+        &mut self,
+        rocks: &[neuron_client::engine::field_mesh::FieldMeshRock],
+        lod: i32,
+    ) -> Option<neuron_client::engine::field_mesh::FieldMeshId> {
+        neuron_client::engine::Engine::create_field_mesh(self, rocks, lod)
+    }
+    fn destroy_field_mesh(&mut self, mesh: neuron_client::engine::field_mesh::FieldMeshId) {
+        neuron_client::engine::Engine::destroy_field_mesh(self, mesh);
     }
     fn model_extent(&mut self, model: usize) -> (f32, Vector) {
         neuron_client::engine::Engine::model_extent(
@@ -503,12 +527,41 @@ struct EquipmentDraw {
     visible: bool,
 }
 
+/// `GameobjPickLod`'s high word for a sphere in the view (low word 3 or
+/// more), from `d`, the squared view distance of its centre
+/// ([`view_distance_sq`]): 0 below the companion's `distance_render`
+/// squared when that is above 0, which ends the pick; otherwise 1 when
+/// `distance_render` is above 0, and 2 above the `LodPick` squared when
+/// that is above 0. A high word of 2 is neither enqueued nor drawn.
+fn lod_high_word(d: f64, distance_render: f32, lod_pick: f32) -> u16 {
+    let mut high = 0;
+    if distance_render > 0.0 {
+        if d < f64::from(distance_render) * f64::from(distance_render) {
+            return 0;
+        }
+        high = 1;
+    }
+    if lod_pick > 0.0 && d > f64::from(lod_pick) * f64::from(lod_pick) {
+        2
+    } else {
+        high
+    }
+}
+
+/// `GameobjPickLod`'s distance: `y*y + z*z + x*x` of the sphere's centre
+/// through the view, stored as a float.
+fn view_distance_sq(centre: Vector) -> f64 {
+    f64::from(narrow_f32(
+        f64::from(centre.y) * f64::from(centre.y)
+            + f64::from(centre.z) * f64::from(centre.z)
+            + f64::from(centre.x) * f64::from(centre.x),
+    ))
+}
+
 /// `FClientDebrisGameobj::Slot17c`'s test of `GameobjPickLod`'s answer
 /// for a piece: `centre` is `Slot178`'s centre through the view, and the
 /// flag is cleared when `ClassifySphere` is below 3 (low word) or the
-/// high word is 2: the squared view distance, stored as a float, not
-/// below `distance_render`'s square (when that is above 0) and above the
-/// `LodPick`'s (when that is above 0).
+/// high word is 2 ([`lod_high_word`]).
 fn debris_pick_clears_flag(
     camera: &neuron_client::ui::camera::Camera,
     centre: Vector,
@@ -516,18 +569,8 @@ fn debris_pick_clears_flag(
     distance_render: f32,
     lod_pick: f32,
 ) -> bool {
-    if camera.classify_sphere([centre.x, centre.y, centre.z], radius) < 3 {
-        return true;
-    }
-    let d = f64::from(narrow_f32(
-        f64::from(centre.y) * f64::from(centre.y)
-            + f64::from(centre.z) * f64::from(centre.z)
-            + f64::from(centre.x) * f64::from(centre.x),
-    ));
-    if distance_render > 0.0 && d < f64::from(distance_render) * f64::from(distance_render) {
-        return false;
-    }
-    lod_pick > 0.0 && d > f64::from(lod_pick) * f64::from(lod_pick)
+    camera.classify_sphere([centre.x, centre.y, centre.z], radius) < 3
+        || lod_high_word(view_distance_sq(centre), distance_render, lod_pick) == 2
 }
 
 /// `SpaceObjDrawPass`'s far plane for the walk: `G_SpaceDrawFar` (the
@@ -1212,15 +1255,23 @@ impl SpaceScene {
                     self.debris_out_of_view.push(key);
                 }
             }
-            // `GameobjPickLod`: beyond the companion's `LodPick` the high
-            // word is 2 and the object is not enqueued.
+            // `GameobjPickLod`'s high word (PT41): outside the companion's
+            // `distance_render` (when above 0) and beyond its `LodPick` it is
+            // 2, and the object is neither enqueued nor drawn; inside
+            // `distance_render` the pick ends before the `LodPick` is read.
+            // The distance is the pick sphere's centre through the view.
+            let distance_render = frame.view.distance_render(object);
+            let pick_distance = pass_camera
+                .as_ref()
+                .map(|(view, _)| view_distance_sq(transform_xform(view, pick_centre)))
+                .or_else(|| {
+                    frame
+                        .camera
+                        .map(|camera| f64::from(narrow_f32(distance_sq(camera, pick_centre))))
+                });
             let drawn = drawn
-                && (entry.lod_pick <= 0.0
-                    || frame.camera.is_none_or(|camera| {
-                        let d = distance(camera, pose.position);
-                        f64::from(d) * f64::from(d)
-                            <= f64::from(entry.lod_pick) * f64::from(entry.lod_pick)
-                    }));
+                && pick_distance
+                    .is_none_or(|d| lod_high_word(d, distance_render, entry.lod_pick) < 2);
             let drawn = drawn && field_keeps(frame, &pose, !solar);
             // `FClientEquippedObj::Slot17c`: cloaked to 1 or more, an
             // equipped object picks no LOD and is not drawn.
@@ -1256,7 +1307,6 @@ impl SpaceScene {
             // word is below 1: `GameobjPickLod` sets it to 1 at or past
             // the companion's `distance_render` (when above 0). The jump
             // arm draws the player's ship without `GameobjSubmitDraw`.
-            let distance_render = frame.view.distance_render(object);
             entry.swept = queued
                 && !frame.jump_tunnel
                 && (distance_render <= 0.0
@@ -3006,6 +3056,28 @@ mod tests {
         assert!(scene.debris_out_of_view.is_empty());
         scene.update(&mut models, &frame(&objects, &view, ALL));
         assert!(scene.debris_out_of_view.is_empty(), "no frustum");
+    }
+
+    /// `GameobjPickLod`'s high word (PT41): 0 inside `distance_render`,
+    /// whatever the `LodPick`; 1 past it; 2 past the `LodPick` too; with
+    /// no `distance_render` only the `LodPick` counts, and a distance equal
+    /// to a bound is not past it.
+    #[test]
+    fn the_lod_pick_high_word_reads_the_render_distance_first() {
+        let d = 100.0 * 100.0;
+        assert_eq!(lod_high_word(d, 150.0, 50.0), 0, "inside distance_render");
+        assert_eq!(lod_high_word(d, 80.0, 200.0), 1);
+        assert_eq!(lod_high_word(d, 80.0, 50.0), 2);
+        assert_eq!(lod_high_word(d, -1.0, 50.0), 2);
+        assert_eq!(lod_high_word(d, -1.0, 100.0), 0, "at the LodPick");
+        assert_eq!(lod_high_word(d, 100.0, 50.0), 2, "at distance_render");
+        assert_eq!(lod_high_word(d, -1.0, -1.0), 0);
+        let centre = Vector {
+            x: 3.0,
+            y: 4.0,
+            z: 12.0,
+        };
+        assert_eq!(view_distance_sq(centre), 169.0);
     }
 
     /// `FClientDebrisGameobj::Slot17c` on `GameobjPickLod`'s answer: out of
