@@ -12,12 +12,14 @@ use game_app::receiver::ClientReceiver;
 use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
 use game_sim::object::{KindData, ObjHandle, ObjectKind, World};
 use game_sim::protocol::records::{CreateObject, DamageEntry, DamageList};
 use game_sim::protocol::to_client::{
-    CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine, CreateSolar,
-    DamageObject, DestroyObject, LootRecord,
+    ActivateObject, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
+    CreateSolar, DamageObject, DestroyObject, LootRecord, MiscObjUpdate, ObjectCargoUpdate,
+    RemoteObjectCargoUpdate,
 };
 use game_sim::protocol::{ClientMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::id::create_id;
@@ -26,6 +28,8 @@ use neuron_core::vfs::Host;
 
 /// The player's connection on the server.
 const CONNECTION: u32 = 3;
+/// A frame.
+const DT: f32 = 1.0 / 30.0;
 /// The player's ship.
 const SHIP: u32 = 0x101;
 /// Another ship, the server's.
@@ -84,6 +88,10 @@ macro_rules! client {
 
 impl Client {
     fn ship(&mut self, id: u32, owner: u32, at: Vector) -> ObjHandle {
+        self.moving_ship(id, owner, at, Vector::ZERO)
+    }
+
+    fn moving_ship(&mut self, id: u32, owner: u32, at: Vector, velocity: Vector) -> ObjHandle {
         let mut spawn = ShipSpawn::new(
             create_id(b"ge_fighter"),
             create_id(b"msn_playerloadout"),
@@ -92,6 +100,7 @@ impl Client {
         );
         spawn.id = Some(id);
         spawn.owner_player = owner;
+        spawn.velocity = velocity;
         let h = self
             .world
             .spawn_ship(self.system, &spawn)
@@ -124,6 +133,7 @@ impl Client {
         let player = LocalPlayer {
             connection: CONNECTION,
             ship: SHIP,
+            collisions_suppressed: self.r.player.collisions_suppressed(DT),
         };
         let hits = &mut Default::default();
         simulate(
@@ -131,7 +141,7 @@ impl Client {
             &self.r.objects,
             self.system,
             player,
-            1.0 / 30.0,
+            DT,
             hits,
         )
     }
@@ -416,4 +426,114 @@ fn a_solar_that_appears_over_the_players_ship_lifts_it_clear() {
         (at.y - centre.y - side).abs() < 0.01,
         "{at:?} {centre:?} {away}"
     );
+}
+
+#[test]
+fn a_ships_cargo_and_group_follow_the_server() {
+    let mut c = client!();
+    let h = c.r.objects.find(OTHER, 1).and_then(|(_, o)| o.handle);
+    let h = h.expect("the other ship");
+    let (goods, _) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
+    let hit_pts = c.world.data().archetypes.equipment[&goods].root.hit_pts;
+    let update = |count, status| ObjectCargoUpdate {
+        object_id: OTHER,
+        arch_id: goods,
+        equip_id: 0x70,
+        count,
+        status,
+        mission: 0,
+    };
+    let stack = |c: &Client| {
+        let eq = c.world.get(h).and_then(|o| o.equipped.as_deref());
+        let item = eq.and_then(|eq| eq.equipment.by_id(0x70))?;
+        match &item.kind {
+            EquipKind::Cargo(cargo) => Some((cargo.count, cargo.hit_pts)),
+            _ => None,
+        }
+    };
+    assert_eq!(stack(&c), None);
+    c.deliver(update(5, 1.0));
+    assert_eq!(stack(&c), Some((5, hit_pts)));
+    c.deliver(update(3, 0.5));
+    assert_eq!(stack(&c), Some((3, hit_pts * 0.5)));
+    // The whole hold of the ship: a stack the list does not name is empty.
+    c.deliver(RemoteObjectCargoUpdate {
+        object_id: OTHER,
+        flag: 0,
+        records: Vec::new(),
+    });
+    assert_eq!(stack(&c).map(|s| s.0), Some(0));
+
+    c.deliver(MiscObjUpdate {
+        flags: 0x09,
+        field_28: OTHER,
+        field_34: 6,
+        ..MiscObjUpdate::default()
+    });
+    let ship = c.world.get(h).and_then(|o| o.as_ship()).expect("the ship");
+    assert_eq!(ship.group_id, 6);
+}
+
+#[test]
+fn a_gate_opens_when_the_server_says_so() {
+    let mut c = client!();
+    let solars = c.world.load_system_solars(c.system);
+    let gate = solars.into_iter().find(|&h| {
+        let o = c.world.get(h).expect("a solar");
+        game_sim::object::solar::is_system_gate(o.simple.type_bits)
+    });
+    let gate = gate.expect("Cinderwell has a gate");
+    let id = c.world.get(gate).expect("the gate").simple.id;
+    let object = ClientObject {
+        id,
+        kind: ClientObjectKind::Solar,
+        archetype: 0,
+        handle: Some(gate),
+        remote_physics: false,
+    };
+    c.r.objects.register(object, &c.world);
+    for on in [true, false] {
+        c.deliver(ActivateObject {
+            object_id: id,
+            activate: u8::from(on),
+            field_08: 0,
+        });
+        assert_eq!(c.world.activate_state(gate), (vec![on], on));
+    }
+}
+
+/// A ship of the player `b` flies into one of the player `a`: the hits the
+/// client reports in a second, with the player's collisions suppressed for `pause`.
+fn touch(a: u32, b: u32, pause: Option<f64>) -> Option<usize> {
+    let mut c = client()?;
+    c.ship(0x111, a, Vector::new(0.0, 5000.0, 0.0));
+    let (at, velocity) = (
+        Vector::new(0.0, 5000.0, 60.0),
+        Vector::new(0.0, 0.0, -200.0),
+    );
+    c.moving_ship(0x112, b, at, velocity);
+    c.r.player.collision_pause = pause;
+    let mut hits = 0;
+    for _ in 0..30 {
+        let out = c.frame();
+        hits += out
+            .iter()
+            .filter(|m| matches!(m, ToServer::Client(ClientMessage::ObjCollision(_))))
+            .count();
+    }
+    Some(hits)
+}
+
+#[test]
+fn only_the_players_own_ship_collides() {
+    let Some(own) = touch(CONNECTION, 0, None) else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    assert!(own > 0, "the other hits the player's ship");
+    assert_eq!(touch(0, 9, None), Some(0), "two ships of others");
+    // The launch's pause: 7 s, longer than the test's second.
+    assert_eq!(touch(CONNECTION, 0, Some(7.0)), Some(0));
+    // One that is over before the hit.
+    assert!(touch(CONNECTION, 0, Some(0.1)).is_some_and(|n| n > 0));
 }

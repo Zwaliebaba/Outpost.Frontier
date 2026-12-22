@@ -29,6 +29,7 @@ use neuron_core::vfs::Host;
 const PLAYER: LocalPlayer = LocalPlayer {
     connection: 1,
     ship: 0,
+    collisions_suppressed: false,
 };
 
 fn outdir() -> PathBuf {
@@ -603,6 +604,7 @@ fn the_players_dock_answer_reaches_its_behaviour_and_is_voiced() {
             LocalPlayer {
                 connection: id,
                 ship: id,
+                collisions_suppressed: false,
             },
             1.0 / 30.0,
             &mut Default::default(),

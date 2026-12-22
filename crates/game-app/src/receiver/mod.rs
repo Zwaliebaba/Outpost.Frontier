@@ -408,6 +408,10 @@ pub struct PlayerState {
     /// The scan notices (`SendServerScanNotify`) queued for the mission
     /// message window: the scanner and the good.
     pub scan_notices: Vec<(u32, u32)>,
+    /// The seconds the player's collisions stay suppressed
+    /// (`G_PlayerCollisionsSuppressedUntil` less `GetClientElapsedTime`),
+    /// `None` for none.
+    pub collision_pause: Option<f64>,
 }
 
 /// A munition the server made (`CreateDroppedProjectile` and
@@ -619,7 +623,7 @@ impl ClientReceiver {
                 ServerMessage::SetAddItem(m) => self.set_add_item(world.as_deref(), c, &m),
                 ServerMessage::SetRemoveItem(m) => self.set_remove_item(c, &m),
                 ServerMessage::SetCash(m) => self.set_cash(c, m.value),
-                ServerMessage::ActivateObject(m) => self.activate_object(world.as_deref(), c, &m),
+                ServerMessage::ActivateObject(m) => self.activate_object(world, c, &m),
                 ServerMessage::CancelMusic(_) => self.cancel_music(c),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SetHullStatus(m) => self.set_hull_status(c, m.value),
@@ -638,7 +642,9 @@ impl ClientReceiver {
                 ServerMessage::SetCollisionGroups(m) => self.set_collision_groups(c, m),
                 ServerMessage::SendComm(m) => self.send_comm(c, m),
                 ServerMessage::ScanNotify(m) => self.scan_notify(c, m.field_00, m.field_04),
-                ServerMessage::RemoteObjectCargoUpdate(m) => self.remote_object_cargo_update(c, &m),
+                ServerMessage::RemoteObjectCargoUpdate(m) => {
+                    self.remote_object_cargo_update(world, c, &m)
+                }
                 ServerMessage::MissionSaveA(m) => self.mission_save_a(c, m.value),
                 ServerMessage::SetStoryCue(m) => self.set_story_cue(c, m.value),
                 ServerMessage::ItemTractored(m) => self.item_tractored(world, c, &m),
@@ -659,7 +665,7 @@ impl ClientReceiver {
                 ServerMessage::SystemSwitchOut(m) => self.system_switch_out(world, c, &m),
                 ServerMessage::SystemSwitchIn(m) => self.system_switch_in(world, c, &m),
                 ServerMessage::ObjectCargoUpdate(m) => {
-                    self.object_cargo_update(world.as_deref(), c, &m);
+                    self.object_cargo_update(world, c, &m);
                 }
                 m @ (ServerMessage::GfDestroyCharacter(_)
                 | ServerMessage::GfUpdateChar(_)
@@ -954,6 +960,9 @@ impl ClientReceiver {
             let is_player = info.field_00 == self.player.character_id;
             if let Some(w) = world {
                 Self::launch_from_dock(w, is_player, ship_handle, dock, info.field_08);
+                if is_player {
+                    self.player.collision_pause = Some(7.0);
+                }
                 if is_player && let Some(request) = Self::launch_camera(w, dock, info.field_08) {
                     self.player.space_scripts.push(request);
                 }
@@ -968,9 +977,9 @@ impl ClientReceiver {
     /// ship with the dock narrowed to an equipped object
     /// ([`World::launch`], whose `LaunchAction` holds the ship on the dock's
     /// launch path for its 3 s and then reports the launch to the server,
-    /// `slot_70`'s `LaunchComplete`). The player's collisions suppressed
-    /// for 7 s (`StarSysSuppressPlayerCollisions`) are read only by the
-    /// multiplayer collision filter (D2039); the docking camera is
+    /// `slot_70`'s `LaunchComplete`). The caller suppresses the player's
+    /// collisions for 7 s (`StarSysSuppressPlayerCollisions`,
+    /// [`PlayerState::collision_pause`]); the docking camera is
     /// [`Self::launch_camera`]'s.
     fn launch_from_dock(
         world: &mut World,
@@ -1337,7 +1346,7 @@ impl ClientReceiver {
     /// (`rpc_server_channel_receive.cpp`, case 0x54): affiliation (116),
     /// player or object group (118, 113), mission (114), message of the day
     /// (115), rank (117), system (119), formation (120).
-    fn misc_obj_update(&mut self, world: Option<&mut World>, c: u32, m: &MiscObjUpdate) {
+    fn misc_obj_update(&mut self, mut world: Option<&mut World>, c: u32, m: &MiscObjUpdate) {
         let f = m.flags;
         if f & 0x20 != 0 {
             self.call(116, "SendServerMiscObjUpdateAffiliation", |a| {
@@ -1345,7 +1354,7 @@ impl ClientReceiver {
                     .uint("ObjectId", m.field_28)
                     .uint("Affiliation", m.field_54);
             });
-            self.misc_obj_update_affiliation(world, m.field_28, m.field_54);
+            self.misc_obj_update_affiliation(world.as_deref_mut(), m.field_28, m.field_54);
         }
         if f & 0x01 != 0 {
             if f & 0x04 != 0 {
@@ -1361,7 +1370,14 @@ impl ClientReceiver {
                         .uint("ObjectId", m.field_28)
                         .uint("GroupId", m.field_34);
                 });
-                self.unported_effect("SendServerMiscObjUpdateObjectGroup");
+                // `CShip`'s multiplayer group id.
+                let object = self.objects.find(m.field_28, 0);
+                if let Some(h) = object.and_then(|(_, o)| o.handle)
+                    && let Some(world) = world.as_deref_mut()
+                    && let Some(ship) = world.get_mut(h).and_then(|o| o.as_ship_mut())
+                {
+                    ship.group_id = m.field_34;
+                }
             }
         }
         if f & 0x02 != 0 {
@@ -1388,6 +1404,17 @@ impl ClientReceiver {
                     .uint("PlayerId", m.field_24)
                     .int("Rank", i32::from(m.field_2c));
             });
+            // The player's own rank is its vibe's too; the chat's player
+            // list is not ported (P6.1).
+            if c == m.field_24
+                && let Some(world) = world.as_deref_mut()
+            {
+                let vibe = self.player_vibe();
+                let _ = world
+                    .vibes()
+                    .0
+                    .set_rank(vibe, i32::from(m.field_2c).cast_unsigned());
+            }
             self.unported_effect("SendServerMiscObjUpdateRank");
         }
         if f & 0x80 != 0 {
@@ -2182,10 +2209,15 @@ impl ClientReceiver {
     /// (`tradelane_fx.cpp:1447-1467`): an object not found is reported; a
     /// solar runs `TradeLaneClientSolarActivate` (a lane ring's side
     /// command, [`crate::tradelane::TradeLanes::ring_side_command`], then
-    /// outside single player `CSolar::activate`, which the client's own
-    /// objects do not have yet, D1718); a ship is reported as the combat
-    /// mode no longer supported.
-    fn activate_object(&mut self, world: Option<&World>, client_id: u32, info: &ActivateObject) {
+    /// outside single player `CSolar::activate` on the client's own solar:
+    /// its gate or its dock opens or closes); a ship is reported as the
+    /// combat mode no longer supported.
+    fn activate_object(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: &ActivateObject,
+    ) {
         let bytes = args::activate_object(info);
         self.call(56, "SendServerActivateObject", |a| {
             a.uint("ClientId", client_id).bytes("Info", &bytes);
@@ -2213,15 +2245,17 @@ impl ClientReceiver {
                 };
                 if handle.is_some_and(|h| world.is_lane_ring(h)) {
                     let view = crate::tradelane::LaneView {
-                        world,
+                        world: &*world,
                         objects: &self.objects,
                         player: self.player_ship_key(),
                     };
                     self.lanes
                         .ring_side_command(&view, key, info.field_08, activate);
                 }
-                if !self.single_player {
-                    self.unported_effect("CSolar::activate");
+                if !self.single_player
+                    && let Some(h) = handle
+                {
+                    let _ = world.activate_object(h, activate, info.field_08);
                 }
             }
             ClientObjectKind::Ship => diag::dump(
@@ -2402,21 +2436,32 @@ impl ClientReceiver {
     /// object's cargo synced to the list (`CEqObj::sync_cargo`) when it is
     /// a ship; the flag is not read. In single player the object is the
     /// shared world's, whose cargo the server synced before it sent this,
-    /// so the call changes nothing; outside single player the remote
-    /// objects are P6's.
-    fn remote_object_cargo_update(&mut self, client_id: u32, m: &RemoteObjectCargoUpdate) {
+    /// so the call changes nothing; on a remote server it is the client's
+    /// own.
+    fn remote_object_cargo_update(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        m: &RemoteObjectCargoUpdate,
+    ) {
         self.call(85, "SendServerRemoteObjectCargoUpdate", |a| {
             a.uint("ClientId", client_id).uint("ObjectId", m.object_id);
             args::equip_desc_vector(a, "Cargo", &m.records);
             a.uint("Flag", u32::from(m.flag));
         });
-        if !self.single_player {
-            self.unported_effect("SendServerRemoteObjectCargoUpdate");
+        let object = self.objects.find(m.object_id, 0);
+        if !self.single_player
+            && let Some(h) = object.and_then(|(_, o)| o.handle)
+            && let Some(world) = world
+            && world.get(h).is_some_and(|o| o.as_ship().is_some())
+        {
+            let cargo = own_objects::descriptions(world, &m.records);
+            world.sync_cargo(h, &cargo);
         }
     }
 
     /// `IClientImpl::SendServerObjectCargoUpdate` (slot 86): outside single
-    /// player the object's cargo item first (a remote object, P6's); then,
+    /// player the client's own object's cargo item first; then,
     /// for the player's ship (`IsPlayerShipId`), the player's own item: a
     /// new one added, one with a count changed (`ModifyPlayerEquipbaseline`
     /// in the bay, not mounted), one with none left removed. The record
@@ -2424,7 +2469,7 @@ impl ClientReceiver {
     /// here), as the server's cargo items are.
     fn object_cargo_update(
         &mut self,
-        world: Option<&World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         m: &ObjectCargoUpdate,
     ) {
@@ -2444,9 +2489,15 @@ impl ClientReceiver {
                 .uint("Owner", 0)
                 .end_object();
         });
-        if !self.single_player {
-            self.unported_effect("SendServerObjectCargoUpdate");
+        let object = self.objects.find(m.object_id, 0);
+        if !self.single_player
+            && let Some(h) = object.and_then(|(_, o)| o.handle)
+            && let Some(world) = world.as_deref_mut()
+        {
+            let item = own_objects::cargo_item(world, m);
+            world.client_update_cargo(h, &item);
         }
+        let world = world.as_deref();
         let ship = self.player.character_id;
         if m.object_id & 0x3fff_ffff == 0 || m.object_id != ship {
             return;
@@ -3358,6 +3409,18 @@ impl ClientReceiver {
 }
 
 impl PlayerState {
+    /// Whether the player's collisions are suppressed in the space frame of
+    /// `dt` seconds, which it counts down (`StarSysCollisionFilter`'s test:
+    /// up to and at the end).
+    pub fn collisions_suppressed(&mut self, dt: f32) -> bool {
+        let Some(left) = self.collision_pause.filter(|left| *left >= 0.0) else {
+            self.collision_pause = None;
+            return false;
+        };
+        self.collision_pause = Some(left - f64::from(dt));
+        true
+    }
+
     /// `HudMessageQueueRequestRankRefresh` (`menu_ui_widgets.cpp` 28-35,
     /// called by the dealer's constructor and `NN_ShipTrader::Create` in
     /// single player): the rank level becomes -1, pending, and the request

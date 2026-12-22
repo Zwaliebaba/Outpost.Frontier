@@ -2614,6 +2614,7 @@ where
             crate::space_frame::LocalPlayer {
                 connection: player,
                 ship: link.receiver.player.character_id,
+                collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
             },
             dt,
             &mut hits,

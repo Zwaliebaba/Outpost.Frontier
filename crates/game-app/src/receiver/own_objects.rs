@@ -16,9 +16,9 @@ use game_sim::object::world::{LootSpawn, ProjectileSpawn, ShipSpawn, SolarSpawn}
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use game_sim::protocol::expand_orientation;
 use game_sim::protocol::fmtstr::FmtStr;
-use game_sim::protocol::records::{CreateEquip, CreateHardpoint, CreateObject};
+use game_sim::protocol::records::{CreateEquip, CreateHardpoint, CreateObject, EquipRecord};
 use game_sim::protocol::to_client::{
-    CreateCounter, CreateGuided, CreateMine, CreateShip, CreateSolar, LootRecord,
+    CreateCounter, CreateGuided, CreateMine, CreateShip, CreateSolar, LootRecord, ObjectCargoUpdate,
 };
 use neuron_core::math::{Matrix, Quaternion, Vector, quaternion_to_matrix};
 use neuron_core::net::wire::quantise::{expand_fraction, expand_hull, expand_unit};
@@ -57,6 +57,39 @@ fn equipment(world: &mut World, records: &[CreateEquip]) -> Vec<EquipDesc> {
             item
         })
         .collect()
+}
+
+/// `EquipDesc`s of the records of a cargo list (`EquipDescVector`).
+pub(super) fn descriptions(world: &mut World, records: &[EquipRecord]) -> Vec<EquipDesc> {
+    records
+        .iter()
+        .map(|r| {
+            let mut item = EquipDesc::new(world.strings());
+            item.arch_id = r.arch_id;
+            item.count = r.count;
+            item.id = r.id;
+            item.equipped = r.equipped;
+            item.health = r.health;
+            let end = r.hardpoint.iter().position(|&b| b == 0);
+            let name = &r.hardpoint[..end.unwrap_or(r.hardpoint.len())];
+            if !name.is_empty() {
+                item.hardpoint = world.strings_mut().alloc(name, false);
+            }
+            item
+        })
+        .collect()
+}
+
+/// The one item of a cargo update, in the bay.
+pub(super) fn cargo_item(world: &World, m: &ObjectCargoUpdate) -> EquipDesc {
+    let mut item = EquipDesc::new(world.strings());
+    item.arch_id = m.arch_id;
+    item.count = i32::from(m.count);
+    item.id = m.equip_id;
+    item.equipped = 0;
+    item.health = m.status;
+    item.mission = m.mission != 0;
+    item
 }
 
 /// The packet's costume; the hands never travel.

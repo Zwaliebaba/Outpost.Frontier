@@ -235,6 +235,9 @@ pub struct LocalPlayer {
     pub connection: u32,
     /// The player's ship's id (`GetPlayerCharacterId`).
     pub ship: u32,
+    /// The player's collisions are suppressed
+    /// (`StarSysSuppressPlayerCollisions`; read on a remote server only).
+    pub collisions_suppressed: bool,
 }
 
 /// The simulation half of `UpdateSpaceState`: the object
@@ -253,6 +256,9 @@ pub fn simulate(
 ) -> Vec<ToServer> {
     let mut out = update_all(world, objects, player.connection, dt);
     world.update_anim(dt);
+    if !world.config().single_player {
+        world.set_client_collisions(system, player.connection, player.collisions_suppressed);
+    }
     world.step_physics(system, dt);
     world.move_beams(system, dt);
     out.extend(

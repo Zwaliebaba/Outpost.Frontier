@@ -35,6 +35,7 @@ use neuron_core::vfs::Host;
 const PLAYER: LocalPlayer = LocalPlayer {
     connection: 1,
     ship: 0,
+    collisions_suppressed: false,
 };
 
 fn outdir() -> PathBuf {
