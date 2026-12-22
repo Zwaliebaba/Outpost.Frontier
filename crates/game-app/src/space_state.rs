@@ -2914,19 +2914,28 @@ where
     }
     if !skip_local_server_tick {
         let mut hits = crate::space_frame::FrameHits::default();
-        let reports = crate::space_frame::simulate(
+        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             player,
             dt,
-            &mut hits,
         );
-        // The AI travellers' lane stops the frame's physics made, served
-        // at once: the reference's `LaneAction` calls the server's own
-        // wrapper (`Ship::stop_tradelane`) inside this frame (PT64).
+        // An AI traveller's lane that ends in the physics step is served
+        // there, before the ship's next controller runs: the reference's
+        // `LaneAction` calls the server's own wrapper (`Ship::
+        // stop_tradelane`) inside the step, and what the missions and the
+        // AI make of it is the ship's from then on (PT64, D731).
+        while paused {
+            session.serve_world_requests();
+            crate::oracle::trace::note_all(session.take_affect_trace());
+            world = session.world();
+            paused = world.resume_physics(app.system);
+        }
+        crate::space_frame::end_simulation(world, app.system, dt, &mut hits, &mut reports);
+        // What else the frame's physics left for the server, and its
+        // `affect` notes, in this frame.
         session.serve_world_requests();
-        // The `affect` notes of the lane stops just served, in this frame.
         crate::oracle::trace::note_all(session.take_affect_trace());
         world = session.world();
         // The effects on the objects the step ended (a munition on its

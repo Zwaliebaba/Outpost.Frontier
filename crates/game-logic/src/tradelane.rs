@@ -15,7 +15,8 @@
 //!   tells the players who see the ship, the bus and the other NPC ships'
 //!   behaviours ([`crate::replication::notify_go_tradelane`]).
 //! - **The end.** The action, at its end, calls `stop_tradelane` on the
-//!   ship ([`ServerRequest::StopTradeLane`] after the physics step, D731):
+//!   ship ([`ServerRequest::StopTradeLane`], in single player inside the
+//!   physics step, on the multiplayer server after it, D731):
 //!   the players, the bus and the NPC ships' behaviours hear it
 //!   ([`crate::replication::stop_tradelane`]), the ship's own instant
 //!   trade-lane behaviour among them, which ends its directive and
