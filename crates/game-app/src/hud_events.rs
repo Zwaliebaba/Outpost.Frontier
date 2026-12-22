@@ -44,6 +44,7 @@ use crate::neuronet::confirm::NnConfirm;
 use crate::neuronet::error::NnError;
 use crate::neuronet::exit::NnExit;
 use crate::neuronet::mission_vendor::NnMissionVendor;
+use crate::neuronet::network_operation::NnNetworkOperation;
 use crate::neuronet::news::NnNews;
 use crate::neuronet::pause::{NnPause, PauseInput};
 use crate::neuronet::prompt::NnPrompt;
@@ -387,6 +388,9 @@ fn on_event(
     }
     if ui.widget::<NnError>(node).is_some() {
         return crate::neuronet::error::on_event(ui, node, msg);
+    }
+    if ui.widget::<NnNetworkOperation>(node).is_some() {
+        return crate::neuronet::network_operation::on_event(ui, node, msg);
     }
     if ui
         .widget::<crate::neuronet::offer_dialog::NnOfferDialog>(node)
