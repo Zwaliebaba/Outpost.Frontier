@@ -199,6 +199,9 @@ pub struct LoginState {
     /// `LoginStatus`: the last login's status byte (3 logged in, 2 no
     /// such account).
     pub login_status: u8,
+    /// `G_ChatServerMotd` and how often it was set.
+    pub motd: Vec<u16>,
+    pub motd_version: u32,
     /// `bCharacterInfoArrived`.
     pub character_info_arrived: bool,
     /// The characters the last `CHARACTERINFO` listed
@@ -1318,7 +1321,9 @@ impl ClientReceiver {
             self.call(115, "SendServerMiscObjUpdateMotd", |a| {
                 a.uint("ClientId", c).wstr("Motd", &m.text);
             });
-            self.unported_effect("SendServerMiscObjUpdateMotd");
+            // `ChatSetServerMotd`.
+            self.login.motd = m.text.clone();
+            self.login.motd_version += 1;
         }
         if f & 0x40 != 0 {
             self.call(117, "SendServerMiscObjUpdateRank", |a| {

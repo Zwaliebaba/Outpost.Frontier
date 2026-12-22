@@ -22,6 +22,7 @@
 use neuron_client::ui::tree::{NodeId, Ui};
 
 use super::account_select::PageAccountSelect;
+use super::char_select::PageCharacterSelect;
 use super::char_select_single::PageCharacterSelectSingle;
 use super::options::PageOptions;
 use super::server_select::{ConnectRequest, PageServerSelect};
@@ -83,6 +84,18 @@ pub trait MenuHost {
     /// its error box, if any, has closed.
     fn take_answer(&mut self) -> Option<bool> {
         None
+    }
+    /// State 9: the character page (`PageCharacterSelect`) made and shown
+    /// for the current server and its list asked for; its node, `None` when
+    /// the page did not load.
+    fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let _ = ui;
+        None
+    }
+    /// State 9's frame: what the page asks of the server and what the
+    /// server answered.
+    fn serve_characters(&mut self, ui: &mut Ui, page: NodeId) {
+        let _ = (ui, page);
     }
     /// State 6: the account page (`PageAccountSelect`) made and shown; its
     /// node, `None` when the page did not load.
@@ -201,9 +214,13 @@ impl MenuNav {
                 }
                 self.enter_main_menu(ui, host);
             }
-            // The character page is not ported yet: the client logs out and
-            // goes back to the server page (D1311).
-            9 => self.current = 5,
+            9 => {
+                self.release_active_page(ui);
+                match host.enter_characters(ui) {
+                    Some(page) => self.active_page = Some(page),
+                    None => self.current = 1,
+                }
+            }
             // Single player goes straight to the Load Game page. In
             // multiplayer the client logs in to the server it connected to;
             // the reference waits for the answer here, the port in the
@@ -313,6 +330,27 @@ impl MenuNav {
         self.active_page = Some(column);
     }
 
+    /// State 9's poll: the intro base left for the character's load, then
+    /// the page's result. The game on a remote server is not ported yet:
+    /// a loaded character (state 12) and a new one (14) end at the server
+    /// page (D1311).
+    fn poll_characters(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, page: NodeId) {
+        let Some(p) = ui.widget_mut::<PageCharacterSelect>(page) else {
+            return;
+        };
+        if p.load_requested {
+            p.intro_base_left = true;
+        }
+        match std::mem::take(&mut p.result) {
+            0 => {}
+            12 | 14 => {
+                host.shutdown_server();
+                self.current = 5;
+            }
+            state => self.current = state,
+        }
+    }
+
     /// State 5's poll.
     fn poll_servers(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, page: NodeId) {
         let Some(p) = ui.widget_mut::<PageServerSelect>(page) else {
@@ -401,6 +439,13 @@ impl MenuNav {
                     && p.result != 0
                 {
                     self.current = std::mem::take(&mut p.result);
+                }
+            }
+            // Poll index 3: the character page.
+            9 => {
+                if let Some(page) = self.active_page {
+                    host.serve_characters(ui, page);
+                    self.poll_characters(ui, host, page);
                 }
             }
             10 => self.poll_options(ui, host),

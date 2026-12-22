@@ -11,7 +11,8 @@ use super::address::{ServerAddress, command_line_servers};
 use super::file::{Loaded, Problem};
 use super::query::StatusSource;
 use super::{AddressBook, EntryId, State};
-use crate::intro::server_select::{ServerList, ServerRow, TABLE_NAME, TableView};
+use crate::intro::char_select::ServerInfo;
+use crate::intro::server_select::{ServerList, ServerRow, TableView};
 use crate::login_history::{self, LoginHistory};
 use crate::remote::JoinTarget;
 use crate::table_layouts::{self, Edges, TableLayouts};
@@ -143,6 +144,12 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
                 .pin()
                 .map_or(ServerTrust::FirstUse, ServerTrust::Pinned),
             server_id: answer.status.server_id,
+            info: ServerInfo {
+                name: entry.display_name(),
+                description: answer.status.description.clone(),
+                password: answer.status.password_required,
+                new_players: answer.status.new_players,
+            },
             signature: answer.status.server_signature.clone(),
         })
     }
@@ -172,21 +179,21 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
         (!lost.is_empty()).then(|| pins_lost_notice(&lost))
     }
 
-    fn edges(&self) -> Option<TableEdges> {
-        let edges = self.layouts.tables.get(TABLE_NAME)?;
+    fn edges(&self, table: &str) -> Option<TableEdges> {
+        let edges = self.layouts.tables.get(table)?;
         Some(TableEdges {
             rows: edges.rows.clone(),
             cols: edges.columns.clone(),
         })
     }
 
-    fn keep_edges(&mut self, edges: &TableEdges) {
+    fn keep_edges(&mut self, table: &str, edges: &TableEdges) {
         let edges = Edges {
             columns: edges.cols.clone(),
             rows: edges.rows.clone(),
         };
-        let old = self.layouts.tables.insert(TABLE_NAME.to_owned(), edges);
-        if old.as_ref() == self.layouts.tables.get(TABLE_NAME) {
+        let old = self.layouts.tables.insert(table.to_owned(), edges);
+        if old.as_ref() == self.layouts.tables.get(table) {
             return;
         }
         let file = self.paths.file(table_layouts::FILE_NAME);
@@ -198,6 +205,7 @@ impl<S: StatusSource> ServerList for ClientServers<S> {
 
 #[cfg(test)]
 mod tests {
+    use crate::intro::server_select::TABLE_NAME;
     use neuron_core::net::transport::DisconnectReason;
 
     use super::super::query::Answered;
@@ -282,12 +290,12 @@ mod tests {
         assert_eq!(notices, ["-sb.org:x: not a port from 1 to 65535"]);
         servers.book.add("a.org".parse().unwrap()).unwrap();
         assert!(servers.pump(), "the first pump rebuilds the table");
-        assert!(servers.edges().is_none());
+        assert!(servers.edges(TABLE_NAME).is_none());
         let edges = TableEdges {
             rows: vec![0.0, -0.1],
             cols: vec![0.0, 0.5],
         };
-        servers.keep_edges(&edges);
+        servers.keep_edges(TABLE_NAME, &edges);
 
         // The next run: the saved server and the edges, not the last run's
         // command line.
@@ -297,7 +305,7 @@ mod tests {
         let rows: Vec<String> = servers.rows(&view).into_iter().map(|r| r.address).collect();
         assert_eq!(rows, ["a.org:14041"]);
         assert_eq!(servers.rows(&view)[0].ping, -2);
-        assert_eq!(servers.edges(), Some(edges));
+        assert_eq!(servers.edges(TABLE_NAME), Some(edges));
         std::fs::remove_dir_all(paths.root()).unwrap();
     }
 }

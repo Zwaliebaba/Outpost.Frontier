@@ -64,6 +64,7 @@ use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost}
 use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
+use crate::intro::char_select::{self, CharacterRequest, CharacterRow, PageCharacterSelect};
 use crate::intro::char_select_single::{
     self, PAGE_FILE, PageCharacterSelectSingle, PageLogin, Roster, RosterRow, RowDetails,
     enter_load_game_page,
@@ -692,6 +693,14 @@ pub struct ClientCore<'a, C: Clock> {
     /// last one until the menu takes it.
     remote_wait: Option<RemoteWait>,
     remote_answer: Option<bool>,
+    /// The multiplayer character page (`G_PageCharacterSelect`), once made,
+    /// the version of the message of the day it shows, the answer of its
+    /// last request and whether a delete failed before the list was asked
+    /// for again.
+    character_page: Option<NodeId>,
+    motd_shown: u32,
+    character_answer: Option<(WaitKind, i32)>,
+    delete_failed: bool,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
@@ -851,6 +860,10 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 current_server: None,
                 remote_wait: None,
                 remote_answer: None,
+                character_page: None,
+                motd_shown: 0,
+                character_answer: None,
+                delete_failed: false,
                 account: None,
                 options_page: None,
                 server_count: 0,
@@ -1503,6 +1516,10 @@ impl<C: Clock> ClientCore<'_, C> {
     /// box, which the menu waits for with the answer, and ends the
     /// connection.
     fn finish_wait(&mut self, kind: WaitKind, result: i32) {
+        if matches!(kind, WaitKind::Characters | WaitKind::Delete) {
+            self.character_answer = Some((kind, result));
+            return;
+        }
         let Some(link) = self.link.as_ref() else {
             self.remote_answer = Some(false);
             return;
@@ -1516,7 +1533,7 @@ impl<C: Clock> ClientCore<'_, C> {
                 WaitKind::Connect => {
                     refusal_ids(link.dropped).or_else(|| login::connect_error_ids(result, dropped))
                 }
-                WaitKind::Login => login::login_error_ids(0, login.login_status, dropped),
+                _ => login::login_error_ids(0, login.login_status, dropped),
             };
             if link.dropped == Some(DisconnectReason::CertificateChanged) {
                 self.pending_error = Some(PendingError {
@@ -1543,7 +1560,7 @@ impl<C: Clock> ClientCore<'_, C> {
                 }
             }
             // `SaveLogin`.
-            WaitKind::Login => {
+            _ => {
                 if let Some(account) = self.account.as_ref() {
                     let name = account.borrow().server_signature(&target.signature);
                     let time = std::time::SystemTime::now()
@@ -1626,6 +1643,37 @@ impl<C: Clock> ClientCore<'_, C> {
     fn start_single_player(&mut self, nav: &mut MenuNav) -> bool {
         nav.flag_22d = false;
         self.restart_single()
+    }
+
+    /// `RequestCharacterInfo` in multiplayer.
+    fn ask_characters(&mut self, ui: &mut Ui) {
+        if let Some(link) = self.link.as_mut() {
+            login::send_request_characters(link);
+            self.begin_wait(ui, WaitKind::Characters);
+        }
+    }
+
+    /// The characters as the multiplayer page's table shows them.
+    fn character_rows(&self, ui: &Ui) -> Vec<CharacterRow> {
+        let records = self
+            .link
+            .as_ref()
+            .and_then(|l| l.receiver.login.characters.as_ref())
+            .map(|c| c.records.as_slice())
+            .unwrap_or_default();
+        self.roster(ui, 1)
+            .rows
+            .into_iter()
+            .zip(records)
+            .map(|(row, record)| CharacterRow {
+                id: record.character_id.clone(),
+                name: record.name.clone(),
+                rank: record.rank,
+                money: record.money.cast_signed(),
+                ship: row.details.ship_name.unwrap_or_default(),
+                system: row.details.location_name.unwrap_or_default(),
+            })
+            .collect()
     }
 
     /// The interface blocked and the wait for the server's answer begun.
@@ -1781,11 +1829,15 @@ impl<C: Clock> ClientCore<'_, C> {
     /// caller then runs with its frame. (Delete Game's is a request,
     /// [`ClientRequest::FinishDelete`].)
     fn serve_load_game_page(&mut self, ui: &mut Ui) -> bool {
-        let Some(page) = self.load_game_page else {
-            return false;
-        };
-        ui.widget_mut::<PageCharacterSelectSingle>(page)
-            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started))
+        let single = self
+            .load_game_page
+            .and_then(|page| ui.widget_mut::<PageCharacterSelectSingle>(page))
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started));
+        let multi = self
+            .character_page
+            .and_then(|page| ui.widget_mut::<PageCharacterSelect>(page))
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started));
+        single || multi
     }
 
     /// The windows' requests a step of the client's own queued (the base's
@@ -3423,6 +3475,72 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
     }
     fn take_answer(&mut self) -> Option<bool> {
         self.remote_answer.take()
+    }
+    fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let info = self.current_server.as_ref()?.1.info.clone();
+        let page = *self
+            .character_page
+            .get_or_insert_with(|| char_select::make_page(ui));
+        if let Some(p) = ui.widget_mut::<PageCharacterSelect>(page) {
+            p.layouts.clone_from(&self.servers);
+        }
+        if !char_select::enter_character_page(ui, page, info) {
+            return None;
+        }
+        self.motd_shown = 0;
+        self.character_answer = None;
+        self.delete_failed = false;
+        self.ask_characters(ui);
+        Some(page)
+    }
+    fn serve_characters(&mut self, ui: &mut Ui, page: NodeId) {
+        let motd = self
+            .link
+            .as_ref()
+            .map(|l| &l.receiver.login)
+            .filter(|l| l.motd_version != self.motd_shown);
+        let motd = motd.map(|l| (l.motd_version, String::from_utf16_lossy(&l.motd)));
+        let answer = self.character_answer.take();
+        let failed = std::mem::take(&mut self.delete_failed);
+        let rows = match answer {
+            Some((_, 1)) => Some(self.character_rows(ui)),
+            _ => None,
+        };
+        if let Some((WaitKind::Delete, result)) = answer
+            && result != 1
+            && result != 2
+        {
+            self.delete_failed = true;
+            self.ask_characters(ui);
+        }
+        let mut request = None;
+        ui.with_widget(page, (), |w, ui| {
+            let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelect>() else {
+                return;
+            };
+            if let Some((version, text)) = &motd {
+                self.motd_shown = *version;
+                p.set_motd(ui, text);
+            }
+            match answer {
+                Some((WaitKind::Delete, result @ (1 | 2))) => p.deleted(ui, result, rows),
+                Some((WaitKind::Characters, 2)) if failed => p.deleted(ui, 2, None),
+                Some((WaitKind::Characters, _)) if failed => p.deleted(ui, 0, rows),
+                Some((WaitKind::Characters, 1)) => p.set_characters(ui, rows.unwrap_or_default()),
+                _ => {}
+            }
+            request = p.request.take();
+        });
+        match request {
+            Some(CharacterRequest::Delete(id)) => {
+                if let Some(link) = self.link.as_mut() {
+                    login::send_destroy_character(link, &id);
+                    self.begin_wait(ui, WaitKind::Delete);
+                }
+            }
+            Some(CharacterRequest::Disconnect) => self.shutdown_server_connection(),
+            None => {}
+        }
     }
     fn account_valid(&self) -> bool {
         self.account.as_ref().is_some_and(|a| a.borrow().valid())

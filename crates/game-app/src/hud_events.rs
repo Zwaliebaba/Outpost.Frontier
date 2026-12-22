@@ -36,6 +36,7 @@ use neuron_client::ui::services::{HudRecord, ImeBox, MontageTile, SystemCursor, 
 use neuron_client::ui::tree::{NodeId, Ui};
 
 use crate::intro::account_select::PageAccountSelect;
+use crate::intro::char_select::PageCharacterSelect;
 use crate::intro::char_select_single::PageCharacterSelectSingle;
 use crate::intro::options::PageOptions;
 use crate::intro::server_select::PageServerSelect;
@@ -422,6 +423,9 @@ fn on_event(
                 .downcast_mut::<PageAccountSelect>()
                 .is_some_and(|p| p.on_event(ui, msg))
         });
+    }
+    if let Some(page) = ui.widget_mut::<PageCharacterSelect>(node) {
+        return page.on_event(msg);
     }
     if ui.widget::<PageServerSelect>(node).is_some() {
         return ui.with_widget(node, false, |w, ui| {

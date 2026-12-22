@@ -261,11 +261,7 @@ where
     if session.is_none() {
         return 0;
     }
-    link.receiver.login.character_info_arrived = false;
-    link.receiver.login.characters = None;
-    link.send(ToServer::Client(ClientMessage::RequestCharInfo(
-        RequestCharInfo {},
-    )));
+    send_request_characters(link);
     wait_for_server_response(link, session, |r| r.login.character_info_arrived, now)
 }
 
@@ -286,12 +282,32 @@ where
     if session.is_none() {
         return 0;
     }
+    send_destroy_character(link, id);
+    wait_for_server_response(link, session, |r| r.login.character_info_arrived, now)
+}
+
+/// `CLoginMgr::RequestCharacterInfo` up to its wait.
+pub fn send_request_characters<T>(link: &mut ClientLink<T>)
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    link.receiver.login.character_info_arrived = false;
+    link.receiver.login.characters = None;
+    link.send(ToServer::Client(ClientMessage::RequestCharInfo(
+        RequestCharInfo {},
+    )));
+}
+
+/// `CLoginMgr::DestroyCharacter` up to its wait.
+pub fn send_destroy_character<T>(link: &mut ClientLink<T>, id: &[u8])
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     link.receiver.login.character_info_arrived = false;
     link.receiver.login.characters = None;
     link.send(ToServer::Client(ClientMessage::DestroyChar(DestroyChar {
         character_id: id.to_vec(),
     })));
-    wait_for_server_response(link, session, |r| r.login.character_info_arrived, now)
 }
 
 /// `CLoginMgr::FindRestartCharacter`: the first listed character with

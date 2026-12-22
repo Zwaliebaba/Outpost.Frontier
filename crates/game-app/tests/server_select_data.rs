@@ -171,10 +171,10 @@ impl ServerList for List {
     fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
     }
-    fn edges(&self) -> Option<TableEdges> {
+    fn edges(&self, _: &str) -> Option<TableEdges> {
         self.edges.clone()
     }
-    fn keep_edges(&mut self, edges: &TableEdges) {
+    fn keep_edges(&mut self, _: &str, edges: &TableEdges) {
         self.edges = Some(edges.clone());
     }
 }

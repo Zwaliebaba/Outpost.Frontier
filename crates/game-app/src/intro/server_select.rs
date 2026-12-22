@@ -23,23 +23,24 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use neuron_client::text::layout::device::DeviceTrc;
 use neuron_client::text::rdl::{
-    Justify, RdlNode, RenderDisplayList, RichImage, TextAttributes, append_plain_text, load_ids,
+    Justify, RdlNode, RenderDisplayList, RichImage, TextAttributes, append_plain_text,
 };
-use neuron_client::ui::controls::fast_table::{TableEdges, UiFastTable};
-use neuron_client::ui::controls::rich_text_win::BaseRichTextWin;
+use neuron_client::ui::controls::fast_table::TableEdges;
 use neuron_client::ui::controls::scroll::UiScroll;
-use neuron_client::ui::controls::ui_rich_text::{UiRichTextWin, UiTextMsgButton};
+use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
 use neuron_client::ui::page::{MasterWin, PageDesc};
 use neuron_client::ui::pulse::HUD_CHROME_RGBA;
 use neuron_client::ui::tree::{
-    ACTIVE, ChildMessage, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget,
+    ACTIVE, ChildMessage, DrawHost, NodeId, Payload, Property, Ui, Widget,
 };
 use neuron_core::math::Vector;
 use neuron_core::net::pin::CertificateFingerprint;
 use neuron_core::num::trunc_to_i32;
 
+use super::page_util::{
+    count, hide, ids_list, load_images, set_content, set_interactive, show, table, text, window,
+};
 use super::server_filter_dialog::{self, FilterChoice, ServerFilterDialog};
 use super::type_select::{PACKED_VERSION, create_version_label};
 use crate::address_book::{Column, Entry, EntryId, State};
@@ -251,11 +252,11 @@ pub trait ServerList {
         None
     }
     /// `FUiFastTableEdges::LoadFromRegistry`: the table's saved edges.
-    fn edges(&self) -> Option<TableEdges> {
+    fn edges(&self, _table: &str) -> Option<TableEdges> {
         None
     }
     /// `PageServerSelect::SaveEdges`.
-    fn keep_edges(&mut self, _edges: &TableEdges) {}
+    fn keep_edges(&mut self, _table: &str, _edges: &TableEdges) {}
 }
 
 /// The page's widgets, as `Create` finds them.
@@ -323,71 +324,6 @@ pub struct PageServerSelect {
     first_visible: usize,
     /// The filter box, while it is up.
     dialog: Option<NodeId>,
-}
-
-fn hide(ui: &mut Ui, id: NodeId) {
-    if let Some(n) = ui.node_mut(id) {
-        n.flags &= !(ACTIVE | VISIBLE);
-    }
-}
-
-fn show(ui: &mut Ui, id: NodeId) {
-    if let Some(n) = ui.node_mut(id) {
-        n.flags |= ACTIVE | VISIBLE;
-    }
-}
-
-/// `f` on the rich-text window under a page widget.
-fn window(ui: &mut Ui, id: NodeId, f: impl FnOnce(&mut BaseRichTextWin)) {
-    if let Some(b) = ui.widget_mut::<UiTextMsgButton>(id) {
-        f(&mut b.win.base);
-    } else if let Some(t) = ui.widget_mut::<UiFastTable>(id) {
-        f(&mut t.base);
-    } else if let Some(w) = ui.widget_mut::<UiRichTextWin>(id) {
-        f(&mut w.win.base);
-    }
-}
-
-fn set_interactive(ui: &mut Ui, id: NodeId, on: bool) {
-    if let Some(b) = ui.widget_mut::<UiTextMsgButton>(id) {
-        b.interactive = on;
-    }
-}
-
-fn table<R>(ui: &mut Ui, id: NodeId, f: impl FnOnce(&mut UiFastTable) -> R) -> Option<R> {
-    ui.widget_mut::<UiFastTable>(id).map(f)
-}
-
-/// The window's content replaced by `nodes`.
-fn set_content(ui: &mut Ui, id: NodeId, nodes: &[RdlNode]) {
-    if let Some(w) = ui.widget_mut::<UiRichTextWin>(id) {
-        w.win.clear_content();
-        for node in nodes {
-            w.win.append_node(node);
-        }
-    }
-}
-
-/// `LoadIds`, and `LoadIdsCut` when `cut`.
-fn ids_list(ui: &Ui, ids: u32, cut: bool) -> Rc<RenderDisplayList> {
-    let mut list = RenderDisplayList::new();
-    if let Some(c) = ui.catalogs.as_deref()
-        && load_ids(&mut list, c, ids)
-        && cut
-    {
-        list.remove_last_paragraph();
-    }
-    Rc::new(list)
-}
-
-fn text(text: &str) -> RdlNode {
-    RdlNode::Text(text.encode_utf16().collect())
-}
-
-fn count(n: usize) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let n = n as f32;
-    n
 }
 
 impl PageServerSelect {
@@ -920,18 +856,7 @@ impl PageServerSelect {
 
     /// The images and the texts `Create` loads.
     fn load(&mut self, ui: &mut Ui) {
-        self.images = Vec::new();
-        if let Some(fonts) = ui.fonts.take() {
-            let services = &mut ui.services;
-            self.images = IMAGES
-                .iter()
-                .map(|name| {
-                    let mut read = |path: &[u8]| services.data_file(path);
-                    Rc::new(DeviceTrc::create_image(&fonts.rich, name, &mut read))
-                })
-                .collect();
-            ui.fonts = Some(fonts);
-        }
+        self.images = load_images(ui, &IMAGES);
         self.texts = Texts {
             headers: HEADER_IDS.map(|ids| ids_list(ui, ids, false)),
             yes: ids_list(ui, 0x727, false),
@@ -945,7 +870,10 @@ impl PageServerSelect {
 
     /// The table's look, its tips, its edges and its header.
     fn set_up_table(&mut self, ui: &mut Ui, w: &Widgets) {
-        let saved = self.list.as_ref().and_then(|l| l.borrow().edges());
+        let saved = self
+            .list
+            .as_ref()
+            .and_then(|l| l.borrow().edges(TABLE_NAME));
         table(ui, w.table, |t| {
             t.set_tip_mode(w.table, 3);
             for (column, ids) in (0u32..).zip(HEADER_TIP_IDS) {
@@ -1094,7 +1022,7 @@ impl Widget for PageServerSelect {
         if let Some(w) = self.widgets.take() {
             let edges = table(ui, w.table, |t| t.edges());
             if let (Some(edges), Some(list)) = (edges, &self.list) {
-                list.borrow_mut().keep_edges(&edges);
+                list.borrow_mut().keep_edges(TABLE_NAME, &edges);
             }
         }
         self.master.destroy(ui, id);
