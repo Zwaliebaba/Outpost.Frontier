@@ -89,7 +89,9 @@ fn a_voice_s_idle_script_loops_on_the_body() {
     });
     portraits
         .character_info
-        .load(&data.costumes.animation_names, &mut engine);
+        .load(&data.costumes.animation_names, &mut |file| {
+            engine.load_animations(file).ok()
+        });
     let scripts = [
         b"SC_MLBODY_CHRB_IDLE_SMALL_000LV_XA_07".to_vec(),
         b"SC_MLHEAD_MOTION_WALLA_CASL_000LV_XA_%".to_vec(),
@@ -204,7 +206,9 @@ fn the_talking_heads_leave_nothing_behind_when_the_hud_goes() {
     let mut portraits = PortraitBodies::default();
     portraits
         .character_info
-        .load(&data.costumes.animation_names, &mut engine);
+        .load(&data.costumes.animation_names, &mut |file| {
+            engine.load_animations(file).ok()
+        });
     let before = instances(&engine);
     for flight in 1..=3 {
         let made = make_portrait_body(&mut engine, &data, &costume).expect("the body");
