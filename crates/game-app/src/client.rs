@@ -482,6 +482,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// The location controller's host's own parts (the rooms' scene-script
     /// module, the reads' reports, `rand`).
     pub location_parts: crate::base::location_host::LocationParts,
+    /// The comm's talking heads (`G_EngineCharacterCache`) and their
+    /// animations.
+    pub portraits: crate::hud::comm::PortraitBodies,
     /// The scene scripts' particle systems on the engine.
     pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
@@ -755,6 +758,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 services,
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
+                portraits: crate::hud::comm::PortraitBodies::default(),
                 script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
@@ -4050,7 +4054,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let frame = core.frame;
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         let game = world.map(game_sim::object::World::data);
-        let mut portraits = std::mem::take(&mut receiver.player.comm.portraits);
+        let portraits = &mut core.portraits;
         interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
@@ -4103,7 +4107,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     dispatches: Vec::new(),
                     instances: instances.as_deref_mut().map(|i| i as _),
                     game,
-                    portraits: &mut portraits,
+                    portraits: &mut *portraits,
                 };
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
@@ -4132,7 +4136,6 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
             }
         });
-        receiver.player.comm.portraits = portraits;
         if let Some(run) = core.oracle.as_mut() {
             let lb = &core.cinema.letterbox;
             for r in &dispatches {
@@ -6068,6 +6071,15 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             crate::hud::shutdown(ui, &mut hud, &cx.core.events);
         }
+        // `~HUD_Receiver`'s `G_EngineCharacterCache.DeleteAll`: the talking
+        // heads' bodies go with the HUD.
+        let portraits = &mut cx.core.portraits;
+        cx.interface
+            .with_ui_sound_and_instances(&mut |_, _, engine| {
+                if let Some(engine) = engine {
+                    portraits.delete_all(engine);
+                }
+            });
         self.hud_target = None;
         cx.core.services.borrow_mut().player_ship = false;
         // `StopAllClientSounds` (line 1312): every sound stopped.
