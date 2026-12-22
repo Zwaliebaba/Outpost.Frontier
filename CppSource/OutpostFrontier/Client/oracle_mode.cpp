@@ -2485,11 +2485,64 @@ namespace
     }
 }
 
+namespace
+{
+    // TEMP (particle draw drift): the emissions of the first 700 frames, and the generator each
+    // frame its counter changed.
+    void __cdecl OracleParticleEmit(FParticleFxOracleEmit const* E)
+    {
+        if (G.Frame > 700u)
+            return;
+        FOracleJson J;
+        Head(J, "pfxemit");
+        J.Uint("c", E->Counter);
+        J.Int("count", E->EmitCount);
+        J.Int("now", E->EmitNow);
+        J.Int("live", E->Live);
+        J.Float("age", E->Age);
+        J.Float("lod", E->LodInput);
+        J.Float("freq", E->Frequency);
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    void OracleParticleRand()
+    {
+        static FParticleFxOracleGetRand Get = nullptr;
+        static unsigned Last = 0;
+        if (Get == nullptr)
+        {
+            HMODULE const Module = GetModuleHandleA("particlefx.dll");
+            if (Module == nullptr)
+                return;
+            Get = reinterpret_cast<FParticleFxOracleGetRand>(
+                GetProcAddress(Module, "ParticleFxOracleGetRand"));
+            FParticleFxOracleSetEmitHook const Set = reinterpret_cast<FParticleFxOracleSetEmitHook>(
+                GetProcAddress(Module, "ParticleFxOracleSetEmitHook"));
+            if (Set != nullptr)
+                Set(&OracleParticleEmit);
+            if (Get == nullptr)
+                return;
+        }
+        unsigned Counter = 0;
+        unsigned State = 0;
+        Get(&Counter, &State);
+        if (Counter == Last || G.Frame > 3000u)
+            return;
+        Last = Counter;
+        FOracleJson J;
+        Head(J, "pfxrand");
+        J.Uint("c", Counter);
+        J.Uint("s", State);
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+}
+
 void OracleFrameTick()
 {
     if (!G.bActive)
         return;
     G.Frame += 1;
+    OracleParticleRand(); // TEMP
     OracleServerClock(); // the clock the previous frames' ElapseTime calls left
     OracleMissionTrace(); // the live mission trace, once Content.dll is there
     OracleCruise();      // the player's cruise as the previous frames left it

@@ -15,6 +15,29 @@ pub struct ParticleRand {
     pub counter: u32,
 }
 
+/// TEMP (particle draw drift): the client's frame.
+pub static TRACE_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// TEMP: the generator's counter and register after its last draw.
+static TRACE_RAND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// TEMP: a frame begins: the generator as the frames before left it, when
+/// its counter changed.
+pub fn trace_frame(frame: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    TRACE_FRAME.store(frame, Relaxed);
+    let now = TRACE_RAND.load(Relaxed);
+    if now >> 32 == LAST.load(Relaxed) >> 32 || frame > 3000 {
+        return;
+    }
+    LAST.store(now, Relaxed);
+    println!(
+        "pt10-obj {{\"frame\":{frame},\"rec\":\"pfxrand\",\"c\":{},\"s\":{}}}",
+        now >> 32,
+        now & 0xffff_ffff
+    );
+}
+
 impl ParticleRand {
     /// A generator with the given register and counter.
     #[must_use]
@@ -32,6 +55,10 @@ impl ParticleRand {
         self.counter = self.counter.wrapping_add(1);
         let next = bit.wrapping_add(mixed.wrapping_mul(2));
         self.state = next;
+        TRACE_RAND.store(
+            (u64::from(self.counter) << 32) | u64::from(next),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let byte = (next & 0xFF) ^ ((next >> 8) & 0xFF);
         f64::from(byte) * f64::from(SCALE)
     }

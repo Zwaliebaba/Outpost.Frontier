@@ -226,6 +226,17 @@ impl ParticleFx {
         if room < f64::from(emit_now_f) {
             emit_now = trunc_to_i32(room);
         }
+        // TEMP (particle draw drift).
+        let frame = super::rand::TRACE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+        if frame <= 700 {
+            println!(
+                "pt10-obj {{\"frame\":{frame},\"rec\":\"pfxemit\",\"c\":{},\"count\":{emit_count},\"now\":{emit_now},\"live\":{live},\"age\":\"{:08x}\",\"lod\":\"{:08x}\",\"freq\":\"{:08x}\"}}",
+                self.rand.counter,
+                age.to_bits(),
+                lod_input.to_bits(),
+                frequency.to_bits(),
+            );
+        }
         self.appearance_begin_fields(appearance);
         if emit_now > 0 {
             loop {

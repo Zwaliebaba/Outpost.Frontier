@@ -25,3 +25,20 @@ typedef void(__cdecl* FParticleFxOracleDrawHook)(FParticleFxOracleDraw const* Dr
 typedef void(__cdecl* FParticleFxOracleSetDrawHook)(FParticleFxOracleDrawHook Hook);
 
 #define PARTICLEFX_ORACLE_SET_DRAW_HOOK "ParticleFxOracleSetDrawHook"
+
+// TEMP (particle draw drift): one emission of UpdateEmitter before its draws, with the generator's
+// counter and register, and the generator read on its own.
+struct FParticleFxOracleEmit
+{
+    unsigned Counter;
+    unsigned State;
+    int EmitCount;
+    int EmitNow;
+    int Live;
+    float Age;
+    float LodInput;
+    float Frequency;
+};
+typedef void(__cdecl* FParticleFxOracleEmitHook)(FParticleFxOracleEmit const* Emit);
+typedef void(__cdecl* FParticleFxOracleSetEmitHook)(FParticleFxOracleEmitHook Hook);
+typedef void(__cdecl* FParticleFxOracleGetRand)(unsigned* Counter, unsigned* State);

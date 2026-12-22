@@ -3555,6 +3555,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             // `rand.jsonl`: the earlier frames' draws, then the new frame's.
             run.take_draws();
             neuron_core::rng::set_draw_frame(core.frame);
+            neuron_client::render::particles::rand::trace_frame(core.frame); // TEMP
         }
         let (pending_state, keymap, events, fire) = (
             &mut core.pending_state,

@@ -159,6 +159,7 @@ namespace ParticleFxImpl
     // Oracle instrumentation (P0.5, PT47): the client's draw hook, null outside oracle mode
     // (oracle_particlefx.h).
     extern FParticleFxOracleDrawHook G_OracleDrawHook;
+    extern FParticleFxOracleEmitHook G_OracleEmitHook; // TEMP
     extern INeuronComponent* G_TextureLibrary;  
     extern INeuronComponent* G_RpVertexBuffer;  
     extern INeuronComponent* G_RpIndexBuffer;   

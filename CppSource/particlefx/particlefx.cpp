@@ -20,6 +20,17 @@ extern "C" __declspec(dllexport) void __cdecl ParticleFxOracleSetDrawHook(FParti
     ParticleFxImpl::G_OracleDrawHook = Hook;
 }
 
+// TEMP (particle draw drift).
+extern "C" __declspec(dllexport) void __cdecl ParticleFxOracleSetEmitHook(FParticleFxOracleEmitHook Hook)
+{
+    ParticleFxImpl::G_OracleEmitHook = Hook;
+}
+extern "C" __declspec(dllexport) void __cdecl ParticleFxOracleGetRand(unsigned* Counter, unsigned* State)
+{
+    *Counter = static_cast<unsigned>(ParticleFxImpl::G_ParticleFxRandCounter);
+    *State = static_cast<unsigned>(ParticleFxImpl::G_ParticleFxRandState);
+}
+
 // CPU selection precedes ordered factory/INI/pool startup.
 
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID /*Reserved*/)

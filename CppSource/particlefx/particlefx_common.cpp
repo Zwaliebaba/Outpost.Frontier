@@ -328,6 +328,7 @@ namespace ParticleFxImpl
     INeuronComponent* G_PipelineOuter = nullptr;   // desc+8
     IRenderPipeline* G_RenderPipeline = nullptr;  
     FParticleFxOracleDrawHook G_OracleDrawHook = nullptr;
+    FParticleFxOracleEmitHook G_OracleEmitHook = nullptr; // TEMP
     INeuronComponent* G_TextureLibrary = nullptr;  
     INeuronComponent* G_RpVertexBuffer = nullptr;  
     INeuronComponent* G_RpIndexBuffer = nullptr;   

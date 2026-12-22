@@ -489,6 +489,20 @@ namespace ParticleFxImpl
         if (Room < EmitNowF)
             EmitNow = static_cast<long>(Room);
 
+        if (G_OracleEmitHook != nullptr) // TEMP
+        {
+            FParticleFxOracleEmit E;
+            E.Counter = static_cast<unsigned>(G_ParticleFxRandCounter);
+            E.State = static_cast<unsigned>(G_ParticleFxRandState);
+            E.EmitCount = static_cast<int>(EmitCount);
+            E.EmitNow = static_cast<int>(EmitNow);
+            E.Live = static_cast<int>(LiveCount);
+            E.Age = Age_;
+            E.LodInput = LodInput_;
+            E.Frequency = Frequency;
+            G_OracleEmitHook(&E);
+        }
+
         // outer +0xB4, N x node slot 20, outer +0xC0.
         Appearance->Pad45();
         if (EmitNow > 0)
