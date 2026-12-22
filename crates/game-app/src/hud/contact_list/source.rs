@@ -163,6 +163,11 @@ impl WorldContacts {
             Some(c)
         };
         for (key, o) in objects.iter() {
+            // `ClientObjDb_FindObject(id, 0)` never answers with a field's
+            // rock (bucket 8), and no page lists one.
+            if o.kind == ClientObjectKind::Asteroid {
+                continue;
+            }
             if let Some(c) = read(world, key) {
                 match o.kind {
                     ClientObjectKind::Ship => out.ships.push(c.clone()),

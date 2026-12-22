@@ -635,12 +635,13 @@ impl World {
         }
     }
 
-    /// After a physics step: each lane its controller stopped in the step
-    /// (`stop(0)`) finishes: the controller unregistered, the collisions
-    /// back on, the first engine activated when it is not
-    /// (`set_throttle(1)`'s activation), and the traveller's
-    /// `stop_tradelane` (D731).
-    pub(crate) fn finish_lanes(&mut self, system: u32) {
+    /// `LaneAction::stop(0)` for each lane its controller stopped in the
+    /// physics step: the controller unregistered, the collisions back on,
+    /// the traveller's `stop_tradelane` and `set_throttle(1)`, which
+    /// activates an inactive engine (D731). At a pause of the step the
+    /// throttle waits until the server has served the stop
+    /// ([`World::throttle_after_lanes`]).
+    pub(crate) fn finish_lanes(&mut self, system: u32, paused: bool) {
         for h in self.list(system, TickList::Ships) {
             let stopped = self.lane_mut(h).is_some_and(|l| {
                 let s = l.stopped_in_step;
@@ -653,6 +654,18 @@ impl World {
             self.unregister(h, ControllerRef::Lane);
             self.set_collisions(h, true);
             self.traveller_stop_tradelane(h, true);
+            if paused {
+                self.lanes_stopped.push(h);
+            } else {
+                let _ = self.command(h, Command::SetThrottle(1.0));
+            }
+        }
+    }
+
+    /// The `set_throttle(1)` of the lanes that paused the step, as it goes
+    /// on.
+    pub(crate) fn throttle_after_lanes(&mut self) {
+        for h in std::mem::take(&mut self.lanes_stopped) {
             let _ = self.command(h, Command::SetThrottle(1.0));
         }
     }
@@ -714,7 +727,7 @@ fn project_onto_segment(a: &LaneRing, b: &LaneRing, at: Vector) -> (f32, Transfo
 
 /// `LaneAction::stop(0)` inside the physics step: the state goes to 0, the
 /// control exclusion is lifted and the throttle set to 1 at once; the
-/// rest waits for the step's end ([`World::finish_lanes`], D731).
+/// rest waits for the step's pause or end ([`World::finish_lanes`], D731).
 fn stop_in_step(lane: &mut Lane, exclusion: &mut Option<&mut u32>, throttle: &mut f32) {
     if lane.exit_state == 0 {
         return;
@@ -754,6 +767,7 @@ pub(crate) fn lane_controller(obj: &mut Object, dt: f32, context: &mut Controlle
     }
     if l.exit_state == 5 {
         stop_in_step(l, &mut exclusion, &mut ship.flight.throttle);
+        context.pause_step();
         return;
     }
     l.elapsed = r(e(l.elapsed) + e(dt));
@@ -781,6 +795,7 @@ pub(crate) fn lane_controller(obj: &mut Object, dt: f32, context: &mut Controlle
             l.ramp = l.ramp_target;
             l.exit_state = 5;
             stop_in_step(l, &mut exclusion, &mut ship.flight.throttle);
+            context.pause_step();
             return;
         }
     } else {
@@ -911,6 +926,7 @@ mod client_slot_tests {
     use std::sync::Arc;
 
     use neuron_core::math::{Matrix, Vector};
+    use neuron_core::physics::StepMode;
 
     use crate::data::archetype::eq_obj::{Ship, Solar};
     use crate::data::config::GameData;
@@ -937,6 +953,11 @@ mod client_slot_tests {
         data.archetypes.solars.insert(0x4321, ring);
         let config = WorldConfig {
             single_player,
+            step_mode: if single_player {
+                StepMode::SinglePlayer
+            } else {
+                StepMode::Multiplayer
+            },
             ..WorldConfig::default()
         };
         let mut world = World::new(Arc::new(data), config);
@@ -1052,6 +1073,65 @@ mod client_slot_tests {
                 ] if *g == npc && *s == player
             ),
             "{rest:?}"
+        );
+    }
+
+    /// D731: in single player a lane that ends in the physics step pauses
+    /// it, so that the ship's steering, whose controller comes later in the
+    /// PSI, turns the ship by the axes the server's orders set in the
+    /// pause, and `set_throttle(1)` comes after them. A multiplayer step
+    /// does not pause; its lane ends after it.
+    #[test]
+    fn a_lane_that_ends_in_the_step_pauses_it_for_the_servers_orders() {
+        use crate::object::Command;
+        use crate::object::world::ServerRequest;
+
+        const DT: f32 = 1.0 / 30.0;
+        // The turn after the step in which the lane ended (`Some`: the axes
+        // set in its pause) and the throttle then.
+        let turn = |single_player: bool, orders: Option<Vector>| {
+            let (mut world, ship, [a, b]) = lane_world(single_player, 0);
+            assert_eq!(world.ai_go_tradelane(ship, Some(a), Some(b), false, 1.0), 0);
+            let _ = world.take_server_requests();
+            let steer = Vector::new(0.0, 1.0, 0.0);
+            assert!(!world.begin_physics(SYSTEM, DT), "the lane goes on");
+            let _ = world.command(ship, Command::SetAxisThrottle(steer));
+            world.lane_mut(ship).expect("the lane").exit_state = 5;
+            let paused = world.begin_physics(SYSTEM, DT);
+            assert_eq!(paused, single_player);
+            let stops = world.take_ai_lane_stops();
+            assert!(
+                matches!(stops.as_slice(), [ServerRequest::StopTradeLane { ship: s, .. }] if *s == ship),
+                "{stops:?}"
+            );
+            if paused {
+                if let Some(axes) = orders {
+                    let _ = world.command(ship, Command::SetAxisThrottle(axes));
+                    let _ = world.command(ship, Command::SetThrottle(0.25));
+                }
+                assert!(!world.resume_physics(SYSTEM));
+            }
+            assert!(!world.begin_physics(SYSTEM, DT), "it ended once");
+            assert!(world.take_ai_lane_stops().is_empty());
+            let (system, body) = world.body(ship).expect("the body");
+            let turn = world
+                .physics
+                .world(system)
+                .expect("the system")
+                .angular_velocity_os(body);
+            let throttle = world.ship_data(ship).expect("the ship").flight.throttle;
+            (turn, throttle)
+        };
+        let (kept, _) = turn(true, None);
+        let (cleared, throttle) = turn(true, Some(Vector::ZERO));
+        assert_eq!(throttle, 1.0, "the lane's throttle is the last word");
+        assert!(kept.y.abs() > 0.0, "{kept:?}");
+        // One step of steering less.
+        let (served_after, _) = turn(false, None);
+        assert_eq!(served_after, kept, "a step without orders is the same");
+        assert!(
+            cleared.y.abs() < kept.y.abs(),
+            "cleared {cleared:?}, kept {kept:?}"
         );
     }
 }
