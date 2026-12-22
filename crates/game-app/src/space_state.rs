@@ -2152,6 +2152,8 @@ pub struct SpaceApp {
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
     pub flashes: crate::camera_particles::CameraFlashes,
+    /// The ships' burns in an atmosphere.
+    pub atmosphere: crate::atmosphere::AtmosphereBurns,
     /// The trade lanes' companions (D1726).
     pub lane_effects: crate::lane_effects::LaneEffects,
     /// What they read.
@@ -2353,6 +2355,7 @@ impl SpaceApp {
             equip_fx: crate::equip_fx::EquipFx::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
+            atmosphere: crate::atmosphere::AtmosphereBurns::default(),
             lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -2859,6 +2862,8 @@ where
                 }
             });
         }
+        // The ships in an atmosphere (`FClientShipGameobj::update`).
+        atmosphere_burns(app, link, world, &mut weapons);
         // The objects' fuses burn (`FClientEquippedObj::update`'s last
         // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
         // collisions, whose hit effects come after them (D2031).
@@ -2902,6 +2907,12 @@ where
         note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(m);
+        }
+        let receiver = &mut link.receiver;
+        let own = receiver.objects.find(receiver.player.character_id, 1);
+        if let Some(own) = own.and_then(|(_, o)| o.handle) {
+            let reports = world.take_ship_reports(own);
+            ship_report_lines(&reports, &mut receiver.player.nn_voice_requests);
         }
         update_jumps(app, link, world, dt);
         update_lands(&mut link.receiver, world, dt);
@@ -3117,6 +3128,42 @@ fn run_lane_effects<T>(
         camera,
     };
     app.lane_effects.play(requests, &mut cx);
+}
+
+/// The ships' burns in an atmosphere, and the player's ship's lines.
+fn atmosphere_burns<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+) {
+    let data = app.weapon_data.clone();
+    let receiver = &mut link.receiver;
+    let player = receiver.objects.find(receiver.player.character_id, 1);
+    let player = player.and_then(|(_, o)| o.handle);
+    let mut cx = crate::atmosphere::BurnCx {
+        world,
+        objects: &receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+    };
+    let voices = &mut receiver.player.nn_voice_requests;
+    app.atmosphere.update(player, voices, &mut cx);
+}
+
+/// `FClientShipGameobj::slot_6c`: the lines of the player's ship's reports.
+fn ship_report_lines(reports: &[i64], voices: &mut Vec<(u32, bool)>) {
+    for report in reports {
+        let line: &[u8] = match report {
+            0 => b"nnv_dock_too_far",
+            1 => b"nnvoice_trade_lane_disrupted",
+            5 => b"nnv_formation_lost",
+            _ => continue,
+        };
+        voices.push((neuron_core::id::create_id(line), false));
+    }
 }
 
 fn run_fuses<T>(
@@ -4254,6 +4301,20 @@ mod tests {
     use neuron_core::net::transport::loopback;
 
     use crate::receiver::ClientReceiver;
+
+    /// `FClientShipGameobj::slot_6c` speaks of three reports only.
+    #[test]
+    fn the_ships_reports_have_their_lines() {
+        let mut voices = Vec::new();
+        ship_report_lines(&[0, 1, 2, 5, -1], &mut voices);
+        let lines: [&[u8]; 3] = [
+            b"nnv_dock_too_far",
+            b"nnvoice_trade_lane_disrupted",
+            b"nnv_formation_lost",
+        ];
+        let expected = lines.map(|l| (neuron_core::id::create_id(l), false));
+        assert_eq!(voices, expected);
+    }
 
     /// The views the player's death closes: the rear view goes back to the
     /// turret view's camera when that view is up, and the turret view
