@@ -165,6 +165,13 @@ fn a_bullet_reports_its_hit_and_ends() {
     };
     assert!(!b.projectile.is_alive());
     assert_eq!(b.velocity, Vector::ZERO);
+    // It ends where it struck (`PhysicalSystem::GenerateCollisions` writes
+    // the hit point into its `WorldPosition`), and so does its instance,
+    // where its trail stays: not where its last move had put it.
+    let engine = &world.get(bullet).expect("the bullet").engine;
+    assert_eq!(engine.position.to_words(), hit.hit_position);
+    let at = world.scene().instance_transform(engine.instance);
+    assert_eq!(at.translation, engine.position);
     assert!(
         run(&mut world, system, 5).is_empty(),
         "a dead bullet reports nothing"
