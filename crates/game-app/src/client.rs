@@ -4975,6 +4975,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
 /// value). Run at the space entry and after the options screen moved one
 /// (`SetPerfOptionValue`'s applies).
 fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options::PerfOptions) {
+    // The first-person camera reads `cockpit`'s applied value each frame.
+    app.cockpit_option = cockpit_option(perf);
     if let Some(value) = perf.applied(b"level_of_detail")
         && value >= 0.0
     {
@@ -5004,6 +5006,11 @@ fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options:
     {
         app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
     }
+}
+
+/// `FindPerfOption("cockpit")->Applied`: -1 until applied.
+fn cockpit_option(perf: &crate::perf_options::PerfOptions) -> f32 {
+    perf.applied(b"cockpit").unwrap_or(-1.0)
 }
 
 /// `IntroFocus` (client state 6): the intro menu and its state machine.
@@ -5533,11 +5540,6 @@ impl<C: Clock> ClientCore<'_, C> {
         }
         self.weapon_data.clone().unwrap_or_default()
     }
-
-    /// `FindPerfOption("cockpit")->Applied`: -1 until applied.
-    fn cockpit_option(&self) -> f32 {
-        self.preferences.perf.applied(b"cockpit").unwrap_or(-1.0)
-    }
 }
 
 /// `GraphLibraryLoad` of the client INI's `[Data] igraph` file (a path of
@@ -5829,7 +5831,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             link.receiver.lanes.set_companions(&app.weapon_data.cli);
         }
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
-        app.cockpit_option = cx.core.cockpit_option();
         app.scene.graphs = graph_library(&mut cx.core);
         app.scene.lods = arch_lods(&mut cx.core);
         apply_space_perf(&mut app, &cx.core.preferences.perf);
@@ -5840,6 +5841,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The cockpit's load (`InitPlayerCockpitSlice`): the cockpit file
         // to the cockpit cameras, the HUD, then `ResetMouseFlightState`.
         load_cockpit(&mut app, &mut cx.core);
+        // `FirstPersonCameraLoad`'s mesh, kept for the first-person view.
+        cx.interface.with_scene(&mut |models| {
+            app.scene.cockpit.load(
+                models,
+                app.cockpit.mesh.as_deref(),
+                &app.cockpit.material_library,
+            );
+        });
         if let Some(ui) = cx.interface.ui() {
             self.hud = Some(load_hud(ui, &mut cx.core));
             app.flight.reset_mouse_flight();

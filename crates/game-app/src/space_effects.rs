@@ -141,6 +141,9 @@ pub struct SpaceEffects {
     pub game_lights: crate::game_light::GameLights,
     /// The light animations (`fx\lightanim.ini`).
     pub light_anims: Option<std::rc::Rc<crate::game_light::LightAnimDb>>,
+    /// The first-person view's draw this frame, with an object watched;
+    /// `None` from every other camera.
+    pub first_person: Option<crate::cockpit_pass::FirstPersonDraw>,
 }
 
 /// One sun of the frame: where its solar is and what its draw reads
@@ -494,6 +497,7 @@ impl Default for SpaceEffects {
             player: None,
             game_lights: crate::game_light::GameLights::default(),
             light_anims: None,
+            first_person: None,
         }
     }
 }
@@ -1039,33 +1043,57 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
             }
             self.effects.field_frame = frame;
             self.effects.draw_lights(scene, self.objects, self.view);
+            // The first-person view's own draw runs the suns' effects in
+            // the tunnel too.
+            if self.effects.first_person.is_some() {
+                self.effects.draw_after_scene(scene, self.view);
+            }
             return;
         }
         self.effects.sweep_object_lists();
         self.effects.draw_frame(scene, &host);
         self.effects.field_frame = frame;
         self.effects.draw_lights(scene, self.objects, self.view);
-        self.effects.draw_suns(scene, self.view);
+        self.effects.draw_after_scene(scene, self.view);
     }
 }
 
 impl SpaceEffects {
-    /// `GameCamera::ScaleEnvironmentEffects`' first half
-    /// (`SpaceEnvFxBeginCockpitPass`): with the options 0x25, 0x24 and
+    /// What a camera draws over the scene. `GameCamera`'s
+    /// `ScaleEnvironmentEffects`: the suns' effects, then their flares. The
+    /// first-person camera's is empty; its scene draw
+    /// (`FirstPersonCameraSceneDraw`) clears the depth buffer, with the
+    /// `cockpit` option on or the HUD's, then draws the suns' effects, the
+    /// cockpit mesh and the flares over it.
+    fn draw_after_scene<B: Backend + 'static>(
+        &mut self,
+        scene: &mut SceneDraw<'_, B>,
+        view: &dyn ObjectView,
+    ) {
+        let first_person = self.first_person.take();
+        let cockpit = first_person.as_ref().and_then(|f| f.cockpit.as_ref());
+        if first_person.is_some() && (cockpit.is_some() || scene.game_option(OPT_HUD) != 0) {
+            scene.clear_depth();
+        }
+        self.draw_suns(scene, view);
+        if let Some(cockpit) = cockpit {
+            scene.cockpit_pass(cockpit);
+        }
+        self.draw_sun_flares(scene);
+        self.first_person = first_person;
+    }
+
+    /// `SpaceEnvFxBeginCockpitPass`: with the options 0x25, 0x24 and
     /// 0x28 on, every sun's `Draw`, or fully inside a field its zone
     /// occlusion set to 1; each `Draw` returns at once without a positive
-    /// sun-effect quality; then (`SpaceEnvFxEndCockpitPass`) every sun's
-    /// `DrawFlare`. The batches go through the engine's screen pass.
+    /// sun-effect quality. The batches go through the engine's screen pass.
     pub fn draw_suns<B: Backend + 'static>(
         &mut self,
         scene: &mut SceneDraw<'_, B>,
         view: &dyn ObjectView,
     ) {
-        use crate::sun_effect::{OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS, SunWorld};
-        if scene.game_option(OPT_EFFECTS_GROUP) == 0
-            || scene.game_option(OPT_SUN) == 0
-            || scene.game_option(OPT_SUN_EFFECTS) == 0
-        {
+        use crate::sun_effect::SunWorld;
+        if !sun_effects_on(scene) {
             return;
         }
         let inputs = self.sun_inputs;
@@ -1094,7 +1122,15 @@ impl SpaceEffects {
             batches.extend(effect.draw(scene.camera(), &mut world));
         }
         scene.draw_screen_batches(&batches);
-        // `SpaceEnvFxEndCockpitPass`: every sun's `DrawFlare(cam, 1)`.
+    }
+
+    /// `SpaceEnvFxEndCockpitPass`: with the same options, every sun's
+    /// `DrawFlare(cam, 1)`.
+    pub fn draw_sun_flares<B: Backend + 'static>(&mut self, scene: &mut SceneDraw<'_, B>) {
+        if !sun_effects_on(scene) {
+            return;
+        }
+        let inputs = self.sun_inputs;
         let viewport = scene.camera().viewport();
         let flares: Vec<_> = self
             .sun_frame
@@ -1106,6 +1142,17 @@ impl SpaceEffects {
             .collect();
         scene.draw_screen_batches(&flares);
     }
+}
+
+/// `kGameOptHud`.
+const OPT_HUD: u32 = 0xa;
+
+/// The options 0x25, 0x24 and 0x28 the suns' effects need.
+fn sun_effects_on<B: Backend + 'static>(scene: &SceneDraw<'_, B>) -> bool {
+    use crate::sun_effect::{OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS};
+    [OPT_EFFECTS_GROUP, OPT_SUN, OPT_SUN_EFFECTS]
+        .iter()
+        .all(|&o| scene.game_option(o) != 0)
 }
 
 /// The effect types the jump arm draws, in order
