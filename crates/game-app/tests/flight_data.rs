@@ -48,6 +48,13 @@ use neuron_core::math::{Matrix, Vector};
 use neuron_core::rng::CrtRand;
 use neuron_core::vfs::Host;
 
+/// The player's connection.
+const PLAYER: space_frame::LocalPlayer = space_frame::LocalPlayer {
+    connection: 1,
+    ship: 0,
+    collisions_suppressed: false,
+};
+
 fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
@@ -231,7 +238,7 @@ fn the_space_frame_flies_the_players_ship() {
             &mut world,
             &objects,
             he01,
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
@@ -315,7 +322,7 @@ fn the_chase_camera_follows_the_ship() {
             &mut world,
             &objects,
             create_id(b"he01"),
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
@@ -380,7 +387,7 @@ fn the_cockpit_camera_sits_at_the_cockpit() {
             &mut world,
             &objects,
             create_id(b"he01"),
-            1,
+            PLAYER,
             1.0 / 30.0,
             &mut Default::default(),
         );
