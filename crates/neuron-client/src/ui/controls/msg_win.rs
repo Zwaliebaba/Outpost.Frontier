@@ -98,6 +98,24 @@ impl MsgWin {
         }
         ui.base_update(id);
     }
+
+    /// `ChatControl::Slot23(0xEF01)`'s steps on its history: the update,
+    /// the layout made anew when it is dirty, and the end shown.
+    pub fn show_end(&mut self, ui: &mut Ui, id: NodeId) {
+        self.update(ui, id);
+        if let Some(mut fonts) = ui.fonts.take() {
+            let RichTextWin {
+                base,
+                content,
+                layout_flag,
+            } = &mut self.win;
+            base.rebuild_layout_in(&mut fonts, Some((ui, id)), &mut |base, fonts| {
+                base.relayout_content(fonts, content, *layout_flag);
+            });
+            ui.fonts = Some(fonts);
+        }
+        self.win.base.scroll_to_end(ui);
+    }
 }
 
 impl Widget for MsgWin {

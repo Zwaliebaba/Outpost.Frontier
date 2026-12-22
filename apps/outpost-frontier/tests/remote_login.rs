@@ -17,9 +17,11 @@ use game_app::account_keys::{AccountKeys, RAW_KEY_LEN};
 use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
+use game_app::boot_interface;
 use game_app::client::{ClientContext, client_states};
 use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
+use game_app::hud_events::{USER_CHAT, dispatch};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
@@ -469,6 +471,30 @@ impl Game<'_, '_> {
         }
     }
 
+    /// A line in the chat, which comes back from the server with the
+    /// player's name.
+    fn say(&mut self, text: &str) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        let events = Rc::clone(&self.cx.core.events);
+        assert!(dispatch(self.ui(), &events, USER_CHAT, 1), "the line opens");
+        for unit in text.encode_utf16() {
+            events.borrow_mut().record.wparam = u32::from(unit);
+            assert!(dispatch(self.ui(), &events, 2, 1));
+        }
+        {
+            let mut events = events.borrow_mut();
+            events.record.key = 0x0D;
+            events.record.down = true;
+        }
+        assert!(dispatch(self.ui(), &events, 1, 1), "Enter");
+        // The first line is the notice of the player's own arrival.
+        self.until("chat answer", |_| chat.borrow().store.len() == 2);
+        let chat = chat.borrow();
+        let lines = plain(&chat.store.all.display);
+        assert!(lines.ends_with(&format!("Trent: {text}")), "{lines}");
+        assert!(chat.table.name(chat.own()).is_some(), "the player listed");
+    }
+
     /// The remote server ends while the client is on it: the box, and once
     /// it is closed the server page.
     fn lose_the_server(&mut self) {
@@ -519,6 +545,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     let mut ui = Ui::new(Surface::new(1024, 768));
     ui.services = Box::new(DataFiles);
     ui.mesh_loader = Some(Box::new(NoMesh));
+    boot_interface::register(&mut ui.factory);
     neuronet::register(&mut ui.factory);
 
     // The client's game data is its in-process server's.
@@ -814,6 +841,7 @@ fn the_real_server_takes_the_clients_login() {
                 assert_eq!(core.location.current_base, base);
                 assert_ne!(core.location.current_room, 0, "a room of the base");
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                game.say("hello");
                 // Into space.
                 game.states.set_pending(ClientStateId::Space.raw());
                 game.until("space", |g| {
