@@ -296,6 +296,11 @@ pub struct Chat {
     pub requests: VecDeque<super::group::Request>,
     /// Moves on with every change of the two.
     pub group_generation: i32,
+    /// The trades the player accepted, for the client to begin: the player
+    /// and its ship.
+    pub accepted_trades: Vec<(u32, u32)>,
+    /// `G_bTradeRequested`: the player asked for a trade.
+    pub trade_requested: bool,
     /// The player was taken out of its group: a ship in formation leaves it
     /// (the client's, which clears this).
     pub left_group: bool,
