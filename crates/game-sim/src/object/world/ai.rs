@@ -1157,6 +1157,10 @@ impl AiWorld for World {
                 self.request_exit_tradelane(h);
                 return 0;
             }
+            AiCommand::Slot { slot: 27, ints, .. } => {
+                self.report_ship(h, ints.first().copied().unwrap_or(-1));
+                return 0;
+            }
             // The unnamed slots are not world commands yet.
             _ => return -2,
         };

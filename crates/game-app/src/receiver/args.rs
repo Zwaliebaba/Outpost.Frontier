@@ -14,7 +14,7 @@ use game_sim::protocol::common::{
 use game_sim::protocol::records::{DamageList, EquipRecord};
 use game_sim::protocol::to_client::{
     ActivateObject, BurnFuse, CharSelectVerified, CreateCounter, CreateGuided, CreateMine,
-    DestroyObject, ExplodeAsteroidMine, ItemTractored, Launch, RequestSpaceScript,
+    DestroyObject, ExplodeAsteroidMine, ItemTractored, Launch, RequestSpaceScript, SetCamera,
     SetMissionObjectives, SetReputation, SystemSwitchIn, SystemSwitchOut, UseItem,
 };
 
@@ -159,6 +159,17 @@ pub fn request_space_script(info: &RequestSpaceScript) -> Vec<u8> {
     }
     out.extend_from_slice(&info.priority().to_le_bytes());
     out
+}
+
+/// `FPayloadServerSetCamera`'s 0x24 bytes: the position, the orientation
+/// (`W`, `X`, `Y`, `Z`), the field of view and the aspect.
+pub fn set_camera(info: &SetCamera) -> Vec<u8> {
+    info.position
+        .iter()
+        .chain(&info.orientation)
+        .chain([&info.fov, &info.aspect])
+        .flat_map(|v| v.to_le_bytes())
+        .collect()
 }
 
 /// `OracleArg(FServerSetReputationInfo)`: the vibe, the attitude (single
