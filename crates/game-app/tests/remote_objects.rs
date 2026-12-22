@@ -15,13 +15,16 @@ use game_sim::data::config::{DataConfig, GameData};
 use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
 use game_sim::object::{KindData, ObjHandle, ObjectKind, World};
+use game_sim::protocol::common::{
+    ActivateCruise, ActivateEquip, FireWeapon, JettisonCargo, SetTarget,
+};
 use game_sim::protocol::records::{CreateObject, DamageEntry, DamageList};
 use game_sim::protocol::to_client::{
     ActivateObject, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
     CreateSolar, DamageObject, DestroyObject, LootRecord, MiscObjUpdate, ObjectCargoUpdate,
-    RemoteObjectCargoUpdate,
+    RemoteObjectCargoUpdate, UseItem,
 };
-use game_sim::protocol::{ClientMessage, ServerMessage, ToClient, ToServer};
+use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -536,4 +539,139 @@ fn only_the_players_own_ship_collides() {
     assert_eq!(touch(CONNECTION, 0, Some(7.0)), Some(0));
     // One that is over before the hit.
     assert!(touch(CONNECTION, 0, Some(0.1)).is_some_and(|n| n > 0));
+}
+
+/// The first item of the ship `id` that `pick` takes.
+fn item(c: &Client, id: u32, pick: impl Fn(&EquipKind) -> bool) -> (ObjHandle, u16) {
+    let h = c.r.objects.find(id, 1).and_then(|(_, o)| o.handle);
+    let h = h.expect("the ship");
+    let eq = c.world.get(h).and_then(|o| o.equipped.as_deref());
+    let mut items = eq.expect("equipment").equipment.iter();
+    (h, items.find(|e| pick(&e.kind)).expect("the item").id)
+}
+
+fn common(c: &mut Client, m: impl Into<CommonMessage>) {
+    let m = ToClient::Common(m.into());
+    c.r.deliver(Some(&mut c.world), CONNECTION, m);
+}
+
+#[test]
+fn another_ships_target_shots_and_cargo_are_the_servers() {
+    let mut c = client!();
+    let (other, gun) = item(&c, OTHER, |k| matches!(k, EquipKind::Gun(_)));
+    let player = c.r.objects.find(SHIP, 1).and_then(|(_, o)| o.handle);
+    for sub_obj_id in [0, gun] {
+        let target = SetTarget {
+            object_id: OTHER,
+            target_id: SHIP,
+            sub_obj_id,
+            target_sub_obj_id: 1,
+        };
+        common(&mut c, target);
+    }
+    let ship = c
+        .world
+        .get(other)
+        .and_then(|o| o.as_ship())
+        .expect("a ship");
+    assert_eq!((ship.target, ship.sub_target), (player, 1));
+    let locked = c.world.gun_target(other, gun).map(|(t, _)| t);
+    assert_eq!(locked, Some(player));
+
+    // A target that comes into view after it was given.
+    let later = SetTarget {
+        object_id: OTHER,
+        target_id: 0x103,
+        sub_obj_id: gun,
+        target_sub_obj_id: 1,
+    };
+    common(&mut c, later);
+    assert_eq!(c.world.gun_target(other, gun).and_then(|(t, _)| t), None);
+    let late = c.ship(0x103, 0, Vector::new(0.0, 0.0, 800.0));
+    c.r.apply_sub_target(&mut c.world, OTHER, gun);
+    let locked = c.world.gun_target(other, gun).map(|(t, _)| t);
+    assert_eq!(locked, Some(Some(late)));
+
+    let shot = FireWeapon {
+        object_id: OTHER,
+        hardpoints: vec![gun],
+        ..FireWeapon::default()
+    };
+    common(&mut c, shot);
+    assert_eq!(c.r.remote_fires.len(), 1);
+
+    // A stack of 5: 2 used, 1 jettisoned; the bay opens for the latter.
+    let (goods, _) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
+    c.deliver(ObjectCargoUpdate {
+        object_id: OTHER,
+        arch_id: goods,
+        equip_id: 0x70,
+        count: 5,
+        status: 1.0,
+        mission: 0,
+    });
+    c.deliver(UseItem {
+        object_id: OTHER,
+        equip_id: 0x70,
+        count: 2,
+    });
+    let jettison = JettisonCargo {
+        object_id: OTHER,
+        item_id: 0x70,
+        count: 1,
+    };
+    common(&mut c, jettison);
+    let eq = c.world.get(other).and_then(|o| o.equipped.as_deref());
+    match &eq
+        .and_then(|eq| eq.equipment.by_id(0x70))
+        .expect("cargo")
+        .kind
+    {
+        EquipKind::Cargo(cargo) => assert_eq!(cargo.count, 2),
+        _ => panic!("a cargo stack"),
+    }
+    let ship = c
+        .world
+        .get(other)
+        .and_then(|o| o.as_ship())
+        .expect("a ship");
+    assert_eq!(ship.bay_door_counter, 1);
+    assert_eq!(c.r.open_bays.get(&OTHER).map(|b| b.1), Some(1));
+    assert!(c.r.unported.is_empty(), "{:?}", c.r.unported);
+}
+
+#[test]
+fn another_ships_switches_are_the_servers() {
+    let mut c = client!();
+    let (other, engine) = item(&c, OTHER, |k| matches!(k, EquipKind::Engine(_)));
+    let state = |c: &Client| {
+        let eq = c.world.get(other).and_then(|o| o.equipped.as_deref());
+        let eq = eq.expect("equipment").equipment.by_id(engine);
+        let e = eq.expect("the engine");
+        let cruise = matches!(&e.kind, EquipKind::Engine(e) if e.cruise_active);
+        (e.is_active(), cruise)
+    };
+    for active in [1, 0, 1] {
+        let switch = ActivateEquip {
+            object_id: OTHER,
+            equip_id: engine,
+            active,
+        };
+        common(&mut c, switch);
+        assert_eq!(state(&c), (active != 0, false));
+    }
+    for active in [1, 0] {
+        let cruise = ActivateCruise {
+            object_id: OTHER,
+            active,
+            field_05: 0,
+        };
+        common(&mut c, cruise);
+        assert_eq!(state(&c), (true, active != 0));
+    }
+    assert!(
+        c.r.unported_effects.is_empty(),
+        "{:?}",
+        c.r.unported_effects
+    );
 }

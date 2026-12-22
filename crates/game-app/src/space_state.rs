@@ -259,6 +259,27 @@ pub fn update_lands(receiver: &mut crate::receiver::ClientReceiver, world: &mut 
     }
 }
 
+/// The bays the jettisons opened (`FClientShipGameobj::update`'s +0xe4
+/// countdown): once a ship's time is up its bay closes as often as it
+/// opened. A ship that is gone takes its count with it.
+fn update_bays(receiver: &mut crate::receiver::ClientReceiver, world: &mut World, dt: f32) {
+    let objects = &receiver.objects;
+    receiver.open_bays.retain(|&id, (left, count)| {
+        let Some(h) = objects.find(id, 1).and_then(|(_, o)| o.handle) else {
+            return false;
+        };
+        let remaining = f64::from(*left) - f64::from(dt);
+        *left = remaining as f32;
+        if remaining > 0.0 {
+            return true;
+        }
+        for _ in 0..*count {
+            let _ = world.close_bay(h);
+        }
+        false
+    });
+}
+
 /// `ProcessPendingSystemSwitch`, once per space frame: with a pending jump
 /// system, the player's ship leaves its system and enters the pending one
 /// with its body's parameters ([`crate::jump::switch_system`]), the trade
@@ -2701,6 +2722,7 @@ where
         }
         update_jumps(app, link, world, dt);
         update_lands(&mut link.receiver, world, dt);
+        update_bays(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
@@ -3400,6 +3422,11 @@ pub fn remote_fire<T>(
             fire.target[1].value(),
             fire.target[2].value(),
         );
+        if !single_player {
+            for &gun in &fire.hardpoints {
+                link.receiver.apply_sub_target(world, fire.object_id, gun);
+            }
+        }
         let mut cx = crate::weapons_fx::FireCx {
             world: &mut *world,
             objects: &mut link.receiver.objects,
