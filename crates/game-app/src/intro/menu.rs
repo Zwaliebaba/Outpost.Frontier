@@ -22,6 +22,7 @@
 use neuron_client::ui::tree::{NodeId, Ui};
 
 use super::account_select::PageAccountSelect;
+use super::char_create::PageCharacterCreate;
 use super::char_select::PageCharacterSelect;
 use super::char_select_single::PageCharacterSelectSingle;
 use super::options::PageOptions;
@@ -91,6 +92,17 @@ pub trait MenuHost {
     fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
         let _ = ui;
         None
+    }
+    /// State 14: the creation page (`PageCharacterCreate`) made and shown
+    /// for the first faction's pick; its node, `None` when the page did not
+    /// load.
+    fn enter_create(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let _ = ui;
+        None
+    }
+    /// State 14's frame: the character created on the server.
+    fn serve_create(&mut self, ui: &mut Ui, page: NodeId) {
+        let _ = (ui, page);
     }
     /// State 9's frame: what the page asks of the server and what the
     /// server answered.
@@ -271,6 +283,15 @@ impl MenuNav {
                 self.active_page = Some(page);
             }
             12 => self.enter_game(ui, host, present),
+            // Back from the character's creation.
+            8 | 15 => self.current = 9,
+            14 => {
+                self.release_active_page(ui);
+                match host.enter_create(ui) {
+                    Some(page) => self.active_page = Some(page),
+                    None => self.current = 9,
+                }
+            }
             // New Game: the restart character chosen, then state 12; none
             // (`FDUMP` "New game character file not found") goes back to 1.
             16 => match host.restart_character() {
@@ -332,8 +353,7 @@ impl MenuNav {
 
     /// State 9's poll: the intro base left for the character's load, then
     /// the page's result. The game on a remote server is not ported yet:
-    /// a loaded character (state 12) and a new one (14) end at the server
-    /// page (D1311).
+    /// a loaded character (state 12) ends at the server page (D1311).
     fn poll_characters(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, page: NodeId) {
         let Some(p) = ui.widget_mut::<PageCharacterSelect>(page) else {
             return;
@@ -343,7 +363,7 @@ impl MenuNav {
         }
         match std::mem::take(&mut p.result) {
             0 => {}
-            12 | 14 => {
+            12 => {
                 host.shutdown_server();
                 self.current = 5;
             }
@@ -446,6 +466,17 @@ impl MenuNav {
                 if let Some(page) = self.active_page {
                     host.serve_characters(ui, page);
                     self.poll_characters(ui, host, page);
+                }
+            }
+            // Poll index 6: the creation page's result, not cleared.
+            14 => {
+                if let Some(page) = self.active_page {
+                    host.serve_create(ui, page);
+                    if let Some(p) = ui.widget::<PageCharacterCreate>(page)
+                        && p.result != 0
+                    {
+                        self.current = p.result;
+                    }
                 }
             }
             10 => self.poll_options(ui, host),

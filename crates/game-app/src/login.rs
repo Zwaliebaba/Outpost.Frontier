@@ -15,7 +15,7 @@ use neuron_core::diag::{self, DumpFlags};
 use neuron_core::net::transport::Transport;
 
 use game_sim::protocol::to_client::CharacterRecord;
-use game_sim::protocol::to_server::{DestroyChar, SelectCharacter};
+use game_sim::protocol::to_server::{CreateNewChar, DestroyChar, SelectCharacter};
 
 use crate::receiver::{ClientLink, ClientReceiver};
 use crate::session::{Session, tick_modal_server};
@@ -296,6 +296,17 @@ where
     link.send(ToServer::Client(ClientMessage::RequestCharInfo(
         RequestCharInfo {},
     )));
+}
+
+/// `CLoginMgr::CreateNewCharacter` up to its wait: the list freed and the
+/// character asked for; the server answers with the list.
+pub fn send_create_character<T>(link: &mut ClientLink<T>, character: CreateNewChar)
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    link.receiver.login.character_info_arrived = false;
+    link.receiver.login.characters = None;
+    link.send(ToServer::Client(ClientMessage::CreateNewChar(character)));
 }
 
 /// `CLoginMgr::DestroyCharacter` up to its wait.

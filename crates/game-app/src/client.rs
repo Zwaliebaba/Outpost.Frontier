@@ -53,7 +53,7 @@ use neuron_core::time::Clock;
 
 use game_sim::protocol::common::PopUpDialog;
 use game_sim::protocol::fmtstr::FmtStr;
-use game_sim::protocol::to_server::SkipAutosave;
+use game_sim::protocol::to_server::{CreateNewChar, SkipAutosave};
 use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::address_book::EntryId;
@@ -64,6 +64,7 @@ use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost}
 use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
+use crate::intro::char_create::{self, NewCharacter, PageCharacterCreate, StartingPackage};
 use crate::intro::char_select::{self, CharacterRequest, CharacterRow, PageCharacterSelect};
 use crate::intro::char_select_single::{
     self, PAGE_FILE, PageCharacterSelectSingle, PageLogin, Roster, RosterRow, RowDetails,
@@ -701,6 +702,11 @@ pub struct ClientCore<'a, C: Clock> {
     motd_shown: u32,
     character_answer: Option<(WaitKind, i32)>,
     delete_failed: bool,
+    /// The character creation page (`G_PageCharacterCreate`), once made, and
+    /// whether the server refused the name before the list was asked for
+    /// again.
+    create_page: Option<NodeId>,
+    create_refused: bool,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
@@ -864,6 +870,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 motd_shown: 0,
                 character_answer: None,
                 delete_failed: false,
+                create_page: None,
+                create_refused: false,
                 account: None,
                 options_page: None,
                 server_count: 0,
@@ -1516,7 +1524,10 @@ impl<C: Clock> ClientCore<'_, C> {
     /// box, which the menu waits for with the answer, and ends the
     /// connection.
     fn finish_wait(&mut self, kind: WaitKind, result: i32) {
-        if matches!(kind, WaitKind::Characters | WaitKind::Delete) {
+        if matches!(
+            kind,
+            WaitKind::Characters | WaitKind::Delete | WaitKind::Create
+        ) {
             self.character_answer = Some((kind, result));
             return;
         }
@@ -1650,6 +1661,53 @@ impl<C: Clock> ClientCore<'_, C> {
         if let Some(link) = self.link.as_mut() {
             login::send_request_characters(link);
             self.begin_wait(ui, WaitKind::Characters);
+        }
+    }
+
+    /// `G_CharacterCreateSelection` as the character page's New sets it:
+    /// the first faction's first base, package and pilot, with the texts
+    /// the creation page shows.
+    fn new_character(&self, ui: &Ui) -> NewCharacter {
+        let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+            return NewCharacter::default();
+        };
+        let Some(faction) = data.new_char.factions.values().next() else {
+            return NewCharacter::default();
+        };
+        let first = |ids: &std::collections::BTreeSet<u32>| ids.first().copied().unwrap_or(0);
+        let text = |ids: i32| {
+            crate::neuronet::arrival_text::ids_text(
+                ui.catalogs.as_deref(),
+                ids.cast_unsigned(),
+                0x1000,
+            )
+        };
+        let (base, package) = (first(&faction.bases), first(&faction.packages));
+        NewCharacter {
+            faction: faction.nickname,
+            base,
+            package,
+            pilot: first(&faction.pilots),
+            base_name: data
+                .universe
+                .bases
+                .get(&base)
+                .map(|b| text(b.strid_name))
+                .unwrap_or_default(),
+            start: data
+                .new_char
+                .packages
+                .get(&package)
+                .map(|p| StartingPackage {
+                    money: p.money,
+                    ship_name: data
+                        .archetypes
+                        .ships
+                        .get(&neuron_core::id::create_id(&p.ship))
+                        .map(|s| text(s.eq_obj.root.ids_name))
+                        .unwrap_or_default(),
+                    description_ids: p.strid_desc.cast_unsigned(),
+                }),
         }
     }
 
@@ -3492,6 +3550,53 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.delete_failed = false;
         self.ask_characters(ui);
         Some(page)
+    }
+    fn enter_create(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let pick = self.new_character(ui);
+        let page = *self
+            .create_page
+            .get_or_insert_with(|| char_create::make_page(ui));
+        self.character_answer = None;
+        self.create_refused = false;
+        char_create::enter_create_page(ui, page, pick).then_some(page)
+    }
+    fn serve_create(&mut self, ui: &mut Ui, page: NodeId) {
+        let answer = match self.character_answer.take() {
+            // An answer without characters is a refused name: the list is
+            // asked for again, and its answer 1 becomes 4.
+            Some((WaitKind::Create, 1)) if self.character_rows(ui).is_empty() => {
+                self.create_refused = true;
+                self.ask_characters(ui);
+                None
+            }
+            Some((_, result)) => {
+                let refused = std::mem::take(&mut self.create_refused);
+                Some(if refused && result == 1 { 4 } else { result })
+            }
+            None => None,
+        };
+        let mut request = None;
+        ui.with_widget(page, (), |w, ui| {
+            if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterCreate>() {
+                if let Some(answer) = answer {
+                    p.created(ui, answer);
+                }
+                request = p.create_requested.take().map(|name| (name, p.pick.clone()));
+            }
+        });
+        if let (Some((name, pick)), Some(link)) = (request, self.link.as_mut()) {
+            login::send_create_character(
+                link,
+                CreateNewChar {
+                    name,
+                    faction: pick.faction,
+                    base: pick.base,
+                    package: pick.package,
+                    pilot: pick.pilot,
+                },
+            );
+            self.begin_wait(ui, WaitKind::Create);
+        }
     }
     fn serve_characters(&mut self, ui: &mut Ui, page: NodeId) {
         let motd = self

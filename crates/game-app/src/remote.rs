@@ -166,6 +166,9 @@ pub enum WaitKind {
     Characters,
     /// `CLoginMgr::DestroyCharacter`: the list without the character.
     Delete,
+    /// `CLoginMgr::CreateNewCharacter`: the list with the character, or an
+    /// empty one for a refused name.
+    Create,
 }
 
 /// `WaitForServerResponse(bResponse, 5.0f, 60.0f)` in multiplayer. The
@@ -216,7 +219,9 @@ impl RemoteWait {
         let answered = match self.kind {
             WaitKind::Connect => login.connected,
             WaitKind::Login => login.login_response,
-            WaitKind::Characters | WaitKind::Delete => login.character_info_arrived,
+            WaitKind::Characters | WaitKind::Delete | WaitKind::Create => {
+                login.character_info_arrived
+            }
         };
         if answered {
             return WaitStep::Done(1);

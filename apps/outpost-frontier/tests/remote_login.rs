@@ -20,6 +20,7 @@ use game_app::address_book::query::NetStatusSource;
 use game_app::client::{ClientContext, client_states};
 use game_app::client_state::ClientStates;
 use game_app::frame::{FrameState, tick_client_frame};
+use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
@@ -42,10 +43,10 @@ use game_sim::protocol::{
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
 use neuron_client::ui::controls::fast_table::UiFastTable;
-use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
-use neuron_client::ui::services::UiServices;
+use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{
@@ -249,6 +250,22 @@ impl Remote {
                 } => (connection, self.list()),
                 TransportEvent::Message {
                     connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::CreateNewChar(c))),
+                } => {
+                    // A name in use is refused with an empty list.
+                    if self.characters.iter().any(|o| o.name == c.name) {
+                        (connection, CharacterInfo::default().into())
+                    } else {
+                        self.characters.push(CharacterRecord {
+                            character_id: String::from_utf16_lossy(&c.name).into_bytes(),
+                            name: c.name,
+                            ..CharacterRecord::default()
+                        });
+                        (connection, self.list())
+                    }
+                }
+                TransportEvent::Message {
+                    connection,
                     message: MultiplayerToServer(ToServer::Client(ClientMessage::DestroyChar(d))),
                 } => {
                     self.characters.retain(|c| c.character_id != d.character_id);
@@ -382,6 +399,38 @@ impl Game<'_, '_> {
         self.find::<PageCharacterSelect>().unwrap()
     }
 
+    /// The creation page at rest, `name` typed and Enter pressed.
+    fn type_name(&mut self, name: &str) {
+        self.until("creation page", |g| {
+            g.find::<PageCharacterCreate>().is_some_and(|page| {
+                let ui = g.ui();
+                ui.capture().is_none()
+                    && ui.widget::<PageCharacterCreate>(page).unwrap().slide_t == 2.0
+            })
+        });
+        let field = self.find::<UiTextEdit>().unwrap();
+        let name: Vec<u16> = name.encode_utf16().collect();
+        self.ui().with_widget(field, (), |w, ui| {
+            let e = &mut w.as_any_mut().downcast_mut::<UiTextEdit>().unwrap().edit;
+            e.set_text(&name, None);
+            let enter = HudRecord {
+                key: 0x0d,
+                down: true,
+                ..HudRecord::default()
+            };
+            e.on_key_down(ui, field, &enter);
+        });
+    }
+
+    /// New on the character page, and a character `name` made beside the
+    /// others.
+    fn create_character(&mut self, name: &str, all: &[&str]) {
+        self.click(char_select::CMD_NEW);
+        self.type_name(name);
+        let page = self.character_page();
+        assert_eq!(self.characters(page).0, all);
+    }
+
     /// Back from the character page: the player is logged out.
     fn leave_character_page(&mut self) {
         self.character_page();
@@ -437,9 +486,12 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     ui.mesh_loader = Some(Box::new(NoMesh));
     neuronet::register(&mut ui.factory);
 
+    // The client's game data is its in-process server's.
+    let data = remote.logic.as_ref().map(|l| l.world.data_arc());
+    let data: Arc<GameData> = data.unwrap_or_default();
     let mut start = |_: &LocalServerRequest| {
         let (client, end) = loopback();
-        let world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+        let world = World::new(Arc::clone(&data), WorldConfig::default());
         Some((
             Box::new(LocalServer { world, end }) as Box<dyn Session>,
             client,
@@ -611,6 +663,17 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!(p.selected, None);
 
+        // A new one: a refused name keeps the page.
+        game.click(char_select::CMD_NEW);
+        game.type_name("Juni");
+        game.until("refused name", |g| error::find(g.ui()).is_some());
+        let refused = error::find(game.ui()).unwrap();
+        assert!(error::click_okay(game.ui(), refused));
+        game.type_name("Nova");
+        let page = game.character_page();
+        // Still by rank.
+        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+
         // Escape leaves the server at once.
         game.ui()
             .widget_mut::<PageCharacterSelect>(page)
@@ -641,7 +704,13 @@ fn the_real_server_takes_the_clients_login() {
             });
             game.until("saved login", |g| !g.saved_logins(paths).records.is_empty());
             let page = game.character_page();
-            assert!(game.characters(page).0.is_empty(), "a new account");
+            if join == 0 {
+                assert!(game.characters(page).0.is_empty(), "a new account");
+                game.create_character("Trent", &["Trent"]);
+                game.create_character("Juni", &["Juni", "Trent"]);
+            }
+            let page = game.character_page();
+            assert_eq!(game.characters(page).0, ["Juni", "Trent"], "join {join}");
             game.leave_character_page();
             game.until("logout", |g| {
                 g.remote.as_ref().unwrap().host.borrow().connection_count() == 0

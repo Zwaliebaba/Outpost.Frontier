@@ -2,6 +2,7 @@
 //! and screens, and the intro configuration it reads (`intro.ini`).
 
 pub mod account_select;
+pub mod char_create;
 pub mod char_select;
 pub mod char_select_single;
 pub mod config;
