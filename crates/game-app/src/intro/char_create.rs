@@ -9,6 +9,9 @@
 //! ([`PageCharacterCreate::create_requested`],
 //! [`PageCharacterCreate::created`]).
 //!
+//! The name of a character the player has on this server is asked about
+//! before the new one takes its place (D1315).
+//!
 //! The pilot's preview ("BaseCostume", `UIWinDeform`) is an empty window
 //! (D1313).
 
@@ -27,6 +30,8 @@ use neuron_client::ui::tree::{
 };
 use neuron_core::math::Vector;
 
+use crate::neuronet::prompt::{self, ModalCaller};
+
 use super::page_util::{hide, ids_list, set_content, set_interactive, show, window};
 
 /// `kPageCharacterCreate`.
@@ -40,6 +45,8 @@ pub const CMD_CREATE: u32 = 0x300d;
 const EVENT_CANCEL: u32 = 0xf;
 /// `ui_motion_swish`'s UI sound slot.
 const SWISH_SLOT: u32 = 0x1b;
+/// The tag of the answer to the question about a character's replacement.
+const TAG_REPLACE: u32 = 1;
 /// The name is in use on the server.
 const IDS_NAME_TAKEN: u32 = 0x738;
 /// The longest name, and the characters it refuses (the reference's count
@@ -100,6 +107,8 @@ pub struct NewCharacter {
     pub base_name: Vec<u16>,
     /// The package's, `None` without one.
     pub start: Option<StartingPackage>,
+    /// The names of the player's characters on the server.
+    pub taken: Vec<Vec<u16>>,
 }
 
 /// What a package shows.
@@ -146,9 +155,26 @@ pub struct PageCharacterCreate {
     pub create_requested: Option<Vec<u16>>,
     /// `+0xd8`: -1 to 0 sliding in, 2 at rest, 0 to -0.9 leaving.
     pub slide_t: f64,
+    /// The name whose character the player is asked to replace.
+    asking: Option<Vec<u16>>,
     leaving: Option<Leave>,
     home: Vector,
     widgets: Option<Widgets>,
+}
+
+/// The question before a character is replaced; port only (D1315).
+fn replace_question(name: &str) -> String {
+    format!(
+        "You already have a character named {name} on this server. Do you want to replace it? \
+         The old character is lost."
+    )
+}
+
+/// Whether the server keeps both names in one file: they differ in `A` to
+/// `Z` at most (`ComputeHashedCharacterID`).
+fn same_character(a: &[u16], b: &[u16]) -> bool {
+    let lower = |c: &u16| u8::try_from(*c).map_or(*c, |c| u16::from(c.to_ascii_lowercase()));
+    a.iter().map(lower).eq(b.iter().map(lower))
 }
 
 /// The name box: the page's `UITextEdit`, or its bare edit box while it
@@ -226,11 +252,42 @@ impl PageCharacterCreate {
         name
     }
 
-    /// `Confirm`: nothing without a name; else the client is asked.
-    fn confirm(&mut self, ui: &mut Ui) {
+    /// `Confirm`: nothing without a name; else the client is asked, after
+    /// the player for the name of a character there is already (D1315).
+    fn confirm(&mut self, ui: &mut Ui, id: NodeId) {
         let name = self.read_name(ui);
-        if !name.is_empty() {
+        if name.is_empty() {
+            return;
+        }
+        let Some(old) = self.pick.taken.iter().find(|t| same_character(t, &name)) else {
             self.create_requested = Some(name);
+            return;
+        };
+        let question = replace_question(&String::from_utf16_lossy(old));
+        let caller = ModalCaller {
+            owner: id,
+            tag: TAG_REPLACE,
+        };
+        if prompt::run_yes_no_text(ui, &question, super::type_select::PROMPT_STYLE, caller)
+            .is_some()
+        {
+            self.asking = Some(name);
+            // The keys go to the prompt alone.
+            if let Some(w) = self.widgets {
+                with_name(ui, w.name, |e, ui| e.deactivate(ui, w.name, false));
+            }
+        }
+    }
+
+    /// The prompt's answer: yes creates the character, no goes back to the
+    /// name.
+    fn replace_answered(&mut self, ui: &mut Ui, yes: bool) {
+        let name = self.asking.take();
+        if yes {
+            self.create_requested = name;
+        }
+        if let Some(w) = self.widgets {
+            with_name(ui, w.name, |e, ui| e.activate(ui, w.name));
         }
     }
 
@@ -343,6 +400,7 @@ impl Widget for PageCharacterCreate {
         }
         self.result = 0;
         self.create_requested = None;
+        self.asking = None;
         self.widgets = self.find_widgets();
         let Some(w) = self.widgets else { return false };
         ui.services.register_event(id, EVENT_CANCEL);
@@ -464,25 +522,29 @@ impl Widget for PageCharacterCreate {
         false
     }
 
-    /// `Slot23`: the buttons' clicks.
-    fn broadcast(&mut self, ui: &mut Ui, _id: NodeId, msg: u32, a: u32, _b: u32) -> bool {
+    /// `Slot23`: the buttons' clicks, and the prompt's answer.
+    fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, a: u32, b: u32) -> bool {
+        if msg == prompt::MSG_MODAL_ANSWER && a == TAG_REPLACE {
+            self.replace_answered(ui, b == 1);
+            return true;
+        }
         if msg != MSG_CLICK {
             return false;
         }
         ui.services.play_or_rewind_ui_sound_slot(0);
         match a {
             CMD_BACK => self.begin_leave(ui, Leave::Characters),
-            CMD_CREATE => self.confirm(ui),
+            CMD_CREATE => self.confirm(ui, id),
             _ => return false,
         }
         true
     }
 
     /// `Slot23` from the name box: Escape goes back, Enter confirms.
-    fn child_message(&mut self, ui: &mut Ui, _id: NodeId, message: &ChildMessage) -> bool {
+    fn child_message(&mut self, ui: &mut Ui, id: NodeId, message: &ChildMessage) -> bool {
         match message {
             ChildMessage::EditEscape { .. } => self.begin_leave(ui, Leave::Characters),
-            ChildMessage::EditEnter { .. } => self.confirm(ui),
+            ChildMessage::EditEnter { .. } => self.confirm(ui, id),
             _ => return false,
         }
         true

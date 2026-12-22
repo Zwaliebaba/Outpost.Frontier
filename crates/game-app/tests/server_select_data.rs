@@ -12,11 +12,12 @@ use game_app::address_book::{AddressBook, EntryId};
 use game_app::intro::account_select::{self, AccountStore, PageAccountSelect};
 use game_app::intro::server_filter_dialog::{self, ServerFilterDialog};
 use game_app::intro::server_select::{
-    CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, CMD_SET_FILTER, ConnectRequest, MSG_CLICK,
-    PageServerSelect, ServerList, ServerRow, TableView, enter_server_page, make_page,
+    CMD_ADD, CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, CMD_REMOVE, CMD_SET_FILTER, ConnectRequest,
+    MSG_CLICK, PageServerSelect, ServerList, ServerRow, TableView, enter_server_page, make_page,
 };
 use game_app::intro::type_select::PACKED_VERSION;
 use game_app::neuronet::{error, prompt};
+use neuron_client::net::LoginName;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
 use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
@@ -148,6 +149,8 @@ struct List {
     resets: u32,
     edges: Option<TableEdges>,
     notice: Option<String>,
+    /// The ids of the servers the player adds.
+    spare: Vec<EntryId>,
 }
 
 impl ServerList for List {
@@ -167,6 +170,19 @@ impl ServerList for List {
             rows.reverse();
         }
         rows
+    }
+    /// The new server has not answered yet.
+    fn add(&mut self, address: &str) -> Result<EntryId, String> {
+        let id = self.spare.pop().ok_or("The list is full.")?;
+        self.rows.push(ServerRow {
+            version: 0,
+            ping: -2,
+            ..row(id, address)
+        });
+        Ok(id)
+    }
+    fn remove(&mut self, server: EntryId) {
+        self.rows.retain(|r| r.id != server);
     }
     fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
@@ -250,6 +266,12 @@ impl Page {
     fn shown(&mut self, name: &[u8]) -> bool {
         let id = self.widget(name);
         self.ui.node(id).unwrap().flags & (ACTIVE | VISIBLE) == ACTIVE | VISIBLE
+    }
+
+    /// Whether the button takes a click.
+    fn live(&mut self, name: &[u8]) -> bool {
+        let id = self.widget(name);
+        self.ui.widget::<UiTextMsgButton>(id).unwrap().interactive
     }
 
     fn click(&mut self, command: u32) {
@@ -418,25 +440,80 @@ fn the_page_slides_in_and_shows_its_list() {
     let no = rows[0][2].clone();
     assert_eq!(
         rows[0],
-        [
-            "alpha",
-            "alpha.org:14041",
-            &no,
-            "25",
-            "3/16",
-            "1.0",
-            &no,
-            ""
-        ]
+        ["alpha", "alpha.org:14041", &no, "25", "3/16", "1.0", ""]
     );
-    // Another version: grey, its icons too, and it cannot be selected.
     assert_eq!(rows[2][3], "????");
-    assert_eq!((rows[2][5].as_str(), rows[2][7].as_str()), ("0.0", "*"));
+    assert_eq!((rows[2][5].as_str(), rows[2][6].as_str()), ("0.0", "*"));
+    // Without a selection Connect and Remove are off.
+    assert_eq!(
+        (p.live(b"Connect"), p.live(b"RemoveServer")),
+        (false, false)
+    );
+    assert!(p.shown(b"AddServer"));
+    // A server of another version can be selected, and removed, not joined.
     p.select(3);
-    assert_eq!(p.state().selected, None);
-    // Without a selection Connect is off.
-    let connect = p.widget(b"Connect");
-    assert!(!p.ui.widget::<UiTextMsgButton>(connect).unwrap().interactive);
+    p.frames(1);
+    assert_eq!(p.state().selected, Some(id[2]));
+    assert_eq!((p.live(b"Connect"), p.live(b"RemoveServer")), (false, true));
+    p.click(CMD_CONNECT);
+    assert_eq!(p.state().connect_requested, None);
+    p.select(1);
+    p.frames(1);
+    assert_eq!((p.live(b"Connect"), p.live(b"RemoveServer")), (true, true));
+}
+
+#[test]
+fn the_player_adds_and_removes_servers() {
+    let id = ids(2);
+    let Some(mut p) = Page::enter(vec![row(id[0], "beta")]) else {
+        return;
+    };
+    p.list.borrow_mut().spare = vec![id[1]];
+    p.frames(40);
+    let empty = p.details();
+    // The address typed, what is typed shown, and Enter.
+    let add = |p: &mut Page, address: &str, key| {
+        p.click(CMD_ADD);
+        let prompt = prompt::find(&p.ui).expect("the question");
+        let edit = p.ui.widget::<prompt::NnPrompt>(prompt).unwrap().edit;
+        let edit = edit.unwrap();
+        let e = p.ui.widget::<RichTextEditWin>(edit).unwrap();
+        assert!(!e.password_mode);
+        p.type_in(edit, address);
+        p.key_in(edit, key);
+        assert!(prompt::finish_modal(&mut p.ui));
+        assert_eq!(prompt::find(&p.ui), None);
+    };
+    add(&mut p, "alpha", 0x1b);
+    add(&mut p, " ", 0x0d);
+    assert_eq!(p.names(), ["beta"]);
+    add(&mut p, "alpha", 0x0d);
+    assert_eq!(p.names(), ["alpha", "beta"]);
+    assert_eq!(p.state().selected, Some(id[1]));
+    p.frames(1);
+    assert_eq!((p.live(b"Connect"), p.live(b"RemoveServer")), (false, true));
+    assert_eq!(error::find(&p.ui), None);
+    add(&mut p, "gamma", 0x0d);
+    let id_error = error::find(&p.ui).expect("the error box");
+    assert!(error::click_okay(&mut p.ui, id_error));
+    p.frames(30);
+    assert_eq!(p.state().selected, Some(id[1]), "the first stays");
+
+    // Remove asks: No keeps the server, Yes takes it off.
+    for (answer, left) in [
+        (prompt::PromptBox::No, vec!["alpha", "beta"]),
+        (prompt::PromptBox::Yes, vec!["beta"]),
+    ] {
+        p.click(CMD_REMOVE);
+        let prompt = prompt::find(&p.ui).expect("the question");
+        assert!(prompt::click(&mut p.ui, prompt, answer).is_some());
+        assert_eq!(p.names(), left);
+    }
+    assert_eq!((p.state().selected, p.details()), (None, empty));
+    p.frames(1);
+    assert!(!p.live(b"RemoveServer"));
+    p.click(CMD_REMOVE);
+    assert_eq!(prompt::find(&p.ui), None, "nothing to remove");
 }
 
 #[test]
@@ -591,7 +668,7 @@ fn the_filter_box_edits_the_filter_and_ok_keeps_it() {
             plain(&w.content)
         })
         .collect();
-    assert_eq!(labels.len(), 5);
+    assert_eq!(labels.len(), 4);
     assert!(labels.iter().all(|l| !l.is_empty()), "{labels:?}");
     let rows = p.filter_box().rows;
     assert!(rows[1..].iter().all(|r| r.data.is_none()));
@@ -613,7 +690,7 @@ fn the_filter_box_edits_the_filter_and_ok_keeps_it() {
     let filter = p.filter_box().choice.filter.clone();
     assert_eq!(filter.known, Some(true));
     assert_eq!(filter.version, Some((PACKED_VERSION, PACKED_VERSION)));
-    assert_eq!((filter.password, filter.listed), (Some(false), Some(true)));
+    assert_eq!(filter.password, Some(false));
     for r in &rows[1..] {
         p.activate(r.check.unwrap());
     }
@@ -626,7 +703,7 @@ fn the_filter_box_edits_the_filter_and_ok_keeps_it() {
     assert_eq!(p.names(), ["fast"]);
     let choice = p.state().view.choice.clone();
     assert_eq!((choice.filter.ping, choice.ping_max), (Some((0, 100)), 100));
-    assert_eq!((choice.filter.known, choice.filter.listed), (None, None));
+    assert_eq!(choice.filter.known, None);
 
     // Off again: the number stays.
     p.open_filter();
@@ -768,13 +845,13 @@ impl AccountStore for Account {
     fn valid(&self) -> bool {
         !self.kept.is_empty()
     }
-    fn server_signature(&self, server: &str) -> String {
-        server.to_owned()
+    fn login_name(&self) -> LoginName {
+        "account".into()
     }
 }
 
 #[test]
-fn the_account_page_offers_the_machines_key_and_checks_the_typed_one() {
+fn the_account_page_offers_a_new_key_and_checks_the_typed_one() {
     let focus = Rc::default();
     let Some(mut ui) = ui(&focus) else {
         return;

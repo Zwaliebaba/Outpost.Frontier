@@ -15,7 +15,7 @@
 //! `CopyEditText`, the close (`Close`), the entry points' answers
 //! ([`yes_no_result`], [`choice_result`]) and `Draw`'s overlay batch flush
 //! (`Win3DFlushBeforeOverlayDraw`), and the modal loop (`PumpWhilePromptUp`):
-//! [`run_yes_no`] and [`run_choice`] mark the prompt as a caller's, the
+//! [`run_yes_no`] and its like mark the prompt as a caller's, the
 //! client runs the loop's frames while it is up
 //! ([`crate::frame::tick_client_frame`]) and the caller gets the answer
 //! ([`MSG_MODAL_ANSWER`]). The text entry's caller, the server list's
@@ -686,19 +686,13 @@ pub fn run_yes_no(
     Some(id)
 }
 
-/// `NnPromptRunChoice(text, style, yes, no, &choice, false)`:
-/// [`open_choice`] as `caller`'s modal loop, as [`run_yes_no`]. The
-/// answer goes through [`choice_result`].
-pub fn run_choice(
-    ui: &mut Ui,
-    text: &RenderDisplayList,
-    style: u16,
-    yes_caption: &RenderDisplayList,
-    no_caption: &RenderDisplayList,
-    caller: ModalCaller,
-) -> Option<NodeId> {
-    let id = open_choice(ui, text, style, yes_caption, no_caption)?;
-    mark_modal(ui, id, caller);
+/// [`run_yes_no`] with a text of the port's own instead of the ids'.
+pub fn run_yes_no_text(ui: &mut Ui, text: &str, style: u16, caller: ModalCaller) -> Option<NodeId> {
+    let id = run_yes_no(ui, 0, style, 0, 0, caller)?;
+    let mut list = RenderDisplayList::new();
+    list.push(RdlNode::Justify(Justify::Center));
+    list.push(RdlNode::Text(text.encode_utf16().collect()));
+    set_prompt_rdl(ui, id, &list, style);
     Some(id)
 }
 
@@ -715,6 +709,21 @@ pub fn run_text_entry(
 ) -> Option<NodeId> {
     let id = open_text_entry(ui, ids, text, ok_tooltip)?;
     mark_modal(ui, id, caller);
+    Some(id)
+}
+
+/// [`run_text_entry`] with a text of the port's own instead of the ids',
+/// for a line everyone may read: the edit box shows what is typed.
+pub fn run_text_entry_text(ui: &mut Ui, text: &str, caller: ModalCaller) -> Option<NodeId> {
+    let id = run_text_entry(ui, 0, &[], 0, caller)?;
+    let edit = ui.widget::<NnPrompt>(id).and_then(|p| p.edit);
+    if let Some(e) = edit.and_then(|e| ui.widget_mut::<RichTextEditWin>(e)) {
+        e.set_password_mode(false);
+    }
+    let mut list = RenderDisplayList::new();
+    list.push(RdlNode::Justify(Justify::Center));
+    list.push(RdlNode::Text(text.encode_utf16().collect()));
+    set_prompt_rdl(ui, id, &list, TEXT_ENTRY_STYLE);
     Some(id)
 }
 
