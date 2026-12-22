@@ -78,5 +78,12 @@ explosion-1920 port-bp1   bp1   explosion-1920  D1438
 explosion-1950 port-bp1   bp1   explosion-1950  D1438
 explosion-1980 port-bp1   bp1   explosion-1980  D1438
 nebula        port-neb1  neb1  space       D2037
+# The Badlands' fringe, the camera partly in the field (the fog overlay, D1724): compare each
+# shot's fog amount and enclosure (layout.jsonl's spacefields) before its picture.
+nebula-edge   port-neb2  neb2  nebula-edge        D1724
+nebula-edge-later port-neb2 neb2 nebula-edge-later D1724
+# The same script in the nebula's clear pocket around he01_04 (the exclusion zone's shell).
+nebula-pocket port-neb3  neb3  nebula-edge        D1724
+nebula-pocket-later port-neb3 neb3 nebula-edge-later D1724
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending

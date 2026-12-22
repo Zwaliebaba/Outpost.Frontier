@@ -816,6 +816,16 @@ impl BaseRichTextWin {
         imm.set_depth_write(true);
     }
 
+    /// `~BaseRichTextWin`'s release of the image and the surface: the
+    /// big image handed to the toolkit, which destroys it at its next draw
+    /// (the teardown has no texture pipeline), and the surface dropped.
+    pub fn retire_image(&mut self, ui: &mut Ui) {
+        if let Some(image) = self.image.take() {
+            ui.retired_images.push(image);
+        }
+        self.surface = None;
+    }
+
     /// `BaseRichTextWin::Draw` of a visible window `id` at `transform` in
     /// the toolkit, with the window's own surface work (`render`: the
     /// surface half with its slot 45, given the toolkit and the host's
@@ -1047,7 +1057,9 @@ impl Widget for RichTextWin {
         base::destroy(ui, id, &mut self.base.control);
     }
 
+    /// `~RichTextWin`: the image and the surface go, then the control.
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
+        self.base.retire_image(ui);
         base::on_delete(ui, id, &mut self.base.control);
     }
 

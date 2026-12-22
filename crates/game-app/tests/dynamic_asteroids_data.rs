@@ -172,6 +172,24 @@ fn the_rocks_are_placed_and_recycled_from_the_shared_rand() {
     // Spawning again, then the option off: the slots are freed.
     m.update(true, &frame([0.0, 0.0, 0.0], false), &mut world, &mut rand);
     assert!(m.slots.as_ref().unwrap().iter().all(Option::is_some));
+
+    // The `Asteroids` option applied at 0 (`CliAsteroidApplyDetail`): the
+    // rocks leave the world and half as many slots wait, empty, for the
+    // next update to fill them.
+    let handles: Vec<_> = m
+        .slots
+        .iter()
+        .flatten()
+        .map(|r| r.unwrap().handle)
+        .collect();
+    let n = draws(|| m.apply_detail(0.0, Some(&mut world)));
+    assert_eq!(n, 0);
+    world.reap();
+    assert!(handles.iter().all(|&h| world.get(h).is_none()), "released");
+    assert_eq!(m.slots.as_deref(), Some(&[None; 5][..]));
+    let n = draws(|| m.update(true, &frame([0.0, 0.0, 0.0], false), &mut world, &mut rand));
+    assert_eq!(n, 40);
+
     m.update(false, &frame([0.0, 0.0, 0.0], false), &mut world, &mut rand);
     assert!(m.slots.is_none());
 }
