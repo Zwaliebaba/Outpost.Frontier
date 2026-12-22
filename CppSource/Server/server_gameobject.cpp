@@ -21,6 +21,7 @@
 #include "../include/common_physys.h"   // PhySys::RCBegin/RCEnd, Collision::CalcCollisionDamage
 #include "../include/common_universe.h" // Universe::IZone (CSimple::ZoneAtA4)
 #include <cmath>
+#include <string>   // TEMP
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>   // rand (Ship::tick_jettison / compute_jettison_launch)
@@ -3044,14 +3045,45 @@ void EqObj::munition_hit_shield(CEShield* Shield, Archetype::Munition const* Mun
 }
 
 // +0x184 -- module storage (RET 8).
+// TEMP (#965's ensemble): each blast an equipped object takes, to the file OUTPOST_BLAST_LOG names:
+// the object, whether its shield took it, and the damage list's entries (sub-object = hit points
+// left); each group's own sphere and band.
+static void TempBlastLog(char const* Line)
+{
+    static char const* const Path = getenv("OUTPOST_BLAST_LOG");
+    if (Path == nullptr)
+        return;
+    FILE* const File = fopen(Path, "a");
+    if (File == nullptr)
+        return;
+    fputs(Line, File);
+    fputc('\n', File);
+    fclose(File);
+}
+
 void EqObj::explosion_hit(ExplosionDamageEvent const& Blast, DamageList& Damage)
 {
     // The shield pass first; a functioning shield absorbs the whole blast.
-    if (explosion_hit_shield(Blast, Damage))                       // vt +0x204
-        return;
-    explosion_hit_hull(Blast, Damage);                             // vt +0x1fc
-    explosion_hit_subobjs(Blast, Damage);                          // vt +0x200
-    explosion_hit_power(Blast, Damage);                            // vt +0x208
+    bool const bShielded = explosion_hit_shield(Blast, Damage);    // vt +0x204
+    if (!bShielded)
+    {
+        explosion_hit_hull(Blast, Damage);                         // vt +0x1fc
+        explosion_hit_subobjs(Blast, Damage);                      // vt +0x200
+        explosion_hit_power(Blast, Damage);                        // vt +0x208
+    }
+    std::string Text;
+    char Part[128];
+    snprintf(Part, sizeof(Part), "blast on arch %u radius %g hull_damage %g shielded %d entries",
+             Object->get_archetype()->Nickname.Id, Blast.Explosion->Radius, Blast.Explosion->HullDamage,
+             bShielded ? 1 : 0);
+    Text = Part;
+    for (std::list<DamageEntry>::iterator It = Damage.Entries.begin(); It != Damage.Entries.end(); ++It)
+    {
+        bool const bGroup = SubObjectID::IsArchGroupID(It->SubObjId);
+        snprintf(Part, sizeof(Part), " %s%u=%g", bGroup ? "group:" : "", It->SubObjId, It->HitPts);
+        Text += Part;
+    }
+    TempBlastLog(Text.c_str());
 }
 
 // The distance bands the four explosion passes share (module storage ..

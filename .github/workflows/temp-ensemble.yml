@@ -1,0 +1,147 @@
+name: TEMP ensemble
+on:
+  push:
+    branches: [claude/p5-stream-b-ensemble-240]
+permissions:
+  contents: read
+jobs:
+  ensemble:
+    name: Dogfight, 240 seeds
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore the C++ build
+        # P3.5b: the step that loads the port's saves with the oracle runs after the port's
+        # tests on every run, so the oracle's build is kept as well as its outputs. It depends
+        # only on the C++ and the pinned toolset; a run whose sources a run before it built
+        # takes that build.
+        id: data-bin
+        uses: actions/cache/restore@v4
+        with:
+          key: data-bin-v1-${{ hashFiles('CppSource/**', '.github/msvc-toolset.txt', '.github/scripts/**') }}
+          path: bin
+      - name: Build the oracle harness
+        # Oracle builds Server.dll and SimClientStub.dll through its references; the
+        # scenario oracle (Oracle.exe sim) also loads Content.dll and the engine DLLs
+        # NEURONCOMPONENTSsrv.ini names, built here by name.
+        if: ${{ steps.data-bin.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          $targets = 'Tools\Oracle', 'DLLs\Content', 'DLLs\ReadFile', 'DLLs\RendComp', 'DLLs\system', 'DLLs\SceneScript', 'DLLs\DX8RENDERER', 'DLLs\Shading'
+          # The pinned MSVC toolset (.github/msvc-toolset.txt).
+          $pin = & .github\scripts\msvc-pin.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $msbuild CppSource\OutpostFrontier.sln "/t:$($targets -join ';')" /m /p:Configuration=Release /p:Platform=Win32 /v:minimal /nologo @pin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare the dump root
+        # The dump root holds DATA (a junction to outdir\data) and EXE (the
+        # INI files at the top of outdir\), as design/reference-build.md
+        # section 7 describes; the Rust comparisons read it whether or not the
+        # oracle's outputs come from the cache.
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP\outpost-data"
+          New-Item -ItemType Directory -Force "$root\EXE" | Out-Null
+          New-Item -ItemType Junction -Path "$root\DATA" -Target "$PWD\outdir\data" | Out-Null
+          Copy-Item outdir\*.ini "$root\EXE\"
+          # P3.2: the character templates the saves kind reads next to the executable.
+          Copy-Item outdir\*.fl "$root\EXE\"
+      - name: Put the character templates next to Oracle.exe
+        # The data job's dump step does this for the other runs of Oracle.exe; the account
+        # flow reads the templates next to the running executable (GetModuleFileNameA).
+        shell: pwsh
+        run: Copy-Item outdir\*.fl bin\ -Force
+      - name: Run the seed ensemble
+        # Gate G2's seed ensemble (design/adr/0003-simulation-oracle.md point 9; owner,
+        # 2026-11-19): each scenario of crates/game-sim/tests/fixtures/g2_ensemble.txt once per
+        # seed listed there, each run in a fresh process with --seed (the seed of the srand the
+        # harness calls again after the load), into outpost-ensemble\seed_<S>\<scenario>\. Each
+        # run must record its seed. Only what the Rust comparison reads is kept on the runner
+        # (tick.jsonl, events.jsonl, the munition_hit and collision_damage records of calls.jsonl,
+        # the head of ai.jsonl with the pilots' personalities and attitudes, session.jsonl); the
+        # session logs go to the summaries. It runs when the ensemble's own cache missed (O48).
+        shell: pwsh
+        run: |
+          # The other oracle steps may have come from their cache (O48), so the templates the
+          # dump step puts next to Oracle.exe are copied here too.
+          Copy-Item outdir\*.fl bin\ -Force
+          $ens = "$env:RUNNER_TEMP\outpost-ensemble"
+          $keep = "$env:RUNNER_TEMP\outpost-sim-summaries\ensemble"
+          New-Item -ItemType Directory -Force $keep | Out-Null
+          $list = Get-Content crates\game-sim\tests\fixtures\g2_ensemble.txt | ForEach-Object { ($_ -split '#')[0].Trim() } | Where-Object { $_ }
+          $scenarios = @($list | Where-Object { $_ -like 'scenario *' } | ForEach-Object { ($_ -split '\s+')[1] })
+          $seeds = @($list | Where-Object { $_ -like 'seed *' } | ForEach-Object { ($_ -split '\s+')[1] })
+          Write-Host "seed ensemble: $($scenarios -join ', ') x $($seeds.Count) seeds"
+          $kept = 'tick.jsonl', 'events.jsonl', 'calls.jsonl', 'ai.jsonl', 'session.jsonl', 'load_rand.txt'
+          $failed = @()
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          foreach ($seed in $seeds) {
+            foreach ($name in $scenarios) {
+              $dir = "$ens\seed_$seed\$name"
+              $run = [Diagnostics.Stopwatch]::StartNew()
+              $env:OUTPOST_BLAST_LOG = "$env:RUNNER_TEMP\blast-$seed.txt"
+              & .\bin\Oracle.exe sim "$PWD\outdir" "CppSource\Oracle\scenarios\$name.txt" $dir --seed $seed
+              $code = $LASTEXITCODE
+              Write-Host "$name seed ${seed}: exit $code, $([int]$run.Elapsed.TotalSeconds) s"
+              if ($code -ne 0) { $failed += "$name seed $seed (exit $code)" }
+              if (-not (Select-String -Path "$dir\session.jsonl" -Pattern "`"reseed`":$seed[,}]" -Quiet -ErrorAction SilentlyContinue)) {
+                $failed += "$name seed $seed (session.jsonl does not record the seed)"
+              }
+              if ($seed -eq $seeds[0]) {
+                Get-ChildItem $dir -File | ForEach-Object { "  $name seed ${seed} $($_.Name): $($_.Length) bytes" }
+              }
+              $calls = "$dir\calls.jsonl"
+              if (Test-Path $calls) {
+                $lines = @(Select-String -Path $calls -Pattern '"rec":"(munition_hit|collision_damage)"' | ForEach-Object { $_.Line })
+                Set-Content -Path $calls -Value $lines
+              }
+              $ai = "$dir\ai.jsonl"
+              if (Test-Path $ai) {
+                $head = @(Get-Content $ai -TotalCount 2000)
+                Set-Content -Path $ai -Value $head
+              }
+              Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { $kept -notcontains $_.Name } | Remove-Item
+              Copy-Item "$dir\session.jsonl" "$keep\seed_$seed-$name-session.jsonl" -ErrorAction SilentlyContinue
+              Select-String -Path "$dir\session.jsonl" -Pattern '"error"|"fault"' -ErrorAction SilentlyContinue |
+                Select-Object -First 5 | ForEach-Object { "  $name seed ${seed}: $($_.Line)" }
+            }
+          }
+          Write-Host "seed ensemble: $($scenarios.Count * $seeds.Count) runs in $($clock.Elapsed)"
+          if ($failed.Count -gt 0) {
+            Write-Host "Ensemble runs that failed: $($failed -join ', ')"
+            exit 1
+          }
+      - name: The C++'s blasts
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem "$env:RUNNER_TEMP" -Filter 'blast-*.txt') {
+            Get-Content $f.FullName | ForEach-Object { "CPPBLAST $($f.BaseName) $_" }
+          }
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: The fix (#965)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:OUTPOST_ENSEMBLE_DIR = "$env:RUNNER_TEMP\outpost-ensemble"
+          Write-Host "ENSEMBLE fix"
+          cargo test --locked --release -p game-sim --test scenario_replay -- g2_seed_ensemble --nocapture
+          Write-Host "exit $LASTEXITCODE"
+          exit 0
+      - name: Main
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:OUTPOST_ENSEMBLE_DIR = "$env:RUNNER_TEMP\outpost-ensemble"
+          git checkout fce5cb9d4 -- crates/game-sim/src
+          Write-Host "ENSEMBLE main"
+          cargo test --locked --release -p game-sim --test scenario_replay -- g2_seed_ensemble --nocapture
+          Write-Host "exit $LASTEXITCODE"
+          exit 0
