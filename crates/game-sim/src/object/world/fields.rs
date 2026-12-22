@@ -25,8 +25,8 @@ use neuron_core::physics::{Geometry, PhantomDesc};
 use crate::data::asteroid_field::{AsteroidField, FieldBlock, FieldCx};
 use crate::data::{Reports, open_ini};
 use crate::object::asteroid::{AsteroidData, MineArm};
-use crate::object::field::{Cube, FieldRuntime};
-use crate::object::{KindData, ObjHandle, damage};
+use crate::object::field::{Cube, FieldRuntime, Marker};
+use crate::object::{KindData, ObjHandle, ObjectKind, damage};
 
 use super::ServerHooks;
 
@@ -151,6 +151,26 @@ impl World {
         self.asteroid_fields
             .get(&system)
             .map_or(&[], |f| f.as_slice())
+    }
+
+    /// `get_changes` of the common field of the zone `zone`, the first of
+    /// the system on it: the client's field reads the one the server's walk
+    /// fills (the shared `CmnAsteroid` registry). The markers stand until
+    /// the next walk's `flush_changes`.
+    #[must_use]
+    pub fn asteroid_field_changes(&self, system: u32, zone: u32) -> Vec<Marker> {
+        self.asteroid_fields(system)
+            .iter()
+            .find(|f| f.field.zone == Some(zone))
+            .map(FieldRuntime::changes)
+            .unwrap_or_default()
+    }
+
+    /// `CObject::Find(id, ClassAsteroid)`: a field's rock by its id.
+    #[must_use]
+    pub fn find_field_rock(&self, id: u32) -> Option<ObjHandle> {
+        self.find(id)
+            .filter(|&h| self.get(h).is_some_and(|o| o.kind == ObjectKind::Asteroid))
     }
 
     /// The observers of `CAsteroidSystem::update`: every live ship of the

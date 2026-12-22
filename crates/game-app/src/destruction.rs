@@ -261,15 +261,73 @@ impl Destruction {
             .world
             .get(death.handle)
             .map_or(Vector::ZERO, |o| o.engine.position);
+        self.explode_at(death.key, death.handle, explosion, position, cx);
+    }
+
+    /// `IClientImpl::SendServerExplodeAsteroidMine` on the record `key`:
+    /// the mine goes off at its position plus the offset
+    /// ([`Self::explode_field_rock`]).
+    pub fn explode_mine(&mut self, key: GameobjKey, offset: Vector, cx: &mut DestructionCx<'_>) {
+        let Some(p) = cx
+            .objects
+            .get(key)
+            .and_then(|o| cx.world.get(o.handle?))
+            .map(|o| o.engine.position)
+        else {
+            return;
+        };
+        let at = Vector::new(offset.x + p.x, p.y + offset.y, p.z + offset.z);
+        self.explode_field_rock(key, at, cx);
+    }
+
+    /// `FCliMedAsteroidGameobj::Slot1b0(&at)`: nothing while the rock has
+    /// an explosion running; a warning for a rock without an explosion or
+    /// one whose explosion ends its object; otherwise the explosion of its
+    /// archetype at `at`. The rock stays.
+    pub fn explode_field_rock(&mut self, key: GameobjKey, at: Vector, cx: &mut DestructionCx<'_>) {
+        if self.explosions.iter().any(|r| r.key == Some(key)) {
+            return;
+        }
+        let Some(handle) = cx.objects.get(key).and_then(|o| o.handle) else {
+            return;
+        };
+        let arch = explosion_arch(cx.world, handle);
+        let Some(explosion) = cx.world.data().archetypes.explosions.get(&arch).cloned() else {
+            crate::environment::field_rocks::warn(
+                0x7a5,
+                "asteroid_mine told to explode but has no explosion archetype",
+            );
+            return;
+        };
+        if explosion.process != 2 {
+            crate::environment::field_rocks::warn(
+                0x79c,
+                "Explosion process for asteroid should be set to none",
+            );
+            return;
+        }
+        self.explode_at(key, handle, &explosion, at, cx);
+    }
+
+    /// `Action_Explode::Create(arch, object, &position)` into the object's
+    /// `ActionDB`.
+    fn explode_at(
+        &mut self,
+        key: GameobjKey,
+        handle: ObjHandle,
+        explosion: &game_sim::data::archetype::misc::Explosion,
+        position: Vector,
+        cx: &mut DestructionCx<'_>,
+    ) {
         let db = self.debris_db.clone();
         let (action, flash, outcome) = {
             let mut ecx = explode_cx(cx, db.as_deref());
-            ExplodeAction::create(explosion, death.handle, position, &mut ecx, false)
+            ExplodeAction::create(explosion, handle, position, &mut ecx, false)
         };
         self.damage_flashes.extend(flash);
         let mut running = Running {
             action,
-            key: Some(death.key),
+            key: Some(key),
         };
         self.settle(&mut running, outcome, cx);
         self.explosions.push(running);
@@ -311,8 +369,9 @@ impl Destruction {
     }
 
     /// `Slot15c(true)` of an object the server kept (a ship that left its
-    /// system): it is marked done; the frame's reap takes the client's
-    /// record, and the world's object stays the server's.
+    /// system, a field's rock whose cube went far): it is marked done; the
+    /// frame's reap takes the client's record, and the world's object stays
+    /// the server's.
     pub fn vanish(&mut self, key: GameobjKey, objects: &mut ClientObjects) {
         if objects.mark_done(key) {
             self.reaps.push(Reap {
@@ -378,6 +437,11 @@ impl Destruction {
                     cx.effects.clear_object_list(key.watch(), &host, cx.fx);
                 }
                 let _ = cx.objects.unregister(key);
+                // Its actions go with it (`~FClientGameobj`): a kept
+                // rock's explosion may still run.
+                if reap.handle.is_none() {
+                    self.explosions.retain(|r| r.key != Some(key));
+                }
             }
             let Some(h) = reap.handle else { continue };
             if !cx.world.release_held(h) {
@@ -408,11 +472,17 @@ impl Destruction {
     /// and each one whose parts go in place as `notify(8)` does: the
     /// owner's effects on those parts are stopped where they stand
     /// ([`crate::effect_spawn::EffectList::stop_on_parts`]).
+    ///
+    /// `heard` runs between an item's destruction and its debris: in the
+    /// reference the items' wrappers hear at once what it does to the
+    /// other items (a shield that loses its last generator goes offline),
+    /// and their draws from the shared `rand` come before the debris's.
     pub fn receive_damage(
         &mut self,
         key: GameobjKey,
         list: &game_sim::protocol::records::DamageList,
         cx: &mut DestructionCx<'_>,
+        heard: &mut dyn FnMut(ObjHandle, &mut DestructionCx<'_>),
     ) {
         let Some(handle) = cx.objects.get(key).and_then(|o| o.handle) else {
             return;
@@ -423,18 +493,26 @@ impl Destruction {
             inflictor_id: list.inflictor_id,
             ..Default::default()
         };
-        // `destroy_equipment` first: each attached item that comes off is
-        // the owner's `notify(5)`, with its separation explosion (the owner
-        // lives).
-        for separation in cx.world.client_destroy_equipment(handle, &list) {
-            self.spawn_part_debris(
-                separation.piece,
-                None,
-                separation.debris_type,
-                separation.separation_explosion,
-                separation.owner,
-                cx,
-            );
+        // `destroy_equipment` first, item by item: each attached item that
+        // comes off is the owner's `notify(5)`, with its separation
+        // explosion (the owner lives).
+        for entry in &list.entries {
+            let one = game_sim::object::damage::DamageList {
+                entries: vec![*entry],
+                ..list.clone()
+            };
+            let separations = cx.world.client_destroy_equipment(handle, &one);
+            heard(handle, cx);
+            for separation in separations {
+                self.spawn_part_debris(
+                    separation.piece,
+                    None,
+                    separation.debris_type,
+                    separation.separation_explosion,
+                    separation.owner,
+                    cx,
+                );
+            }
         }
         let (separations, in_place) = cx.world.client_destroy_groups(handle, &list);
         for separation in separations {
@@ -770,7 +848,7 @@ fn explode_cx<'b>(
 
 /// The `explosion_arch` of the object's archetype
 /// (`FClientGameobj::Slot170`, which reads any archetype's): a ship's, a
-/// solar's, or an equipment record's (a container's, a missile's, a
+/// solar's, a field rock's, or an equipment record's (a container's, a missile's, a
 /// mine's or a countermeasure's munition); 0 for any other object.
 #[must_use]
 pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
@@ -787,6 +865,7 @@ pub fn explosion_arch(world: &World, h: ObjHandle) -> u32 {
             .solars
             .get(&o.archetype)
             .map(|s| s.eq_obj.root.explosion_arch),
+        ObjectKind::Asteroid => a.asteroids.get(&o.archetype).map(|s| s.root.explosion_arch),
         _ => a.equipment.get(&o.archetype).map(|e| e.root.explosion_arch),
     }
     .unwrap_or(0)
