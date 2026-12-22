@@ -1944,9 +1944,6 @@ pub struct SpaceApp {
     pub leave_requested: bool,
     /// `bPlayerLostHandled`.
     pub player_lost_handled: bool,
-    /// Raised once by [`update`] when the player's ship is gone: the caller
-    /// posts `NnExitPostShipLostMessage` and clears it.
-    pub post_ship_lost: bool,
     /// `star_sys.cpp`'s music state, made from the system file's `[Music]`
     /// on the first frame with a world (`StarSysEnter` reads the same file).
     pub music: Option<crate::star_system::SystemMusicState>,
@@ -2183,7 +2180,6 @@ impl SpaceApp {
             own_updates: crate::own_updates::OwnUpdates::default(),
             leave_requested: false,
             player_lost_handled: false,
-            post_ship_lost: false,
             music: None,
             background_music_finished: false,
             music_change: None,
@@ -2871,14 +2867,13 @@ where
     // before it is not ported).
     process_pending_land(link, Some(&*world));
     // A finished camera (slot 0x60, no object watched): without a player
-    // ship the ship-lost message once (`NnExitPostShipLostMessage`: the
-    // caller posts it on `post_ship_lost`); otherwise back to `player`,
-    // attached to the ship.
+    // ship the ship-lost message once (`NnExitPostShipLostMessage`);
+    // otherwise back to `player`, attached to the ship.
     if app.camera_finished() {
         match ship {
             None => {
                 if !app.player_lost_handled {
-                    app.post_ship_lost = true;
+                    link.receiver.player.story_events.push(ship_lost_message());
                     app.player_lost_handled = true;
                 }
             }
@@ -3167,6 +3162,13 @@ pub fn track_docking_jump(
     } else if state != 0 {
         app.docking_active = true;
     }
+}
+
+/// `NnExitPostShipLostMessage()` (`nn_exit.cpp:230`): the mission message
+/// 0x723 of type 5, which brings up the mission log.
+fn ship_lost_message() -> crate::receiver::StoryEvent {
+    let text = game_sim::protocol::fmtstr::FmtStr::new(0x723);
+    crate::receiver::StoryEvent::Message(text, 5)
 }
 
 /// The space camera's requests the receiver queued, in order: a script
@@ -4394,6 +4396,54 @@ mod tests {
                 player
             };
             assert_eq!(app.cameras.active(), expected, "latched {latched}");
+        }
+    }
+
+    /// The player's ship is destroyed: the cockpit view goes to the death
+    /// camera where the chase camera is, which drifts on along the ship's
+    /// velocity (limited to 200 in the open, 100 near a solar); the ship's
+    /// controls are excluded, and the camera is finished after 1.5 s.
+    #[test]
+    fn the_death_camera_takes_over_from_the_view() {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        use neuron_core::math::{Matrix, Vector};
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        for (solar, limit) in [(None, 200.0), (Some(1000.0), 200.0), (Some(60.0), 100.0)] {
+            let mut world = World::new(std::sync::Arc::new(data.clone()), WorldConfig::default());
+            world.load_system(7);
+            let mut spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+            spawn.velocity = Vector::new(0.0, 0.0, -300.0);
+            let h = world.spawn_ship(7, &spawn).expect("the ship");
+            let speed = f64::from(world.velocity(h).z).abs();
+            let mut app = SpaceApp::new(surface, 7);
+            let _ = app.cameras.switch_mode(b"first_person");
+            let solars: Vec<_> = solar
+                .map(|x| crate::objects::SpatialEntry {
+                    key: crate::objects::GameobjKey::default(),
+                    position: Vector::new(x, 0.0, 0.0),
+                    radius: 20.0,
+                })
+                .into_iter()
+                .collect();
+            app.arm_death_camera(&mut world, Some(&solars), Some(h));
+            assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Death));
+            assert_eq!(app.death_closes_views, Some(limit < 200.0));
+            assert!(!app.camera_finished());
+            let drift = f64::from(app.death.drift_direction.z);
+            assert!((drift + speed.min(limit)).abs() < 1e-3, "{drift} {speed}");
+            let excluded = world.get(h).and_then(|o| o.equipped.as_deref());
+            assert_eq!(excluded.map(|eq| eq.control_exclusion), Some(3));
+            for _ in 0..46 {
+                app.update_camera(&mut world, Some(h), 1.0 / 30.0);
+            }
+            assert!(app.camera_finished());
+            let end = app.cameras.camera(SpaceCameraMode::Death).camera.world_pos;
+            assert!(end.z < -0.5 * speed.min(limit) as f32, "{end:?}");
         }
     }
 

@@ -224,11 +224,8 @@ mod tests {
             let length: f32 = row.iter().map(|v| v * v).sum();
             assert!((length - 1.0).abs() < 1e-4, "{m:?}");
         }
-        let still = (cam, rand);
+        let still = cam;
         death.update(&mut cam, &mut rand, DT);
-        assert_eq!(
-            (cam.camera.world_pos, rand),
-            (still.0.camera.world_pos, still.1)
-        );
+        assert_eq!(cam, still, "finished");
     }
 }

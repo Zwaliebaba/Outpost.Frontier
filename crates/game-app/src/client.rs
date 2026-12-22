@@ -6878,6 +6878,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             }
         }
+        // The views the death camera closes (`SpaceAppArmDeathCamera`'s
+        // `HudPostCommand(0x39)` and `(0xbf)`): the panel's flags and
+        // captions; the camera is the death camera already.
+        if let Some(turret_too) = app.death_closes_views.take()
+            && let Some(ui) = interface.ui()
+        {
+            let (turret, rear) = crate::hud::status_views(ui);
+            if rear {
+                crate::hud::status::set_views(ui, None, Some(false));
+            }
+            if turret && turret_too {
+                ui.post_command(0x36);
+                crate::hud::status::set_views(ui, Some(false), None);
+            }
+            crate::hud::status::update_special_mode_captions(ui);
+        }
         // The script camera's letterbox targets (`SetLetterboxTarget`),
         // then the bars on the active camera (`UpdateLetterbox`).
         // The last ring's exit in this frame's `TradeLaneDetachTick`:
