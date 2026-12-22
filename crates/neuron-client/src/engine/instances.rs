@@ -40,6 +40,12 @@ use crate::ui::shape::ShapeTextures;
 pub struct MaterialEntry(u32);
 
 impl MaterialEntry {
+    /// The entry the cache keeps for `path`.
+    #[must_use]
+    pub fn of_path(path: &[u8]) -> Self {
+        MaterialEntry(name_crc32(path))
+    }
+
     /// The path's name CRC (`+0x00`).
     #[must_use]
     pub fn path_crc(self) -> u32 {

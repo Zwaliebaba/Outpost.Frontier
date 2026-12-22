@@ -1154,7 +1154,7 @@ fn the_intros_room_animations_advance() {
             return false;
         }
         // The room runtimes' props and the scene scripts' (the intro's
-        // ambient script, D1708), as `update_props` walks them.
+        // ambient script), as `update_props` walks them.
         let parts = &cx.core.location_parts;
         let roots: Vec<neuron_core::scene::InstanceId> = parts
             .runtimes

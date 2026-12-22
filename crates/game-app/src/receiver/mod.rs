@@ -1756,7 +1756,7 @@ impl ClientReceiver {
     /// full health (`get_undamaged_collision_group_list`), or an error
     /// reported when it has none. The archetypes are the session's data
     /// (the shared world's); without it the groups are left. The base
-    /// room's ship model it rebuilds (`FObjectShip`) has no port yet (D1708).
+    /// room's ship object (`FObjectShip`) is not rebuilt (D1430).
     fn set_ship_arch(&mut self, world: Option<&World>, client_id: u32, arch: u32) {
         self.call(21, "SendServerSetShipArch", |a| {
             a.uint("ClientId", client_id).uint("ShipArchId", arch);
