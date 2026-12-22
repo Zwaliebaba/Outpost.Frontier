@@ -410,7 +410,7 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
 
     /// A character body's walk ([`Engine::walk_character`]) while a base's
     /// location changes; what the body's sinks forward goes nowhere (no
-    /// character body is listened to). False when nothing was walked.
+    /// character body is listened to). False without the model.
     pub fn walk_character(&mut self, id: DeformableId, dt: f32) -> bool {
         let listed = self
             .deformables
@@ -418,11 +418,8 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             .get(id.index())
             .and_then(Option::as_ref)
             .is_some_and(|i| !i.list.is_empty());
-        if !listed {
-            return false;
-        }
         let mut events = Vec::new();
-        super::scene_host::walk_deformable(
+        let walked = super::scene_host::walk_deformable(
             self.scene,
             self.animation,
             self.deformables,
@@ -431,6 +428,9 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             id.index(),
             dt,
         );
+        if !listed {
+            return walked;
+        }
         let mut models = self.deformables.borrow_mut();
         if let Some(Some(instance)) = models.get_mut(id.index()) {
             let mut side = self.render.borrow_mut();

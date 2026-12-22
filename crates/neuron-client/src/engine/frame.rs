@@ -283,6 +283,8 @@ pub struct FrameReport {
     pub room_lit_objects: usize,
     /// Room objects drawn with their blob shadow ([`RoomObjectDraw::shadow`]).
     pub room_shadows: usize,
+    /// The room's characters' shadows drawn (`DrawFixedShadows`).
+    pub room_character_shadows: usize,
     /// The room's flashlights whose flares were drawn.
     pub room_flares: usize,
     /// The room objects' own flashlights drawn in the translucent pass
@@ -889,9 +891,20 @@ impl<B: Backend + 'static> Engine<B> {
                     let i = match entry {
                         RoomEntry::Object(i) => i,
                         RoomEntry::Character(j) => {
+                            // The fixed shadow (`RoomControlDrawShadow`),
                             // `RoomControlLightObject`, then the body's
                             // `Draw`.
                             let c = &characters[j];
+                            if let (Some((root, height)), Some(appearance)) =
+                                (c.shadow, self.appearance.as_mut())
+                            {
+                                let shadow = crate::render::appearance::shadow::ShadowInstance {
+                                    instance: root.index() as usize,
+                                    radius: height,
+                                };
+                                appearance.draw_fixed_shadows(&mut services, camera, &[shadow]);
+                                report.room_character_shadows += 1;
+                            }
                             if let Some(lighting) = &c.lighting {
                                 services.set_render_state(RS_FOGENABLE, u32::from(c.fog));
                                 let pipe = &mut services.stack.shading.device.lights;

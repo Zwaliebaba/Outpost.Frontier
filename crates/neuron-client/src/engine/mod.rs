@@ -433,6 +433,11 @@ pub struct RoomCharacterDraw {
     /// object).
     pub layer: i8,
     pub order: u64,
+    /// `RoomControlDrawShadow(room, instance, height, 1)` before the
+    /// lights: the body's first bone and the height of its fixed blob
+    /// shadow (`DrawFixedShadows`); `None` for none (the `SHADOWS` option,
+    /// the `shadow_glare` slider or the room's shadow light off).
+    pub shadow: Option<(InstanceId, f32)>,
     /// `RoomControlLightObject` (`ApplyObjectLighting`) before the body's
     /// draw: its fog enable, then its ambient and lights; `None` leaves
     /// the room pass's white ambient and no lights.

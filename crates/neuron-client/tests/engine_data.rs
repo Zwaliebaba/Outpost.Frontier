@@ -2767,6 +2767,7 @@ fn a_rooms_character_draws_in_the_layer_walk() {
         lods: Some([0, 0, 0, 0]),
         layer,
         order,
+        shadow: None,
         fog: false,
         lighting: None,
     };
@@ -2804,6 +2805,26 @@ fn a_rooms_character_draws_in_the_layer_walk() {
         .cloned()
         .collect();
     assert!(!body_textures.is_empty(), "the body draws textured");
+    // With a shadow height the body's fixed blob shadow draws first
+    // (`RoomControlDrawShadow` with the flag), once its texture is loaded:
+    // one blended quad on the plane 0.05 above the height.
+    engine
+        .load_archive(b"FX\\efx.txm")
+        .expect("the shadow's texture");
+    let bone = engine.character_root(body).expect("the first bone");
+    let shaded = frame(
+        &mut engine,
+        neuron_client::engine::RoomScene {
+            characters: Some(vec![neuron_client::engine::RoomCharacterDraw {
+                shadow: Some((bone, -2.0)),
+                ..character(0, 0)
+            }]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(shaded.0.room_character_shadows, 1);
+    assert_eq!(shaded.1.len(), only_body.1.len() + 1, "one more draw");
+    assert_eq!(shaded.1[1..], only_body.1[..], "before the body's");
     let only_dome = frame(
         &mut engine,
         neuron_client::engine::RoomScene {
