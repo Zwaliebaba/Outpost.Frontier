@@ -345,7 +345,6 @@ fn the_columns_sort_as_the_pages_comparators() {
     assert_eq!(rows(Column::Ping, true), [1, 2, 0, 3, 4]);
     assert_eq!(rows(Column::Players, true), [4, 2, 3, 1, 0]);
     assert_eq!(rows(Column::Version, false), [0, 1, 2, 3, 4]);
-    assert_eq!(rows(Column::Listed, false), [4, 3, 2, 1, 0]);
     // The password first, then PvP; without an answer PvP counts as set.
     assert_eq!(rows(Column::Lock, true), [1, 2, 4, 0, 3]);
     assert_eq!(rows(Column::Lock, false), [3, 0, 4, 2, 1]);
@@ -356,10 +355,13 @@ fn the_filter_matches_as_server_filter() {
     let (book, ids) = answered();
     let history = logins();
     let rows = |filter: ServerFilter| -> Vec<usize> {
-        book.rows(&filter, Column::Listed, true, &history)
+        let rows = book.rows(&filter, Column::Name, true, &history);
+        let mut rows: Vec<usize> = rows
             .iter()
             .map(|id| ids.iter().position(|i| i == id).unwrap())
-            .collect()
+            .collect();
+        rows.sort_unstable();
+        rows
     };
     let none = ServerFilter::default;
     assert_eq!(rows(none()), [0, 1, 2, 3, 4]);
@@ -383,10 +385,4 @@ fn the_filter_matches_as_server_filter() {
     );
     let password = Some(true);
     assert_eq!(rows(ServerFilter { password, ..none() }), [1]);
-    let listed = |l| ServerFilter {
-        listed: Some(l),
-        ..none()
-    };
-    assert!(rows(listed(true)).is_empty());
-    assert_eq!(rows(listed(false)).len(), 5);
 }
