@@ -1663,7 +1663,9 @@ impl CommHost for ClientComm<'_> {
         if !self.portraits.character_info.is_loaded() {
             self.portraits
                 .character_info
-                .load(&game.costumes.animation_names, &mut *engine);
+                .load(&game.costumes.animation_names, &mut |file| {
+                    engine.load_character_animations(file)
+                });
         }
         animate_portrait_body(engine, self.portraits, body, &scripts);
     }
