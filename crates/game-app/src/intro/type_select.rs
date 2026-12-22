@@ -582,15 +582,28 @@ pub fn build_column(ui: &mut Ui, column: NodeId, single_precision: bool) {
         }
     }
 
+    let version = version_label(ui, column, box_height);
+
+    if let Some(c) = ui.widget_mut::<TypeSelect>(column) {
+        c.statics = statics;
+        c.buttons = buttons;
+        c.version = version;
+        c.anim_time = -2.0;
+    }
+}
+
+/// The "Version" text of `parent`'s corner, `height` high: the client's
+/// version word in the format 0x4f7.
+fn version_label(ui: &mut Ui, parent: NodeId, height: f32) -> Option<NodeId> {
     let version = create_text_control(
         ui,
-        column,
+        parent,
         b"Version",
         &TextInit {
             style: Some(b"Normal"),
             position: Vector::new(0.32, -0.35, -1.0),
             width: BOX_WIDTH,
-            height: box_height,
+            height,
             justification: 1,
             ..TextInit::default()
         },
@@ -601,13 +614,16 @@ pub fn build_column(ui: &mut Ui, column: NodeId, single_precision: bool) {
         let text = format_version(&format, (word >> 8) & 0xff, word & 0xff);
         ui.property(v, Property::SetText(Some(&text)));
     }
+    version
+}
 
-    if let Some(c) = ui.widget_mut::<TypeSelect>(column) {
-        c.statics = statics;
-        c.buttons = buttons;
-        c.version = version;
-        c.anim_time = -2.0;
-    }
+/// The version text of a page (`PageServerSelect::Create`): the "Normal"
+/// font's line height * 0.002, in double precision.
+pub fn create_version_label(ui: &mut Ui, parent: NodeId) -> Option<NodeId> {
+    let height = f64::from(line_height(ui, b"Normal")) * f64::from(FONT_LINE_SCALE);
+    #[allow(clippy::cast_possible_truncation)]
+    let height = height as f32;
+    version_label(ui, parent, height)
 }
 
 /// The column's node: made once, without a class name, as the reference's

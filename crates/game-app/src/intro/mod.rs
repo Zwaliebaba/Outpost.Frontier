@@ -5,4 +5,5 @@ pub mod char_select_single;
 pub mod config;
 pub mod menu;
 pub mod options;
+pub mod server_select;
 pub mod type_select;

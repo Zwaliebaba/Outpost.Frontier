@@ -176,7 +176,8 @@ impl Entry {
     }
 
     /// `CLoginMgr::IsKnownLogin`: the history has the server's id.
-    fn known(&self, logins: &LoginHistory) -> bool {
+    #[must_use]
+    pub fn known(&self, logins: &LoginHistory) -> bool {
         self.status()
             .is_some_and(|s| logins.records.contains_key(&s.server_id))
     }
