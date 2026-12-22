@@ -1906,9 +1906,8 @@ fn a_destroyed_object_is_held_for_the_single_player_client() {
 /// client's death destroys it (o1 f12459, ship 28): the reference's destroy
 /// disables no controller, `~CEqObj` does. The server drives it no more:
 /// its handle and id are gone, and its step leaves the held ship's controls
-/// alone. The engine stops with the death, and a release frees the ship. A
-/// player's ship, whose death the client does not handle yet, loses its
-/// controllers at the hand-over.
+/// alone. The engine stops with the death, and a release frees the ship.
+/// The player's ship goes the same way (PT85).
 #[test]
 fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
     for owner in [0, 1] {
@@ -1957,15 +1956,11 @@ fn a_destroyed_ships_engine_pushes_until_the_clients_death() {
             world.step_physics(system, dt);
         }
         let coasting = speed(&world, held);
-        if owner == 0 {
-            assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
-            assert!(
-                (coasting - steady).abs() < steady * 0.01,
-                "{steady} to {coasting}"
-            );
-        } else {
-            assert!(coasting < steady * 0.7, "{steady} to {coasting}");
-        }
+        assert_eq!(throttle(&world, held), Some(0.5), "nobody steers it");
+        assert!(
+            (coasting - steady).abs() < steady * 0.01,
+            "{steady} to {coasting}"
+        );
 
         // The client's death destroys the engine: no more thrust.
         let _ = world.client_explode_equipped(held);

@@ -1208,7 +1208,7 @@ impl World {
     /// The reap's hand-over (O64): the object leaves the server as
     /// [`World::remove_now`] takes it out (its id, phantom, ambient, lists
     /// and behaviour manager, and its controllers unless it is a destroyed
-    /// ship no player owns), but its body and instance tree stay, and it
+    /// ship), but its body and instance tree stay, and it
     /// goes back into the arena under a new handle, so every handle the
     /// server kept reads as gone. Its instances, bodies and controllers are
     /// pointed at the new handle.
@@ -1223,12 +1223,8 @@ impl World {
         let system = obj.physical.system;
         // A destroyed ship's controllers stay: nothing in the reference's
         // destroy disables them before `~CEqObj`, so its engine pushes on
-        // until the client's death destroys the equipment. A player's ship
-        // loses them here: its death is not ported (D1426), so nothing
-        // would ever stop its engine.
-        let keeps_controllers =
-            obj.dead && obj.kind == super::ObjectKind::Ship && obj.simple.owner_player == 0;
-        if !keeps_controllers {
+        // until the client's death destroys the equipment.
+        if !(obj.dead && obj.kind == super::ObjectKind::Ship) {
             for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
                 if let Some(world) = self.physics.world_mut(system) {
                     world.unregister_controller(handle);
