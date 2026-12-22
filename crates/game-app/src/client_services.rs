@@ -95,6 +95,9 @@ pub struct ClientServiceState {
     /// `SetClientQuitRequested(true)` from a window (the forced mission
     /// log's main menu), which the client takes after the interface update.
     pub quit_requested: bool,
+    /// `MenuNavSetIntroModeRequest(mode)` from a window, which the client
+    /// takes before the quit that follows it.
+    pub intro_mode_request: Option<i32>,
     /// The windows' UI sound calls and the requests' sound pauses since
     /// the client last played them, in call order: the client plays them
     /// on its sounds after the update or the dispatch that made them

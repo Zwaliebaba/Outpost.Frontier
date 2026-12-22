@@ -5657,6 +5657,12 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if std::mem::take(&mut self.core.services.borrow_mut().quit_requested) {
             self.core.quit_requested = true;
         }
+        // `USER_EXIT_GAME`'s (`G_bClientQuitRequested`: the pause menu's and
+        // the save window's main menu), from a key, a click or the update.
+        // The oracle's tick takes a script line's before this.
+        if std::mem::take(&mut self.core.events.borrow_mut().main.quit_requested) {
+            self.core.quit_requested = true;
+        }
         let Some(ui) = self.interface.ui() else {
             return;
         };

@@ -288,7 +288,9 @@ impl NnPause {
                 return Some(PauseAction::ConfirmQuit);
             }
             6 => {
-                ui.request(ClientRequest::IntroMode(crate::frame::INTRO_MODE_CHARACTERS));
+                ui.request(ClientRequest::IntroMode(
+                    crate::frame::INTRO_MODE_CHARACTERS,
+                ));
                 ui.post_command(crate::hud_events::USER_EXIT_GAME);
                 PauseAction::AddressBook
             }
