@@ -171,6 +171,8 @@ pub struct WeaponsFx {
     /// one when the equipment connects; here on its first use, which holds
     /// the same state (no muzzle flash).
     pub launchers: BTreeMap<(ObjHandle, SubObjId), LauncherFx>,
+    /// The disabled launchers' sparks ([`WeaponsFx::update_sparks`]).
+    pub sparks: BTreeMap<(ObjHandle, SubObjId), Companion>,
     /// The live bolts, in firing order.
     pub bolts: Vec<ClientBolt>,
     /// The bolts made, when the oracle keeps them.
@@ -704,9 +706,8 @@ impl WeaponsFx {
 
     /// The launchers' per-frame update (`FCliGunFx::Update`): a gun's
     /// turret voice starts its sound while `IsJointInMotion` answers true,
-    /// and is otherwise stopped and posed on no instance. (The
-    /// `FCliLauncherFx::Update` sparks of a disabled launcher run outside
-    /// single player only, D1414.)
+    /// and is otherwise stopped and posed on no instance. (The sparks of a
+    /// disabled launcher are [`WeaponsFx::update_sparks`].)
     pub fn update_launchers(&mut self, world: &World, fx: &mut dyn crate::fx_host::FxHost) {
         for (&(h, id), state) in &mut self.launchers {
             let Some(voice) = state.turret_voice else {
@@ -730,6 +731,68 @@ impl WeaponsFx {
                     fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
                 }
             }
+        }
+    }
+
+    /// `FCliLauncherFx::Update`'s part outside single player: a connected
+    /// launcher that is disabled sparks (`multi_sparks02` on its root, in
+    /// the host's effect list, started again once it has run out); the
+    /// sparks of one that works again, or is gone, leave the list.
+    pub fn update_sparks(&mut self, cx: &mut crate::equip_fx::EquipFxCx<'_>) {
+        let arch = neuron_core::id::create_id(b"multi_sparks02");
+        let hosts: BTreeMap<ObjHandle, u32> = cx
+            .objects
+            .iter()
+            .filter_map(|(k, o)| o.handle.map(|h| (h, k.watch())))
+            .collect();
+        for &(h, id) in self.launchers.keys() {
+            let offline = cx.world.get(h).and_then(|o| o.equipped.as_deref());
+            let offline = offline.is_some_and(|eq| eq.weapons_offline);
+            let disabled = crate::equip_fx::item(cx.world, h, id)
+                .filter(|e| e.is_connected() && e.is_disabled(offline));
+            let (Some(e), Some(&watch)) = (disabled, hosts.get(&h)) else {
+                continue;
+            };
+            let sparks = self.sparks.get(&(h, id));
+            if sparks.is_some_and(|c| c.alive(cx.effects, &*cx.fx)) {
+                continue;
+            }
+            let root = e.attached.as_ref().and_then(|a| a.attachment.as_ref());
+            let root = root.and_then(game_sim::equip::Attachment::root_instance);
+            let root = root.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+            let made = crate::equip_fx::spawn_on_host(cx, arch, watch, root, Transform::IDENTITY);
+            if let Some(companion) = made
+                && let Some(mut old) = self.sparks.insert((h, id), companion)
+            {
+                old.clear(cx.effects, cx.fx);
+            }
+        }
+        let over: Vec<(ObjHandle, SubObjId)> = self
+            .sparks
+            .keys()
+            .filter(|&&(h, id)| {
+                let offline = cx.world.get(h).and_then(|o| o.equipped.as_deref());
+                let offline = offline.is_some_and(|eq| eq.weapons_offline);
+                !crate::equip_fx::item(cx.world, h, id)
+                    .is_some_and(|e| e.is_connected() && e.is_disabled(offline))
+            })
+            .copied()
+            .collect();
+        for key in over {
+            let mut companion = self.sparks.remove(&key).unwrap_or_default();
+            let host = crate::space_effects::ObjectEffects {
+                objects: cx.objects,
+                view: cx.world,
+                lod: None,
+                fields: None,
+            };
+            let fx = &mut *cx.fx;
+            if let Some(&watch) = hosts.get(&key.0) {
+                cx.effects.with_object_list(watch, |effects, list| {
+                    list.remove(&mut companion, effects, &host, fx)
+                });
+            }
+            companion.clear(cx.effects, fx);
         }
     }
 
