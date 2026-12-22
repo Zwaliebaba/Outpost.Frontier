@@ -599,6 +599,47 @@ fn the_engine_draws_frames_of_the_original_data() {
         1,
         "the stopped aim is swept"
     );
+    // The same calls through the scene handle, as a scene script's objects
+    // make them while the script runs: an aim holds its joints against a
+    // second one until it stops, a part blocked by a motion likewise; a pose
+    // write moves the root at once and the bones under it at the walk.
+    let handle = engine.scene_handle();
+    let bodies = handle.bodies().expect("the engine's body calls").clone();
+    let head = u32::try_from(head).ok().map(InstanceId::from_index);
+    let aim = bodies.start_aim(body, &desc, 0.0).expect("the aim starts");
+    assert_eq!(
+        bodies.start_aim(body, &desc, 0.0),
+        None,
+        "its joints are taken"
+    );
+    bodies.stop_aim(body, aim);
+    bodies.block_part(head.expect("the head"), true);
+    assert_eq!(
+        bodies.start_aim(body, &desc, 0.0),
+        None,
+        "the head is locked"
+    );
+    bodies.block_part(head.expect("the head"), false);
+    let aim = bodies.start_aim(body, &desc, 0.0).expect("free again");
+    bodies.stop_aim(body, aim);
+    let at = |i| {
+        let p = handle.instance_position(i);
+        [p.x, p.z]
+    };
+    let root = bodies.root(body);
+    let (root_was, head_was) = (at(root), at(head));
+    bodies.set_pose(
+        body,
+        Some(&[root_was[0] + 5.0, 0.0, root_was[1]]),
+        None,
+        None,
+    );
+    assert_eq!(at(root), [root_was[0] + 5.0, root_was[1]], "at once");
+    assert_eq!(at(head), head_was, "not before the walk");
+    bodies.walk(body, 0.0);
+    let moved = at(head)[0] - head_was[0];
+    assert!((moved - 5.0).abs() < 0.5, "the head follows: {moved}");
+    engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
     engine.destroy_effect(effect);
     engine.destroy_deformable(body);
     assert_eq!(engine.animations_playing(), 0);
