@@ -2488,6 +2488,8 @@ struct ProbeOut {
     rocks_down: usize,
     /// The bullets in the world after each frame.
     bullets: BulletCount,
+    /// The lines of the tractor's beam in each frame that had one.
+    beams: Vec<usize>,
     /// The jettison run's frames from the first with the cargo aboard.
     holds: Vec<Hold>,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
@@ -2604,6 +2606,7 @@ fn fly_probe_with(
             removed: Vec::new(),
             rocks_down: 0,
             bullets: BulletCount::default(),
+            beams: Vec::new(),
             holds: Vec::new(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
@@ -2618,6 +2621,7 @@ fn fly_probe_with(
     }
     let mut rocks_down = 0;
     let mut bullets = BulletCount::default();
+    let mut beams = Vec::new();
     let mut holds = Vec::new();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
@@ -2684,7 +2688,7 @@ fn fly_probe_with(
         cx.set_perf_options(perf);
     }
     // `RT_FX`: draw the space scene's effects each frame (see the loop).
-    let fx_draws = std::env::var_os("RT_FX").is_some();
+    let fx_draws = std::env::var_os("RT_FX").is_some() || name == CORE_RUN;
     let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
     let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
     cx.core.hud_ini = ini
@@ -2824,6 +2828,8 @@ fn fly_probe_with(
         }
         if let Some(app) = states.space_app() {
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
+            let drawn = &app.effects.tractor_beams;
+            beams.extend(drawn.first().map(|b| b.lines.len()));
         }
         // The listener is where the camera the state ticked the mixer with
         // is: space's active camera, a base's room camera (PT73).
@@ -3193,6 +3199,7 @@ fn fly_probe_with(
         removed,
         rocks_down,
         bullets,
+        beams,
         holds,
         autosave,
         listener,
@@ -4606,9 +4613,13 @@ fn the_player_flies_into_the_lair_in_mission_12() {
     );
 }
 
+/// The run in Mission 12's core, whose space effects are drawn.
+const CORE_RUN: &str = "m01-core";
+
 /// The power cell of Mission 12's core: near it the mission makes it
-/// (`Act_SpawnLoot`), the player tractors it in, which opens the way out
-/// (`Act_DockRequest`), and flies through it back to ep02.
+/// (`Act_SpawnLoot`), the player tractors it in with a beam to see (PT110),
+/// which opens the way out (`Act_DockRequest`), and flies through it back
+/// to ep02.
 #[test]
 fn the_power_cell_opens_the_way_out_in_mission_12() {
     // Before `ep02c_core_exit`, the cell within the tractor's reach.
@@ -4620,7 +4631,7 @@ fn the_power_cell_opens_the_way_out_in_mission_12() {
     let triggers = ["setNNObj_tractor_in_the_powercell", "got_powercell"];
     let script = "wait 200\ncommand USER_COLLECT_LOOT\nwait 600\n";
     let run = fly_scene(
-        "m01-core",
+        CORE_RUN,
         (37, 12),
         &start,
         &triggers,
@@ -4641,6 +4652,10 @@ fn the_power_cell_opens_the_way_out_in_mission_12() {
         "{order:?} in {:#?}",
         out.mission
     );
+    // The beam is on the near cell at once and holds it for a second, with
+    // its five sparks.
+    assert!((25..40).contains(&out.beams.len()), "{:?}", out.beams);
+    assert_eq!(out.beams.last(), Some(&6), "{:?}", out.beams);
 }
 
 /// `Act_RemoveCargo` at the end of Mission 12: as the player leaves ep01's
