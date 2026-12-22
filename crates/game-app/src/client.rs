@@ -6039,6 +6039,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+        // The planet rings' `FindPerfOptionByIds(0x658)`.
+        if let Some(applied) = perf.applied(b"high_detail_textures") {
+            core.entry_fields.texture_detail = applied;
+        }
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry = space_state::enter_space(
@@ -6945,6 +6949,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             space_state::select_draw_fields(app, in_tunnel);
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
+                space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
                 link.receiver.objects.rand = rng;
                 let fields = &core.entry_fields;
@@ -6963,12 +6968,16 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
                 if in_tunnel {
                     app.effects.band_pieces.clear();
+                    app.effects.ring_pieces.clear();
+                    app.effects.ring_dust.clear();
                     app.effects.exclusion_shell = None;
                     app.effects.field_billboards = Default::default();
                     app.effects.field_cubes.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
                     space_state::billboard_fans(app, fields, models, lighting, now);
+                    space_state::ring_pieces(app, fields, models);
+                    space_state::ring_dust(app, fields, models);
                     space_state::field_cubes(app, fields, world, models, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
