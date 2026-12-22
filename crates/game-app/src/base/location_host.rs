@@ -924,6 +924,18 @@ impl ClientLocationHost<'_> {
         }
     }
 
+    /// The material entries of the props deleted with their scripts,
+    /// released.
+    fn release_script_props(&mut self) {
+        let Some(engine) = self.engine.as_deref_mut() else {
+            return;
+        };
+        let released = std::mem::take(&mut self.sequences.room_props.borrow_mut().released);
+        for entry in released {
+            engine.release_material_entry(entry);
+        }
+    }
+
     fn apply_deform_commands(&mut self) {
         self.write_spawns();
         // `RoomControlAddProp`: the props the scripts gave to their rooms,
@@ -952,8 +964,9 @@ impl ClientLocationHost<'_> {
                 .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
                 .find(|p| p.instance() == Some(write.instance));
             if let Some(p) = object {
-                match write.flags {
-                    Some(f) => {
+                use super::scene_components::RoomObjectChange;
+                match write.change {
+                    RoomObjectChange::Flags(f) => {
                         p.light_group = f.light_group;
                         p.layer = f.layer;
                         p.render = f.render;
@@ -962,7 +975,8 @@ impl ClientLocationHost<'_> {
                         p.fog = f.fog;
                         p.running_lights = f.running_lights;
                     }
-                    None => {
+                    RoomObjectChange::NoScene => p.ambient_source = None,
+                    RoomObjectChange::Reset => {
                         p.light_group = 3;
                         p.layer = 0;
                         p.render = 0;
@@ -975,7 +989,9 @@ impl ClientLocationHost<'_> {
             let mut shared = self.sequences.room_props.borrow_mut();
             shared.props.extend(waiting.props);
             shared.writes.extend(waiting.writes);
+            shared.released.extend(changes.released);
         }
+        self.release_script_props();
         if let Some(on) = self.effects.cursor_draw.take()
             && let Some(ui) = self.ui.as_deref_mut()
         {
@@ -1563,6 +1579,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
         self.destroy_all_sequences();
+        self.release_script_props();
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };

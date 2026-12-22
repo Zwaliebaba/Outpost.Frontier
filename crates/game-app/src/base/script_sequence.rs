@@ -684,11 +684,14 @@ pub type SharedCreated = Rc<RefCell<BTreeMap<SequenceId, Vec<SharedComponent>>>>
 /// What a script's spawn reads besides its engine.
 /// What the scripts did to their rooms' objects, for the host: the props
 /// they gave to the rooms (`RoomControlAddProp`) and the writes to room
-/// objects (a referenced prop's, the Gf ship's, a given prop's), in order.
+/// objects (a referenced prop's, the Gf ship's, a given prop's), in order,
+/// and the material entries of the props deleted with their scripts
+/// (`~FRoomObject`), to be released.
 #[derive(Debug, Default)]
 pub struct RoomChanges {
     pub props: Vec<(u32, RuntimeProp)>,
     pub writes: Vec<super::scene_components::RoomObjectWrite>,
+    pub released: Vec<neuron_client::engine::MaterialEntry>,
 }
 
 /// The changes, shared by the scripts and the host.
@@ -1093,6 +1096,7 @@ impl GfScript {
         engine: Option<&mut SceneProgram>,
         pool: &SharedPool,
         sounds: &SharedSounds,
+        room_props: &SharedRoomProps,
     ) {
         if self.torn_down {
             return;
@@ -1104,6 +1108,13 @@ impl GfScript {
             let Some(object) = object else {
                 continue;
             };
+            // `SetScene(0)`: the character, or the prop a compound made,
+            // is lit by its room's ambient again.
+            match &object.borrow().kind {
+                ComponentKind::Deformable(d) => d.character.borrow_mut().ambient_source = None,
+                ComponentKind::Compound(k) => k.clear_scene(),
+                _ => {}
+            }
             object.borrow_mut().stop(&mut pool.borrow_mut());
             // `~FSceneScriptSound`: a background sound releases the source
             // it bound at the spawn.
@@ -1116,10 +1127,14 @@ impl GfScript {
         }
         // `ClearProps`: each prop deleted with its instance, unless the prop
         // is detached (`~FObjectProp`: joined to another object, whose
-        // instance tree it now belongs to); its material entries stay
-        // counted (D1708).
+        // instance tree it now belongs to), and its material entries
+        // released (`~FRoomObject`), by the host after the step.
         let detached = self.detached_instances();
-        for prop in self.props.drain(..) {
+        for mut prop in self.props.drain(..) {
+            room_props
+                .borrow_mut()
+                .released
+                .extend(prop.entries.drain(..).flatten());
             if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance())
                 && !detached.contains(&instance)
             {
@@ -2422,11 +2437,12 @@ impl ScriptSequence {
         while self.skip && !done {
             let pool = self.pool.clone();
             let sounds = self.sounds.clone();
+            let room_props = self.room_props.clone();
             let (script, engine) = self.current_parts();
             script.paused = true;
             let mut engine = engine;
             script.update(engine.as_deref_mut(), 0, cx.host);
-            script.teardown(engine, &pool, &sounds);
+            script.teardown(engine, &pool, &sounds, &room_props);
             self.created.borrow_mut().remove(&self.id);
             self.current = self.next_entry_index();
             if self.current >= self.count() {
@@ -2443,12 +2459,13 @@ impl ScriptSequence {
         if !done {
             let pool = self.pool.clone();
             let sounds = self.sounds.clone();
+            let room_props = self.room_props.clone();
             let (script, engine) = self.current_parts();
             let mut engine = engine;
             if !script.update(engine.as_deref_mut(), ms, cx.host) {
                 return !self.active;
             }
-            script.teardown(engine, &pool, &sounds);
+            script.teardown(engine, &pool, &sounds, &room_props);
             self.created.borrow_mut().remove(&self.id);
             let next = self.next_entry_index();
             self.current = next;
@@ -2550,7 +2567,12 @@ impl ScriptSequence {
         }
         for entry in &mut self.entries {
             if let Some(script) = entry.script.as_mut() {
-                script.teardown(entry.engine.as_mut(), &self.pool, &self.sounds);
+                script.teardown(
+                    entry.engine.as_mut(),
+                    &self.pool,
+                    &self.sounds,
+                    &self.room_props,
+                );
             }
         }
         self.created.borrow_mut().remove(&self.id);
@@ -2728,9 +2750,9 @@ impl ScriptManager {
     /// The own scripts the take-overs let go, destroyed as the reference
     /// destroys them inside the take (`Doomed`): each one's deform
     /// commands (its DEFORMABLE's motion stops) moved back to the take's
-    /// place in the queue, the light group, layer and render mode the
-    /// character had before the teardown (what the taking script set)
-    /// kept, its `gfseq` stop record moved back to the take's place in the
+    /// place in the queue, the light group, layer, render mode and ambient
+    /// source the character had before the teardown (what the taking script
+    /// set) kept, its `gfseq` stop record moved back to the take's place in the
     /// oracle's trace, and the take's state put over the reset's (no
     /// self-update, state 1). The positions the destroyed sequences had,
     /// in order.
@@ -2743,7 +2765,12 @@ impl ScriptManager {
             };
             let kept = {
                 let c = doomed[n].character.borrow();
-                (c.light_group, c.layer, c.render_mode)
+                (
+                    c.light_group,
+                    c.layer,
+                    c.render_mode,
+                    c.ambient_source.clone(),
+                )
             };
             let before = self.deforms.borrow().len();
             let traced = crate::oracle::trace::mark();
@@ -2770,7 +2797,7 @@ impl ScriptManager {
                 }
             }
             let mut c = doomed[n].character.borrow_mut();
-            (c.light_group, c.layer, c.render_mode) = kept;
+            (c.light_group, c.layer, c.render_mode, c.ambient_source) = kept;
             c.no_update = true;
             c.script_state = 1;
         }
