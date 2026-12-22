@@ -2540,7 +2540,7 @@ fn fly_probe_with(
         for l in run.script.session().iter().filter(|l| {
             l.contains("\"select ")
                 || l.contains("clickat text:")
-                || l.contains("MANEUVER")
+                || l.contains("\"command ")
                 || l.contains("\"screen\"")
         }) {
             println!("SREC {l}");
@@ -2929,6 +2929,110 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the listener left the camera: {:?}",
         &l.off[..l.off.len().min(5)]
     );
+}
+
+/// A user folder whose newest save is in space near the gate of he01 to
+/// he03 in Mission 2, with one trigger active: `spe_he01_01` (m02.ini),
+/// which starts the mission's flight as the player enters space.
+fn m02_gate_user(dir: &Path) -> PathBuf {
+    let made = launch_user(dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = fs::read(&save).expect("the launch save");
+    let mut out = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        if key.trim_ascii() == b"base" {
+            out.extend_from_slice(b"pos = -13278, 0, -80576\nrotate = 0, 0, 0\n");
+        } else {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    let trigger = neuron_core::id::create_id(b"spe_he01_01").cast_signed();
+    out.extend_from_slice(
+        format!(
+            "\n[StoryInfo]\nship_bought = false\nMission = Mission_02\nMissionNum = 7\n\
+             delta_worth = -1.000000\ndebug = 0\n\n[MissionState]\nmission_accepted = true\n\n\
+             [TriggerSave]\ntrigger = {trigger}\n"
+        )
+        .as_bytes(),
+    );
+    fs::write(&save, out).expect("the mission save");
+    made
+}
+
+/// A whole jump through a gate in a story mission with a companion, in the
+/// whole client: Mission 2's jump to he03 with King. The battleship's talk
+/// unlocks the gate, the player docks with it, leaves he01
+/// (`Cnd_SystemExit`), arrives in he03, and King follows
+/// (`Cnd_NPCSystemEnter`), near enough for the next scene; the ship then
+/// flies on. Before the server took the ship's system from its own record,
+/// the player never came out of the tunnel (PT89).
+#[test]
+fn king_follows_the_player_through_the_gate_in_mission_2() {
+    let dir = std::env::temp_dir().join(format!("outpost-m02-gate-{}", std::process::id()));
+    let made = m02_gate_user(&dir);
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 1000
+select he01_to_he03
+wait 5
+command USER_MANEUVER_DOCK
+wait 2200
+quit
+";
+    let out = fly_probe_with(
+        "m01-rt-gate",
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        // The throttle-up key, after the arrival.
+        &|f, _| match f {
+            3000 => vec![ProbeInput::Key(0x43, true)],
+            3300 => vec![ProbeInput::Key(0x43, false)],
+            _ => Vec::new(),
+        },
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    let fired = |name: &str| {
+        let id = neuron_core::id::create_id(name.as_bytes());
+        let want = format!("\"rec\":\"fire\",\"trigger\":{id},");
+        out.mission.iter().position(|r| r.contains(&want))
+    };
+    let order: Vec<Option<usize>> = [
+        // The gate unlocked by the talk, the player at it, out of he01.
+        "comm_0451_rellan",
+        "inside_jumpgate",
+        "clear_waypoint",
+        // The player and King in he03, King within 3 km of the player.
+        "jumpcolorado_end",
+        "begin_scene",
+    ]
+    .iter()
+    .map(|name| fired(name))
+    .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {:#?}",
+        out.mission
+    );
+    // The arrival is on a ring in the plane z = 85650; the ship has flown
+    // out of it.
+    let ([x, y, z], _) = out.last.expect("the player's ship");
+    assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
 }
 
 #[test]
