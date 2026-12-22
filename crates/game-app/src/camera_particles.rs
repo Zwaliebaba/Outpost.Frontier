@@ -14,9 +14,12 @@
 //!   (`FadeInColoured`) and the effect ends.
 //!
 //! The fades are asked of the client ([`FlashFade`]), which owns the fade
-//! (`ClientCore::cinema`), and are applied after the space update.
+//! (`ClientCore::cinema`); [`CameraFlashes::frame`] applies them after the
+//! space update and before the frame's step of the fade.
 
 use neuron_core::math::Vector;
+
+use crate::cinema::FadeToBlack;
 
 /// `0.4f` (0x005d9a74): each fade's duration; the timer starts at twice it.
 pub const FADE_TIME: f32 = 0.4;
@@ -141,6 +144,43 @@ impl CameraFlashes {
         });
     }
 
+    /// One space frame after its update, in `UpdateSpaceState`'s order: the
+    /// fades out the update's starts asked for, the scene's draw ticks with
+    /// the fades in (with `draws`: the local server's tick is not skipped),
+    /// then `UpdateFade` (with `steps`). A fade asked for in a frame so
+    /// spends that frame's step (`FadeToBlack::skip_step`) and moves in the
+    /// next.
+    pub fn frame(
+        &mut self,
+        fade: &mut FadeToBlack,
+        dt: f32,
+        camera: Option<u32>,
+        draws: bool,
+        steps: bool,
+    ) {
+        if draws {
+            self.apply(fade);
+            self.tick(dt, camera, fade.opaque());
+            self.apply(fade);
+        }
+        if steps {
+            fade.update(dt);
+        }
+    }
+
+    /// The fades asked for, in order (`FadeOutColoured`, `FadeInColoured`
+    /// in white over 0.4 s).
+    fn apply(&mut self, fade: &mut FadeToBlack) {
+        for request in std::mem::take(&mut self.fades) {
+            match request {
+                FlashFade::Out => fade.fade_out_coloured(WHITE, FADE_TIME),
+                FlashFade::In { start_opaque } => {
+                    fade.fade_in_coloured(WHITE, FADE_TIME, start_opaque);
+                }
+            }
+        }
+    }
+
     /// Every flash dropped (the space state's end); the fades asked for
     /// stay for the client.
     pub fn clear(&mut self) {
@@ -194,5 +234,31 @@ mod tests {
             );
         }
         assert!(f.tick(0.0, Some(2), true));
+    }
+
+    /// The levels `DrawFade` draws from the frame a flash starts: the start
+    /// spends its own frame's step, 12 steps of 1/12 follow at 30 frames a
+    /// second, the opaque frame's successor turns the fade round and spends
+    /// that step too.
+    #[test]
+    fn a_flash_steps_from_the_frame_after_its_start() {
+        let (mut flashes, mut fade) = (CameraFlashes::default(), FadeToBlack::default());
+        fade.set_immediate(0.0);
+        let camera = Some((1, Vector::ZERO));
+        assert!(flashes.start(Vector::ZERO, camera));
+        let mut levels = Vec::new();
+        for _ in 0..27 {
+            flashes.frame(&mut fade, 1.0 / 30.0, Some(1), true, true);
+            levels.push((fade.level * 12.0).round() as i32);
+        }
+        let expected: Vec<i32> = (0..=12).chain((0..=12).rev()).chain([0]).collect();
+        assert_eq!(levels, expected);
+        assert_eq!(fade.colour, WHITE);
+        assert!(flashes.flashes.is_empty() && flashes.fades.is_empty());
+        // A frame without a step (the server's tick paused) moves nothing.
+        assert!(flashes.start(Vector::ZERO, camera));
+        flashes.frame(&mut fade, 1.0 / 30.0, Some(1), true, true);
+        flashes.frame(&mut fade, 1.0 / 30.0, Some(1), true, false);
+        assert_eq!(fade.level, 0.0);
     }
 }

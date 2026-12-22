@@ -7,6 +7,7 @@ pub mod account_keys;
 pub mod account_store;
 pub mod address_book;
 pub mod arch_lod;
+pub mod atmosphere;
 pub mod audio;
 pub mod base;
 pub mod best_path;
@@ -470,7 +471,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let started = std::time::Instant::now();
     let now = || started.elapsed().as_secs_f64();
     let picture = loading_screen::startup_picture_path(taken.width, taken.color_bpp);
-    let mut loading = loading_screen::LoadingScreen::default();
+    let mut loading = loading_screen::LoadingScreen {
+        hold_materials: oracle.is_some(),
+        ..loading_screen::LoadingScreen::default()
+    };
     loading.set_image(&mut engine, b"", picture);
     loading.start_screen(&mut engine, now());
     engine.present_startup_picture(b"", picture, 2);

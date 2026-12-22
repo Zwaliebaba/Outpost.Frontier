@@ -14,3 +14,4 @@ pub mod exterior;
 pub mod fields;
 pub mod gate_tunnel;
 pub mod nebula;
+pub mod planet_ring;
