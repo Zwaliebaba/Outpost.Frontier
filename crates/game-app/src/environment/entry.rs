@@ -60,6 +60,10 @@ pub struct EntryFields {
     /// The nebulae, in the file's order (one whose zone is missing is left
     /// out, as [`super::fields::system_nebulae`] leaves it, D1704).
     pub nebulae: Vec<EntryNebula>,
+    /// `high_detail_textures`' applied value; 1 without the options.
+    pub texture_detail: f32,
+    /// The solars' planet rings, in the order they were made (D1730).
+    pub rings: Vec<super::planet_ring::PlanetRing>,
     /// The system file's `[Archetype]` entries, for the client's sounds to
     /// take (`StarSysLoadIni`'s `snd` and `voice` preloads,
     /// [`crate::system_preloads`]).
@@ -86,6 +90,8 @@ impl Default for EntryFields {
             nebula_detail: 1.0,
             fields: Vec::new(),
             nebulae: Vec::new(),
+            texture_detail: 1.0,
+            rings: Vec::new(),
             preloads: Vec::new(),
             record: false,
             read: Vec::new(),
@@ -172,8 +178,30 @@ impl EntryFields {
             .collect()
     }
 
-    /// Drops the system's fields and clouds (`StarSysLeave`).
+    /// A solar's `ring = <zone>, <file>` (`FClientSolarGameobj::ReadIni`,
+    /// `TexturePanelsCreate()->Load`). A zone the system does not have
+    /// makes no ring; the reference would read a null one. Its dust draws
+    /// from `rand`.
+    pub fn load_ring(&mut self, world: &World, zone: &[u8], file: &[u8], rand: &mut CrtRand) {
+        let (Some(source), Some(zone)) = (
+            world.data_source(),
+            world.data().universe.zones.get(&create_id(zone)),
+        ) else {
+            return;
+        };
+        self.rings.push(super::planet_ring::PlanetRing::load(
+            source,
+            file,
+            zone,
+            self.texture_detail,
+            rand,
+        ));
+    }
+
+    /// Drops the system's fields, clouds and planet rings
+    /// (`StarSysLeave`).
     pub fn clear(&mut self) {
+        self.rings.clear();
         self.fields.clear();
         self.nebulae.clear();
     }

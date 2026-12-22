@@ -428,6 +428,9 @@ pub struct World {
     release_queue: Vec<ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
+    /// The destroyed objects whose death the client has begun
+    /// ([`World::client_takes`]).
+    client_taken: std::collections::BTreeSet<ObjHandle>,
     /// The systems the server unloaded while it handed objects of theirs
     /// over ([`World::unload_system`]): their physics world stays until
     /// the client lets go of the last one ([`World::release_held`]).
@@ -572,6 +575,7 @@ impl World {
             handed_over: Vec::new(),
             release_queue: Vec::new(),
             held: BTreeMap::new(),
+            client_taken: std::collections::BTreeSet::new(),
             held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -962,8 +966,9 @@ impl World {
     }
 
     /// Marks an object dead; it stays readable until the end of the tick
-    /// (decision record 0001, point 5). The physics body leaves the
-    /// collision checks at once.
+    /// (decision record 0001, point 5). The physics body gives no contacts
+    /// from then on; the ray and sphere queries find it until it is freed,
+    /// as in the reference.
     pub fn destroy(&mut self, h: ObjHandle, killer: u32) {
         self.destroy_hooked(h, 0, killer, &mut NoServerHooks);
     }
@@ -998,7 +1003,7 @@ impl World {
         let body = obj.physical.body;
         let system = obj.physical.system;
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
-            world.set_collision_state(body, false);
+            world.stop_contacts(body);
         }
         self.events.push(WorldEvent::Destroyed { id, killer });
     }
@@ -1015,7 +1020,7 @@ impl World {
         obj.dead = true;
         let (body, system) = (obj.physical.body, obj.physical.system);
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
-            world.set_collision_state(body, false);
+            world.stop_contacts(body);
         }
     }
 
@@ -1089,6 +1094,24 @@ impl World {
     #[must_use]
     pub fn held_handle(&self, id: u32) -> Option<ObjHandle> {
         self.held.get(&id).copied()
+    }
+
+    /// The client begins the death of an object the server destroyed:
+    /// `SendServerDestroyObject` gives it to the local player
+    /// (`SetOwnerPlayer`), so the client's frame updates a dying ship as
+    /// one of the player's own (`FClientShipGameobj::update`) until the
+    /// client lets go of it.
+    pub fn client_takes(&mut self, h: ObjHandle) {
+        if self.objects.get(h).is_some_and(|o| o.dead) {
+            self.client_taken.insert(h);
+        }
+    }
+
+    /// Whether the client has begun the death of the held object `h`
+    /// ([`World::client_takes`]).
+    #[must_use]
+    pub fn client_took(&self, h: ObjHandle) -> bool {
+        self.client_taken.contains(&h) && self.held.values().any(|&held| held == h)
     }
 
     /// The client lets go of a held object: it is freed as the reap frees
@@ -1184,10 +1207,11 @@ impl World {
     }
 
     /// The reap's hand-over (O64): the object leaves the server as
-    /// [`World::remove_now`] takes it out (its id, controllers, phantom,
-    /// ambient, lists and behaviour manager), but its body and instance tree
-    /// stay, and it goes back into the arena under a new handle, so every
-    /// handle the server kept reads as gone. Its instances and bodies are
+    /// [`World::remove_now`] takes it out (its id, phantom, ambient, lists
+    /// and behaviour manager, and its controllers unless it is a destroyed
+    /// ship no player owns), but its body and instance tree stay, and it
+    /// goes back into the arena under a new handle, so every handle the
+    /// server kept reads as gone. Its instances, bodies and controllers are
     /// pointed at the new handle.
     fn hand_over_now(&mut self, h: ObjHandle) {
         let Some(mut obj) = self.objects.remove(h) else {
@@ -1198,11 +1222,20 @@ impl World {
             self.ids.remove(&id);
         }
         let system = obj.physical.system;
-        for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
-            if let Some(world) = self.physics.world_mut(system) {
-                world.unregister_controller(handle);
+        // A destroyed ship's controllers stay: nothing in the reference's
+        // destroy disables them before `~CEqObj`, so its engine pushes on
+        // until the client's death destroys the equipment. A player's ship
+        // loses them here: its death is not ported (D1426), so nothing
+        // would ever stop its engine.
+        let keeps_controllers =
+            obj.dead && obj.kind == super::ObjectKind::Ship && obj.simple.owner_player == 0;
+        if !keeps_controllers {
+            for (_, handle, key) in std::mem::take(&mut obj.physical.controllers) {
+                if let Some(world) = self.physics.world_mut(system) {
+                    world.unregister_controller(handle);
+                }
+                self.controllers.remove(&key);
             }
-            self.controllers.remove(&key);
         }
         let phantom = match &mut obj.data {
             super::KindData::Guided(g) => g.phantom.take(),
@@ -1223,6 +1256,14 @@ impl World {
         let body = obj.physical.body;
         let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
         let new = self.objects.insert(obj);
+        for (owner, _) in self.controllers.values_mut() {
+            if *owner == h {
+                *owner = new;
+            }
+        }
+        if self.client_taken.remove(&h) {
+            self.client_taken.insert(new);
+        }
         for owner in self.instances.values_mut() {
             if *owner == h {
                 *owner = new;
@@ -1275,6 +1316,7 @@ impl World {
         let Some(obj) = self.objects.remove(h) else {
             return;
         };
+        self.client_taken.remove(&h);
         if self.ids.get(&obj.simple.id) == Some(&h) {
             self.ids.remove(&obj.simple.id);
         }

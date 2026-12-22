@@ -1,0 +1,34 @@
+# Oracle script (P0.5, D1724): load a save that starts in space in the fringe of he01's Badlands
+# nebula, looking out of it, for the fog overlay (DrawFogOverlay) and the drain's order with the
+# camera partly in a field (G_FieldEnclosure 1). No other script's shot falls there: neb1 starts
+# at the zone's centre. The fog amount and the enclosure at each shot are in layout.jsonl's
+# spacefields and fogclear records of the shot's frame.
+# Run after load_game.txt, from a user folder whose newest save the client-oracle job edited as it
+# does for environment_visit.txt, the player at -34000,0,32800 (SpaceSave,
+# .github/workflows/client-oracle.yml, step "Run the oracle scripts"): run neb2. Run neb3 starts at
+# -10844,0,79591 instead, in the nebula's clear pocket around he01_04, for the exclusion zone's
+# shell (DrawExclusionShell). Run rg1 starts in or03 at -37257,2000,-30576, above the ring of the
+# planet Aso, for a planet's ring (FTexturePanels, D1730), and run rg2 at -38204,-2958,-37071, in
+# that ring, for its dust (TexturePanelsDrawAll).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\nebula_edge.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# Load Game as load_game.txt does; the save has no base, so the client enters space (client
+# state 2) there.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+dump load-page
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump nebula-edge
+wait 150
+dump nebula-edge-later
+
+quit

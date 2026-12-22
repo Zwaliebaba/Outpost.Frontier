@@ -452,12 +452,20 @@ impl UiFastTable {
         if !self.selectable(row) {
             return false;
         }
-        if self.select(row)
-            && let Some(parent) = ui.parent(id)
-        {
-            ui.send_child_message(parent, &ChildMessage::TableSelect { from: id, row });
+        if self.select(row) {
+            self.tell(ui, id, &ChildMessage::TableSelect { from: id, row });
         }
         true
+    }
+
+    /// A message to the parent, the table back in its node for the call:
+    /// the parent's answer reads and fills it, as the reference's does.
+    fn tell(&mut self, ui: &mut Ui, id: NodeId, message: &ChildMessage) {
+        if let Some(parent) = ui.parent(id) {
+            ui.lend(id, self, |ui| {
+                ui.send_child_message(parent, message);
+            });
+        }
     }
 
     /// `GetSelectedRow`.
@@ -999,19 +1007,10 @@ impl UiFastTable {
                 if self.hovered {
                     let row = self.hovered_row;
                     if self.selectable(row) {
-                        let changed = self.select(row);
-                        if let Some(parent) = ui.parent(id) {
-                            if changed {
-                                ui.send_child_message(
-                                    parent,
-                                    &ChildMessage::TableSelect { from: id, row },
-                                );
-                            }
-                            ui.send_child_message(
-                                parent,
-                                &ChildMessage::TableDoubleClick { from: id, row },
-                            );
+                        if self.select(row) {
+                            self.tell(ui, id, &ChildMessage::TableSelect { from: id, row });
                         }
+                        self.tell(ui, id, &ChildMessage::TableDoubleClick { from: id, row });
                     }
                 }
                 true
@@ -1020,13 +1019,8 @@ impl UiFastTable {
                 if self.hovered {
                     let row = self.hovered_row;
                     if self.selectable(row) {
-                        if self.select(row)
-                            && let Some(parent) = ui.parent(id)
-                        {
-                            ui.send_child_message(
-                                parent,
-                                &ChildMessage::TableSelect { from: id, row },
-                            );
+                        if self.select(row) {
+                            self.tell(ui, id, &ChildMessage::TableSelect { from: id, row });
                         }
                         return true;
                     }
@@ -1037,10 +1031,8 @@ impl UiFastTable {
                 }
                 // Without a parent the reference calls through a null
                 // pointer (divergence D478).
-                if let Some(parent) = ui.parent(id) {
-                    let cell = (self.hover_row << 16) | self.hover_column;
-                    ui.send_child_message(parent, &ChildMessage::TableCellPress { from: id, cell });
-                }
+                let cell = (self.hover_row << 16) | self.hover_column;
+                self.tell(ui, id, &ChildMessage::TableCellPress { from: id, cell });
                 true
             }
             _ => {

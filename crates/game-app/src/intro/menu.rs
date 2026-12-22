@@ -5,12 +5,13 @@
 //! [`super::type_select`]), states 2 and 3 of the single-player Load Game
 //! path (3 → 2 → 18), state 18's entry as a hook of the host (the Load Game
 //! page of [`super::char_select_single`]), state 10's entry as a hook of the
-//! host (the Options page of [`super::options`]), state 1's poll of the
-//! column, state 10's and state 18's polls of their pages, the leave of
-//! state 10, the new game's state 16 (the restart character chosen, stream
-//! D for P5.7's comm run), state 12's entry and state 20's poll (the chosen
-//! character selected and the game entered), and the first settled frame's
-//! loading-screen step. The other states (the multiplayer server, account
+//! host (the Options page of [`super::options`]), states 4 and 5's (the
+//! server page of [`super::server_select`]) and state 5's poll, state 1's
+//! poll of the column, state 10's and state 18's polls of their pages, the
+//! leave of state 10, the new game's state 16 (the restart character chosen,
+//! stream D for P5.7's comm run), state 12's entry and state 20's poll (the
+//! chosen character selected and the game entered), and the first settled
+//! frame's loading-screen step. The other states (the multiplayer account
 //! and character pages, the return from the game) come with their screens;
 //! until then their entry leaves the state as it is (`default:` of the
 //! switch).
@@ -20,8 +21,10 @@
 
 use neuron_client::ui::tree::{NodeId, Ui};
 
+use super::account_select::PageAccountSelect;
 use super::char_select_single::PageCharacterSelectSingle;
 use super::options::PageOptions;
+use super::server_select::{ConnectRequest, PageServerSelect};
 use super::type_select::{TypeSelect, build_column, make_column};
 use crate::loading_screen::PresentLoading;
 
@@ -49,6 +52,51 @@ pub trait MenuHost {
     /// [`super::options::enter_options_page`] with the preferences window's
     /// context.
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId;
+    /// State 4: there is a whole multiplayer account
+    /// (`CPlayerAccount::LoadAccount` and `VerifyAccount`).
+    fn account_valid(&self) -> bool {
+        true
+    }
+    /// State 4: the server the client has shut down, the login manager
+    /// reset, multiplayer on.
+    fn enter_multiplayer(&mut self) {}
+    /// State 1 back from multiplayer: `MenuNavStartSinglePlayer`; false
+    /// when it fails.
+    fn restart_single_player(&mut self) -> bool {
+        true
+    }
+    /// State 5: `ShutdownServerConnection`.
+    fn shutdown_server(&mut self) {}
+    /// `PageServerSelect::ConnectToServer` with the password known: the
+    /// client begins to connect; the answer comes from
+    /// [`Self::take_answer`].
+    fn connect(&mut self, ui: &mut Ui, request: &ConnectRequest) {
+        let _ = (ui, request);
+    }
+    /// State 2: `LoginToServer` begun; false when there is no server. The
+    /// answer comes from [`Self::take_answer`].
+    fn login(&mut self, ui: &mut Ui) -> bool {
+        let _ = ui;
+        false
+    }
+    /// The answer of the connect or the login begun, once it is there and
+    /// its error box, if any, has closed.
+    fn take_answer(&mut self) -> Option<bool> {
+        None
+    }
+    /// State 6: the account page (`PageAccountSelect`) made and shown; its
+    /// node, `None` when the page did not load.
+    fn enter_account(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let _ = ui;
+        None
+    }
+    /// State 5: the server page (`PageServerSelect`) made and shown over
+    /// the client's address book; its node, `None` when the page did not
+    /// load.
+    fn enter_servers(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let _ = ui;
+        None
+    }
     /// The Load Game page asked to load: the intro base left when the
     /// intro draws its scripts (`GetIntroConfigState()->bDrawScripts`,
     /// `LeaveIntroBase`).
@@ -146,15 +194,59 @@ impl MenuNav {
         host.note_menu_screen(state);
         host.refresh_loading_progress(ui, present);
         match state {
-            1 => self.enter_main_menu(ui, host),
-            // Single player goes straight to the Load Game page; the
-            // multiplayer account path comes with its screens.
+            // `Flag22d`: back from multiplayer, single player starts again.
+            1 => {
+                if std::mem::take(&mut self.flag_22d) && !host.restart_single_player() {
+                    self.current = 13;
+                }
+                self.enter_main_menu(ui, host);
+            }
+            // The character page is not ported yet: the client logs out and
+            // goes back to the server page (D1311).
+            9 => self.current = 5,
+            // Single player goes straight to the Load Game page. In
+            // multiplayer the client logs in to the server it connected to;
+            // the reference waits for the answer here, the port in the
+            // state's poll.
             2 => {
                 if host.single_player() {
                     self.current = 18;
+                } else {
+                    host.start_loading_screen(ui, present);
+                    if !host.account_valid() {
+                        self.current = 5;
+                    } else if !host.login(ui) {
+                        self.current = 4;
+                    }
                 }
             }
             3 => self.current = 2,
+            // The multiplayer client from the main menu: without a whole
+            // account the account page first.
+            4 => {
+                host.enter_multiplayer();
+                self.flag_22d = true;
+                self.current = if host.account_valid() { 5 } else { 6 };
+                host.start_loading_screen(ui, present);
+            }
+            5 => {
+                host.start_loading_screen(ui, present);
+                host.shutdown_server();
+                self.release_active_page(ui);
+                host.show_cursor();
+                match host.enter_servers(ui) {
+                    Some(page) => self.active_page = Some(page),
+                    None => self.current = 1,
+                }
+            }
+            6 => {
+                self.release_active_page(ui);
+                host.show_cursor();
+                match host.enter_account(ui) {
+                    Some(page) => self.active_page = Some(page),
+                    None => self.current = 1,
+                }
+            }
             10 => {
                 self.release_active_page(ui);
                 let page = host.enter_options(ui);
@@ -212,8 +304,6 @@ impl MenuNav {
     /// `EnterCase1`: the column built again, registered for `USER_CANCEL`
     /// and shown.
     fn enter_main_menu(&mut self, ui: &mut Ui, host: &mut dyn MenuHost) {
-        // `Flag22d` (back from multiplayer) restarts single player: comes
-        // with the multiplayer screens.
         host.show_cursor();
         self.release_active_page(ui);
         let column = *self.column.get_or_insert_with(|| make_column(ui));
@@ -221,6 +311,28 @@ impl MenuNav {
         ui.services
             .register_event(column, crate::hud_events::EVENT_CANCEL);
         self.active_page = Some(column);
+    }
+
+    /// State 5's poll.
+    fn poll_servers(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, page: NodeId) {
+        let Some(p) = ui.widget_mut::<PageServerSelect>(page) else {
+            return;
+        };
+        let request = p.connect_requested.take();
+        if p.result != 0 {
+            self.current = std::mem::take(&mut p.result);
+            return;
+        }
+        if let Some(request) = request {
+            host.connect(ui, &request);
+        }
+        if host.take_answer() == Some(true) {
+            ui.with_widget(page, (), |w, ui| {
+                if let Some(p) = w.as_any_mut().downcast_mut::<PageServerSelect>() {
+                    p.leave_connected(ui);
+                }
+            });
+        }
     }
 
     /// `MenuStateDriverUpdate`'s state part: leave and enter states until
@@ -265,6 +377,30 @@ impl MenuNav {
                     if next == 0xc {
                         host.refresh_loading_progress(ui, present);
                     }
+                }
+            }
+            // `LoginToServer`'s answer.
+            2 => {
+                if let Some(logged_in) = host.take_answer() {
+                    self.current = if logged_in { 9 } else { 4 };
+                }
+            }
+            // Poll index 1: the server page's result, cleared once taken;
+            // before it `ConnectToServer`, whose answer the page waits for
+            // in the reference.
+            5 => {
+                if let Some(page) = self.active_page {
+                    self.poll_servers(ui, host, page);
+                }
+            }
+            // Poll index 2: the account page's.
+            6 => {
+                if let Some(p) = self
+                    .active_page
+                    .and_then(|p| ui.widget_mut::<PageAccountSelect>(p))
+                    && p.result != 0
+                {
+                    self.current = std::mem::take(&mut p.result);
                 }
             }
             10 => self.poll_options(ui, host),
