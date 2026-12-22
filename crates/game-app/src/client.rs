@@ -68,8 +68,8 @@ use crate::intro::char_select_single::{
 };
 use crate::intro::menu::{MenuHost, MenuNav};
 use crate::intro::options;
-use crate::intro::server_select;
 use crate::intro::type_select::TypeSelect;
+use crate::intro::{account_select, server_select};
 use crate::keymap::KeyMap;
 use crate::loading_screen::{LoadingCx, LoadingScreen, PresentLoading};
 use crate::login::{self, LoginSettings};
@@ -668,6 +668,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// server page.
     server_page: Option<NodeId>,
     pub servers: Option<Rc<RefCell<dyn crate::intro::server_select::ServerList>>>,
+    /// The account page (`G_PageAccountSelect`), once made, and the
+    /// multiplayer account.
+    account_page: Option<NodeId>,
+    pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
     /// The menu asked for the loading screen; the interface sees it after
@@ -821,6 +825,8 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 load_game_page: None,
                 server_page: None,
                 servers: None,
+                account_page: None,
+                account: None,
                 options_page: None,
                 server_count: 0,
                 rand_linked: None,
@@ -3221,6 +3227,16 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .server_page
             .get_or_insert_with(|| server_select::make_page(ui));
         server_select::enter_server_page(ui, page, list).then_some(page)
+    }
+    fn account_valid(&self) -> bool {
+        self.account.as_ref().is_some_and(|a| a.borrow().valid())
+    }
+    fn enter_account(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let account = Rc::clone(self.account.as_ref()?);
+        let page = *self
+            .account_page
+            .get_or_insert_with(|| account_select::make_page(ui));
+        account_select::enter_account_page(ui, page, account).then_some(page)
     }
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId {
         let page = *self

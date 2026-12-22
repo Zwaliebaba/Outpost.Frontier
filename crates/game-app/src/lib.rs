@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 pub mod account_keys;
+pub mod account_store;
 pub mod address_book;
 pub mod arch_lod;
 pub mod audio;
@@ -586,6 +587,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.preferences.transform_ability = 1;
     cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
+    // The multiplayer account of the account page and the logins.
+    let account = account_store::ClientAccount::new(
+        profile.account.clone(),
+        paths.clone(),
+        Box::new(neuron_client::platform::machine::WinMachine::default()),
+    );
+    cx.core.account = Some(std::rc::Rc::new(std::cell::RefCell::new(account)));
     // The address book behind the server page.
     let (servers, notices) = address_book::client_list::ClientServers::open(
         paths.clone(),

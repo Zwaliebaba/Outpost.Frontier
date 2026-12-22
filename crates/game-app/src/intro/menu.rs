@@ -21,6 +21,7 @@
 
 use neuron_client::ui::tree::{NodeId, Ui};
 
+use super::account_select::PageAccountSelect;
 use super::char_select_single::PageCharacterSelectSingle;
 use super::options::PageOptions;
 use super::server_select::PageServerSelect;
@@ -51,6 +52,17 @@ pub trait MenuHost {
     /// [`super::options::enter_options_page`] with the preferences window's
     /// context.
     fn enter_options(&mut self, ui: &mut Ui) -> NodeId;
+    /// State 4: there is a whole multiplayer account
+    /// (`CPlayerAccount::LoadAccount` and `VerifyAccount`).
+    fn account_valid(&self) -> bool {
+        true
+    }
+    /// State 6: the account page (`PageAccountSelect`) made and shown; its
+    /// node, `None` when the page did not load.
+    fn enter_account(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let _ = ui;
+        None
+    }
     /// State 5: the server page (`PageServerSelect`) made and shown over
     /// the client's address book; its node, `None` when the page did not
     /// load.
@@ -164,11 +176,12 @@ impl MenuNav {
                 }
             }
             3 => self.current = 2,
-            // The multiplayer client from the main menu. Its account check
-            // (state 6), the login manager's reset and the end of the
-            // single-player server come with the connect (D1311).
+            // The multiplayer client from the main menu: without a whole
+            // account the account page first. The login manager's reset and
+            // the end of the single-player server come with the connect
+            // (D1311).
             4 => {
-                self.current = 5;
+                self.current = if host.account_valid() { 5 } else { 6 };
                 host.start_loading_screen(ui, present);
             }
             5 => {
@@ -176,6 +189,14 @@ impl MenuNav {
                 self.release_active_page(ui);
                 host.show_cursor();
                 match host.enter_servers(ui) {
+                    Some(page) => self.active_page = Some(page),
+                    None => self.current = 1,
+                }
+            }
+            6 => {
+                self.release_active_page(ui);
+                host.show_cursor();
+                match host.enter_account(ui) {
                     Some(page) => self.active_page = Some(page),
                     None => self.current = 1,
                 }
@@ -297,6 +318,16 @@ impl MenuNav {
                 if let Some(p) = self
                     .active_page
                     .and_then(|p| ui.widget_mut::<PageServerSelect>(p))
+                    && p.result != 0
+                {
+                    self.current = std::mem::take(&mut p.result);
+                }
+            }
+            // Poll index 2: the account page's.
+            6 => {
+                if let Some(p) = self
+                    .active_page
+                    .and_then(|p| ui.widget_mut::<PageAccountSelect>(p))
                     && p.result != 0
                 {
                     self.current = std::mem::take(&mut p.result);

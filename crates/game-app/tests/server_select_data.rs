@@ -1,4 +1,5 @@
-//! The server page (`game_app::intro::server_select`, menu state 5) on the
+//! The account page (`game_app::intro::account_select`, menu state 6) and the
+//! server page (`game_app::intro::server_select`, menu state 5) on the
 //! original data in `outdir/`: its widgets, the slide, the table's rows and
 //! order, the selection and its details, Refresh and Back.
 
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use game_app::address_book::{AddressBook, EntryId};
+use game_app::intro::account_select::{self, AccountStore, PageAccountSelect};
 use game_app::intro::server_filter_dialog::{self, ServerFilterDialog};
 use game_app::intro::server_select::{
     CMD_CONNECT, CMD_MAIN_MENU, CMD_REFRESH, CMD_SET_FILTER, ConnectRequest, MSG_CLICK,
@@ -19,7 +21,7 @@ use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
 use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
 use neuron_client::ui::controls::fast_table::{TableEdges, UiFastTable};
-use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::ui_rich_text::{UiRichTextWin, UiTextMsgButton};
@@ -744,4 +746,108 @@ fn a_notice_of_the_list_opens_once_at_rest() {
     assert!(error::click_okay(&mut p.ui, id));
     p.frames(2);
     assert_eq!(error::find(&p.ui), None);
+}
+
+/// An account whose good keys end in "1".
+#[derive(Default)]
+struct Account {
+    kept: Vec<String>,
+}
+
+impl AccountStore for Account {
+    fn generate_text_key(&mut self) -> Option<String> {
+        Some("0a1b2c3d-4e5f0011".to_owned())
+    }
+    fn set_text_key(&mut self, key: &str) -> bool {
+        let good = key.ends_with('1');
+        if good {
+            self.kept.push(key.to_owned());
+        }
+        good
+    }
+    fn valid(&self) -> bool {
+        !self.kept.is_empty()
+    }
+    fn server_signature(&self, server: &str) -> String {
+        server.to_owned()
+    }
+}
+
+#[test]
+fn the_account_page_offers_the_machines_key_and_checks_the_typed_one() {
+    let focus = Rc::default();
+    let Some(mut ui) = ui(&focus) else {
+        return;
+    };
+    game_app::neuronet::register(&mut ui.factory);
+    let page = account_select::make_page(&mut ui);
+    let account = Rc::new(RefCell::new(Account::default()));
+    let frames = |ui: &mut Ui, n: u32| {
+        for _ in 0..n {
+            ui.update_all(1.0 / 30.0);
+        }
+    };
+    let field = |ui: &Ui| {
+        let p = ui.widget::<PageAccountSelect>(page).unwrap();
+        p.master.page.as_ref().unwrap().find(b"AccountID").unwrap()
+    };
+    let shown = |ui: &Ui, id| ui.node(id).unwrap().flags & VISIBLE != 0;
+    let click = |ui: &mut Ui, command| {
+        ui.with_widget(page, false, |w, ui| {
+            w.broadcast(ui, page, account_select::MSG_CLICK, command, 0)
+        })
+    };
+    let result = |ui: &Ui| ui.widget::<PageAccountSelect>(page).unwrap().result;
+
+    assert!(account_select::enter_account_page(
+        &mut ui,
+        page,
+        account.clone()
+    ));
+    let id = field(&ui);
+    assert!(!shown(&ui, id));
+    assert_eq!(focus.get(), Some(id));
+    frames(&mut ui, 35);
+    assert!(shown(&ui, id));
+    let text =
+        |ui: &Ui| String::from_utf16_lossy(&ui.widget::<UiTextEdit>(id).unwrap().edit.text());
+    assert_eq!(text(&ui), "0A1B2C3D-4E5F0011");
+
+    // A bad key: the error box, the page stays.
+    let type_key = |ui: &mut Ui, key: &str| {
+        let key: Vec<u16> = key.encode_utf16().collect();
+        let e = &mut ui.widget_mut::<UiTextEdit>(id).unwrap().edit;
+        e.set_text(&key, None);
+    };
+    type_key(&mut ui, "ab z2");
+    assert_eq!(text(&ui), "AB--2", "only the key's characters");
+    assert!(click(&mut ui, account_select::CMD_SELECT_SERVER));
+    let id_error = error::find(&ui).expect("the error box");
+    assert!(error::click_okay(&mut ui, id_error));
+    frames(&mut ui, 30);
+    assert!(shown(&ui, id) && result(&ui) == 0);
+
+    // A good one by Enter: in lower case, and on to the server page.
+    type_key(&mut ui, "ABCD-1");
+    let enter = HudRecord {
+        key: 0x0d,
+        down: true,
+        ..HudRecord::default()
+    };
+    ui.with_widget(id, (), |w, ui| {
+        let e = w.as_any_mut().downcast_mut::<UiTextEdit>().unwrap();
+        e.edit.on_key_down(ui, id, &enter);
+    });
+    assert_eq!(account.borrow().kept, ["abcd-1"]);
+    assert!(!shown(&ui, id));
+    frames(&mut ui, 19);
+    assert_eq!(result(&ui), 5);
+
+    // Back.
+    ui.destroy(page);
+    assert!(account_select::enter_account_page(&mut ui, page, account));
+    frames(&mut ui, 35);
+    assert!(click(&mut ui, account_select::CMD_BACK));
+    frames(&mut ui, 19);
+    assert_eq!(result(&ui), 1);
 }
