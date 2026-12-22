@@ -105,6 +105,17 @@ pub struct PuffQuad {
     pub shape: PuffShape,
 }
 
+/// `InverseTransform`'s z of `at` in the camera's frame as the client's
+/// draw computes it: every step rounded to 24 bits, the x87 precision
+/// Direct3D 8 leaves the main thread at (D11 is the rule elsewhere). The
+/// next update sorts the puffs by it, so two keys a rounding apart decide
+/// which puff takes which draws of the shared `rand`.
+fn view_z_single(camera: &neuron_core::math::Transform, at: Vector) -> f32 {
+    let (m, t) = (&camera.rotation.m, camera.translation);
+    let (x, y, z) = (at.x - t.x, at.y - t.y, at.z - t.z);
+    (m[2][2] * z + m[0][2] * x) + m[1][2] * y
+}
+
 /// `CloudsInvSqrt`: the bit estimate `0x5f3759df - (bits >> 1)` and one
 /// Newton step, on the FPU.
 fn clouds_inv_sqrt(x: f32) -> f64 {
@@ -528,7 +539,8 @@ impl NebulaClouds {
             if !puff.active || puff.hidden {
                 continue;
             }
-            let vp = inverse_transform(camera, puff.position);
+            let mut vp = inverse_transform(camera, puff.position);
+            vp.z = view_z_single(camera, puff.position);
             let depth = -e(vp.z);
             puff.key = depth as f32;
             if depth < e(near_lo) {
@@ -962,6 +974,32 @@ mod tests {
         uv: [0.0, 0.0, 1.0, 1.0],
         has_alpha: true,
     };
+
+    /// The depth keys are the 24-bit draw's: each step of the transform
+    /// rounded, where the 53-bit one rounds only at its end.
+    #[test]
+    fn the_depth_keys_round_every_step() {
+        let camera =
+            neuron_core::math::Transform::new(neuron_core::math::Matrix::IDENTITY, Vector::ZERO);
+        assert_eq!(view_z_single(&camera, Vector::new(1.0, 2.0, -40.0)), -40.0);
+        let mut turned = camera;
+        turned.rotation.m[0][2] = 1.0 / 3.0;
+        turned.rotation.m[1][2] = 2.0 / 3.0;
+        turned.rotation.m[2][2] = 2.0 / 3.0;
+        // Of a run of puffs some keys differ, by one rounding or two.
+        let mut apart = 0;
+        for i in 0..200u8 {
+            let i = f32::from(i);
+            let at = Vector::new(3.1 * i - 250.0, 7.7 - 1.3 * i, 2.9 * i + 11.0);
+            let single = view_z_single(&turned, at);
+            let double = neuron_core::math::inverse_transform(&turned, at).z;
+            if single != double {
+                apart += 1;
+            }
+            assert!((single - double).abs() <= 1.0e-4, "{single} {double}");
+        }
+        assert!(apart > 10, "{apart}");
+    }
 
     /// The draw: nothing without the first shape or an active puff; then
     /// each shown puff's depth in the view, the one nearer than the near
