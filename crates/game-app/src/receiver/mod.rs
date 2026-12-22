@@ -41,7 +41,7 @@
 //! | Owner | Slots |
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject`, 88 `SendServerSetCamera` |
+//! | B | 8 `SendCommonJettisonCargo`, 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
 //! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`), 101 to 108 `SendCommonPlayerTrade*`, 110 to 112 `SendServerPlayerList*`; the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
@@ -72,9 +72,10 @@ use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
     DestroyObject, ExplodeAsteroidMine, FormationUpdate, Land, Launch, LoadHint, MarkObj,
     MiscObjUpdate, ObjectCargoUpdate, RemoteObjectCargoUpdate, ReplaceMissionObjective,
-    RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetAddItem, SetCollisionGroups,
-    SetDirective, SetGroupFeelings, SetGuidedTarget, SetMissionMessage, SetMissionObjectiveState,
-    SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation, SystemSwitchIn, SystemSwitchOut,
+    RequestCreateShipResp, RequestReturned, RequestSpaceScript, SetAddItem, SetCamera,
+    SetCollisionGroups, SetDirective, SetGroupFeelings, SetGuidedTarget, SetMissionMessage,
+    SetMissionObjectiveState, SetMissionObjectives, SetMusic, SetRemoveItem, SetReputation,
+    SystemSwitchIn, SystemSwitchOut,
 };
 use game_sim::protocol::to_server::MissionSaveB;
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
@@ -145,6 +146,8 @@ pub const SLOT_CREATE_SHIP_RESP: i32 = 61;
 pub const SLOT_REQUEST_SPACE_SCRIPT: i32 = 62;
 /// `IClient` slot 66.
 pub const SLOT_SET_REPUTATION: i32 = 66;
+/// `IClient` slot 88.
+pub const SLOT_SET_CAMERA: i32 = 88;
 /// `IClient` slot 89.
 pub const SLOT_REVERT_CAMERA: i32 = 89;
 /// `IClient` slot 72.
@@ -199,6 +202,9 @@ pub struct LoginState {
     /// `LoginStatus`: the last login's status byte (3 logged in, 2 no
     /// such account).
     pub login_status: u8,
+    /// `G_ChatServerMotd` and how often it was set.
+    pub motd: Vec<u16>,
+    pub motd_version: u32,
     /// `bCharacterInfoArrived`.
     pub character_info_arrived: bool,
     /// The characters the last `CHARACTERINFO` listed
@@ -278,6 +284,9 @@ pub struct PlayerState {
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship whose hull warning was spoken and has not recovered since
+    /// (`FClientShipGameobj` +0x154).
+    pub hull_warned: Option<game_sim::object::ObjHandle>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -606,6 +615,7 @@ impl ClientReceiver {
                 ServerMessage::Launch(m) => self.launch(world, c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
                 ServerMessage::RequestSpaceScript(m) => self.request_space_script(c, &m),
+                ServerMessage::SetCamera(m) => self.set_camera(c, &m),
                 ServerMessage::RevertCamera(_) => self.revert_camera(c),
                 ServerMessage::SetReputation(m) => self.set_reputation(world, c, &m),
                 ServerMessage::SetMissionObjectives(m) => self.set_mission_objectives(c, &m),
@@ -1018,6 +1028,29 @@ impl ClientReceiver {
             ));
     }
 
+    /// `IClientImpl::SendServerSetCamera` (slot 88,
+    /// `client_iclient_space.cpp:1636`): `SetStaticCameraTransform` of the
+    /// position and the orientation, queued for the in-flight controller
+    /// ([`PlayerState::space_scripts`]); the field of view and the aspect
+    /// are not read.
+    fn set_camera(&mut self, client_id: u32, info: &SetCamera) {
+        let bytes = args::set_camera(info);
+        self.call(SLOT_SET_CAMERA, "SendServerSetCamera", |a| {
+            a.uint("ClientId", client_id).bytes("Info", &bytes);
+        });
+        let [x, y, z] = info.position;
+        let position = neuron_core::math::Vector::new(x, y, z);
+        let [w, x, y, z] = info.orientation;
+        let orientation =
+            neuron_core::math::quaternion_to_matrix(&neuron_core::math::Quaternion { w, x, y, z });
+        self.player
+            .space_scripts
+            .push(crate::space_camera_script::SpaceCameraRequest::Static(
+                position,
+                orientation,
+            ));
+    }
+
     /// `IClientImpl::SendServerRevertCamera` (slot 89,
     /// `client_iclient_space.cpp:1650`): `RequestSpaceCameraMode("player")`,
     /// queued for the in-flight controller
@@ -1323,7 +1356,9 @@ impl ClientReceiver {
             self.call(115, "SendServerMiscObjUpdateMotd", |a| {
                 a.uint("ClientId", c).wstr("Motd", &m.text);
             });
-            self.unported_effect("SendServerMiscObjUpdateMotd");
+            // `ChatSetServerMotd`.
+            self.login.motd = m.text.clone();
+            self.login.motd_version += 1;
         }
         if f & 0x40 != 0 {
             self.call(117, "SendServerMiscObjUpdateRank", |a| {
@@ -1761,7 +1796,7 @@ impl ClientReceiver {
     /// full health (`get_undamaged_collision_group_list`), or an error
     /// reported when it has none. The archetypes are the session's data
     /// (the shared world's); without it the groups are left. The base
-    /// room's ship model it rebuilds (`FObjectShip`) has no port yet (D1708).
+    /// room's ship object (`FObjectShip`) is not rebuilt (D1430).
     fn set_ship_arch(&mut self, world: Option<&World>, client_id: u32, arch: u32) {
         self.call(21, "SendServerSetShipArch", |a| {
             a.uint("ClientId", client_id).uint("ShipArchId", arch);
@@ -2609,12 +2644,14 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage slot's groups ([`Self::queue_damage`]; the
-    /// rest of `Slot198` is not ported yet), then for the player's ship its
-    /// records ([`Self::player_damage_records`]).
+    /// the object. Its damage slot: a cruise disruptor's list on the
+    /// player's ship ends its cruise ([`damage::stop_player_cruise`]), the
+    /// groups ([`Self::queue_damage`]; D1429), the player's hull warning
+    /// ([`Self::hull_warning`]). Then for the player's ship its records
+    /// ([`Self::player_damage_records`]).
     fn damage_object(
         &mut self,
-        world: Option<&mut World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         object_id: u32,
         damage: &DamageList,
@@ -2627,11 +2664,20 @@ impl ClientReceiver {
             return;
         };
         self.unported_effect("SendServerDamageObject");
-        self.queue_damage(object_id, damage);
-        if object_id == self.player.character_id
-            && let (Some(world), Some(handle)) = (world, handle)
+        let own = handle.filter(|_| object_id == self.player.character_id);
+        if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
+            && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
         {
-            self.player_damage_records(world, handle, damage);
+            damage::stop_player_cruise(world, ship);
+        }
+        self.queue_damage(object_id, damage);
+        if let (Some(world), Some(ship)) = (world, own) {
+            for line in damage::notices(world, ship, damage) {
+                let line = neuron_core::id::create_id(line);
+                self.player.nn_voice_requests.push((line, false));
+            }
+            self.hull_warning(world, ship, damage.destroyed != 0);
+            self.player_damage_records(world, ship, damage);
         }
     }
 
@@ -4215,6 +4261,41 @@ mod tests {
     }
 
     #[test]
+    fn set_camera_asks_for_the_static_camera_at_the_frame() {
+        let mut r = ClientReceiver::new(true);
+        // Half a turn about Y.
+        let set = SetCamera {
+            position: [1.0, 2.0, 3.0],
+            orientation: [0.0, 0.0, 1.0, 0.0],
+            fov: 70.0,
+            aspect: 1.0,
+        };
+        r.deliver(None, 1, ToClient::Server(set.into()));
+        assert_eq!(
+            r.player.space_scripts,
+            [crate::space_camera_script::SpaceCameraRequest::Static(
+                neuron_core::math::Vector::new(1.0, 2.0, 3.0),
+                neuron_core::math::Matrix::from_rows([
+                    [-1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.0, -1.0],
+                ]),
+            )]
+        );
+        assert!(r.unported.is_empty(), "{:?}", r.unported);
+        let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains(concat!(
+                "\"slot\":88,\"m\":\"SendServerSetCamera\",\"a\":{\"ClientId\":1,\"Info\":\"",
+                "0000803f0000004000004040",
+                "00000000000000000000803f0000000000008c420000803f\""
+            )),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
     fn revert_camera_asks_for_the_player_camera() {
         let mut r = ClientReceiver::new(true);
         let revert = game_sim::protocol::to_client::RevertCamera::default();
@@ -4238,11 +4319,11 @@ mod tests {
     fn an_unhandled_message_is_counted_and_writes_no_line() {
         let mut r = ClientReceiver::new(true);
         for _ in 0..2 {
-            let camera = game_sim::protocol::to_client::SetCamera::default();
-            r.deliver(None, 1, ToClient::Server(camera.into()));
+            let list = game_sim::protocol::to_client::PlayerList::default();
+            r.deliver(None, 1, ToClient::Server(list.into()));
         }
         assert_eq!(
-            r.unported.get("FLPACKET_SERVER_SET_CAMERA"),
+            r.unported.get("FLPACKET_SERVER_PLAYERLIST"),
             Some(&2),
             "{:?}",
             r.unported

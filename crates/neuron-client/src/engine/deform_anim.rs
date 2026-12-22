@@ -27,7 +27,6 @@ use neuron_core::scene::{Animation, InstanceId};
 use crate::render::deformable::instance::ListPayload;
 use crate::render::deformable::{AimDesc, DeformInstance, DeformServices};
 use crate::render::ff::device::Backend;
-use crate::render::stack::StackDeform;
 
 use super::{
     AnimationsId, DeformableEvent, DeformableId, Engine, EngineError, lossy, sink_token,
@@ -98,14 +97,7 @@ impl<B: Backend + 'static> Engine<B> {
         id: DeformableId,
         f: impl FnOnce(&mut DeformInstance, &mut dyn DeformServices) -> R,
     ) -> Option<R> {
-        let mut models = self.deformables.borrow_mut();
-        let instance = models.get_mut(id.0)?.as_mut()?;
-        let mut side = self.render.borrow_mut();
-        self.deform_host.set_current(Some(id.0));
-        let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
-        let out = f(instance, &mut services);
-        self.deform_host.set_current(None);
-        Some(out)
+        self.instances().bodies().with_model(id, f)
     }
 
     fn script_and_name(
@@ -114,12 +106,13 @@ impl<B: Backend + 'static> Engine<B> {
         name: &[u8],
     ) -> Result<(u32, u32), EngineError> {
         let script = u32::try_from(animations.0).unwrap_or(0);
-        if self.deform_host.script(script).is_none() {
+        let mut host = self.deform_host.borrow_mut();
+        if host.script(script).is_none() {
             return Err(EngineError::Animation(
                 "no such animation script".to_owned(),
             ));
         }
-        Ok((script, self.deform_host.names.intern(name)))
+        Ok((script, host.names.intern(name)))
     }
 
     /// `IDeformable::Play` (`PlayInstanceAnim`): the animation `name` of
@@ -240,6 +233,12 @@ impl<B: Backend + 'static> Engine<B> {
             .sum()
     }
 
+    /// `IAnimation2::RegisterHandle` (`on`) or `HasAnyHandle` of a part: it
+    /// is blocked against aims, or no longer.
+    pub fn block_animation_part(&mut self, part: InstanceId, on: bool) {
+        self.instances().block_animation_part(part, on);
+    }
+
     /// `IDeformable::StartAim`: an aim event on the model's chain from
     /// `desc.root` down to `desc.end`, its typed channels played with
     /// `play_extra` as their blend. The node's handle.
@@ -254,12 +253,7 @@ impl<B: Backend + 'static> Engine<B> {
         desc: &AimDesc,
         play_extra: u32,
     ) -> Result<u32, EngineError> {
-        let node = self
-            .with_model(id, |instance, services| {
-                instance.start_aim(desc, play_extra, services)
-            })
-            .ok_or_else(|| EngineError::Animation("no such deformable model".to_owned()))?;
-        u32::try_from(node).map_err(|_| EngineError::Animation("the aim did not start".to_owned()))
+        self.instances().start_deformable_aim(id, desc, play_extra)
     }
 
     /// The targets of an aim event (the floats the reference's aim
@@ -297,13 +291,15 @@ impl<B: Backend + 'static> Engine<B> {
         std::mem::take(&mut self.deformable_events)
     }
 
-    /// `FCharacterObject::Update`'s walk of a character's body: with
-    /// something on its list (its motions and aims), the mixer walked under
-    /// its root bone by `dt` seconds, its tree updated and its bound bones
-    /// handed their world transforms, then the list's sweep. The engine's
-    /// frame does not walk character bodies (D1712): their owners call this,
-    /// from their scripts' `AdvanceTime` with the script time and from the
-    /// room's update with the frame's. False when nothing was walked.
+    /// `FCharacterObject::Update`'s walk of a character's body: the mixer
+    /// walked under its root bone by `dt` seconds, its tree updated and its
+    /// bound bones handed their world transforms, then the sweep of its
+    /// list, when something is on it (its motions and aims). The reference
+    /// asks whether the character has motions, aims or a moved pose, but
+    /// its first update marks the pose moved and nothing clears the mark
+    /// (`bPoseDirty`), so it always walks. The engine's frame does not walk
+    /// character bodies: their owners call this, from their scripts' `AdvanceTime` with the script time and from the
+    /// room's update with the frame's. False without the model.
     pub fn walk_character(&mut self, id: DeformableId, dt: f32) -> bool {
         let listed = self
             .deformables
@@ -311,20 +307,19 @@ impl<B: Backend + 'static> Engine<B> {
             .get(id.0)
             .and_then(Option::as_ref)
             .is_some_and(|i| !i.list.is_empty());
-        if !listed {
-            return false;
-        }
-        walk_deformable(
+        let walked = walk_deformable(
             &self.scene,
             &self.animation,
             &self.deformables,
-            &mut self.deform_host.names,
+            &mut self.deform_host.borrow_mut().names,
             &mut self.deformable_events,
             id.0,
             dt,
         );
-        let _ = self.with_model(id, |instance, services| instance.list_count(services));
-        true
+        if listed {
+            let _ = self.with_model(id, |instance, services| instance.list_count(services));
+        }
+        walked
     }
 
     /// `FEngineCharacterBody::Advance(dt)` for every model with something on
@@ -342,14 +337,14 @@ impl<B: Backend + 'static> Engine<B> {
                 .get(index)
                 .and_then(Option::as_ref)
                 .is_some_and(|i| !i.list.is_empty());
-            if !listed || self.deform_host.characters.contains(&index) {
+            if !listed || self.deform_host.borrow().characters.contains(&index) {
                 continue;
             }
             walk_deformable(
                 &self.scene,
                 &self.animation,
                 &self.deformables,
-                &mut self.deform_host.names,
+                &mut self.deform_host.borrow_mut().names,
                 &mut self.deformable_events,
                 index,
                 dt,

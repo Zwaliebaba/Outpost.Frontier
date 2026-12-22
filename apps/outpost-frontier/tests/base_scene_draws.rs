@@ -1154,7 +1154,7 @@ fn the_intros_room_animations_advance() {
             return false;
         }
         // The room runtimes' props and the scene scripts' (the intro's
-        // ambient script, D1708), as `update_props` walks them.
+        // ambient script), as `update_props` walks them.
         let parts = &cx.core.location_parts;
         let roots: Vec<neuron_core::scene::InstanceId> = parts
             .runtimes
@@ -1347,9 +1347,24 @@ fn the_intro_scenes_particle_effects_are_drawn() {
     }
     let user = user_folder("intro-effects");
     let mut judged = None;
-    drive("basic_play.txt", &user, INTRO_FRAME, &mut |cx, drawn| {
+    // Each frame's effects and particle draws, as the oracle's `pfxdraw`
+    // records of the room count them, up to the script's first dump.
+    let mut frames = std::collections::BTreeMap::new();
+    let mut dumped = None;
+    drive("basic_play.txt", &user, 200, &mut |cx, drawn| {
+        let particles = &mut cx.interface.particles.draw.oracle;
+        let draws = particles.replace(Vec::new()).unwrap_or_default().len();
+        let run = cx.core.oracle.as_ref().expect("the oracle run");
+        assert!(run.script.room_drawn() || draws == 0, "the room's draws");
+        frames.insert(run.script.frame(), (drawn.report.effects, draws));
+        dumped = run
+            .script
+            .scene_dumps()
+            .iter()
+            .find(|l| l.contains(r#""rec":"roomdump""#) && l.contains(r#""main-menu""#))
+            .cloned();
         if cx.core.frame != INTRO_FRAME {
-            return false;
+            return dumped.is_some();
         }
         let names: Vec<String> = cx
             .core
@@ -1357,10 +1372,23 @@ fn the_intro_scenes_particle_effects_are_drawn() {
             .effect_names()
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .collect();
-        judged = Some((drawn.camera, names, drawn.report.effects));
-        true
+        let listed = cx.core.location_parts.sequences.psys_draws.len();
+        judged = Some((drawn.camera, names, listed, drawn.report.effects));
+        false
     });
-    let (camera, names, drawn) = judged.expect("the intro's frame was reached");
+    let dumped = dumped.expect("the main menu's dump holds the room's records");
+    let drawn_at: u32 = dumped
+        .split(r#""drawn":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .expect("the dump's frame");
+    println!("{dumped}: {:?}", frames[&drawn_at]);
+    assert!(frames[&drawn_at].1 > 0, "the dump's frame has draws");
+    // Run 51055555925's bp1: both clients' main menu dump, of frame 30,
+    // holds 30 `pfxdraw` records, equal in order and vertices.
+    assert_eq!(frames[&30], (11, 30), "the menu at the runs' dump");
+    let (camera, names, listed, drawn) = judged.expect("the intro's frame was reached");
     println!(
         "intro frame {INTRO_FRAME}: {} script effects {names:?}, {drawn} drawn",
         names.len()
@@ -1376,7 +1404,10 @@ fn the_intro_scenes_particle_effects_are_drawn() {
         names.iter().any(|n| n.ends_with("_fire")),
         "the ships' engine fires: {names:?}"
     );
-    // The frame's effect pass draws every one (the engine's own effects,
-    // after the room pass and the characters).
-    assert_eq!(drawn, names.len(), "every script effect is drawn");
+    // The room's effects pass asks each to draw (`FGfScriptManager::DrawEffects`),
+    // and `FLightsCameraParticles::Draw` draws those in the camera's view: at
+    // this frame nine engine fires lie past the view's right edge, and the
+    // trail has no particle yet.
+    assert_eq!(listed, names.len(), "every script effect is listed");
+    assert_eq!(drawn, names.len() - 10, "those in the view are drawn");
 }

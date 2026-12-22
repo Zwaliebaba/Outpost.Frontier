@@ -461,6 +461,16 @@ pub struct World {
     /// Every guided munition's seeker step, when kept
     /// ([`World::set_guided_trace`]).
     pub(crate) guided_trace: Option<Vec<guided::GuidedTrace>>,
+    /// What the equipment of the objects a single-player client updates told
+    /// its listeners, for the server's ([`World::leave_equip_event`]).
+    client_equip_events: Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)>,
+    /// The reports of the players' ships (`IObjAffect::slot_6c`), for their
+    /// client ([`World::take_ship_reports`]).
+    ship_reports: Vec<(ObjHandle, i64)>,
+    /// The events of the server's phantoms that a single-player client's
+    /// physics steps found, with their system
+    /// ([`World::take_left_phantom_events`]).
+    pub(crate) left_phantom_events: Vec<(u32, neuron_core::physics::PhantomEvent)>,
 }
 
 impl core::fmt::Debug for World {
@@ -588,6 +598,9 @@ impl World {
             zone_loot: BTreeMap::new(),
             fire_log: None,
             guided_trace: None,
+            client_equip_events: Vec::new(),
+            ship_reports: Vec::new(),
+            left_phantom_events: Vec::new(),
         }
     }
 
@@ -704,9 +717,57 @@ impl World {
         &mut self.rng
     }
 
-    /// Takes the events since the last call.
+    /// Takes the events since the last call; the players' ships' reports a
+    /// client has not taken by then ([`World::take_ship_reports`]) go too.
     pub fn take_events(&mut self) -> Vec<WorldEvent> {
+        self.ship_reports.clear();
         std::mem::take(&mut self.events)
+    }
+
+    /// `IObjAffect::slot_6c(code, _)` of the ship `h`, which only a client's
+    /// player's ship answers (`FClientShipGameobj::slot_6c`): 0 a dock out
+    /// of reach, 1 a trade lane cut, 5 the formation lost.
+    pub(crate) fn report_ship(&mut self, h: ObjHandle, code: i64) {
+        if self.ship_data(h).is_some_and(|s| s.is_player) {
+            self.ship_reports.push((h, code));
+        }
+    }
+
+    /// Takes the reports of the ship `h` since the last call, its lane
+    /// action's last.
+    pub fn take_ship_reports(&mut self, h: ObjHandle) -> Vec<i64> {
+        let lane = self
+            .ship_data_mut(h)
+            .and_then(|s| s.lane.as_deref_mut())
+            .is_some_and(|l| std::mem::take(&mut l.cut));
+        if lane {
+            self.ship_reports.push((h, 1));
+        }
+        let (own, others) = std::mem::take(&mut self.ship_reports)
+            .into_iter()
+            .partition(|r| r.0 == h);
+        self.ship_reports = others;
+        let own: Vec<(ObjHandle, i64)> = own;
+        own.into_iter().map(|r| r.1).collect()
+    }
+
+    /// The event `equip` of the shared object `h` raised in the client's
+    /// update of it, left for the server, whose wrappers listen to the same
+    /// item (record 0002).
+    pub fn leave_equip_event(
+        &mut self,
+        h: ObjHandle,
+        equip: crate::equip::SubObjId,
+        event: crate::equip::EquipEvent,
+    ) {
+        self.client_equip_events.push((h, equip, event));
+    }
+
+    /// Takes the events the client left ([`World::leave_equip_event`]).
+    pub fn take_left_equip_events(
+        &mut self,
+    ) -> Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)> {
+        std::mem::take(&mut self.client_equip_events)
     }
 
     /// `StarSystem::load`'s physics part: the system's physics world
