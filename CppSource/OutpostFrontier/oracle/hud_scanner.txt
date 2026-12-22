@@ -3,7 +3,7 @@
 # from he01's parked ships, inside the new player's ge_s_scanner_01 cargo_scan_range of 2000),
 # then filter the contact list to ships, target the first row, scan its cargo
 # (USER_SCAN_CARGO, 0x8a, HudTarget::OnEvent -> OpenScanner -> OpenNnScanner) and close the
-# scanner with the same command.
+# scanner with the same command; then the information window over the ship (PT115).
 # Run after hud_target.txt (.github/workflows/client-oracle.yml, step "Run the oracle
 # scripts"). No save is committed: it is made from the game data (AGENTS.md, decision O15).
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\hud_scanner.txt <out>
@@ -38,5 +38,14 @@ dump scanner
 command USER_SCAN_CARGO
 wait 40
 dump scanner-closed
+
+# USER_HELP (0x6a) with the ship as the target: the information window over it (NnHelp's
+# ShowObjectInfo: its name, its pilot, its attitude, its hull and its faction).
+command USER_HELP
+wait 120
+dump nn-help-ship
+command USER_CANCEL
+wait 60
+dump nn-help-ship-closed
 
 quit

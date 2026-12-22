@@ -1717,6 +1717,7 @@ const COMM_WINDOWS: &[&str] = &[
 /// The scanner run's judged windows: the scanner and the HUD's.
 const SCANNER_WINDOWS: &[&str] = &[
     "NN_Scanner",
+    "NN_Help",
     "",
     "HUD_Waypoint",
     "HUD_Status",
