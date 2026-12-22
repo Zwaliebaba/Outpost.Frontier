@@ -459,6 +459,11 @@ pub struct Cloak {
     pub fade_target: bool,
     /// The state reached.
     pub baseline: bool,
+    /// The number of the world's cloak switch that last turned the device
+    /// on or off (0 for none yet). The reference tells the client's wrapper
+    /// inside the switch (`FCliCloakEquipFx::notify`); the port's wrappers
+    /// hear of it once a frame and start its effects in this order.
+    pub switched: u64,
 }
 
 impl Cloak {

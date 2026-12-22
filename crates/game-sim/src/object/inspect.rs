@@ -344,6 +344,7 @@ impl World {
     /// versions and the controller registration they make.
     fn activate_equip(&mut self, h: ObjHandle, id: SubObjId, on: bool) -> CommandResult {
         let now = self.time;
+        let switch = self.cloak_switches + 1;
         let Some(eq) = self.get_mut(h).and_then(|o| o.equipped.as_deref_mut()) else {
             return CommandResult::Refused;
         };
@@ -356,6 +357,7 @@ impl World {
         // gun statistics.
         let gun_changed = matches!(e.kind, EquipKind::Gun(_)) && was_active != active;
         let mut register = None;
+        let mut cloak_switched = false;
         match &mut e.kind {
             EquipKind::Engine(s) => {
                 if !on {
@@ -373,7 +375,13 @@ impl World {
                     t.could_thrust = false;
                 }
             }
-            EquipKind::Cloak(c) => c.activate(active),
+            EquipKind::Cloak(c) => {
+                c.activate(active);
+                if was_active != active {
+                    c.switched = switch;
+                    cloak_switched = true;
+                }
+            }
             _ => {}
         }
         if matches!(e.kind, EquipKind::Shield(_)) {
@@ -382,6 +390,9 @@ impl World {
             if let EquipKind::Shield(s) = kind {
                 s.activate(status, now, events);
             }
+        }
+        if cloak_switched {
+            self.cloak_switches = switch;
         }
         if gun_changed && let Some(ship) = self.get_mut(h).and_then(|o| o.as_ship_mut()) {
             ship.gun_stats_dirty = true;
