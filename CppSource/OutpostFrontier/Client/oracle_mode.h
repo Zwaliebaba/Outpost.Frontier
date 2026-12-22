@@ -146,8 +146,7 @@ void OracleSceneBegin();
 void OracleSceneRecord(std::string const& Line);
 
 // The room pass's records (PT49): RoomControlDraw starts a new set, each record is kept as
-// written, and the next dump writes the last set to layout.jsonl under a "roomdump" head. The
-// particle draws of its effects pass are among them ("pfxdraw", D1716).
+// written, and the next dump writes the last set to layout.jsonl under a "roomdump" head.
 void OracleRoomBegin();
 void OracleRoomRecord(std::string const& Line);
 

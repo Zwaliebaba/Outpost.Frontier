@@ -18,7 +18,7 @@
 //! (`Slot9Entity`) and user properties (`Slot33UserProp`). The server's
 //! subset of this file (the placements) is `game_sim::data::room`.
 
-use game_sim::data::room::{SetpointProps, generic_name};
+use game_sim::data::room::SetpointProps;
 use game_sim::data::{DataSource, Reports, open_ini};
 use neuron_client::scene_script::playback::Player;
 use neuron_client::scene_script::{ScriptModule, build, load};
@@ -478,67 +478,6 @@ impl RoomData {
                     "*** ERROR: script {} calls for setpoint {} which does not exist in room .ini",
                     lossy(script),
                     lossy(name)
-                ),
-            );
-        }
-        found
-    }
-
-    /// `find_setpoint_generic`: the last setpoint whose name has the same
-    /// part between its first and last `/` as `pattern` (`stricmp`), the miss
-    /// reported with the pattern as given.
-    #[must_use]
-    pub fn find_setpoint_generic(
-        &self,
-        pattern: &[u8],
-        script: &[u8],
-        reports: &mut Reports,
-    ) -> Option<&Setpoint> {
-        let generic = generic_name(pattern);
-        let found = self.setpoints.iter().rev().find(|s| {
-            s.name
-                .as_deref()
-                .is_some_and(|n| eq_ignore_case(generic, generic_name(n)))
-        });
-        if found.is_none() {
-            reports.push(
-                ROOM_DATA,
-                0x5c8,
-                format!(
-                    "*** ERROR: script {} calls for setpoint {} which does not exist in room .ini = {}",
-                    lossy(script),
-                    lossy(pattern),
-                    lossy(&self.file)
-                ),
-            );
-        }
-        found
-    }
-
-    /// `find_camera_generic`: as [`Self::find_setpoint_generic`] over the
-    /// cameras, the miss reported with the pattern's reduction.
-    #[must_use]
-    pub fn find_camera_generic(
-        &self,
-        pattern: &[u8],
-        script: &[u8],
-        reports: &mut Reports,
-    ) -> Option<&RoomCamera> {
-        let generic = generic_name(pattern);
-        let found = self.cameras.iter().rev().find(|c| {
-            c.name
-                .as_deref()
-                .is_some_and(|n| eq_ignore_case(generic, generic_name(n)))
-        });
-        if found.is_none() {
-            reports.push(
-                ROOM_DATA,
-                0x578,
-                format!(
-                    "*** ERROR: script {} calls for a camera name matching */{}/*, but none exist in room .ini = {}",
-                    lossy(script),
-                    lossy(generic),
-                    lossy(&self.file)
                 ),
             );
         }

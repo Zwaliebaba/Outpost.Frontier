@@ -41,7 +41,6 @@
 //! camera is any [`Camera`](crate::render::appearance::Camera);
 //! [`camera::ViewCamera`] is a perspective one.
 
-pub mod bodies;
 pub mod camera;
 pub mod deform_anim;
 mod effects;
@@ -111,9 +110,6 @@ use crate::ui::tree::Ui;
 use crate::ui::widescreen::Surface;
 use crate::window::DisplayMode;
 
-pub use crate::render::deformable::AimDesc;
-/// The joints an aim's chain may hold.
-pub use crate::render::deformable::ik::MAX_JOINTS as AIM_MAX_JOINTS;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
@@ -128,8 +124,8 @@ pub use scene_fx::{
 };
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,
-    SharedAnimation, SharedDeformHost, SharedDeformables, SharedLinks, SharedScene, channel_key,
-    pull_bones, sink_token, typed_id, walk_deformable,
+    SharedAnimation, SharedDeformables, SharedLinks, SharedScene, channel_key, pull_bones,
+    sink_token, typed_id, walk_deformable,
 };
 pub use shapes::StackShapes;
 pub use sound::{SoundId, SoundInfo, SoundTables};
@@ -438,11 +434,6 @@ pub struct RoomCharacterDraw {
     /// object).
     pub layer: i8,
     pub order: u64,
-    /// `RoomControlDrawShadow(room, instance, height, 1)` before the
-    /// lights: the body's first bone and the height of its fixed blob
-    /// shadow (`DrawFixedShadows`); `None` for none (the `SHADOWS` option,
-    /// the `shadow_glare` slider or the room's shadow light off).
-    pub shadow: Option<(InstanceId, f32)>,
     /// `RoomControlLightObject` (`ApplyObjectLighting`) before the body's
     /// draw: its fog enable, then its ambient and lights; `None` leaves
     /// the room pass's white ambient and no lights.
@@ -499,7 +490,7 @@ enum FxOwner {
     /// Made by [`Engine::create_effect_crc`] for a scene script's particle
     /// system: the script's tick composes and updates it
     /// ([`Engine::tick_effect`], `FSceneScriptPsys::Tick`), the frame
-    /// draws it while [`Engine::set_room_effects`] lists it.
+    /// draws it.
     Script,
 }
 
@@ -646,14 +637,11 @@ pub struct Engine<B: Backend + 'static> {
     /// The animation system.
     animation: SharedAnimation,
     deform: Deformable,
-    deform_host: SharedDeformHost,
+    deform_host: SceneDeformHost,
     /// What the deformable models' caller sinks received, oldest first.
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
     effects: Vec<Option<LiveEffect>>,
-    /// The scene scripts' effects of the current room in draw order
-    /// ([`Engine::set_room_effects`]).
-    room_effects: Vec<EffectId>,
     /// The visual effects' references (`VisEffectArchAddRef`): by
     /// nickname, the use count and the texture libraries' material entries.
     vis_refs: std::collections::HashMap<Vec<u8>, VisRef>,
@@ -944,12 +932,12 @@ impl<B: Backend + 'static> Engine<B> {
             ini.section(b"Deformable")
                 .and_then(|s| s.value(b"DeformRate")),
         );
-        let deform_host: SharedDeformHost = Rc::new(RefCell::new(SceneDeformHost::new(
+        let deform_host = SceneDeformHost::new(
             Rc::clone(&scene),
             Rc::clone(&links),
             Rc::clone(&animation),
             &deformables,
-        )));
+        );
         log(Stage::Deformable);
         let (plugins, faces) = render_plugins::<B>(&ini, &registry, &mut notices);
         let mut manager = RenderManager::new(plugins);
@@ -1176,7 +1164,6 @@ impl<B: Backend + 'static> Engine<B> {
             deformable_events: Vec::new(),
             appearance,
             effects,
-            room_effects: Vec::new(),
             frame_index: 0,
             fx_double_calls: 0,
             scripts,
@@ -1909,17 +1896,6 @@ impl<B: Backend + 'static> Engine<B> {
         *self.room_scene.borrow_mut() = scene;
     }
 
-    /// The effects `RoomControlDraw`'s effects pass draws, in its order: the
-    /// current room's objects' (the player's ship's engine flames), then its
-    /// playing scenes' particle systems (`FGfScriptManager::DrawEffects`).
-    /// Of the effects [`Engine::create_effect_crc`] made the frame draws
-    /// these alone, each while its bounding sphere touches the camera's view
-    /// (`FLightsCameraParticles::Draw`). They stay for the next frames until
-    /// they are replaced.
-    pub fn set_room_effects(&mut self, effects: Vec<EffectId>) {
-        self.room_effects = effects;
-    }
-
     /// The mesh parts `ComputeLodPick` walks for a model: each part's name
     /// (`FindArchetypeChild`; "Root" for a model of one part), its render
     /// archetype handle and its level count (`GetArchetypeLodCount`, 0
@@ -1930,16 +1906,28 @@ impl<B: Backend + 'static> Engine<B> {
         let Some(Some(m)) = self.models.get(model.0) else {
             return Vec::new();
         };
-        self.archetype_lod_parts(m.archetype)
-    }
-
-    /// [`Engine::model_lod_parts`] of an archetype.
-    #[must_use]
-    pub fn archetype_lod_parts(
-        &self,
-        archetype: neuron_core::scene::ArchetypeId,
-    ) -> Vec<(Vec<u8>, i32, i32)> {
-        instances::archetype_lod_parts(&self.scene, &self.render, archetype)
+        let scene = self.scene.borrow();
+        let Some(arch) = scene.archetype(m.archetype) else {
+            return Vec::new();
+        };
+        let parts: Vec<(Vec<u8>, neuron_core::scene::ArchetypeId)> = if arch.is_compound() {
+            arch.children
+                .iter()
+                .map(|c| (c.name.clone(), c.archetype))
+                .collect()
+        } else {
+            vec![(b"Root".to_vec(), m.archetype)]
+        };
+        drop(scene);
+        let side = self.render.borrow();
+        parts
+            .into_iter()
+            .map(|(name, id)| {
+                let handle = i32::try_from(id.index()).unwrap_or(-1);
+                let count = side.manager.archetype_lod_count(handle).unwrap_or(0);
+                (name, handle, count)
+            })
+            .collect()
     }
 
     /// The part cache's records of a model (`PartCacheBuild`'s walk with
@@ -2008,14 +1996,6 @@ impl<B: Backend + 'static> Engine<B> {
                 part
             })
             .collect()
-    }
-
-    /// `GetArchetypeLodRange(mesh, level)`: the level's near and far
-    /// distances, `None` for a mesh or a level that is not there.
-    #[must_use]
-    pub fn archetype_lod_range(&self, handle: i32, level: i32) -> Option<(f32, f32)> {
-        let side = self.render.borrow();
-        side.manager.archetype_lod_range(handle, level).ok()
     }
 
     /// `SetArchetypeLodRange(mesh, level, near, far)` and
@@ -2277,8 +2257,7 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// An effect of the loaded libraries by its key (a visual effect's
     /// `effect_crc`), under a folder node of its own, which the frame
-    /// draws while [`Engine::set_room_effects`] lists it and
-    /// [`Engine::tick_effect`] steps (`ParticleEffectCreateParticleFx`
+    /// draws and [`Engine::tick_effect`] steps (`ParticleEffectCreateParticleFx`
     /// for a scene script's particle system, `FSceneScriptPsys::Start`). The
     /// visual effect's libraries are the caller's ([`Engine::vis_add_ref`]).
     ///
@@ -2490,13 +2469,12 @@ impl<B: Backend + 'static> Engine<B> {
         let index = self.deformables.borrow().len();
         let made = {
             let mut side = self.render.borrow_mut();
-            let mut host = self.deform_host.borrow_mut();
-            host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut *host);
+            self.deform_host.set_current(Some(index));
+            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
             self.deform
                 .create(&mut desc, 0, 0, &mut open, &mut services)
         };
-        self.deform_host.borrow_mut().set_current(None);
+        self.deform_host.set_current(None);
         self.links.borrow_mut().take_made();
         apply_extents(&self.scene, &self.links);
         let instance = made.map_err(|_| EngineError::Deformable(lossy(path)))?;
@@ -2721,12 +2699,11 @@ impl<B: Backend + 'static> Engine<B> {
         for (index, instance) in models.into_iter().enumerate() {
             let Some(instance) = instance else { continue };
             let mut side = self.render.borrow_mut();
-            let mut host = self.deform_host.borrow_mut();
-            host.set_current(Some(index));
-            let mut services = StackDeform::new(&mut side.stack, &mut *host);
+            self.deform_host.set_current(Some(index));
+            let mut services = StackDeform::new(&mut side.stack, &mut self.deform_host);
             self.deform.destroy(instance, &mut services);
         }
-        self.deform_host.borrow_mut().set_current(None);
+        self.deform_host.set_current(None);
         for id in 0..self.models.len() {
             self.destroy_model(ModelId(id));
         }

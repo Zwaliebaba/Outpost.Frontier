@@ -199,6 +199,9 @@ pub struct LoginState {
     /// `LoginStatus`: the last login's status byte (3 logged in, 2 no
     /// such account).
     pub login_status: u8,
+    /// `G_ChatServerMotd` and how often it was set.
+    pub motd: Vec<u16>,
+    pub motd_version: u32,
     /// `bCharacterInfoArrived`.
     pub character_info_arrived: bool,
     /// The characters the last `CHARACTERINFO` listed
@@ -278,6 +281,9 @@ pub struct PlayerState {
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship whose hull warning was spoken and has not recovered since
+    /// (`FClientShipGameobj` +0x154).
+    pub hull_warned: Option<game_sim::object::ObjHandle>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -350,9 +356,6 @@ pub struct PlayerState {
     /// `G_EquipListGeneration`: bumped by each change of `equipment`
     /// (`GetPlayerEquipRevisionbaseline`).
     pub equip_generation: u32,
-    /// The calls on the Gf ship (`GfObjectShip()`) since the location host
-    /// last made them; `None` while no player's ship stands on a pad.
-    pub gf_ship: Option<Vec<player_equipment::GfShipCall>>,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
     /// The player's waypoints (`G_PlayerWaypoints`).
@@ -469,6 +472,10 @@ pub struct ClientReceiver {
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
+    /// The fields' mines `SendServerExplodeAsteroidMine` set off, each
+    /// with the explosion's offset, for the space frame
+    /// ([`crate::destruction::Destruction::explode_mine`]).
+    pub mine_bursts: Vec<(crate::objects::GameobjKey, neuron_core::math::Vector)>,
     /// The deaths whose object the server announced but has yet to hand
     /// over (O64; a mission's `Act_Destroy` after the step's reap): each
     /// destroy's id, type and record, queued as a death once the object is
@@ -539,6 +546,7 @@ impl ClientReceiver {
             docking_camera: None,
             player_death: None,
             deaths: Vec::new(),
+            mine_bursts: Vec::new(),
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
             vanished: Vec::new(),
@@ -1326,7 +1334,9 @@ impl ClientReceiver {
             self.call(115, "SendServerMiscObjUpdateMotd", |a| {
                 a.uint("ClientId", c).wstr("Motd", &m.text);
             });
-            self.unported_effect("SendServerMiscObjUpdateMotd");
+            // `ChatSetServerMotd`.
+            self.login.motd = m.text.clone();
+            self.login.motd_version += 1;
         }
         if f & 0x40 != 0 {
             self.call(117, "SendServerMiscObjUpdateRank", |a| {
@@ -1763,9 +1773,8 @@ impl ClientReceiver {
     /// cleared and, for a real id, refilled with the archetype's groups at
     /// full health (`get_undamaged_collision_group_list`), or an error
     /// reported when it has none. The archetypes are the session's data
-    /// (the shared world's); without it the groups are left. The Gf ship
-    /// then takes the player's list and the archetype, and its model is
-    /// built again.
+    /// (the shared world's); without it the groups are left. The base
+    /// room's ship model it rebuilds (`FObjectShip`) has no port yet (D1708).
     fn set_ship_arch(&mut self, world: Option<&World>, client_id: u32, arch: u32) {
         self.call(21, "SendServerSetShipArch", |a| {
             a.uint("ClientId", client_id).uint("ShipArchId", arch);
@@ -1774,12 +1783,6 @@ impl ClientReceiver {
             return;
         }
         self.player.ship_arch = arch;
-        let equipment = Some(self.player.equipment.clone());
-        self.player
-            .tell_gf_ship(player_equipment::GfShipCall::Rebuild {
-                ship: Some(arch),
-                equipment,
-            });
         let Some(world) = world else {
             return;
         };
@@ -2208,9 +2211,10 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerSetCollisionGroups` (slot 23):
     /// `SyncPlayerCollisionGroupListbaseline`, the list replaced (in the
-    /// selected character's record, as for slot 22), the generation
-    /// counted and the Gf ship's model built again
-    /// (`FObjectShip::RebuildModel`).
+    /// selected character's record, as for slot 22) and the generation
+    /// counted. The base room's ship model it rebuilds when the room holds
+    /// the player's ship (`FObjectShip::RebuildModel`) has no port yet
+    /// (D2024).
     fn set_collision_groups(&mut self, client_id: u32, m: SetCollisionGroups) {
         self.call(23, "SendServerSetCollisionGroups", |a| {
             a.uint("ClientId", client_id).begin_array("Groups");
@@ -2226,11 +2230,6 @@ impl ClientReceiver {
             record.collision_groups = m.groups;
         }
         self.player.collision_generation = self.player.collision_generation.wrapping_add(1);
-        self.player
-            .tell_gf_ship(player_equipment::GfShipCall::Rebuild {
-                ship: None,
-                equipment: None,
-            });
     }
 
     /// `IClientImpl::SendServerSetNumKills` (slot 78),
@@ -2623,12 +2622,14 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage slot's groups ([`Self::queue_damage`]; the
-    /// rest of `Slot198` is not ported yet), then for the player's ship its
-    /// records ([`Self::player_damage_records`]).
+    /// the object. Its damage slot: a cruise disruptor's list on the
+    /// player's ship ends its cruise ([`damage::stop_player_cruise`]), the
+    /// groups ([`Self::queue_damage`]; D1429), the player's hull warning
+    /// ([`Self::hull_warning`]). Then for the player's ship its records
+    /// ([`Self::player_damage_records`]).
     fn damage_object(
         &mut self,
-        world: Option<&mut World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         object_id: u32,
         damage: &DamageList,
@@ -2641,11 +2642,16 @@ impl ClientReceiver {
             return;
         };
         self.unported_effect("SendServerDamageObject");
-        self.queue_damage(object_id, damage);
-        if object_id == self.player.character_id
-            && let (Some(world), Some(handle)) = (world, handle)
+        let own = handle.filter(|_| object_id == self.player.character_id);
+        if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
+            && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
         {
-            self.player_damage_records(world, handle, damage);
+            damage::stop_player_cruise(world, ship);
+        }
+        self.queue_damage(object_id, damage);
+        if let (Some(world), Some(ship)) = (world, own) {
+            self.hull_warning(world, ship, damage.destroyed != 0);
+            self.player_damage_records(world, ship, damage);
         }
     }
 
@@ -2904,7 +2910,7 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerExplodeAsteroidMine` (slot 52): the asteroid
     /// mine (bucket 8) explodes at its position plus the offset
-    /// (`Slot1b0`); the explosion is not ported yet.
+    /// (`Slot1b0`), queued for the space frame ([`Self::mine_bursts`]).
     fn explode_asteroid_mine(&mut self, client_id: u32, info: &ExplodeAsteroidMine) {
         let bytes = args::explode_asteroid_mine(info);
         self.call(
@@ -2914,8 +2920,10 @@ impl ClientReceiver {
                 a.uint("ClientId", client_id).bytes("Info", &bytes);
             },
         );
-        if self.objects.find(info.field_00, 8).is_some() {
-            self.unported_effect("SendServerExplodeAsteroidMine");
+        if let Some((key, _)) = self.objects.find(info.field_00, 8) {
+            let [x, y, z] = info.position;
+            self.mine_bursts
+                .push((key, neuron_core::math::Vector::new(x, y, z)));
         }
     }
 
@@ -4389,34 +4397,6 @@ mod tests {
                 StoryEvent::Message(FmtStr::new(0x1234), 8),
                 StoryEvent::LoadHistory(vec![0; 8]),
             ]
-        );
-    }
-
-    /// The ship standing on its pad is built again with each collision
-    /// group list, and with a new archetype and the player's equipment.
-    #[test]
-    fn the_gf_ship_is_rebuilt_with_the_groups_and_the_archetype() {
-        use player_equipment::GfShipCall::Rebuild;
-        let mut r = ClientReceiver::new(true);
-        let groups = || ToClient::Server(SetCollisionGroups { groups: Vec::new() }.into());
-        r.deliver(None, 1, groups());
-        assert_eq!(r.player.gf_ship, None, "no ship stands");
-        r.player.gf_ship = Some(Vec::new());
-        r.deliver(None, 1, groups());
-        r.set_ship_arch(None, 1, 0x1234);
-        r.set_ship_arch(None, 1, 0x1234);
-        assert_eq!(
-            r.player.gf_ship,
-            Some(vec![
-                Rebuild {
-                    ship: None,
-                    equipment: None
-                },
-                Rebuild {
-                    ship: Some(0x1234),
-                    equipment: Some(Vec::new())
-                },
-            ])
         );
     }
 

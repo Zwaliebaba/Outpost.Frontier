@@ -138,6 +138,18 @@ pub struct HitEffects {
     /// a new one takes a slot from the oldest, and the object's end stops
     /// the rest ([`HitEffects::prune_surface`]).
     pub surface: BTreeMap<GameobjKey, [Option<Companion>; SURFACE_SLOTS]>,
+    /// The field rocks that kill on contact and met a ship in the pass,
+    /// with the contact's point (`Slot1b0`), for the space frame
+    /// ([`crate::destruction::Destruction::explode_rock`]). No shipped
+    /// field has such a rock.
+    pub rock_bursts: Vec<(GameobjKey, Vector)>,
+}
+
+/// A field's rock with `instant_kill` (`FCliMedAsteroidGameobj`'s
+/// `bWatchListed`, which `ApplyEvent` takes from the marker).
+#[must_use]
+pub fn kills_on_contact(o: &game_sim::object::Object) -> bool {
+    matches!(&o.data, game_sim::object::KindData::Asteroid(a) if a.instant_kill)
 }
 
 /// `kHitEffectSlotCount`.
@@ -228,16 +240,6 @@ impl HitEffects {
             _ => {}
         }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
-            // A field's rock: the reference's client makes a `MedAsteroid`
-            // gameobj for each live rock of its active cubes, whose hit is
-            // `FClientGameobj::Slot1a4`'s; the port has no client record
-            // for them, so the hit makes its picks and shows nothing (D1423).
-            if o.kind == ObjectKind::Asteroid {
-                let hull_damage = munition_hull_damage(cx.world, hit.munition);
-                let records = surface_records(cx.world, hit.target);
-                let _ = pick_record(&records, hull_damage, cx.db, cx.rng);
-                let _ = munition_splash_pick(hit, cx);
-            }
             return;
         };
         // `FClientShipGameobj::Slot1a4`, after the equipped object's: a
@@ -270,9 +272,10 @@ impl HitEffects {
     /// `FClientGameobj::Slot1a0` and its overrides for `hit` (the struck
     /// side of a collision):
     /// - a projectile (`FClientProjectileGameobj`) and a solar of type bits
-    ///   0 to 3 show nothing; an asteroid shows nothing (the medium
-    ///   asteroid's watch-list break, `FCliMedAsteroidGameobj::Slot1a0`,
-    ///   is not ported, D1423);
+    ///   0 to 3 show nothing;
+    /// - a field's rock that kills on contact goes off at the contact when
+    ///   a ship meets it (`FCliMedAsteroidGameobj::Slot1a0`), and shows no
+    ///   surface hit;
     /// - a shield sub-object whose item is a shield takes the shield's
     ///   path (`CliShieldEquipFxCollisionHit`);
     /// - any other the hull's: the surface record for
@@ -286,17 +289,21 @@ impl HitEffects {
             ObjectKind::Beam
             | ObjectKind::Guided
             | ObjectKind::Mine
-            | ObjectKind::CounterMeasure
-            | ObjectKind::Asteroid => return,
+            | ObjectKind::CounterMeasure => return,
             ObjectKind::Solar if o.simple.type_bits & 0xf != 0 => return,
             _ => {}
         }
         let Some((key, _)) = cx.objects.find_by_handle(o.kind, hit.target) else {
             return;
         };
-        let Some(other_id) = cx.world.get(hit.other).map(|other| other.simple.id) else {
+        let Some(other) = cx.world.get(hit.other) else {
             return;
         };
+        if kills_on_contact(o) && other.kind == ObjectKind::Ship {
+            self.rock_bursts.push((key, hit.point));
+            return;
+        }
+        let other_id = other.simple.id;
         let surface = SurfaceHit {
             target: hit.target,
             source: other_id,

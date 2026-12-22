@@ -24,11 +24,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_sim::object::bounds::HardpointSummary;
-use neuron_client::engine::{AimDesc, SceneHandle};
+use neuron_client::engine::{DeformableId, SceneHandle};
 
-use super::body_calls::{PoseSource, SharedBodies};
 use super::character_object::SharedCharacter;
-use super::script_sequence::SequenceId;
 use crate::gf_fog::GfFog;
 use crate::gf_light::{D3dLight8, GfLightRegistry, GfLightWrapper, SharedLight};
 use neuron_client::scene_script::playback::{EntityControls, EventRef, interface};
@@ -181,7 +179,7 @@ fn mat(w: &[f32; 9]) -> Matrix {
     }
 }
 
-pub(super) fn words(m: &Matrix) -> [f32; 9] {
+fn words(m: &Matrix) -> [f32; 9] {
     let r = &m.m;
     [
         r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2],
@@ -635,30 +633,81 @@ fn d3d_into_props(d: &D3dLight8, props: &mut LightProps) {
     props.cutoff = f(25);
 }
 
+/// A pose write of a script's character to its body
+/// (`IDeformable::SetPosePos`, `SetPoseOri`, `SetHeight`), or one of its
+/// motions started or stopped, which the host makes after each step, in
+/// order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeformCommand {
+    pub body: DeformableId,
+    pub pos: Option<[f32; 3]>,
+    pub orient: Option<[f32; 9]>,
+    pub height: Option<f32>,
+    /// A motion of the body's script (`StartMotion`, `StopMotion`).
+    pub motion: Option<MotionCommand>,
+    /// What the oracle's `playerpose` record of it names; none for the
+    /// writes the reference does not record.
+    pub source: Option<Rc<PoseSource>>,
+}
+
+/// What an oracle `playerpose` record of a pose write or motion start
+/// names: a DEFORMABLE's (the owning script's room, `Owner->Room`, and
+/// file, the entity's name, and its character, which the record needs to
+/// be its room's player character, `RoomControlPlayerCharacter`), or a
+/// sequence's restore of the player (`StopPlayback`, the saved position),
+/// recorded after its last write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoseSource {
+    Deformable {
+        room: Option<u32>,
+        script: Vec<u8>,
+        actor: Vec<u8>,
+        character: SharedCharacter,
+    },
+    Restore {
+        pos: [f32; 3],
+    },
+}
+
+/// A script's character motion (`FSceneScriptDeformable::StartMotion`,
+/// `StopMotion`) for the host, which keeps each slot's playback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MotionCommand {
+    /// `CharacterInfoDb::AcquireScript` of the animation, then
+    /// `IDeformable::Play` with the event's times, weight, flags and
+    /// heading into the slot (the DEFORMABLE's serial and the slot).
+    Start {
+        slot: (u32, usize),
+        script: u32,
+        animation: Vec<u8>,
+        play: neuron_client::engine::DeformablePlay,
+    },
+    /// `IDeformable::DestroyHandle` of the slot's playback, then
+    /// `CharacterInfoDb::ReleaseScript`.
+    Stop { slot: (u32, usize), script: u32 },
+    /// `AdvanceTime(delta)`: the character's `Update` by the script time
+    /// since the last one, which walks its body (with the OBJECTS and
+    /// CHARACTERS options on).
+    Advance { seconds: f32 },
+}
+
 /// `kMotionSlots` of `FSceneScriptDeformable`.
 const DEFORMABLE_MOTION_SLOTS: usize = 32;
 
-/// One of a DEFORMABLE's motions (`FMotionSlot`): the event while active.
+/// One of a DEFORMABLE's motions (`FMotionSlot`): the event and the
+/// animation's id while active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct MotionSlot {
     active: bool,
     event: i32,
-}
-
-/// `kAimSlots` of `FSceneScriptDeformable`.
-const DEFORMABLE_AIM_SLOTS: usize = 32;
-
-/// One of a DEFORMABLE's aims (`FAimSlot`): the event that keys it and
-/// whether it started.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct AimSlot {
-    active: bool,
-    started: bool,
-    event: i32,
+    script: u32,
 }
 
 /// The DEFORMABLEs made, for their motion slots' keys.
 static NEXT_DEFORMABLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// The scripts' deformable commands, for the host.
+pub type SharedDeforms = Rc<RefCell<Vec<DeformCommand>>>;
 
 /// `SceneScript_Deformable` (`gf_scenescript_deformable.cpp`): the
 /// character a DEFORMABLE entity is bound to.
@@ -673,93 +722,85 @@ pub struct Deformable {
     /// The owning script's `+0x55`, which `Stop` hands the character.
     pub release: bool,
     scene: Option<SceneHandle>,
-    bodies: SharedBodies,
-    /// The serial that keys its slots in the body calls.
+    deforms: SharedDeforms,
+    /// The serial that keys its motion slots in the host.
     serial: u32,
     /// `Motions`.
     motions: [MotionSlot; DEFORMABLE_MOTION_SLOTS],
-    /// `Aims`.
-    aims: [AimSlot; DEFORMABLE_AIM_SLOTS],
-    /// Its calls' oracle source.
+    /// Its commands' oracle source.
     source: Rc<PoseSource>,
 }
 
 impl Deformable {
     /// The constructor: the character, the entity's name, the script's
-    /// release flag; the owning script's sequence, room and file name its
-    /// calls.
+    /// release flag; the owning script's room and file name its commands.
     #[must_use]
     pub fn new(
         character: SharedCharacter,
         actor_name: Option<Vec<u8>>,
         release: bool,
         scene: Option<SceneHandle>,
-        bodies: SharedBodies,
-        owner: (Option<SequenceId>, Option<u32>, &[u8]),
+        deforms: SharedDeforms,
+        owner: (Option<u32>, &[u8]),
     ) -> Deformable {
         let source = Rc::new(PoseSource::Deformable {
-            room: owner.1,
-            script: owner.2.to_vec(),
+            room: owner.0,
+            script: owner.1.to_vec(),
             actor: actor_name.clone().unwrap_or_default(),
             character: character.clone(),
         });
-        let serial = NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(sequence) = owner.0 {
-            bodies.own(serial, sequence);
-        }
         Deformable {
             character,
             actor_name,
             floor_height: 0.0,
             release,
             scene,
-            bodies,
-            serial,
+            deforms,
+            serial: NEXT_DEFORMABLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             motions: [MotionSlot::default(); DEFORMABLE_MOTION_SLOTS],
-            aims: [AimSlot::default(); DEFORMABLE_AIM_SLOTS],
             source,
         }
     }
 
-    /// `StartMotion`: the first idle slot takes the event, and the
-    /// animation is played on the body with the event's start time,
-    /// transition, time scale, weight, flags and heading; a locked bone the
-    /// body has is then blocked against aims. With all 32 slots busy, which
-    /// no shipped scene reaches (14 at most), the reference plays into slot
-    /// -1 (`Motions[-1]`) and the port plays nothing.
-    pub fn start_motion(
-        &mut self,
-        event: i32,
-        flags: i32,
-        motion: &MotionArgs<'_>,
-        locked_bone: Option<&[u8]>,
-    ) {
+    /// `StartMotion`: the first idle slot takes the event and the
+    /// animation's id (`CreateID`), and the host plays the animation on
+    /// the body with the event's start time, transition, time scale,
+    /// weight, flags and heading. With all 32 slots busy the reference
+    /// plays into slot -1 (`Motions[-1]`); the port plays nothing (D1713).
+    /// A locked bone is not blocked (D1713).
+    pub fn start_motion(&mut self, event: i32, flags: i32, motion: &MotionArgs<'_>) {
+        let script = neuron_core::id::create_id(motion.animation);
         let Some(slot) = self.motions.iter().position(|m| !m.active) else {
             return;
         };
         self.motions[slot] = MotionSlot {
             active: true,
             event,
+            script,
         };
         let Some(body) = self.character.borrow().lod.body else {
             return;
         };
-        let locked = locked_bone.and_then(|bone| self.find_part(bone));
-        self.bodies.start_motion(
-            (self.serial, slot),
+        self.deforms.borrow_mut().push(DeformCommand {
             body,
-            motion.animation,
-            &neuron_client::engine::DeformablePlay {
-                time: motion.start_time,
-                blend: motion.trans_time,
-                speed: motion.time_scale,
-                scale: motion.weight,
-                flags: flags.cast_unsigned(),
-                twist: motion.heading,
-            },
-            locked,
-            &self.source,
-        );
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Start {
+                slot: (self.serial, slot),
+                script,
+                animation: motion.animation.to_vec(),
+                play: neuron_client::engine::DeformablePlay {
+                    time: motion.start_time,
+                    blend: motion.trans_time,
+                    speed: motion.time_scale,
+                    scale: motion.weight,
+                    flags: flags.cast_unsigned(),
+                    twist: motion.heading,
+                },
+            }),
+            source: Some(self.source.clone()),
+        });
     }
 
     /// `AdvanceTime(delta)` (`gf_scenescript_deformable.cpp:251`): the
@@ -775,132 +816,20 @@ impl Deformable {
             return;
         };
         let seconds = (f64::from(delta_ms) * 0.001) as f32;
-        self.bodies.advance(body, seconds, Some(&self.source));
-    }
-
-    /// `Character->FindPart(name)`.
-    fn find_part(&self, name: &[u8]) -> Option<InstanceId> {
-        self.scene
-            .as_ref()?
-            .with_scene(|e| self.character.borrow_mut().find_part(e, name))
-    }
-
-    /// `StartIk`: the chain from the named end effector up to its
-    /// `count_to_root`-th ancestor aimed at the target (out of the script
-    /// frame) in the first idle slot; whether the aim started
-    /// (`StartAim`: a chain of at most four joints, none of them blocked).
-    /// A slot whose aim does not start stays taken.
-    pub fn start_ik(
-        &mut self,
-        frame: &Frame,
-        event: i32,
-        flags: i32,
-        ik: &IkArgs<'_>,
-        target: ([f32; 3], [f32; 9]),
-    ) -> bool {
-        let Some(body) = self.character.borrow().lod.body else {
-            return false;
-        };
-        let Some(end) = self.find_part(ik.end_effector) else {
-            return false;
-        };
-        // `GfEngineInstanceAncestor`.
-        let root = self.scene.as_ref().and_then(|scene| {
-            scene.with_scene(|e| {
-                (0..ik.count_to_root).try_fold(end, |i, _| e.instance_parent(Some(i)))
-            })
-        });
-        let Some(root) = root else {
-            return false;
-        };
-        let Some(slot) = self.aims.iter().position(|a| !a.active) else {
-            return false;
-        };
-        let aim_flags = {
-            let event_flags = flags.cast_unsigned();
-            let mut out = event_flags;
-            if ik.point_at {
-                out |= 0x40;
-                if ik.count_to_root == 1 {
-                    out |= 0x80;
-                }
-            }
-            if ik.move_to {
-                out |= 0x20;
-            }
-            if event_flags & 0x80 != 0 {
-                out |= 0x100;
-            }
-            out
-        };
-        let started = self.bodies.start_aim(
-            (self.serial, slot),
+        self.deforms.borrow_mut().push(DeformCommand {
             body,
-            &AimDesc {
-                root: root.index().cast_signed(),
-                end: end.index().cast_signed(),
-                flags: aim_flags,
-                target_pos: frame.pos_from_frame(target.0),
-                target_orient: frame.orient_from_frame(&target.1),
-                damping: ik.damping,
-                locks: Vec::new(),
-            },
-            ik.transition_duration,
-        );
-        self.aims[slot] = AimSlot {
-            active: true,
-            started,
-            event,
-        };
-        if !started {
-            neuron_core::diag::dump(
-                neuron_core::diag::DumpFlags::TRACE_1,
-                &format!(
-                    "{SCRIPT_DEFORMABLE}(531) : TRACE_1:General:Invalid Deform::start_aim() command"
-                ),
-            );
-        }
-        started
+            pos: None,
+            orient: None,
+            height: None,
+            motion: Some(MotionCommand::Advance { seconds }),
+            source: Some(self.source.clone()),
+        });
     }
 
-    /// `UpdateIk`: a started aim's target moved.
-    pub fn update_ik(&mut self, frame: &Frame, event: i32, target: ([f32; 3], [f32; 9])) {
-        let Some(slot) = self
-            .aims
-            .iter()
-            .position(|a| a.active && a.event == event)
-            .filter(|&slot| self.aims[slot].started)
-        else {
-            return;
-        };
-        self.bodies.aim_targets(
-            (self.serial, slot),
-            frame.pos_from_frame(target.0),
-            frame.orient_from_frame(&target.1),
-        );
-    }
-
-    /// `StopIk`: the event's aim stopped, when it started, and its slot
-    /// free again.
-    pub fn stop_ik(&mut self, event: i32) {
-        if let Some(slot) = self.aims.iter().position(|a| a.active && a.event == event) {
-            self.stop_aim(slot);
-        }
-    }
-
-    fn stop_aim(&mut self, slot: usize) {
-        if std::mem::take(&mut self.aims[slot]).started {
-            self.bodies.stop_aim((self.serial, slot));
-        }
-    }
-
-    /// `StopMotion`: the event's locked bone released, then the active slot
-    /// of the event has its playback destroyed, its animation released and
-    /// is reset; none, nothing (the reference reads `Motions[-1]`).
-    pub fn stop_motion(&mut self, event: i32, locked_bone: Option<&[u8]>) {
-        if let Some(part) = locked_bone.and_then(|bone| self.find_part(bone)) {
-            self.bodies.unlock(part);
-        }
+    /// `StopMotion`: the active slot of the event has its playback
+    /// destroyed, its animation released and is reset; none, nothing (the
+    /// reference reads `Motions[-1]`).
+    pub fn stop_motion(&mut self, event: i32) {
         let Some(slot) = self
             .motions
             .iter()
@@ -912,8 +841,20 @@ impl Deformable {
     }
 
     fn stop_slot(&mut self, slot: usize) {
-        self.motions[slot] = MotionSlot::default();
-        self.bodies.stop_motion((self.serial, slot));
+        let m = std::mem::take(&mut self.motions[slot]);
+        if let Some(body) = self.character.borrow().lod.body {
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos: None,
+                orient: None,
+                height: None,
+                motion: Some(MotionCommand::Stop {
+                    slot: (self.serial, slot),
+                    script: m.script,
+                }),
+                source: Some(self.source.clone()),
+            });
+        }
     }
 
     /// The character's root bone's world pose (`GetCharacterCsys`).
@@ -930,8 +871,14 @@ impl Deformable {
 
     fn pose(&self, pos: Option<[f32; 3]>, orient: Option<[f32; 9]>, height: Option<f32>) {
         if let Some(body) = self.character.borrow().lod.body {
-            self.bodies
-                .set_pose(body, pos, orient, height, Some(&self.source));
+            self.deforms.borrow_mut().push(DeformCommand {
+                body,
+                pos,
+                orient,
+                height,
+                motion: None,
+                source: Some(self.source.clone()),
+            });
         }
     }
 
@@ -1010,8 +957,7 @@ impl Deformable {
     }
 
     /// `Stop` (slot 14): the actor name freed, every active motion's
-    /// playback destroyed and its animation released (its locked bone stays
-    /// blocked), every started aim stopped, the character's
+    /// playback destroyed and its animation released, the character's
     /// light group, layer and render mode cleared, and its script state
     /// reset with the owning script's flag.
     pub fn stop(&mut self) {
@@ -1021,10 +967,6 @@ impl Deformable {
                 self.stop_slot(slot);
             }
         }
-        for slot in 0..DEFORMABLE_AIM_SLOTS {
-            self.stop_aim(slot);
-        }
-        self.bodies.disown(self.serial);
         let mut c = self.character.borrow_mut();
         c.light_group = 0;
         c.layer = 0;
@@ -1538,19 +1480,9 @@ pub struct RoomObjectFlags {
 pub struct RoomObjectWrite {
     pub room: u32,
     pub instance: InstanceId,
-    pub change: RoomObjectChange,
-}
-
-/// What a [`RoomObjectWrite`] does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RoomObjectChange {
-    /// The spawn's flags.
-    Flags(RoomObjectFlags),
-    /// The teardown's `SetScene(0)`: no ambient source.
-    NoScene,
-    /// `Stop`'s reset: light group 3, layer 0, render 0, running lights
-    /// off.
-    Reset,
+    /// `Some`: the spawn's flags; `None`: `Stop`'s reset (light group 3,
+    /// layer 0, render 0, running lights off).
+    pub flags: Option<RoomObjectFlags>,
 }
 
 impl std::fmt::Debug for Compound {
@@ -1624,28 +1556,14 @@ impl Compound {
         let (Some(room), Some(instance)) = (room, self.instance) else {
             return;
         };
-        self.room_object = Some((room, instance, changes.clone()));
-        if let Some(flags) = flags {
-            self.write_room_object(RoomObjectChange::Flags(flags));
-        }
-    }
-
-    fn write_room_object(&self, change: RoomObjectChange) {
-        if let Some((room, instance, changes)) = &self.room_object {
+        if flags.is_some() {
             changes.borrow_mut().writes.push(RoomObjectWrite {
-                room: *room,
-                instance: *instance,
-                change,
+                room,
+                instance,
+                flags,
             });
         }
-    }
-
-    /// `SetScene(0)`, at its script's teardown: only the prop the compound
-    /// made (`bUseScene`) loses its ambient source.
-    pub fn clear_scene(&self) {
-        if self.use_scene {
-            self.write_room_object(RoomObjectChange::NoScene);
-        }
+        self.room_object = Some((room, instance, changes.clone()));
     }
 
     /// The instance's world pose (`GetInstancePosition`,
@@ -1733,18 +1651,14 @@ impl Compound {
         self.playback = [None; MOTION_SLOTS];
         self.event = [-1; MOTION_SLOTS];
         self.playing = [false; MOTION_SLOTS];
-        self.write_room_object(RoomObjectChange::Reset);
+        if let Some((room, instance, changes)) = &self.room_object {
+            changes.borrow_mut().writes.push(RoomObjectWrite {
+                room: *room,
+                instance: *instance,
+                flags: None,
+            });
+        }
     }
-}
-
-/// A START_IK event's arguments (`FSceneScriptStartIkDesc`).
-pub struct IkArgs<'a> {
-    pub end_effector: &'a [u8],
-    pub count_to_root: i32,
-    pub point_at: bool,
-    pub move_to: bool,
-    pub damping: f32,
-    pub transition_duration: f32,
 }
 
 /// A START_MOTION event's arguments.
@@ -2595,7 +2509,6 @@ impl EntityControls for Controls {
             animation,
             trans_scale,
             heading,
-            locked_bone,
             ..
         } = &event.desc.payload
         {
@@ -2611,9 +2524,7 @@ impl EntityControls for Controls {
             let flags = event.desc.common.event_flags;
             self.with(|c, _| match &mut c.kind {
                 ComponentKind::Compound(k) => k.start_motion(event.id, flags, &args),
-                ComponentKind::Deformable(d) => {
-                    d.start_motion(event.id, flags, &args, locked_bone.as_deref());
-                }
+                ComponentKind::Deformable(d) => d.start_motion(event.id, flags, &args),
                 _ => {}
             });
         }
@@ -2621,65 +2532,10 @@ impl EntityControls for Controls {
     }
 
     fn stop_motion(&mut self, event: EventRef<'_>) {
-        let locked_bone = match &event.desc.payload {
-            EventPayload::Motion { locked_bone, .. } => locked_bone.as_deref(),
-            _ => None,
-        };
         self.with(|c, _| match &mut c.kind {
             ComponentKind::Compound(k) => k.stop_motion(event.id),
-            ComponentKind::Deformable(d) => d.stop_motion(event.id, locked_bone),
+            ComponentKind::Deformable(d) => d.stop_motion(event.id),
             _ => {}
-        });
-    }
-
-    fn start_ik(&mut self, event: EventRef<'_>, position: [f32; 3], orientation: [f32; 9]) -> i32 {
-        let EventPayload::Ik {
-            count_to_root,
-            damping,
-            point_at,
-            move_to,
-            transition_duration,
-            end_effector,
-            ..
-        } = &event.desc.payload
-        else {
-            return -1;
-        };
-        let ik = IkArgs {
-            end_effector: end_effector.as_deref().unwrap_or_default(),
-            count_to_root: *count_to_root,
-            point_at: *point_at != 0,
-            move_to: *move_to != 0,
-            damping: *damping,
-            transition_duration: *transition_duration,
-        };
-        let flags = event.desc.common.event_flags;
-        let started = self.with(|c, _| {
-            let frame = c.frame;
-            match &mut c.kind {
-                ComponentKind::Deformable(d) => {
-                    d.start_ik(&frame, event.id, flags, &ik, (position, orientation))
-                }
-                _ => false,
-            }
-        });
-        if started == Some(true) { 0 } else { -1 }
-    }
-
-    fn stop_ik(&mut self, event: EventRef<'_>) {
-        self.with(|c, _| {
-            if let ComponentKind::Deformable(d) = &mut c.kind {
-                d.stop_ik(event.id);
-            }
-        });
-    }
-
-    fn update_ik(&mut self, event: EventRef<'_>, position: [f32; 3], orientation: [f32; 9]) {
-        self.with(|c, _| {
-            let frame = c.frame;
-            if let ComponentKind::Deformable(d) = &mut c.kind {
-                d.update_ik(&frame, event.id, (position, orientation));
-            }
         });
     }
 
@@ -2770,7 +2626,7 @@ impl EntityControls for Controls {
 const SCRIPT_COMPOUND: &str = "Client\\Gf\\ScriptCompound.cpp";
 
 /// `GScriptDeformableFile`.
-pub(super) const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
+pub(crate) const SCRIPT_DEFORMABLE: &str = "Client\\Gf\\ScriptDeformable.cpp";
 
 impl Controls {
     fn camera_set(&self, write: CameraWrite) {
@@ -2792,7 +2648,6 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neuron_client::engine::DeformableId;
 
     /// A SCENE answers the reverb control through the sound manager's
     /// reverb (`FSceneScript_Scene::SetReverb`, `GetReverb`): the set
@@ -2975,35 +2830,15 @@ mod tests {
                 RoomObjectWrite {
                     room: 9,
                     instance,
-                    change: RoomObjectChange::Flags(flags)
+                    flags: Some(flags)
                 },
                 RoomObjectWrite {
                     room: 9,
                     instance,
-                    change: RoomObjectChange::Reset
+                    flags: None
                 }
             ]
         );
-    }
-
-    /// The teardown's `SetScene(0)` reaches the prop a compound made, not
-    /// a referenced one.
-    #[test]
-    fn only_a_compounds_own_prop_loses_its_scene() {
-        let instance = InstanceId::from_index(5);
-        for own in [true, false] {
-            let changes = super::super::script_sequence::SharedRoomProps::default();
-            let mut c = Compound::new(Some(instance), None, 6, own, Frame::IDENTITY, None);
-            c.bind_room_object(Some(9), &changes, None);
-            c.clear_scene();
-            let cleared = RoomObjectWrite {
-                room: 9,
-                instance,
-                change: RoomObjectChange::NoScene,
-            };
-            let want: &[_] = if own { &[cleared] } else { &[] };
-            assert_eq!(changes.borrow().writes, want);
-        }
     }
 
     #[test]
@@ -3072,259 +2907,6 @@ mod tests {
         k.stop();
         assert_eq!(k.playing, [false; MOTION_SLOTS]);
         assert_eq!(k.event, [-1; MOTION_SLOTS]);
-    }
-
-    /// Character bodies that keep the calls made on them; an aim starts
-    /// while `aim_starts` is set.
-    #[derive(Default)]
-    struct FakeBodies {
-        calls: RefCell<Vec<String>>,
-        blocked: RefCell<std::collections::BTreeSet<InstanceId>>,
-        aim_starts: std::cell::Cell<bool>,
-    }
-
-    impl FakeBodies {
-        fn call(&self, line: String) {
-            self.calls.borrow_mut().push(line);
-        }
-        fn take(&self) -> Vec<String> {
-            std::mem::take(&mut *self.calls.borrow_mut())
-        }
-    }
-
-    impl neuron_client::engine::bodies::CharacterBodies for FakeBodies {
-        fn load_animations(
-            &self,
-            path: &[u8],
-        ) -> Option<(neuron_client::engine::AnimationsId, Vec<Vec<u8>>)> {
-            self.call(format!("load {}", String::from_utf8_lossy(path)));
-            None
-        }
-        fn set_pose(
-            &self,
-            _: DeformableId,
-            pos: Option<&[f32; 3]>,
-            orient: Option<&[f32; 9]>,
-            height: Option<f32>,
-        ) {
-            self.call(format!("pose {pos:?} {} {height:?}", orient.is_some()));
-        }
-        fn play(
-            &self,
-            _: DeformableId,
-            _: neuron_client::engine::AnimationsId,
-            name: &[u8],
-            _: &neuron_client::engine::DeformablePlay,
-        ) -> Option<u32> {
-            self.call(format!("play {}", String::from_utf8_lossy(name)));
-            Some(1)
-        }
-        fn stop(&self, _: DeformableId, handle: u32) {
-            self.call(format!("stop {handle}"));
-        }
-        fn block_part(&self, part: InstanceId, on: bool) {
-            if on {
-                self.blocked.borrow_mut().insert(part);
-            } else {
-                self.blocked.borrow_mut().remove(&part);
-            }
-        }
-        fn start_aim(&self, _: DeformableId, desc: &AimDesc, transition: f32) -> Option<u32> {
-            self.call(format!(
-                "aim {}..{} {:#x} {:?} {} {transition}",
-                desc.root, desc.end, desc.flags, desc.target_pos, desc.damping
-            ));
-            self.aim_starts.get().then_some(9)
-        }
-        fn set_aim_targets(&self, _: DeformableId, node: u32, pos: [f32; 3], _: [f32; 9]) {
-            self.call(format!("target {node} {pos:?}"));
-        }
-        fn stop_aim(&self, _: DeformableId, node: u32) {
-            self.call(format!("stop aim {node}"));
-        }
-        fn walk(&self, _: DeformableId, dt: f32) {
-            self.call(format!("walk {dt}"));
-        }
-        fn root(&self, _: DeformableId) -> Option<InstanceId> {
-            None
-        }
-    }
-
-    /// A DEFORMABLE of the sequence whose character's body is a chain of
-    /// instances `J0` (the root) to `J5`, each the next one's parent and all
-    /// but the root found by name, with the bodies its calls reach.
-    fn chain_deformable(
-        sequence: SequenceId,
-    ) -> (Deformable, Vec<InstanceId>, Rc<FakeBodies>, SharedBodies) {
-        use super::super::character_object::{PartCacheEntry, test_character};
-        use neuron_core::scene::{Engine, JointPayload};
-        use neuron_core::vfs::UtfFileSystem;
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../neuron-core/tests/fixtures/oracle/scene/plain.3db"
-        );
-        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let mut fs =
-            UtfFileSystem::from_bytes(bytes, b"plain.3db").unwrap_or_else(|e| panic!("{e:?}"));
-        let mut scene = Engine::new();
-        let part = scene
-            .create_archetype_handle(b"plain.3db", Some(&mut fs))
-            .unwrap_or_else(|e| panic!("{e}"))
-            .unwrap_or_else(|| panic!("no archetype"));
-        let chain: Vec<InstanceId> = (0..6)
-            .map(|_| {
-                scene
-                    .create_instance(part)
-                    .unwrap_or_else(|| panic!("no instance"))
-            })
-            .collect();
-        for pair in chain.windows(2) {
-            assert!(scene.create_joint(Some(pair[0]), Some(pair[1]), &JointPayload::zeroed(1)));
-        }
-        let character = test_character(1, 77, 0, 0, u32::MAX);
-        {
-            let mut c = character.borrow_mut();
-            c.root = Some(chain[0]);
-            c.lod.body = Some(DeformableId::from_index(4));
-            for (entry, index) in c.part_cache.iter_mut().zip(1..) {
-                let Some(&part) = chain.get(index) else {
-                    break;
-                };
-                *entry = PartCacheEntry {
-                    name: Some(format!("J{index}").into_bytes()),
-                    part: Some(part),
-                    used: true,
-                };
-            }
-        }
-        let fake = Rc::new(FakeBodies::default());
-        let scene = SceneHandle::of_scene(scene).with_bodies(fake.clone());
-        let bodies = SharedBodies::default();
-        bodies.begin(Some(scene.clone()), true, true, Some(&[b"a.anm".to_vec()]));
-        let deformable = Deformable::new(
-            character,
-            None,
-            false,
-            Some(scene),
-            bodies.clone(),
-            (Some(sequence), Some(1), b"chain.thn"),
-        );
-        (deformable, chain, fake, bodies)
-    }
-
-    fn ik(end_effector: &[u8], count_to_root: i32) -> IkArgs<'_> {
-        IkArgs {
-            end_effector,
-            count_to_root,
-            point_at: true,
-            move_to: false,
-            damping: 0.25,
-            transition_duration: 0.5,
-        }
-    }
-
-    const UNIT: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-
-    /// `StartIk`, `UpdateIk`, `StopIk`: the chain from the effector up to
-    /// its `count_to_root`-th ancestor aims at the target out of the script
-    /// frame, answers what the engine does, follows its target and stops
-    /// once; an aim that did not start keeps its slot, moves and stops
-    /// nothing; an effector or ancestor the body lacks is no aim at all.
-    #[test]
-    fn an_ik_chain_answers_what_the_engine_does() {
-        let (mut d, chain, fake, _) = chain_deformable(SequenceId(1));
-        let frame = Frame {
-            pos: [10.0, 0.0, 0.0],
-            ..Frame::IDENTITY
-        };
-        let target = ([1.0, 2.0, 3.0], UNIT);
-        fake.aim_starts.set(true);
-        assert!(d.start_ik(&frame, 7, 0x80, &ik(b"j5", 2), target));
-        // The event's own flag, POINT_AT over more than one joint, and the
-        // event flag 0x80 as 0x100.
-        assert_eq!(
-            fake.take(),
-            [format!(
-                "aim {}..{} 0x1c0 [11.0, 2.0, 3.0] 0.25 0.5",
-                chain[3].index(),
-                chain[5].index()
-            )]
-        );
-        fake.aim_starts.set(false);
-        assert!(!d.start_ik(&frame, 8, 0, &ik(b"J4", 1), target));
-        assert_eq!(fake.take().len(), 1, "StartAim is still called");
-        d.update_ik(&frame, 8, target);
-        d.stop_ik(8);
-        assert!(fake.take().is_empty());
-        d.update_ik(&frame, 7, ([0.0; 3], UNIT));
-        d.stop_ik(7);
-        d.stop_ik(7);
-        assert_eq!(fake.take(), ["target 9 [10.0, 0.0, 0.0]", "stop aim 9"]);
-        assert!(!d.start_ik(&frame, 1, 0, &ik(b"LHand", 1), target));
-        assert!(!d.start_ik(&frame, 1, 0, &ik(b"J2", 3), target));
-        assert!(fake.take().is_empty(), "no such part; past the root");
-    }
-
-    /// The pose writes and the walk reach the body at once, in order, and
-    /// are noted for the oracle; without an engine nothing is made.
-    #[test]
-    fn a_deformables_writes_reach_the_body_in_the_step() {
-        let (mut d, _, fake, bodies) = chain_deformable(SequenceId(1));
-        d.pose(Some([1.0, 2.0, 3.0]), None, None);
-        assert_eq!(fake.take(), ["pose Some([1.0, 2.0, 3.0]) false None"]);
-        d.advance_time(500);
-        assert_eq!(fake.take(), ["walk 0.5"]);
-        let calls: Vec<_> = bodies.take_notes().iter().map(|n| n.call).collect();
-        assert_eq!(calls, ["pos", "advance"]);
-        // The options off: noted, not walked.
-        let scene = d.scene.clone();
-        bodies.begin(scene, false, false, None);
-        d.advance_time(500);
-        assert!(fake.take().is_empty() && bodies.take_notes().is_empty());
-        bodies.begin(None, true, true, None);
-        d.pose(Some([0.0; 3]), None, None);
-        assert!(!d.start_ik(&Frame::IDENTITY, 1, 0, &ik(b"J5", 2), ([0.0; 3], UNIT)));
-        assert!(fake.take().is_empty() && bodies.take_notes().is_empty());
-    }
-
-    /// A take-over's `retire` stops what the destroyed sequence's DEFORMABLE
-    /// aims, not another's, and its own late stop then finds nothing.
-    #[test]
-    fn a_retired_sequences_aims_stop_at_the_take() {
-        let (mut d, _, fake, bodies) = chain_deformable(SequenceId(1));
-        fake.aim_starts.set(true);
-        let target = ([0.0; 3], UNIT);
-        assert!(d.start_ik(&Frame::IDENTITY, 1, 0, &ik(b"J5", 2), target));
-        fake.take();
-        bodies.retire(SequenceId(2));
-        assert!(fake.take().is_empty(), "another sequence's");
-        bodies.retire(SequenceId(1));
-        assert_eq!(fake.take(), ["stop aim 9"]);
-        d.stop();
-        assert!(fake.take().is_empty());
-    }
-
-    /// The first motion opens the animation files; an unknown animation
-    /// plays nothing and blocks no bone, and its stop does nothing.
-    #[test]
-    fn an_unknown_animation_plays_nothing() {
-        let (mut d, _, fake, _) = chain_deformable(SequenceId(1));
-        let motion = MotionArgs {
-            animation: b"Sc_wave",
-            start_time: 0.0,
-            time_scale: 1.0,
-            trans_time: 0.0,
-            weight: 1.0,
-            trans_scale: 1.0,
-            heading: -1.0,
-        };
-        d.start_motion(3, 0, &motion, Some(b"J5"));
-        assert_eq!(fake.take(), ["load a.anm"]);
-        assert!(fake.blocked.borrow().is_empty());
-        d.stop_motion(3, None);
-        assert!(fake.take().is_empty());
-        d.start_motion(3, 0, &motion, None);
-        assert!(fake.take().is_empty(), "opened once");
     }
 
     /// `SceneScript_SoundReference`: its audio props reach the target sound

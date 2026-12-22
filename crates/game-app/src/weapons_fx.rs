@@ -130,9 +130,6 @@ pub struct WeaponData {
     pub lights: std::rc::Rc<crate::equip_light::LightArchDb>,
     /// The light animations (`fx\lightanim.ini`, `LightAnimationLoad`).
     pub light_anims: std::rc::Rc<crate::game_light::LightAnimDb>,
-    /// The solar, asteroid, ship and equipment archetypes' level of detail
-    /// companions.
-    pub lods: std::rc::Rc<crate::arch_lod::ArchLodDb>,
 }
 
 /// What a fire reads and changes.

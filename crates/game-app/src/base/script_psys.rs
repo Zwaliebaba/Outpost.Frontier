@@ -11,8 +11,7 @@
 //! given its `sparam` (`Slot6`), and stopped and its visual effect
 //! released by `Stop`. The commands keep the order the scene's entity
 //! updates made them in, sub-steps and closing zero steps included; the
-//! engine's frame only draws the effects, those of the current room in
-//! `RoomControlDraw`'s order.
+//! engine's frame only draws the effect.
 
 use std::collections::BTreeMap;
 
@@ -48,9 +47,6 @@ pub trait PsysEngine {
     fn dispatch(&mut self, fx: usize, flags: u32);
     /// `IFxEffect::Slot11(flags)`: whether the effect has finished.
     fn finished(&mut self, fx: usize, flags: u32) -> bool;
-    /// The effects the frame draws, in order (`RoomControlDraw`'s effects
-    /// pass).
-    fn set_draws(&mut self, effects: Vec<usize>);
 }
 
 /// One component's visual effect and effect.
@@ -87,17 +83,6 @@ impl ScriptPsysRunner {
             .values()
             .filter(|l| l.fx.is_some())
             .filter_map(|l| l.vis.as_ref().map(|v| v.nickname.as_slice()))
-    }
-
-    /// The effects of the particle systems `serials` names, in its order: a
-    /// system without an effect draws nothing (`FLightsCameraParticles::Draw`
-    /// with none).
-    #[must_use]
-    pub fn draws(&self, serials: &[u32]) -> Vec<usize> {
-        serials
-            .iter()
-            .filter_map(|serial| self.live.get(serial)?.fx)
-            .collect()
     }
 
     /// The commands applied in order. Without an engine the visual
@@ -290,14 +275,6 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> PsysEngine
     fn finished(&mut self, fx: usize, flags: u32) -> bool {
         self.effect_finished(neuron_client::engine::EffectId::from_index(fx), flags)
     }
-    fn set_draws(&mut self, effects: Vec<usize>) {
-        self.set_room_effects(
-            effects
-                .into_iter()
-                .map(neuron_client::engine::EffectId::from_index)
-                .collect(),
-        );
-    }
 }
 
 #[cfg(test)]
@@ -346,9 +323,6 @@ mod tests {
         fn finished(&mut self, fx: usize, flags: u32) -> bool {
             self.calls.push(format!("finished {fx} {flags}"));
             self.calls.iter().any(|c| c.starts_with("dispatch"))
-        }
-        fn set_draws(&mut self, effects: Vec<usize>) {
-            self.calls.push(format!("draws {effects:?}"));
         }
     }
 
@@ -426,31 +400,6 @@ mod tests {
             ]
         );
         assert_eq!(runner.effects(), 0);
-    }
-
-    /// The effects the frame draws follow the serials' order, not their
-    /// making's; a system without an effect and an unknown one are left out.
-    #[test]
-    fn the_draws_follow_the_rooms_order() {
-        let mut engine = Log::default();
-        let mut runner = ScriptPsysRunner::default();
-        let bind = |serial| PsysCommand::Bind {
-            serial,
-            nickname: b"vfx_smoke".to_vec(),
-        };
-        runner.apply(
-            vec![
-                bind(1),
-                bind(2),
-                bind(3),
-                PsysCommand::Start { serial: 1 },
-                PsysCommand::Start { serial: 3 },
-            ],
-            &db(),
-            Some(&mut engine),
-        );
-        assert_eq!(runner.draws(&[3, 2, 9, 1]), [1, 0]);
-        assert!(runner.draws(&[]).is_empty());
     }
 
     fn db() -> EffectArchDb {

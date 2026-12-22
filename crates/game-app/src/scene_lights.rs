@@ -375,7 +375,6 @@ impl SceneLights {
                 ambient: ambient_bytes([0xff; 3]),
                 lights: Vec::new(),
                 fog: None,
-                unlit: false,
             };
         }
         let mut work = base_ambient
@@ -405,7 +404,6 @@ impl SceneLights {
             ambient: pack_ambient(ambient),
             lights,
             fog: nebula.and_then(|n| n.fog),
-            unlit: false,
         }
     }
 
@@ -431,7 +429,6 @@ impl SceneLights {
                 ambient: ambient_bytes([0xff; 3]),
                 lights: Vec::new(),
                 fog: None,
-                unlit: false,
             };
         }
         let packed = ambient_bytes(tunnel.ambient.unwrap_or(base_ambient));
@@ -440,7 +437,6 @@ impl SceneLights {
                 ambient: packed,
                 lights: Vec::new(),
                 fog: None,
-                unlit: false,
             };
         };
         // `FGateTunnel::EnterState1`'s light with the flicker's colour and
@@ -463,7 +459,6 @@ impl SceneLights {
                 .into_iter()
                 .collect(),
             fog: None,
-            unlit: false,
         }
     }
 

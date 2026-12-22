@@ -53,7 +53,7 @@ use neuron_core::time::Clock;
 
 use game_sim::protocol::common::PopUpDialog;
 use game_sim::protocol::fmtstr::FmtStr;
-use game_sim::protocol::to_server::SkipAutosave;
+use game_sim::protocol::to_server::{CreateNewChar, SkipAutosave};
 use game_sim::protocol::{ClientMessage, CommonMessage, ToServer};
 
 use crate::address_book::EntryId;
@@ -65,6 +65,8 @@ use crate::client_state::{ClientStates, Environment, EnvironmentKind, StateHost}
 use crate::engine_instance::InstanceEngine;
 use crate::frame::FrameHost;
 use crate::hud_events::{EventServices, HudEvents};
+use crate::intro::char_create::{self, NewCharacter, PageCharacterCreate, StartingPackage};
+use crate::intro::char_select::{self, CharacterRequest, CharacterRow, PageCharacterSelect};
 use crate::intro::char_select_single::{
     self, PAGE_FILE, PageCharacterSelectSingle, PageLogin, Roster, RosterRow, RowDetails,
     enter_load_game_page,
@@ -696,6 +698,19 @@ pub struct ClientCore<'a, C: Clock> {
     /// last one until the menu takes it.
     remote_wait: Option<RemoteWait>,
     remote_answer: Option<bool>,
+    /// The multiplayer character page (`G_PageCharacterSelect`), once made,
+    /// the version of the message of the day it shows, the answer of its
+    /// last request and whether a delete failed before the list was asked
+    /// for again.
+    character_page: Option<NodeId>,
+    motd_shown: u32,
+    character_answer: Option<(WaitKind, i32)>,
+    delete_failed: bool,
+    /// The character creation page (`G_PageCharacterCreate`), once made, and
+    /// whether the server refused the name before the list was asked for
+    /// again.
+    create_page: Option<NodeId>,
+    create_refused: bool,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
@@ -856,6 +871,12 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 current_server: None,
                 remote_wait: None,
                 remote_answer: None,
+                character_page: None,
+                motd_shown: 0,
+                character_answer: None,
+                delete_failed: false,
+                create_page: None,
+                create_refused: false,
                 account: None,
                 options_page: None,
                 server_count: 0,
@@ -1078,14 +1099,6 @@ impl<C: Clock> ClientCore<'_, C> {
                             records: records.clone(),
                         }),
                     ));
-                    // `GfShip->SetEquipment(&Ship.Loadout)` and
-                    // `RebuildModel()`.
-                    link.receiver.player.tell_gf_ship(
-                        crate::receiver::player_equipment::GfShipCall::Rebuild {
-                            ship: None,
-                            equipment: Some(records.clone()),
-                        },
-                    );
                     link.receiver.player.sync_equipment(records);
                 }
             }
@@ -1523,6 +1536,13 @@ impl<C: Clock> ClientCore<'_, C> {
     /// box, which the menu waits for with the answer, and ends the
     /// connection.
     fn finish_wait(&mut self, kind: WaitKind, result: i32) {
+        if matches!(
+            kind,
+            WaitKind::Characters | WaitKind::Delete | WaitKind::Create
+        ) {
+            self.character_answer = Some((kind, result));
+            return;
+        }
         let Some(link) = self.link.as_ref() else {
             self.remote_answer = Some(false);
             return;
@@ -1536,7 +1556,7 @@ impl<C: Clock> ClientCore<'_, C> {
                 WaitKind::Connect => {
                     refusal_ids(link.dropped).or_else(|| login::connect_error_ids(result, dropped))
                 }
-                WaitKind::Login => login::login_error_ids(0, login.login_status, dropped),
+                _ => login::login_error_ids(0, login.login_status, dropped),
             };
             if link.dropped == Some(DisconnectReason::CertificateChanged) {
                 self.pending_error = Some(PendingError {
@@ -1563,7 +1583,7 @@ impl<C: Clock> ClientCore<'_, C> {
                 }
             }
             // `SaveLogin`.
-            WaitKind::Login => {
+            _ => {
                 if let Some(name) = self.login_name() {
                     let time = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1645,6 +1665,97 @@ impl<C: Clock> ClientCore<'_, C> {
     fn start_single_player(&mut self, nav: &mut MenuNav) -> bool {
         nav.flag_22d = false;
         self.restart_single()
+    }
+
+    /// `RequestCharacterInfo` in multiplayer.
+    fn ask_characters(&mut self, ui: &mut Ui) {
+        if let Some(link) = self.link.as_mut() {
+            login::send_request_characters(link);
+            self.begin_wait(ui, WaitKind::Characters);
+        }
+    }
+
+    /// `G_CharacterCreateSelection` as the character page's New sets it:
+    /// the first faction's first base, package and pilot, with the texts
+    /// the creation page shows.
+    fn new_character(&self, ui: &Ui) -> NewCharacter {
+        let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
+            return NewCharacter::default();
+        };
+        let Some(faction) = data.new_char.factions.values().next() else {
+            return NewCharacter {
+                taken: self.character_names(),
+                ..NewCharacter::default()
+            };
+        };
+        let first = |ids: &std::collections::BTreeSet<u32>| ids.first().copied().unwrap_or(0);
+        let text = |ids: i32| {
+            crate::neuronet::arrival_text::ids_text(
+                ui.catalogs.as_deref(),
+                ids.cast_unsigned(),
+                0x1000,
+            )
+        };
+        let (base, package) = (first(&faction.bases), first(&faction.packages));
+        NewCharacter {
+            faction: faction.nickname,
+            base,
+            package,
+            pilot: first(&faction.pilots),
+            base_name: data
+                .universe
+                .bases
+                .get(&base)
+                .map(|b| text(b.strid_name))
+                .unwrap_or_default(),
+            start: data
+                .new_char
+                .packages
+                .get(&package)
+                .map(|p| StartingPackage {
+                    money: p.money,
+                    ship_name: data
+                        .archetypes
+                        .ships
+                        .get(&neuron_core::id::create_id(&p.ship))
+                        .map(|s| text(s.eq_obj.root.ids_name))
+                        .unwrap_or_default(),
+                    description_ids: p.strid_desc.cast_unsigned(),
+                }),
+            taken: self.character_names(),
+        }
+    }
+
+    /// The names of the player's characters on the server.
+    fn character_names(&self) -> Vec<Vec<u16>> {
+        let login = self.link.as_ref().map(|l| &l.receiver.login);
+        login
+            .and_then(|l| l.characters.as_ref())
+            .map(|c| c.records.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The characters as the multiplayer page's table shows them.
+    fn character_rows(&self, ui: &Ui) -> Vec<CharacterRow> {
+        let records = self
+            .link
+            .as_ref()
+            .and_then(|l| l.receiver.login.characters.as_ref())
+            .map(|c| c.records.as_slice())
+            .unwrap_or_default();
+        self.roster(ui, 1)
+            .rows
+            .into_iter()
+            .zip(records)
+            .map(|(row, record)| CharacterRow {
+                id: record.character_id.clone(),
+                name: record.name.clone(),
+                rank: record.rank,
+                money: record.money.cast_signed(),
+                ship: row.details.ship_name.unwrap_or_default(),
+                system: row.details.location_name.unwrap_or_default(),
+            })
+            .collect()
     }
 
     /// The interface blocked and the wait for the server's answer begun.
@@ -1800,11 +1911,15 @@ impl<C: Clock> ClientCore<'_, C> {
     /// caller then runs with its frame. (Delete Game's is a request,
     /// [`ClientRequest::FinishDelete`].)
     fn serve_load_game_page(&mut self, ui: &mut Ui) -> bool {
-        let Some(page) = self.load_game_page else {
-            return false;
-        };
-        ui.widget_mut::<PageCharacterSelectSingle>(page)
-            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started))
+        let single = self
+            .load_game_page
+            .and_then(|page| ui.widget_mut::<PageCharacterSelectSingle>(page))
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started));
+        let multi = self
+            .character_page
+            .and_then(|page| ui.widget_mut::<PageCharacterSelect>(page))
+            .is_some_and(|p| std::mem::take(&mut p.loading_screen_started));
+        single || multi
     }
 
     /// The windows' requests a step of the client's own queued (the base's
@@ -3456,6 +3571,119 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
     fn take_answer(&mut self) -> Option<bool> {
         self.remote_answer.take()
     }
+    fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let info = self.current_server.as_ref()?.1.info.clone();
+        let page = *self
+            .character_page
+            .get_or_insert_with(|| char_select::make_page(ui));
+        if let Some(p) = ui.widget_mut::<PageCharacterSelect>(page) {
+            p.layouts.clone_from(&self.servers);
+        }
+        if !char_select::enter_character_page(ui, page, info) {
+            return None;
+        }
+        self.motd_shown = 0;
+        self.character_answer = None;
+        self.delete_failed = false;
+        self.ask_characters(ui);
+        Some(page)
+    }
+    fn enter_create(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        let pick = self.new_character(ui);
+        let page = *self
+            .create_page
+            .get_or_insert_with(|| char_create::make_page(ui));
+        self.character_answer = None;
+        self.create_refused = false;
+        char_create::enter_create_page(ui, page, pick).then_some(page)
+    }
+    fn serve_create(&mut self, ui: &mut Ui, page: NodeId) {
+        let answer = match self.character_answer.take() {
+            // An answer without characters is a refused name: the list is
+            // asked for again, and its answer 1 becomes 4.
+            Some((WaitKind::Create, 1)) if self.character_rows(ui).is_empty() => {
+                self.create_refused = true;
+                self.ask_characters(ui);
+                None
+            }
+            Some((_, result)) => {
+                let refused = std::mem::take(&mut self.create_refused);
+                Some(if refused && result == 1 { 4 } else { result })
+            }
+            None => None,
+        };
+        let mut request = None;
+        ui.with_widget(page, (), |w, ui| {
+            if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterCreate>() {
+                if let Some(answer) = answer {
+                    p.created(ui, answer);
+                }
+                request = p.create_requested.take().map(|name| (name, p.pick.clone()));
+            }
+        });
+        if let (Some((name, pick)), Some(link)) = (request, self.link.as_mut()) {
+            login::send_create_character(
+                link,
+                CreateNewChar {
+                    name,
+                    faction: pick.faction,
+                    base: pick.base,
+                    package: pick.package,
+                    pilot: pick.pilot,
+                },
+            );
+            self.begin_wait(ui, WaitKind::Create);
+        }
+    }
+    fn serve_characters(&mut self, ui: &mut Ui, page: NodeId) {
+        let motd = self
+            .link
+            .as_ref()
+            .map(|l| &l.receiver.login)
+            .filter(|l| l.motd_version != self.motd_shown);
+        let motd = motd.map(|l| (l.motd_version, String::from_utf16_lossy(&l.motd)));
+        let answer = self.character_answer.take();
+        let failed = std::mem::take(&mut self.delete_failed);
+        let rows = match answer {
+            Some((_, 1)) => Some(self.character_rows(ui)),
+            _ => None,
+        };
+        if let Some((WaitKind::Delete, result)) = answer
+            && result != 1
+            && result != 2
+        {
+            self.delete_failed = true;
+            self.ask_characters(ui);
+        }
+        let mut request = None;
+        ui.with_widget(page, (), |w, ui| {
+            let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterSelect>() else {
+                return;
+            };
+            if let Some((version, text)) = &motd {
+                self.motd_shown = *version;
+                p.set_motd(ui, text);
+            }
+            match answer {
+                Some((WaitKind::Delete, result @ (1 | 2))) => p.deleted(ui, result, rows),
+                Some((WaitKind::Characters, 2)) if failed => p.deleted(ui, 2, None),
+                Some((WaitKind::Characters, _)) if failed => p.deleted(ui, 0, rows),
+                Some((WaitKind::Characters, 1)) => p.set_characters(ui, rows.unwrap_or_default()),
+                _ => {}
+            }
+            request = p.request.take();
+        });
+        match request {
+            Some(CharacterRequest::Delete(id)) => {
+                if let Some(link) = self.link.as_mut() {
+                    login::send_destroy_character(link, &id);
+                    self.begin_wait(ui, WaitKind::Delete);
+                }
+            }
+            Some(CharacterRequest::Disconnect) => self.shutdown_server_connection(),
+            None => {}
+        }
+    }
     fn account_valid(&self) -> bool {
         self.account.as_ref().is_some_and(|a| a.borrow().valid())
     }
@@ -4919,25 +5147,16 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(run) = self.core.oracle.as_mut() {
             run.layout.extend(trace);
         }
-        let sequences = &self.core.location_parts.sequences;
-        let commands = std::mem::take(&mut *sequences.psys.borrow_mut());
-        let effects = (!commands.is_empty()).then(|| self.core.weapon_data().effects);
+        let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
+        if commands.is_empty() {
+            return;
+        }
+        let effects = self.core.weapon_data().effects;
         let runner = &mut self.core.script_psys;
-        let serials = &self.core.location_parts.sequences.psys_draws;
         let mut commands = Some(commands);
-        self.interface.with_script_psys(&mut |mut engine| {
-            if let (Some(commands), Some(effects)) = (commands.take(), &effects) {
-                runner.apply(
-                    commands,
-                    effects,
-                    match engine.as_mut() {
-                        Some(engine) => Some(&mut **engine),
-                        None => None,
-                    },
-                );
-            }
-            if let Some(engine) = engine {
-                engine.set_draws(runner.draws(serials));
+        self.interface.with_script_psys(&mut |engine| {
+            if let Some(commands) = commands.take() {
+                runner.apply(commands, &effects, engine);
             }
         });
     }
@@ -5860,9 +6079,6 @@ impl<C: Clock> ClientCore<'_, C> {
                             })
                             .unwrap_or_default(),
                     ),
-                    lods: std::rc::Rc::new(crate::arch_lod::ArchLodDb::from_config(
-                        source, &config,
-                    )),
                 }
             }));
         }
@@ -5899,6 +6115,22 @@ fn graph_library<C: Clock>(core: &mut ClientCore<'_, C>) -> neuron_core::graph::
         neuron_core::diag::dump(neuron_core::diag::DumpFlags::WARNING, report);
     }
     library
+}
+
+/// The solar, asteroid and ship archetypes' LOD companions of the client
+/// INI's `[Data]` files, read through the shared world's data; empty
+/// without a world.
+fn arch_lods<C: Clock>(core: &mut ClientCore<'_, C>) -> crate::arch_lod::ArchLodDb {
+    let install = neuron_core::vfs::Host::new(core.request.install_dir.clone());
+    let config = game_sim::data::config::DataConfig::read(&install, b"OutpostFrontier.ini");
+    match (config, core.session.as_deref_mut()) {
+        (Some(config), Some(session)) => session
+            .world()
+            .data_source()
+            .map(|source| crate::arch_lod::ArchLodDb::from_config(source, &config))
+            .unwrap_or_default(),
+        _ => crate::arch_lod::ArchLodDb::default(),
+    }
 }
 
 /// The `code_beam` texture the beams draw with (`G_BeamEffectTexture`'s
@@ -6148,7 +6380,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         app.effects.beam_texture = beam_texture(&mut cx.interface, &mut cx.core);
         app.scene.graphs = graph_library(&mut cx.core);
-        app.scene.lods = (*app.weapon_data.lods).clone();
+        app.scene.lods = arch_lods(&mut cx.core);
         apply_space_perf(&mut app, &cx.core.preferences.perf);
         cx.core.space_perf_due = false;
         // The system's scene libraries, which the port loads here rather
@@ -6975,14 +7207,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.effects.ring_pieces.clear();
                     app.effects.ring_dust.clear();
                     app.effects.exclusion_shell = None;
-                    app.effects.field_billboards = Default::default();
-                    app.effects.field_cubes.clear();
+                    app.effects.asteroid_fields.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
                 } else {
+                    space_state::load_field_meshes(fields, models);
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::ring_pieces(app, fields, models);
                     space_state::ring_dust(app, fields, models);
-                    space_state::field_cubes(app, fields, world, models, lighting, now);
+                    space_state::field_cubes(app, fields, world, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                 }
@@ -7356,15 +7588,6 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let weapon_data = core.weapon_data();
     let cli = weapon_data.cli;
     let light_archs = weapon_data.lights;
-    let lods = crate::arch_lod::ArchLods {
-        db: weapon_data.lods,
-        globals: core
-            .preferences
-            .perf
-            .applied(b"level_of_detail")
-            .filter(|&v| v >= 0.0)
-            .map_or((false, 1.0), crate::arch_lod::LodContext::level_of_detail),
-    };
     let engine_sounds = core.link.as_ref().map_or_else(Default::default, |l| {
         let engines = l
             .receiver
@@ -7422,19 +7645,6 @@ fn with_location_host<I: Interface, C: Clock, R>(
             &game.archetypes.equipment,
         )
     });
-    // The player's collision groups, whose destroyed ones the player's
-    // ship on its pad has lost.
-    let player_collision_groups = core
-        .link
-        .as_ref()
-        .and_then(|l| l.receiver.login.selected.as_ref())
-        .map_or_else(Vec::new, |r| r.collision_groups.clone());
-    // The calls on the Gf ship since the last step.
-    let gf_ship_calls = core
-        .link
-        .as_mut()
-        .and_then(|l| l.receiver.player.gf_ship.take())
-        .unwrap_or_default();
     // `CheckLaunchEquipment`'s finds in the player's equipment.
     let launch_equipment = core.link.as_ref().map_or_else(Default::default, |l| {
         crate::base::location_host::LaunchEquipment::of(&l.receiver.player.equipment, &game)
@@ -7445,7 +7655,6 @@ fn with_location_host<I: Interface, C: Clock, R>(
     let mut failed = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
     let mut voices = Vec::new();
-    let mut gf_ship_stands = false;
     interface.with_ui_sound_and_instances(&mut |ui, sound, engine| {
         let (Some(link), Some(f)) = (core.link.as_mut(), f.take()) else {
             return;
@@ -7489,9 +7698,7 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.game = Some(&game);
         host.player_ship_archetype = player_ship_archetype;
         host.light_archs = Some(light_archs.clone());
-        host.lods = Some(lods.clone());
         host.player_equipment = player_equipment.clone();
-        host.player_collision_groups = player_collision_groups.clone();
         host.player_needs_repair = player_needs_repair;
         host.player_connection = player_connection;
         host.engine = engine.map(|e| -> &mut dyn InstanceEngine { e });
@@ -7504,17 +7711,12 @@ fn with_location_host<I: Interface, C: Clock, R>(
         host.launch_equipment = launch_equipment;
         host.engine_sounds = engine_sounds.clone();
         host.events = Some(&core.events);
-        host.run_gf_ship_calls(&gf_ship_calls);
         out = Some(f(&mut core.location, &mut server, &mut host));
-        gf_ship_stands = host.gf_ship_stands();
         change = host.base_change;
         failed = host.sync_failed;
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
-    if let Some(l) = core.link.as_mut() {
-        l.receiver.player.gf_ship = gf_ship_stands.then(Vec::new);
-    }
     // The windows' requests the base's step queued (the navigation bar's
     // `HudPostCommand`, decision O70), served as the step returns.
     if let Some(ui) = interface.ui() {

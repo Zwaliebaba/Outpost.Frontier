@@ -153,8 +153,9 @@ impl SetpointProps {
             );
         }
         props.name = name.unwrap_or_default();
-        let name = props.name.clone();
-        props.set_segment(&name);
+        // `set_segment`: `strcpy` into the 16-byte buffer, then upper-cased.
+        props.name_buffer = props.name.to_ascii_uppercase();
+        props.name_buffer.truncate(16);
         props.posture = match posture.as_slice() {
             b"stand" => 0,
             b"sitlow" => 1,
@@ -175,68 +176,6 @@ impl SetpointProps {
         };
         props
     }
-}
-
-impl SetpointProps {
-    /// `set_segment`: the name part (`NameBuffer`) replaced, upper-cased, at
-    /// most the 16 bytes of the reference's buffer.
-    pub fn set_segment(&mut self, segment: &[u8]) {
-        self.name_buffer = segment.to_ascii_uppercase();
-        self.name_buffer.truncate(16);
-    }
-
-    /// `combine_to_name`: `Zs|Zg / pc|rpc|npc / segment / zone (two digits)
-    /// / NAME / posture`, the name as `NameBuffer` holds it; `None` for
-    /// invalid properties. An unknown occupancy or posture is reported and
-    /// leaves its part out.
-    #[must_use]
-    pub fn combine_to_name(&self, reports: &mut Reports) -> Option<Vec<u8>> {
-        if !self.valid {
-            return None;
-        }
-        let mut out: Vec<u8> = if self.zone_script { b"Zs/" } else { b"Zg/" }.to_vec();
-        match self.char_type {
-            1 => out.extend_from_slice(b"pc/"),
-            2 => out.extend_from_slice(b"rpc/"),
-            0 => out.extend_from_slice(b"npc/"),
-            _ => reports.push(
-                SETPOINT,
-                0xfe,
-                "*** ERROR: Invalid occupancy value for setpoint",
-            ),
-        }
-        out.extend_from_slice(&self.segment);
-        out.push(b'/');
-        out.extend_from_slice(format!("{:02}/", self.zone).as_bytes());
-        out.extend_from_slice(&self.name_buffer);
-        out.push(b'/');
-        match self.posture {
-            0 => out.extend_from_slice(b"stand"),
-            1 => out.extend_from_slice(b"sitlow"),
-            2 => out.extend_from_slice(b"sithigh"),
-            3 => out.extend_from_slice(b"special"),
-            _ => reports.push(
-                SETPOINT,
-                0x127,
-                "*** ERROR: Invalid posture value for setpoint",
-            ),
-        }
-        Some(out)
-    }
-}
-
-/// `RoomData::make_setpoint_name_generic`: the part of a setpoint or camera
-/// name between its first and its last `/`; empty for a name with fewer than
-/// two.
-#[must_use]
-pub fn generic_name(name: &[u8]) -> &[u8] {
-    let Some(first) = name.iter().position(|&b| b == b'/') else {
-        return b"";
-    };
-    let rest = &name[first + 1..];
-    rest.iter()
-        .rposition(|&b| b == b'/')
-        .map_or(b"", |last| &rest[..last])
 }
 
 /// A place a character can stand in a room (`CharPlaceInfo`).
@@ -402,23 +341,6 @@ pub fn read_room_file(source: &dyn DataSource, path: &[u8], reports: &mut Report
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `set_segment` and `combine_to_name`, and the part of a name the
-    /// generic searches compare (`make_setpoint_name_generic`).
-    #[test]
-    fn a_setpoint_name_takes_another_segment() {
-        let mut reports = Reports::default();
-        let mut p = SetpointProps::from_name(b"Zg/NPC/mFloor3/2/A/Stand", &mut reports);
-        p.set_segment(b"p2");
-        let name = p.combine_to_name(&mut reports).expect("a valid name");
-        assert_eq!(name, b"Zg/npc/mfloor3/02/P2/stand");
-        assert_eq!(generic_name(&name), b"npc/mfloor3/02/P2");
-        assert_eq!(generic_name(b"Zs/NPC/Bar"), b"NPC");
-        assert_eq!(generic_name(b"Zs/NPC"), b"");
-        assert_eq!(generic_name(b"Bar"), b"");
-        assert!(reports.0.is_empty());
-        assert_eq!(SetpointProps::default().combine_to_name(&mut reports), None);
-    }
 
     #[test]
     fn setpoint_names() {

@@ -288,8 +288,6 @@ pub struct FrameReport {
     pub room_lit_objects: usize,
     /// Room objects drawn with their blob shadow ([`RoomObjectDraw::shadow`]).
     pub room_shadows: usize,
-    /// The room's characters' shadows drawn (`DrawFixedShadows`).
-    pub room_character_shadows: usize,
     /// The room's flashlights whose flares were drawn.
     pub room_flares: usize,
     /// The room objects' own flashlights drawn in the translucent pass
@@ -390,9 +388,6 @@ fn room_batcher_end<B: Backend + 'static>(
                     registry.link(pipe, *key);
                 }
                 MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
-                if lighting.unlit {
-                    MaterialServices::set_render_state(stack, RS_LIGHTING, 0);
-                }
             }
         };
     let _ = services
@@ -821,28 +816,34 @@ impl<B: Backend + 'static> Engine<B> {
                             };
                             apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
                         }
-                        // The owner's asteroid billboards (`CliAsteroidTickFields` in
-                        // `DrawScene`'s depth-tested drain), after the models.
-                        if let Some(scene) = scene.as_deref_mut() {
-                            let billboards = scene.field_billboards(camera);
-                            if !billboards.is_empty() {
+                        // The owner's asteroid fields (`CliAsteroidTickFields`):
+                        // each one's billboards, then its cubes, then its
+                        // dynamic asteroids.
+                        let fields = scene
+                            .as_deref_mut()
+                            .map(|scene| scene.asteroid_fields(camera))
+                            .unwrap_or_default();
+                        let view = camera.view_transform();
+                        for field in &fields {
+                            if !field.billboards.is_empty() {
                                 let shading = &mut services.stack.shading;
                                 let mut pipe = FfPipeline {
                                     device: &mut shading.device,
                                     handles: &shading.handles,
                                 };
-                                draw_field_billboards(&mut self.win3d, &mut pipe, &billboards);
-                                report.backdrop_fans += billboards.len();
+                                set_table_fog(field.fog, &mut |state, value| {
+                                    pipe.set_render_state(state, value);
+                                });
+                                draw_field_billboards(
+                                    &mut self.win3d,
+                                    &mut pipe,
+                                    &field.billboards,
+                                );
+                                report.backdrop_fans += field.billboards.len();
                             }
-                        }
-                        // The owner's asteroid field cubes (`CliAsteroidDrawNearField`),
-                        // after the billboards.
-                        if let Some(scene) = scene.as_deref_mut() {
-                            let fields = scene.field_cubes(camera);
-                            let view = camera.view_transform();
-                            for field in &fields {
+                            for cubes in &field.meshes {
                                 let Some(mesh) =
-                                    self.field_meshes.get(field.mesh.0).and_then(Option::as_ref)
+                                    self.field_meshes.get(cubes.mesh.0).and_then(Option::as_ref)
                                 else {
                                     continue;
                                 };
@@ -850,7 +851,7 @@ impl<B: Backend + 'static> Engine<B> {
                                     services.stack,
                                     &mut self.lights,
                                     mesh,
-                                    field,
+                                    cubes,
                                     &view,
                                 );
                             }
@@ -1015,11 +1016,7 @@ impl<B: Backend + 'static> Engine<B> {
                             .enumerate()
                             .filter(|(_, c)| {
                                 c.lods.is_some()
-                                    && !self
-                                        .deform_host
-                                        .borrow()
-                                        .ui_bodies
-                                        .contains(&c.body.index())
+                                    && !self.deform_host.ui_bodies.contains(&c.body.index())
                             })
                             .map(|(j, c)| (c.layer, c.order, RoomEntry::Character(j))),
                     )
@@ -1041,20 +1038,9 @@ impl<B: Backend + 'static> Engine<B> {
                     let i = match entry {
                         RoomEntry::Object(i) => i,
                         RoomEntry::Character(j) => {
-                            // The fixed shadow (`RoomControlDrawShadow`),
                             // `RoomControlLightObject`, then the body's
                             // `Draw`.
                             let c = &characters[j];
-                            if let (Some((root, height)), Some(appearance)) =
-                                (c.shadow, self.appearance.as_mut())
-                            {
-                                let shadow = crate::render::appearance::shadow::ShadowInstance {
-                                    instance: root.index() as usize,
-                                    radius: height,
-                                };
-                                appearance.draw_fixed_shadows(&mut services, camera, &[shadow]);
-                                report.room_character_shadows += 1;
-                            }
                             if let Some(lighting) = &c.lighting {
                                 services.set_render_state(RS_FOGENABLE, u32::from(c.fog));
                                 let pipe = &mut services.stack.shading.device.lights;
@@ -1064,9 +1050,6 @@ impl<B: Backend + 'static> Engine<B> {
                                     self.lights.link(pipe, *key);
                                 }
                                 services.set_render_state(RS_AMBIENT, lighting.ambient);
-                                if lighting.unlit {
-                                    services.set_render_state(RS_LIGHTING, 0);
-                                }
                                 report.room_lit_characters += 1;
                             }
                             let mut deformables = self.deformables.borrow_mut();
@@ -1080,7 +1063,7 @@ impl<B: Backend + 'static> Engine<B> {
                                     services.stack,
                                     Some(&mut *services.manager),
                                     None,
-                                    &mut *self.deform_host.borrow_mut(),
+                                    &mut self.deform_host,
                                 );
                                 report.deformables += 1;
                                 if rank >= 3 {
@@ -1118,9 +1101,6 @@ impl<B: Backend + 'static> Engine<B> {
                             self.lights.link(pipe, *key);
                         }
                         services.set_render_state(RS_AMBIENT, lighting.ambient);
-                        if lighting.unlit {
-                            services.set_render_state(RS_LIGHTING, 0);
-                        }
                         if !lighting.lights.is_empty() {
                             report.room_lit_objects += 1;
                         }
@@ -1270,7 +1250,7 @@ impl<B: Backend + 'static> Engine<B> {
                 continue;
             };
             // A body an interface control draws is left to it.
-            if listed.is_some() || self.deform_host.borrow().ui_bodies.contains(&index) {
+            if listed.is_some() || self.deform_host.ui_bodies.contains(&index) {
                 continue;
             }
             let RenderSide { stack, manager } = &mut *side;
@@ -1283,7 +1263,7 @@ impl<B: Backend + 'static> Engine<B> {
                 stack,
                 Some(manager),
                 None,
-                &mut *self.deform_host.borrow_mut(),
+                &mut self.deform_host,
             );
             report.deformables += 1;
             if rank >= 3 {
@@ -1296,8 +1276,7 @@ impl<B: Backend + 'static> Engine<B> {
         }
         drop(deformables);
         drop(side);
-        // The engine's own effects, then the room's (`RoomControlDraw`'s
-        // effects pass, in the order `set_room_effects` gave). In a frame whose owner draws its scene's
+        // The engine's own effects. In a frame whose owner draws its scene's
         // effects (the space state) every effect is the walk's, as every
         // space effect goes through `SpaceEffectsDrawFrame`'s buckets: one
         // the engine made is counted in the report and neither stepped nor
@@ -1308,15 +1287,9 @@ impl<B: Backend + 'static> Engine<B> {
             .flatten()
             .filter(|live| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
             .count();
-        let script_owned = self
-            .effects
-            .iter()
-            .flatten()
-            .filter(|live| live.owner == FxOwner::Script)
-            .count();
         if scene.is_some() {
             report.unowned_effects = engine_owned;
-        } else if (engine_owned > script_owned || !self.room_effects.is_empty())
+        } else if engine_owned > 0
             // After the room pass, `RoomControlDraw`'s effects pass keeps
             // the `ZFUNC` the room left; otherwise `SpaceEffectsDrawFrame`'s
             // `LESSEQUAL`.
@@ -1332,29 +1305,7 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             for live in self.effects.iter_mut().flatten() {
-                if live.owner != FxOwner::Engine {
-                    continue;
-                }
-                self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
-                live.effect.draw(&mut self.particles, camera, &mut services);
-                report.effects += 1;
-            }
-            // `FLightsCameraParticles::Draw`: no draw without bounds
-            // (`Slot15`) or with them outside the view
-            // (`MiscUtilSphereInView`).
-            for id in &self.room_effects {
-                let Some(live) = self.effects.get_mut(id.0).and_then(Option::as_mut) else {
-                    continue;
-                };
-                let mut sphere = [0.0; 4];
-                if !live.effect.bounds(&self.particles, &mut sphere) {
-                    continue;
-                }
-                let centre = crate::render::deformable::math::transform_xform12(
-                    &camera.view_transform(),
-                    &[sphere[0], sphere[1], sphere[2]],
-                );
-                if camera.classify_sphere(centre, sphere[3]) < 3 {
+                if !matches!(live.owner, FxOwner::Engine | FxOwner::Script) {
                     continue;
                 }
                 self.fx_double_calls += usize::from(live.mark(frame_index, FxCall::Draw));
@@ -1399,7 +1350,6 @@ impl<B: Backend + 'static> Engine<B> {
         if let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) {
             let RenderSide { stack, manager } = &mut *side;
             let camera = ui.camera;
-            let mut deform_host = self.deform_host.borrow_mut();
             let mut host = UiHost::new(
                 stack,
                 manager,
@@ -1415,7 +1365,7 @@ impl<B: Backend + 'static> Engine<B> {
                     deform: Some(super::ui_host::UiDeform {
                         deformables: &self.deformables,
                         module: &mut self.deform,
-                        host: &mut deform_host,
+                        host: &mut self.deform_host,
                     }),
                 },
             );
@@ -1924,6 +1874,22 @@ fn draw_puffs<B: Backend>(
     layer.set_depth_write(pipe, 1);
 }
 
+/// A field's fog as its ambient pass leaves it (`StarSysApplyObjectLighting`):
+/// linear table fog (`FOGTABLEMODE` 3, `FOGVERTEXMODE` 0, as the
+/// reference's trace has it on a device with W-fog), or none.
+fn set_table_fog(fog: Option<super::light::ModelFog>, set: &mut dyn FnMut(u32, u32)) {
+    let Some(fog) = fog else {
+        set(RS_FOGENABLE, 0);
+        return;
+    };
+    set(RS_FOGTABLEMODE, 3);
+    set(RS_FOGVERTEXMODE, 0);
+    set(RS_FOGCOLOR, fog.color);
+    set(RS_FOGSTART, fog.start.to_bits());
+    set(RS_FOGEND, fog.end.to_bits());
+    set(RS_FOGENABLE, 1);
+}
+
 /// `CliAsteroidDrawNearField`'s draw of one field's cubes: the ALPHAREF
 /// and depth-write states saved; a fading field draws without depth
 /// writes, lights and with a white ambient, any other with its ambient
@@ -1966,19 +1932,10 @@ fn draw_field_cubes<B: Backend + 'static>(
         }
         MaterialServices::set_render_state(stack, RS_AMBIENT, lighting.ambient);
     }
-    // The scene's fog the draw inherits: linear table fog (`FOGTABLEMODE`
-    // 3, `FOGVERTEXMODE` 0, as the reference's trace has it), or none.
-    match field.lighting.as_ref().and_then(|l| l.fog) {
-        Some(fog) => {
-            MaterialServices::set_render_state(stack, RS_FOGTABLEMODE, 3);
-            MaterialServices::set_render_state(stack, RS_FOGVERTEXMODE, 0);
-            MaterialServices::set_render_state(stack, RS_FOGCOLOR, fog.color);
-            MaterialServices::set_render_state(stack, RS_FOGSTART, fog.start.to_bits());
-            MaterialServices::set_render_state(stack, RS_FOGEND, fog.end.to_bits());
-            MaterialServices::set_render_state(stack, RS_FOGENABLE, 1);
-        }
-        None => MaterialServices::set_render_state(stack, RS_FOGENABLE, 0),
-    }
+    // The ambient pass's fog, which the draw keeps.
+    set_table_fog(field.lighting.as_ref().and_then(|l| l.fog), &mut |s, v| {
+        MaterialServices::set_render_state(stack, s, v);
+    });
     // `AsteroidUploadMesh`.
     let Ok(mut lock) = MaterialServices::lock_vertex_memory(stack, FIELD_FVF, mesh.vertex_count)
     else {
@@ -2558,11 +2515,17 @@ mod field_fan_tests {
         struct Fields;
         impl SceneEffects<RecordingBackend> for Fields {
             fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
-            fn field_billboards(&mut self, _: &mut dyn Camera) -> BillboardFans {
-                BillboardFans {
-                    opaque: vec![fan()],
-                    blended: Vec::new(),
-                }
+            fn asteroid_fields(
+                &mut self,
+                _: &mut dyn Camera,
+            ) -> Vec<super::super::field_mesh::AsteroidFieldDraw> {
+                vec![super::super::field_mesh::AsteroidFieldDraw {
+                    billboards: BillboardFans {
+                        opaque: vec![fan()],
+                        blended: Vec::new(),
+                    },
+                    ..Default::default()
+                }]
             }
             fn field_fans(
                 &mut self,
@@ -2613,6 +2576,100 @@ mod field_fan_tests {
             assert_ne!(scene.constants.projection, whole.constants.projection);
         }
         assert!(scene[1].constants.alpha_test.is_some_and(|(_, r)| r == 5));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `CliAsteroidTickFields` draws each field whole before the next: the
+    /// first field's billboard, its cube, the second's billboard, its cube,
+    /// each under its own field's fog.
+    #[test]
+    fn the_fields_are_drawn_one_after_the_other() {
+        use super::super::field_mesh::{
+            AsteroidFieldDraw, FIELD_STRIDE, FieldCubes, FieldMesh, FieldMeshId,
+        };
+        use super::super::light::{ModelFog, ModelLighting};
+        use super::super::{BillboardFans, FanVertex, SceneDraw, SceneEffects, SceneFan};
+        struct Fields;
+        impl SceneEffects<RecordingBackend> for Fields {
+            fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+            fn asteroid_fields(&mut self, _: &mut dyn Camera) -> Vec<AsteroidFieldDraw> {
+                [None, Some(700.0)]
+                    .map(|end| {
+                        let fog = end.map(|end| ModelFog {
+                            color: 0xff10_2030,
+                            start: 0.0,
+                            end,
+                        });
+                        let fan = SceneFan {
+                            texture: 0,
+                            blend: (5, 6),
+                            vertices: [[0.0, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]]
+                                .map(|position| FanVertex {
+                                    position,
+                                    color: [1.0; 4],
+                                    uv: [0.0; 2],
+                                })
+                                .to_vec(),
+                        };
+                        AsteroidFieldDraw {
+                            billboards: BillboardFans {
+                                opaque: vec![fan],
+                                blended: Vec::new(),
+                            },
+                            fog,
+                            meshes: vec![FieldCubes {
+                                mesh: FieldMeshId(0),
+                                diffuse: [1.0; 3],
+                                ambient: [1.0; 3],
+                                fading: false,
+                                cubes: vec![(
+                                    neuron_core::math::Transform::IDENTITY.to_words(),
+                                    1.0,
+                                )],
+                                lighting: Some(ModelLighting {
+                                    fog,
+                                    ..ModelLighting::default()
+                                }),
+                                dynamic: false,
+                            }],
+                        }
+                    })
+                    .to_vec()
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("outpost-field-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mode = crate::window::DisplayMode {
+            width: 64,
+            height: 64,
+            fullscreen: false,
+        };
+        let mut config = super::super::EngineConfig::new(&dir, mode);
+        config.font_backend = Some(Box::new(crate::text::font::fake::FakeBackend::default()));
+        config.audio_device = false;
+        let mut engine: super::super::Engine<RecordingBackend> =
+            super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
+        engine.field_meshes.push(Some(FieldMesh {
+            vertices: vec![0u8; FIELD_STRIDE * 3],
+            vertex_count: 3,
+            indices: vec![0, 1, 2],
+            material: None,
+            primitive: 4,
+            models: Vec::new(),
+        }));
+        let before = engine.render().stack.shading.device.backend.draws.len();
+        let mut camera = super::super::ViewCamera::new((64, 64), 35.0, 2.0, 1000.0);
+        engine.frame_scene(FrameInput::idle(0.0), &mut camera, None, Some(&mut Fields));
+        let draws = engine.render().stack.shading.device.backend.draws[before..].to_vec();
+        // A cube is lit, a billboard is not (`LIGHTING` 0).
+        let order: Vec<_> = draws
+            .iter()
+            .map(|d| (d.key.cull == Cull::None, d.constants.fog.is_some()))
+            .collect();
+        assert_eq!(
+            order,
+            [(true, false), (false, false), (true, true), (false, true)]
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2703,7 +2760,6 @@ mod field_fan_tests {
                     start: 0.0,
                     end: 1000.0,
                 }),
-                unlit: false,
             }),
             ..field.clone()
         };
