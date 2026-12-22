@@ -1180,3 +1180,51 @@ fn a_lane_actions_stop_sets_the_throttle_after_the_notice() {
         assert_eq!(throttle(&cx), expected, "restore {restore}");
     }
 }
+
+/// A lane request notes `Ship::go_tradelane` and `stop_tradelane` (`OnAffect`
+/// slots 25 and 26) for a ship no player owns only: a player's reach the
+/// server as `IServer::GoTradelane` and `StopTradelane`, which notify the
+/// system directly (o1d f2892, f5356).
+#[test]
+fn a_players_lane_requests_are_not_noted() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("the lane notes", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_players(&mut cx);
+    let ship = fighter(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    game_logic::affect_trace::start(cx.logic);
+    for (owner, expected) in [(0, vec![25, 26, 26]), (1, vec![])] {
+        cx.world.get_mut(ship).unwrap().simple.owner_player = owner;
+        game_logic::tradelane::server_request(
+            &mut cx,
+            ServerRequest::GoTradeLane {
+                ship,
+                entrance: 0,
+                exit: 0,
+                fast_exit: false,
+                speed: 0.0,
+            },
+        );
+        for restore_throttle in [false, true] {
+            game_logic::tradelane::server_request(
+                &mut cx,
+                ServerRequest::StopTradeLane {
+                    ship,
+                    entrance: 0,
+                    exit: 0,
+                    restore_throttle,
+                },
+            );
+        }
+        let slots: Vec<i32> = game_logic::affect_trace::take(cx.logic)
+            .iter()
+            .map(|n| n.slot)
+            .collect();
+        assert_eq!(slots, expected, "owner {owner}");
+    }
+}
