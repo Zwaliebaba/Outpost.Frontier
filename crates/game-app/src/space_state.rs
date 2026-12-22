@@ -890,7 +890,10 @@ fn star_sys_nebulae(
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
-            n.tick_ambient_light(pos, rand);
+            if let Some(color) = n.tick_ambient_light(pos, rand) {
+                let byte = color.into_iter().max().unwrap_or(0);
+                app.nebula_flash = Some(app.nebula_flash.map_or(byte, |b| b.max(byte)));
+            }
             n.light_scene(&mut app.effects.game_lights);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
@@ -2277,6 +2280,9 @@ pub struct SpaceApp {
     /// options on and nebulae listed): the camera position, its cut and
     /// `dt`, for the oracle's `nebulaupdate` record.
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The brightest byte of the lightning light's colour in a frame that
+    /// lit it, for the oracle's `waitflash` command.
+    pub nebula_flash: Option<u8>,
     /// The dynamic asteroid managers' `dynast` notes of the frame's update.
     pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
     /// Each dynamic asteroid's effect list and the companion its last
@@ -2466,6 +2472,7 @@ impl SpaceApp {
             dust_background: true,
             dust_note: None,
             nebula_update_note: None,
+            nebula_flash: None,
             dynast_notes: Vec::new(),
             rock_effects: std::collections::BTreeMap::new(),
             music_scan_note: None,

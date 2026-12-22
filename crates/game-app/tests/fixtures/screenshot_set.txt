@@ -88,6 +88,8 @@ explosion-1920 port-bp1   bp1   explosion-1920  D1438
 explosion-1950 port-bp1   bp1   explosion-1950  judged
 explosion-1980 port-bp1   bp1   explosion-1980  judged
 nebula        port-neb1  neb1  space       judged
+# The same with the nebula's lightning light lit (D1724), reported until its first run.
+nebula-flash  port-neb1  neb1  space-flash D1724
 # The Badlands' fringe, the camera partly in the field (the fog overlay, D1724): compare each
 # shot's fog amount and enclosure (layout.jsonl's spacefields) before its picture.
 nebula-edge   port-neb2  neb2  nebula-edge        judged

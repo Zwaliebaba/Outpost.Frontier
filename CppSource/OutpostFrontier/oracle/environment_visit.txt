@@ -25,5 +25,9 @@ wait 300
 dump space
 wait 150
 dump space-later
+# D1724: the Badlands' lightning, which lights the ships and rocks for about 12 frames every
+# second or so: the first frame it lights brightly enough.
+waitflash 600
+dump space-flash
 
 quit

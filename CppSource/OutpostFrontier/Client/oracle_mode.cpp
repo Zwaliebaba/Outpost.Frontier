@@ -23,6 +23,11 @@
 //   waitscreen <kind> <id> <frames>    continue once the latest screen change of <kind>
 //                                      (client, menu or room) has <id>, at once if it already
 //                                      has; give up after <frames> frames (result "timeout")
+//   waitflash <frames>                 (D1724) continue once a frame was drawn with a nebula's
+//                                      lightning light lit (NebulaAmbientTick) and one of its
+//                                      colour's bytes at least 64, so that the next line's dump
+//                                      shows it; give up after <frames> frames. session.jsonl
+//                                      gets a "waitflash" record with the brightest byte
 //   dump [label]                       interface tree and screenshot now
 //   tree [label]                       interface tree only
 //   shot [label]                       screenshot only
@@ -205,6 +210,7 @@ namespace
     double const kOracleServerClockStart = 1000.0;
     // frames between a screen change and its automatic dump (one second of game time).
     unsigned const kOracleSettleFrames = 30u;
+    unsigned const kOracleFlashByte = 64u; // (D1724, waitflash) a flash bright enough to see
     int const kOracleWidth = 0x400;
     int const kOracleHeight = 0x300;
     int const kOracleColorBits = 0x20;
@@ -255,6 +261,11 @@ namespace
         unsigned WaitId;
         unsigned WaitDeadline;
         unsigned WaitLine;
+        // Oracle instrumentation (D1724, waitflash): the wait, and the last frame a nebula's
+        // lightning light was lit in with its colour's brightest byte.
+        bool bWaitFlash;
+        unsigned FlashFrame;
+        unsigned FlashByte;
         bool bDone;
 
         unsigned AutoDumpFrame;
@@ -1464,6 +1475,20 @@ namespace
             G.WaitLine = static_cast<unsigned>(G.NextLine);
             return true;
         }
+        // Oracle instrumentation (D1724, waitflash)
+        if (Command == "waitflash")
+        {
+            unsigned Max = 0;
+            if (!ParseUnsigned(Rest, &Max))
+            {
+                *Note = "usage: waitflash <frames>";
+                return false;
+            }
+            G.bWaitFlash = true;
+            G.WaitDeadline = G.Frame + Max;
+            G.WaitLine = static_cast<unsigned>(G.NextLine);
+            return true;
+        }
         if (Command == "dump")
         {
             Dump(Rest, true, true, "script");
@@ -1646,6 +1671,21 @@ namespace
                 Head(J, "waitscreen");
                 J.Uint("line", G.WaitLine);
                 J.Str("result", bMatch ? "matched" : "timeout");
+                Session(J);
+            }
+            // Oracle instrumentation (D1724, waitflash): the light the frame before drew with.
+            if (G.bWaitFlash)
+            {
+                unsigned const Flash = (G.FlashFrame + 1 == G.Frame) ? G.FlashByte : 0u;
+                bool const bLit = Flash >= kOracleFlashByte;
+                if (!bLit && G.Frame < G.WaitDeadline)
+                    return;
+                G.bWaitFlash = false;
+                FOracleJson J;
+                Head(J, "waitflash");
+                J.Uint("line", G.WaitLine);
+                J.Str("result", bLit ? "lit" : "timeout");
+                J.Uint("byte", Flash);
                 Session(J);
             }
             if (G.NextLine >= G.Script.size())
@@ -2995,6 +3035,20 @@ void OracleSceneBegin()
     OracleInstallParticleDrawHook();
     G.SceneRecords.clear();
     G.SceneFrame = G.Frame;
+}
+
+void OracleNoteNebulaFlash(int Red, int Green, int Blue)
+{
+    if (!G.bActive)
+        return;
+    int Brightest = Red > Green ? Red : Green;
+    if (Blue > Brightest)
+        Brightest = Blue;
+    if (G.FlashFrame != G.Frame)
+        G.FlashByte = 0;
+    G.FlashFrame = G.Frame;
+    if (static_cast<unsigned>(Brightest) > G.FlashByte)
+        G.FlashByte = static_cast<unsigned>(Brightest);
 }
 
 void OracleSceneRecord(std::string const& Line)
