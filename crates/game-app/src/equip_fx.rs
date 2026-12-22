@@ -3,7 +3,7 @@
 //! items (`EquippedObjCreateEquipFx`), their per-frame update and their
 //! end. The launchers' wrappers are `game-app::weapons_fx`'s.
 //!
-//! Here so far: the attached-FX item (`FCliAttachedFxEquipFx`: its
+//! Here: the attached-FX item (`FCliAttachedFxEquipFx`: its
 //! `particles` effect on the hardpoint, its intensity following a ship's
 //! throttle with `use_throttle`), the internal-FX item
 //! (`FCliInternalFxEquipFx`: a looping 3D voice on the host playing its
@@ -14,10 +14,12 @@
 //! (`FCliShieldGenEquipFx`: the line of its end) and the tractor
 //! (`FCliTractorEquipFx`: its beam, operating effect and sound).
 //!
-//! Of `EquippedObjCreateEquipFx`'s other kinds the lights are
-//! `game-app::equip_light`'s and the trade lanes' `game-app::tradelane`'s.
-//! The repair droid's (`FCliRepairDroidEquipFx`) is not ported: the game's
-//! data has no `[RepairDroid]`.
+//! That is every kind of `EquippedObjCreateEquipFx` but these: the lights
+//! are `game-app::equip_light`'s, the trade lanes' effects
+//! `game-app::tradelane`'s. Not ported are the turning of a lane ring's
+//! `TLR_Left` and `TLR_Right` parts (`FTradeLaneRingChannel`: no model of
+//! the data has them) and the repair droid's wrapper
+//! (`FCliRepairDroidEquipFx`: the data has no `[RepairDroid]`).
 //!
 //! The reference's wrappers hear their item's events at once
 //! (`CEquip::Notify`); here each frame compares the item's state with
