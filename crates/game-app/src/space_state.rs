@@ -2963,12 +2963,7 @@ where
         for m in reports {
             link.send(m);
         }
-        let receiver = &mut link.receiver;
-        let own = receiver.objects.find(receiver.player.character_id, 1);
-        if let Some(own) = own.and_then(|(_, o)| o.handle) {
-            let reports = world.take_ship_reports(own);
-            ship_report_lines(&reports, &mut receiver.player.nn_voice_requests);
-        }
+        speak_ship_reports(&mut link.receiver, world);
         update_jumps(app, link, world, dt);
         update_lands(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
@@ -3206,6 +3201,15 @@ fn atmosphere_burns<T>(
     };
     let voices = &mut receiver.player.nn_voice_requests;
     app.atmosphere.update(player, voices, &mut cx);
+}
+
+/// Asks for the lines of what the player's ship reported since the last call.
+pub fn speak_ship_reports(receiver: &mut crate::receiver::ClientReceiver, world: &mut World) {
+    let own = receiver.objects.find(receiver.player.character_id, 1);
+    if let Some(own) = own.and_then(|(_, o)| o.handle) {
+        let reports = world.take_ship_reports(own);
+        ship_report_lines(&reports, &mut receiver.player.nn_voice_requests);
+    }
 }
 
 /// `FClientShipGameobj::slot_6c`: the lines of the player's ship's reports.
