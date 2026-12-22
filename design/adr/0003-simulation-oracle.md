@@ -1,6 +1,6 @@
 # 0003 — Replay and scenario oracle; G2 envelope method
 
-Status: accepted by the owner on 2026-11-17 (P2.0); decision O23; implements decision O20. Revised 2026-11-19: points 9 and 10 replaced by the seed ensemble (owner, 2026-11-19); the 5 % bound on `ram_ship`'s first-contact damage and the outcome bounds of point 10 (median margin 0.44 × IQR) are approved by the owner.
+Status: accepted by the owner on 2026-11-17 (P2.0); decision O23; implements decision O20. Revised 2026-11-19: points 9 and 10 replaced by the seed ensemble (owner, 2026-11-19); the 5 % bound on `ram_ship`'s first-contact damage and the outcome bounds of point 10 (median margin 0.44 × IQR) are approved by the owner. Revised 2026-12-22 (owner, relayed by the conductor): `dogfight` runs over 240 seeds with a median margin of 0.22 × IQR, and its kill tick is judged only from 5 kills on each side.
 
 ## Context
 
@@ -123,11 +123,12 @@ the oracle repeat itself across processes and machines).
 9. **The seed ensemble.** Each Gate G2 scenario (`fly_to_point`,
    `fire_at_target`, `ram_ship`, `dogfight`, `skirmish`, `strafe`) runs
    once per seed of a fixed, committed list of 60 on both sides (20 in the
-   first revision; 60 by the owner's decision of 2026-11-19)
+   first revision; 60 by the owner's decision of 2026-11-19; `dogfight` 240
+   by the owner's decision of 2026-12-22, below)
    (`crates/game-sim/tests/fixtures/g2_ensemble.txt`: the default
-   0x4f524143, then 0x4f524143 + k × 0x9e3779b9 mod 2³² for k = 1..59, so
-   that no two seeds are close; the CRT's first draw is nearly linear in
-   the seed). The seed replaces the one of the `srand` at the seeding point,
+   0x4f524143, then 0x4f524143 + k × 0x9e3779b9 mod 2³² for k = 1..59, for
+   `dogfight` on to k = 239, so that no two seeds are close; the CRT's
+   first draw is nearly linear in the seed). The seed replaces the one of the `srand` at the seeding point,
    after the system and Content's population have loaded (`Oracle.exe sim
    ... --seed S`, recorded as `reseed`; the Rust world's re-seeding point);
    the load-time draws keep the scenario's seed. Every seed's run is judged
@@ -163,6 +164,29 @@ the oracle repeat itself across processes and machines).
       (one contact), 50 hull points and 50 shield points (the floors apply
       where the oracle does not vary).
 
+    **`dogfight` (the owner's decision of 2026-12-22, relayed by the
+    conductor).** Only this scenario changes; the others keep 60 seeds, 0.44
+    and the rules above:
+    - 240 seeds, by the same formula, so the first 60 stay;
+    - the median margin is max(floor, 0.22 × the oracle's interquartile
+      range), half the old one, as four times the seeds halve the standard
+      error; the floors and the levels of the two tests stay;
+    - the kill tick is judged only when both sides have at least 5 kills,
+      and otherwise reported. The survival count is always judged.
+
+    This was proposed after a result, not before it: `rogue: kill_tick` had
+    failed with the 60 seeds (#965: 15 kills against the oracle's 13, median
+    +198 ticks against a margin of 147), so the limit was tightened together
+    with the larger number, and the rule of 5 kills came from the same
+    240-seed runs, where the police's one kill on each side failed on `main`
+    too. With 240 seeds and #965 every metric is inside: the rogue is killed
+    59 times against the oracle's 54, its median kill tick is +62 against a
+    margin of 75, and its median hull −47 against 209 (run 50987530331). The
+    kill tick's sample is the kills, not the seeds, so for the rogue its
+    margin is about 1.3 standard errors, as it was with 60 seeds, and not
+    the 2.5 of the other metrics: it can fail by chance, so read a failure
+    there beside the survival count and the Kolmogorov–Smirnov test.
+
     Why these numbers. Both sides are reproducible (the Rust world on every
     machine; the oracle since points 11 to 13), so a verdict does not
     change from job to job; the bounds say how large a difference the
@@ -176,8 +200,9 @@ the oracle repeat itself across processes and machines).
     median test keeps the 1 % level (2026-11-19). The levels were set before
     the comparison: the first job ran with 1 % and 1 × IQR (commit
     e82c02ea); the median margin was then tightened to 0.75 for 20 seeds
-    and to 0.44 for 60, never widened. With 60 seeds the survival test accepts,
-    for the oracle's measured counts, Rust counts of 53–60 (oracle 60 of
+    and to 0.44 for 60, never widened (for `dogfight` since then, see
+    above). With 60 seeds the survival test accepts, for the oracle's
+    measured counts, Rust counts of 53–60 (oracle 60 of
     60), 51–60 (59), 33–57 (47), 18–46 (32) and 4–29 (15). A fixed ±k would
     be tighter where the rate is near one half, at the cost of rejecting an
     identical distribution more often (±4 of 20: about 15 % of the time at

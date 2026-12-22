@@ -874,7 +874,8 @@ run records `S` as `reseed` in `session.jsonl`'s `start` and `server`
 records and in `load_rand.jsonl`'s `reseed` record. With `--runs N` each
 child gets the same `--seed`. The options come after the three paths, in
 any order. The data job runs the ensemble of
-`crates/game-sim/tests/fixtures/g2_ensemble.txt` this way:
+`crates/game-sim/tests/fixtures/g2_ensemble.txt` this way (a `seed` line
+that names a scenario runs for that scenario only):
 
 ```powershell
 .\bin\Oracle.exe sim "$PWD\outdir" CppSource\Oracle\scenarios\dogfight.txt "$env:TEMP\ens\seed_3985226492\dogfight" --seed 3985226492

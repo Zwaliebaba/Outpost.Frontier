@@ -2,7 +2,8 @@
 //! owner, 2026-11-19). The oracle is deterministic, so its run-to-run
 //! spread is 0 and says nothing about the outcome of a fight after its
 //! first contact. Instead each scenario of `tests/fixtures/g2_ensemble.txt`
-//! runs once per listed seed on both sides: the seed replaces the one of
+//! runs once per seed listed for it on both sides (60; `dogfight` 240,
+//! owner, 2026-12-22): the seed replaces the one of
 //! the `srand` the harness calls again once the system has loaded
 //! (`Oracle.exe sim ... --seed S`, the Rust world's seeding point in
 //! [`run`]); the load-time draws keep the scenario's seed.
@@ -40,7 +41,8 @@ const RAM_DAMAGE_BOUND: f64 = 0.05;
 /// 2026-11-19); a metric outside them fails the test.
 const ENVELOPES_APPROVED: bool = true;
 
-/// The outcome bounds, approved by the owner on 2026-11-19 (record 0003
+/// The outcome bounds, approved by the owner on 2026-11-19 and, for
+/// `dogfight`, on 2026-12-22 (record 0003
 /// point 10): for each metric Rust's values over the seeds against the oracle's. They
 /// apply to the fights; `ram_ship` after its first contact is judged by
 /// its outcome (alive) only, and its other statistics are reported.
@@ -54,14 +56,34 @@ struct Bounds {
     /// 2026-11-19). With 60 seeds the standard error of the difference of
     /// two medians is about 0.17 × IQR (normal approximation), so 0.44 is
     /// about 2.5 standard errors, the level of `alpha`. (The 20-seed
-    /// proposal used 0.75, the same level at 20 seeds.)
+    /// proposal used 0.75, the same level at 20 seeds.) `dogfight`'s 240
+    /// seeds halve the standard error, and so the factor.
     iqr: f64,
+    /// The kills both sides need for `kill_tick` to be judged; with fewer
+    /// on either side it is reported. The survival count is always judged.
+    min_kills: usize,
 }
 
+/// The bounds of the fights without bounds of their own.
 const BOUNDS: Bounds = Bounds {
     alpha: 0.01,
     iqr: 0.44,
+    min_kills: 0,
 };
+
+/// `dogfight`'s bounds (owner, 2026-12-22), with its 240 seeds.
+const DOGFIGHT_BOUNDS: Bounds = Bounds {
+    alpha: 0.01,
+    iqr: 0.22,
+    min_kills: 5,
+};
+
+fn bounds_of(scenario: &str) -> &'static Bounds {
+    match scenario {
+        "dogfight" => &DOGFIGHT_BOUNDS,
+        _ => &BOUNDS,
+    }
+}
 
 /// The floors of the median bound, per metric: one second of kill time,
 /// two munition hits, one contact (its two collision events), 50 hull and
@@ -77,7 +99,18 @@ const MEDIAN_FLOORS: [(&str, f64); 5] = [
 /// The scenarios and seeds of the ensemble.
 struct Ensemble {
     scenarios: Vec<String>,
-    seeds: Vec<u32>,
+    /// Each seed with the one scenario it runs for, `None` for all.
+    seeds: Vec<(u32, Option<String>)>,
+}
+
+impl Ensemble {
+    fn seeds_of(&self, scenario: &str) -> Vec<u32> {
+        self.seeds
+            .iter()
+            .filter(|(_, only)| only.as_deref().is_none_or(|o| o == scenario))
+            .map(|(seed, _)| *seed)
+            .collect()
+    }
 }
 
 fn read_ensemble() -> Ensemble {
@@ -92,9 +125,10 @@ fn read_ensemble() -> Ensemble {
         let mut t = line.split_whitespace();
         match (t.next(), t.next()) {
             (Some("scenario"), Some(name)) => out.scenarios.push(name.to_owned()),
-            (Some("seed"), Some(seed)) => out
-                .seeds
-                .push(seed.parse().unwrap_or_else(|e| panic!("seed {seed}: {e}"))),
+            (Some("seed"), Some(seed)) => out.seeds.push((
+                seed.parse().unwrap_or_else(|e| panic!("seed {seed}: {e}")),
+                t.next().map(str::to_owned),
+            )),
             _ => {}
         }
     }
@@ -523,7 +557,12 @@ fn fmt_sample(v: &[f64]) -> String {
 
 /// One metric of one object, Rust's values against the oracle's: the
 /// summary line and whether it is outside the approved bounds.
-fn compare_metric(metric: &str, mut rust: Vec<f64>, mut oracle: Vec<f64>) -> (String, bool) {
+fn compare_metric(
+    bounds: &Bounds,
+    metric: &str,
+    mut rust: Vec<f64>,
+    mut oracle: Vec<f64>,
+) -> (String, bool) {
     rust.sort_by(f64::total_cmp);
     oracle.sort_by(f64::total_cmp);
     let floor = MEDIAN_FLOORS
@@ -542,17 +581,24 @@ fn compare_metric(metric: &str, mut rust: Vec<f64>, mut oracle: Vec<f64>) -> (St
         );
     }
     let iqr = quantile(&oracle, 0.75) - quantile(&oracle, 0.25);
-    let margin = floor.max(BOUNDS.iqr * iqr);
+    let margin = floor.max(bounds.iqr * iqr);
     let dm = quantile(&rust, 0.5) - quantile(&oracle, 0.5);
     let d = ks_statistic(&rust, &oracle);
     let p = ks_p_value(rust.len(), oracle.len(), d);
-    let outside = dm.abs() > margin || p < BOUNDS.alpha;
+    let judged = metric != "kill_tick" || rust.len().min(oracle.len()) >= bounds.min_kills;
+    let outside = judged && (dm.abs() > margin || p < bounds.alpha);
     (
         format!(
             "{metric}: rust {} | oracle {} | median diff {dm:+.4} (margin {margin:.4}), KS D {d:.3} p {p:.4}{}",
             fmt_sample(&rust),
             fmt_sample(&oracle),
-            if outside { "  OUTSIDE" } else { "" }
+            if outside {
+                "  OUTSIDE"
+            } else if judged {
+                ""
+            } else {
+                " (reported: too few kills)"
+            }
         ),
         outside,
     )
@@ -569,6 +615,7 @@ fn report_statistics(
     results: &[SeedResult],
     outcome_only: bool,
 ) {
+    let bounds = bounds_of(name);
     let rust: Vec<&Outcome> = results.iter().filter_map(|r| r.rust.as_ref()).collect();
     let oracle: Vec<&Outcome> = results.iter().filter_map(|r| r.oracle.as_ref()).collect();
     let firsts = |v: &[&Outcome]| -> Vec<f64> {
@@ -643,14 +690,14 @@ fn report_statistics(
         );
         if !o.is_empty() {
             let p = fisher_p_value(sr, r.len(), so, o.len());
-            let off = p < BOUNDS.alpha;
+            let off = p < bounds.alpha;
             let _ = writeln!(
                 summary,
                 "{name}: {obj}: survived: rust {sr} of {} | oracle {so} of {} | diff {:+}, Fisher p {p:.4} (bound {}){}",
                 r.len(),
                 o.len(),
                 sr as i64 - so as i64,
-                BOUNDS.alpha,
+                bounds.alpha,
                 if off { "  OUTSIDE" } else { "" }
             );
             if off {
@@ -679,7 +726,7 @@ fn report_statistics(
                 let _ = writeln!(summary, "{name}: {obj}: {metric}: rust {}", fmt_sample(&rv));
                 continue;
             }
-            let (line, off) = compare_metric(metric, rv, ov);
+            let (line, off) = compare_metric(bounds, metric, rv, ov);
             let off = off && !outcome_only;
             let _ = writeln!(
                 summary,
@@ -707,9 +754,13 @@ fn g2_seed_ensemble() {
     let ensemble = read_ensemble();
     let workers = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
     let mut summary = format!(
-        "G2 seed ensemble: {} scenarios, {} seeds, {workers} workers\n",
+        "G2 seed ensemble: {} scenarios, {} runs, {workers} workers\n",
         ensemble.scenarios.len(),
-        ensemble.seeds.len()
+        ensemble
+            .scenarios
+            .iter()
+            .map(|s| ensemble.seeds_of(s).len())
+            .sum::<usize>()
     );
     let mut gross = Vec::new();
     let mut outside = Vec::new();
@@ -722,15 +773,16 @@ fn g2_seed_ensemble() {
             gross.push(format!("{name}: cannot run ({why})"));
             continue;
         }
+        let seeds = ensemble.seeds_of(name);
         let started = std::time::Instant::now();
         let next = AtomicUsize::new(0);
         let results: Mutex<Vec<SeedResult>> = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for _ in 0..workers.min(ensemble.seeds.len()) {
+            for _ in 0..workers.min(seeds.len()) {
                 scope.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&seed) = ensemble.seeds.get(i) else {
+                        let Some(&seed) = seeds.get(i) else {
                             break;
                         };
                         let r = run_seed(&base, seed, &dir, fallback_ai.as_deref());
@@ -741,8 +793,7 @@ fn g2_seed_ensemble() {
         });
         let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
         results.sort_by_key(|r| {
-            ensemble
-                .seeds
+            seeds
                 .iter()
                 .position(|&s| s == r.seed)
                 .unwrap_or(usize::MAX)
@@ -860,4 +911,44 @@ fn ensemble_statistics() {
     assert!((0.04..0.05).contains(&f), "{f}");
     assert!((fisher_p_value(10, 20, 10, 20) - 1.0).abs() < 1e-9);
     assert_eq!(quantile(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.5);
+}
+
+/// The seed list and the bounds as record 0003 (points 9 and 10) has them.
+#[test]
+fn ensemble_seeds_and_bounds() {
+    let ensemble = read_ensemble();
+    for name in &ensemble.scenarios {
+        let count = if name == "dogfight" { 240 } else { 60 };
+        let expected: Vec<u32> = (0..count)
+            .map(|k: u32| 0x4f52_4143_u32.wrapping_add(k.wrapping_mul(0x9e37_79b9)))
+            .collect();
+        assert_eq!(ensemble.seeds_of(name), expected, "{name}");
+    }
+    // A seed's scenario must be one of the ensemble's.
+    for (seed, only) in &ensemble.seeds {
+        if let Some(only) = only {
+            assert!(ensemble.scenarios.contains(only), "seed {seed}: {only}");
+        }
+    }
+
+    // Quartiles 0 and 400: a margin of 176, 88 for the dogfight.
+    let oracle = vec![-400.0, 0.0, 200.0, 400.0, 800.0];
+    let shifted = |by: f64| oracle.iter().map(|v| v + by).collect::<Vec<_>>();
+    let outside = |name: &str, metric: &str, by: f64| {
+        compare_metric(bounds_of(name), metric, shifted(by), oracle.clone()).1
+    };
+    for metric in ["kill_tick", "hull"] {
+        assert!(!outside("skirmish", metric, 170.0));
+        assert!(outside("skirmish", metric, 180.0));
+        assert!(!outside("dogfight", metric, 80.0));
+        assert!(outside("dogfight", metric, 90.0));
+    }
+
+    // Four kills on one side: reported in the dogfight, judged elsewhere.
+    let few = |name: &str, metric: &str| {
+        compare_metric(bounds_of(name), metric, vec![2000.0; 4], vec![1000.0; 5]).1
+    };
+    assert!(!few("dogfight", "kill_tick"));
+    assert!(few("dogfight", "hull"));
+    assert!(few("skirmish", "kill_tick"));
 }

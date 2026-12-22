@@ -613,7 +613,7 @@ jobs:
           $text = ($list | ForEach-Object { Get-Content -Raw "CppSource\Oracle\scenarios\$(($_ -split '\s+')[1]).txt" -ErrorAction Stop }) -join "`n"
           $sha = [Security.Cryptography.SHA256]::Create()
           $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-', '')
-          "key=ensemble-v1-$env:SOURCES-$hash" >> $env:GITHUB_OUTPUT
+          "key=ensemble-v2-$env:SOURCES-$hash" >> $env:GITHUB_OUTPUT
       - name: Restore the seed ensemble's outputs
         id: ensemble-cache
         if: ${{ github.event_name != 'schedule' }}
@@ -852,8 +852,9 @@ jobs:
       - name: Run the seed ensemble
         # Gate G2's seed ensemble (design/adr/0003-simulation-oracle.md point 9; owner,
         # 2026-11-19): each scenario of crates/game-sim/tests/fixtures/g2_ensemble.txt once per
-        # seed listed there, each run in a fresh process with --seed (the seed of the srand the
-        # harness calls again after the load), into outpost-ensemble\seed_<S>\<scenario>\. Each
+        # seed listed there for it (a seed that names a scenario is that scenario's only: the
+        # dogfight has 240, owner, 2026-12-22), each run in a fresh process with --seed (the seed
+        # of the srand the harness calls again after the load), into outpost-ensemble\seed_<S>\<scenario>\. Each
         # run must record its seed. Only what the Rust comparison reads is kept on the runner
         # (tick.jsonl, events.jsonl, the munition_hit and collision_damage records of calls.jsonl,
         # the head of ai.jsonl with the pilots' personalities and attitudes, session.jsonl); the
@@ -869,13 +870,21 @@ jobs:
           New-Item -ItemType Directory -Force $keep | Out-Null
           $list = Get-Content crates\game-sim\tests\fixtures\g2_ensemble.txt | ForEach-Object { ($_ -split '#')[0].Trim() } | Where-Object { $_ }
           $scenarios = @($list | Where-Object { $_ -like 'scenario *' } | ForEach-Object { ($_ -split '\s+')[1] })
-          $seeds = @($list | Where-Object { $_ -like 'seed *' } | ForEach-Object { ($_ -split '\s+')[1] })
-          Write-Host "seed ensemble: $($scenarios -join ', ') x $($seeds.Count) seeds"
+          $only = @{}
+          $seeds = @($list | Where-Object { $_ -like 'seed *' } | ForEach-Object {
+            $words = $_ -split '\s+'
+            if ($words.Count -gt 2) { $only[$words[1]] = $words[2] }
+            $words[1]
+          })
+          Write-Host "seed ensemble: $($scenarios -join ', '), $($seeds.Count) seeds, $($only.Count) of them for one scenario"
+          $count = 0
           $kept = 'tick.jsonl', 'events.jsonl', 'calls.jsonl', 'ai.jsonl', 'session.jsonl', 'load_rand.txt'
           $failed = @()
           $clock = [Diagnostics.Stopwatch]::StartNew()
           foreach ($seed in $seeds) {
             foreach ($name in $scenarios) {
+              if ($only.ContainsKey($seed) -and $only[$seed] -ne $name) { continue }
+              $count++
               $dir = "$ens\seed_$seed\$name"
               $run = [Diagnostics.Stopwatch]::StartNew()
               & .\bin\Oracle.exe sim "$PWD\outdir" "CppSource\Oracle\scenarios\$name.txt" $dir --seed $seed
@@ -904,7 +913,7 @@ jobs:
                 Select-Object -First 5 | ForEach-Object { "  $name seed ${seed}: $($_.Line)" }
             }
           }
-          Write-Host "seed ensemble: $($scenarios.Count * $seeds.Count) runs in $($clock.Elapsed)"
+          Write-Host "seed ensemble: $count runs in $($clock.Elapsed)"
           if ($failed.Count -gt 0) {
             Write-Host "Ensemble runs that failed: $($failed -join ', ')"
             exit 1

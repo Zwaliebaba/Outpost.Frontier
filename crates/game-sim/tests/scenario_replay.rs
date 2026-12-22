@@ -6,7 +6,7 @@
 //! `<oracle dir>/<scenario>/`).
 //!
 //! The Gate G2 envelopes (record 0003 points 9 and 10, approved by the
-//! owner on 2026-11-19) are judged over the seed ensemble in the
+//! owner on 2026-11-19 and, for `dogfight`, 2026-12-22) are judged over the seed ensemble in the
 //! `ensemble` module. This single-run comparison reports the measured
 //! differences (position, velocity, orientation, hit
 //! points, alive state) and fails only on gross divergence: a named

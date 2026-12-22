@@ -1303,7 +1303,7 @@ target, `dock` by the ship, `destroyed` by the object; other objects by
 
 Gate G2's seed ensemble (record 0003 point 9, owner 2026-11-19): the data
 job runs each scenario of `crates/game-sim/tests/fixtures/g2_ensemble.txt`
-once per seed listed there, as `Oracle.exe sim <data root> <scenario>
+once per seed listed there for it, as `Oracle.exe sim <data root> <scenario>
 <ensemble>\seed_<S>\<scenario> --seed S`. Each run's folder holds the
 records of a single run; the job keeps only those the comparison reads
 (`tick.jsonl`, `events.jsonl`, the `munition_hit` and `collision_damage`
