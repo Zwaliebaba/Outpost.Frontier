@@ -2520,6 +2520,10 @@ impl LocationHost for ClientLocationHost<'_> {
     fn take_location_change(&mut self) -> Option<u32> {
         self.effects.location_change.take()
     }
+    fn take_room_move(&mut self) -> Option<u32> {
+        let spaceflight = neuron_core::id::create_id(b"Spaceflight");
+        self.effects.location_change.take_if(|l| *l != spaceflight)
+    }
     fn update_cinema(&mut self, room: u32, dt: f32) {
         let Some(cinema) = self.cinema.as_deref_mut() else {
             return;
