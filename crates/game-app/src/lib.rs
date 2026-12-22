@@ -60,6 +60,7 @@ pub mod nn_preferences;
 pub mod nn_voice;
 pub mod objects;
 pub mod oracle;
+pub mod own_updates;
 pub mod perf_options;
 pub mod player_behavior;
 pub mod player_target;
@@ -1172,6 +1173,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     for note in billboards.iter().flatten() {
                         run.script
                             .scene_record(oracle::environment::billboard_draw_line(at, note));
+                        // `OracleWriteBillboardLight` (`bblight`).
+                        if let Some(line) = oracle::environment::billboard_light_line(at, note) {
+                            run.script.scene_record(line);
+                        }
                     }
                     effects.billboard_notes = Some(Vec::new());
                     // D1724, PT42: the fields' bands (`band`).

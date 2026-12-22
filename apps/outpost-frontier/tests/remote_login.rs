@@ -17,23 +17,26 @@ use game_app::account_keys::{AccountKeys, RAW_KEY_LEN};
 use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
+use game_app::boot_interface;
 use game_app::client::{ClientContext, client_states};
-use game_app::client_state::{ClientStates, EnvironmentKind};
+use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
+use game_app::hud_events::{USER_CHAT, dispatch};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::{self, error, network_operation, prompt};
+use game_app::objects::ClientObjectKind;
 use game_app::session::{LocalServerRequest, Session};
 use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
 use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
 use game_sim::data::config::GameData;
-use game_sim::object::World;
 use game_sim::object::world::{Assets, WorldConfig};
+use game_sim::object::{ObjectKind, World};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
@@ -435,6 +438,63 @@ impl Game<'_, '_> {
         (names.filter(|n| !n.is_empty()).collect(), motd)
     }
 
+    /// Every ship the client has is near the server's: its own as the
+    /// server follows it, the others as the client follows them, behind
+    /// the network's delay (a frame of the test is far shorter than its
+    /// 1/30 s).
+    fn compare_ships(&mut self) {
+        let remote = Rc::clone(&self.remote);
+        let remote = remote.borrow();
+        let server = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
+        let core = &mut self.cx.core;
+        let link = core.link.as_ref().unwrap();
+        assert_eq!(
+            link.receiver.unported.get("FLPACKET_COMMON_UPDATEOBJECT"),
+            None
+        );
+        let player = link.receiver.player.character_id;
+        let ships = link.receiver.objects.bucket(ClientObjectKind::Ship);
+        let ids: Vec<u32> = ships.map(|(_, o)| o.id).collect();
+        assert!(ids.len() > 5, "the launch's traffic: {ids:?}");
+        let client = core.session.as_mut().unwrap().world();
+        for id in ids {
+            let at = |w: &World| w.find(id).and_then(|h| w.get(h)).map(|o| o.engine.position);
+            // One that is gone on a side is on its way.
+            let Some((c, s)) = at(client).zip(at(server)) else {
+                assert_ne!(id, player);
+                continue;
+            };
+            let [x, y, z] = [c.x - s.x, c.y - s.y, c.z - s.z];
+            let apart = (x * x + y * y + z * z).sqrt();
+            let most = if id == player { 100.0 } else { 1000.0 };
+            assert!(apart < most, "ship {id}: {c:?} and {s:?}, {apart} m apart");
+        }
+    }
+
+    /// A line in the chat, which comes back from the server with the
+    /// player's name.
+    fn say(&mut self, text: &str) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        let events = Rc::clone(&self.cx.core.events);
+        assert!(dispatch(self.ui(), &events, USER_CHAT, 1), "the line opens");
+        for unit in text.encode_utf16() {
+            events.borrow_mut().record.wparam = u32::from(unit);
+            assert!(dispatch(self.ui(), &events, 2, 1));
+        }
+        {
+            let mut events = events.borrow_mut();
+            events.record.key = 0x0D;
+            events.record.down = true;
+        }
+        assert!(dispatch(self.ui(), &events, 1, 1), "Enter");
+        // The first line is the notice of the player's own arrival.
+        self.until("chat answer", |_| chat.borrow().store.len() == 2);
+        let chat = chat.borrow();
+        let lines = plain(&chat.store.all.display);
+        assert!(lines.ends_with(&format!("Trent: {text}")), "{lines}");
+        assert!(chat.table.name(chat.own()).is_some(), "the player listed");
+    }
+
     /// The remote server ends while the client is on it: the box, and once
     /// it is closed the server page.
     fn lose_the_server(&mut self) {
@@ -485,6 +545,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     let mut ui = Ui::new(Surface::new(1024, 768));
     ui.services = Box::new(DataFiles);
     ui.mesh_loader = Some(Box::new(NoMesh));
+    boot_interface::register(&mut ui.factory);
     neuronet::register(&mut ui.factory);
 
     // The client's game data is its in-process server's.
@@ -780,6 +841,29 @@ fn the_real_server_takes_the_clients_login() {
                 assert_eq!(core.location.current_base, base);
                 assert_ne!(core.location.current_room, 0, "a room of the base");
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                game.say("hello");
+                // Into space.
+                game.states.set_pending(ClientStateId::Space.raw());
+                game.until("space", |g| {
+                    g.states.current() == Some(EnvironmentKind::Space)
+                });
+                {
+                    let core = &mut game.cx.core;
+                    let link = core.link.as_ref().unwrap();
+                    assert_eq!(link.dropped, None);
+                    let player = link.receiver.player.character_id;
+                    let world = core.session.as_mut().unwrap().world();
+                    let ship = world.find(player).and_then(|h| world.get(h));
+                    let ship = ship.expect("the player's ship in the client's world");
+                    assert_eq!(ship.kind, ObjectKind::Ship);
+                }
+                let mut frames = 0;
+                game.until("space frames", |_| {
+                    frames += 1;
+                    frames > 100
+                });
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
+                game.compare_ships();
                 // The server goes away: the player is told, and goes back
                 // to the server page.
                 game.lose_the_server();

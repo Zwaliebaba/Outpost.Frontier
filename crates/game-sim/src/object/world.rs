@@ -250,6 +250,24 @@ fn mp_server_collision_filter(class_a: u32, class_b: u32) -> bool {
     class_a & 0x27 == 0x27 || class_b & 0x27 == 0x27
 }
 
+/// Marks the class of a body of this connection's for
+/// [`client_collision_filter`]; no class has the bit.
+const CLIENT_OWN: u32 = 1 << 31;
+
+/// `StarSysCollisionFilter` (`Client/star_sys.cpp:532-566`): on a client of
+/// a remote server a pair collides only when one side is a bullet or this
+/// connection's object; the other clients and the server look after the
+/// rest.
+fn client_collision_filter(class_a: u32, class_b: u32) -> bool {
+    client_paused_filter(class_a, class_b) || (class_a | class_b) & CLIENT_OWN != 0
+}
+
+/// [`client_collision_filter`] while the player's collisions are
+/// suppressed: only a bullet's pairs.
+fn client_paused_filter(class_a: u32, class_b: u32) -> bool {
+    class_a & 0x67 == 0x67 || class_b & 0x67 == 0x67
+}
+
 /// How the world steps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldConfig {
@@ -815,6 +833,30 @@ impl World {
         }
     }
 
+    /// A remote client's collision filter for the next step
+    /// (`StarSysCollisionFilter`, which asks each pair's owners as it
+    /// goes): the objects of player `connection` collide, not while
+    /// `suppressed` (`StarSysSuppressPlayerCollisions`), and no other pair
+    /// does but a bullet's.
+    pub fn set_client_collisions(&mut self, system: u32, connection: u32, suppressed: bool) {
+        let Some(world) = self.physics.world_mut(system) else {
+            return;
+        };
+        for (_, o) in self.objects.iter() {
+            let Some(body) = o.physical.body.filter(|_| o.physical.system == system) else {
+                continue;
+            };
+            let class = o.kind.class();
+            let own = class & 3 == 3 && o.simple.owner_player == connection;
+            world.set_client_class(body, if own { class | CLIENT_OWN } else { class });
+        }
+        world.set_collision_filter(Some(if suppressed {
+            client_paused_filter
+        } else {
+            client_collision_filter
+        }));
+    }
+
     /// The physics world of a system.
     #[must_use]
     pub fn physics(&self, system: u32) -> Option<&PhysicsWorld> {
@@ -1272,6 +1314,7 @@ impl World {
             world.destroy_phantom(phantom);
         }
         self.end_ambient(h);
+        self.end_playbacks(&mut obj);
         for sys in self.systems.values_mut() {
             for list in sys.lists.values_mut() {
                 list.retain(|x| *x != h);
@@ -1343,7 +1386,7 @@ impl World {
         for owner in attached {
             self.remove_now(owner);
         }
-        let Some(obj) = self.objects.remove(h) else {
+        let Some(mut obj) = self.objects.remove(h) else {
             return;
         };
         self.client_taken.remove(&h);
@@ -1375,6 +1418,7 @@ impl World {
             }
         }
         self.end_ambient(h);
+        self.end_playbacks(&mut obj);
         if let Some(instance) = obj.engine.instance {
             self.instances.retain(|_, v| *v != h);
             self.scene.destroy_instance(instance);

@@ -104,6 +104,11 @@ pub mod update_flags {
     pub const NO_COUNTERMEASURE_AI: u32 = 0x20;
     /// `UPDATE_DUMB`.
     pub const UPDATE_DUMB: u32 = 0x3d;
+    /// The port's own: the update is the client's (`GameobjOwnerUpdate`),
+    /// which for a missile, a mine and a counter-measure is
+    /// `CProjectile::update` alone. Their end, their fuse and their steering
+    /// are the server's wrappers' (`Guided::update` and the others').
+    pub const CLIENT: u32 = 0x8000_0000;
 }
 
 /// The concrete classes `CObject::Alloc` builds. `CMunition` and

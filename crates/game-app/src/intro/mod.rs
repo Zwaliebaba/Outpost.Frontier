@@ -8,7 +8,7 @@ pub mod char_select_single;
 pub mod config;
 pub mod menu;
 pub mod options;
-mod page_util;
+pub(crate) mod page_util;
 pub mod server_filter_dialog;
 pub mod server_select;
 pub mod type_select;
