@@ -893,7 +893,9 @@ pub fn step_systems(cx: &mut Cx<'_>, dt: f32) {
     }
 }
 
-/// `Server_PhysicsUpdate`: [`step_systems`], then each ship of the
+/// `Server_PhysicsUpdate`: in single player first what the equipment of
+/// the player's objects told its listeners in the client's update of them
+/// ([`World::take_left_equip_events`]). Then [`step_systems`], then each ship of the
 /// dying-ship list that still exists is announced (`Msg0x25` with its
 /// system, id and death-sequence object, which the update zeroed when it
 /// queued the ship), and the list is emptied. The server phantoms' events
@@ -906,6 +908,9 @@ pub fn step_systems(cx: &mut Cx<'_>, dt: f32) {
 /// `ServerHooks::mine_explosion`, an item's notices through
 /// `equip_event`), and the log is the tests' and the scenario driver's.
 pub fn physics_update(cx: &mut Cx<'_>, dt: f32) {
+    for (object, equip, event) in cx.world.take_left_equip_events() {
+        crate::equip_fire::equip_event(cx, object, equip, event);
+    }
     step_systems(cx, dt);
     crate::api::phantom::pump_events(cx);
     let dying = std::mem::take(&mut cx.logic.server_world.dying_ships);
