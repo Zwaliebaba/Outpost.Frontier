@@ -184,6 +184,18 @@ impl EffectBase {
         self.attach(None, -1, at);
     }
 
+    /// `EffectBakeInstance` with the pose and velocity its instance had
+    /// (`frame`, `velocity`), for an effect whose object the caller has
+    /// moved or removed already: the reference freezes it first.
+    pub fn freeze_at(&mut self, frame: &Transform, velocity: Vector) {
+        if self.instance == -1 {
+            return;
+        }
+        self.velocity = velocity;
+        self.local = mul_transform(frame, &self.local);
+        self.instance = -1;
+    }
+
     /// `EffectWatchedObject` is non-null.
     #[must_use]
     pub fn watching(&self, host: &dyn EffectHost) -> bool {
@@ -674,6 +686,29 @@ mod tests {
             &mut NoParticles,
         );
         assert_eq!(set.get(near).map(|b| b.state.progress), Some(0.05));
+    }
+
+    /// An effect left where its instance was (`freeze_at`) stands there with
+    /// the object's velocity, and stays when its instance moves on; one in
+    /// the world already is left alone.
+    #[test]
+    fn an_effect_left_behind_keeps_the_pose_it_had() {
+        let host = Host { alive: true };
+        let mut base = EffectBase::new(1);
+        let local = Transform::new(Matrix::IDENTITY, Vector::new(1.0, 0.0, 0.0));
+        base.attach(Some(7), 3, local);
+        assert_eq!(base.world_transform(&host).translation.x, 11.0);
+        let was = Transform::new(Matrix::IDENTITY, Vector::new(-4.0, 2.0, 0.0));
+        base.freeze_at(&was, Vector::new(0.0, 1.0, 0.0));
+        assert_eq!(base.instance, -1);
+        assert_eq!(
+            base.world_transform(&host).translation,
+            Vector::new(-3.0, 2.0, 0.0)
+        );
+        assert_eq!(base.velocity, Vector::new(0.0, 1.0, 0.0));
+        base.freeze_at(&was, Vector::ZERO);
+        assert_eq!(base.local.translation, Vector::new(-3.0, 2.0, 0.0));
+        assert_eq!(base.velocity, Vector::new(0.0, 1.0, 0.0));
     }
 
     /// A walk keeps the world transform of an attached effect whose object

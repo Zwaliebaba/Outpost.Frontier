@@ -18,10 +18,11 @@ use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
 use game_app::client::{ClientContext, client_states};
-use game_app::client_state::ClientStates;
-use game_app::frame::{FrameState, tick_client_frame};
+use game_app::client_state::{ClientStates, EnvironmentKind};
+use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
+use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::{self, error, network_operation, prompt};
@@ -32,7 +33,7 @@ use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
 use game_sim::data::config::GameData;
 use game_sim::object::World;
-use game_sim::object::world::WorldConfig;
+use game_sim::object::world::{Assets, WorldConfig};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
@@ -50,6 +51,7 @@ use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
+use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
     LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
@@ -309,7 +311,7 @@ struct Game<'g, 'a> {
     states: &'g mut ClientStates<Cx<'a>>,
     cx: &'g mut Cx<'a>,
     frame: FrameState,
-    remote: Option<Remote>,
+    remote: Rc<RefCell<Option<Remote>>>,
     /// How many seconds the client's waits count for a second.
     pace: Rc<Cell<f64>>,
 }
@@ -324,7 +326,7 @@ impl Game<'_, '_> {
         let start = Instant::now();
         while !done(self) {
             assert!(start.elapsed() < WAIT, "no {what}");
-            if let Some(remote) = &mut self.remote {
+            if let Some(remote) = &mut *self.remote.borrow_mut() {
                 remote.pump();
             }
             tick_client_frame(&mut self.frame, self.states, self.cx, 1.0 / 30.0);
@@ -354,7 +356,9 @@ impl Game<'_, '_> {
         self.until("row of the server", |g| {
             g.find::<UiFastTable>().is_some_and(|table| {
                 let t = g.ui().widget_mut::<UiFastTable>(table).unwrap();
-                t.row_mut(1).is_some_and(|r| r.selectable)
+                let row = t.row_mut(1).and_then(|r| r.payload.clone());
+                let row = row.and_then(|r| r.downcast::<ServerRow>().ok());
+                row.is_some_and(|r| r.joinable())
             })
         });
         let table = self.find::<UiFastTable>().unwrap();
@@ -431,6 +435,22 @@ impl Game<'_, '_> {
         (names.filter(|n| !n.is_empty()).collect(), motd)
     }
 
+    /// The remote server ends while the client is on it: the box, and once
+    /// it is closed the server page.
+    fn lose_the_server(&mut self) {
+        *self.remote.borrow_mut() = None;
+        // (The test's interface has no texts.)
+        self.until("lost connection", |g| {
+            let pending = g.cx.core.pending_error;
+            pending.is_some_and(|p| p.ids == CONNECTION_LOST_IDS && p.opened)
+        });
+        self.dismiss_error("lost connection");
+        self.until("server page", Self::on_server_page);
+        assert_eq!(self.states.current(), Some(EnvironmentKind::IntroFocus));
+        assert!(self.cx.core.link.is_none());
+        self.until("page's list", |g| g.find::<UiFastTable>().is_some());
+    }
+
     /// The error box that comes up dismissed.
     fn dismiss_error(&mut self, what: &str) -> String {
         self.until(what, |g| error::find(g.ui()).is_some());
@@ -472,7 +492,8 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     let data: Arc<GameData> = data.unwrap_or_default();
     let mut start = |_: &LocalServerRequest| {
         let (client, end) = loopback();
-        let world = World::new(Arc::clone(&data), WorldConfig::default());
+        let world = World::new(Arc::clone(&data), WorldConfig::default())
+            .with_assets(Assets::new(data_dir()));
         Some((
             Box::new(LocalServer { world, end }) as Box<dyn Session>,
             client,
@@ -485,6 +506,9 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         oracle: false,
     };
     let pace = Rc::new(Cell::new(1.0));
+    let token = format!("-s{}", remote.host.borrow().local_address());
+    let shared = Rc::new(RefCell::new(Some(remote)));
+    let server = Rc::clone(&shared);
     let (mut last, mut seconds, at) = (Instant::now(), 0.0, Rc::clone(&pace));
     let mut cx = ClientContext::new(
         ui,
@@ -493,13 +517,19 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         &mut start,
         request,
         Box::new(move || {
+            // The client's waits inside a frame, with the server beside
+            // them.
+            if let Ok(mut remote) = server.try_borrow_mut()
+                && let Some(remote) = &mut *remote
+            {
+                remote.pump();
+            }
             seconds += last.elapsed().as_secs_f64() * at.get();
             last = Instant::now();
             seconds
         }),
     );
     let source = NetStatusSource::new(GAME_BUILD, neuron_client::net::ClientTiming::default());
-    let token = format!("-s{}", remote.host.borrow().local_address());
     let (servers, notices) = ClientServers::<NetStatusSource>::open(
         paths.clone(),
         &[token],
@@ -517,15 +547,15 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         states: &mut states,
         cx: &mut cx,
         frame: FrameState::default(),
-        remote: Some(remote),
+        remote: shared,
         pace,
     };
     test(&mut game, &paths);
     let _ = fs::remove_dir_all(paths.root());
 }
 
-/// Multiplayer from the main menu: the notice, the choice, a new player's
-/// account page, then the server page.
+/// Multiplayer from the main menu: the notice, a new player's account
+/// page, then the server page.
 fn to_the_server_page(game: &mut Game<'_, '_>) {
     game.until("main menu", |g| {
         g.find::<game_app::intro::type_select::TypeSelect>()
@@ -535,7 +565,6 @@ fn to_the_server_page(game: &mut Game<'_, '_>) {
     if !game_app::intro::type_select::notice_accepted() {
         game.answer(prompt::PromptBox::Yes);
     }
-    game.answer(prompt::PromptBox::No);
     game.until("account page", |g| {
         g.find::<account_select::PageAccountSelect>().is_some()
     });
@@ -566,15 +595,26 @@ fn a_new_player_joins_a_server_and_the_client_remembers_it() {
     run("join", remote, |game, paths| {
         to_the_server_page(game);
         assert!(game.cx.core.link.is_none(), "no connection yet");
+        // The intro's scene goes on behind the page.
+        game.cx.core.cinema.fade.set_immediate(0.0);
+        game.cx.core.cinema.fade.set_target(1.0, 1.0);
+        game.until("scene's fade", |g| g.cx.core.cinema.fade.level > 0.1);
+        game.cx.core.cinema.fade.set_immediate(0.0);
+        assert!(game.cx.core.link.is_none() && game.cx.core.session.is_none());
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
         game.until("login", |g| {
-            g.remote.as_ref().is_some_and(|r| r.logins.len() == 1)
+            g.remote
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.logins.len() == 1)
         });
         game.leave_character_page();
-        game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
+        game.until("logout", |g| {
+            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+        });
         game.until("server page", Game::on_server_page);
-        let name = game.remote.as_ref().unwrap().logins[0].clone();
+        let name = game.remote.borrow().as_ref().unwrap().logins[0].clone();
         assert_eq!(name.len(), RAW_KEY_LEN);
         let account = game.cx.core.account.clone().unwrap();
         let bound = account.borrow().login_name();
@@ -638,7 +678,8 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             assert_eq!(game.ui().parent(confirm), Some(page));
             neuronet::confirm::click(game.ui(), confirm, answer == 1);
             game.until("answer", |g| {
-                g.remote.as_ref().unwrap().characters.len() == left && g.ui().capture().is_none()
+                g.remote.borrow().as_ref().unwrap().characters.len() == left
+                    && g.ui().capture().is_none()
             });
             let shown = game.characters(page).0;
             assert_eq!(shown.len(), left, "{shown:?}");
@@ -665,8 +706,16 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             .widget_mut::<PageCharacterSelect>(page)
             .unwrap()
             .on_event(0xf);
-        game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
+        game.until("logout", |g| {
+            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+        });
         game.until("server page", Game::on_server_page);
+
+        // On the page again, and the server goes away.
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        game.character_page();
+        game.lose_the_server();
     });
 }
 
@@ -685,7 +734,8 @@ fn the_real_server_takes_the_clients_login() {
             game.choose_server();
             game.click(server_select::CMD_CONNECT);
             game.until("player on the server", |g| {
-                let logic = &g.remote.as_ref().unwrap().logic;
+                let remote = g.remote.borrow();
+                let logic = &remote.as_ref().unwrap().logic;
                 logic.as_ref().unwrap().logic.players.active_ids().count() == 1
             });
             game.until("saved login", |g| !g.saved_logins(paths).records.is_empty());
@@ -708,9 +758,46 @@ fn the_real_server_takes_the_clients_login() {
             }
             let page = game.character_page();
             assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
+            if join == 1 {
+                let table = game.find::<UiFastTable>().unwrap();
+                game.ui().with_widget(table, (), |w, ui| {
+                    let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+                    t.select_row(ui, table, 2);
+                });
+                game.click(char_select::CMD_LOAD);
+                game.until("base", |g| {
+                    g.states.current() == Some(EnvironmentKind::Gameflow)
+                });
+                let mut frames = 0;
+                game.until("base frames", |_| {
+                    frames += 1;
+                    frames > 100
+                });
+                let core = &game.cx.core;
+                let link = core.link.as_ref().expect("still connected");
+                assert_eq!(link.dropped, None);
+                let base = link.receiver.login.selected.as_ref().unwrap().base_id;
+                assert_eq!(core.location.current_base, base);
+                assert_ne!(core.location.current_room, 0, "a room of the base");
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                // The server goes away: the player is told, and goes back
+                // to the server page.
+                game.lose_the_server();
+                let core = &game.cx.core;
+                let intro = create_id(core.intro_config.intro_base().as_bytes());
+                assert_eq!(core.location.current_base, intro, "the base left");
+                return;
+            }
             game.leave_character_page();
             game.until("logout", |g| {
-                g.remote.as_ref().unwrap().host.borrow().connection_count() == 0
+                g.remote
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .host
+                    .borrow()
+                    .connection_count()
+                    == 0
             });
             game.until("server page", Game::on_server_page);
             assert_eq!(error::find(game.ui()), None, "join {join}");
@@ -743,14 +830,14 @@ fn a_wrong_password_and_a_refused_login_leave_the_player_at_the_server_page() {
         connect(game, "wrong");
         game.dismiss_error("box for the wrong password");
         assert!(game.on_server_page());
-        assert!(game.remote.as_ref().unwrap().logins.is_empty());
+        assert!(game.remote.borrow().as_ref().unwrap().logins.is_empty());
 
         // The right one, but the server does not take the login.
-        game.remote.as_mut().unwrap().status = 1;
+        game.remote.borrow_mut().as_mut().unwrap().status = 1;
         connect(game, "s3cret");
         game.dismiss_error("box for the refused login");
         game.until("server page", Game::on_server_page);
-        assert_eq!(game.remote.as_ref().unwrap().logins.len(), 1);
+        assert_eq!(game.remote.borrow().as_ref().unwrap().logins.len(), 1);
         assert!(game.saved_logins(paths).records.is_empty());
     });
 }
@@ -762,7 +849,7 @@ fn the_wait_for_a_silent_server_shows_its_window_and_can_be_cancelled() {
     run("silent", remote, |game, _| {
         to_the_server_page(game);
         game.choose_server();
-        game.remote = None;
+        *game.remote.borrow_mut() = None;
         // Something is at the address and says nothing.
         let silent = std::net::UdpSocket::bind(address).unwrap();
         game.pace.set(20.0);
@@ -797,15 +884,18 @@ fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
         // join would take it, so join the first one before.
         game.click(server_select::CMD_CONNECT);
         game.leave_character_page();
-        game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
+        game.until("logout", |g| {
+            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+        });
         game.until("server page", Game::on_server_page);
         game.choose_server();
-        game.remote = None;
-        game.remote = Some(Remote::start(
+        *game.remote.borrow_mut() = None;
+        let again = Some(Remote::start(
             address,
             ServerIdentity::generate().unwrap(),
             "",
         ));
+        *game.remote.borrow_mut() = again;
         game.click(server_select::CMD_CONNECT);
         let warning = game.dismiss_error("warning");
         assert_eq!(warning, game_app::remote::CERTIFICATE_CHANGED);
@@ -813,10 +903,12 @@ fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
         // new server heard of no player.
         let book = fs::read_to_string(paths.file("servers.toml")).unwrap();
         assert!(book.contains(&identity.fingerprint().to_string()), "{book}");
-        let remote = game.remote.as_ref().unwrap();
+        let remote = Rc::clone(&game.remote);
+        let remote = remote.borrow();
+        let remote = remote.as_ref().unwrap();
         assert_eq!(remote.host.borrow().connection_count(), 0);
         assert_eq!(remote.left, 0, "nobody was admitted");
         assert!(game.on_server_page());
-        assert!(game.remote.as_ref().unwrap().logins.is_empty());
+        assert!(game.remote.borrow().as_ref().unwrap().logins.is_empty());
     });
 }
