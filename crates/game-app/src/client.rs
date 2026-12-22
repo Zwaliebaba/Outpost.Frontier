@@ -5227,7 +5227,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             // and the gameflow's time hold are gameflow globals that
             // `EnterGameflowBase` sets again.
             let _ = with_location_host(cx, |controller, server, host| {
-                crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
+                crate::base::gameflow::tick_room_scene(
+                    remainder, controller, dt, false, server, host,
+                )
             });
             // `TickMaterialAnimationPlayback` with the uncapped time
             // (`menu_enter_state.cpp:909`).
@@ -6133,8 +6135,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if std::mem::take(&mut core.space_perf_due) {
             apply_space_perf(app, &core.preferences.perf);
             let perf = &core.preferences.perf;
-            core.entry_fields
-                .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
+            space_state::apply_field_details(
+                app,
+                link,
+                core.session.as_deref_mut().map(|s| s.world()),
+                &mut core.entry_fields,
+                perf.applied(b"Asteroids"),
+                perf.applied(b"Nebula"),
+            );
         }
         // In single player the client's asteroid fields are the ones the
         // server's walk fills (the shared `CmnAsteroid` registry): their common
