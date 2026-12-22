@@ -186,6 +186,9 @@ pub trait SoundSources {
     /// `CreateClientSoundSource3D`: a positioned source with one
     /// reference; none when the client has no sounds.
     fn create_source_3d(&mut self) -> Option<SourceKey>;
+    /// `CreateClientSoundSource`: a source without a place, with one
+    /// reference; none when the client has no sounds.
+    fn create_source_2d(&mut self) -> Option<SourceKey>;
     /// `SetPose(engine_index, local)`: attached to `attach` (-1 for none)
     /// at the local transform's position (words 9 to 11, as the reference
     /// reads it; the orientation is not kept).
@@ -268,6 +271,9 @@ impl SoundSources for Silent {
     fn create_source_3d(&mut self) -> Option<SourceKey> {
         None
     }
+    fn create_source_2d(&mut self) -> Option<SourceKey> {
+        None
+    }
     fn set_pose(&mut self, _: SourceKey, _: Option<InstanceId>, _: &[f32; 12]) {}
     fn add_ref(&mut self, _: SourceKey) {}
     fn set_instance_frame(&mut self, _: InstanceId, _: Option<([f32; 12], [f32; 3])>) {}
@@ -320,6 +326,9 @@ impl SoundArchetypes for Silent {
 impl SoundSources for SoundLayer<'_, '_> {
     fn create_source_3d(&mut self) -> Option<SourceKey> {
         Some(self.sound.create_source(true))
+    }
+    fn create_source_2d(&mut self) -> Option<SourceKey> {
+        Some(self.sound.create_source(false))
     }
     fn set_pose(&mut self, source: SourceKey, attach: Option<InstanceId>, local: &[f32; 12]) {
         let attach = attach.map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));

@@ -571,6 +571,9 @@ fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
     };
     app.dust.shutdown(&mut fx);
     app.dust_loaded = false;
+    for n in app.nebulae.iter_mut().flatten() {
+        n.release_light(&mut app.effects.game_lights);
+    }
     app.nebulae = None;
     app.music = None;
     app.scene.leave_system();
@@ -859,6 +862,7 @@ fn star_sys_nebulae(
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
             n.tick_ambient_light(pos, rand);
+            n.light_scene(&mut app.effects.game_lights);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).
@@ -2336,6 +2340,14 @@ impl SpaceApp {
                 },
             }
         });
+        let flight_view = matches!(
+            self.cameras.active(),
+            Some(
+                SpaceCameraMode::FirstPerson
+                    | SpaceCameraMode::ThirdPerson
+                    | SpaceCameraMode::Turret
+            )
+        );
         self.effects.camera = self.cameras.active_camera_mut().map(|c| {
             let camera = &mut c.camera;
             neuron_client::render::effects::set::EffectCamera {
@@ -2343,6 +2355,8 @@ impl SpaceApp {
                 z_near: camera.z_near,
                 plane_x: camera.plane_x,
                 plane_y: camera.plane_y,
+                position: camera.world_pos,
+                flight_view,
             }
         });
     }
