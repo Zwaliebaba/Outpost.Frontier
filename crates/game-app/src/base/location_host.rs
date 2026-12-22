@@ -29,6 +29,7 @@ use neuron_client::scene_script::ScriptModule;
 use neuron_client::ui::tree::{NodeId, Property, Ui};
 use neuron_core::rng::CrtRand;
 
+use super::body_calls::PoseSource;
 use super::character_object::{
     CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter, set_own_script,
     start_own_script, update_character,
@@ -42,9 +43,7 @@ use super::room_data::{Frame, RoomData};
 use super::room_lights;
 use super::room_runtime::{self, CharacterFind, CharacterUpdate, RoomRuntime, RuntimeInputs};
 use super::room_scenes::{SceneInputs, SceneSource};
-use super::scene_components::{
-    CameraWrite, DeformCommand, MotionCommand, PoseSource, ScriptArch, SharedPool, SoundCommand,
-};
+use super::scene_components::{CameraWrite, ScriptArch, SharedPool, SoundCommand};
 use super::script_sequence::{
     RoomPropRef, RoomSource, SavedCamera, ScriptCx, ScriptManager, SequenceHost, find_room_prop,
     runtime_player_ship, runtime_player_ship_summary,
@@ -171,11 +170,6 @@ pub struct ClientLocationHost<'a> {
     pub sequences: &'a mut ScriptManager,
     /// `G_SharedCharacterLod`: the body every pc character shares.
     pub shared_character: &'a mut CharacterLod,
-    /// `G_CharacterInfoDb`: the characters' animations.
-    pub character_info: &'a mut super::character_info::CharacterInfoDb,
-    /// The scripts' characters' motions playing: by the DEFORMABLE's slot,
-    /// the body and its playback (none when the animation did not start).
-    pub motions: &'a mut BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: &'a mut bool,
     /// The oracle's `layout.jsonl` lines and the frame of its records, in
@@ -278,10 +272,6 @@ pub struct LocationParts {
     pub sequences: ScriptManager,
     /// `G_SharedCharacterLod`.
     pub shared_character: CharacterLod,
-    /// `G_CharacterInfoDb`.
-    pub character_info: super::character_info::CharacterInfoDb,
-    /// The scripts' characters' motions playing.
-    pub motions: BTreeMap<(u32, usize), (neuron_client::engine::DeformableId, Option<u32>)>,
     /// `G_RoomControlLandingPending`.
     pub landing_pending: bool,
     /// The Gf ship's engine sounds' sources (`+0xa4`, `+0xa8`), by
@@ -335,8 +325,6 @@ impl LocationParts {
             script_sources: &mut self.script_sources,
             sequences: &mut self.sequences,
             shared_character: &mut self.shared_character,
-            character_info: &mut self.character_info,
-            motions: &mut self.motions,
             landing_pending: &mut self.landing_pending,
             layout: None,
             single_player,
@@ -741,6 +729,7 @@ impl ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
+                    light_archs: self.light_archs.as_deref(),
                 };
                 set_own_script(
                     &shared,
@@ -803,6 +792,7 @@ impl ClientLocationHost<'_> {
                         .as_deref_mut()
                         .map(|e| -> &mut dyn InstanceEngine { e }),
                     rand: Some(self.rand),
+                    light_archs: self.light_archs.as_deref(),
                 };
                 let shared = Rc::new(RefCell::new(object));
                 start_own_script(&shared, desc.script_spatial, self.sequences, &mut cx);
@@ -924,7 +914,78 @@ impl ClientLocationHost<'_> {
         }
     }
 
-    fn apply_deform_commands(&mut self) {
+    /// The material entries of the props deleted with their scripts,
+    /// released.
+    fn release_script_props(&mut self) {
+        let Some(engine) = self.engine.as_deref_mut() else {
+            return;
+        };
+        let released = std::mem::take(&mut self.sequences.room_props.borrow_mut().released);
+        for entry in released {
+            engine.release_material_entry(entry);
+        }
+    }
+
+    /// The scripts' body calls go to the engine of this step, made at once
+    /// ([`super::body_calls::BodyCalls`]).
+    fn begin_body_calls(&mut self) {
+        // `FCharacterObject::Update` walks nothing with the OBJECTS or the
+        // CHARACTERS option off.
+        let walks = self.ui.as_deref_mut().is_none_or(|ui| {
+            ui.services.game_option(GAME_OPT_OBJECTS) != 0
+                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
+        });
+        self.sequences.bodies.begin(
+            self.engine.as_deref().and_then(|e| e.scene_handle()),
+            walks,
+            self.layout.is_some(),
+            self.game.map(|g| &g.costumes.animation_names[..]),
+        );
+    }
+
+    /// `OracleOnPlayerPose`: the body calls of a DEFORMABLE whose character
+    /// is its script room's player character (`RoomControlPlayerCharacter`,
+    /// so not while `Load` runs, before the room holds it), and a
+    /// sequence's restore.
+    fn write_pose_notes(&mut self) {
+        let notes = self.sequences.bodies.take_notes();
+        let Some((lines, frame)) = self.layout.as_mut() else {
+            return;
+        };
+        for n in notes {
+            let (script, actor): (&[u8], &[u8]) = match &*n.source {
+                PoseSource::Deformable {
+                    room,
+                    script,
+                    actor,
+                    character,
+                } => {
+                    let player = room.and_then(|r| self.runtimes.get(&r)).and_then(|r| {
+                        r.find_character(
+                            CharacterFind::Player,
+                            &mut game_sim::data::Reports::default(),
+                        )
+                    });
+                    if !player.is_some_and(|p| Rc::ptr_eq(&p, character)) {
+                        continue;
+                    }
+                    (script, actor)
+                }
+                PoseSource::Restore => (b"", b""),
+            };
+            lines.push(crate::oracle::room::player_pose_line(
+                *frame,
+                script,
+                actor,
+                n.call,
+                n.anim.as_deref(),
+                &n.value,
+                n.root,
+            ));
+        }
+    }
+
+    fn apply_room_changes(&mut self) {
         self.write_spawns();
         // `RoomControlAddProp`: the props the scripts gave to their rooms,
         // added after the room's own; one for a room out of the map (being
@@ -952,8 +1013,9 @@ impl ClientLocationHost<'_> {
                 .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
                 .find(|p| p.instance() == Some(write.instance));
             if let Some(p) = object {
-                match write.flags {
-                    Some(f) => {
+                use super::scene_components::RoomObjectChange;
+                match write.change {
+                    RoomObjectChange::Flags(f) => {
                         p.light_group = f.light_group;
                         p.layer = f.layer;
                         p.render = f.render;
@@ -962,7 +1024,8 @@ impl ClientLocationHost<'_> {
                         p.fog = f.fog;
                         p.running_lights = f.running_lights;
                     }
-                    None => {
+                    RoomObjectChange::NoScene => p.ambient_source = None,
+                    RoomObjectChange::Reset => {
                         p.light_group = 3;
                         p.layer = 0;
                         p.render = 0;
@@ -975,7 +1038,9 @@ impl ClientLocationHost<'_> {
             let mut shared = self.sequences.room_props.borrow_mut();
             shared.props.extend(waiting.props);
             shared.writes.extend(waiting.writes);
+            shared.released.extend(changes.released);
         }
+        self.release_script_props();
         if let Some(on) = self.effects.cursor_draw.take()
             && let Some(ui) = self.ui.as_deref_mut()
         {
@@ -987,130 +1052,11 @@ impl ClientLocationHost<'_> {
         {
             crate::neuronet::arrival_text::show_raw(ui, window, f32::from_bits(delay), ids);
         }
-        let commands = std::mem::take(&mut *self.sequences.deforms.borrow_mut());
         let dead = self.sequences.take_dead_characters();
-        // `FCharacterObject::Update` walks nothing with the OBJECTS or the
-        // CHARACTERS option off.
-        let walks = self.ui.as_deref_mut().is_none_or(|ui| {
-            ui.services.game_option(GAME_OPT_OBJECTS) != 0
-                && ui.services.game_option(GAME_OPT_CHARACTERS) != 0
-        });
+        self.write_pose_notes();
         let Some(engine) = self.engine.as_deref_mut() else {
             return;
         };
-        let layout = &mut self.layout;
-        let runtimes = &*self.runtimes;
-        // `OracleOnPlayerPose`: a DEFORMABLE's write or motion start when
-        // its character is its script room's player character
-        // (`RoomControlPlayerCharacter`, so not while `Load` runs, before
-        // the room holds it), and a sequence's restore.
-        let mut player_pose = |engine: &mut dyn InstanceEngine,
-                               c: &DeformCommand,
-                               call: &str,
-                               anim: Option<&[u8]>,
-                               value: &[f32]| {
-            let Some((lines, frame)) = layout.as_mut() else {
-                return;
-            };
-            let (script, actor, call, value): (&[u8], &[u8], &str, &[f32]) =
-                match c.source.as_deref() {
-                    Some(PoseSource::Deformable {
-                        room,
-                        script,
-                        actor,
-                        character,
-                    }) => {
-                        let player = room.and_then(|r| runtimes.get(&r)).and_then(|r| {
-                            r.find_character(
-                                CharacterFind::Player,
-                                &mut game_sim::data::Reports::default(),
-                            )
-                        });
-                        if !player.is_some_and(|p| Rc::ptr_eq(&p, character)) {
-                            return;
-                        }
-                        (script, actor, call, value)
-                    }
-                    Some(PoseSource::Restore { pos }) => (b"", b"", "restore", pos),
-                    None => return,
-                };
-            let root = engine
-                .character_root(c.body)
-                .zip(engine.scene_handle())
-                .map(|(r, s)| {
-                    let p = s.instance_position(Some(r));
-                    let o = s.instance_orientation(Some(r)).m;
-                    (
-                        [p.x, p.y, p.z],
-                        [
-                            o[0][0], o[0][1], o[0][2], o[1][0], o[1][1], o[1][2], o[2][0], o[2][1],
-                            o[2][2],
-                        ],
-                    )
-                });
-            lines.push(crate::oracle::room::player_pose_line(
-                *frame, script, actor, call, anim, value, root,
-            ));
-        };
-        for c in commands {
-            match c.motion.clone() {
-                None => {
-                    engine.set_character_pose(c.body, c.pos.as_ref(), c.orient.as_ref(), c.height);
-                    match (c.pos, c.orient, c.height) {
-                        (Some(p), Some(_), _) => player_pose(engine, &c, "transform", None, &p),
-                        (Some(p), None, _) => player_pose(engine, &c, "pos", None, &p),
-                        (None, Some(o), _) => player_pose(engine, &c, "orient", None, &o),
-                        (None, None, Some(h)) => player_pose(engine, &c, "floor", None, &[h]),
-                        (None, None, None) => {}
-                    }
-                }
-                Some(MotionCommand::Start {
-                    slot,
-                    script,
-                    animation,
-                    play,
-                }) => {
-                    if !self.character_info.is_loaded()
-                        && let Some(game) = self.game
-                    {
-                        self.character_info
-                            .load(&game.costumes.animation_names, &mut *engine);
-                    }
-                    let Some((animations, name)) = self.character_info.acquire(script) else {
-                        neuron_core::diag::dump(
-                            neuron_core::diag::DumpFlags::WARNING,
-                            &format!(
-                                "{}(331) : *** WARNING: Animation ({}) does not exist, skipping\n",
-                                super::scene_components::SCRIPT_DEFORMABLE,
-                                String::from_utf8_lossy(&animation)
-                            ),
-                        );
-                        continue;
-                    };
-                    let handle = engine.play_character_motion(c.body, animations, &name, &play);
-                    self.motions.insert(slot, (c.body, handle));
-                    player_pose(
-                        engine,
-                        &c,
-                        "motion",
-                        Some(&animation),
-                        &[play.time, play.twist],
-                    );
-                }
-                Some(MotionCommand::Stop { slot, script }) => {
-                    if let Some((body, Some(handle))) = self.motions.remove(&slot) {
-                        engine.stop_character_motion(body, handle);
-                    }
-                    self.character_info.release(script);
-                }
-                Some(MotionCommand::Advance { seconds }) => {
-                    if walks {
-                        let _ = engine.walk_character(c.body, seconds);
-                    }
-                    player_pose(engine, &c, "advance", None, &[seconds]);
-                }
-            }
-        }
         for character in dead {
             character.borrow_mut().destroy(engine);
         }
@@ -1198,6 +1144,39 @@ impl ClientLocationHost<'_> {
             }
         }
         *queue.borrow_mut() = out;
+    }
+
+    /// The particle systems `RoomControlDraw`'s effects pass draws, by
+    /// serial and in its order: each room object's `DrawEffects`, layer by
+    /// layer, which only the player's ship has (`FObjectShip::DrawEffects`:
+    /// its engine flames by hardpoint, with `ships_on`), then the script
+    /// manager's (`FGfScriptManager::DrawEffects`).
+    fn room_effects(&self, room: u32, ships_on: bool) -> Vec<u32> {
+        let mut ships: Vec<_> = self
+            .runtimes
+            .get(&room)
+            .filter(|_| ships_on)
+            .map(|r| r.ships.iter().filter(|s| s.player).collect())
+            .unwrap_or_default();
+        ships.sort_by_key(|s| (s.object.layer.cast_signed(), s.object.order));
+        let mut serials = Vec::new();
+        for ship in ships {
+            let mut flames: Vec<_> = ship.flames.iter().collect();
+            flames.sort_by_key(|f| f.hardpoint);
+            serials.extend(flames.iter().map(|f| f.serial));
+        }
+        serials.extend(self.sequences.room_psys(room));
+        serials
+    }
+
+    /// `RtcSlider::is_enabled("fog")` for the scripts' `GfFogSetOn` calls.
+    /// Asked before each update: the slider follows an option, which no
+    /// script moves.
+    fn ask_fog_slider(&mut self) {
+        if let Some(game) = self.game {
+            self.sequences.pool.borrow_mut().fog.slider =
+                game.rtc_slider.is_enabled(b"fog", self.reports);
+        }
     }
 
     /// `GfObjectShip()`: the player's ship on a pad of a room runtime.
@@ -1426,6 +1405,8 @@ impl ClientLocationHost<'_> {
     /// leave, `LeaveIntroBase`): every sequence stopped and deleted, then
     /// the writes, sounds and characters their release queued.
     pub fn destroy_all_sequences(&mut self) {
+        self.ask_fog_slider();
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -1443,7 +1424,7 @@ impl ClientLocationHost<'_> {
         self.sequences.destroy_all(&mut host);
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 
     /// The interface's window `name`, when there is one.
@@ -1491,15 +1472,13 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(game) = self.game else {
             return;
         };
-        // The runtime's constructor resets the room fog (`GfFogReset`);
-        // the fog's slider is asked here, not at each `GfFogSetOn`.
+        // The runtime's constructor resets the room fog (`GfFogReset`).
         {
-            let slider = game.rtc_slider.is_enabled(b"fog", self.reports);
             let mut pool = self.sequences.pool.borrow_mut();
             pool.fog.reset();
-            pool.fog.slider = slider;
             pool.fog.table_fog = true;
         }
+        self.ask_fog_slider();
         let inputs = RuntimeInputs {
             game,
             market,
@@ -1563,6 +1542,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
         self.destroy_all_sequences();
+        self.release_script_props();
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };
@@ -1585,6 +1565,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// mode the new character's `charobj` record and the `roomcharupd`
     /// record.
     fn update_room_character(&mut self, props: &CharacterProperties, rooms: &dyn RoomSource) {
+        self.begin_body_calls();
         let room = props.room_id;
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
@@ -1597,7 +1578,7 @@ impl LocationHost for ClientLocationHost<'_> {
         // script on before the room's slot holds it: its writes are made
         // while it is not yet the room's player character.
         if matches!(update, Some(CharacterUpdate::New { .. })) {
-            self.apply_deform_commands();
+            self.apply_room_changes();
         }
         self.runtimes.insert(room, runtime);
         if let Some(update) = update
@@ -1607,12 +1588,13 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
     /// `RoomControlPlayScenes` on the room's runtime, in the oracle mode
     /// with its `roomscenes` and `roomseq` records; then `NavBarEnsure`:
     /// the bar, laid out for the room (`OnLocationEntered`).
     fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb) {
+        self.begin_body_calls();
         let player_ship = self
             .runtimes
             .values()
@@ -1658,6 +1640,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .as_deref_mut()
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
+                light_archs: self.light_archs.as_deref(),
             };
             let played = runtime.play_scenes(data, &inputs, self.sequences, &mut cx);
             self.sequences.reap(cx.host);
@@ -1691,7 +1674,7 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             self.apply_camera_writes();
             self.apply_sound_commands();
-            self.apply_deform_commands();
+            self.apply_room_changes();
         }
         if let Some(ui) = self.ui.as_deref_mut()
             && let Some(bar) = nav_bar::ensure(ui)
@@ -1857,6 +1840,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// The scene sequences advanced; what they do to the rest of the
     /// client is not the host's yet (divergence D1705).
     fn update_scripts(&mut self, ms: i32, rooms: &dyn RoomSource) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -1886,6 +1870,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         self.sequences.update(ms, &mut cx);
         // `RoomControlRequestCharacterScripts`: the runtime's `+0x516`.
@@ -1896,12 +1881,13 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
     /// The boxes' answers through the same calls as the scripts' update:
     /// the boxes closed, the letterbox and the cursor, the responses kept
     /// for the server.
     fn poll_offer_dialogs(&mut self) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -1924,7 +1910,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
     /// `RoomControlDraw`'s room for the frames that follow: the frame's
     /// lights (`CollectRoomLights`), the room's fog (`GfFogApply`), and each
@@ -1944,10 +1930,15 @@ impl LocationHost for ClientLocationHost<'_> {
         // `FLASHLIGHTS` above 0.
         let flares_on =
             option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) > 0;
-        // `FObjectShip::DrawTranslucent`'s `Visuals.DrawFlashLights`:
-        // `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
+        // The flashlights of `FObjectShip::DrawTranslucent` and
+        // `FObjectProp::DrawTranslucent`: `DrawFlashlightFlares`' own `[EFFECTS]` and nonzero `FLASHLIGHTS`.
         let ship_flares_on =
             option(gf_fog::OPT_EFFECTS) != 0 && option(crate::flash_light::OPT_FLASHLIGHTS) != 0;
+        // `FLightsCameraParticles::Draw`'s options, and those
+        // `FObjectShip::DrawEffects` asks before its flames.
+        let particles_on =
+            option(gf_fog::OPT_EFFECTS) != 0 && option(crate::space_effects::OPT_PARTICLES) != 0;
+        let ships_on = option(room_lights::OPT_OBJECTS) != 0 && option(room_lights::OPT_SHIPS) != 0;
         // `RoomControlDrawShadow`'s gates: the `SHADOWS` option and the
         // `shadow_glare` slider (the room's shadow light below).
         let shadows_option = option(room_lights::OPT_SHADOWS) != 0;
@@ -2067,7 +2058,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .iter()
                 .copied()
                 .zip(script_shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+                .map(|(p, shown)| (p, shown, prop_shadow(p), p.flares(ship_flares_on)));
             // `FObjectShip::DrawTranslucent`: `[OBJECTS]`, `SHIPS` and
             // `Flag14`, then at most 32 of the set's lights
             // (`FFlashLightSet::Draw`).
@@ -2093,7 +2084,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 .props
                 .iter()
                 .zip(shown)
-                .map(|(p, shown)| (p, shown, prop_shadow(p), Vec::new()));
+                .map(|(p, shown)| (p, shown, prop_shadow(p), p.flares(ship_flares_on)));
             // `G_RoomObjects`' order across the kinds: the engine's stable
             // sort on the layer keeps it within each layer.
             let mut objects: Vec<_> = props.chain(ships).chain(script).collect();
@@ -2167,18 +2158,18 @@ impl LocationHost for ClientLocationHost<'_> {
                     // sphere at the root bone through the room camera.
                     // (`GetEngineInstance`: the body's first bone, asked
                     // each time.)
+                    let root = self
+                        .engine
+                        .as_deref_mut()
+                        .and_then(|e| shared.borrow().root(Some(&*e)));
                     let root_pos = self.engine.as_deref_mut().and_then(|e| {
-                        let root = shared.borrow().root(Some(&*e))?;
-                        let t = e.instance_transform(Some(root)).translation;
+                        let t = e.instance_transform(Some(root?)).translation;
                         Some([t.x, t.y, t.z])
                     });
                     let root_name = self
                         .engine
                         .as_deref_mut()
-                        .and_then(|e| {
-                            let root = shared.borrow().root(Some(&*e))?;
-                            Some(e.instance_name(Some(root)))
-                        })
+                        .and_then(|e| Some(e.instance_name(Some(root?))))
                         .unwrap_or_default();
                     if let Some(pos) = root_pos {
                         let (rect, offscreen) =
@@ -2211,6 +2202,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             lods: None,
                             layer: character.layer.cast_signed(),
                             order: character.order,
+                            shadow: None,
                             fog: false,
                             lighting: None,
                         });
@@ -2269,6 +2261,9 @@ impl LocationHost for ClientLocationHost<'_> {
                         lods: Some(lods),
                         layer: character.layer.cast_signed(),
                         order: character.order,
+                        shadow: root
+                            .filter(|_| shadows)
+                            .map(|root| (root, character.height)),
                         fog: lit.fog,
                         lighting: Some(lit.lighting),
                     });
@@ -2283,6 +2278,11 @@ impl LocationHost for ClientLocationHost<'_> {
         if let Some(engine) = self.engine.as_deref_mut() {
             engine.set_room_scene(scene);
         }
+        self.sequences.psys_draws = if particles_on && self.runtimes.contains_key(&room) {
+            self.room_effects(room, ships_on)
+        } else {
+            Vec::new()
+        };
         self.publish_hotspots(room);
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
@@ -2356,7 +2356,7 @@ impl LocationHost for ClientLocationHost<'_> {
             setpoints,
             fade_duration,
             fades: Vec::new(),
-            deforms: self.sequences.deforms.clone(),
+            bodies: self.sequences.bodies.clone(),
         };
         let needs_repair = self.player_needs_repair;
         ui.with_widget(bar, (), |w, ui| {
@@ -2520,6 +2520,10 @@ impl LocationHost for ClientLocationHost<'_> {
     fn take_location_change(&mut self) -> Option<u32> {
         self.effects.location_change.take()
     }
+    fn take_room_move(&mut self) -> Option<u32> {
+        let spaceflight = neuron_core::id::create_id(b"Spaceflight");
+        self.effects.location_change.take_if(|l| *l != spaceflight)
+    }
     fn update_cinema(&mut self, room: u32, dt: f32) {
         let Some(cinema) = self.cinema.as_deref_mut() else {
             return;
@@ -2628,24 +2632,25 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
             return;
         };
-        let runtime_props = self
-            .runtimes
-            .values()
-            .flat_map(|r| r.props.iter().map(room_runtime::RuntimeProp::instance));
+        // `FObjectProp::Update` of each: its flashlights, `MixerWalk` and
+        // `UpdateInstance`.
+        let runtime_props = self.runtimes.values_mut().flat_map(|r| r.props.iter_mut());
         let script_props = self
             .sequences
-            .sequences()
-            .flat_map(|(_, s)| s.entries.iter())
-            .filter_map(|e| e.script.as_ref())
-            .flat_map(|script| script.props.iter().map(room_runtime::RuntimeProp::instance));
-        let instances: Vec<neuron_core::scene::InstanceId> =
-            runtime_props.chain(script_props).flatten().collect();
-        for instance in instances {
-            scene.mixer_walk(Some(instance), dt);
-            scene.update_instance(Some(instance), 2);
+            .scripts_mut()
+            .flat_map(|script| script.props.iter_mut());
+        for prop in runtime_props.chain(script_props) {
+            if let Some(engine) = self.engine.as_deref_mut() {
+                prop.update_flash_lights(engine, dt);
+            }
+            if let Some(instance) = prop.instance() {
+                scene.mixer_walk(Some(instance), dt);
+                scene.update_instance(Some(instance), 2);
+            }
         }
     }
     fn update_rooms(&mut self, db: &LocationDb, rooms: &dyn RoomSource, dt: f64) {
+        self.begin_body_calls();
         let requested: Vec<u32> = self
             .runtimes
             .iter()
@@ -2692,6 +2697,7 @@ impl LocationHost for ClientLocationHost<'_> {
                             .as_deref_mut()
                             .map(|e| -> &mut dyn InstanceEngine { e }),
                         rand: Some(self.rand),
+                        light_archs: self.light_archs.as_deref(),
                     };
                     let _ = runtime.start_behavior_script(
                         character,
@@ -2752,6 +2758,7 @@ impl LocationHost for ClientLocationHost<'_> {
                     .as_deref_mut()
                     .map(|e| -> &mut dyn InstanceEngine { e }),
                 rand: Some(self.rand),
+                light_archs: self.light_archs.as_deref(),
             };
             for character in &characters {
                 let before = character.borrow().own_script;
@@ -2759,14 +2766,7 @@ impl LocationHost for ClientLocationHost<'_> {
                 // Then its body walked by the frame's time, in order with
                 // what the restarted script asked of it.
                 if options_on && let Some(body) = character.borrow().lod.body {
-                    self.sequences.deforms.borrow_mut().push(DeformCommand {
-                        body,
-                        pos: None,
-                        orient: None,
-                        height: None,
-                        motion: Some(MotionCommand::Advance { seconds: dt as f32 }),
-                        source: None,
-                    });
+                    self.sequences.bodies.advance(body, dt as f32, None);
                 }
                 // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
                 // made spawned (a live one's `RestartCurrent` spawns
@@ -2793,7 +2793,7 @@ impl LocationHost for ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 }
 
@@ -2830,9 +2830,8 @@ struct NavCalls<'b> {
     fade_duration: f32,
     /// The bar's `SetFadeTarget` calls, in order, made after its step.
     fades: Vec<(f32, f32)>,
-    /// The script manager's pose writes, which `PlacePlayerAtSetpoint`
-    /// joins.
-    deforms: super::scene_components::SharedDeforms,
+    /// The body calls, which `PlacePlayerAtSetpoint` makes.
+    bodies: super::body_calls::SharedBodies,
 }
 
 /// A sequence a NavBar step started (D1721).
@@ -2891,9 +2890,8 @@ impl NavBarCalls for NavCalls<'_> {
         r.camera_move.snap(&mut r.camera, self.cameras, name)
     }
     /// The setpoint's frame to the player character's body
-    /// (`IDeformable::SetPosePos`, `SetPoseOri`, with the script
-    /// manager's pose writes after the step) and its height
-    /// (`SetFloat1C`) at once.
+    /// (`IDeformable::SetPosePos`, `SetPoseOri`) and its height
+    /// (`SetFloat1C`).
     fn place_player_at_setpoint(&mut self, name: &[u8]) {
         let Some(setpoint) = self.setpoints.iter().find(|p| {
             p.name.as_deref().is_some_and(|n| {
@@ -2912,16 +2910,13 @@ impl NavBarCalls for NavCalls<'_> {
         };
         let mut c = player.borrow_mut();
         if let Some(body) = c.lod.body {
-            self.deforms
-                .borrow_mut()
-                .push(super::scene_components::DeformCommand {
-                    body,
-                    pos: Some(setpoint.frame.pos),
-                    orient: Some(setpoint.frame.orient),
-                    height: None,
-                    motion: None,
-                    source: None,
-                });
+            self.bodies.set_pose(
+                body,
+                Some(setpoint.frame.pos),
+                Some(setpoint.frame.orient),
+                None,
+                None,
+            );
         }
         c.height = setpoint.frame.pos[1];
     }
@@ -3117,6 +3112,7 @@ impl ClientLocationHost<'_> {
         letterbox: bool,
         rooms: &dyn RoomSource,
     ) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -3146,6 +3142,7 @@ impl ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3169,7 +3166,7 @@ impl ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 
     /// `FObjectShip::PlayLaunchScript` on `room`: a sequence with the
@@ -3178,6 +3175,7 @@ impl ClientLocationHost<'_> {
     /// `+0x16` set, and `OnScriptStopped` (script state 1) at its stop;
     /// then what the start did applied, as after [`Self::play_nav_script`].
     fn play_launch_script(&mut self, room: u32, name: &[u8], rooms: &dyn RoomSource) {
+        self.begin_body_calls();
         let mut host = RoomCameras {
             skip_latch: self.skip_latch,
             sound: &mut *self.sound,
@@ -3207,6 +3205,7 @@ impl ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         let id = self.sequences.create_sequence(Some(room), false);
         if let Some(s) = self.sequences.sequence_mut(id) {
@@ -3231,7 +3230,7 @@ impl ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 
     /// A clicked character's `StartCharacterBehaviorScript` on its room
@@ -3247,6 +3246,7 @@ impl ClientLocationHost<'_> {
         db: &LocationDb,
         rooms: &dyn RoomSource,
     ) {
+        self.begin_body_calls();
         // The start only reads the runtime (its characters are shared),
         // so a copy of it runs it while the scripts reach the rooms.
         let Some(runtime) = self.runtimes.get(&room).cloned() else {
@@ -3281,6 +3281,7 @@ impl ClientLocationHost<'_> {
                 .as_deref_mut()
                 .map(|e| -> &mut dyn InstanceEngine { e }),
             rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
         };
         let _ = runtime.start_behavior_script(
             character,
@@ -3298,7 +3299,7 @@ impl ClientLocationHost<'_> {
         }
         self.apply_camera_writes();
         self.apply_sound_commands();
-        self.apply_deform_commands();
+        self.apply_room_changes();
     }
 }
 
@@ -3432,7 +3433,7 @@ mod tests {
             setpoints: &[],
             fade_duration: 0.0,
             fades: Vec::new(),
-            deforms: crate::base::scene_components::SharedDeforms::default(),
+            bodies: crate::base::body_calls::SharedBodies::default(),
         };
         for (equipment, line) in [
             (
@@ -3652,6 +3653,63 @@ mod tests {
         assert_eq!(expected.glow_color.x, 0.5);
     }
 
+    /// `ApplyObjectLighting` with `LIGHTING` off: a lit object's
+    /// `EngineLightApplyList` turns the `LIGHTING` state off under the white
+    /// ambient, an unlit object's cleared list leaves the state alone; with
+    /// the option on no object touches it.
+    #[test]
+    fn the_lighting_option_off_draws_lit_objects_unlit() {
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut host = parts.host(&source, &mut sound, None, None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        let runtime = &host.runtimes[&5];
+        let apply = |lit: bool, lighting: bool| {
+            let object = room_lights::LitObject {
+                visible: true,
+                lit,
+                fog: false,
+                light_group: 0,
+                ambient_override: None,
+            };
+            room_lights::apply_object_lighting(runtime, &object, [0.0; 3], lighting, false).lighting
+        };
+        assert!(apply(true, false).unlit);
+        assert!(!apply(false, false).unlit);
+        assert!(!apply(true, true).unlit && !apply(false, true).unlit);
+        assert_eq!(apply(true, false).ambient, apply(false, false).ambient);
+        assert_ne!(apply(true, false).ambient, apply(true, true).ambient);
+    }
+
+    /// `GfFogSetOn` asks the "fog" slider: the host answers it anew before
+    /// each update of the scripts, so an option changed in a room counts at
+    /// the next one.
+    #[test]
+    fn the_fog_slider_is_asked_before_each_script_update() {
+        let source = Nothing;
+        let mut game = GameData::default();
+        game.rtc_slider.settings.insert(
+            neuron_core::id::create_id(b"fog"),
+            game_sim::data::rtc_slider::Setting {
+                name_id: neuron_core::id::create_id(b"fog"),
+                threshold: 0.5,
+                compare_mode: 0,
+            },
+        );
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut host = parts.host(&source, &mut sound, None, None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        assert!(!host.sequences.pool.borrow().fog.slider);
+        game.rtc_slider.slider.set(1.0);
+        host.ask_fog_slider();
+        assert!(host.sequences.pool.borrow().fog.slider);
+    }
+
     /// `FSceneScriptPlayerEnginePsys` on the Gf ship (the room's player
     /// ship, D1706): `Start` makes a flame on each `HpEngine0N` hardpoint
     /// up to the ship's nozzles, `SetSparam` reaches each, `StopEffect`
@@ -3770,6 +3828,14 @@ mod tests {
         assert_eq!(queue.borrow()[0], P::Release { serial: a });
         assert_eq!(queue.borrow()[2], P::Release { serial: b });
         assert!(renewed.iter().all(|f| !f.stopping && f.lifetime == -1.0));
+        // `RoomControlDraw`'s effects pass: the flames by hardpoint, while
+        // the ships' options are on, then the scripts' particle systems.
+        assert_eq!(
+            host.room_effects(5, true),
+            [renewed[1].serial, renewed[0].serial]
+        );
+        assert!(host.room_effects(5, false).is_empty());
+        assert!(host.room_effects(6, true).is_empty(), "another room");
         queue.borrow_mut().clear();
         host.destroy_room_runtime(5);
         let released: Vec<_> = queue

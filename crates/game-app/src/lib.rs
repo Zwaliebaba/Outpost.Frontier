@@ -1187,6 +1187,15 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     }
                     effects.cloud_notes = Some(Vec::new());
                 }
+            } else if let Some(run) = cx.core.oracle.as_mut()
+                && run.script.room_drawn()
+            {
+                // D1716: the effects pass' particle draws of a room.
+                let at = run.script.frame();
+                for note in &draws {
+                    run.script
+                        .room_record(oracle::environment::particle_draw_line(at, note));
+                }
             }
             // `UpdateSpaceState`'s end: the objects done go after the draw.
             states.after_draw_current(&mut cx);

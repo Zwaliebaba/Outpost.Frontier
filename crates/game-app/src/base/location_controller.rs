@@ -332,6 +332,11 @@ pub trait LocationHost {
     fn take_location_change(&mut self) -> Option<u32> {
         None
     }
+    /// [`Self::take_location_change`] of a move to a room; one to the
+    /// spaceflight location, which asks for the mission briefing, stays.
+    fn take_room_move(&mut self) -> Option<u32> {
+        None
+    }
     /// The RTC ids of the sequences that stopped since the last take
     /// (`IServer::RTCDone` at each stop), in order.
     fn take_rtc_done(&mut self) -> Vec<u32> {
@@ -919,8 +924,25 @@ impl LocationController {
             }));
         }
         host.destroy_room_runtime(room);
+        // The runtime's end deletes every sequence, and one still playing
+        // moves to its location there (`StopPlayback`), while the base's
+        // rooms are loaded: its audio starts now.
+        if let Some(location) = host.take_room_move() {
+            self.sequence_move(location, host);
+        }
         server.db().set_room_runtime(room, false);
         server.db().close_room(room);
+    }
+
+    /// A stopped sequence's move to a room (`FGfScriptSequence::StopPlayback`):
+    /// a loaded room's audio applied and the change queued without it, else
+    /// the change queued with its audio.
+    pub fn sequence_move(&mut self, location: u32, host: &mut dyn LocationHost) {
+        let loaded = self.room(location).is_some();
+        if loaded {
+            self.apply_audio(location, host);
+        }
+        self.queue_change(location, 0.0, !loaded);
     }
 
     /// The room's use count down, freed at zero.
@@ -1238,6 +1260,13 @@ mod tests {
         start_character: Option<u32>,
         /// The characters selected, until taken.
         selects: Vec<u32>,
+        /// The room a sequence still playing moves to as a room's runtime
+        /// goes.
+        playing_move: Option<u32>,
+        /// The sequence's move, until taken.
+        room_move: Option<u32>,
+        /// The `locaudio` records, each with the events before it.
+        audio: Vec<(usize, u32)>,
     }
 
     impl LocationHost for Host {
@@ -1269,6 +1298,13 @@ mod tests {
         }
         fn destroy_room_runtime(&mut self, room: u32) {
             self.events.push(format!("runtime {room} false"));
+            self.room_move = self.playing_move.take();
+        }
+        fn take_room_move(&mut self) -> Option<u32> {
+            self.room_move.take()
+        }
+        fn location_audio_record(&mut self, location: u32, _: bool) {
+            self.audio.push((self.events.len(), location));
         }
         fn update_room_character(&mut self, props: &CharacterProperties, _: &dyn RoomSource) {
             self.events.push(format!("character {}", props.key));
@@ -1349,6 +1385,9 @@ mod tests {
             rtc_done: Vec::new(),
             start_character: None,
             selects: Vec::new(),
+            playing_move: None,
+            room_move: None,
+            audio: Vec::new(),
         };
         (c, server, host)
     }
@@ -1580,5 +1619,36 @@ mod tests {
                 "base changed 0 0"
             ]
         );
+    }
+
+    /// A sequence still playing as the base is left moves to its room as
+    /// the room's runtime goes: a room of the base is loaded then, so its
+    /// audio is applied before the scripts' shutdown and the stop of every
+    /// sound (m03's quit); a room that is not loaded only has its change
+    /// queued.
+    #[test]
+    fn a_playing_sequences_room_audio_comes_before_the_leave_stops_the_sounds() {
+        use crate::base::gameflow::{GameflowState, enter_gameflow_base, leave_gameflow_base};
+        for (location, applied) in [(12, true), (21, false)] {
+            let (mut c, mut server, mut host) = setup(true);
+            let mut state = GameflowState::default();
+            enter_gameflow_base(&mut state, &mut c, 10, 0, &mut server, &mut host);
+            host.events.clear();
+            host.audio.clear();
+            host.playing_move = Some(location);
+            leave_gameflow_base(&mut c, &mut server, &mut host);
+            let gone = host
+                .events
+                .iter()
+                .position(|e| e == "runtime 11 false")
+                .expect("the room's runtime went");
+            let expected = if applied {
+                vec![(gone + 1, location)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(host.audio, expected, "{:?}", host.events);
+            assert_eq!((c.pending_room, c.pending_audio), (location, !applied));
+        }
     }
 }
