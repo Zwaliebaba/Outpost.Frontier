@@ -1056,7 +1056,9 @@ fn the_players_death_ends_in_the_mission_log() {
     let dir = std::env::temp_dir().join(format!("outpost-death-{}", std::process::id()));
     let made = launch_user(&dir);
     KILL_PLAYER_AFTER.set(Some(300));
+    neuron_core::rng::log_draws(true);
     let run = run_client_script("death.txt", DEATH_SCRIPT, LAUNCH_RUN, &made, None);
+    neuron_core::rng::log_draws(false);
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(KILL_PLAYER_AFTER.get(), None, "the ship was destroyed");
 
@@ -1080,6 +1082,17 @@ fn the_players_death_ends_in_the_mission_log() {
         1,
         "one death of type 1"
     );
+
+    // The camera shakes from the frame of the death on: two draws in each
+    // of 46 frames, as in the C++ (y-e1).
+    let shakes: Vec<u32> = run
+        .rand
+        .iter()
+        .filter(|l| l.contains("space_camera_death.rs"))
+        .filter_map(|l| frame_of(l))
+        .collect();
+    let pairs: Vec<u32> = (armed..armed + 46).flat_map(|f| [f, f]).collect();
+    assert_eq!(shakes, pairs, "the death camera's shake");
 
     // The camera's 1.5 s, then the log's one new entry (0x723, "You are
     // dead.") on the open mission log with its three buttons.
