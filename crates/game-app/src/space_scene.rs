@@ -1356,6 +1356,18 @@ impl SpaceScene {
                     && frame
                         .fields
                         .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
+                // Its solar's own node (a star takes nothing off the key).
+                let node = frame.camera.filter(|_| drawn && options.sun).map(|camera| {
+                    let raw = distance_sq(camera, pose.position);
+                    let key = narrow_f32(raw);
+                    let range = f64::from(frame.draw_range);
+                    let pass = if raw >= range * range {
+                        neuron_client::engine::ModelPass::Far
+                    } else {
+                        near_pass(frame, &pose, key, false)
+                    };
+                    (pass, key)
+                });
                 if (drawn && options.sun) || enclosed {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {
@@ -1368,6 +1380,7 @@ impl SpaceScene {
                             star,
                             glow_shape,
                             center_shape,
+                            node,
                         });
                 }
                 if let Some(entry) = self.objects.get_mut(&key)
@@ -1392,7 +1405,10 @@ impl SpaceScene {
                             key =
                                 narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
                         }
-                        (neuron_client::engine::ModelPass::Near, key)
+                        (
+                            near_pass(frame, &pose, key, frame.view.veilborn(object)),
+                            key,
+                        )
                     }
                 });
                 models.set_model_pass(model, pass);
@@ -1886,6 +1902,42 @@ fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: 
     }
 }
 
+/// `EnqueueObject`'s near bucket for an object kept at the sort key `key`:
+/// bucket 1 in the field controller's nebula, any other bucket 0; within
+/// 200 of the camera by the key, bucket 1 with the camera in a field and 0
+/// outside; a Veilborn object three buckets up.
+fn near_pass(
+    frame: &SceneFrame<'_>,
+    pose: &crate::objects::ObjectPose,
+    key: f32,
+    veilborn: bool,
+) -> neuron_client::engine::ModelPass {
+    use neuron_client::engine::ModelPass;
+    // The jump arm draws the player's ship without the buckets.
+    let fields = frame.fields.filter(|_| !frame.jump_tunnel);
+    let inside = fields.is_some_and(|f| {
+        if key < 40000.0 {
+            return f.fields.enclosure != 0;
+        }
+        let p = pose.position;
+        f.fields.controller.is_some_and(|c| {
+            let (nebula, depth) = crate::environment::fields::find_nebula(
+                &f.nebulae,
+                f.options,
+                [p.x, p.y, p.z],
+                None,
+            );
+            nebula == Some(c) && depth > 0.0
+        })
+    });
+    match (inside, veilborn) {
+        (false, false) => ModelPass::Near,
+        (true, false) => ModelPass::Inside,
+        (false, true) => ModelPass::NearVeilborn,
+        (true, true) => ModelPass::InsideVeilborn,
+    }
+}
+
 /// `EnqueueObject`'s squared distance: each difference rounded to a float,
 /// the sum `y*y + z*z + x*x` kept unrounded for the range test.
 fn distance_sq(camera: Vector, at: Vector) -> f64 {
@@ -2097,6 +2149,59 @@ mod tests {
         }
     }
 
+    /// `EnqueueObject`'s near buckets: 1 for an object in the controller's
+    /// nebula and, with the camera in a field, for one within 200; 0
+    /// otherwise; three up for a Veilborn one; the jump arm keeps 0.
+    #[test]
+    fn the_near_buckets_follow_the_field_controller() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        use neuron_client::engine::ModelPass;
+        let objects = ClientObjects::default();
+        let view = View(Vec::new());
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = Vector::new(1000.0, 1000.0, 1000.0);
+        let mut fields = crate::space_effects::FieldFrame {
+            overlay: None,
+            nebulae: vec![SpaceNebula::new(zone, 100.0, 0.0)],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure: 0,
+                radius_sq: 0.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        let (inside, outside) = (pose(0.0, 10.0, 0), pose(5000.0, 10.0, 0));
+        let far = 1e6;
+        let bare = frame(&objects, &view, ALL);
+        assert_eq!(near_pass(&bare, &inside, far, false), ModelPass::Near);
+        {
+            let f = SceneFrame {
+                fields: Some(&fields),
+                ..frame(&objects, &view, ALL)
+            };
+            assert_eq!(near_pass(&f, &inside, far, false), ModelPass::Inside);
+            assert_eq!(near_pass(&f, &inside, far, true), ModelPass::InsideVeilborn);
+            assert_eq!(near_pass(&f, &outside, far, false), ModelPass::Near);
+            assert_eq!(near_pass(&f, &outside, far, true), ModelPass::NearVeilborn);
+            assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
+        }
+        fields.fields.enclosure = 1;
+        let mut f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        assert_eq!(near_pass(&f, &outside, 100.0, false), ModelPass::Inside);
+        assert_eq!(near_pass(&f, &outside, far, false), ModelPass::Near);
+        f.jump_tunnel = true;
+        assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
+    }
+
     /// `SpaceObjDrawPass`'s far plane: the draw range plus 1000, or fully
     /// inside a field the controller's `FogFarClamp` when that is smaller
     /// (the far plane the LOD picks classify against).
@@ -2110,6 +2215,7 @@ mod tests {
         let mut nebula = SpaceNebula::new(game_sim::data::zone::Zone::new(0), 100.0, 0.0);
         nebula.fog_far = 3000.0;
         let mut fields = crate::space_effects::FieldFrame {
+            overlay: None,
             nebulae: vec![nebula],
             fields: SpaceFields {
                 controller: Some(0),
@@ -2416,6 +2522,7 @@ mod tests {
         let (fields, _) = select_field_controllers(&nebulae, options, [0.0; 3], 20_000.0);
         assert_eq!(fields.enclosure, 2, "the camera is in the core");
         let field_frame = crate::space_effects::FieldFrame {
+            overlay: None,
             queue: Vec::new(),
             nebulae,
             fields,
@@ -3295,6 +3402,7 @@ mod tests {
         n.fog_amount = 0.5;
         n.sun_burnthrough = [0.5, 1.75];
         let mut frame = crate::space_effects::FieldFrame {
+            overlay: None,
             queue: Vec::new(),
             nebulae: vec![n],
             fields: SpaceFields::default(),
