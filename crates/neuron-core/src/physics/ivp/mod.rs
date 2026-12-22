@@ -85,6 +85,14 @@ impl PsiClock {
     /// then run the queued PSI with that length through `psi` and stop at
     /// the next one. The clock's `current_time` ends at the next PSI.
     pub fn simulate_dtime(&mut self, delta_time: f32, psi: impl FnOnce(&mut PsiClock)) {
+        self.begin_dtime(delta_time);
+        psi(self);
+        self.end_dtime();
+    }
+
+    /// The part of [`PsiClock::simulate_dtime`] before the PSI: the
+    /// clamped length and the PSI's times.
+    pub fn begin_dtime(&mut self, delta_time: f32) {
         let dt = if !(delta_time >= 0.005) {
             0.005
         } else if delta_time > 0.1 {
@@ -102,7 +110,11 @@ impl PsiClock {
             e(self.delta_time) + e(self.time_of_last_psi.offset),
         );
         self.base = self.time_of_last_psi;
-        psi(self);
+    }
+
+    /// The part of [`PsiClock::simulate_dtime`] after the PSI: the clock
+    /// goes to the next one.
+    pub fn end_dtime(&mut self) {
         self.psi_key = r(((e(self.next_psi_time.base) - e(self.base.base))
             + e(self.next_psi_time.offset))
             - e(self.base.offset));
