@@ -221,6 +221,23 @@ impl DynamicAsteroidManager {
         }
     }
 
+    /// `CliAsteroidApplyDetail`'s part for a dynamic manager, when the
+    /// `Asteroids` option is applied after the load: the slots' rocks
+    /// released (`CliDynamicAsteroidReleaseSlots`; without a world, as in
+    /// multiplayer, the slots are dropped), the detail scale taken from
+    /// `detail`, and a new array of empty slots at its count.
+    pub fn apply_detail(&mut self, detail: f32, world: Option<&mut World>) {
+        match world {
+            Some(world) => self.release(world),
+            None => self.slots = None,
+        }
+        // `(1 - d) * 0.5 + d`, the `1 - d` stored as a float first, which
+        // the load does not.
+        let d = f64::from(detail);
+        self.detail_scale = r(f64::from(r(1.0 - d)) * 0.5 + d);
+        self.slots = Some(vec![None; self.slot_count()]);
+    }
+
     /// `ftol(CountIni * DetailScale + 0.5)`.
     #[must_use]
     pub fn slot_count(&self) -> usize {
