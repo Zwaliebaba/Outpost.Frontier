@@ -624,3 +624,74 @@ fn gate_tunnel_records_equal_the_cpp_client() {
     assert_eq!(first.len(), port.len(), "the tunnel counts differ");
     println!("layout.jsonl: {} gatetunnel records equal", port.len());
 }
+
+/// What the shipped nebulae leave out of the reference's draw (D1724): no
+/// file has a `[Lightning]` section, so `LightningDraw` never draws a bolt;
+/// every cloud puff's texture has alpha, so the puffs' blend for a shape
+/// without it, which leaves the last draw's destination factor, is never
+/// set; and clouds that flash give their `lightning_gap` and
+/// `lightning_color`, and all give their `puff_color`, which the reference
+/// would otherwise read unset.
+#[test]
+fn the_nebulae_name_what_the_reference_would_read_unset() {
+    use neuron_client::engine::{Engine, EngineConfig};
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::window::DisplayMode;
+    let root = data_dir();
+    let systems = system_files(&root);
+    if systems.is_empty() {
+        println!("notice: outdir/ has no system files; nothing was read");
+        return;
+    }
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let mut config = EngineConfig::new(&root, mode);
+    config.engine_ini = std::fs::read(base.join("NeuronComponents.ini")).ok();
+    config.client_ini = std::fs::read(base.join("OutpostFrontier.ini")).ok();
+    config.audio_device = false;
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(config, RecordingBackend::default()).expect("the engine");
+    let source = Host::new(root);
+    let mut puffs = 0;
+    let mut misses = Vec::new();
+    for rel in &systems {
+        let system = StarSystemFile::load(&source, rel).expect("the system file");
+        for z in &system.nebulae {
+            let n = NebulaFile::load(&source, &z.file);
+            let mut miss = |what: &str| {
+                misses.push(format!("{}: {what}", String::from_utf8_lossy(&z.file)));
+            };
+            if n.lightning.is_some() {
+                miss("[Lightning]");
+            }
+            for panel in &n.texture_panels {
+                assert!(engine.load_nebula_shapes(panel), "a panel file");
+            }
+            for c in &n.clouds {
+                if c.puff_colors.is_empty() {
+                    miss("no puff_color");
+                }
+                if c.lightning_duration > 0.0
+                    && (c.lightning_gap.is_none() || c.lightning_color.is_none())
+                {
+                    miss("a flash without its gap or colour");
+                }
+                for name in &c.puff_shapes {
+                    puffs += 1;
+                    let shape = engine.nebula_shape(name).expect("a puff shape");
+                    assert_ne!(shape.texture, 0, "its texture");
+                    if !shape.has_alpha {
+                        miss(&String::from_utf8_lossy(name));
+                    }
+                }
+            }
+            engine.clear_nebula_shapes();
+        }
+    }
+    println!("{puffs} puff shapes; misses: {misses:?}");
+    assert!(puffs > 0 && misses.is_empty(), "{misses:?}");
+}

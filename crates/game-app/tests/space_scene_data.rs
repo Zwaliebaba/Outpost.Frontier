@@ -11,6 +11,8 @@
 //!   frame through a space camera draws the two layers and every model the
 //!   scene shows. Its `[LightSource]` lights load with their curves from
 //!   `igraph.ini`, and the cruiser is lit by one.
+//! - `every_database_of_the_characters_animations_shares_the_scripts`
+//!   (P6.6): the bases' and the comm's, also of a second game.
 //! - `the_cockpit_is_drawn_behind_what_follows_it` (D2046): the first
 //!   person's cockpit mesh of the civilian ships.
 //!
@@ -169,6 +171,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         pieces: &[],
         pilots: Some(&cli),
         jump_tunnel: false,
+        tunnel_lighting: Default::default(),
         frustum: None,
     };
     scene.update(&mut engine, &frame);
@@ -407,6 +410,35 @@ fn innards_debris_takes_its_simples_model() {
     );
 }
 
+/// P6.6: the characters' animations are held once however many databases
+/// load them: the bases' and the comm's, whose database is new with every
+/// connection, so a second game loaded in one run adds no copy either.
+#[test]
+fn every_database_of_the_characters_animations_shares_the_scripts() {
+    use game_app::base::character_info::CharacterInfoDb;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; no animation was loaded");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let files = &data.costumes.animation_names;
+    assert!(!files.is_empty(), "bodyparts.ini names the animation files");
+    let mut engine = engine(&root);
+    let mut bases = CharacterInfoDb::default();
+    bases.load(files, &mut engine);
+    assert_ne!(bases, CharacterInfoDb::default());
+    // The first connection's comm, then the second's.
+    for game in 1..=2 {
+        let mut comm = CharacterInfoDb::default();
+        comm.load(files, &mut engine);
+        assert!(comm.is_loaded());
+        // Every animation by name, in the script the bases' database has.
+        assert!(comm == bases, "game {game} loaded scripts of its own");
+    }
+}
+
 /// `FirstPersonCameraSceneDraw` (D2046): with the `cockpit` option on, the
 /// civilian ships' cockpit is drawn after the scene, over a cleared depth
 /// buffer, in the depth range 0.75 to 1; the interface then has the whole
@@ -468,6 +500,7 @@ fn the_cockpit_is_drawn_behind_what_follows_it() {
         pieces: &[],
         pilots: None,
         jump_tunnel: false,
+        tunnel_lighting: Default::default(),
         frustum: None,
     };
     let mut camera = Camera::new(Surface::default());

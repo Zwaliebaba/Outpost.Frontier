@@ -227,6 +227,7 @@ mod tests {
             pieces: &[],
             pilots: None,
             jump_tunnel: false,
+            tunnel_lighting: Default::default(),
             frustum: None,
         };
         mesh.draw(models, &mut SceneLights::default(), &frame, inputs)
