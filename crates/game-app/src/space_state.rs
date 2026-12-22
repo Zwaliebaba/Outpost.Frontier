@@ -1019,6 +1019,50 @@ pub struct FogClearNote {
     pub clear: [u8; 3],
 }
 
+/// The `Nebula` and `Asteroids` options' applies while in space
+/// (`NebulaApplyGlobalDetail`, `CliAsteroidApplyGlobalDetail`), for each
+/// whose applied value moved, in the options' order: the active camera's
+/// cut raised, then every nebula's clouds and exterior, or every field's
+/// billboards, exclusion cut-off and dynamic asteroids, made again at the
+/// new detail from the client's shared `rand`.
+pub fn apply_field_details<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: Option<&mut World>,
+    fields: &mut crate::environment::entry::EntryFields,
+    asteroids: Option<f32>,
+    nebula: Option<f32>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let moved =
+        |new: Option<f32>, old: f32| new.filter(|v| *v >= 0.0 && v.to_bits() != old.to_bits());
+    let nebula = moved(nebula, fields.nebula_detail);
+    let asteroids = moved(asteroids, fields.asteroid_detail);
+    if nebula.is_none() && asteroids.is_none() {
+        return;
+    }
+    if let Some(camera) = app.cameras.active_camera_mut() {
+        camera.cut = true;
+    }
+    let rand = &mut link.receiver.objects.rand;
+    if let Some(detail) = nebula {
+        fields.nebula_detail = detail;
+        if let Some(nebulae) = app.nebulae.as_mut() {
+            for n in nebulae {
+                n.apply_detail(detail, rand);
+            }
+        } else if let Some(world) = world.as_deref() {
+            // Before the space state's first frame takes them.
+            fields.apply_nebula_detail(detail, &world.data().universe, rand);
+            app.entry_exteriors = entry_exteriors(fields);
+        }
+    }
+    if let Some(detail) = asteroids {
+        fields.apply_asteroid_detail(detail, world, rand);
+    }
+}
+
 /// The exteriors of the nebulae the system entry made (D1724): by zone,
 /// each nebula's placed bolt anchors, `[Exterior]` and base alpha, with its
 /// shape files and its clouds; the space state attaches them to its
