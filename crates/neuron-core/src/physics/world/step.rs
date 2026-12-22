@@ -308,7 +308,7 @@ impl PhysicsWorld {
 
     fn collidable(&self, h: BodyHandle) -> Option<&Body> {
         let body = self.bodies.get(h.0)?;
-        if !body.collisions_enabled || body.geometry.ledges.is_empty() {
+        if !body.collisions_enabled || body.contacts_stopped || body.geometry.ledges.is_empty() {
             return None;
         }
         Some(body)
@@ -1040,7 +1040,9 @@ impl PhysicsWorld {
     /// `Common/common_physicalsystem.cpp:444-445`, `:720-721`), through
     /// `check_ray_against_ov_node` to `check_ray_against_object`;
     /// `FindRayIntersect` calls `check_ray_against_object` on its one object
-    /// (`common_physys_query.cpp:694-695`). `check_ray_against_object` sends
+    /// (`common_physys_query.cpp:694-695`), whether it has an OV element or
+    /// not, while the walk over every object finds none without one: a
+    /// body whose collisions are off ([`PhysicsWorld::in_queries`]). `check_ray_against_object` sends
     /// a polygon object's ledges through `PhySurfaceManager::
     /// insert_all_ledges_hitting_ray` (`common_physys_build.cpp:169-185`,
     /// detached parts masked) to the ledge test, and a ball to the ball test.
@@ -1084,6 +1086,9 @@ impl PhysicsWorld {
             let Some(body) = self.bodies.get(h.0) else {
                 continue;
             };
+            if only.is_none() && !body.collisions_enabled {
+                continue;
+            }
             let passes_ov = only.is_some()
                 || self.cores.get(body.core).is_none_or(|slot| {
                     let core = &slot.core;
@@ -1242,7 +1247,9 @@ impl PhysicsWorld {
     }
 
     /// `PhySys::FindSphereCollisions`: the bodies a sphere touches, in
-    /// body order, at most `max_objects`.
+    /// body order, at most `max_objects`. A body whose collisions are off
+    /// is not found ([`PhysicsWorld::in_queries`]): the query walks the OV
+    /// tree (`IVP_Sphere_Object_Query::collect_objects`).
     #[must_use]
     pub fn find_sphere_collisions(
         &self,
@@ -1260,6 +1267,9 @@ impl PhysicsWorld {
             let Some(body) = self.bodies.get(h.0) else {
                 continue;
             };
+            if !body.collisions_enabled {
+                continue;
+            }
             let Some((q, pos)) = self.object_pose_at(h, self.clock.current_time) else {
                 continue;
             };

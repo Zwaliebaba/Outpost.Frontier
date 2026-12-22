@@ -962,8 +962,9 @@ impl World {
     }
 
     /// Marks an object dead; it stays readable until the end of the tick
-    /// (decision record 0001, point 5). The physics body leaves the
-    /// collision checks at once.
+    /// (decision record 0001, point 5). The physics body gives no contacts
+    /// from then on; the ray and sphere queries find it until it is freed,
+    /// as in the reference.
     pub fn destroy(&mut self, h: ObjHandle, killer: u32) {
         self.destroy_hooked(h, 0, killer, &mut NoServerHooks);
     }
@@ -998,7 +999,7 @@ impl World {
         let body = obj.physical.body;
         let system = obj.physical.system;
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
-            world.set_collision_state(body, false);
+            world.stop_contacts(body);
         }
         self.events.push(WorldEvent::Destroyed { id, killer });
     }
@@ -1015,7 +1016,7 @@ impl World {
         obj.dead = true;
         let (body, system) = (obj.physical.body, obj.physical.system);
         if let (Some(body), Some(world)) = (body, self.physics.world_mut(system)) {
-            world.set_collision_state(body, false);
+            world.stop_contacts(body);
         }
     }
 

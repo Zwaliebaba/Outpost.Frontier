@@ -202,6 +202,9 @@ struct Body {
     q_core_f_object: Option<IvpQuat>,
     shift_core_f_object: [f32; 3],
     collisions_enabled: bool,
+    /// The body gives no contacts though its collisions are on
+    /// ([`PhysicsWorld::stop_contacts`]).
+    contacts_stopped: bool,
     name: [u8; 8],
     detached_parts: std::collections::BTreeSet<u32>,
     single_contact: bool,
@@ -776,6 +779,7 @@ impl PhysicsWorld {
             q_core_f_object: None,
             shift_core_f_object: neg(center),
             collisions_enabled: parms.enable_collisions,
+            contacts_stopped: false,
             name: short_name(&parms.name),
             detached_parts: Default::default(),
             single_contact: false,
@@ -998,17 +1002,56 @@ impl PhysicsWorld {
 
     // ---- collision state and groups ------------------------------------
 
-    /// `PhySys::GetCollisionState`.
+    /// `PhySys::GetCollisionState`; false too for a body whose contacts
+    /// are stopped ([`PhysicsWorld::stop_contacts`]).
     #[must_use]
     pub fn collision_state(&self, h: BodyHandle) -> bool {
-        self.body(h).is_some_and(|b| b.collisions_enabled)
+        self.body(h)
+            .is_some_and(|b| b.collisions_enabled && !b.contacts_stopped)
     }
 
-    /// `PhySys::SetCollisionState`.
+    /// `PhySys::SetCollisionState`. Off
+    /// (`IVP_Real_Object::enable_collision_detection`,
+    /// `ivp_real_object.cpp:945-957`) deletes the object's OV element, so
+    /// the body has no contacts and the queries over all bodies, which walk
+    /// the OV tree, do not find it ([`PhysicsWorld::in_queries`]). On also
+    /// ends [`PhysicsWorld::stop_contacts`].
     pub fn set_collision_state(&mut self, h: BodyHandle, enable: bool) {
         if let Some(body) = self.bodies.get_mut(h.0) {
             body.collisions_enabled = enable;
+            if enable {
+                body.contacts_stopped = false;
+            }
         }
+    }
+
+    /// The body gives no more contacts, but the queries still find it: the
+    /// port's state of a destroyed object (decision O64), whose collisions
+    /// the reference leaves on until it is freed.
+    pub fn stop_contacts(&mut self, h: BodyHandle) {
+        if let Some(body) = self.bodies.get_mut(h.0) {
+            body.contacts_stopped = true;
+        }
+    }
+
+    /// The collision state of `from`, for a body split off it.
+    pub fn copy_collision_state(&mut self, from: BodyHandle, to: BodyHandle) {
+        let state = self.body(from).map_or((false, false), |b| {
+            (b.collisions_enabled, b.contacts_stopped)
+        });
+        if let Some(body) = self.bodies.get_mut(to.0) {
+            (body.collisions_enabled, body.contacts_stopped) = state;
+        }
+    }
+
+    /// Whether the queries over all bodies find `h`
+    /// ([`PhysicsWorld::find_sphere_collisions`],
+    /// [`PhysicsWorld::find_ray_collisions`],
+    /// [`PhysicsWorld::generate_beam_collision`]): it has an OV element,
+    /// which it loses with its collisions.
+    #[must_use]
+    pub fn in_queries(&self, h: BodyHandle) -> bool {
+        self.body(h).is_some_and(|b| b.collisions_enabled)
     }
 
     /// `PhySys::GetCollisionGroup`: the short name.
@@ -1498,6 +1541,7 @@ impl PhysicsWorld {
         let geometry = body.geometry.clone();
         let user_key = body.user_key;
         let collisions_enabled = body.collisions_enabled;
+        let contacts_stopped = body.contacts_stopped;
         let name = if parms.name.is_empty() {
             body.name.to_vec()
         } else {
@@ -1531,6 +1575,7 @@ impl PhysicsWorld {
         // slot with a new generation; callers take the returned handle.
         if let Some(body) = self.bodies.get_mut(new.0) {
             body.detached_parts = detached;
+            body.contacts_stopped = contacts_stopped;
         }
         if let Some(core) = self.core_of_mut(new) {
             core.add_speed_change(surface_speed);
