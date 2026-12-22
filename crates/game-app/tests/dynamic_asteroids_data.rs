@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use game_app::environment::asteroid_field::DynamicAsteroids;
-use game_app::environment::dynamic_asteroids::{DynamicAsteroidManager, DynamicFrame};
+use game_app::environment::dynamic_asteroids::{DynamicAsteroidManager, DynamicFrame, RockPose};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::World;
 use game_sim::object::world::{Assets, WorldConfig};
@@ -140,8 +140,17 @@ fn the_rocks_are_placed_and_recycled_from_the_shared_rand() {
     let alpha = m.slots.as_ref().unwrap()[0].unwrap().alpha;
     assert!(alpha > 0.0 && alpha < 1.0, "in the fade band: {alpha}");
 
-    // The camera moved off: every rock recycled, the same objects.
+    // The camera moved off: every rock recycled, the same objects. Each
+    // comes with where it was, where its old effect stays (PT102).
     let handles: Vec<_> = slots.iter().map(|r| r.unwrap().handle).collect();
+    let poses = |world: &World| -> Vec<RockPose> {
+        handles.iter().map(|&h| RockPose::of(world, h)).collect()
+    };
+    let before = poses(&world);
+    assert_eq!(
+        before[0].frame.translation,
+        world.get(handles[0]).unwrap().engine.position
+    );
     let n = draws(|| {
         m.update(
             true,
@@ -159,6 +168,9 @@ fn the_rocks_are_placed_and_recycled_from_the_shared_rand() {
         .map(|r| r.unwrap().handle)
         .collect();
     assert_eq!(again, handles);
+    assert_eq!(m.placed, before);
+    assert!(m.released.is_empty());
+    let before = poses(&world);
 
     // Spawning blocked (a trade lane) with the rocks out of range: released.
     m.update(
@@ -168,6 +180,7 @@ fn the_rocks_are_placed_and_recycled_from_the_shared_rand() {
         &mut rand,
     );
     assert!(m.slots.as_ref().unwrap().iter().all(Option::is_none));
+    assert_eq!(std::mem::take(&mut m.released), before);
 
     // Spawning again, then the option off: the slots are freed.
     m.update(true, &frame([0.0, 0.0, 0.0], false), &mut world, &mut rand);

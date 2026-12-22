@@ -11,10 +11,11 @@ use std::rc::Rc;
 use game_app::boot_interface;
 use game_app::chat::control::ChatControl;
 use game_app::chat::state::{Chat, ChatHandle, GROUP, SYSTEM};
-use game_app::chat::{text_input, window};
+use game_app::chat::{group, group_control, text_input, window};
 use game_app::hud_events::{EventServices, HudEvents, USER_CHAT, dispatch};
 use game_app::neuronet::main_button::BarGates;
 use game_app::neuronet::{self, PanelInputs, SharedPanelMaker, main_button};
+use game_sim::protocol::CommonMessage;
 use game_sim::protocol::rdl::{RdlRecord, read_records, write_records};
 use neuron_client::engine::{Engine, EngineConfig};
 use neuron_client::render::ff::device::RecordingBackend;
@@ -26,7 +27,7 @@ use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::montage;
 use neuron_client::ui::services::UiServices;
 use neuron_client::ui::shape::FixedTextures;
-use neuron_client::ui::tree::{ChildMessage, NodeId, QuadHost, Ui, VISIBLE};
+use neuron_client::ui::tree::{ACTIVE, ChildMessage, NodeId, Property, QuadHost, Ui, VISIBLE};
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::vfs::Host;
@@ -122,6 +123,8 @@ fn engine() -> Option<Engine<RecordingBackend>> {
 
 /// The bar's chat command (`USER_CHAT_WINDOW`).
 const USER_CHAT_WINDOW: u32 = 0x68;
+/// The bar's group command.
+const USER_GROUP_WINDOW: u32 = 0x69;
 /// More frames than the bar's slide and scale take.
 const PANEL_FRAMES: u32 = 120;
 
@@ -183,6 +186,7 @@ impl Client {
         boot_interface::register(&mut ui.factory);
         neuronet::register(&mut ui.factory);
         boot_interface::create(ui);
+        group_control::bind(ui, &chat);
         let mut bar = None;
         main_button::system_init(ui, &mut bar, true, false);
         ui.cursor_drawn = true;
@@ -248,11 +252,11 @@ impl Client {
         }
     }
 
-    /// The bar's chat command, and the frames the panel's way takes.
-    fn toggle_panel(&mut self) {
+    /// One of the bar's commands, and the frames the panel's way takes.
+    fn toggle_panel(&mut self, command: u32) {
         let events = Rc::clone(&self.events);
         events.borrow_mut().record.down = true;
-        assert!(dispatch(self.ui(), &events, USER_CHAT_WINDOW, 1));
+        assert!(dispatch(self.ui(), &events, command, 1));
         for _ in 0..PANEL_FRAMES {
             self.frame();
         }
@@ -333,8 +337,11 @@ fn a_typed_line_goes_to_its_target_and_closes() {
     client.type_text("hi");
     client.key(0x0D);
     assert!(!client.shown(text_input::NAME));
-    let sent = client.chat.borrow_mut().outbox.pop().expect("a message");
-    assert_eq!(sent.target, SYSTEM);
+    let sent = client.chat.borrow_mut().outbox.pop();
+    let Some(CommonMessage::ChatMsg(sent)) = sent else {
+        panic!("no message");
+    };
+    assert_eq!(sent.target_id, SYSTEM);
     assert_eq!(
         read_records(&sent.data).0,
         [RdlRecord::Style(0xD801), RdlRecord::Text(units("hi"))]
@@ -362,7 +369,7 @@ fn the_panel_lists_the_players_and_a_row_sets_the_target() {
     };
     client.chat.borrow_mut().create_window();
     client.chat.borrow_mut().show_window(true);
-    client.toggle_panel();
+    client.toggle_panel(USER_CHAT_WINDOW);
     assert!(client.shown(b"ChatControl"));
     // The message window makes way for the panel.
     assert!(!client.shown(window::CLASS));
@@ -410,12 +417,80 @@ fn the_panel_lists_the_players_and_a_row_sets_the_target() {
     assert!(live(&mut client, 0), "the group's channel ({GROUP:#x})");
     assert_eq!(client.names(), ["Me", "Ada", ""]);
     // Closed, the panel is kept and the message window comes back.
-    client.toggle_panel();
+    client.toggle_panel(USER_CHAT_WINDOW);
     assert!(!client.shown(b"ChatControl"));
     assert!(client.shown(window::CLASS));
     let ui = client.ui();
     assert!(ui.widget::<ChatControl>(panel).is_some());
-    client.toggle_panel();
+    client.toggle_panel(USER_CHAT_WINDOW);
     assert_eq!(client.list(b"ChatControl"), panel);
     assert!(client.shown(b"ChatControl"));
+}
+
+#[test]
+fn an_invitation_lights_the_bar_and_is_answered_in_the_group_window() {
+    let Some(mut client) = Client::new() else {
+        return;
+    };
+    let display = |c: &mut Client| {
+        let id = c.list(b"RequestDisplay");
+        text_of(&c.ui().widget::<RichTextWin>(id).unwrap().content)
+    };
+    let mesh = |c: &mut Client| {
+        let button = c.list(b"NNGroupButton");
+        let path = c.ui().win_control(button).unwrap().mesh_path.clone();
+        String::from_utf8(path).unwrap()
+    };
+    let active = |c: &mut Client, name: &[u8]| {
+        let id = c.list(name);
+        c.ui().node(id).unwrap().flags & ACTIVE != 0
+    };
+    client.frame();
+    let none = display(&mut client);
+    assert!(mesh(&mut client).ends_with("NN_request.3db"));
+    assert!(!active(&mut client, b"BtnAccept") && !active(&mut client, b"BtnLeave"));
+    let wire = |opcode: u32, player: u32| [opcode.to_le_bytes(), player.to_le_bytes()].concat();
+    client.chat.borrow_mut().group_message(&wire(4, 5));
+    client.chat.borrow_mut().group_message(&wire(4, 6));
+    client.frame();
+    assert!(display(&mut client).ends_with("\nAda"));
+    assert!(mesh(&mut client).ends_with("NN_grouprequest.3db"));
+    // The window keeps the oldest one while it is open.
+    client.toggle_panel(USER_GROUP_WINDOW);
+    assert!(client.shown(group_control::CLASS));
+    client.chat.borrow_mut().now_ms = 60_000;
+    client.frame();
+    let click = |c: &mut Client, name: &[u8]| {
+        let window = c.list(group_control::CLASS);
+        let from = c.list(name);
+        let property = Property::FromChild {
+            msg: 0x26,
+            from,
+            value: 0,
+        };
+        c.ui().property(window, property);
+    };
+    click(&mut client, b"BtnDecline");
+    assert!(display(&mut client).ends_with("\nBen"));
+    assert!(client.chat.borrow().outbox.is_empty());
+    click(&mut client, b"BtnAccept");
+    assert_eq!(
+        client.chat.borrow_mut().outbox.pop(),
+        Some(group::message(group::command::JOIN, 6))
+    );
+    assert_eq!(display(&mut client), none);
+    // The last answer closes the panel; the button is plain again.
+    for _ in 0..PANEL_FRAMES {
+        client.frame();
+    }
+    assert!(!client.shown(group_control::CLASS));
+    assert!(mesh(&mut client).ends_with("NN_request.3db"));
+    client.chat.borrow_mut().group_message(&wire(5, 6));
+    client.frame();
+    assert!(active(&mut client, b"BtnLeave"));
+    click(&mut client, b"BtnLeave");
+    assert_eq!(
+        client.chat.borrow_mut().outbox.pop(),
+        Some(group::message(group::command::LEAVE, 2))
+    );
 }
