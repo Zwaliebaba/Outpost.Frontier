@@ -234,7 +234,12 @@ pub fn tick_jettison(cx: &mut Cx<'_>, h: ObjHandle, dt: f32) {
         .get(&desc.arch_id)
         .cloned();
     if let Some(contents) = contents {
-        let appearance = loot_appearance(cx, &contents);
+        let appearance = cx
+            .world
+            .data()
+            .archetypes
+            .loot_appearance(&contents)
+            .clone();
         let contents_hit_pts = r(e(desc.health) * e(contents.root.hit_pts));
         let hit_pts = if appearance.root.nickname == contents.root.nickname {
             contents_hit_pts
@@ -287,22 +292,6 @@ pub fn tick_jettison(cx: &mut Cx<'_>, h: ObjHandle, dt: f32) {
         }
     }
     j.timer = game_sim::object::ship::JETTISON_CLEARANCE_TIME;
-}
-
-/// `get_loot_appearance`: a commodity's loot appearance, else the item
-/// itself (also when the appearance is not an equipment archetype).
-fn loot_appearance(
-    cx: &Cx<'_>,
-    contents: &game_sim::data::archetype::equipment::Equipment,
-) -> game_sim::data::archetype::equipment::Equipment {
-    match &contents.kind {
-        game_sim::data::archetype::equipment::EquipmentKind::Commodity {
-            loot_appearance, ..
-        } => loot_appearance
-            .and_then(|id| cx.world.data().archetypes.equipment.get(&id).cloned())
-            .unwrap_or_else(|| contents.clone()),
-        _ => contents.clone(),
-    }
 }
 
 /// `Ship::compute_jettison_launch`: with both bay hardpoints of the ship's

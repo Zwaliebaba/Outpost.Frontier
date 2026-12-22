@@ -164,14 +164,7 @@ impl World {
         if !(per_container < remaining) {
             return Vec::new();
         }
-        let appearance = match &contents.kind {
-            crate::data::archetype::equipment::EquipmentKind::Commodity {
-                loot_appearance, ..
-            } => loot_appearance
-                .and_then(|id| self.data.archetypes.equipment.get(&id).cloned())
-                .unwrap_or_else(|| contents.clone()),
-            _ => contents.clone(),
-        };
+        let appearance = self.data.archetypes.loot_appearance(&contents).clone();
         let mut out = Vec::new();
         let mut index = 0;
         while remaining != 0 && index <= 4 {
@@ -341,15 +334,7 @@ impl World {
         };
         let (orientation, mut position, owner) =
             (o.engine.orientation, o.engine.position, o.simple.id);
-        // `get_loot_appearance`: a commodity's appearance, else the item.
-        let appearance = match &arch.kind {
-            crate::data::archetype::equipment::EquipmentKind::Commodity {
-                loot_appearance, ..
-            } => loot_appearance
-                .and_then(|id| self.data.archetypes.equipment.get(&id).cloned())
-                .unwrap_or_else(|| arch.clone()),
-            _ => arch.clone(),
-        };
+        let appearance = self.data.archetypes.loot_appearance(&arch).clone();
         if desc.hardpoint != self.strings.cargo_bay() {
             match self.mounted_center(h, desc.id) {
                 Some(center) => position = center,
