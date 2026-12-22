@@ -233,8 +233,9 @@ fn the_tractor_and_forward_fire_wait_for_the_client() {
     let t = ui.widget::<HudTarget>(id).unwrap();
     assert!(t.pending_tractor && t.pending_fire_forward);
     assert_eq!(t.mode, 0);
-    // The group invite and the trade request are multiplayer's (D2002).
-    assert!(!on_event(&mut ui, id, 0xc9, IN_FLIGHT));
+    // The trade request is the trade's between players (D2002).
+    assert!(on_event(&mut ui, id, 0xc9, IN_FLIGHT));
+    assert!(ui.widget::<HudTarget>(id).unwrap().pending_invite);
     assert!(!on_event(&mut ui, id, 0xca, IN_FLIGHT));
 }
 

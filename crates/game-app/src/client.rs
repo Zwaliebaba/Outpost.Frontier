@@ -791,6 +791,9 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         let chat = Rc::new(RefCell::new(crate::chat::state::Chat::new(
             text_catalogs.as_deref(),
         )));
+        if let Some(ui) = interface.ui() {
+            crate::chat::group_control::bind(ui, &chat);
+        }
         // Its command handler (`FChatCommandHandler`).
         events.borrow_mut().chat = Rc::clone(&chat);
         if let Some(ui) = interface.ui() {
@@ -982,13 +985,7 @@ impl<C: Clock> ClientCore<'_, C> {
             return;
         };
         for message in messages {
-            link.send(ToServer::Common(
-                game_sim::protocol::CommonMessage::ChatMsg(game_sim::protocol::common::ChatMsg {
-                    data: message.data,
-                    target_id: message.target,
-                    field_04: 0,
-                }),
-            ));
+            link.send(ToServer::Common(message));
         }
     }
 
@@ -5146,6 +5143,19 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         ) else {
             return;
         };
+        // The group left (`HandleInviteMessage`'s 7): a ship in formation
+        // takes the free flight's maneuver.
+        if std::mem::take(&mut core.chat.borrow_mut().left_group) {
+            let player = link.receiver.player.character_id;
+            let world = session.world();
+            let formation = world
+                .find(player)
+                .and_then(|ship| world.behavior_manager(ship))
+                .is_some_and(|m| m.state.behavior == 10);
+            if formation {
+                crate::hud::maneuvers::request(ui, 0x13);
+            }
+        }
         let ship = link
             .receiver
             .objects

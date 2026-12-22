@@ -1391,8 +1391,7 @@ impl ClientReceiver {
     }
 
     /// `IChatClient::SendCommonChatMsg`: `ChatDispatchIncoming`, a text for
-    /// the message windows. The group's own messages are the group window's,
-    /// which does not take them yet.
+    /// the message windows, or a message about the player's group.
     fn chat_message(&mut self, m: &game_sim::protocol::common::ChatMsg) {
         self.call(0, "IChatClient::SendCommonChatMsg", |a| {
             a.uint("TargetId", 1)
@@ -1401,10 +1400,10 @@ impl ClientReceiver {
                 .bytes("Data", &m.data);
         });
         if m.field_04 == crate::chat::state::GROUP_CONTROL {
-            self.unported_effect("IChatClient::SendCommonChatMsg");
-            return;
+            self.chat.borrow_mut().group_message(&m.data);
+        } else {
+            self.chat.borrow_mut().receive(&m.data);
         }
-        self.chat.borrow_mut().receive(&m.data);
     }
 
     /// `MISCOBJUPDATE`'s slots in the receiver's order
