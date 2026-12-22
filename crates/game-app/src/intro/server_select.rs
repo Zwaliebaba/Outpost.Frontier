@@ -192,11 +192,21 @@ impl ServerRow {
 }
 
 /// `ConnectToServer(Server)` up to `G_LoginMgr`'s part.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConnectRequest {
     pub server: EntryId,
     /// `CLoginMgr +0x130`; empty for a server without one.
     pub password: String,
+}
+
+/// The password never reaches a log.
+impl std::fmt::Debug for ConnectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectRequest")
+            .field("server", &self.server)
+            .field("password", &(!self.password.is_empty()))
+            .finish()
+    }
 }
 
 /// How the table shows the list.
