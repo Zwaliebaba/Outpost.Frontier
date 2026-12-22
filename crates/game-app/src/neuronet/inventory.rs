@@ -159,6 +159,11 @@ pub struct EquipChange {
     /// `NnVoiceEnqueue(id, 0)`.
     pub voice: Option<u32>,
     pub weapon_group: Option<GroupChange>,
+    /// The ids of the window's list in its order (`Ship.Loadout`), which
+    /// the Gf ship takes for a model built again
+    /// (`GfShip->SetEquipment(&Ship.Loadout)`, `RebuildModel()`); empty for
+    /// no rebuild of the window's own.
+    pub gf_ship: Vec<u16>,
 }
 
 /// An item's new place.
@@ -2617,11 +2622,12 @@ impl NnInventory {
     /// changed since the view's hull last showed them (`+0x90c`, checked
     /// with the loadout's change and a ship): the window's ship archetype
     /// loaded again with the player's ship's damage (`LoadEquipment(null)`,
-    /// `SetInstance(-1)`, `LoadShip(ship, true, true)`).
-    fn reload_damaged_hull(&mut self, ui: &mut Ui) {
+    /// `SetInstance(-1)`, `LoadShip(ship, true, true)`). Whether they had
+    /// changed.
+    fn reload_damaged_hull(&mut self, ui: &mut Ui) -> bool {
         let revision = self.input.ship_damage_key.1;
         if self.input.ship_arch_id == 0 || self.field_90c == Some(revision) {
-            return;
+            return false;
         }
         self.field_90c = Some(revision);
         let ship = self.ship_arch_id;
@@ -2631,13 +2637,14 @@ impl NnInventory {
             .ship_view
             .filter(|_| ship != 0 && model.ship_arch_id == ship)
         else {
-            return;
+            return true;
         };
         ui.with_widget(id, (), |w, ui| {
             if let Some(view) = w.as_any_mut().downcast_mut::<ShipViewControl>() {
                 view.load_ship(ui, ship, &model.mesh, &model.materials, true, Some(&damage));
             }
         });
+        true
     }
 
     /// `FInventoryShipModel::LoadShip(source)`: [`Self::load_ship`] with
@@ -5901,11 +5908,20 @@ pub fn refresh_input(ui: &mut Ui, input: &InventoryInput) {
                 // in the player's own list with a ship, the list sorted
                 // from the player's (`SortFrom`).
                 let _ = with_window(ui, Some(id), |w, ui, _| {
-                    w.reload_damaged_hull(ui);
+                    let reloaded = w.reload_damaged_hull(ui);
                     w.load_equipment(ui);
                     if !w.dealer_mode && w.ship_arch_id != 0 {
                         let source = w.input.loadout.clone();
                         w.sort_from(ui, &source);
+                    }
+                    // Next to an equipment dealer a reloaded hull is the Gf
+                    // ship's too, with the window's list.
+                    if reloaded && w.dealer_trade_mode(ui) == Some(3) {
+                        let change = EquipChange {
+                            gf_ship: w.ship_loadout.iter().map(|r| r.id).collect(),
+                            ..EquipChange::default()
+                        };
+                        ui.request(crate::client::ClientRequest::EquipChange(change));
                     }
                 });
             }
@@ -7506,6 +7522,40 @@ mod tests {
             }
         });
         out
+    }
+
+    /// `RefreshItemList`: next to an equipment dealer the first new list
+    /// since the player's collision groups changed gives the Gf ship the
+    /// window's list and a model built again; the next one does not, nor
+    /// does one next to a commodity dealer.
+    #[test]
+    fn a_reloaded_hull_next_to_the_equipment_dealer_is_the_gf_ships_too() {
+        let (_, armed) = armed_window(12.0);
+        let rebuilt = |trade_mode: i32| {
+            let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+            crate::neuronet::register(&mut ui.factory);
+            let mut bar = None;
+            super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+            let button = ui
+                .find_by_name(b"NNInventoryButton")
+                .expect("the bar's inventory button");
+            let mut input = armed.input.clone();
+            let list = std::mem::take(&mut input.loadout);
+            let _ = open_dealer(&mut ui, button, trade_mode, 0, &input).expect("NN_Inventory");
+            let _ = equip_changes(&mut ui);
+            [2, 1].map(|n| {
+                input.loadout = list[..n].to_vec();
+                refresh_input(&mut ui, &input);
+                let mut orders: Vec<_> = equip_changes(&mut ui)
+                    .into_iter()
+                    .map(|c| c.gf_ship)
+                    .collect();
+                orders.iter_mut().for_each(|o| o.sort_unstable());
+                orders
+            })
+        };
+        assert_eq!(rebuilt(3), [vec![vec![1, 2]], vec![]]);
+        assert_eq!(rebuilt(1), [Vec::<Vec<u16>>::new(), vec![]]);
     }
 
     /// The weapons filter lists the two hardpoint rows first (the empty

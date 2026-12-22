@@ -28,13 +28,17 @@
 # explosion's 1770, 1830 and 1860 pass too close to the limit (0.488 to 0.496 %) and stay reported.
 # The approach's last shot and the explosion's first three are judged since run 51012148970
 # (0.000 to 0.010 %), when the client's finished objects began to go after the frame's draw.
+# The combat scene (0.004 %, D2036 removed) and the explosion's shots from 1350 to 1470 (0.001 to
+# 0.110 %) and from 1500 to 1560 (0.073 to 0.369 %) are judged since run 51071988850: the white
+# flash in its own frame, the effects drifting with the piece they began on and drawn with the
+# models' far plane.
 # The nebula's edge and its later shot are judged since run 50990913056 (0.262 % both, the sun's
 # glow at the right edge equal, D1427).
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
-combat        port-bp1   bp1   fight-hits  D2036
+combat        port-bp1   bp1   fight-hits  judged
 # The cockpit in the first-person view, at the owner's options (0.250 % at first, D2046 removed
 # 2026-12-22): two struts in the lower corners, behind the HUD's panels.
 first-person  port-fp1   fp1   first-person  judged
@@ -57,22 +61,22 @@ approach-o4   port-bp1o  bp1o  approach-1235  judged
 explosion-1265 port-bp1   bp1   explosion-1265  judged
 explosion-1295 port-bp1   bp1   explosion-1295  judged
 explosion-1325 port-bp1   bp1   explosion-1325  judged
-explosion-1350 port-bp1   bp1   fight-hits      D1438
-explosion-1380 port-bp1   bp1   explosion-1380  D1438
-explosion-1410 port-bp1   bp1   explosion-1410  D1438
-explosion-1430 port-bp1   bp1   explosion-1430  D1438
-explosion-1440 port-bp1   bp1   explosion-1440  D1438
-explosion-1450 port-bp1   bp1   explosion-1450  D1438
-explosion-1455 port-bp1   bp1   fight-explosion D1438
-explosion-1460 port-bp1   bp1   explosion-1460  D1438
-explosion-1470 port-bp1   bp1   explosion-1470  D1438
+explosion-1350 port-bp1   bp1   fight-hits      judged
+explosion-1380 port-bp1   bp1   explosion-1380  judged
+explosion-1410 port-bp1   bp1   explosion-1410  judged
+explosion-1430 port-bp1   bp1   explosion-1430  judged
+explosion-1440 port-bp1   bp1   explosion-1440  judged
+explosion-1450 port-bp1   bp1   explosion-1450  judged
+explosion-1455 port-bp1   bp1   fight-explosion judged
+explosion-1460 port-bp1   bp1   explosion-1460  judged
+explosion-1470 port-bp1   bp1   explosion-1470  judged
 explosion-1480 port-bp1   bp1   explosion-1480  D1438
 explosion-1490 port-bp1   bp1   explosion-1490  D1438
-explosion-1500 port-bp1   bp1   explosion-1500  D1438
-explosion-1515 port-bp1   bp1   fight-debris    D1438
-explosion-1530 port-bp1   bp1   explosion-1530  D1438
-explosion-1545 port-bp1   bp1   explosion-1545  D1438
-explosion-1560 port-bp1   bp1   explosion-1560  D1438
+explosion-1500 port-bp1   bp1   explosion-1500  judged
+explosion-1515 port-bp1   bp1   fight-debris    judged
+explosion-1530 port-bp1   bp1   explosion-1530  judged
+explosion-1545 port-bp1   bp1   explosion-1545  judged
+explosion-1560 port-bp1   bp1   explosion-1560  judged
 explosion-1590 port-bp1   bp1   explosion-1590  D1438
 explosion-1620 port-bp1   bp1   explosion-1620  D1438
 explosion-1650 port-bp1   bp1   explosion-1650  D1438
@@ -104,6 +108,9 @@ planet-ring-later port-rg1 rg1 nebula-edge-later  judged
 # since run 51055555925 (0.344 %), with the HUD steady (#974).
 ring-dust     port-rg2   rg2   nebula-edge        judged
 ring-dust-later port-rg2 rg2   nebula-edge-later  judged
+# A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
+rock-hit      port-ast1  ast1  rock-hit           D1724
+rock-hit-later port-ast1 ast1  rock-hit-later     D1724
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
 # the offer dialog, whose text differs (D1731).
