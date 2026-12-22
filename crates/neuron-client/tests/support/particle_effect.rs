@@ -159,6 +159,8 @@ pub fn lines() -> Vec<String> {
             z_near: 0.0,
             plane_x: [0.0; 3],
             plane_y: [0.0; 3],
+            position: neuron_core::math::Vector::ZERO,
+            flight_view: true,
         };
         let mut batch = EffectVertexBatch::default();
         for op in line.split(" ; ") {
