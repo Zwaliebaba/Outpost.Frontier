@@ -935,6 +935,11 @@ pub fn physics_update(cx: &mut Cx<'_>, dt: f32) {
         );
     }
     let _ = cx.world.take_events();
+    // Single player's client takes them: the HUD's dock order raises one
+    // between the client's update and this tick.
+    if !cx.world.config().single_player {
+        cx.world.drop_ship_reports();
+    }
 }
 
 /// `StarSystem::remove_ship`: every other player of the system hears of

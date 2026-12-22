@@ -73,6 +73,9 @@ pub enum SpaceCameraRequest {
     /// not the controller exists; then, once it does,
     /// `SwitchSpaceCameraMode("docking", null)`.
     Docking(neuron_core::math::Vector, neuron_core::math::Matrix),
+    /// `SetStaticCameraTransform(csys)`: the same for the static camera and
+    /// `"static"` (a mission's `Act_StaticCam`).
+    Static(neuron_core::math::Vector, neuron_core::math::Matrix),
 }
 
 /// What activating or deactivating the camera asks of the client, in

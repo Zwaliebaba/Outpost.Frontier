@@ -2148,6 +2148,9 @@ pub enum ClientRequest {
     NavMapRemoveWaypoint(i32),
     /// The "clear all" button: `ResetPlayerWaypointsbaseline`.
     NavMapResetWaypoints,
+    /// The abort question's "yes": `IServer::AbortMission` with the first
+    /// route's kind, then `StoryStarReset`.
+    NavMapAbortMission(u32),
     /// The best-path tool: `RequestBestPathbaseline(from, to, tag,
     /// system)`, the tail tag set and the 0x34-byte request (the spawn
     /// system, 2, `from`, the player's system, `to`, `system`) sent as
@@ -2885,6 +2888,20 @@ impl RequestParts<'_> {
                 if let Some(link) = self.link.as_mut() {
                     let _ = link.receiver.player.waypoints.reset();
                 }
+            }
+            ClientRequest::NavMapAbortMission(kind) => {
+                if let Some(link) = self.link.as_mut() {
+                    link.send(ToServer::Client(ClientMessage::AbortMission(
+                        game_sim::protocol::to_server::AbortMission { value: kind },
+                    )));
+                }
+                let mut host = ClientStoryHost {
+                    ui: Some(ui),
+                    world: None,
+                    single: !self.multiplayer,
+                    sends: Vec::new(),
+                };
+                self.story_star.reset(&mut host);
             }
             ClientRequest::NavMapRequestBestPath {
                 from,
@@ -5147,16 +5164,25 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         if let Some(run) = self.core.oracle.as_mut() {
             run.layout.extend(trace);
         }
-        let commands = std::mem::take(&mut *self.core.location_parts.sequences.psys.borrow_mut());
-        if commands.is_empty() {
-            return;
-        }
-        let effects = self.core.weapon_data().effects;
+        let sequences = &self.core.location_parts.sequences;
+        let commands = std::mem::take(&mut *sequences.psys.borrow_mut());
+        let effects = (!commands.is_empty()).then(|| self.core.weapon_data().effects);
         let runner = &mut self.core.script_psys;
+        let serials = &self.core.location_parts.sequences.psys_draws;
         let mut commands = Some(commands);
-        self.interface.with_script_psys(&mut |engine| {
-            if let Some(commands) = commands.take() {
-                runner.apply(commands, &effects, engine);
+        self.interface.with_script_psys(&mut |mut engine| {
+            if let (Some(commands), Some(effects)) = (commands.take(), &effects) {
+                runner.apply(
+                    commands,
+                    effects,
+                    match engine.as_mut() {
+                        Some(engine) => Some(&mut **engine),
+                        None => None,
+                    },
+                );
+            }
+            if let Some(engine) = engine {
+                engine.set_draws(runner.draws(serials));
             }
         });
     }
@@ -7188,7 +7214,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
                 link.receiver.objects.rand = rng;
-                let fields = &core.entry_fields;
+                let fields = &mut core.entry_fields;
                 interface.with_fx(&mut |fx| space_state::sweep_dynamic_rocks(app, fields, fx));
             }
             app.scene.record = core.oracle.is_some();

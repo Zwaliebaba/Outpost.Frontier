@@ -564,6 +564,14 @@ impl OracleScript {
         self.room_frame = self.frame;
     }
 
+    /// Whether the room pass was drawn in this frame and no space scene:
+    /// the particle draws of the frame are its records then
+    /// (`OracleParticleDraw`, D1716).
+    #[must_use]
+    pub fn room_drawn(&self) -> bool {
+        self.room_frame == self.frame && self.scene_frame != self.frame
+    }
+
     /// `OracleRoomRecord`: a record of the current room pass.
     pub fn room_record(&mut self, line: String) {
         self.room.push(line);
@@ -2115,8 +2123,12 @@ wait 1
         s.scene_begin();
         s.scene_record("{\"rec\":\"spacecam\"}".into());
         s.room_begin();
+        assert!(!s.room_drawn(), "a space scene takes the particle draws");
         s.room_record("{\"rec\":\"roomobjlight\"}".into());
         s.frame_tick(&mut h); // frame 3: the dump
+        assert!(!s.room_drawn(), "no room in this frame yet");
+        s.room_begin();
+        assert!(s.room_drawn(), "a room alone takes them");
         assert_eq!(
             s.scene_dumps(),
             [
