@@ -266,6 +266,9 @@ pub struct HudTarget {
     /// `USER_TRACTOR_BEAM` asked the ship's tractor on the ship's target
     /// (`RequestTractor`), for the client to apply (`hud::apply_commands`).
     pub pending_tractor: bool,
+    /// `USER_GROUP_INVITE` asked the owner of the ship's target invited to
+    /// the player's group, for the client to send (`hud::apply_commands`).
+    pub pending_invite: bool,
     /// `USER_FIRE_FORWARD` asked every active launcher fired along its
     /// barrels (`IObjAffect` slot 13 without a list or a point), for the
     /// client to fire (`hud::apply_commands`, D1287).
@@ -664,9 +667,8 @@ const SCAN_DEFAULT_DISTANCE: f32 = 999_999.0;
 impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
     /// ship in space (`gates`): the panel's mode commands, the clear and
-    /// the enemy commands (applied by the client). The sub-targets, the
-    /// tractor, the group invite and the trade request answer false here
-    /// (D2002).
+    /// the enemy commands (applied by the client). The trade request
+    /// answers false here (D2002).
     pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
         if gates.mouse_pick_blocked || !gates.player_ship {
             return false;
@@ -736,6 +738,12 @@ impl HudTarget {
             // (applied by the client, `RequestTractor`).
             0x8b => {
                 self.pending_tractor = true;
+                true
+            }
+            // The group invite: the target's owner invited (sent by the
+            // client, `NnGroupSendWireMessage`).
+            0xc9 => {
+                self.pending_invite = true;
                 true
             }
             // USER_FIRE_FORWARD: every active launcher fired along its
