@@ -7,6 +7,7 @@
 #include "ids_strings.h"         // GetIdsStringWWithRawFallback (the routine)
 #include "image.h"
 #include "nn_ui_pulse.h"         // NnUiPulseIdleArgb (the field)
+#include "oracle_mode.h"         // OracleModeActive
 #include "win3d.h"
 #include "win3d_immediate.h"     // Win3DSetPipelineClearColor (the routine)
 #include "win3d_render.h"        // ClearWin3DBuffers (the routine)
@@ -247,7 +248,9 @@ void LoadingScreen::Update(float DeltaSeconds)
 
         if (Bar->Bar != nullptr)
         {
-            TickMaterialAnimationPlayback(Bar->Fraction);
+            // Oracle instrumentation (P6.6): the fraction is real time, which would leave every
+            // material animation at a phase that depends on how long the load took.
+            TickMaterialAnimationPlayback(OracleModeActive() ? 0.0f : Bar->Fraction);
             Bar->Bar->Draw();                             // slot 13
         }
         if (Bar->Text != nullptr)
