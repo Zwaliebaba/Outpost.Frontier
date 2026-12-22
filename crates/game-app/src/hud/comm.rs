@@ -403,18 +403,47 @@ impl PortraitBodies {
     /// animations' database stays.
     pub fn delete_all(&mut self, engine: &mut dyn crate::engine_instance::InstanceEngine) {
         for body in self.bodies.drain(..) {
-            for handle in body.anims.into_iter().flatten() {
-                engine.stop_character_motion(body.body, handle);
+            Self::reset(body, engine);
+        }
+    }
+
+    /// One body's `Reset`.
+    pub fn delete(
+        &mut self,
+        body: neuron_client::engine::DeformableId,
+        engine: &mut dyn crate::engine_instance::InstanceEngine,
+    ) {
+        if let Some(at) = self.bodies.iter().position(|b| b.body == body) {
+            Self::reset(self.bodies.remove(at), engine);
+        }
+    }
+
+    fn reset(body: PortraitBody, engine: &mut dyn crate::engine_instance::InstanceEngine) {
+        for handle in body.anims.into_iter().flatten() {
+            engine.stop_character_motion(body.body, handle);
+        }
+        for accessory in body.accessories {
+            if let Some(instance) = accessory.instance {
+                engine.destroy_instance(instance);
             }
-            for accessory in body.accessories {
-                if let Some(instance) = accessory.instance {
-                    engine.destroy_instance(instance);
-                }
-                if let Some(entry) = accessory.material {
-                    engine.release_material_entry(entry);
-                }
+            if let Some(entry) = accessory.material {
+                engine.release_material_entry(entry);
             }
-            engine.destroy_character(body.body);
+        }
+        engine.destroy_character(body.body);
+    }
+
+    /// The animations' database read, once.
+    pub fn load_animations(
+        &mut self,
+        engine: &mut dyn crate::engine_instance::InstanceEngine,
+        game: &game_sim::data::config::GameData,
+    ) {
+        if !self.character_info.is_loaded() {
+            self.character_info
+                .load(&game.costumes.animation_names, &mut |file| {
+                    engine.load_character_animations(file)
+                });
         }
     }
 }
@@ -1534,6 +1563,25 @@ pub fn animate_portrait_body(
     scripts: &[Vec<u8>],
 ) {
     use neuron_client::engine::DeformablePlay;
+    let looping = DeformablePlay {
+        blend: 0.3,
+        ..DeformablePlay::character(true)
+    };
+    let first = DeformablePlay::character(false);
+    animate_body(engine, portraits, body, scripts, &first, &looping);
+}
+
+/// [`animate_portrait_body`]'s course with the two plays: `first` for the
+/// settling, `then` from there on.
+pub fn animate_body(
+    engine: &mut dyn crate::engine_instance::InstanceEngine,
+    portraits: &mut PortraitBodies,
+    body: neuron_client::engine::DeformableId,
+    scripts: &[Vec<u8>],
+    first: &neuron_client::engine::DeformablePlay,
+    then: &neuron_client::engine::DeformablePlay,
+) {
+    use neuron_client::engine::DeformablePlay;
     let play_all = |engine: &mut dyn crate::engine_instance::InstanceEngine,
                     portraits: &mut PortraitBodies,
                     play: &DeformablePlay| {
@@ -1563,7 +1611,7 @@ pub fn animate_portrait_body(
             }
         }
     };
-    play_all(engine, portraits, &DeformablePlay::character(false));
+    play_all(engine, portraits, first);
     // `kAppearanceWarmUp` in steps of `kAdvanceStep`: one step of 0.1.
     let mut remaining = APPEARANCE_WARM_UP;
     loop {
@@ -1582,11 +1630,7 @@ pub fn animate_portrait_body(
             }
         }
     }
-    let looping = DeformablePlay {
-        blend: 0.3,
-        ..DeformablePlay::character(true)
-    };
-    play_all(engine, portraits, &looping);
+    play_all(engine, portraits, then);
 }
 
 /// `kAppearanceWarmUp`: the pose's settle before the looping animations.
@@ -1660,13 +1704,7 @@ impl CommHost for ClientComm<'_> {
         let (Some(engine), Some(game)) = (self.instances.as_deref_mut(), self.game) else {
             return;
         };
-        if !self.portraits.character_info.is_loaded() {
-            self.portraits
-                .character_info
-                .load(&game.costumes.animation_names, &mut |file| {
-                    engine.load_character_animations(file)
-                });
-        }
+        self.portraits.load_animations(engine, game);
         animate_portrait_body(engine, self.portraits, body, &scripts);
     }
     fn dispatched(&mut self, record: DispatchRecord) {

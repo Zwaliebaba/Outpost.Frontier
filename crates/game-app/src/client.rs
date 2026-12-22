@@ -506,6 +506,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The comm's talking heads (`G_EngineCharacterCache`) and their
     /// animations.
     pub portraits: crate::hud::comm::PortraitBodies,
+    /// The new character's pilot on the creation page.
+    pilot_body: Option<neuron_client::engine::DeformableId>,
     /// The scene scripts' particle systems on the engine.
     pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
@@ -835,6 +837,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 location: LocationController::new(),
                 location_parts: crate::base::location_host::LocationParts::default(),
                 portraits: crate::hud::comm::PortraitBodies::default(),
+                pilot_body: None,
                 script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
@@ -1884,11 +1887,17 @@ impl<C: Clock> ClientCore<'_, C> {
             )
         };
         let (base, package) = (first(&faction.bases), first(&faction.packages));
+        let pilot = first(&faction.pilots);
+        let look = data.new_char.pilots.get(&pilot);
         NewCharacter {
             faction: faction.nickname,
             base,
             package,
-            pilot: first(&faction.pilots),
+            pilot,
+            look: look.map(|p| crate::intro::pilot_preview::PilotLook {
+                body: p.body.clone(),
+                anims: p.body_anims.clone(),
+            }),
             base_name: data
                 .universe
                 .bases
@@ -6067,6 +6076,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
                 ui.destroy(page);
             }
         }
+        serve_pilot_window(cx, false);
         cx.interface.release_logo();
     }
 
@@ -6107,6 +6117,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         cx.core
             .loading_screen
             .finish_image_release(&mut cx.interface);
+        serve_pilot_window(cx, true);
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }
@@ -7854,6 +7865,24 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     // frame follows to apply it).
     cx.destroy_mission_message();
     apply_sound_pauses(cx);
+}
+
+/// The creation page's pilot ([`crate::intro::pilot_preview::serve`]), while
+/// the menu is `up`; its body goes with it.
+fn serve_pilot_window<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>, up: bool) {
+    let core = &mut cx.core;
+    if core.create_page.is_none() && core.pilot_body.is_none() {
+        return;
+    }
+    let game = core.session.as_deref().map(|s| s.world_ref().data());
+    let (portraits, body) = (&mut core.portraits, &mut core.pilot_body);
+    cx.interface
+        .with_ui_sound_and_instances(&mut |mut ui, _, engine| {
+            let Some(engine) = engine else { return };
+            let dt = ui.as_deref().map_or(0.0, |ui| ui.frame_time as f32);
+            let ui = ui.as_deref_mut().filter(|_| up);
+            crate::intro::pilot_preview::serve(ui, engine, game, portraits, body, dt);
+        });
 }
 
 /// `StoryStarReset`: the queue (unless kept) and the banner.
