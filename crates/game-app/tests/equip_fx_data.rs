@@ -25,8 +25,9 @@ use game_app::fx_host::{Hosts, RecordingSounds};
 use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects, ObjectView};
 use game_app::space_effects::SpaceEffects;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
-use game_sim::object::{ObjHandle, World};
+use game_sim::object::{Command, ObjHandle, World};
 use neuron_client::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
@@ -498,6 +499,110 @@ fn the_cloaks_effects_follow_its_activation() {
     run(&world, &mut effects, &mut fx);
     assert_eq!(count(&effects), before + 2, "cloakin_fx started");
     assert_eq!(listed(&effects), before_listed + 1, "not on the list");
+}
+
+/// D1438: `FCliCloakEquipFx::notify` runs inside each switch, so cloaks
+/// switched in one frame start their effects in the switches' order, each
+/// ahead of the last in its type's list. The opening's
+/// `fp7_attacker_recloak` cloaks its attackers 1, 3 and 2.
+#[test]
+fn cloaks_switched_in_one_frame_start_their_effects_in_the_switches_order() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let mut objects = ClientObjects::default();
+    let ships = [0.0, 100.0, 200.0].map(|x| {
+        let h = ship(
+            &mut world,
+            b"he_fighter",
+            b"MSN11_Veilborn_Helion_Light_Fighter",
+            x,
+        );
+        let key = objects.register(
+            ClientObject {
+                id: world.get(h).expect("ship").simple.id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(b"he_fighter"),
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+        let cloak = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| {
+                eq.equipment
+                    .iter()
+                    .find(|e| matches!(e.kind, EquipKind::Cloak(_)))
+                    .map(|e| e.id)
+            })
+            .expect("the cloak");
+        (h, key.watch(), cloak)
+    });
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let mut run = |world: &World, effects: &mut SpaceEffects| {
+        let mut cx = EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            fx: &mut fx,
+            dt: 1.0 / 30.0,
+            player_id: 0,
+            voices: &mut Vec::new(),
+            audio: 0,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+    };
+    // A device is made active: it is switched off first.
+    let mut switch = |on: bool, order: [usize; 3], effects: &mut SpaceEffects| {
+        for i in order {
+            let (h, _, cloak) = ships[i];
+            let _ = world.command(h, Command::ActivateEquip(cloak, on));
+        }
+        run(&world, effects);
+    };
+    switch(true, [0, 1, 2], &mut effects);
+    switch(false, [0, 1, 2], &mut effects);
+    let before: Vec<_> = effects.particles.iter().map(|(id, _)| id).collect();
+    switch(true, [0, 2, 1], &mut effects);
+    let started: Vec<_> = effects
+        .particles
+        .iter()
+        .find(|(id, _)| !before.contains(id))
+        .map(|(_, e)| e.base.type_id)
+        .into_iter()
+        .flat_map(|ty| effects.particles.bucket(ty).iter().copied())
+        .filter(|id| !before.contains(id))
+        .filter_map(|id| effects.particles.get(id)?.base.watch)
+        .map(|w| ships.iter().position(|s| s.1 == w))
+        .collect();
+    assert_eq!(started, [Some(1), Some(2), Some(0)]);
 }
 
 /// `FCliEngineEquipFx::notify(EquipDestroying)` as the frame sees it: the
@@ -1027,8 +1132,15 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         effects: true,
         particles: true,
     };
+    /// Who asks the wrappers: the frame's update, a delivered damage list,
+    /// the local server's pump.
+    enum Hear {
+        Frame,
+        Delivery,
+        Pump,
+    }
     let mut run = |world: &World,
-                   hear: bool,
+                   hear: Hear,
                    effects: &mut SpaceEffects,
                    fx: &mut Hosts<Particles, RecordingSounds>,
                    voices: &mut Vec<(u32, bool)>| {
@@ -1045,14 +1157,16 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
             voices,
             audio: 0,
         };
-        if hear {
-            equip.hear_shields(fighter, &mut cx);
-            return;
+        match hear {
+            Hear::Frame => {
+                equip.sync(&mut cx);
+                equip.update(&mut cx);
+            }
+            Hear::Delivery => equip.hear_shields(Some(fighter), &mut cx),
+            Hear::Pump => equip.hear_shields(None, &mut cx),
         }
-        equip.sync(&mut cx);
-        equip.update(&mut cx);
     };
-    run(&world, false, &mut effects, &mut fx, &mut voices);
+    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     assert!(
         fx.sounds.calls.contains(&format!("preload {collapse:#x}")),
         "the collapse sound is acquired"
@@ -1097,7 +1211,9 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         s.set_hit_points(0.0, status, 10.0, &mut events);
         assert!(!s.online);
     }
-    run(&world, false, &mut effects, &mut fx, &mut voices);
+    // Shot empty in the local server's pump: heard there, not in the
+    // frame's update after the server's draws (dr1 f307).
+    run(&world, Hear::Pump, &mut effects, &mut fx, &mut voices);
     assert_eq!(voices, [(create_id(b"nnv_shield_failed"), false)]);
     let played = plays(&fx);
     assert_eq!(played.len(), 1, "{played:?}");
@@ -1105,7 +1221,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         played[0].starts_with(&format!("play {collapse:#x} at ")),
         "{played:?}"
     );
-    run(&world, false, &mut effects, &mut fx, &mut voices);
+    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     assert_eq!(plays(&fx).len(), 1, "once");
     assert_eq!(voices.len(), 1, "once");
 
@@ -1115,7 +1231,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         s.update(status, 1.0e6, &mut events);
         assert!(s.online, "rebuilt");
     }
-    run(&world, false, &mut effects, &mut fx, &mut voices);
+    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     let played = plays(&fx);
     if rebuilt != 0 {
         assert_eq!(played.len(), 2, "{played:?}");
@@ -1144,10 +1260,10 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
     world.step(create_id(b"he01"), 1.0 / 30.0);
     // The clock past the first collapse's rebuild time.
     shield_of(&mut world, fighter, shield).offline_end_time = 0.0;
-    run(&world, false, &mut effects, &mut fx, &mut voices);
+    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     let (before, made) = (plays(&fx).len(), effects.live());
     let _ = world.client_destroy_equipment(fighter, &list);
-    run(&world, true, &mut effects, &mut fx, &mut voices);
+    run(&world, Hear::Delivery, &mut effects, &mut fx, &mut voices);
     let played = plays(&fx);
     assert_eq!(played.len(), before + 1, "{played:?}");
     assert!(
@@ -1156,7 +1272,7 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
     );
     assert_eq!(effects.live(), made, "no particle without a generator");
     assert_eq!(voices.len(), 2, "the player's shield failed again");
-    run(&world, false, &mut effects, &mut fx, &mut voices);
+    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     assert_eq!(
         plays(&fx).len(),
         before + 1,
