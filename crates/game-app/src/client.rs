@@ -1109,6 +1109,18 @@ impl<C: Clock> ClientCore<'_, C> {
                     );
                     link.receiver.player.sync_equipment(records);
                 }
+                if !change.gf_ship.is_empty() {
+                    let player = &mut link.receiver.player;
+                    let equipment = change
+                        .gf_ship
+                        .iter()
+                        .filter_map(|id| player.equipment.iter().find(|r| r.id == *id).cloned())
+                        .collect();
+                    player.tell_gf_ship(crate::receiver::player_equipment::GfShipCall::Rebuild {
+                        ship: None,
+                        equipment: Some(equipment),
+                    });
+                }
             }
             if let Some(voice) = change.voice {
                 self.nn_voice_requests.push((voice, false));
@@ -5442,6 +5454,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         let skip = self.skip_local_server_tick();
         self.note_unexplained_pause(skip);
         let single = self.core.single_precision();
+        // The windows' calls on the Gf ship, made in the interface update.
+        run_gf_ship_calls(self);
         let core = &mut self.core;
         if let Some(session) = core.session.as_deref_mut() {
             session.set_single_precision(single);
@@ -5460,7 +5474,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 != 0,
         };
         let interface = &mut self.interface;
-        session::tick_local_server(core.session.as_deref_mut(), skip, dt, |s| {
+        session::deliver_to_client(core.session.as_deref_mut(), skip, |s| {
             link.deliver_all(Some(s.world()));
             // `HUD_Maneuvers::OnResult` runs inside the delivery of its
             // `RequestReturned` (the player's ship's request callback): its
@@ -5500,6 +5514,14 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                 });
             }
         });
+        // The delivery's calls on the Gf ship, which draw from the shared
+        // `rand` before the server's frame does.
+        run_gf_ship_calls(self);
+        let core = &mut self.core;
+        session::run_local_server(core.session.as_deref_mut(), skip, dt);
+        let Some(link) = core.link.as_mut() else {
+            return;
+        };
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.
         if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut()) {
@@ -7552,6 +7574,21 @@ impl Gameflow {
             hotspots.borrow_mut().locked = locked;
         }
         Some(out)
+    }
+}
+
+/// The calls waiting on the Gf ship (`GfObjectShip()`), made by an empty
+/// step of the location's host; nothing without one.
+fn run_gf_ship_calls<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
+    let waiting = cx.core.link.as_ref().is_some_and(|l| {
+        l.receiver
+            .player
+            .gf_ship
+            .as_ref()
+            .is_some_and(|calls| !calls.is_empty())
+    });
+    if waiting {
+        let _ = with_location_host(cx, |_, _, _| ());
     }
 }
 
