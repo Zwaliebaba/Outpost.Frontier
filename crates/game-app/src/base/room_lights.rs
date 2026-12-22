@@ -471,6 +471,8 @@ mod tests {
             scripts: Default::default(),
             entries: Vec::new(),
             ambient_source: None,
+            loadout: crate::base::equip_visuals::EquipVisuals::default(),
+            loadout_loads: Vec::new(),
         };
         let room = [0.0588, 0.0588, 0.0588];
         // A room's own prop: the frame's ambient.

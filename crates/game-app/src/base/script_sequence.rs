@@ -41,7 +41,7 @@ use super::character_object::{
 };
 use super::room_camera::CameraDone;
 use super::room_data::{RoomData, petal_category};
-use super::room_runtime::{CharacterFind, RoomRuntime, RuntimeProp, load_prop};
+use super::room_runtime::{CharacterFind, LoadoutInputs, RoomRuntime, RuntimeProp, load_prop};
 use super::scene_components::{
     Component, ComponentKind, Compound, Controls, DeformCommand, Deformable, Frame, ScriptArch,
     ScriptLight, ScriptPsys, ScriptSound, SharedBlocks, SharedComponent, SharedDeforms, SharedPool,
@@ -486,6 +486,9 @@ pub struct ScriptCx<'a> {
     pub engine: Option<&'a mut dyn InstanceEngine>,
     /// The C runtime's `rand`, when the caller has it.
     pub rand: Option<&'a mut CrtRand>,
+    /// The light archetypes' client companions, for the running lights of
+    /// the scripts' ships; `None` makes none.
+    pub light_archs: Option<&'a crate::equip_light::LightArchDb>,
 }
 
 /// The rooms' data by id (`GetRoomRuntimeRoomData`).
@@ -1143,6 +1146,9 @@ impl GfScript {
             if let (Some(scene), Some(instance)) = (self.scene.as_ref(), prop.instance())
                 && !detached.contains(&instance)
             {
+                for model in prop.loadout.instances.drain(..).flatten() {
+                    scene.destroy_instance(model);
+                }
                 scene.destroy_instance(instance);
             }
         }
@@ -1412,6 +1418,26 @@ impl GfScript {
                                 sc.cx.engine.as_deref_mut(),
                                 sc.cx.reports,
                             )
+                        });
+                        let loadout = user(b"loadout").unwrap_or_default();
+                        let prop = prop.map(|mut p| {
+                            if let Some(game) = sc.cx.game {
+                                p.load_loadout(
+                                    loadout,
+                                    &Frame {
+                                        pos: snap.pos,
+                                        orient: snap.orient,
+                                    },
+                                    game,
+                                    sc.cx.engine.as_deref_mut(),
+                                    LoadoutInputs {
+                                        light_archs: sc.cx.light_archs,
+                                        rand: sc.cx.rand.as_deref_mut(),
+                                    },
+                                    sc.cx.reports,
+                                );
+                            }
+                            p
                         });
                         // The compound's object: its light group, sort group
                         // and render type (`SceneScriptGetRenderType`, bit 1
@@ -2672,6 +2698,14 @@ impl ScriptManager {
         self.sequences.iter().map(|(i, s)| (*i, s))
     }
 
+    /// Every sequence's scripts.
+    pub fn scripts_mut(&mut self) -> impl Iterator<Item = &mut GfScript> {
+        self.sequences
+            .iter_mut()
+            .flat_map(|(_, s)| s.entries.iter_mut())
+            .filter_map(|e| e.script.as_mut())
+    }
+
     /// The offer and info boxes' answers of every sequence, as the boxes'
     /// callbacks run them inside the click that answers
     /// (`OnOfferAnswer`, `OnInfoDialogClosed`): the client polls them as
@@ -2947,6 +2981,7 @@ mod tests {
                 rooms: &NoRooms,
                 engine: None,
                 rand: None,
+                light_archs: None,
             };
             let s = manager.sequence_mut(id).expect("listed");
             s.add_script(b"missing.thn", kind::PLAIN, Frame::IDENTITY, None, &mut cx);
