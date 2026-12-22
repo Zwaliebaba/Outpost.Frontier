@@ -3921,10 +3921,12 @@ mod tests {
             log_lines(&r)[0],
             r#"{"frame":0,"seq":1,"slot":56,"m":"SendServerActivateObject","a":{"ClientId":1,"Info":"01010000010000000b000000"}}"#
         );
-        // Outside single player the solar's own activation is not ported.
+        // Outside single player the solar is activated too, which a ring
+        // keeps nothing of.
         r.single_player = false;
         r.deliver(Some(&mut world), 1, ToClient::Server(on.into()));
-        assert_eq!(r.unported_effects.get("CSolar::activate"), Some(&1));
+        assert!(r.lanes.ship(ship).on_ring());
+        assert!(r.unported_effects.is_empty());
     }
 
     #[test]
@@ -4282,11 +4284,12 @@ mod tests {
         assert_eq!(r.player.equipment.len(), 1);
         assert_eq!(r.player.equipment[0].id, 0x13);
         assert!(r.unported_effects.is_empty());
-        // Outside single player the object's cargo is not ported (D1292).
+        // The same outside single player, where the object's cargo goes
+        // too (`remote_objects`).
         r.single_player = false;
         use_item(&mut r, 11, 0x13, 1);
         assert!(r.player.equipment.is_empty());
-        assert_eq!(r.unported_effects.get("SendServerUseItem"), Some(&1));
+        assert!(r.unported_effects.is_empty());
     }
 
     #[test]
