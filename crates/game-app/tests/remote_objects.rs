@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::ClientReceiver;
+use game_app::space_camera_script::SpaceCameraRequest;
 use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
@@ -315,6 +316,7 @@ fn the_players_ship_asks_for_a_zero_hull_as_it_dies() {
         c.r.outbox
     );
     assert_eq!(c.r.deaths.len(), 1);
+    assert_eq!(c.r.player.space_scripts, [SpaceCameraRequest::Death]);
 }
 
 #[test]

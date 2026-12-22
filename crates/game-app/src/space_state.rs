@@ -4430,6 +4430,15 @@ mod tests {
         let ship = Ship::new(&mut data.strings);
         data.archetypes.ships.insert(0x1234, ship);
         let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut objects = crate::objects::ClientObjects::default();
+        let solar = crate::objects::ClientObject {
+            id: 9,
+            kind: crate::objects::ClientObjectKind::Solar,
+            archetype: 0,
+            handle: None,
+            remote_physics: false,
+        };
+        let key = objects.register(solar, &());
         for (solar, limit) in [(None, 200.0), (Some(1000.0), 200.0), (Some(60.0), 100.0)] {
             let mut world = World::new(std::sync::Arc::new(data.clone()), WorldConfig::default());
             world.load_system(7);
@@ -4441,7 +4450,7 @@ mod tests {
             let _ = app.cameras.switch_mode(b"first_person");
             let solars: Vec<_> = solar
                 .map(|x| crate::objects::SpatialEntry {
-                    key: crate::objects::GameobjKey::default(),
+                    key,
                     position: Vector::new(x, 0.0, 0.0),
                     radius: 20.0,
                 })
@@ -4455,12 +4464,14 @@ mod tests {
             assert!((drift + speed.min(limit)).abs() < 1e-3, "{drift} {speed}");
             let excluded = world.get(h).and_then(|o| o.equipped.as_deref());
             assert_eq!(excluded.map(|eq| eq.control_exclusion), Some(3));
+            let start = app.cameras.camera(SpaceCameraMode::Death).camera.world_pos;
             for _ in 0..46 {
                 app.update_camera(&mut world, Some(h), 1.0 / 30.0);
             }
             assert!(app.camera_finished());
             let end = app.cameras.camera(SpaceCameraMode::Death).camera.world_pos;
-            assert!(end.z < -0.5 * speed.min(limit) as f32, "{end:?}");
+            let way = f64::from(start.z - end.z) / speed.min(limit);
+            assert!((0.9..1.0).contains(&way), "{start:?} {end:?}");
         }
     }
 
