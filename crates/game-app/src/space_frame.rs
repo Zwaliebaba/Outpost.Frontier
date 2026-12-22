@@ -44,6 +44,10 @@ use crate::objects::{ClientObjectKind, ClientObjects};
 /// `CObject::UPDATE_DEFAULT`.
 pub const UPDATE_DEFAULT: u32 = 0;
 
+/// `GameobjOwnerUpdate`'s update of the player's missile, mine or
+/// counter-measure.
+const OWNER_UPDATE: u32 = UPDATE_DEFAULT | update_flags::CLIENT;
+
 /// The buckets `ClientObjDb_UpdateAll` walks before the solars.
 const FIRST: [ClientObjectKind; 5] = [
     ClientObjectKind::Ship,
@@ -69,11 +73,10 @@ fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) 
     let own = owner.is_none_or(|o| o == player);
     match kind {
         ClientObjectKind::Beam => Some(UPDATE_DEFAULT),
-        ClientObjectKind::Ship
-        | ClientObjectKind::Guided
-        | ClientObjectKind::Mine
-        | ClientObjectKind::CounterMeasure
-        | ClientObjectKind::Loot => own.then_some(UPDATE_DEFAULT),
+        ClientObjectKind::Ship | ClientObjectKind::Loot => own.then_some(UPDATE_DEFAULT),
+        ClientObjectKind::Guided | ClientObjectKind::Mine | ClientObjectKind::CounterMeasure => {
+            own.then_some(OWNER_UPDATE)
+        }
         ClientObjectKind::Solar
         | ClientObjectKind::Asteroid
         | ClientObjectKind::DynamicAsteroid
@@ -579,5 +582,14 @@ mod tests {
             single_player_flags(ClientObjectKind::Loot, Some(1), 1),
             Some(0)
         );
+        // Their own clocks only.
+        for k in [
+            ClientObjectKind::Guided,
+            ClientObjectKind::Mine,
+            ClientObjectKind::CounterMeasure,
+        ] {
+            assert_eq!(single_player_flags(k, Some(1), 1), Some(OWNER_UPDATE));
+            assert_eq!(single_player_flags(k, Some(0), 1), None);
+        }
     }
 }
