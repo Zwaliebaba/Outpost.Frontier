@@ -568,12 +568,12 @@ pub enum Placement {
         local: Transform,
     },
     /// `CliCreateEffectWorldOneShot`: free in the world at `local`, with a
-    /// velocity for its sound (and, in the reference, its particle's
-    /// `Pad4C`, which nothing ported reads).
+    /// velocity for its light, its sound and its particle (`Pad4C`), which
+    /// the walk moves by it.
     World {
         /// The world transform.
         local: Transform,
-        /// The sound's velocity.
+        /// The parts' velocity.
         velocity: Vector,
     },
 }
@@ -653,7 +653,10 @@ pub fn create_one_shot(
                 engine_index,
                 local,
             } => effect.base.attach(owner, engine_index, local),
-            Placement::World { local, .. } => effect.base.local = local,
+            Placement::World { local, velocity } => {
+                effect.base.local = local;
+                effect.base.velocity = velocity;
+            }
         }
         let id = effects.particles.insert(effect);
         let started = {
@@ -826,6 +829,42 @@ mod tests {
         assert_eq!(p.base.watch, Some(7));
         assert_eq!(list.nodes.len(), 1);
         assert_eq!(list.nodes[0].particle, Some(id));
+    }
+
+    /// `CliCreateEffectWorldOneShot`: the particle takes the velocity
+    /// (`Pad4C`), by which the walk moves it.
+    #[test]
+    fn a_particle_in_the_world_takes_the_velocity() {
+        let (db, arch) = db();
+        let mut effects = SpaceEffects::default();
+        let placement = Placement::World {
+            local: Transform::new(
+                neuron_core::math::Matrix::IDENTITY,
+                Vector::new(5.0, 6.0, 7.0),
+            ),
+            velocity: Vector::new(0.0, 14.0, -2.0),
+        };
+        let companion = create_one_shot(
+            &mut effects,
+            &db,
+            &arch,
+            placement,
+            None,
+            ON,
+            true,
+            &Alive,
+            &mut no_fx(),
+        )
+        .expect("made")
+        .expect("the companion");
+        let base = &effects
+            .particles
+            .get(companion.particle.expect("a particle"))
+            .expect("live")
+            .base;
+        assert_eq!(base.instance, -1);
+        assert_eq!(base.local.translation, Vector::new(5.0, 6.0, 7.0));
+        assert_eq!(base.velocity, Vector::new(0.0, 14.0, -2.0));
     }
 
     /// D1729's rocks: a particle on an instance with no watched object is

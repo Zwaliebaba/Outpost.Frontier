@@ -357,7 +357,17 @@ impl ObjectView for World {
     }
 
     fn instance_object_velocity(&self, instance: InstanceId) -> Option<Vector> {
-        self.object_of_instance(instance).map(|h| self.velocity(h))
+        // Each part of an object carries it as its user data, attached
+        // equipment's included (`CAttachment`, `common_cattachment.cpp:293`);
+        // the world keeps the objects by their root instances.
+        let mut at = Some(instance);
+        while let Some(i) = at {
+            if let Some(h) = self.object_of_instance(i) {
+                return Some(self.velocity(h));
+            }
+            at = self.scene().instance_parent(Some(i));
+        }
+        None
     }
 
     fn equipment_models(&self, object: &ClientObject) -> Vec<EquipmentModel> {
