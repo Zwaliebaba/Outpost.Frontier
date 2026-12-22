@@ -255,7 +255,7 @@ impl RemoteWait {
 /// from the first join (decision T16); port only.
 pub const CERTIFICATE_CHANGED: &str = "This server is not the one you joined before: its \
      certificate has changed. The client did not log in. Ask the server's owner whether the \
-     change is meant.";
+     change is meant. If it is, remove the server from the list and add it again.";
 
 /// The error box of a refused handshake (`ids`), where the refusal says
 /// more than `ConnectToServer`'s boxes: banned (0x742), the account in use
