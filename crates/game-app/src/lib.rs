@@ -70,6 +70,7 @@ pub mod session;
 pub mod session_flags;
 pub mod ship_damage;
 pub mod space_camera;
+pub mod space_camera_death;
 pub mod space_camera_docking;
 pub mod space_camera_first;
 pub mod space_camera_rear;

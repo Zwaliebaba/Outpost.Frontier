@@ -966,6 +966,149 @@ fn a_launch_from_a_base_fades_into_space() {
     );
 }
 
+/// [`LAUNCH_SCRIPT`] with the player's ship destroyed in space
+/// ([`KILL_PLAYER_AFTER`]): the frames of the death camera, then the log.
+const DEATH_SCRIPT: &str = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+clickat RoomControl2
+waitscreen client 2 1500
+wait 480
+dump dead
+quit
+";
+
+thread_local! {
+    /// The server frames with the player's ship in space after which
+    /// [`KillingSession`] destroys it; `None` leaves it alone.
+    static KILL_PLAYER_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The local server, which destroys the player's ship as damage does
+/// (`GameObject::destroy(1, killer)`) when [`KILL_PLAYER_AFTER`] runs out.
+struct KillingSession(outpost_frontier::local_server::LocalSession);
+
+impl Session for KillingSession {
+    fn world(&mut self) -> &mut game_sim::object::World {
+        self.0.world()
+    }
+    fn world_ref(&self) -> &game_sim::object::World {
+        self.0.world_ref()
+    }
+    fn update(&mut self) {
+        self.0.update();
+        let Some(left) = KILL_PLAYER_AFTER.get() else {
+            return;
+        };
+        let mut cx = self.0.host().cx();
+        let id = cx.logic.players.get(1).map_or(0, |p| p.ship_object_id);
+        let Some(ship) = (id != 0).then(|| cx.world.find(id)).flatten() else {
+            return;
+        };
+        if left > 0 {
+            KILL_PLAYER_AFTER.set(Some(left - 1));
+            return;
+        }
+        KILL_PLAYER_AFTER.set(None);
+        game_logic::world::destroy_object(&mut cx, ship, 1, id);
+    }
+    fn elapse_time(&mut self, dt: f32) {
+        self.0.elapse_time(dt);
+    }
+    fn single_player(&self) -> bool {
+        self.0.single_player()
+    }
+    fn serve_world_requests(&mut self) {
+        self.0.serve_world_requests();
+    }
+    fn set_single_precision(&mut self, single: bool) {
+        self.0.set_single_precision(single);
+    }
+    fn start_mission_trace(&mut self) {
+        self.0.start_mission_trace();
+    }
+    fn take_mission_trace(&mut self, frame: u32) -> Vec<String> {
+        self.0.take_mission_trace(frame)
+    }
+    fn start_affect_trace(&mut self) {
+        self.0.start_affect_trace();
+    }
+    fn take_affect_trace(&mut self) -> Vec<game_app::oracle::trace::Trace> {
+        self.0.take_affect_trace()
+    }
+}
+
+/// PT85, the player's own death: the server destroys the player's ship in
+/// space. The client reports a zero hull, the death camera takes over from
+/// the chase camera, the ship explodes and leaves the client's records, and
+/// when the camera's 1.5 s are over the mission log opens with "You are
+/// dead." and its Load Autosave, once.
+#[test]
+fn the_players_death_ends_in_the_mission_log() {
+    use game_app::space_camera::SpaceCameraMode;
+    let dir = std::env::temp_dir().join(format!("outpost-death-{}", std::process::id()));
+    let made = launch_user(&dir);
+    KILL_PLAYER_AFTER.set(Some(300));
+    let run = run_client_script("death.txt", DEATH_SCRIPT, LAUNCH_RUN, &made, None);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(KILL_PLAYER_AFTER.get(), None, "the ship was destroyed");
+
+    // The death camera from the chase camera, the ship still there, and the
+    // ship gone when its explosion has shattered it.
+    println!("views: {:?}; log: {:?}", run.views, run.story_log);
+    let [
+        ..,
+        (_, (Some(SpaceCameraMode::ThirdPerson), true)),
+        (armed, (Some(SpaceCameraMode::Death), true)),
+        (gone, (Some(SpaceCameraMode::Death), false)),
+    ] = run.views[..]
+    else {
+        panic!("the views: {:?}", run.views);
+    };
+    assert!(gone - armed <= 30, "the ship goes: {armed} to {gone}");
+    assert_eq!(
+        run.iclient
+            .iter()
+            .filter(|l| frame_of(l) == Some(armed)
+                && l.contains("SendServerDestroyObject")
+                && l.ends_with("00000001000000\"}}"))
+            .count(),
+        1,
+        "one death of type 1"
+    );
+
+    // The camera's 1.5 s, then the log's one new entry (0x723, "You are
+    // dead.") on the open mission log with its three buttons.
+    let dead: Vec<_> = run
+        .story_log
+        .iter()
+        .filter(|(_, newest)| *newest == 0x723)
+        .collect();
+    let [(opened, _)] = dead[..] else {
+        panic!("the log: {:?}", run.story_log);
+    };
+    assert!(
+        (44..=47).contains(&(opened - armed)),
+        "armed at {armed}, the log at {opened}"
+    );
+    for name in ["LoadAutosaveButton", "LoadSavegameButton", "MainMenuButton"] {
+        let name = format!(r#""name":"{name}""#);
+        assert!(
+            run.tree
+                .iter()
+                .any(|l| l.contains(&name) && l.contains(r#""vis":true"#)),
+            "{name} shows"
+        );
+    }
+}
+
 /// `Intro1_Base`'s start room (Cityscape, `intro1_cityscape.ini`), which
 /// every C++ run notes at frame 0 (D1107).
 const INTRO_ROOM: u32 = 3_060_605_825;
@@ -1575,7 +1718,16 @@ struct ClientRun {
     layout: Vec<String>,
     /// Each frame's tick and draw, as the intro scene judges them.
     frames: Vec<FrameSeen>,
+    /// The space camera's mode and whether the client has the player's
+    /// ship, each with the frame it begins.
+    views: Vec<(u32, SpaceView)>,
+    /// The story log's newest entry's text id, by the frame each new entry
+    /// came in.
+    story_log: Vec<(u32, u32)>,
 }
+
+/// [`ClientRun::views`]' state.
+type SpaceView = (Option<game_app::space_camera::SpaceCameraMode>, bool);
 
 /// One frame of [`run_client`]: whether the state's update entered a state
 /// (the frame is not drawn, as `run` skips it), the fade's level around
@@ -1637,7 +1789,7 @@ fn run_client_script(
         };
         let (session, client) =
             start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
-        Some((Box::new(session), client))
+        Some((Box::new(KillingSession(session)), client))
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
@@ -1724,6 +1876,9 @@ fn run_client_script(
     let mut chase = Vec::new();
     let mut script_events = Vec::new();
     let mut seen = Vec::new();
+    let mut views: Vec<(u32, SpaceView)> = Vec::new();
+    let mut story_log = Vec::new();
+    let mut story_generation = cx.core.story_star.history_generation;
     while !cx.core.quit_posted && cx.core.frame < max_frames {
         // The player engine's cruise as the frame begins (the C++ oracle's
         // `cruise` record, `OracleCruise`).
@@ -1740,6 +1895,25 @@ fn run_client_script(
         }
         let fade_before = cx.core.cinema.fade.level;
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        let star = &cx.core.story_star;
+        if star.history_generation != story_generation {
+            story_generation = star.history_generation;
+            if let Some(newest) = star.history.front() {
+                story_log.push((cx.core.frame, newest.mad_lib_id));
+            }
+        }
+        if let Some(app) = states.space_app() {
+            let ship = cx.core.link.as_ref().is_some_and(|l| {
+                l.receiver
+                    .objects
+                    .find(l.receiver.player.character_id, 1)
+                    .is_some()
+            });
+            let view = (app.cameras.active(), ship);
+            if views.last().map(|(_, v)| *v) != Some(view) {
+                views.push((cx.core.frame, view));
+            }
+        }
         // The chase camera's solve of this frame (`chasecam`, D2007).
         if let Some(trace) = states
             .space_app()
@@ -1825,6 +1999,8 @@ fn run_client_script(
         script_events,
         layout: run.layout.clone(),
         frames: seen,
+        views,
+        story_log,
     }
 }
 

@@ -6253,6 +6253,23 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 );
             }
         }
+        // The views the player's death closed (`HudPostCommand(0x39)`,
+        // `HudPostCommand(0xbf)`); the cameras are the death's (PT85).
+        if let Some(turret_too) = app.death_views.take()
+            && let Some(ui) = interface.ui()
+        {
+            let (turret, rear) = crate::hud::status_views(ui);
+            if rear {
+                crate::hud::status::set_views(ui, None, Some(false));
+            }
+            if turret && turret_too {
+                crate::hud::status::set_views(ui, Some(false), None);
+                ui.post_command(0x36);
+            }
+            if rear || (turret && turret_too) {
+                crate::hud::status::update_special_mode_captions(ui);
+            }
+        }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
             match step {
