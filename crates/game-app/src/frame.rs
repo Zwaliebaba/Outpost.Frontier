@@ -58,7 +58,7 @@ pub trait FrameHost: StateHost {
     fn clear_server_flags(&mut self);
     /// `NnErrorRunModal(ids, update_server, nullptr)`: the error box and its
     /// modal frames until it closes.
-    fn run_error_modal(&mut self, ids: u32, update_server: bool);
+    fn run_error_modal(&mut self, ids: u32, update_server: bool) -> bool;
     /// A modal box's frame (record 0009 point 5: the nested loop's body in
     /// place of the client's frame): true when one ran, and the frame does
     /// nothing more. None by default.
@@ -165,8 +165,10 @@ fn after_oracle<C: FrameHost>(
     frame.last_server = server;
 
     if !cx.quit_requested() && !cx.single_player() && cx.server_disconnected() {
-        if cx.server_connected() {
-            cx.run_error_modal(CONNECTION_LOST_IDS, false);
+        // The box's loop holds the frame ([`FrameHost::modal_frame`]); once
+        // it has closed the connect response counts no more.
+        if cx.server_connected() && cx.run_error_modal(CONNECTION_LOST_IDS, false) {
+            return;
         }
         cx.clear_server_flags();
         cx.shutdown_server_connection();
@@ -390,8 +392,9 @@ mod tests {
             self.connected = false;
             self.log.push("clear flags".into());
         }
-        fn run_error_modal(&mut self, ids: u32, update_server: bool) {
+        fn run_error_modal(&mut self, ids: u32, update_server: bool) -> bool {
             self.log.push(format!("error {ids:#x} {update_server}"));
+            false
         }
         fn server_select_active(&self) -> bool {
             self.server_select

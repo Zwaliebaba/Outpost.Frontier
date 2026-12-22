@@ -19,7 +19,7 @@ use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
 use game_app::client::{ClientContext, client_states};
 use game_app::client_state::{ClientStates, EnvironmentKind};
-use game_app::frame::{FrameState, tick_client_frame};
+use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
 use game_app::intro::char_create::PageCharacterCreate;
 use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
@@ -51,6 +51,7 @@ use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
+use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
     LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
@@ -434,6 +435,22 @@ impl Game<'_, '_> {
         (names.filter(|n| !n.is_empty()).collect(), motd)
     }
 
+    /// The remote server ends while the client is on it: the box, and once
+    /// it is closed the server page.
+    fn lose_the_server(&mut self) {
+        *self.remote.borrow_mut() = None;
+        // (The test's interface has no texts.)
+        self.until("lost connection", |g| {
+            let pending = g.cx.core.pending_error;
+            pending.is_some_and(|p| p.ids == CONNECTION_LOST_IDS && p.opened)
+        });
+        self.dismiss_error("lost connection");
+        self.until("server page", Self::on_server_page);
+        assert_eq!(self.states.current(), Some(EnvironmentKind::IntroFocus));
+        assert!(self.cx.core.link.is_none());
+        self.until("page's list", |g| g.find::<UiFastTable>().is_some());
+    }
+
     /// The error box that comes up dismissed.
     fn dismiss_error(&mut self, what: &str) -> String {
         self.until(what, |g| error::find(g.ui()).is_some());
@@ -578,6 +595,12 @@ fn a_new_player_joins_a_server_and_the_client_remembers_it() {
     run("join", remote, |game, paths| {
         to_the_server_page(game);
         assert!(game.cx.core.link.is_none(), "no connection yet");
+        // The intro's scene goes on behind the page.
+        game.cx.core.cinema.fade.set_immediate(0.0);
+        game.cx.core.cinema.fade.set_target(1.0, 1.0);
+        game.until("scene's fade", |g| g.cx.core.cinema.fade.level > 0.1);
+        game.cx.core.cinema.fade.set_immediate(0.0);
+        assert!(game.cx.core.link.is_none() && game.cx.core.session.is_none());
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
         game.until("login", |g| {
@@ -685,6 +708,12 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
         });
         game.until("server page", Game::on_server_page);
+
+        // On the page again, and the server goes away.
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        game.character_page();
+        game.lose_the_server();
     });
 }
 
@@ -749,6 +778,12 @@ fn the_real_server_takes_the_clients_login() {
                 assert_eq!(core.location.current_base, base);
                 assert_ne!(core.location.current_room, 0, "a room of the base");
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                // The server goes away: the player is told, and goes back
+                // to the server page.
+                game.lose_the_server();
+                let core = &game.cx.core;
+                let intro = create_id(core.intro_config.intro_base().as_bytes());
+                assert_eq!(core.location.current_base, intro, "the base left");
                 return;
             }
             game.leave_character_page();

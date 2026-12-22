@@ -370,7 +370,7 @@ where
 {
     /// The link's server interface while the client is not disconnected.
     fn has_server(&self) -> bool {
-        !self.link.receiver.login.server_disconnected
+        !self.link.receiver.login.server_disconnected && self.link.dropped.is_none()
     }
     fn send(&mut self, message: ClientMessage) {
         self.link.send(ToServer::Client(message));
