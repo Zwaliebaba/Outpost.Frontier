@@ -166,6 +166,8 @@ pub enum WaitKind {
     Characters,
     /// `CLoginMgr::DestroyCharacter`: the list without the character.
     Delete,
+    /// `CLoginMgr::SelectCharacter`: the selection verified.
+    Select,
     /// `CLoginMgr::CreateNewCharacter`: the list with the character, or an
     /// empty one for a refused name.
     Create,
@@ -219,6 +221,7 @@ impl RemoteWait {
         let answered = match self.kind {
             WaitKind::Connect => login.connected,
             WaitKind::Login => login.login_response,
+            WaitKind::Select => login.char_select_verified,
             WaitKind::Characters | WaitKind::Delete | WaitKind::Create => {
                 login.character_info_arrived
             }

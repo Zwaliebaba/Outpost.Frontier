@@ -707,6 +707,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// again.
     create_page: Option<NodeId>,
     create_refused: bool,
+    /// The character whose selection the server is asked to verify.
+    remote_selection: Option<game_sim::protocol::to_client::CharacterRecord>,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
     /// The Options page (`G_PageOptions`), once made.
     options_page: Option<NodeId>,
@@ -872,6 +874,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 delete_failed: false,
                 create_page: None,
                 create_refused: false,
+                remote_selection: None,
                 account: None,
                 options_page: None,
                 server_count: 0,
@@ -1529,6 +1532,15 @@ impl<C: Clock> ClientCore<'_, C> {
             WaitKind::Characters | WaitKind::Delete | WaitKind::Create
         ) {
             self.character_answer = Some((kind, result));
+            return;
+        }
+        if kind == WaitKind::Select {
+            let world = self.session.as_deref().map(|s| s.world_ref());
+            let selected = self.remote_selection.take().filter(|_| result == 1);
+            self.remote_answer = Some(selected.is_some());
+            if let (Some(record), Some(link)) = (selected, self.link.as_mut()) {
+                login::apply_selected_character(link, world, &record);
+            }
             return;
         }
         let Some(link) = self.link.as_ref() else {
@@ -3550,6 +3562,21 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.delete_failed = false;
         self.ask_characters(ui);
         Some(page)
+    }
+    fn select_remote_character(&mut self, ui: &mut Ui, id: &[u8]) -> bool {
+        self.remote_answer = None;
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let records = link.receiver.login.characters.as_ref().map(|c| &c.records);
+        let record = records.and_then(|r| r.iter().find(|r| r.character_id == id).cloned());
+        let found = record.is_some();
+        if found {
+            login::send_select_character(link, id);
+            self.remote_selection = record;
+            self.begin_wait(ui, WaitKind::Select);
+        }
+        found
     }
     fn enter_create(&mut self, ui: &mut Ui) -> Option<NodeId> {
         let pick = self.new_character(ui);

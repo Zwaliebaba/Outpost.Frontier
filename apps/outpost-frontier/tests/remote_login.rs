@@ -711,6 +711,21 @@ fn the_real_server_takes_the_clients_login() {
             }
             let page = game.character_page();
             assert_eq!(game.characters(page).0, ["Juni", "Trent"], "join {join}");
+            if join == 1 {
+                let table = game.find::<UiFastTable>().unwrap();
+                game.ui().with_widget(table, (), |w, ui| {
+                    let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+                    t.select_row(ui, table, 2);
+                });
+                game.click(char_select::CMD_LOAD);
+                game.until("base", |g| {
+                    let link = g.cx.core.link.as_ref();
+                    let base = link.and_then(|l| l.receiver.login.selected.as_ref());
+                    println!("DBG {:?} {:?}", base.map(|b| b.base_id), g.states.current());
+                    g.states.current() == Some(game_app::client_state::EnvironmentKind::Gameflow)
+                });
+                return;
+            }
             game.leave_character_page();
             game.until("logout", |g| {
                 g.remote.as_ref().unwrap().host.borrow().connection_count() == 0

@@ -94,6 +94,13 @@ pub trait MenuHost {
         let _ = ui;
         None
     }
+    /// State 12 in multiplayer: `SelectCharacterById` begun; false when the
+    /// list has no such character. The answer comes from
+    /// [`Self::take_answer`].
+    fn select_remote_character(&mut self, ui: &mut Ui, id: &[u8]) -> bool {
+        let _ = (ui, id);
+        false
+    }
     /// State 14: the creation page (`PageCharacterCreate`) made and shown
     /// for the first faction's pick; its node, `None` when the page did not
     /// load.
@@ -172,7 +179,7 @@ pub trait MenuHost {
 }
 
 /// `FMenuNavState`: the parts the ported states use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuNav {
     /// `+0x04`.
     pub current: i32,
@@ -193,6 +200,8 @@ pub struct MenuNav {
     pub character: i32,
     /// `+0x20c`.
     pub flag_20c: bool,
+    /// The multiplayer page's choice, by its `CHARACTER_ID`.
+    pub remote_character: Vec<u8>,
     /// The Options page (`G_PageOptions`), once state 10 was entered.
     pub options_page: Option<NodeId>,
     /// `bDidEnter` (`BL`) of the last [`Self::driver_update`]: it entered a
@@ -283,7 +292,18 @@ impl MenuNav {
                 self.options_page = Some(page);
                 self.active_page = Some(page);
             }
-            12 => self.enter_game(ui, host, present),
+            12 if host.single_player() => self.enter_game(ui, host, present),
+            // In multiplayer the server's answer is waited for in the
+            // state's poll.
+            12 => {
+                host.start_loading_screen(ui, present);
+                if host.intro_mode_latch() != 4 {
+                    host.leave_intro_base();
+                }
+                if !host.select_remote_character(ui, &self.remote_character) {
+                    self.current = 5;
+                }
+            }
             // Back from the character's creation.
             8 | 15 => self.current = 9,
             14 => {
@@ -353,22 +373,18 @@ impl MenuNav {
     }
 
     /// State 9's poll: the intro base left for the character's load, then
-    /// the page's result. The game on a remote server is not ported yet:
-    /// a loaded character (state 12) ends at the server page (D1311).
-    fn poll_characters(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, page: NodeId) {
+    /// the page's result with the character chosen.
+    fn poll_characters(&mut self, ui: &mut Ui, page: NodeId) {
         let Some(p) = ui.widget_mut::<PageCharacterSelect>(page) else {
             return;
         };
         if p.load_requested {
             p.intro_base_left = true;
         }
-        match std::mem::take(&mut p.result) {
-            0 => {}
-            12 => {
-                host.shutdown_server();
-                self.current = 5;
-            }
-            state => self.current = state,
+        // The result is not cleared: the next entry's `Create` does it.
+        if p.result != 0 {
+            self.current = p.result;
+            self.remote_character = p.selected.clone().unwrap_or_default();
         }
     }
 
@@ -444,6 +460,11 @@ impl MenuNav {
                     self.current = if logged_in { 9 } else { 4 };
                 }
             }
+            12 => {
+                if let Some(selected) = host.take_answer() {
+                    self.current = if selected { 0x14 } else { 5 };
+                }
+            }
             // Poll index 1: the server page's result, cleared once taken;
             // before it `ConnectToServer`, whose answer the page waits for
             // in the reference.
@@ -466,7 +487,7 @@ impl MenuNav {
             9 => {
                 if let Some(page) = self.active_page {
                     host.serve_characters(ui, page);
-                    self.poll_characters(ui, host, page);
+                    self.poll_characters(ui, page);
                 }
             }
             // Poll index 6: the creation page's result, not cleared.

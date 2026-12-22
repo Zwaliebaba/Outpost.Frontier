@@ -9,6 +9,7 @@
 //! runs the server's frame. That is why the C++ client's IClient log has the
 //! whole login at frame 0.
 
+use game_sim::object::World;
 use game_sim::protocol::to_server::{Login, ReqDifficultyScale, RequestCharInfo};
 use game_sim::protocol::{ClientMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
@@ -379,12 +380,7 @@ where
     let Some(record) = record else {
         return false;
     };
-    link.receiver.login.char_select_verified = false;
-    link.send(ToServer::Client(ClientMessage::SelectCharacter(
-        SelectCharacter {
-            character_id: record.character_id.clone(),
-        },
-    )));
+    send_select_character(link, &record.character_id);
     wait_for_server_response(
         link,
         session.as_deref_mut(),
@@ -394,8 +390,32 @@ where
     if !link.receiver.login.char_select_verified {
         return false;
     }
-    // `ApplyCharacterSelectEquipFields`: the record's ship, equipment and
-    // money become the player's.
+    apply_selected_character(link, session.as_deref().map(|s| s.world_ref()), record);
+    true
+}
+
+/// `CLoginMgr::SelectCharacter` up to its wait.
+pub fn send_select_character<T>(link: &mut ClientLink<T>, id: &[u8])
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    link.receiver.login.char_select_verified = false;
+    link.send(ToServer::Client(ClientMessage::SelectCharacter(
+        SelectCharacter {
+            character_id: id.to_vec(),
+        },
+    )));
+}
+
+/// `ApplyCharacterSelectEquipFields`, once the server verified the
+/// selection: the record's ship, equipment and money become the player's.
+pub fn apply_selected_character<T>(
+    link: &mut ClientLink<T>,
+    world: Option<&World>,
+    record: &CharacterRecord,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     link.receiver.player.ship_arch = record.ship_archetype;
     link.receiver
         .player
@@ -406,11 +426,9 @@ where
     let mut selected = record.clone();
     if selected.base_id & 0x3fff_ffff != 0 {
         selected.system_id = 0;
-        let world = session.as_deref().map(|s| s.world_ref());
         crate::receiver::set_player_base(&mut selected, record.base_id, world);
     }
     link.receiver.login.selected = Some(selected);
-    true
 }
 
 /// `wcsncpy(dst, src, n + 1)` then `dst[n] = 0`: at most `n` units, up to
