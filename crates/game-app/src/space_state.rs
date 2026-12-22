@@ -626,6 +626,21 @@ fn star_sys_asteroids<T>(
         player_in_lane,
         system: app.system,
     };
+    // `CliAsteroidUpdate`'s head, once and with the options off too: the
+    // nebula at the zone's centre (`+0xd4`).
+    for field in &mut fields.fields {
+        if field.nebula.is_none() {
+            field.nebula = Some(field.field_zone.as_ref().and_then(|zone| {
+                crate::environment::fields::find_nebula(
+                    app.nebulae.as_deref().unwrap_or_default(),
+                    app.field_options,
+                    zone.pos.to_words(),
+                    None,
+                )
+                .0
+            }));
+        }
+    }
     let mut rng = std::mem::take(&mut link.receiver.objects.rand);
     crate::environment::dynamic_asteroids::update_fields(
         &mut fields.fields,
@@ -689,7 +704,7 @@ fn field_rocks<T>(
 /// alpha sets its particle's intensity to its alpha (`ParticleSetIntensity`)
 /// and has its effect list swept (`GameobjSweepEffectList`: each live
 /// particle takes the head flag, `+0x08 |= 1`, and is linked). The rocks'
-/// mesh is not drawn (D1729), and the sweep's freeing of the nodes with
+/// mesh is drawn with the fields ([`field_cubes`]), and the sweep's freeing of the nodes with
 /// nothing alive is not ported, as on the objects' lists (D1435).
 pub fn sweep_dynamic_rocks(
     app: &mut SpaceApp,
@@ -1058,15 +1073,61 @@ fn nebula_fog(
     n.fog(n.fog_near_now, n.fog_far)
 }
 
-/// The fog the scene's draws leave set while the camera is in the field
-/// controller's nebula (enclosure above 0): that nebula's
-/// ([`nebula_fog`]); `None` outside every field.
-fn controller_fog(app: &SpaceApp) -> Option<neuron_client::engine::light::ModelFog> {
-    if app.fields.enclosure == 0 {
-        return None;
-    }
-    let index = app.fields.controller?;
-    app.nebulae.as_ref()?.get(index).map(nebula_fog)
+/// `CliAsteroidAmbientPass(field, camera, 100)`: the lights, ambient and
+/// fog a field's billboards, cubes and dynamic rocks are drawn under. The
+/// object lighting (`StarSysApplyObjectLighting`) 100 behind the camera
+/// along its back axis with radius 250, in the field's nebula at depth 1
+/// (`contains_fog_zone`: in the field controller at its fog amount while
+/// the camera is in it, else in none), then the ambient raised by
+/// `ambient_increase`, each channel capped at 255.
+fn field_ambient_pass(
+    app: &mut SpaceApp,
+    field: &crate::environment::billboards::ClientAsteroidField,
+    lighting: crate::scene_lights::LightingOptions,
+    now: f32,
+) -> Option<neuron_client::engine::light::ModelLighting> {
+    let camera = &app.cameras.active_camera()?.camera;
+    let (o, at) = (camera.world.to_words(), camera.world_pos.to_words());
+    let point = [
+        o[2] * 100.0 + at[0],
+        o[5] * 100.0 + at[1],
+        o[8] * 100.0 + at[2],
+    ];
+    let params = &field.file.field;
+    let nebulae = app.nebulae.as_deref().unwrap_or_default();
+    let (index, depth) = if params.contains_fog_zone {
+        let index = app.fields.controller.filter(|_| app.fields.enclosure != 0);
+        (
+            index,
+            index.and_then(|i| nebulae.get(i)).map(|n| n.fog_amount),
+        )
+    } else {
+        (field.nebula.flatten(), None)
+    };
+    let nebula = index
+        .and_then(|i| nebulae.get(i))
+        .map(|n| crate::scene_lights::ObjectNebula {
+            ambient: n.ambient,
+            depth: depth.unwrap_or(1.0),
+            fog: Some(n.fog(n.fog_near_now, n.fog_end_at(point))),
+        });
+    let base = app.scene.base_ambient();
+    let mut lit = app.scene.lights.object_lighting_in(
+        point,
+        250.0,
+        true,
+        base,
+        lighting,
+        now,
+        nebula.as_ref(),
+    );
+    let raise = |shift: u32, by: u8| {
+        u8::try_from(((lit.ambient >> shift) & 0xff) + u32::from(by)).unwrap_or(0xff)
+    };
+    let [r, g, b] = params.ambient_increase;
+    lit.ambient =
+        neuron_client::engine::light::ambient_bytes([raise(16, r), raise(8, g), raise(0, b)]);
+    Some(lit)
 }
 
 /// `G_SpaceColor`'s initial value.
@@ -1462,9 +1523,10 @@ pub fn ring_pieces(
 /// placement): each field's `[TexturePanels]` loaded into the shared shape
 /// database once and its `shape` looked up (its frame-0 texture); then for
 /// each block placed this frame, with a texture, the rocks' colours (with
-/// `LIGHTING` the system's ambient plus the `AMBIENT` option and the
-/// directional lights near the camera, else the tinted diffuse), its
-/// triangles and their fans for the billboard passes.
+/// `LIGHTING` the ambient its field's ambient pass left
+/// ([`field_ambient_pass`]) and the directional lights near the camera,
+/// else the tinted diffuse), its triangles and their fans, under the pass's
+/// fog.
 pub fn billboard_fans(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
@@ -1474,20 +1536,27 @@ pub fn billboard_fans(
 ) {
     use crate::environment::billboard_draw;
     app.effects.band_pieces.clear();
-    app.effects.field_billboards = neuron_client::engine::BillboardFans::default();
+    app.effects.asteroid_fields = vec![Default::default(); fields.fields.len()];
     let Some(camera) = app.cameras.active_camera() else {
         return;
     };
     let cam_pos = camera.camera.world_pos.to_words();
     let o = camera.camera.world.to_words();
     let forward = [-o[2], -o[5], -o[8]];
-    for field in &mut fields.fields {
+    for (index, field) in fields.fields.iter_mut().enumerate() {
         for file in &field.file.texture_panels {
             if app.nebula_shape_files.insert(file.clone()) {
                 models.load_nebula_shapes(file);
             }
         }
         band_frame(app, field, models, cam_pos, now);
+        // The pass before `BillboardDraw`, whose ambient the rocks take.
+        let lit = field
+            .billboards
+            .as_ref()
+            .is_some_and(|b| b.placed)
+            .then(|| field_ambient_pass(app, field, lighting, now))
+            .flatten();
         let Some(block) = field.billboards.as_mut() else {
             continue;
         };
@@ -1522,9 +1591,9 @@ pub fn billboard_fans(
         };
         if let Some(texture) = texture {
             let colors = if lighting.lighting {
-                let ambient = app.scene.base_ambient().map(|c| {
-                    u8::try_from((i32::from(c) + lighting.ambient).clamp(0, 0xff)).unwrap_or(0xff)
-                });
+                let packed = lit.as_ref().map_or(0, |l| l.ambient);
+                let [_, r, g, b] = packed.to_be_bytes();
+                let ambient = [r, g, b];
                 let lights = app.scene.lights.billboard_lights(cam_pos, now);
                 note.lights = lights.len();
                 billboard_draw::lit_colors(block, forward, block.right, ambient, &lights)
@@ -1536,10 +1605,9 @@ pub fn billboard_fans(
             note.blended = list.blended.len();
             note.center = colors.center;
             note.corner = colors.corners[0];
-            let fans = billboard_draw::fans(&list, texture);
-            let all = &mut app.effects.field_billboards;
-            all.opaque.extend(fans.opaque);
-            all.blended.extend(fans.blended);
+            let draw = &mut app.effects.asteroid_fields[index];
+            draw.billboards = billboard_draw::fans(&list, texture);
+            draw.fog = lit.and_then(|l| l.fog);
         }
         if let Some(notes) = app.effects.billboard_notes.as_mut() {
             notes.push(note);
@@ -1547,26 +1615,46 @@ pub fn billboard_fans(
     }
 }
 
-/// The asteroid fields' near-field cubes (D1724, `CliAsteroidTickOne`'s
-/// `CliAsteroidDrawNearField`): with `ASTEROIDS` and `[OBJECTS]` on, each
-/// field with a common field near the camera (`near_field`) and without
-/// `test_asteroid_placement` makes its merged cube mesh the first time,
-/// walks its cubes ([`crate::environment::cube_field::walk`]) and, with
-/// any cube, lights them through its ambient pass
-/// (`CliAsteroidAmbientPass`: `StarSysApplyObjectLighting` 100 behind the
-/// camera along its back axis with radius 250, the ambient raised by
-/// `ambient_increase`, each channel capped at 255).
+/// The fields' merged cube meshes (`CliAsteroidMergeCubeMesh`) and their
+/// dynamic asteroid managers' (each its archetype's at level 0), made in
+/// the first frame after the system's load whether the field is drawn or
+/// not: the load has no engine.
+pub fn load_field_meshes(
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+) {
+    for field in &mut fields.fields {
+        if field.cube_mesh.is_none() {
+            let lod = field.file.field.lod;
+            field.cube_mesh = Some(models.create_field_mesh(&field.cube_rocks, lod));
+        }
+        for manager in &mut field.dynamic {
+            if manager.mesh.is_none()
+                && let Some(model) = &manager.model
+            {
+                manager.mesh = Some(models.create_field_mesh(std::slice::from_ref(model), 0));
+            }
+        }
+    }
+}
+
+/// The asteroid fields' near-field cubes and dynamic rocks (D1724, D1729;
+/// `CliAsteroidTickOne` after its billboards): with `ASTEROIDS` and
+/// `[OBJECTS]` on, each field with a common field near the camera
+/// (`near_field`) and without `test_asteroid_placement` walks its cubes
+/// ([`crate::environment::cube_field::walk`]); then its managers' rocks
+/// (`CliDynamicAsteroidDraw`), all under its ambient pass
+/// ([`field_ambient_pass`]). After [`billboard_fans`], which begins the
+/// frame's list.
 pub fn field_cubes(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
     world: &game_sim::object::World,
-    models: &mut dyn crate::space_scene::SceneModels,
     lighting: crate::scene_lights::LightingOptions,
     now: f32,
 ) {
     use crate::environment::cube_field::{WalkCamera, WalkField, walk};
     use neuron_client::engine::field_mesh::FieldCubes;
-    app.effects.field_cubes.clear();
     let options = app.asteroid_options;
     if !options.asteroids {
         return;
@@ -1582,12 +1670,7 @@ pub fn field_cubes(
         aspect: cam.aspect,
     };
     let cam_pos = cam.world_pos;
-    let fog = controller_fog(app);
-    let back = {
-        let o = cam.world.to_words();
-        [o[2], o[5], o[8]]
-    };
-    for field in &mut fields.fields {
+    for (index, field) in fields.fields.iter().enumerate() {
         let params = field.file.field.clone();
         // The cubes: `[OBJECTS]`, `near_field` and no
         // `test_asteroid_placement` (`CliAsteroidDrawNearField`'s `+0x00`).
@@ -1618,40 +1701,18 @@ pub fn field_cubes(
             continue;
         }
         let fading = params.max_alpha < 1.0;
-        // `CliAsteroidAmbientPass(field, camera, 100)`.
-        let point = [0, 1, 2].map(|i| back[i] * 100.0 + cam_pos.to_words()[i]);
-        let base = app.scene.base_ambient();
-        let mut lit = app
-            .scene
-            .lights
-            .object_lighting(point, 250.0, true, base, lighting, now);
-        let raised = [16u32, 8, 0]
-            .iter()
-            .zip(params.ambient_increase)
-            .map(|(shift, inc)| {
-                let c = (lit.ambient >> shift) & 0xff;
-                u8::try_from((c + u32::from(inc)).min(0xff)).unwrap_or(0xff)
-            })
-            .collect::<Vec<u8>>();
-        lit.ambient =
-            neuron_client::engine::light::ambient_bytes([raised[0], raised[1], raised[2]]);
-        // The fog: none from the ambient pass (no `contains_fog_zone`),
-        // but the device keeps the scene's, the controller nebula's
-        // linear table fog the models before set (run 50426260583's
-        // renderer trace at f500: `FOGTABLEMODE` 3, start 0, end 1000,
-        // the Badlands' colour).
-        lit.fog = fog;
+        let Some(lit) = field_ambient_pass(app, field, lighting, now) else {
+            return;
+        };
         let ambient = if lighting.lighting && !fading {
             params.ambient
         } else {
             params.diffuse
         };
         if !cubes.cubes.is_empty()
-            && let Some(mesh) = *field
-                .cube_mesh
-                .get_or_insert_with(|| models.create_field_mesh(&field.cube_rocks, params.lod))
+            && let Some(mesh) = field.cube_mesh.flatten()
         {
-            app.effects.field_cubes.push(FieldCubes {
+            app.effects.asteroid_fields[index].meshes.push(FieldCubes {
                 mesh,
                 diffuse: params.diffuse,
                 ambient,
@@ -1665,26 +1726,19 @@ pub fn field_cubes(
                 dynamic: false,
             });
         }
-        // `CliDynamicAsteroidDraw` for each manager with a visible rock:
-        // its mesh made the first time (the archetype's at level 0), the
-        // tints the field's times its `color_shift` (each clamped to 1),
-        // the rocks' frames and alphas.
-        for (index, frames) in rocks {
-            let manager = &mut field.dynamic[index];
-            let Some(model) = manager.model.clone() else {
-                continue;
-            };
-            let Some(mesh) = *manager
-                .mesh
-                .get_or_insert_with(|| models.create_field_mesh(std::slice::from_ref(&model), 0))
-            else {
+        // `CliDynamicAsteroidDraw` for each manager with a visible rock: the
+        // tints the field's times its `color_shift` (each clamped to 1), the
+        // rocks' frames and alphas.
+        for (at, frames) in rocks {
+            let manager = &field.dynamic[at];
+            let Some(mesh) = manager.mesh.flatten() else {
                 continue;
             };
             let shift = manager.params.color_shift;
             let tint = |a: [f32; 3]| [0, 1, 2].map(|i| (a[i] * shift[i]).min(1.0));
             let diffuse = tint(params.diffuse);
             let tinted_ambient = tint(params.ambient);
-            app.effects.field_cubes.push(FieldCubes {
+            app.effects.asteroid_fields[index].meshes.push(FieldCubes {
                 mesh,
                 diffuse,
                 ambient: if lighting.lighting {
@@ -4517,6 +4571,7 @@ mod tests {
                 detail_scale: 1.0,
                 cube_rocks: Vec::new(),
                 cube_mesh: None,
+                nebula: None,
                 rocks: Default::default(),
             }],
             ..crate::environment::entry::EntryFields::default()
@@ -4597,6 +4652,7 @@ mod tests {
             detail_scale: 1.0,
             cube_rocks: Vec::new(),
             cube_mesh: None,
+            nebula: None,
             rocks: Default::default(),
         };
         let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
@@ -4615,6 +4671,75 @@ mod tests {
             Some(1),
             "outside it"
         );
+    }
+
+    /// `CliAsteroidAmbientPass`: a field in a nebula takes that nebula's
+    /// ambient and its fog wherever the camera is, raised by the field's
+    /// `ambient_increase`; one with `contains_fog_zone` the field
+    /// controller's while the camera is in it; any other the system's
+    /// ambient without fog.
+    #[test]
+    fn a_fields_ambient_pass_is_its_nebulas() {
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Ellipsoid;
+        zone.size = neuron_core::math::Vector::new(1.0e6, 1.0e6, 1.0e6);
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 5.0);
+        n.fog_color = [0.5, 0.25, 0.125];
+        n.fog_far = 1000.0;
+        n.fog_near_now = 5.0;
+        n.fog_amount = 0.5;
+        n.ambient = Some([10, 20, 30]);
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.nebulae = Some(vec![n]);
+        let _ = app.cameras.switch_mode(b"third_person");
+        let mut field = crate::environment::billboards::ClientAsteroidField {
+            path: b"f.ini".to_vec(),
+            zone: 4,
+            file: crate::environment::asteroid_field::AsteroidFieldFile::default(),
+            billboards: None,
+            exclusion: None,
+            exclusion_timer: 0.0,
+            dynamic: Vec::new(),
+            band: None,
+            exclusion_bands: Vec::new(),
+            band_zone: None,
+            common: game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            ),
+            field_zone: None,
+            detail_scale: 1.0,
+            cube_rocks: Vec::new(),
+            cube_mesh: None,
+            nebula: Some(Some(0)),
+            rocks: Default::default(),
+        };
+        field.file.field.ambient_increase = [1, 2, 250];
+        let options = crate::scene_lights::LightingOptions {
+            lighting: true,
+            ambient: 0,
+        };
+        let base = app.scene.base_ambient();
+        let pass = |field: &_, app: &mut SpaceApp| {
+            let lit = field_ambient_pass(app, field, options, 0.0).expect("a camera");
+            let [_, r, g, b] = lit.ambient.to_be_bytes();
+            ([r, g, b], lit.fog.map(|f| (f.start, f.end)))
+        };
+        assert_eq!(pass(&field, &mut app), ([11, 22, 255], Some((5.0, 1000.0))));
+        field.nebula = Some(None);
+        let raised = [
+            base[0].saturating_add(1),
+            base[1].saturating_add(2),
+            base[2].saturating_add(250),
+        ];
+        assert_eq!(pass(&field, &mut app), (raised, None));
+        // `contains_fog_zone`: the controller, at the camera's fog amount.
+        field.file.field.contains_fog_zone = true;
+        field.nebula = Some(Some(0));
+        assert_eq!(pass(&field, &mut app), (raised, None), "outside it");
+        app.fields.controller = Some(0);
+        app.fields.enclosure = 1;
+        let (_, fog) = pass(&field, &mut app);
+        assert_eq!(fog, Some((5.0, 1000.0)));
     }
 
     /// D1436: a camera's install takes the fog colour at its position as

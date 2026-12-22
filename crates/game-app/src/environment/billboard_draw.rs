@@ -6,7 +6,7 @@
 //! the rock sphere's edge and before the near fade planes, and each visible
 //! rock is a triangle: the opaque ones first, then the translucent ones
 //! blended (`BillboardEmitRock`). The rocks' colours are the block's
-//! tinted diffuse, or with `LIGHTING` the system's ambient and the nearby
+//! tinted diffuse, or with `LIGHTING` the ambient its field's pass left and the nearby
 //! directional lights on the frame's five directions
 //! (`BillboardComputeLighting`).
 
