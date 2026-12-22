@@ -300,8 +300,9 @@ jobs:
         # Removed 2026-12-21 (owner): b, c and d (the repeat and the login question of
         # reference-build.md section 8, answered), l2, ng1t (PT9, fixed) and o2 and o3 (PT2, closed).
         # Every run starts from a PerfOptions.ini that skips the machine warnings.
-        # The groups' runs, from main's serial run 50476327359: group 2 about 33 minutes (its
-        # first runs 10, o1 10, la1 and o1b to o1d 14), group 3 about 29, groups 1 and 4 about 21.
+        # This step's minutes without a cache, in run 51189811868 (2026-12-22): group 1 24, group 2
+        # 34, group 3 29, group 4 22. A new run goes to group 3 or 4: group 2 is the longest, and
+        # the weekly soak runs group 1 alone.
         timeout-minutes: 60
         shell: pwsh
         env:

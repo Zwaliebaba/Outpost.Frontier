@@ -594,12 +594,12 @@ whenever CppSource changed. The job `cpp-build` builds and caches the reference
 solution. The job `cpp-runs` runs the one oracle script in four groups on their own
 runners, each cached on its own key:
 
-| Group | Its runs | Trial run 50744156884 |
+| Group | Its runs | The step in run 51189811868 |
 | --- | --- | --- |
-| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, n1, neb1, neb2, neb3, rg1, rg2, k1, c1 | 22 min |
+| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, fp1, n1, neb1, neb2, neb3, rg1, rg2, k1, c1 | 24 min |
 | 2 | o1, la1, o1b, o1c, o1d | 34 min |
-| 3 | m01a to m13, mp1 | 30 min |
-| 4 | sn1, mv1, bk1 (and ast1, dr1, lb1 and neb4 since 2026-12-22) | 21 min (before those four) |
+| 3 | m01a to m13, mp1 | 29 min |
+| 4 | sn1, ast1, dr1, neb4, mv1, bk1, lb1 | 22 min |
 
 A group first runs again, in the script's order, the earlier runs whose user folders
 its own runs start from (groups 2 to 4: w to j1, and nb1 for groups 3 and 4), into a
