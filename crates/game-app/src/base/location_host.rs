@@ -2904,21 +2904,22 @@ impl LocationHost for ClientLocationHost<'_> {
                 lods: self.lods.as_ref(),
             };
             for character in &characters {
-                let before = character.borrow().own_script;
+                let made = self.sequences.spawns_made();
                 update_character(character, options_on, self.sequences, &mut cx);
                 // Then its body walked by the frame's time, in order with
                 // what the restarted script asked of it.
                 if options_on && let Some(body) = character.borrow().lod.body {
                     self.sequences.bodies.advance(body, dt as f32, None);
                 }
-                // `OracleOnScriptSpawn`: a new own script `RestartOwnScript`
-                // made spawned (a live one's `RestartCurrent` spawns
-                // nothing).
-                let after = character.borrow().own_script;
-                if after != before
-                    && let Some(id) = after
-                {
-                    write_spawn_of(self.sequences, &mut self.layout, id);
+                // `OracleOnScriptSpawn` at its turn: the spawn of the own
+                // script `RestartOwnScript` made, or of a kept one it
+                // plays for the first time (mp1 f2977's extra; a
+                // `RestartCurrent` spawns nothing).
+                let notes = self.sequences.take_spawns_since(made);
+                if let Some((lines, frame)) = self.layout.as_mut() {
+                    for note in &notes {
+                        lines.extend(spawn_note_lines(*frame, note));
+                    }
                 }
             }
             for r in std::mem::take(&mut host.character_scripts) {

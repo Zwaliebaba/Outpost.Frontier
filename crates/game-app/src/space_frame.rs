@@ -36,7 +36,8 @@ use game_sim::protocol::common::{
     StopTradeLane,
 };
 use game_sim::protocol::to_server::{
-    JumpInComplete, LaunchComplete, MunCollision, ObjCollision, RequestCancel, RequestEvent,
+    BadlandsObjCollision, JumpInComplete, LaunchComplete, MunCollision, ObjCollision,
+    RequestCancel, RequestEvent,
 };
 use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::math::Vector;
@@ -330,26 +331,60 @@ pub fn simulate(
     dt: f32,
     hits: &mut FrameHits,
 ) -> Vec<ToServer> {
-    let mut out = update_all(world, objects, player.connection, dt);
+    let (mut out, mut paused) = begin_simulation(world, objects, system, player, dt);
+    while paused {
+        paused = world.resume_physics(system);
+    }
+    end_simulation(world, objects, system, player, dt, hits, &mut out);
+    out
+}
+
+/// [`simulate`] up to the first lane that ends in the physics step
+/// ([`World::begin_physics`]): the messages so far, and whether it paused
+/// there for the server to serve the stop before
+/// [`World::resume_physics`].
+pub fn begin_simulation(
+    world: &mut World,
+    objects: &ClientObjects,
+    system: u32,
+    player: LocalPlayer,
+    dt: f32,
+) -> (Vec<ToServer>, bool) {
+    let out = update_all(world, objects, player.connection, dt);
     world.update_anim(dt);
     if !world.config().single_player {
         world.set_client_collisions(system, player.connection, player.collisions_suppressed);
     }
-    world.step_physics(system, dt);
+    let paused = world.begin_physics(system, dt);
+    (out, paused)
+}
+
+/// The rest of [`simulate`] once the physics step has ended.
+pub fn end_simulation(
+    world: &mut World,
+    objects: &ClientObjects,
+    system: u32,
+    player: LocalPlayer,
+    dt: f32,
+    hits: &mut FrameHits,
+    out: &mut Vec<ToServer>,
+) {
     world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
-        process_collisions(world, system, player, hits)
+        process_collisions(world, objects, system, player, hits)
             .into_iter()
             .map(ToServer::Client),
     );
-    out
 }
 
 /// `ClientObjDb_ProcessCollisions`: the system's contacts
 /// ([`World::client_contacts`]), each to side `a`'s `Slot194` with `b`, then
-/// to side `b`'s with `a`. Every object of the shared world counts as a
-/// client object (the server's bullets too, D651). The reports for the
+/// to side `b`'s with `a`. A contact with a field's rock that has no client
+/// record is dropped for both sides (`ResolveCollisionSide`;
+/// [`crate::environment::field_rocks`]); every other object of the shared
+/// world counts as a client object (the server's bullets too, D651). The
+/// reports for the
 /// local server come back in order, the munitions' hits for their
 /// effects ([`crate::hit_effects`]) in `hits`. Side `a`'s record carries
 /// the contact's normal negated, side `b`'s as it is.
@@ -358,12 +393,20 @@ pub fn simulate(
 /// shots, and what hits an object of its own ([`reports`]).
 pub fn process_collisions(
     world: &mut World,
+    objects: &ClientObjects,
     system: u32,
     player: LocalPlayer,
     hits: &mut FrameHits,
 ) -> Vec<ClientMessage> {
     let mut out = Vec::new();
     for c in world.client_contacts(system) {
+        let unknown_rock = |h: ObjHandle| {
+            world.get(h).is_some_and(|o| o.kind == ObjectKind::Asteroid)
+                && objects.find_by_handle(ObjectKind::Asteroid, h).is_none()
+        };
+        if unknown_rock(c.a) || unknown_rock(c.b) {
+            continue;
+        }
         let n = c.normal;
         let negated = Vector::new(-n.x, -n.y, -n.z);
         let sides = [
@@ -591,7 +634,8 @@ fn munition_report(
 /// bullet); otherwise `SSPObjCollisionInfo` with this object and its
 /// sub-object as the source, the other and its sub-object as the target,
 /// and the collision damage of their relative speed
-/// ([`World::contact_damage`]).
+/// ([`World::contact_damage`]); a field's rock that kills on contact
+/// reports `SSPBadLandsObjCollisionInfo` instead.
 fn collision_report(
     world: &World,
     (own, own_sub): (ObjHandle, SubObjId),
@@ -603,6 +647,18 @@ fn collision_report(
         return;
     }
     let own_id = world.get(own).map_or(0, |o| o.simple.id);
+    // `FCliMedAsteroidGameobj::Slot1ac` of a rock that kills on contact.
+    if world
+        .get(own)
+        .is_some_and(crate::hit_effects::kills_on_contact)
+    {
+        out.push(ClientMessage::BadlandsObjCollision(BadlandsObjCollision {
+            object_id: other_id,
+            field_08: other_sub,
+            field_00: own_id,
+        }));
+        return;
+    }
     out.push(ClientMessage::ObjCollision(ObjCollision {
         object_id: other_id,
         sub_obj_id: other_sub,

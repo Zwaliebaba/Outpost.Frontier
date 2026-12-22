@@ -237,7 +237,7 @@ pub struct Lane {
     /// `SinglePlayer()`.
     pub single_player: bool,
     /// `LaneAction::stop(0)` ran in the physics step: the end the world
-    /// finishes after the step (D731).
+    /// finishes at the step's pause or after it (D731).
     pub stopped_in_step: bool,
 }
 

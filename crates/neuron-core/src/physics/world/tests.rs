@@ -45,6 +45,119 @@ impl ControllerHost for Thrust {
     }
 }
 
+/// Controllers that write down each run and push by the force the test
+/// last set; those of `pause` pause the step.
+struct Pausing {
+    pause: &'static [u64],
+    force: f32,
+    ran: Vec<u64>,
+}
+
+impl ControllerHost for Pausing {
+    fn do_simulation_controller(&mut self, key: u64, context: &mut ControllerContext<'_>) {
+        self.ran.push(key);
+        let dt = context.event.delta_time;
+        context.push(Vector::new(self.force, key as f32, 0.0), dt);
+        context.rotate(Vector::new(0.0, 0.0, key as f32), dt);
+        if self.pause.contains(&key) {
+            context.pause_step();
+        }
+    }
+}
+
+/// Two bodies with three and two controllers, awake after a first step.
+fn pausing_world() -> (PhysicsWorld, IvpRandom, [BodyHandle; 2]) {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let random = IvpRandom::default();
+    let a = ball(&mut world, 1, 1.0, Vector::new(5.0, 0.0, 0.0));
+    let b = ball(&mut world, 2, 1.0, Vector::new(-50.0, 0.0, 0.0));
+    for (body, key, priority) in [(a, 11, 1), (a, 12, 2), (a, 13, 3), (b, 21, 1), (b, 22, 2)] {
+        assert!(world.register_controller(body, key, priority).is_some());
+    }
+    for body in [a, b] {
+        world.add_to_velocity(body, Vector::new(1.0, 0.0, 0.0));
+    }
+    (world, random, [a, b])
+}
+
+/// D731: a step a controller pauses runs every controller once, in the
+/// order of the whole step, and ends in the same bits when the game does
+/// nothing in the pause.
+#[test]
+fn a_paused_step_is_the_whole_step() {
+    let run = |pause: &'static [u64]| {
+        let (mut world, mut random, bodies) = pausing_world();
+        let mut host = Pausing {
+            pause,
+            force: 3.0,
+            ran: Vec::new(),
+        };
+        let mut pauses = Vec::new();
+        for _ in 0..40 {
+            world.clear_collisions();
+            let mut paused = world.start_step(1.0 / 30.0, &mut host, &mut random);
+            while paused {
+                pauses.push(*host.ran.last().unwrap());
+                paused = world.resume_step(&mut host, &mut random);
+            }
+        }
+        let cores: Vec<String> = bodies
+            .iter()
+            .map(|b| format!("{:?}", world.core(*b).unwrap()))
+            .collect();
+        let clock = format!("{:?}", world.clock);
+        (host.ran, cores, clock, random.seed, pauses)
+    };
+    let whole = run(&[]);
+    assert_eq!(whole.0.len(), 40 * 5);
+    assert!(whole.4.is_empty());
+    let paused = run(&[13, 12, 21]);
+    assert_eq!(paused.4.len(), 40 * 3);
+    assert_eq!(paused.0, whole.0, "the controllers and their order");
+    assert_eq!(paused.1, whole.1, "the cores");
+    assert_eq!(paused.2, whole.2, "the clock");
+    assert_eq!(paused.3, whole.3, "the random seed");
+
+    // `simulate_dtime` passes the pauses over.
+    let (mut world, mut random, bodies) = pausing_world();
+    let mut host = Pausing {
+        pause: &[12],
+        force: 3.0,
+        ran: Vec::new(),
+    };
+    for _ in 0..40 {
+        step(&mut world, &mut host, &mut random, 1.0 / 30.0);
+    }
+    assert_eq!(host.ran, whole.0);
+    assert_eq!(format!("{:?}", world.core(bodies[0]).unwrap()), whole.1[0]);
+}
+
+/// D731: what the game changes in the pause holds for the controllers
+/// that follow in the same PSI, not for those that ran.
+#[test]
+fn the_controllers_after_a_pause_see_what_the_game_did_in_it() {
+    let (mut world, mut random, [a, _]) = pausing_world();
+    let mut host = Pausing {
+        pause: &[12],
+        force: 3.0,
+        ran: Vec::new(),
+    };
+    assert!(world.start_step(1.0 / 30.0, &mut host, &mut random));
+    let at_pause = host.ran.clone();
+    assert_eq!(at_pause.last(), Some(&12));
+    assert!(!at_pause.contains(&11));
+    host.force = 0.0;
+    assert!(!world.resume_step(&mut host, &mut random));
+    assert_eq!(host.ran[at_pause.len()..].first(), Some(&11));
+    // Keys 13 and 12 pushed along x, 11 no more. The push is in the
+    // velocity change the next step commits.
+    step(&mut world, &mut NoControllers, &mut random, 1.0 / 30.0);
+    // It began at 1 m/s.
+    let gained = world.velocity(a, true).x - 1.0;
+    let one = 3.0 / 30.0 / 10.0;
+    assert!((gained - 2.0 * one).abs() < 1e-3, "gained {gained}");
+}
+
 #[test]
 fn bodies_start_frozen_and_wake_on_push() {
     let mut world = PhysicsWorld::new(1, &constants());
