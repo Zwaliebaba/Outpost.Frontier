@@ -578,19 +578,58 @@ pub enum Placement {
     },
 }
 
-/// `CliCreateEffectOneShotOn` and `CliCreateEffectWorldOneShotOn` with the
-/// standard factory: the parts made, placed and started; nothing when the
+/// The factory that makes a spawn's parts (`FCliEffectFactory`); every
+/// one makes the same light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectFactory {
+    /// `FStandardCliEffectFactory`: a particle effect and a 3D source.
+    Standard,
+    /// `FTunnelCliEffectFactory`: the particle that follows the camera and
+    /// a source without a place.
+    Tunnel,
+}
+
+/// [`create_one_shot_with`] the standard factory.
+#[allow(clippy::too_many_arguments)]
+pub fn create_one_shot(
+    effects: &mut SpaceEffects,
+    db: &EffectArchDb,
+    arch: &EffectArch,
+    placement: Placement,
+    list: Option<&mut EffectList>,
+    options: SpawnOptions,
+    want_companion: bool,
+    host: &dyn EffectHost,
+    fx: &mut dyn FxHost,
+) -> Option<Option<Companion>> {
+    create_one_shot_with(
+        EffectFactory::Standard,
+        effects,
+        db,
+        arch,
+        placement,
+        list,
+        options,
+        want_companion,
+        host,
+        fx,
+    )
+}
+
+/// `CliCreateEffectOneShotOn` and `CliCreateEffectWorldOneShotOn` with
+/// `factory`: the parts made, placed and started; nothing when the
 /// `[EFFECTS]` option is off, or when no part is alive after the start.
 /// Otherwise the answer is the companion (with its references) when
 /// `want_companion`, and the owner's list gets one too.
 ///
-/// The sound part, for an archetype whose `snd_effect` the sounds know: a
-/// 3D source, attached with `SetPose(engine_index, local)` or placed in the
+/// The sound part, for an archetype whose `snd_effect` the sounds know: the
+/// factory's source, attached with `SetPose(engine_index, local)` or placed in the
 /// world (slot 35 at the translation, then `SetVelocity`), set looping by
 /// the archetype's flag bit 0 and started; one that does not start is
 /// released.
 #[allow(clippy::too_many_arguments)]
-pub fn create_one_shot(
+pub fn create_one_shot_with(
+    factory: EffectFactory,
     effects: &mut SpaceEffects,
     db: &EffectArchDb,
     arch: &EffectArch,
@@ -606,7 +645,10 @@ pub fn create_one_shot(
     }
     let mut particle = None;
     let make_particle = wants_particle(db, arch, options);
-    let mut sound = arch.snd_effect.and_then(|_| fx.create_source_3d());
+    let mut sound = arch.snd_effect.and_then(|_| match factory {
+        EffectFactory::Standard => fx.create_source_3d(),
+        EffectFactory::Tunnel => fx.create_source_2d(),
+    });
     // The factory's slot 2 for `lgt_radius` above 0, placed as the
     // particle is: at the instance (`CliExplosionAttachLocalXform`) or in
     // the world with the velocity (`GameLightSetFreeMotionOffset`).
@@ -646,7 +688,10 @@ pub fn create_one_shot(
         }
     }
     if make_particle {
-        let mut effect = ParticleEffect::new(0);
+        let mut effect = match factory {
+            EffectFactory::Standard => ParticleEffect::new(0),
+            EffectFactory::Tunnel => ParticleEffect::new_tunnel(),
+        };
         match placement {
             Placement::Attached {
                 owner,

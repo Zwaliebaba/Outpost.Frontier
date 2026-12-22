@@ -10,9 +10,12 @@
 //! reference's.
 //!
 //! The rocks are bodies of the shared world, as the reference's are of its
-//! one `PhySys`. Their particle effect, sound, light, draw, hits and loot
-//! are not made here (D1729).
+//! one `PhySys`. A shot rock is gone until it is placed again
+//! ([`DynamicAsteroidManager::deactivate`]), and the player's shot may give
+//! loot ([`DynamicAsteroidManager::roll_loot`]); its sound and light are
+//! not made here (D1729).
 
+use game_sim::data::asteroid_field::LootableZoneEntry;
 use game_sim::data::universe::Universe;
 use game_sim::data::zone::Zone;
 use game_sim::data::zone::exclusion::{AsteroidExclusionZoneMgr, ExcludeObjectType};
@@ -72,6 +75,11 @@ pub struct DynamicAsteroidManager {
     pub mesh: Option<Option<neuron_client::engine::field_mesh::FieldMeshId>>,
     /// `DetailScale`: `(1 - d) * 0.5 + d` of the asteroid detail.
     pub detail_scale: f32,
+    /// `InvDetailScale`: one over it.
+    pub inv_detail_scale: f32,
+    /// `CameraPos`: the camera's position at the last draw, where the loot
+    /// roll looks for the loot's zone.
+    pub camera_pos: Vector,
     /// The zone the spawn point must be in: the last `zone` the system
     /// has, else the field's.
     pub zone: Option<Zone>,
@@ -196,7 +204,8 @@ impl DynamicAsteroidManager {
         field_zone: u32,
     ) -> Self {
         let d = f64::from(detail);
-        let detail_scale = r((1.0 - d) * 0.5 + d);
+        let scale = (1.0 - d) * 0.5 + d;
+        let detail_scale = r(scale);
         let archetype = params
             .asteroid
             .as_deref()
@@ -236,6 +245,9 @@ impl DynamicAsteroidManager {
             model,
             mesh: None,
             detail_scale,
+            // One over the unrounded scale.
+            inv_detail_scale: r(1.0 / scale),
+            camera_pos: Vector::ZERO,
             zone,
             slots: None,
             spawn_allowed: false,
@@ -259,6 +271,7 @@ impl DynamicAsteroidManager {
         // the load does not.
         let d = f64::from(detail);
         self.detail_scale = r(f64::from(r(1.0 - d)) * 0.5 + d);
+        self.inv_detail_scale = r(1.0 / f64::from(self.detail_scale));
         self.slots = Some(vec![None; self.slot_count()]);
     }
 
@@ -268,6 +281,48 @@ impl DynamicAsteroidManager {
         let count =
             trunc_to_i32_via_i64(f64::from(self.params.count) * f64::from(self.detail_scale) + 0.5);
         usize::try_from(count).unwrap_or(0)
+    }
+
+    /// `Slot1b0`'s first steps for the rock `handle`: not active any more,
+    /// its collisions off, until the update places it again. False for a
+    /// rock of another manager or one that is not active.
+    pub fn deactivate(&mut self, handle: ObjHandle, world: &mut World) -> bool {
+        let Some(rock) = self
+            .slots
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .find(|rock| rock.handle == handle && rock.active)
+        else {
+            return false;
+        };
+        rock.active = false;
+        world.set_collisions(handle, false);
+        true
+    }
+
+    /// The loot roll of a rock the player shot
+    /// (`FCliDynamicAsteroidGameobj::Slot194`): one `rand()` against one
+    /// over the difficulty, then one for the count between the loot's
+    /// least and most, scaled by one over the detail scale. The count, or
+    /// `None` for no loot.
+    pub fn roll_loot(&self, loot: &LootableZoneEntry, rand: &mut CrtRand) -> Option<i32> {
+        let roll = f64::from(rand.rand()) * f64::from(RAND_SCALE);
+        let chance = 1.0 / f64::from(loot.dynamic_loot_difficulty);
+        // Only an ordered "greater" goes on.
+        if chance.partial_cmp(&roll) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let min = loot.dynamic_loot_count_min as f32;
+        let range = r(f64::from(loot.dynamic_loot_count_max) - f64::from(min));
+        let scaled = f64::from(rand.rand())
+            * f64::from(self.inv_detail_scale)
+            * f64::from(range)
+            * f64::from(RAND_SCALE)
+            + f64::from(min)
+            + 0.5;
+        Some(trunc_to_i32_via_i64(scaled))
     }
 
     /// Every rock released (`CliDynamicAsteroidReleaseSlots`, the array
@@ -736,5 +791,108 @@ pub fn place_billboards(
         );
         block.placed = true;
         block.gate = super::billboards::GATE_PLACED;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manager(inv_detail_scale: f32) -> DynamicAsteroidManager {
+        DynamicAsteroidManager {
+            params: DynamicAsteroids::default(),
+            archetype: None,
+            model: None,
+            mesh: None,
+            detail_scale: 1.0 / inv_detail_scale,
+            inv_detail_scale,
+            camera_pos: Vector::ZERO,
+            zone: None,
+            slots: None,
+            spawn_allowed: false,
+            any_visible: false,
+            note: None,
+            placed: Vec::new(),
+        }
+    }
+
+    /// The roll draws once when it fails and twice when it gives loot; the
+    /// count lies between the loot's least and most, more with fewer rocks.
+    #[test]
+    fn the_loot_roll_draws_the_chance_then_the_count() {
+        let loot = LootableZoneEntry {
+            dynamic_loot_count_min: 2,
+            dynamic_loot_count_max: 6,
+            dynamic_loot_difficulty: 4,
+            ..LootableZoneEntry::default()
+        };
+        let (one, two) = (manager(1.0), manager(2.0));
+        let (mut given, mut most) = (0, 0);
+        // Spread out: neighbouring seeds' first draws are nearly equal.
+        for seed in (0u32..400).map(|i| i.wrapping_mul(0x9e37_79b1)) {
+            let mut rand = CrtRand::with_seed(seed);
+            let mut expected = CrtRand::with_seed(seed);
+            let chance = expected.rand();
+            let count = one.roll_loot(&loot, &mut rand);
+            if chance < 8192 {
+                let draw = f64::from(expected.rand()) / 32768.0;
+                #[allow(clippy::cast_possible_truncation)]
+                let want = (draw * 4.0 + 2.5) as i32;
+                assert_eq!(count, Some(want), "seed {seed}");
+                assert!((2..=6).contains(&want));
+                given += 1;
+                let twice = two
+                    .roll_loot(&loot, &mut CrtRand::with_seed(seed))
+                    .expect("loot");
+                assert!(twice >= want);
+                most = most.max(twice);
+            } else {
+                assert_eq!(count, None, "seed {seed}");
+            }
+            assert_eq!(rand.rand(), expected.rand(), "the draws of seed {seed}");
+        }
+        assert!((60..140).contains(&given), "{given} of 400 at one in four");
+        assert!(most > 6, "{most}");
+    }
+
+    /// A rock shot goes out of play with its collisions off, once: a second
+    /// hit of the same frame finds it inactive. Another manager's rock is
+    /// left alone.
+    #[test]
+    fn a_rock_is_put_out_of_play_once() {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        // Any object with a body stands for the rock.
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let mut world = World::new(std::sync::Arc::new(data), WorldConfig::default());
+        world.load_system(7);
+        let spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+        let handle = world.spawn_ship(7, &spawn).expect("the object");
+        world.set_collisions(handle, true);
+        let collides = |world: &World| {
+            let body = world.get(handle).and_then(|o| o.physical.body);
+            world
+                .physics(7)
+                .zip(body)
+                .is_some_and(|(p, b)| p.collision_state(b))
+        };
+        let mut other = manager(1.0);
+        let mut own = manager(1.0);
+        own.slots = Some(vec![Some(DynamicRock {
+            handle,
+            placed: true,
+            active: true,
+            alpha: 1.0,
+        })]);
+        assert!(!other.deactivate(handle, &mut world));
+        assert!(collides(&world));
+        assert!(own.deactivate(handle, &mut world));
+        assert!(!collides(&world));
+        assert!(!own.deactivate(handle, &mut world), "the second hit");
+        let rock = own.slots.as_ref().and_then(|s| s[0]).expect("the rock");
+        assert!(rock.placed && !rock.active);
     }
 }
