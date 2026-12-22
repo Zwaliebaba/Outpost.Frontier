@@ -252,7 +252,7 @@ fn a_shot_makes_bolts_that_fly_and_end() {
     // that frame's sweep, not when the world reaps it a frame later.
     let ended = weapons.bolts[0].handle;
     assert!(world.end_bullet(ended));
-    weapons.sweep(
+    let spent = weapons.sweep(
         &world,
         &mut objects,
         &mut effects,
@@ -266,6 +266,8 @@ fn a_shot_makes_bolts_that_fly_and_end() {
         weapons.bolts.iter().all(|b| b.handle != ended),
         "the ended bolt is swept at once"
     );
+    // PT104: the world still has it, for the caller to let go.
+    assert_eq!(spent, [ended]);
     assert_eq!(weapons.bolts.len(), 2);
     for _ in 0..60 {
         space_frame::simulate(

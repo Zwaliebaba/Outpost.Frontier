@@ -2525,6 +2525,8 @@ struct ProbeOut {
     comms: Vec<String>,
     /// The most dynamic asteroids out of play at once in a mining run.
     rocks_down: usize,
+    /// The bullets in the world after each frame.
+    bullets: BulletCount,
     /// The jettison run's frames from the first with the cargo aboard.
     holds: Vec<Hold>,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
@@ -2534,6 +2536,39 @@ struct ProbeOut {
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
     listener: ListenerCheck,
+}
+
+/// [`ProbeOut::bullets`].
+#[derive(Debug, Default)]
+struct BulletCount {
+    /// The most at once.
+    most: usize,
+    /// The most at once that were over, by a hit or by their life's end, and
+    /// still there a frame later.
+    kept: usize,
+    /// Those over at the last frame, by where they are: the world's next
+    /// step takes them.
+    over: std::collections::HashSet<[u32; 3]>,
+}
+
+impl BulletCount {
+    fn count(&mut self, world: &game_sim::object::World) {
+        let (mut all, mut over) = (0, std::collections::HashSet::new());
+        for h in world.objects_in(neuron_core::id::create_id(b"he01")) {
+            if let Some(o) = world.get(h)
+                && let game_sim::object::KindData::Beam(b) = &o.data
+            {
+                all += 1;
+                if o.dead || !b.projectile.is_alive() {
+                    let p = o.engine.position;
+                    over.insert([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+                }
+            }
+        }
+        self.most = self.most.max(all);
+        self.kept = self.kept.max(over.intersection(&self.over).count());
+        self.over = over;
+    }
 }
 
 /// [`ProbeOut::listener`].
@@ -2604,6 +2639,7 @@ fn fly_probe_with(
             rocks: Vec::new(),
             comms: Vec::new(),
             rocks_down: 0,
+            bullets: BulletCount::default(),
             holds: Vec::new(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
@@ -2617,6 +2653,7 @@ fn fly_probe_with(
         copy_dir(from, &dir);
     }
     let mut rocks_down = 0;
+    let mut bullets = BulletCount::default();
     let mut holds = Vec::new();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
@@ -2923,6 +2960,9 @@ fn fly_probe_with(
                 );
             }
         }
+        if name == FINALE_RUN {
+            fly_at_the_hatch(&mut cx);
+        }
         if name.starts_with(HAIL_RUN) {
             target_a_ship(&mut cx);
         }
@@ -2931,6 +2971,11 @@ fn fly_probe_with(
         }
         if name.starts_with(MINING_RUN) {
             rocks_down = rocks_down.max(hold_a_rock(&mut cx, name == FOREIGN_MINING_RUN));
+        }
+        if states.space_app().is_some()
+            && let Some(session) = cx.core.session.as_deref()
+        {
+            bullets.count(session.world_ref());
         }
         if name.starts_with("m01-rt") && f.is_multiple_of(150) {
             let app_system = states.space_app().map(|a| a.system);
@@ -3174,6 +3219,7 @@ fn fly_probe_with(
         rocks,
         comms,
         rocks_down,
+        bullets,
         holds,
         autosave,
         listener,
@@ -3661,6 +3707,22 @@ fn the_rock_script_gives_loot() {
     assert_eq!(held.len(), 15, "{slots:?}");
     assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
     assert!(!run.loot.is_empty(), "no crate");
+}
+
+/// PT104: no bullet stays in the world once it has hit or its life is over,
+/// the player's or another's (ships fight near the field).
+/// The first shots hit the rocks held before the ship; when all fifteen are
+/// out of play the others miss.
+#[test]
+fn a_spent_bullet_leaves_the_world() {
+    let script = mining_script().replace("quit\n", "wait 60\nquit\n");
+    let Some(run) = mine("m01-mining-bullets", &script) else {
+        return;
+    };
+    assert!(run.rocks_down > 0, "no shot hit");
+    let count = &run.bullets;
+    assert!(count.most > 0, "{count:?}");
+    assert_eq!(count.kept, 0, "{count:?}");
 }
 
 /// PT94: a rock shot by another is out of play as well and gives nothing.
@@ -4547,6 +4609,121 @@ quit
     // out of it.
     let ([x, y, z], _) = out.last.expect("the player's ship");
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
+}
+
+/// The run of Mission 13's end.
+const FINALE_RUN: &str = "m01-finale";
+
+/// Puts the player's ship 1500 m above the Dyson sphere's hatch, its nose
+/// down, 250 frames after the generators' end: a script cannot fly there.
+fn fly_at_the_hatch<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) {
+    let fired_at = cx.core.oracle.as_ref().and_then(|run| {
+        let line = &run.mission[fired(&run.mission, "generators_destroyed")?];
+        frame_of(line)
+    });
+    if fired_at.is_none_or(|f| f + 250 != cx.core.frame) {
+        return;
+    }
+    let ship = cx.core.link.as_ref().and_then(|l| {
+        let player = l.receiver.player.character_id;
+        l.receiver.objects.find(player, 1)?.1.handle
+    });
+    if let (Some(ship), Some(session)) = (ship, cx.core.session.as_deref_mut()) {
+        let down = neuron_core::math::Matrix::from_rows([
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0],
+        ]);
+        let above = neuron_core::math::Vector::new(0.0, 1500.0, 0.0);
+        session.world().beam_object(ship, above, down);
+    }
+}
+
+/// The end of the story (PT105): Mission 13 from the hole in ep01 on. The
+/// ships of the Order jump with the player (`Cnd_NPCSystemEnter`), the
+/// generators' end has the mission ask for the dock at the Dyson sphere's
+/// hatch (`Act_DockRequest`, the only way in: an airlock is no target of
+/// the dock command), and the player flies through its leaves, which open
+/// before the ship. Beyond, the mission lands the player
+/// (`Act_ForceLand`), and the last scene takes them back to Manhattan.
+#[test]
+fn the_player_flies_through_the_hatch_to_the_end_of_mission_13() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-m13-end-{}", std::process::id()));
+    let start = MissionStart::Space {
+        system: "ep01",
+        pos: [46000, 0, -10694],
+        rotate: [0, -90, 0],
+    };
+    let triggers = ["goto_hole_story", "near_veilborn_gate"];
+    let made = mission_user(&dir, (40, 13), &start, &triggers);
+    // The script destroys what the player would shoot.
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+destroy VeilbornCap3
+wait 60
+select ep01_to_ep03_hole
+wait 5
+command USER_MANEUVER_DOCK
+wait 1000
+destroy generator
+wait 1100
+destroy final_generator
+wait 3400
+quit
+";
+    let out = fly_probe_with(
+        FINALE_RUN,
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        // The throttle-up key, once in ep03.
+        &|f, _| {
+            if f == 1700 {
+                vec![ProbeInput::Key(0x43, true)]
+            } else {
+                Vec::new()
+            }
+        },
+        None,
+        RAND_SEED,
+        9000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let order: Vec<Option<usize>> = [
+        // The gate unlocked, everyone in ep03, the generators down.
+        "check_cap",
+        "entering_ep03_story",
+        "generators_destroyed",
+        // Through the hatch, the city's generators down, landed.
+        "entering_ep03b",
+        "watch_endgame_object",
+        "land",
+        "endgame_rtc",
+        // Back in Manhattan's Cityscape.
+        "prep_end_rtc",
+    ]
+    .iter()
+    .map(|name| fired(&out.mission, name))
+    .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {:#?}",
+        out.mission
+    );
 }
 
 /// The hail run's name.
