@@ -7,7 +7,8 @@
 //!   runtime and the quinn endpoint; `send` and `poll` only touch queues
 //!   and never block.
 //! - A connection opens one bidirectional stream and sends a `Hello`
-//!   with the protocol version, the build, the account and the password;
+//!   with the protocol version, the build, the account (a [`LoginName`],
+//!   which may be bound to the server's certificate) and the password;
 //!   the game stream starts after the server's `Welcome`.
 //! - [`verify`]: the server's self-signed certificate is pinned by its
 //!   fingerprint ([`neuron_core::net::pin`]); the handshake signature is
@@ -17,9 +18,11 @@
 
 mod client;
 mod io;
+mod login_name;
 pub mod verify;
 
 pub use client::{
     ClientTiming, ConnectConfig, MESSAGE_LIMIT, QuicClient, SERVER_CONNECTION, StatusQuery,
     StatusReply,
 };
+pub use login_name::{LoginName, random_key};

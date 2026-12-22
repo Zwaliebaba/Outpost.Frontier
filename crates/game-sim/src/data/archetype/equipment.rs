@@ -810,6 +810,21 @@ impl Equipment {
         }
     }
 
+    /// The `loot_appearance` a commodity, a repair kit, a shield battery or
+    /// a projectile (a munition, a mine, a counter-measure) has, whether or
+    /// not it is loaded ([`super::ArchetypeDb::loot_appearance`]).
+    #[must_use]
+    pub fn loot_appearance_id(&self) -> Option<u32> {
+        match &self.kind {
+            EquipmentKind::Commodity {
+                loot_appearance, ..
+            }
+            | EquipmentKind::RepairKit { loot_appearance }
+            | EquipmentKind::ShieldBattery { loot_appearance } => *loot_appearance,
+            _ => self.projectile()?.loot_appearance,
+        }
+    }
+
     /// `read`: every level's keys from Root down. `inherit` copies a loaded
     /// record of the same class (all of it but the nickname; nothing for
     /// `Armor`, whose class the C++ copy does not list).
