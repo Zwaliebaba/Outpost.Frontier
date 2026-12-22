@@ -586,7 +586,8 @@ fn debris_pick_clears_flag(
 /// `SpaceObjDrawPass`'s far plane for the walk: `G_SpaceDrawFar` (the
 /// draw range plus 1000, `SpaceSetFarClip`), or with the camera fully
 /// inside a field (`G_FieldEnclosure == 2`) the controller's
-/// `FogFarClamp` when that is smaller.
+/// `FogFarClamp` when that is smaller. The near pass draws with it too
+/// (`G_DrawCtxZFar`).
 fn pass_far_plane(frame: &SceneFrame<'_>) -> f32 {
     let far = frame.draw_range + 1000.0;
     let Some(fields) = frame.fields else {
@@ -889,11 +890,12 @@ impl SpaceScene {
         if frame.lighting.lighting {
             self.lights.rebuild_grid();
         }
-        // `DrawScene`'s far planes: 250000 for the far solars, the system's
-        // draw far (its range plus 1000) for the near pass.
+        // `DrawScene`'s far planes: 250000 for the far solars, and for the
+        // near pass the walk's (`G_DrawCtxZFar`), which a field's core
+        // clamps.
         models.set_scene_planes(frame.camera.map(|_| neuron_client::engine::ScenePlanes {
             far_pass: FAR_PASS_Z,
-            near_pass: frame.draw_range + 1000.0,
+            near_pass: pass_far_plane(frame),
         }));
         if !self.star_shapes_loaded {
             // `LoadSolarStarArchIni`, at the space scene's load.
@@ -2052,9 +2054,13 @@ mod tests {
         joints: BTreeMap<usize, Vec<Vec<f32>>>,
         lod_flags: Vec<(i32, u32)>,
         draws: BTreeMap<usize, (u32, Option<i32>)>,
+        planes: Option<neuron_client::engine::ScenePlanes>,
     }
 
     impl SceneModels for Models {
+        fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
+            self.planes = planes;
+        }
         fn create_model(&mut self, path: &[u8]) -> Option<usize> {
             if path.starts_with(b"missing") || path.is_empty() {
                 return None;
@@ -2272,7 +2278,8 @@ mod tests {
 
     /// `SpaceObjDrawPass`'s far plane: the draw range plus 1000, or fully
     /// inside a field the controller's `FogFarClamp` when that is smaller
-    /// (the far plane the LOD picks classify against).
+    /// (the far plane the LOD picks classify against and the near pass
+    /// draws with).
     #[test]
     fn a_fields_core_clamps_the_walks_far_plane() {
         use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
@@ -2305,6 +2312,16 @@ mod tests {
             ..frame(&objects, &view, ALL)
         };
         assert_eq!(pass_far_plane(&f), 5000.0, "the 5000 floor");
+        let mut models = Models::default();
+        SpaceScene::default().update(
+            &mut models,
+            &SceneFrame {
+                camera: Some(Vector::ZERO),
+                ..f
+            },
+        );
+        let planes = models.planes.expect("the scene's planes");
+        assert_eq!((planes.far_pass, planes.near_pass), (250_000.0, 5000.0));
         fields.nebulae[0].fog_far = 30_000.0;
         let f = SceneFrame {
             fields: Some(&fields),
