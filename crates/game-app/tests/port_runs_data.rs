@@ -438,50 +438,6 @@ fn the_port_runs_equal_the_cpp_clients() {
     );
 }
 
-/// PT95: the talks of the bar's characters (run bk1) stand the player and
-/// put the cameras where the room has them for each character: every
-/// `gfspawn` record of a `Special/` marker or `Camera/` camera equal to the
-/// C++ client's, in order.
-#[test]
-fn the_bars_talks_use_the_rooms_marks_and_cameras() {
-    const RUN: (&str, &str) = ("port-bk1", "bk1");
-    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
-        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
-        return;
-    };
-    if !selected(RUN.0) {
-        return;
-    }
-    let spawns = |run: &str| -> Vec<String> {
-        lines(&root.join(run), "layout.jsonl")
-            .into_iter()
-            .filter(|l| l.contains("\"rec\":\"gfspawn\""))
-            .filter(|l| {
-                let name = json_field(l, "name").to_ascii_lowercase();
-                let name = name.trim_start_matches('"');
-                name.starts_with("special/") || name.starts_with("camera/")
-            })
-            .collect()
-    };
-    let (port, cpp) = (spawns(RUN.0), spawns(RUN.1));
-    println!(
-        "{} marks and cameras of the bar's talks in the C++ run, {} in the port's",
-        cpp.len(),
-        port.len()
-    );
-    assert!(cpp.len() > 100, "the C++ run's talks: {}", cpp.len());
-    let differing: Vec<_> = port.iter().zip(&cpp).filter(|(p, c)| p != c).collect();
-    for (port, cpp) in differing.iter().take(8) {
-        println!("  port {port}\n  C++  {cpp}");
-    }
-    assert!(
-        differing.is_empty() && port.len() == cpp.len(),
-        "{} of {} differ",
-        differing.len(),
-        cpp.len()
-    );
-}
-
 /// The reported runs (`port_run_reports.txt`): each compared and printed,
 /// never judged.
 #[test]

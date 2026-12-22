@@ -230,7 +230,7 @@ pub struct ObjectLighting {
 /// `EngineLightApplyList`), an unlit one's list cleared.
 ///
 /// `EngineLightApplyList` with `LIGHTING` off clears the list and turns the
-/// `LIGHTING` state off ([`ModelLighting::unlit`]), under the white ambient.
+/// `LIGHTING` state off; here the white ambient and no lights stand for it.
 #[must_use]
 pub fn object_lighting(
     runtime: &RoomRuntime,
@@ -336,7 +336,6 @@ pub fn apply_object_lighting(
                 ambient,
                 lights: Vec::new(),
                 fog: None,
-                unlit: object.lit && !lighting,
             },
         };
     }
@@ -363,7 +362,6 @@ pub fn apply_object_lighting(
             ambient: pack_ambient(fractions),
             lights,
             fog: None,
-            unlit: false,
         },
     }
 }
@@ -473,8 +471,6 @@ mod tests {
             scripts: Default::default(),
             entries: Vec::new(),
             ambient_source: None,
-            loadout: crate::base::equip_visuals::EquipVisuals::default(),
-            loadout_loads: Vec::new(),
         };
         let room = [0.0588, 0.0588, 0.0588];
         // A room's own prop: the frame's ambient.

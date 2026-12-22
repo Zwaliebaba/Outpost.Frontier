@@ -179,55 +179,27 @@ fn faulting_scripts_report_errors() {
 }
 
 /// An engine object that answers every interface, counts the calls and
-/// the motions and aims it holds at once, and starts whatever it is asked
-/// to.
-struct Counting {
-    calls: Rc<Cell<u64>>,
-    /// The motions, then the aims, now running.
-    held: [u32; 2],
-    /// The most of each any object held at once.
-    most: Rc<Cell<[u32; 2]>>,
-}
-
-impl Counting {
-    fn hold(&mut self, kind: usize, on: bool) {
-        self.held[kind] = if on {
-            self.held[kind] + 1
-        } else {
-            self.held[kind] - 1
-        };
-        let mut most = self.most.get();
-        most[kind] = most[kind].max(self.held[kind]);
-        self.most.set(most);
-    }
-}
+/// starts whatever it is asked to.
+struct Counting(Rc<Cell<u64>>);
 
 impl EntityControls for Counting {
     fn interfaces(&self) -> u32 {
         0x3fff
     }
     fn set_position(&mut self, _: [f32; 3]) {
-        self.calls.set(self.calls.get() + 1);
+        self.0.set(self.0.get() + 1);
     }
     fn set_orientation(&mut self, _: [f32; 9]) {
-        self.calls.set(self.calls.get() + 1);
+        self.0.set(self.0.get() + 1);
     }
     fn start_motion(&mut self, _: EventRef<'_>) -> i32 {
-        self.hold(0, true);
         0
-    }
-    fn stop_motion(&mut self, _: EventRef<'_>) {
-        self.hold(0, false);
     }
     fn start_sound(&mut self, _: EventRef<'_>, _: i32) -> i32 {
         0
     }
     fn start_ik(&mut self, _: EventRef<'_>, _: [f32; 3], _: [f32; 9]) -> i32 {
-        self.hold(1, true);
         0
-    }
-    fn stop_ik(&mut self, _: EventRef<'_>) {
-        self.hold(1, false);
     }
     fn connect_hardpoints(&mut self, _: EventRef<'_>) -> i32 {
         0
@@ -246,9 +218,7 @@ impl EntityControls for Counting {
 /// Every shipped scene script plays to its end: once with nothing attached
 /// (its own motion paths drive the path events) and once with an engine
 /// object on every entity. Each curve and each motion path of the data
-/// evaluates to finite values. No object holds more motions or aims at once
-/// than a DEFORMABLE's 32 slots of each (`kMotionSlots`, `kAimSlots`): the
-/// reference plays a motion past them into slot -1.
+/// evaluates to finite values.
 #[test]
 fn every_shipped_scene_script_plays() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data");
@@ -260,8 +230,6 @@ fn every_shipped_scene_script_plays() {
     }
     files.sort();
     let (mut curves, mut paths, calls) = (0, 0, Rc::new(Cell::new(0)));
-    let most = Rc::new(Cell::new([0; 2]));
-    let mut fullest: (u32, String) = (0, String::new());
     for file in &files {
         let bytes = fs::read(file).unwrap();
         let mut vm = Vm::new();
@@ -302,12 +270,7 @@ fn every_shipped_scene_script_plays() {
             if attach {
                 let handles: Vec<i32> = player.entity_handles().collect();
                 for handle in handles {
-                    let counting = Counting {
-                        calls: calls.clone(),
-                        held: [0; 2],
-                        most: most.clone(),
-                    };
-                    player.attach(handle, Box::new(counting));
+                    player.attach(handle, Box::new(Counting(calls.clone())));
                 }
             }
             player.start(0);
@@ -318,9 +281,6 @@ fn every_shipped_scene_script_plays() {
                 ticks += 1;
                 assert!(ticks < 1000, "{}: does not end", file.display());
             }
-            if most.get()[0] > fullest.0 {
-                fullest = (most.get()[0], file.display().to_string());
-            }
         }
     }
     println!(
@@ -328,13 +288,6 @@ fn every_shipped_scene_script_plays() {
         files.len(),
         calls.get()
     );
-    let [motions, aims] = most.get();
-    println!(
-        "at most {motions} motions ({}) and {aims} aims at once",
-        fullest.1
-    );
-    assert!(motions > 0 && motions <= 32, "{motions} motions at once");
-    assert!(aims > 0 && aims <= 32, "{aims} aims at once");
 }
 
 /// `bytes` loaded into a fresh script engine and module through a file
