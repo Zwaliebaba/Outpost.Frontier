@@ -11,8 +11,9 @@
 //! leave of state 10, the new game's state 16 (the restart character chosen,
 //! stream D for P5.7's comm run), state 12's entry and state 20's poll (the
 //! chosen character selected and the game entered), and the first settled
-//! frame's loading-screen step. The other states (the multiplayer account
-//! and character pages, the return from the game) come with their screens;
+//! frame's loading-screen step. The account page's state 6 and the
+//! character pages' states 8, 9, 14 and 15 are hooks of the host too. The
+//! other states (the return from the game) come with their screens;
 //! until then their entry leaves the state as it is (`default:` of the
 //! switch).
 //!
