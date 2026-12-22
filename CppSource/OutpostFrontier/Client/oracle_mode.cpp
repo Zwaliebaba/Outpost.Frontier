@@ -168,6 +168,7 @@
 #include "render/IRenderPipeline.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -542,7 +543,71 @@ namespace
 
     // ---- screenshots --------------------------------------------------------------------
 
-    // PrintScreen through the pipeline's IRPTexture face, as TakeClientScreenShot does; the
+    void PutLittleEndian(std::vector<unsigned char>& Out, unsigned long Value, int Bytes)
+    {
+        for (int Index = 0; Index < Bytes; ++Index)
+            Out.push_back(static_cast<unsigned char>((Value >> (Index * 8)) & 0xFF));
+    }
+
+    // The last finished frame, from the back buffer (D2047): in a window the renderer presents
+    // with a copying swap effect, which leaves the back buffer as it was drawn, while the front
+    // buffer is the screen and shows a frame 2 to 3 presents older. IRenderPipeline::LockBuffer
+    // reads it when the engine INI's [RenderPipeline] sets LOCKABLE_BACKBUFFER, as the oracle
+    // job's run folder does (the shipped INI does not). Written as a 24-bit bottom-up BMP, as
+    // D3DX writes PrintScreen's. False when the buffer cannot be read.
+    bool WriteBackBuffer(IRenderPipeline* Pipe, std::string const& Path)
+    {
+        unsigned long Desc[5] = {0, 0, 0, 0, 0}; // width, height, pitch, bits, pfenum
+        if (Pipe->LockBuffer(Desc) < 0)
+            return false;
+        unsigned long const Width = Desc[0];
+        unsigned long const Height = Desc[1];
+        unsigned long const Pitch = Desc[2];
+        unsigned char const* const Bits =
+            reinterpret_cast<unsigned char const*>(static_cast<uintptr_t>(Desc[3]));
+        // pfenum 7 and 8: the two 32-bit formats, blue first.
+        bool const bReadable = (Desc[4] == 7 || Desc[4] == 8) && Bits != nullptr && Width != 0 &&
+                               Height != 0 && Pitch >= Width * 4;
+        std::vector<unsigned char> Bmp;
+        if (bReadable)
+        {
+            unsigned long const Row = (Width * 3 + 3) & ~3ul;
+            Bmp.reserve(54 + Row * Height);
+            Bmp.push_back('B');
+            Bmp.push_back('M');
+            PutLittleEndian(Bmp, 54 + Row * Height, 4);
+            PutLittleEndian(Bmp, 0, 4);
+            PutLittleEndian(Bmp, 54, 4);
+            PutLittleEndian(Bmp, 40, 4);
+            PutLittleEndian(Bmp, Width, 4);
+            PutLittleEndian(Bmp, Height, 4);
+            PutLittleEndian(Bmp, 1, 2);
+            PutLittleEndian(Bmp, 24, 2);
+            PutLittleEndian(Bmp, 0, 4);
+            PutLittleEndian(Bmp, Row * Height, 4);
+            for (int Index = 0; Index < 4; ++Index)
+                PutLittleEndian(Bmp, 0, 4);
+            for (unsigned long Y = Height; Y-- > 0;)
+            {
+                unsigned char const* const Source = Bits + static_cast<size_t>(Y) * Pitch;
+                for (unsigned long X = 0; X < Width; ++X)
+                    Bmp.insert(Bmp.end(), Source + X * 4, Source + X * 4 + 3);
+                for (unsigned long Pad = Width * 3; Pad < Row; ++Pad)
+                    Bmp.push_back(0);
+            }
+        }
+        Pipe->UnlockBuffer();
+        if (!bReadable)
+            return false;
+        FILE* const File = fopen(Path.c_str(), "wb");
+        if (File == nullptr)
+            return false;
+        bool const bWritten = fwrite(&Bmp[0], 1, Bmp.size(), File) == Bmp.size();
+        return fclose(File) == 0 && bWritten;
+    }
+
+    // The back buffer when it can be read; else PrintScreen (the front buffer) through the
+    // pipeline's IRPTexture face, as TakeClientScreenShot does; the
     // ".bmp" extension selects D3DX's BMP writer (D3DX 8.1 returns D3DXERR_INVALIDDATA for
     // PNG), as TakeClientScreenShot writes BMP. Returns the file name, empty on failure.
     std::string TakeShot(std::string const& Label)
@@ -555,6 +620,8 @@ namespace
         IRenderPipeline* const Pipe = NeuronRuntime::Pipeline;
         if (Pipe == nullptr)
             return std::string();
+        if (WriteBackBuffer(Pipe, Path))
+            return std::string(Name);
         IRPTexture* Texture = nullptr;
         GENRESULT Result = GR_GENERIC;
         if (Pipe->QueryInterface(Iids::RPTexture, reinterpret_cast<void**>(&Texture)) == GR_OK &&

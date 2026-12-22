@@ -185,6 +185,11 @@ jobs:
           New-Item -ItemType Directory -Force $run | Out-Null
           Copy-Item bin\* $run -Recurse
           Copy-Item outdir\*.ini, outdir\*.fl, outdir\flconfigdatabase.txt $run
+          # The C++ screenshots read the back buffer, which the renderer gives only with this
+          # option (D2047; oracle_mode.cpp's WriteBackBuffer).
+          $engine = "$run\NeuronComponents.ini"
+          (Get-Content $engine) -replace '^\[RenderPipeline\]', "[RenderPipeline]`nLOCKABLE_BACKBUFFER = true" | Set-Content $engine
+          if (-not (Select-String -Path $engine -Pattern '^LOCKABLE_BACKBUFFER = true' -Quiet)) { throw 'NeuronComponents.ini has no [RenderPipeline] section' }
           New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null
           $ini = "$run\OutpostFrontier.ini"
           (Get-Content $ini) -replace '^(movie_file\s*=)', ';$1' | Set-Content $ini
@@ -419,6 +424,7 @@ jobs:
             Write-Host "Run $name ($script, reset $reset): exit $code after $seconds s"
             New-Item -ItemType Directory -Force $out | Out-Null
             if (Test-Path $spew) { Copy-Item $spew "$out\FLSpew.txt" }
+            if ((Test-Path $spew) -and (Select-String -Path $spew -Pattern 'lock_buffer' -Quiet)) { Write-Host "::warning::Run ${name}: the back buffer could not be read, so its screenshots are the front buffer's (D2047)" }
             if (Test-Path $user) { Copy-Item $user "$out\user" -Recurse -Force }
             if ($code -ne 0 -and (Test-Path $spew)) { Get-Content $spew -Tail 30 | Write-Host }
             if ($script:own -contains $name) { "$name,$script,$reset,$code,$seconds" }
@@ -1560,6 +1566,11 @@ jobs:
           if (-not (Test-Path bin)) { Write-Host 'no C++ build: nothing to run'; exit 0 }
           Copy-Item bin\* $run -Recurse
           Copy-Item outdir\*.ini, outdir\*.fl, outdir\flconfigdatabase.txt $run
+          # The C++ screenshots read the back buffer, which the renderer gives only with this
+          # option (D2047; oracle_mode.cpp's WriteBackBuffer).
+          $engine = "$run\NeuronComponents.ini"
+          (Get-Content $engine) -replace '^\[RenderPipeline\]', "[RenderPipeline]`nLOCKABLE_BACKBUFFER = true" | Set-Content $engine
+          if (-not (Select-String -Path $engine -Pattern '^LOCKABLE_BACKBUFFER = true' -Quiet)) { throw 'NeuronComponents.ini has no [RenderPipeline] section' }
           New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null
           $ini = "$run\OutpostFrontier.ini"
           (Get-Content $ini) -replace '^(movie_file\s*=)', ';$1' | Set-Content $ini
