@@ -368,6 +368,9 @@ pub struct PlayerState {
     /// `G_EquipListGeneration`: bumped by each change of `equipment`
     /// (`GetPlayerEquipRevisionbaseline`).
     pub equip_generation: u32,
+    /// The calls on the Gf ship (`GfObjectShip()`) since the location host
+    /// last made them; `None` while no player's ship stands on a pad.
+    pub gf_ship: Option<Vec<player_equipment::GfShipCall>>,
     /// The base and room the player starts in (`SendServerSetStartRoom`).
     pub start_room: Option<(u32, u32)>,
     /// The player's waypoints (`G_PlayerWaypoints`).
@@ -2017,8 +2020,9 @@ impl ClientReceiver {
     /// cleared and, for a real id, refilled with the archetype's groups at
     /// full health (`get_undamaged_collision_group_list`), or an error
     /// reported when it has none. The archetypes are the session's data
-    /// (the shared world's); without it the groups are left. The base
-    /// room's ship object (`FObjectShip`) is not rebuilt (D1430).
+    /// (the shared world's); without it the groups are left. The Gf ship
+    /// then takes the player's list and the archetype, and its model is
+    /// built again.
     fn set_ship_arch(&mut self, world: Option<&World>, client_id: u32, arch: u32) {
         self.call(21, "SendServerSetShipArch", |a| {
             a.uint("ClientId", client_id).uint("ShipArchId", arch);
@@ -2027,6 +2031,12 @@ impl ClientReceiver {
             return;
         }
         self.player.ship_arch = arch;
+        let equipment = Some(self.player.equipment.clone());
+        self.player
+            .tell_gf_ship(player_equipment::GfShipCall::Rebuild {
+                ship: Some(arch),
+                equipment,
+            });
         let Some(world) = world else {
             return;
         };
@@ -2462,10 +2472,9 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerSetCollisionGroups` (slot 23):
     /// `SyncPlayerCollisionGroupListbaseline`, the list replaced (in the
-    /// selected character's record, as for slot 22) and the generation
-    /// counted. The base room's ship model it rebuilds when the room holds
-    /// the player's ship (`FObjectShip::RebuildModel`) has no port yet
-    /// (D2024).
+    /// selected character's record, as for slot 22), the generation
+    /// counted and the Gf ship's model built again
+    /// (`FObjectShip::RebuildModel`).
     fn set_collision_groups(&mut self, client_id: u32, m: SetCollisionGroups) {
         self.call(23, "SendServerSetCollisionGroups", |a| {
             a.uint("ClientId", client_id).begin_array("Groups");
@@ -2481,6 +2490,11 @@ impl ClientReceiver {
             record.collision_groups = m.groups;
         }
         self.player.collision_generation = self.player.collision_generation.wrapping_add(1);
+        self.player
+            .tell_gf_ship(player_equipment::GfShipCall::Rebuild {
+                ship: None,
+                equipment: None,
+            });
     }
 
     /// `IClientImpl::SendServerSetNumKills` (slot 78),
@@ -4864,6 +4878,34 @@ mod tests {
                 StoryEvent::Message(FmtStr::new(0x1234), 8),
                 StoryEvent::LoadHistory(vec![0; 8]),
             ]
+        );
+    }
+
+    /// The ship standing on its pad is built again with each collision
+    /// group list, and with a new archetype and the player's equipment.
+    #[test]
+    fn the_gf_ship_is_rebuilt_with_the_groups_and_the_archetype() {
+        use player_equipment::GfShipCall::Rebuild;
+        let mut r = ClientReceiver::new(true);
+        let groups = || ToClient::Server(SetCollisionGroups { groups: Vec::new() }.into());
+        r.deliver(None, 1, groups());
+        assert_eq!(r.player.gf_ship, None, "no ship stands");
+        r.player.gf_ship = Some(Vec::new());
+        r.deliver(None, 1, groups());
+        r.set_ship_arch(None, 1, 0x1234);
+        r.set_ship_arch(None, 1, 0x1234);
+        assert_eq!(
+            r.player.gf_ship,
+            Some(vec![
+                Rebuild {
+                    ship: None,
+                    equipment: None
+                },
+                Rebuild {
+                    ship: Some(0x1234),
+                    equipment: Some(Vec::new())
+                },
+            ])
         );
     }
 

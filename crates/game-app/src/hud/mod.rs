@@ -1160,6 +1160,22 @@ pub fn apply_panel_commands(
             target_view::refresh_sub_target(world, ship, view);
         }
     }
+    // The target panel's comm button (`HudTarget::SetProperty`): the view
+    // object hailed by the player's ship in its system (`IServer::Hail`).
+    let hail = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .and_then(|t| t.pending_hail.take());
+    if let (Some(view), Some(o)) = (hail, ship.and_then(|h| world.get(h))) {
+        common_client(
+            &mut out,
+            game_sim::protocol::ClientMessage::Hail(game_sim::protocol::to_server::Hail {
+                field_00: o.simple.id,
+                field_04: view,
+                field_08: o.simple.system.unwrap_or(0),
+            }),
+        );
+    }
     // The target panel's enemy commands (`HudTarget::OnEvent` 0x24 to
     // 0x26): the picked enemy, when there is one, with the guns.
     let enemy = ui
