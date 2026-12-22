@@ -428,6 +428,9 @@ pub struct World {
     release_queue: Vec<ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
+    /// The destroyed objects whose death the client has begun
+    /// ([`World::client_takes`]).
+    client_taken: std::collections::BTreeSet<ObjHandle>,
     /// The systems the server unloaded while it handed objects of theirs
     /// over ([`World::unload_system`]): their physics world stays until
     /// the client lets go of the last one ([`World::release_held`]).
@@ -572,6 +575,7 @@ impl World {
             handed_over: Vec::new(),
             release_queue: Vec::new(),
             held: BTreeMap::new(),
+            client_taken: std::collections::BTreeSet::new(),
             held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -1091,6 +1095,24 @@ impl World {
         self.held.get(&id).copied()
     }
 
+    /// The client begins the death of an object the server destroyed:
+    /// `SendServerDestroyObject` gives it to the local player
+    /// (`SetOwnerPlayer`), so the client's frame updates a dying ship as
+    /// one of the player's own (`FClientShipGameobj::update`) until the
+    /// client lets go of it.
+    pub fn client_takes(&mut self, h: ObjHandle) {
+        if self.objects.get(h).is_some_and(|o| o.dead) {
+            self.client_taken.insert(h);
+        }
+    }
+
+    /// Whether the client has begun the death of the held object `h`
+    /// ([`World::client_takes`]).
+    #[must_use]
+    pub fn client_took(&self, h: ObjHandle) -> bool {
+        self.client_taken.contains(&h) && self.held.values().any(|&held| held == h)
+    }
+
     /// The client lets go of a held object: it is freed as the reap frees
     /// any other (its body, its instance tree). False for a handle not
     /// held.
@@ -1223,6 +1245,9 @@ impl World {
         let body = obj.physical.body;
         let parts: Vec<_> = obj.physical.free_parts.iter().map(|p| p.body).collect();
         let new = self.objects.insert(obj);
+        if self.client_taken.remove(&h) {
+            self.client_taken.insert(new);
+        }
         for owner in self.instances.values_mut() {
             if *owner == h {
                 *owner = new;
@@ -1275,6 +1300,7 @@ impl World {
         let Some(obj) = self.objects.remove(h) else {
             return;
         };
+        self.client_taken.remove(&h);
         if self.ids.get(&obj.simple.id) == Some(&h) {
             self.ids.remove(&obj.simple.id);
         }
