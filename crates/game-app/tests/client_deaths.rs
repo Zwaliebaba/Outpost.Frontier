@@ -944,6 +944,7 @@ fn a_gun_shot_off_a_live_fighter_flies_off() {
             player: None,
             rng: &mut rng,
         },
+        &mut |_, _| {},
     );
     let pieces: Vec<_> = destruction
         .debris
