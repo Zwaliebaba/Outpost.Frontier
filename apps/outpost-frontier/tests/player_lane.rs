@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use game_app::objects::{ClientObject, ClientObjectKind};
 use game_app::receiver::{ClientLink, ClientReceiver};
 use game_app::session::{Session, tick_local_server};
-use game_app::space_frame::{FrameHits, simulate};
+use game_app::space_frame::{FrameHits, LocalPlayer, simulate};
 use game_logic::events::ControllerMessage;
 use game_logic::startup::LocalStartupInfo;
 use game_logic::{dock, world as server_world};
@@ -207,7 +207,11 @@ fn the_player_following_a_lane_entering_leader_enters_the_lane_on_the_server() {
             session.world(),
             &link.receiver.objects,
             he01,
-            PLAYER,
+            LocalPlayer {
+                connection: PLAYER,
+                ship: player_id,
+                collisions_suppressed: false,
+            },
             FRAME,
             &mut hits,
         );

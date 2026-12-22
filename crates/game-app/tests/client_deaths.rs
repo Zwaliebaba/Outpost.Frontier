@@ -378,6 +378,9 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
     );
     // Its explosion (lifetime 0) shattered it at once.
     assert!(objects.get(key).is_none(), "then the fighter's explosion");
+    let left = world.velocity(held);
+    let _ = game_app::space_frame::update_all(&mut world, &objects, 1, 1.0 / 30.0);
+    assert_eq!(world.velocity(held), left, "no update after the shatter");
 
     let start: Vec<Vector> = pieces
         .iter()
@@ -411,6 +414,160 @@ fn a_destroyed_fighter_throws_off_its_equipment() {
         pieces.iter().map(|p| p.2).collect::<Vec<_>>()
     );
     assert!(moved > 0, "the pieces fly off");
+}
+
+/// A dying ship keeps its speed until its explosion shatters it (o1 f12461
+/// and f12462, ships 28, 31 and 32): `SendServerDestroyObject` makes it the
+/// player's, so `FClientShipGameobj::update` runs `CShip::update` on it,
+/// and with its engine destroyed only the ship's own drag is left. Before,
+/// the port kept the engine's drag: the ship lost a fifth of its speed each
+/// frame, and its pieces with it. The updates end with the explosion's
+/// lifetime, in the frame it shatters; an explosion without a lifetime
+/// shatters in the death itself and gives the ship none
+/// (`a_destroyed_fighter_throws_off_its_equipment`).
+#[test]
+fn a_dying_ship_keeps_its_speed_until_it_shatters() {
+    use game_sim::object::world::ShipSpawn;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let mut strings = data.strings.clone();
+    let effects_db = EffectArchDb::from_config(&source, &config, &|_| true, &mut strings);
+    let debris_db = game_app::debris_arch::DebrisArchDb::from_config(&source, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"fp7");
+    world.load_system(system);
+    let spawn = ShipSpawn::new(
+        create_id(b"or_elite_msn01"),
+        create_id(b"MSN01a_Order_Heavy_Fighter"),
+        Vector::new(3000.0, 0.0, 3000.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("the ship spawns");
+    let id = world.get(ship).expect("the ship").simple.id;
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"or_elite_msn01"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let speed = |world: &World, h: ObjHandle| {
+        let v = world.velocity(h);
+        (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+    };
+    let dt = 1.0 / 30.0;
+    // Under half throttle to its steady speed.
+    world
+        .get_mut(ship)
+        .and_then(|o| o.as_ship_mut())
+        .expect("a ship")
+        .flight
+        .throttle = 0.5;
+    for _ in 0..240 {
+        world.step(system, dt);
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            PLAYER,
+            dt,
+            &mut Default::default(),
+        );
+    }
+    let steady = speed(&world, ship);
+    assert!(steady > 20.0, "it flies: {steady}");
+
+    world.hold_for_client(ship);
+    world.destroy(ship, 0);
+    world.reap();
+    let held = world.held_handle(id).expect("the ship is held");
+    objects.get_mut(key).expect("its record").handle = Some(held);
+    assert!(
+        !world.client_took(held),
+        "not the client's before the death"
+    );
+
+    // The client's death: `explosion_he_elite` lives 0 to 0.15 s, here the
+    // longest.
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut rng = CrtRand::default();
+    let mut destruction = Destruction {
+        debris_db: Some(std::rc::Rc::new(debris_db)),
+        ..Destruction::default()
+    };
+    macro_rules! cx {
+        () => {
+            DestructionCx {
+                world: &mut world,
+                objects: &mut objects,
+                effects: &mut effects,
+                db: &effects_db,
+                fx: &mut fx,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                player: None,
+                rng: &mut rng,
+            }
+        };
+    }
+    destruction.die(
+        Death {
+            id,
+            destroy_type: 1,
+            key,
+            handle: held,
+        },
+        &mut cx!(),
+    );
+    destruction.explosions[0].action.lifetime = 0.15;
+    let mut speeds = Vec::new();
+    while objects.get(key).is_some() {
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            PLAYER,
+            dt,
+            &mut Default::default(),
+        );
+        speeds.push(speed(&world, held));
+        assert!(speeds.len() < 10, "it shatters");
+        destruction.update(dt, &mut cx!());
+        world.reap();
+    }
+    println!("steady {steady}, dying {speeds:?}");
+    world.release_queued_held(system);
+    assert!(
+        world.get(held).is_none() && !world.client_took(held),
+        "gone"
+    );
+    assert!(speeds.len() >= 4, "{speeds:?}");
+    // The first step holds the pushes of the equipment that came off; the
+    // others only the ship's own drag (4.5 over a mass of 100).
+    for pair in speeds.windows(2) {
+        let kept = pair[1] / pair[0];
+        assert!((0.997..1.0).contains(&kept), "{speeds:?}");
+    }
 }
 
 /// `FClientEquippedObj`'s damage slot on a live fighter in single player

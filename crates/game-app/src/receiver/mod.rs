@@ -1417,7 +1417,7 @@ impl ClientReceiver {
             // The player's own rank is its vibe's too; the chat's player
             // list is not ported (P6.1).
             if c == m.field_24
-                && let Some(world) = world.as_deref_mut()
+                && let Some(world) = world
             {
                 let vibe = self.player_vibe();
                 let _ = world
