@@ -253,3 +253,66 @@ pub fn refusal_ids(dropped: Option<DisconnectReason>) -> Option<u32> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::receiver::ClientReceiver;
+    use neuron_core::net::transport::loopback;
+
+    #[test]
+    fn a_wait_ends_by_the_answer_the_connection_the_player_or_the_clock() {
+        let link = || {
+            let (client, _server) = loopback();
+            ClientLink::new(ClientEnd::Local(client), ClientReceiver::new(false))
+        };
+        let connect = RemoteWait::new(WaitKind::Connect, 100.0);
+        let login = RemoteWait::new(WaitKind::Login, 100.0);
+        let mut waiting = link();
+        // Five seconds without the window, then with it, a minute in all;
+        // an equal time goes on, as the x87 test does.
+        assert_eq!(connect.step(&waiting, false, 105.0), WaitStep::Wait);
+        assert_eq!(connect.step(&waiting, false, 105.1), WaitStep::OpenWindow);
+        let shown = RemoteWait {
+            window: true,
+            ..connect
+        };
+        assert_eq!(shown.step(&waiting, true, 160.0), WaitStep::Wait);
+        assert_eq!(shown.step(&waiting, true, 160.1), WaitStep::Done(0));
+        assert_eq!(shown.step(&waiting, false, 106.0), WaitStep::Done(2));
+
+        // Each wait has its own answer, which counts whatever else happened.
+        waiting.receiver.login.connected = true;
+        assert_eq!(login.step(&waiting, false, 101.0), WaitStep::Wait);
+        assert_eq!(shown.step(&waiting, false, 200.0), WaitStep::Done(1));
+        waiting.receiver.login.login_response = true;
+        assert_eq!(login.step(&waiting, false, 101.0), WaitStep::Done(1));
+
+        let ended = |wait: RemoteWait, reason| {
+            let mut link = link();
+            link.receiver.login.server_disconnected = true;
+            link.dropped = Some(reason);
+            wait.step(&link, false, 101.0)
+        };
+        use DisconnectReason::{Closed, Failed, Rejected};
+        for (reason, result) in [
+            (Rejected(RejectReason::Password), 6),
+            (Rejected(RejectReason::Full), 4),
+            (Rejected(RejectReason::Build), 5),
+            (Failed, 5),
+        ] {
+            assert_eq!(ended(connect, reason), WaitStep::Done(result));
+        }
+        assert_eq!(ended(login, Closed), WaitStep::Done(0));
+    }
+
+    #[test]
+    fn a_refusal_names_the_accounts_trouble() {
+        let ids = |reason| refusal_ids(Some(DisconnectReason::Rejected(reason)));
+        assert_eq!(ids(RejectReason::Banned), Some(0x742));
+        assert_eq!(ids(RejectReason::AlreadyConnected), Some(0x753));
+        assert_eq!(ids(RejectReason::NewPlayersClosed), Some(0x739));
+        assert_eq!(ids(RejectReason::Password), None);
+        assert_eq!(refusal_ids(Some(DisconnectReason::Failed)), None);
+    }
+}

@@ -366,6 +366,7 @@ fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
             cx.core.pending_error,
             Some(PendingError {
                 ids: 0x739,
+                text: None,
                 opened: false
             })
         );
