@@ -17,6 +17,8 @@
 
 use std::collections::VecDeque;
 
+use game_sim::data::config::GameData;
+use game_sim::data::vibe::Vibes;
 use game_sim::protocol::fmtstr::{FmtStr, FmtValue};
 
 /// The objective kept aside and never queued (`kIdsDeferredObjective`).
@@ -113,11 +115,16 @@ pub fn pack_mission_log(kind: i32, text: Option<&FmtStr>) -> Vec<u8> {
 /// stands for (recursively into nested strings); a navigation marker
 /// becomes an `'M'` value with its second dword.
 pub fn resolve_ids(text: &mut FmtStr, host: &mut dyn StoryStarHost) {
+    resolve_ids_with(text, &mut |tag, id| host.resolve(tag, id));
+}
+
+/// [`resolve_ids`] with the lookup of one value ([`StoryStarHost::resolve`]).
+pub fn resolve_ids_with(text: &mut FmtStr, resolve: &mut dyn FnMut(u16, u32) -> Option<u32>) {
     for value in &mut text.values {
         match value {
-            FmtValue::Nested { fmt, .. } => resolve_ids(fmt, host),
+            FmtValue::Nested { fmt, .. } => resolve_ids_with(fmt, resolve),
             FmtValue::Value { tag, value, .. } if RESOLVED_TAGS.contains(tag) => {
-                if let Some(resolved) = host.resolve(*tag, *value) {
+                if let Some(resolved) = resolve(*tag, *value) {
                     *value = resolved;
                 }
             }
@@ -130,6 +137,37 @@ pub fn resolve_ids(text: &mut FmtStr, host: &mut dyn StoryStarHost) {
             }
             FmtValue::Value { .. } => {}
         }
+    }
+}
+
+/// `StoryStarResolveIds`' lookup of one value ([`StoryStarHost::resolve`])
+/// in the game data and the vibe store (`Reputation::Vibe::GetName`; 0 for
+/// a reputation instance without the store).
+#[must_use]
+pub fn resolve_name(data: &GameData, vibes: Option<&Vibes>, tag: u16, id: u32) -> Option<u32> {
+    let bits = |v: i32| v.cast_unsigned();
+    match tag {
+        0x53 => Some(
+            data.universe
+                .systems
+                .get(&id)
+                .map_or(0, |s| bits(s.strid_name)),
+        ),
+        0x42 => Some(
+            data.universe
+                .bases
+                .get(&id)
+                .map_or(0, |b| bits(b.strid_name)),
+        ),
+        0x47 => Some(data.goods.find_by_id(id).map_or(0, |g| bits(g.ids_name))),
+        0x52 => Some(
+            vibes
+                .and_then(|v| v.name(id.cast_signed()))
+                .map_or(0, |(name1, _, _)| name1.mad_lib_id),
+        ),
+        0x46 => Some(data.reputation.get_name(id)),
+        0x5a => data.universe.zones.get(&id).map(|z| bits(z.ids_name)),
+        _ => None,
     }
 }
 

@@ -11,6 +11,7 @@
 //! made here (D1724).
 
 use game_sim::data::Reports;
+use game_sim::data::universe::Universe;
 use game_sim::object::World;
 use neuron_core::id::create_id;
 use neuron_core::rng::CrtRand;
@@ -107,6 +108,44 @@ impl EntryFields {
         }
         if let Some(v) = applied(nebula) {
             self.nebula_detail = v;
+        }
+    }
+
+    /// `CliAsteroidApplyGlobalDetail(detail)` after the system entry: the
+    /// detail kept and every field's `CliAsteroidApplyDetail`, in order,
+    /// its draws from `rand` (the camera's cut is the caller's).
+    pub fn apply_asteroid_detail(
+        &mut self,
+        detail: f32,
+        mut world: Option<&mut World>,
+        rand: &mut CrtRand,
+    ) {
+        self.asteroid_detail = detail;
+        for field in &mut self.fields {
+            field.apply_detail(detail, world.as_deref_mut(), rand);
+        }
+    }
+
+    /// `NebulaApplyGlobalDetail(detail)` for the nebulae the space state
+    /// has not taken yet: the detail kept and each nebula's clouds and
+    /// exterior rebuilt, in order, from `rand` (once the space state has
+    /// made its nebulae, [`super::fields::SpaceNebula::apply_detail`]).
+    pub fn apply_nebula_detail(&mut self, detail: f32, universe: &Universe, rand: &mut CrtRand) {
+        self.nebula_detail = detail;
+        for n in &mut self.nebulae {
+            for clouds in &mut n.clouds {
+                clouds.apply_detail(detail, rand);
+            }
+            if let Some(zone) = universe.zones.get(&n.zone) {
+                super::exterior::rebuild(
+                    &mut n.exterior,
+                    &mut n.anchors,
+                    &mut n.base_alpha,
+                    detail,
+                    zone,
+                    rand,
+                );
+            }
         }
     }
 
