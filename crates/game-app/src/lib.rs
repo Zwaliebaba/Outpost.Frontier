@@ -586,6 +586,21 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     cx.core.preferences.transform_ability = 1;
     cx.core.preferences.environment_map_ability = 1;
     cx.core.user_dir = Some(paths.root().to_path_buf());
+    // The address book behind the server page.
+    let (servers, notices) = address_book::client_list::ClientServers::open(
+        paths.clone(),
+        &tokens,
+        profile.logins.clone(),
+        profile.tables.clone(),
+        address_book::query::NetStatusSource::new(
+            game_sim::protocol::GAME_BUILD,
+            neuron_client::net::ClientTiming::default(),
+        ),
+    );
+    for notice in notices {
+        writeln!(out, "servers: {notice}")?;
+    }
+    cx.core.servers = Some(std::rc::Rc::new(std::cell::RefCell::new(servers)));
     cx.core.perf_display = Some(render_mode::perf_display(&taken));
     cx.core.preferences.display = nn_preferences::DisplayMode {
         width: taken.width.cast_signed(),
