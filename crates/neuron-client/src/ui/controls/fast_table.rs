@@ -189,6 +189,10 @@ pub struct UiFastTable {
     /// `+0x570`, `+0x574`: the cell margins in pixels.
     pub cell_margin_x: i32,
     pub cell_margin_y: i32,
+    /// For the table of a [`UiScrollTable`]: what the parent is to be told,
+    /// which the scroll table tells it once the table's call returned (the
+    /// parent then finds the scroll table in its node).
+    held: Option<Vec<ChildMessage>>,
 }
 
 impl Default for UiFastTable {
@@ -241,6 +245,7 @@ impl UiFastTable {
             tips: Vec::new(),
             cell_margin_x: 2,
             cell_margin_y: 2,
+            held: None,
         }
     }
 
@@ -461,6 +466,10 @@ impl UiFastTable {
     /// A message to the parent, the table back in its node for the call:
     /// the parent's answer reads and fills it, as the reference's does.
     fn tell(&mut self, ui: &mut Ui, id: NodeId, message: &ChildMessage) {
+        if let Some(held) = self.held.as_mut() {
+            held.push(message.clone());
+            return;
+        }
         if let Some(parent) = ui.parent(id) {
             ui.lend(id, self, |ui| {
                 ui.send_child_message(parent, message);
@@ -1368,6 +1377,25 @@ impl UiScrollTable {
         self.scrolled(ui);
     }
 
+    /// `SelectRow` of the table: a change tells the parent 0x300D.
+    pub fn select_row(&mut self, ui: &mut Ui, id: NodeId, row: u32) -> bool {
+        let done = self.table.select_row(ui, id, row);
+        self.tell_held(ui, id);
+        done
+    }
+
+    /// What the table's call told the parent.
+    fn tell_held(&mut self, ui: &mut Ui, id: NodeId) {
+        let held = self.table.held.as_mut().map(std::mem::take);
+        for message in held.unwrap_or_default() {
+            if let Some(parent) = ui.parent(id) {
+                ui.lend(id, self, |ui| {
+                    ui.send_child_message(parent, &message);
+                });
+            }
+        }
+    }
+
     /// `SetScrollBarGap`: the gap, then the bar placed beside the table
     /// again.
     pub fn set_scroll_bar_gap(&mut self, ui: &mut Ui, id: NodeId, gap: f32) {
@@ -1428,6 +1456,7 @@ impl Widget for UiScrollTable {
         parent: Option<NodeId>,
         payload: &mut Payload<'_>,
     ) -> bool {
+        self.table.held = Some(Vec::new());
         if !self.table.create(ui, id, parent, payload) {
             return false;
         }
@@ -1447,6 +1476,7 @@ impl Widget for UiScrollTable {
     }
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         self.table.update(ui, id);
+        self.tell_held(ui, id);
     }
     fn update_inactive(&mut self, ui: &mut Ui, id: NodeId) {
         Widget::update_inactive(&mut self.table, ui, id);
@@ -1458,7 +1488,9 @@ impl Widget for UiScrollTable {
         Widget::mouse_leave(&mut self.table, ui, id, ray);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
-        self.table.mouse_event(ui, id, event)
+        let taken = self.table.mouse_event(ui, id, event);
+        self.tell_held(ui, id);
+        taken
     }
     /// Slot 23: the bar's value change goes to the callback.
     fn child_message(&mut self, _ui: &mut Ui, _id: NodeId, message: &ChildMessage) -> bool {
