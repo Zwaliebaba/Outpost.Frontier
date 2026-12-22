@@ -118,8 +118,8 @@ pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
 pub use scene_fx::{
-    BACKDROP_FAR, BillboardFans, FanFog, FanRun, FanVertex, QueuedFans, SceneDrain, SceneDraw,
-    SceneEffects, SceneFan, SceneImmediate, ScreenBatch,
+    BACKDROP_FAR, BillboardFans, FanFog, FanRun, FanVertex, PanelStrip, PanelVertex, QueuedFans,
+    QueuedPanels, SceneDrain, SceneDraw, SceneEffects, SceneFan, SceneImmediate, ScreenBatch,
 };
 pub use scene_host::{
     DeformSink, DeformableEvent, Links, Names, RenderLink, RenderSide, SceneDeformHost, SceneHost,

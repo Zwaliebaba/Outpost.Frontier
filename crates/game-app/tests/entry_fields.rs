@@ -617,3 +617,76 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         assert_eq!(x.base_alpha.to_bits(), f.base_alpha.to_bits(), "kept");
     }
 }
+
+/// D1730: entering or03 makes the planet Aso's ring from its solar's
+/// `ring` line, which the space draw queues among the models, in both
+/// buckets from the oracle's run rg1; within a nebula's core or with the
+/// effects off nothing is queued, and entering another system drops the
+/// ring.
+#[test]
+fn a_ringed_planets_system_makes_its_ring_at_entry() {
+    use game_app::space_state::{SpaceApp, ring_pieces};
+    use neuron_client::engine::{Engine, EngineConfig, ModelPass};
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::window::DisplayMode;
+    use neuron_core::math::Vector;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    let system = create_id(b"or03");
+    let _ = game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
+    let zones: Vec<u32> = fields.rings.iter().map(|r| r.zone).collect();
+    assert_eq!(zones, [create_id(b"Zone_or03_Aso_ring")]);
+
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut engine_config = EngineConfig::new(root.join("data"), mode);
+    engine_config.engine_ini = std::fs::read(root.join("NeuronComponents.ini")).ok();
+    engine_config.client_ini = std::fs::read(root.join("OutpostFrontier.ini")).ok();
+    engine_config.audio_device = false;
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(engine_config, RecordingBackend::default()).expect("the engine");
+    let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+    let mut app = SpaceApp::new(surface, system);
+    let _ = app.cameras.switch_mode(b"third_person");
+    let camera = app.cameras.active_camera_mut().expect("a camera");
+    camera.camera.world_pos = Vector::new(-37257.0, 2000.0, -30576.0);
+    ring_pieces(&mut app, &mut fields, &mut engine);
+    let of = |app: &SpaceApp, pass| {
+        let pieces = &app.effects.ring_pieces;
+        pieces.iter().filter(|q| q.pass == pass).count()
+    };
+    let counts = (of(&app, ModelPass::Near), of(&app, ModelPass::Far));
+    println!("near and far pieces: {counts:?}");
+    assert!(counts.0 > 0 && counts.1 > 0, "{counts:?}");
+    let detailed = |q: &neuron_client::engine::QueuedPanels| q.strip.detail.is_some();
+    assert!(app.effects.ring_pieces.iter().all(detailed));
+
+    app.fields.enclosure = 2;
+    ring_pieces(&mut app, &mut fields, &mut engine);
+    assert!(app.effects.ring_pieces.is_empty(), "in a nebula's core");
+    app.fields.enclosure = 0;
+    app.asteroid_options.effects = false;
+    ring_pieces(&mut app, &mut fields, &mut engine);
+    assert!(app.effects.ring_pieces.is_empty(), "without effects");
+
+    let he01 = create_id(b"he01");
+    let _ = game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, he01);
+    assert!(fields.rings.is_empty(), "he01 has none");
+}

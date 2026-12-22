@@ -814,3 +814,146 @@ fn the_badlands_pocket_draws_its_shell() {
     assert_eq!(scene.place_shell(&mut engine, None), None);
     assert!(draws(&mut engine, &mut camera, None).is_empty());
 }
+
+/// D1730: the eight planet rings of the shipped systems load from their
+/// solars' `ring` lines: a zone the system has, a shape and, where the file
+/// names one, a detail shape with a texture, and eight pieces of eight
+/// segments; and each of a ring's pieces is one blended, unlit strip
+/// without culling or depth writes, its two textures in two stages.
+#[test]
+fn the_planets_rings_load_and_draw() {
+    use game_app::environment::planet_ring::{PlanetRing, piece_key, system_rings};
+    use neuron_client::engine::{
+        Engine, EngineConfig, FrameInput, ModelPass, QueuedPanels, SceneDrain, SceneDraw,
+        SceneEffects, ViewCamera,
+    };
+    use neuron_client::render::appearance::Camera;
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::render::ff::state::{Cull, TextureOp};
+    use neuron_client::window::DisplayMode;
+
+    struct Drain(Vec<QueuedPanels>);
+    impl SceneEffects<RecordingBackend> for Drain {
+        fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+        fn scene_drain(&mut self, _: &mut dyn Camera) -> SceneDrain {
+            SceneDrain {
+                panels: self.0.clone(),
+                ..SceneDrain::default()
+            }
+        }
+    }
+
+    let root = data_dir();
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let Some(config) =
+        game_sim::data::config::DataConfig::read(&Host::new(&base), b"OutpostFrontier.ini")
+    else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.clone());
+    let mut data = game_sim::data::config::GameData::new();
+    data.load(&source, &config, None);
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        fullscreen: false,
+    };
+    let mut engine_config = EngineConfig::new(&root, mode);
+    engine_config.engine_ini = std::fs::read(base.join("NeuronComponents.ini")).ok();
+    engine_config.client_ini = std::fs::read(base.join("OutpostFrontier.ini")).ok();
+    engine_config.audio_device = false;
+    let mut engine: Engine<RecordingBackend> =
+        Engine::new(engine_config, RecordingBackend::default()).expect("the engine");
+
+    let mut names = Vec::new();
+    for path in system_files(&root) {
+        let Some(file) = StarSystemFile::load(&source, &path) else {
+            continue;
+        };
+        for (_, zone, ini) in system_rings(&file.contents, &path) {
+            let zone = &data.universe.zones[&neuron_core::id::create_id(&zone)];
+            let mut ring = PlanetRing::load(&source, &ini, zone, 1.0);
+            let name = String::from_utf8_lossy(&ini).to_ascii_lowercase();
+            assert_eq!(ring.file.segments, 64, "{name}");
+            for (i, p) in (0i32..).zip(&ring.pieces) {
+                assert_eq!((p.first, p.last), (i * 8, i * 8 + 8), "{name}");
+            }
+            for file in &ring.file.texture_panels {
+                assert!(engine.load_nebula_shapes(file), "{name}");
+            }
+            let shapes = ring.resolve(&mut |shape| engine.nebula_shape(shape));
+            assert!(shapes.shape.is_some(), "{name}'s shape");
+            let detailed = ring.file.detail_shape.is_some();
+            assert_eq!(shapes.detail.is_some(), detailed, "{name}'s detail");
+
+            // From the oracle's run rg1 (client-oracle.yml, `SpaceSave`)
+            // the ring has pieces in both buckets, and the camera is out of
+            // its dust: past its half height and its fade.
+            if name.ends_with("aso.ini") {
+                let at = [-37257.0, 2000.0, -30576.0];
+                let far = |p| piece_key(p, at, 20_000.0).0 == ModelPass::Far;
+                let count = ring.pieces.iter().filter(|p| far(p)).count();
+                assert!((2..=6).contains(&count), "{count} far pieces");
+                let local = neuron_core::math::inverse_transform(
+                    &neuron_core::math::Transform {
+                        rotation: zone.orientation,
+                        translation: zone.pos,
+                    },
+                    neuron_core::math::Vector::new(at[0], at[1], at[2]),
+                );
+                println!("rg1's player in the ring's frame: {local:?}");
+                assert!(local.y.abs() > zone.size.z + ring.file.transition_dist);
+            }
+
+            // Its first piece from 100 above the middle of its edge.
+            let piece = ring.pieces[0];
+            let [x, y, z] = piece.center;
+            let mut camera = ViewCamera::new((640, 480), 35.0, 1.0, 20_000.0);
+            camera.position = [x, y + 100.0, z];
+            let (pass, key) = piece_key(&piece, camera.position, 20_000.0);
+            assert_eq!((pass, key), (ModelPass::Near, 0.0), "inside its sphere");
+            let strip = ring.strip(&piece).expect("a strip");
+            assert_eq!(strip.vertices.len(), 18);
+            let before = engine.render().stack.shading.device.backend.draws.len();
+            engine.frame_scene(
+                FrameInput::idle(0.0),
+                &mut camera,
+                None,
+                Some(&mut Drain(vec![QueuedPanels { pass, key, strip }])),
+            );
+            let draws = engine.render().stack.shading.device.backend.draws[before..].to_vec();
+            let [d] = &draws[..] else {
+                panic!("{name}: {} draws", draws.len());
+            };
+            assert_eq!((d.vertex_count, d.primitive_count), (18, 16), "{name}");
+            assert_eq!(d.key.cull, Cull::None);
+            assert!(d.key.blend.is_some() && d.constants.lighting.is_none());
+            assert!(d.key.depth.is_some_and(|(_, write)| !write), "tested only");
+            assert!(d.textures[0].is_some());
+            assert_eq!(d.constants.stages[0].color_op, TextureOp::Modulate);
+            if detailed {
+                assert!(d.textures[1].is_some());
+                assert_eq!(d.constants.stages[1].color_op, TextureOp::Modulate2x);
+                assert_eq!(d.constants.stages[1].coord.index, 1);
+            } else {
+                assert_eq!(d.constants.stages[1].color_op, TextureOp::Disable);
+            }
+            names.push(name.rsplit('\\').next().unwrap_or_default().to_owned());
+        }
+    }
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "aso.ini",
+            "ew05_ring.ini",
+            "ew05_ring2.ini",
+            "fuchu.ini",
+            "lava.ini",
+            "protoplanet.ini",
+            "ross.ini",
+            "weisser.ini"
+        ]
+    );
+}

@@ -363,15 +363,28 @@ pub fn enter_system(
         fields.load_system(world, system, file, &mut objects.rand);
         // The sound and voice preloads, for the client's sounds.
         fields.preloads.clone_from(&file.preloads);
+        // Each solar's `ring` lines, by its nickname's id.
+        let rings: Vec<_> = system_file_path(world, system)
+            .map(|path| crate::environment::planet_ring::system_rings(&file.contents, &path))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(nickname, zone, ini)| (neuron_core::id::create_id(&nickname), zone, ini))
+            .collect();
         for h in world.load_system_solars(system) {
             let Some(o) = world.get(h) else { continue };
+            let id = o.simple.id;
             let object = ClientObject {
-                id: o.simple.id,
+                id,
                 kind: ClientObjectKind::Solar,
                 archetype: o.archetype,
                 handle: Some(h),
                 remote_physics: false,
             };
+            // `FClientSolarGameobj::ReadIni`, before the object is known to
+            // the client's database.
+            for (_, zone, ini) in rings.iter().filter(|(solar, ..)| *solar == id) {
+                fields.load_ring(world, zone, ini);
+            }
             let key = objects.register(object, world);
             // `EquippedObjCreateEquipFx`: each active light's wrapper
             // (`FCliLightEquipFx::Activate`, `CliEquipLightInit`'s two

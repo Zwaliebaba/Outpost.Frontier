@@ -88,5 +88,8 @@ nebula-edge-later port-neb2 neb2 nebula-edge-later D1724
 # The same script in the nebula's clear pocket around he01_04 (the exclusion zone's shell).
 nebula-pocket port-neb3  neb3  nebula-edge        D1724
 nebula-pocket-later port-neb3 neb3 nebula-edge-later D1724
+# The same script in or03 above the ring of the planet Aso, at the owner's options.
+planet-ring   port-rg1   rg1   nebula-edge        D1730
+planet-ring-later port-rg1 rg1 nebula-edge-later  D1730
 # The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
 jump-tunnel   -          -     -           pending

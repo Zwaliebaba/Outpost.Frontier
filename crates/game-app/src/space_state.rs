@@ -1285,6 +1285,52 @@ fn band_frame(
     app.effects.band_pieces.extend(queued);
 }
 
+/// The planet rings' part of the space draw (D1730,
+/// `EnqueueTexturePanelPieces`): outside a field's core and with
+/// `[EFFECTS]` on, each ring's pieces the camera's sphere test keeps,
+/// queued among the models. A ring's shapes are looked up the first time.
+pub fn ring_pieces(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    models: &mut dyn crate::space_scene::SceneModels,
+) {
+    use crate::environment::planet_ring;
+    app.effects.ring_pieces.clear();
+    if app.fields.enclosure == 2 || !app.asteroid_options.effects {
+        return;
+    }
+    let Some(mut camera) = app.cameras.active_camera().map(|c| c.camera) else {
+        return;
+    };
+    let cam_pos = camera.world_pos.to_words();
+    let view = camera.view_transform();
+    // The walk's far plane (`kDefaultZFar`).
+    camera.set_near_far(camera.z_near, neuron_client::engine::BACKDROP_FAR);
+    for ring in &mut fields.rings {
+        for file in &ring.file.texture_panels {
+            if app.nebula_shape_files.insert(file.clone()) {
+                models.load_nebula_shapes(file);
+            }
+        }
+        ring.resolve(&mut |name| models.nebula_shape(name));
+        for piece in &ring.pieces {
+            let [x, y, z] = piece.center;
+            let at =
+                neuron_core::math::transform_xform(&view, neuron_core::math::Vector::new(x, y, z));
+            if camera.classify_sphere([at.x, at.y, at.z], piece.radius) < 3 {
+                continue;
+            }
+            let Some(strip) = ring.strip(piece) else {
+                continue;
+            };
+            let (pass, key) = planet_ring::piece_key(piece, cam_pos, app.draw_range);
+            app.effects
+                .ring_pieces
+                .push(neuron_client::engine::QueuedPanels { pass, key, strip });
+        }
+    }
+}
+
 /// The asteroid billboards' draw (D1724, PT42; `BillboardDraw` past its
 /// placement): each field's `[TexturePanels]` loaded into the shared shape
 /// database once and its `shape` looked up (its frame-0 texture); then for
