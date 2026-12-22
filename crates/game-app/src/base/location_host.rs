@@ -150,6 +150,9 @@ pub struct ClientLocationHost<'a> {
     /// `GetPlayerEquipDescList`: the player's equipment, which the
     /// player's ship on its pad shows.
     pub player_equipment: Vec<super::equip_visuals::LoadoutItem>,
+    /// `GetPlayerCollisionGroupListbaseline`: the player's collision
+    /// groups, whose destroyed ones the player's ship on its pad has lost.
+    pub player_collision_groups: Vec<game_sim::protocol::records::CollisionGroup>,
     /// `NnRepair::PlayerNeedsRepair`: the player's hull, a collision group
     /// or an item of equipment is damaged.
     pub player_needs_repair: bool,
@@ -317,6 +320,7 @@ impl LocationParts {
             player_ship_archetype: 0,
             light_archs: None,
             player_equipment: Vec::new(),
+            player_collision_groups: Vec::new(),
             player_needs_repair: false,
             player_connection: 0,
             engine: None,
@@ -1070,14 +1074,17 @@ impl ClientLocationHost<'_> {
     /// engine's sources take the earlier one's places without releasing
     /// them, as the reference's do.
     fn start_engine_sound(&mut self) {
-        let Some(ship) = self.runtimes.values().find_map(runtime_player_ship) else {
+        let Some(ship) = self
+            .runtimes
+            .values()
+            .find_map(|r| r.ships.iter().find(|s| s.player))
+        else {
             return;
         };
         let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) else {
             return;
         };
-        let mut summary = game_sim::object::bounds::HardpointSummary::default();
-        scene.with_scene(|s| summary.analyze_instance(s, ship));
+        let summary = &ship.equipment.summary;
         let Some(s) = self.sound.script_sounds() else {
             return;
         };
@@ -1184,6 +1191,102 @@ impl ClientLocationHost<'_> {
         self.runtimes
             .values_mut()
             .find_map(|r| r.ships.iter_mut().find(|s| s.player))
+    }
+
+    /// `GfObjectShip() != nullptr`.
+    #[must_use]
+    pub fn gf_ship_stands(&self) -> bool {
+        self.runtimes
+            .values()
+            .any(|r| r.ships.iter().any(|s| s.player))
+    }
+
+    /// The calls the client's messages and windows made on the Gf ship
+    /// since the last step, in order (`SetEquipment`, `SetShipArchetype`,
+    /// `RebuildModel`, `MountEquipment`, `UnmountEquipment`), with the
+    /// player's collision groups as they are now.
+    pub fn run_gf_ship_calls(&mut self, calls: &[crate::receiver::player_equipment::GfShipCall]) {
+        use crate::receiver::player_equipment::GfShipCall as C;
+        let Some(game) = self.game.filter(|_| !calls.is_empty()) else {
+            return;
+        };
+        for call in calls {
+            if matches!(call, C::Rebuild { .. })
+                && let Some(ship) = self.gf_ship_mut()
+            {
+                let flames = std::mem::take(&mut ship.flames);
+                self.drop_engine_arrays(&flames);
+            }
+            let Some(ship) = self
+                .runtimes
+                .values_mut()
+                .find_map(|r| r.ships.iter_mut().find(|s| s.player))
+            else {
+                return;
+            };
+            let Some(engine) = self.engine.as_deref_mut() else {
+                return;
+            };
+            match call {
+                C::Rebuild {
+                    ship: arch,
+                    equipment,
+                } => {
+                    if let Some(equipment) = equipment {
+                        ship.loadout = equipment
+                            .iter()
+                            .map(super::equip_visuals::LoadoutItem::from_record)
+                            .collect();
+                    }
+                    if let Some(arch) = arch {
+                        ship.archetype = *arch;
+                    }
+                    ship.rebuild_model(
+                        &self.player_collision_groups,
+                        self.light_archs.as_deref(),
+                        game,
+                        engine,
+                        self.reports,
+                        self.rand,
+                    );
+                    if let Some((lines, frame)) = self.layout.as_mut()
+                        && let Some(l) = &ship.object.loaded
+                    {
+                        let mesh = ship.object.mesh.as_deref().unwrap_or_default();
+                        lines.push(engine_instance_line(*frame, mesh, l, None, true));
+                    }
+                }
+                C::Mount {
+                    combined,
+                    arch_id,
+                    hardpoint,
+                } => {
+                    ship.mount_equipment(*combined, *arch_id, hardpoint, game, engine, self.reports)
+                }
+                C::Unmount { erased, hardpoint } => {
+                    ship.unmount_equipment(*erased, hardpoint, engine);
+                }
+            }
+        }
+    }
+
+    /// The Gf ship's `EngineFx`, `LoopSounds` and `RumbleSounds` deleted
+    /// (`RebuildModel`, `~FObjectShip`): each flame's
+    /// `Particles.Destroy()`, each sound's looping off.
+    fn drop_engine_arrays(&mut self, flames: &[room_runtime::EngineFlame]) {
+        self.sequences.psys.borrow_mut().extend(
+            flames
+                .iter()
+                .map(|f| super::scene_components::PsysCommand::Release { serial: f.serial }),
+        );
+        let sources = std::mem::take(self.engine_sources);
+        if let Some(s) = self.sound.script_sounds() {
+            for (lp, rumble) in sources.into_values() {
+                for key in [lp, rumble].into_iter().flatten() {
+                    s.set_source_looping(key, false);
+                }
+            }
+        }
     }
 
     /// `StartEngineEffects`: with an engine in the player's list, each
@@ -1484,6 +1587,7 @@ impl LocationHost for ClientLocationHost<'_> {
             market,
             player_ship_archetype: self.player_ship_archetype,
             player_equipment: &self.player_equipment,
+            player_collision_groups: &self.player_collision_groups,
             surface: self.surface,
             light_archs: self.light_archs.as_deref(),
         };
@@ -1546,14 +1650,11 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };
-        // `~FObjectShip`'s `EngineFx` array: each flame's
-        // `Particles.Destroy()`.
-        let releases = runtime
-            .ships
-            .iter_mut()
-            .flat_map(|s| std::mem::take(&mut s.flames))
-            .map(|f| super::scene_components::PsysCommand::Release { serial: f.serial });
-        self.sequences.psys.borrow_mut().extend(releases);
+        // `~FObjectShip`'s engine arrays.
+        if let Some(ship) = runtime.ships.iter_mut().find(|s| s.player) {
+            let flames = std::mem::take(&mut ship.flames);
+            self.drop_engine_arrays(&flames);
+        }
         if let Some(engine) = self.engine.as_deref_mut() {
             runtime.destroy(engine);
         }
@@ -2614,12 +2715,43 @@ impl LocationHost for ClientLocationHost<'_> {
             }
             self.sequences.psys.borrow_mut().extend(out);
         }
+        // Its engine sounds at their hardpoints' instances (slot 35), its
+        // `MixerWalk` and `UpdateInstance`; a dealer's ship
+        // (`FDealerShipObject::Update`) has the last alone, whatever the
+        // options.
+        if let Some(scene) = self.engine.as_deref().and_then(|e| e.scene_handle()) {
+            for ship in self.runtimes.values().flat_map(|r| &r.ships) {
+                if ship.player && !ships_on {
+                    continue;
+                }
+                if ship.player
+                    && let Some(s) = self.sound.script_sounds()
+                {
+                    for (&index, &(lp, rumble)) in &*self.engine_sources {
+                        let Some(entry) = ship.equipment.summary.entries.get(index) else {
+                            continue;
+                        };
+                        let at = scene.instance_position(entry.instance);
+                        for key in [lp, rumble].into_iter().flatten() {
+                            s.set_source_position(key, [at.x, at.y, at.z]);
+                        }
+                    }
+                }
+                let Some(instance) = ship.object.instance() else {
+                    continue;
+                };
+                if ship.player {
+                    scene.mixer_walk(Some(instance), dt);
+                }
+                scene.update_instance(Some(instance), 0);
+            }
+        }
         // `FObjectShip::Update`'s `Visuals.UpdateFlashLights(delta)` while
         // `Flag14` is set (a script's `running_lights`).
         if let Some(engine) = self.engine.as_deref_mut() {
             for runtime in self.runtimes.values_mut() {
                 for ship in &mut runtime.ships {
-                    if ship.object.running_lights {
+                    if ships_on && ship.object.running_lights {
                         ship.equipment.update_flash_lights(engine, dt);
                     }
                 }
@@ -3759,6 +3891,8 @@ mod tests {
                 player: true,
                 archetype: 0,
                 shadow_height: 0.0,
+                frame: Frame::IDENTITY,
+                loadout: Vec::new(),
                 object,
                 equipment,
                 flames: Vec::new(),

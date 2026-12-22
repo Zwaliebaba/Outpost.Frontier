@@ -330,8 +330,17 @@ impl EquipVisuals {
         loads
     }
 
+    /// `Detach(index)`: the hardpoint's model destroyed, its item
+    /// forgotten.
+    pub fn detach(&mut self, index: usize, engine: &mut (dyn InstanceEngine + '_)) {
+        if let Some(model) = self.instances[index].take() {
+            engine.destroy_instance(model);
+        }
+        self.arch_ids[index] = 0;
+    }
+
     /// `Clear`: the materials released, each model destroyed, the
-    /// hardpoints forgotten.
+    /// flashlights and the hardpoints forgotten.
     pub fn clear(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
         for entry in self.entries.drain(..).flatten() {
             engine.release_material_entry(entry);
@@ -340,6 +349,8 @@ impl EquipVisuals {
             engine.destroy_instance(instance);
         }
         self.arch_ids.clear();
+        self.flash_lights.clear();
+        self.lights.clear();
         self.summary = HardpointSummary::default();
     }
 
