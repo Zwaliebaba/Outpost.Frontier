@@ -32,7 +32,9 @@ use game_sim::object::world::{Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use game_sim::protocol::common::{CommonMessage, GoTradeLane, StopTradeLane};
-use game_sim::protocol::to_server::{MunCollision, ObjCollision, RequestCancel, RequestEvent};
+use game_sim::protocol::to_server::{
+    JumpInComplete, LaunchComplete, MunCollision, ObjCollision, RequestCancel, RequestEvent,
+};
 use game_sim::protocol::{ClientMessage, ToServer};
 use neuron_core::math::Vector;
 
@@ -79,19 +81,42 @@ fn single_player_flags(kind: ClientObjectKind, owner: Option<u32>, player: u32) 
     }
 }
 
-/// The requests the local player's own objects' behaviour ticks make of the
-/// server (`Ship::slot_5c`, `slot_60`, `go_tradelane`, `stop_tradelane`),
-/// kept for [`server_messages`] (PT39): in single player the server skips
+/// What the local player's own objects' updates send the server: the
+/// behaviour ticks' requests ([`server_messages`], PT39) and the end of a
+/// launch or a jump-in. In single player the server skips
 /// the player's ship's update (game-logic's `ship::object_update`), so
 /// the client's update is the only one that runs its behaviour.
 #[derive(Default)]
 struct PlayerRequests {
-    requests: Vec<ServerRequest>,
+    messages: Vec<ToServer>,
 }
 
 impl ServerHooks for PlayerRequests {
-    fn server_requests(&mut self, _world: &mut World, requests: Vec<ServerRequest>) {
-        self.requests.extend(requests);
+    fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
+        self.messages.extend(server_messages(world, &requests));
+    }
+
+    /// `slot_70` (`client_gameobj.cpp:4064-4070`): the launch is over, with
+    /// the base's id.
+    fn launch_complete(&mut self, world: &mut World, object: ObjHandle, base: u32) {
+        let ship = world.get(object).map_or(0, |o| o.simple.id);
+        let complete = LaunchComplete {
+            field_00: base,
+            field_04: ship,
+        };
+        self.messages
+            .push(ToServer::Client(ClientMessage::LaunchComplete(complete)));
+    }
+
+    /// `slot_74` (`:4072-4078`): the ship arrived in `system`.
+    fn jump_in_complete(&mut self, world: &mut World, object: ObjHandle, system: u32) {
+        let ship = world.get(object).map_or(0, |o| o.simple.id);
+        let complete = JumpInComplete {
+            field_00: system,
+            field_04: ship,
+        };
+        self.messages
+            .push(ToServer::Client(ClientMessage::JumpInComplete(complete)));
     }
 }
 
@@ -204,7 +229,7 @@ pub fn update_all(
             }
         }
     }
-    server_messages(world, &hooks.requests)
+    hooks.messages
 }
 
 /// The simulation half of `UpdateSpaceState` in single player: the object
@@ -496,7 +521,7 @@ mod tests {
             },
         ];
         hooks.server_requests(&mut world, requests);
-        let out = server_messages(&world, &hooks.requests);
+        let out = hooks.messages;
         assert_eq!(
             out,
             vec![
