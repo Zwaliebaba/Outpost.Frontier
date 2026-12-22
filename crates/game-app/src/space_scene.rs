@@ -399,6 +399,8 @@ pub struct SceneFrame<'a> {
     /// (states 2 and 3), so the scene is not drawn but the player's ship
     /// (with the tunnel and the effects, drawn elsewhere).
     pub jump_tunnel: bool,
+    /// What lights the player's ship there; read with `jump_tunnel` only.
+    pub tunnel_lighting: crate::scene_lights::TunnelLighting,
     /// The active camera's view transform and frustum, for the LOD pick's
     /// `ClassifySphere` (`GameobjPickLod`); `None` without an active
     /// camera.
@@ -1476,16 +1478,28 @@ impl SpaceScene {
                     physical.map_or(entry.extent, |(r, _)| r)
                 };
                 let pos = pose.position.to_words();
-                let nebula = object_nebula(frame, pos, pos);
-                let lighting = self.lights.object_lighting_in(
-                    pos,
-                    light_radius,
-                    false,
-                    self.base_ambient,
-                    frame.lighting,
-                    frame.now,
-                    nebula.as_ref(),
-                );
+                // `FClientShipGameobj::Slot184`: the player's ship in the
+                // tunnel has its jump's ambient and light alone.
+                let lighting = if frame.jump_tunnel && frame.player == Some(key) {
+                    SceneLights::tunnel_lighting(
+                        &frame.tunnel_lighting,
+                        pos,
+                        self.base_ambient,
+                        frame.lighting,
+                        frame.now,
+                    )
+                } else {
+                    let nebula = object_nebula(frame, pos, pos);
+                    self.lights.object_lighting_in(
+                        pos,
+                        light_radius,
+                        false,
+                        self.base_ambient,
+                        frame.lighting,
+                        frame.now,
+                        nebula.as_ref(),
+                    )
+                };
                 sync_equipment(
                     models,
                     frame,
@@ -2145,6 +2159,7 @@ mod tests {
             pieces: &[],
             pilots: None,
             jump_tunnel: false,
+            tunnel_lighting: Default::default(),
             frustum: None,
         }
     }
@@ -2606,12 +2621,33 @@ mod tests {
         let mut f = frame(&objects, &view, ALL);
         f.player = Some(player);
         f.jump_tunnel = true;
+        f.lighting.lighting = true;
+        f.tunnel_lighting = crate::scene_lights::TunnelLighting {
+            ambient: Some([10, 20, 30]),
+            light: Some(([0.0, -1.0, 0.0], [102, 102, 128])),
+        };
         scene.update(&mut models, &f);
+        assert!(
+            models.lighting.values().flatten().any(|l| {
+                l.lights.len() == 1
+                    && l.ambient == neuron_client::engine::light::ambient_bytes([10, 20, 30])
+            }),
+            "the ship lit by the tunnel: {:?}",
+            models.lighting
+        );
         assert!(scene.object_drawn(player), "the player's ship");
         assert!(!scene.object_drawn(other), "no other ship");
         assert!(models.starspheres.is_empty(), "no star sphere");
         f.jump_tunnel = false;
         scene.update(&mut models, &f);
+        assert!(
+            models
+                .lighting
+                .values()
+                .flatten()
+                .all(|l| l.lights.is_empty()),
+            "out of the tunnel its light is gone"
+        );
         assert!(scene.object_drawn(other));
         assert!(!models.starspheres.is_empty());
     }
