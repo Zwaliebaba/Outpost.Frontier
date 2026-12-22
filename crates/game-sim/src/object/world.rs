@@ -483,6 +483,9 @@ pub struct World {
     /// What the equipment of the objects a single-player client updates told
     /// its listeners, for the server's ([`World::leave_equip_event`]).
     client_equip_events: Vec<(ObjHandle, crate::equip::SubObjId, crate::equip::EquipEvent)>,
+    /// How many cloaks were switched so far
+    /// ([`crate::equip::misc::Cloak::switched`]).
+    pub(crate) cloak_switches: u64,
     /// The reports of the players' ships (`IObjAffect::slot_6c`), for their
     /// client ([`World::take_ship_reports`]).
     ship_reports: Vec<(ObjHandle, i64)>,
@@ -618,6 +621,7 @@ impl World {
             fire_log: None,
             guided_trace: None,
             client_equip_events: Vec::new(),
+            cloak_switches: 0,
             ship_reports: Vec::new(),
             left_phantom_events: Vec::new(),
         }

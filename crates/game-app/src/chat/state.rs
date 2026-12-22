@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
+use game_sim::protocol::common::{ChatMsg, CommonMessage};
 use game_sim::protocol::rdl::{RdlRecord, read_records, write_records};
 use neuron_client::text::rdl::{
     Position, RdlNode, RenderDisplayList, TextAttributes, load_ids, load_ids_text,
@@ -58,7 +59,7 @@ const NOTICE_STYLE: u16 = 0x3EA8;
 const SEND_BUFFER: usize = 0x400;
 
 /// The clock in whole seconds (`ChatNowMsRounded`).
-const fn rounded(ms: i32) -> i32 {
+pub(super) const fn rounded(ms: i32) -> i32 {
     ms / 1000 * 1000
 }
 
@@ -119,7 +120,7 @@ impl MessageStore {
     }
 
     /// `Acquire`'s first step: `RecycleOldest` when the pool is empty.
-    fn make_room(&mut self, now_ms: i32) {
+    pub(super) fn make_room(&mut self, now_ms: i32) {
         if self.active.len() >= CAPACITY {
             self.active.pop_front();
             self.rebuild_all();
@@ -266,15 +267,6 @@ pub enum WindowCall {
     Reset,
 }
 
-/// A message for the server (`IChatServer::SubmitChat`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Submit {
-    /// Whom it goes to.
-    pub target: u32,
-    /// Binary rich text.
-    pub data: Vec<u8>,
-}
-
 /// The four notices' openings.
 #[derive(Clone, Debug, Default)]
 struct Prefixes {
@@ -299,8 +291,17 @@ pub struct Chat {
     pub(super) calls: Vec<WindowCall>,
     /// `NnGroupControl::GroupMembers`: the group, by chat address.
     pub group: BTreeSet<u32>,
+    /// `NnGroupControl::Requests`: the invitations without an answer, the
+    /// oldest first.
+    pub requests: VecDeque<super::group::Request>,
+    /// Moves on with every change of the two.
+    pub group_generation: i32,
+    /// The player was taken out of its group: a ship in formation leaves it
+    /// (the client's, which clears this).
+    pub left_group: bool,
+    pub(super) group_texts: Vec<Rc<RenderDisplayList>>,
     /// What the windows submitted since the client last looked.
-    pub outbox: Vec<Submit>,
+    pub outbox: Vec<CommonMessage>,
     /// The systems' name ids (`ISystem::GetStridName`), for the names
     /// `ChatGetSystemName` keeps in [`Chat::system_names`].
     pub systems: BTreeMap<u32, u32>,
@@ -402,6 +403,7 @@ impl Chat {
                 new_affiliation: prefix(catalogs, 0x6004F, "DEBUG - New affiliation:"),
                 lost_affiliation: prefix(catalogs, 0x60050, "DEBUG - Lost affiliation:"),
             },
+            group_texts: super::group::load_texts(catalogs),
             ..Self::default()
         };
         for (id, ids) in [(SYSTEM, 0x6003D), (GROUP, 0x60036), (NONE, 0x60035)] {
@@ -539,7 +541,11 @@ impl Chat {
         records(text, &mut list);
         let (data, ok) = write_records(&list, SEND_BUFFER);
         if ok {
-            self.outbox.push(Submit { target, data });
+            self.outbox.push(CommonMessage::ChatMsg(ChatMsg {
+                data,
+                target_id: target,
+                field_04: 0,
+            }));
         }
     }
 
@@ -621,6 +627,8 @@ impl Chat {
     /// not wanted and the input line closed.
     pub fn reset(&mut self) {
         self.group.clear();
+        self.requests.clear();
+        self.group_generation = self.group_generation.wrapping_add(1);
         self.table.remove_players();
         self.window_wanted = false;
         self.store.discard_all(self.now_ms);
@@ -783,8 +791,10 @@ mod tests {
         })));
         line.push(RdlNode::Text(units("hello")));
         chat.submit(SYSTEM, &line);
-        let sent = chat.outbox.pop().expect("one message");
-        assert_eq!(sent.target, SYSTEM);
+        let Some(CommonMessage::ChatMsg(sent)) = chat.outbox.pop() else {
+            panic!("no message");
+        };
+        assert_eq!(sent.target_id, SYSTEM);
         assert_eq!(
             read_records(&sent.data).0,
             [RdlRecord::Style(0xD801), RdlRecord::Text(units("hello")),]

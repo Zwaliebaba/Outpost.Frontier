@@ -1119,6 +1119,19 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
         (fired + 5..fired + 20).contains(hit),
         "300 m of flight: fired {fired}, hit {hit}"
     );
+    // PT102: each drifting rock about the ship trails its dust, on it in
+    // every frame (the C++ client's 18 at f220, run 51124733715).
+    println!("{:?}", run.rock_dust);
+    assert!(
+        run.rock_dust.iter().any(|(_, (made, _))| *made == 18),
+        "{:?}",
+        run.rock_dust
+    );
+    assert!(
+        run.rock_dust.iter().all(|(_, (made, on))| made == on),
+        "{:?}",
+        run.rock_dust
+    );
 }
 
 /// [`LAUNCH_SCRIPT`] with the player's ship destroyed in space
@@ -1993,6 +2006,9 @@ struct ClientRun {
     /// The particle effects on those rocks, by their number, each with the
     /// frame it begins.
     rock_effects: Vec<(u32, usize)>,
+    /// The dynamic asteroids with their own effect, and how many of those
+    /// effects are on their rock, each with the frame it begins (PT102).
+    rock_dust: Vec<(u32, (usize, usize))>,
 }
 
 /// [`ClientRun::views`]' state.
@@ -2150,6 +2166,7 @@ fn run_client_script(
     let mut views: Vec<(u32, SpaceView)> = Vec::new();
     let mut field_rocks: Vec<(u32, usize)> = Vec::new();
     let mut rock_effects: Vec<(u32, usize)> = Vec::new();
+    let mut rock_dust: Vec<(u32, (usize, usize))> = Vec::new();
     let mut story_log = Vec::new();
     let mut story_generation = cx.core.story_star.history_generation;
     while !cx.core.quit_posted && cx.core.frame < max_frames {
@@ -2206,6 +2223,35 @@ fn run_client_script(
             ] {
                 if list.last().map(|(_, v)| *v) != Some(n) {
                     list.push((cx.core.frame, n));
+                }
+            }
+            if let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref())
+            {
+                let world = session.world_ref();
+                let host = game_app::space_effects::ObjectEffects {
+                    objects: &link.receiver.objects,
+                    view: world,
+                    lod: None,
+                    fields: None,
+                };
+                let mut dust = (0, 0);
+                for (rock, (_, companion)) in &app.rock_effects {
+                    let Some(p) = companion
+                        .particle
+                        .and_then(|id| app.effects.particles.get(id))
+                    else {
+                        continue;
+                    };
+                    dust.0 += 1;
+                    let at = world.get(*rock).map(|o| o.engine.position);
+                    if p.base.instance != -1
+                        && at == Some(p.base.world_transform(&host).translation)
+                    {
+                        dust.1 += 1;
+                    }
+                }
+                if rock_dust.last().map(|(_, v)| *v) != Some(dust) {
+                    rock_dust.push((cx.core.frame, dust));
                 }
             }
         }
@@ -2300,6 +2346,7 @@ fn run_client_script(
         effects: run.effects.clone(),
         field_rocks,
         rock_effects,
+        rock_dust,
     }
 }
 

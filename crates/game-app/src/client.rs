@@ -797,6 +797,9 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         let chat = Rc::new(RefCell::new(crate::chat::state::Chat::new(
             text_catalogs.as_deref(),
         )));
+        if let Some(ui) = interface.ui() {
+            crate::chat::group_control::bind(ui, &chat);
+        }
         // Its command handler (`FChatCommandHandler`).
         events.borrow_mut().chat = Rc::clone(&chat);
         if let Some(ui) = interface.ui() {
@@ -990,13 +993,7 @@ impl<C: Clock> ClientCore<'_, C> {
             return;
         };
         for message in messages {
-            link.send(ToServer::Common(
-                game_sim::protocol::CommonMessage::ChatMsg(game_sim::protocol::common::ChatMsg {
-                    data: message.data,
-                    target_id: message.target,
-                    field_04: 0,
-                }),
-            ));
+            link.send(ToServer::Common(message));
         }
     }
 
@@ -5205,6 +5202,19 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         ) else {
             return;
         };
+        // The group left (`HandleInviteMessage`'s 7): a ship in formation
+        // takes the free flight's maneuver.
+        if std::mem::take(&mut core.chat.borrow_mut().left_group) {
+            let player = link.receiver.player.character_id;
+            let world = session.world();
+            let formation = world
+                .find(player)
+                .and_then(|ship| world.behavior_manager(ship))
+                .is_some_and(|m| m.state.behavior == 10);
+            if formation {
+                crate::hud::maneuvers::request(ui, 0x13);
+            }
+        }
         let ship = link
             .receiver
             .objects
@@ -5647,7 +5657,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // The comm's UI sounds, queued after the drain above.
         apply_sound_pauses(self);
     }
-    fn tick_local_server(&mut self, dt: f32, space: Option<&mut space_state::SpaceApp>) {
+    fn tick_local_server(&mut self, dt: f32, mut space: Option<&mut space_state::SpaceApp>) {
         // One CRT state per thread in the reference: in single player the
         // client's generators draw from the in-process server's (D1421).
         if let Some(session) = self.core.session.as_deref_mut()
@@ -5711,7 +5721,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             }
             // `RpcClientPump`'s handlers draw inside the delivery, before
             // the server's frame: the shots it queued (`slot_34`, D1421).
-            if let Some(app) = space {
+            if let Some(app) = space.as_deref_mut() {
                 let single_player = s.single_player();
                 app.hud_views = hud_views(interface.ui());
                 interface.with_fx(&mut |fx| {
@@ -5729,10 +5739,18 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         // `rand` before the server's frame does.
         run_gf_ship_calls(self);
         let core = &mut self.core;
-        session::run_local_server(core.session.as_deref_mut(), skip, dt);
         let Some(link) = core.link.as_mut() else {
             return;
         };
+        let interface = &mut self.interface;
+        session::run_local_server(core.session.as_deref_mut(), skip, dt, |s| {
+            if let Some(app) = space {
+                interface.with_fx(&mut |fx| {
+                    let weapons = space_state::WeaponsFrame { options, fx };
+                    space_state::server_pumped(app, link, s.world(), weapons);
+                });
+            }
+        });
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.
         if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut()) {
