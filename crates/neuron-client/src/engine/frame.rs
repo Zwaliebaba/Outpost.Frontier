@@ -83,9 +83,14 @@ use super::{EffectServices, Engine, FxCall, FxOwner, RenderSide, apply_extents};
 
 /// `D3DRS_DITHERENABLE`.
 /// `D3DRS_AMBIENT`.
-const RS_AMBIENT: u32 = 0x8B;
+pub(super) const RS_AMBIENT: u32 = 0x8B;
+/// `D3DRS_LIGHTING` and `D3DRS_CULLMODE`.
+const RS_LIGHTING: u32 = 0x89;
+const RS_CULLMODE: u32 = 0x16;
+/// `D3DRS_SPECULARENABLE`.
+const RS_SPECULARENABLE: u32 = 0x1D;
 /// `D3DRS_ZENABLE`.
-const RS_ZENABLE: u32 = 7;
+pub(super) const RS_ZENABLE: u32 = 7;
 /// `D3DRS_FOGENABLE`.
 const RS_FOGENABLE: u32 = 28;
 /// `D3DRS_FOGCOLOR`, `FOGTABLEMODE`, `FOGSTART`, `FOGEND` and
@@ -105,7 +110,7 @@ const BLEND_INV_SRC_ALPHA: u32 = 6;
 /// `D3DRS_ALPHAREF`.
 const RS_ALPHAREF: u32 = 0x18;
 /// `D3DRS_ZWRITEENABLE`.
-const RS_ZWRITEENABLE: u32 = 14;
+pub(super) const RS_ZWRITEENABLE: u32 = 14;
 const RS_DITHERENABLE: u32 = 26;
 /// `D3DTSS_MIPFILTER`.
 const TSS_MIPFILTER: u32 = 18;
@@ -661,14 +666,26 @@ impl<B: Backend + 'static> Engine<B> {
                     report.backdrop_fans += fans.len();
                 }
             }
-            // The models in their passes (`DrawScene`'s buckets): the far
-            // pass first, without depth, through the far plane its pass
-            // names; then the near pass with depth; each sorted far to near
-            // by its key. Models without a pass are drawn last, in model
-            // order, through the frame's camera as it is.
-            let mut far = Vec::new();
-            let mut near = Vec::new();
+            // `DrawScene`'s drain: the models in their buckets with the
+            // owner's fans queued among them, each bucket sorted far to near
+            // by its keys, the owner's field stages between them
+            // ([`drain_order`]). Bucket 2 draws without depth through the
+            // far plane its pass names, the others with depth. Models
+            // without a pass are drawn in model order through the frame's
+            // camera as it is.
+            let drain = match scene.as_deref_mut() {
+                Some(scene) => scene.scene_drain(camera),
+                None => super::SceneDrain::default(),
+            };
+            let mut buckets: Vec<(super::ModelPass, f32, DrainEntry<'_>)> = Vec::new();
             let mut plain = Vec::new();
+            // The owner's fans are queued before the objects.
+            for q in &drain.queued {
+                buckets.push((q.pass, q.key, DrainEntry::Fans(&q.runs)));
+            }
+            for q in &drain.panels {
+                buckets.push((q.pass, q.key, DrainEntry::Panels(&q.strip)));
+            }
             for (index, model) in self.models.iter().enumerate() {
                 let Some(model) = model else { continue };
                 let id = super::ModelId(index);
@@ -676,29 +693,172 @@ impl<B: Backend + 'static> Engine<B> {
                     continue;
                 }
                 match model.pass {
-                    Some((super::ModelPass::Far, key)) => far.push((key, index)),
-                    Some((super::ModelPass::Near, key)) => near.push((key, index)),
-                    None => plain.push(index),
+                    Some((pass, key)) => buckets.push((pass, key, DrainEntry::Model(index))),
+                    None => plain.push(DrainEntry::Model(index)),
                 }
             }
-            let descending = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0);
-            far.sort_by(descending);
-            near.sort_by(descending);
+            buckets.sort_by(|a, b| b.1.total_cmp(&a.1));
             let planes = self.scene_planes;
-            let passes = [
-                (far, planes.map(|p| p.far_pass), false),
-                (near, planes.map(|p| p.near_pass), true),
-                (plain.into_iter().map(|i| (0.0, i)).collect(), None, true),
-            ];
             // The lights go to the device in the camera's view
             // (`SoftCameraRewriteLight`, the view-space lights).
             let view = neuron_core::math::Transform::from_words(camera.view_transform());
-            for (list, plane, depth) in passes {
+            // The fog is off when the frame's scene starts (the last
+            // frame's effects and interface leave it so); the first queued
+            // fans may draw before any object sets it.
+            if !drain.queued.is_empty() || !drain.panels.is_empty() || drain.shell.is_some() {
+                services.set_render_state(RS_FOGENABLE, 0);
+            }
+            for &stage in drain_order(drain.in_field) {
+                let (list, plane, depth): (Vec<DrainEntry<'_>>, _, _) = match stage {
+                    DrainStage::Bucket(pass) => {
+                        let far = pass == super::ModelPass::Far;
+                        (
+                            buckets
+                                .iter()
+                                .filter(|(p, ..)| *p == pass)
+                                .map(|&(_, _, entry)| entry)
+                                .collect(),
+                            planes.map(|p| if far { p.far_pass } else { p.near_pass }),
+                            !far,
+                        )
+                    }
+                    DrainStage::Plain => (std::mem::take(&mut plain), None, true),
+                    DrainStage::Shell | DrainStage::Bolts => {
+                        let run = if stage == DrainStage::Shell {
+                            &drain.shell
+                        } else {
+                            &drain.bolts
+                        };
+                        if let Some(run) = run {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            draw_fan_run(&mut self.win3d, &mut pipe, camera, run);
+                            report.backdrop_fans += run.fans.len();
+                        }
+                        continue;
+                    }
+                    DrainStage::Overlay => {
+                        let shading = &mut services.stack.shading;
+                        let mut pipe = FfPipeline {
+                            device: &mut shading.device,
+                            handles: &shading.handles,
+                        };
+                        if let Some(color) = drain.overlay {
+                            draw_fog_overlay(&mut self.win3d, &mut pipe, camera, color);
+                        }
+                        if !drain.stars.is_empty() {
+                            draw_backdrop_fans(&mut self.win3d, &mut pipe, camera, &drain.stars);
+                            report.backdrop_fans += drain.stars.len();
+                        }
+                        continue;
+                    }
+                    DrainStage::Exclusion => {
+                        let Some(root) = drain.exclusion.and_then(|m| self.model_root(m)) else {
+                            continue;
+                        };
+                        let mut clipped = ClippedCamera {
+                            inner: &mut *camera,
+                            near: None,
+                            far: planes.map(|p| p.near_pass),
+                        };
+                        {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                            self.lights.clear_registered(&mut pipe.device.lights);
+                        }
+                        draw_exclusion_shell(
+                            &mut self.win3d,
+                            &mut services,
+                            &mut clipped,
+                            root.index() as usize,
+                        );
+                        report.models += 1;
+                        continue;
+                    }
+                    DrainStage::Dust => {
+                        if !drain.dust.is_empty() {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            let mut clipped = ClippedCamera {
+                                inner: &mut *camera,
+                                near: None,
+                                far: planes.map(|p| p.near_pass),
+                            };
+                            apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                            draw_puffs(&mut self.win3d, &mut pipe, &drain.dust);
+                            report.backdrop_fans += drain.dust.len();
+                        }
+                        continue;
+                    }
+                    DrainStage::Fields => {
+                        // Through the pass's far plane (`G_DrawCtxZFar`), as the
+                        // models they are tested against.
+                        if let Some(p) = planes {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            let mut clipped = ClippedCamera {
+                                inner: &mut *camera,
+                                near: None,
+                                far: Some(p.near_pass),
+                            };
+                            apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
+                        }
+                        // The owner's asteroid billboards (`CliAsteroidTickFields` in
+                        // `DrawScene`'s depth-tested drain), after the models.
+                        if let Some(scene) = scene.as_deref_mut() {
+                            let billboards = scene.field_billboards(camera);
+                            if !billboards.is_empty() {
+                                let shading = &mut services.stack.shading;
+                                let mut pipe = FfPipeline {
+                                    device: &mut shading.device,
+                                    handles: &shading.handles,
+                                };
+                                draw_field_billboards(&mut self.win3d, &mut pipe, &billboards);
+                                report.backdrop_fans += billboards.len();
+                            }
+                        }
+                        // The owner's asteroid field cubes (`CliAsteroidDrawNearField`),
+                        // after the billboards.
+                        if let Some(scene) = scene.as_deref_mut() {
+                            let fields = scene.field_cubes(camera);
+                            let view = camera.view_transform();
+                            for field in &fields {
+                                let Some(mesh) =
+                                    self.field_meshes.get(field.mesh.0).and_then(Option::as_ref)
+                                else {
+                                    continue;
+                                };
+                                report.models += draw_field_cubes(
+                                    services.stack,
+                                    &mut self.lights,
+                                    mesh,
+                                    field,
+                                    &view,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                };
                 if list.is_empty() {
                     continue;
                 }
                 let mut clipped = ClippedCamera {
                     inner: &mut *camera,
+                    near: None,
                     far: plane,
                 };
                 if plane.is_some() {
@@ -711,31 +871,36 @@ impl<B: Backend + 'static> Engine<B> {
                 }
                 services.set_render_state(RS_ZENABLE, u32::from(depth));
                 services.set_render_state(RS_ZWRITEENABLE, u32::from(depth));
-                for (_, index) in list {
+                for entry in list {
+                    let index = match entry {
+                        DrainEntry::Model(index) => index,
+                        DrainEntry::Fans(runs) => {
+                            let shading = &mut services.stack.shading;
+                            let mut pipe = FfPipeline {
+                                device: &mut shading.device,
+                                handles: &shading.handles,
+                            };
+                            for run in runs {
+                                draw_fan_run(&mut self.win3d, &mut pipe, &mut clipped, run);
+                                report.backdrop_fans += run.fans.len();
+                            }
+                            // `DrainBucket` sets the depth states before
+                            // each node.
+                            services.set_render_state(RS_ZENABLE, u32::from(depth));
+                            services.set_render_state(RS_ZWRITEENABLE, u32::from(depth));
+                            continue;
+                        }
+                        DrainEntry::Panels(strip) => {
+                            draw_panel_strip(&mut self.win3d, &mut services, &mut clipped, strip);
+                            report.backdrop_fans += 1;
+                            continue;
+                        }
+                    };
                     let Some(model) = self.models[index].as_ref() else {
                         continue;
                     };
                     if let Some(lighting) = &model.lighting {
-                        let pipe = &mut services.stack.shading.device.lights;
-                        self.lights.clear_registered(pipe);
-                        for (key, data) in &lighting.lights {
-                            pipe.set_light(*key, camera_rewrite(*data, &view));
-                            self.lights.link(pipe, *key);
-                        }
-                        services.set_render_state(RS_AMBIENT, lighting.ambient);
-                        // `StarSysApplyObjectLighting`: fog off, then the
-                        // object's nebula fog (`FogApplyColorAndRange`).
-                        match lighting.fog {
-                            Some(fog) => {
-                                services.set_render_state(RS_FOGTABLEMODE, 0);
-                                services.set_render_state(RS_FOGVERTEXMODE, 3);
-                                services.set_render_state(RS_FOGCOLOR, fog.color);
-                                services.set_render_state(RS_FOGSTART, fog.start.to_bits());
-                                services.set_render_state(RS_FOGEND, fog.end.to_bits());
-                                services.set_render_state(RS_FOGENABLE, 1);
-                            }
-                            None => services.set_render_state(RS_FOGENABLE, 0),
-                        }
+                        apply_model_lighting(&mut self.lights, services.stack, lighting, &view);
                     }
                     // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
                     // render manager's rank 3 and up flushes the batcher, so
@@ -759,42 +924,6 @@ impl<B: Backend + 'static> Engine<B> {
                     report.models += 1;
                 }
             }
-            if planes.is_some() {
-                let shading = &mut services.stack.shading;
-                let mut pipe = FfPipeline {
-                    device: &mut shading.device,
-                    handles: &shading.handles,
-                };
-                apply_camera(&mut self.win3d, &mut pipe, camera);
-            }
-            // The owner's asteroid billboards (`CliAsteroidTickFields` in
-            // `DrawScene`'s depth-tested drain), after the models.
-            if let Some(scene) = scene.as_deref_mut() {
-                let billboards = scene.field_billboards(camera);
-                if !billboards.is_empty() {
-                    let shading = &mut services.stack.shading;
-                    let mut pipe = FfPipeline {
-                        device: &mut shading.device,
-                        handles: &shading.handles,
-                    };
-                    draw_field_billboards(&mut self.win3d, &mut pipe, &billboards);
-                    report.backdrop_fans += billboards.len();
-                }
-            }
-            // The owner's asteroid field cubes (`CliAsteroidDrawNearField`),
-            // after the billboards.
-            if let Some(scene) = scene.as_deref_mut() {
-                let fields = scene.field_cubes(camera);
-                let view = camera.view_transform();
-                for field in &fields {
-                    let Some(mesh) = self.field_meshes.get(field.mesh.0).and_then(Option::as_ref)
-                    else {
-                        continue;
-                    };
-                    report.models +=
-                        draw_field_cubes(services.stack, &mut self.lights, mesh, field, &view);
-                }
-            }
             // The owner's field fans (the nebula's cloud puffs), after the
             // models and tested against their depth.
             if let Some(scene) = scene.as_deref_mut() {
@@ -805,9 +934,23 @@ impl<B: Backend + 'static> Engine<B> {
                         device: &mut shading.device,
                         handles: &shading.handles,
                     };
+                    let mut clipped = ClippedCamera {
+                        inner: &mut *camera,
+                        near: None,
+                        far: planes.map(|p| p.near_pass),
+                    };
+                    apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
                     draw_field_fans(&mut self.win3d, &mut pipe, &fans, fog);
                     report.backdrop_fans += fans.len();
                 }
+            }
+            if planes.is_some() {
+                let shading = &mut services.stack.shading;
+                let mut pipe = FfPipeline {
+                    device: &mut shading.device,
+                    handles: &shading.handles,
+                };
+                apply_camera(&mut self.win3d, &mut pipe, camera);
             }
             // The room's objects (`RoomControlDraw`'s opaque pass), through
             // the frame's camera: its viewport and transforms, the pass's states (`LESS`, depth test and
@@ -1188,6 +1331,9 @@ impl<B: Backend + 'static> Engine<B> {
         let ui_draws_before = side.stack.shading.device.draw_count;
         {
             let shading = &mut side.stack.shading;
+            // `ClearWin3DBuffers` puts the whole depth range back before
+            // it clears (the cockpit pass leaves `[0, 0.75]`).
+            shading.device.set_depth_range(0.0, 1.0);
             shading.device.clear(ClearFlags::DEPTH, None);
             let mut pipe = FfPipeline {
                 device: &mut shading.device,
@@ -1296,9 +1442,22 @@ impl<B: Backend + 'static> Engine<B> {
 /// with the pipeline's view-space lights off, an identity view and the
 /// camera's view as the world.
 /// The frame's camera with another far plane (`CameraSetNearFar`).
-struct ClippedCamera<'c> {
-    inner: &'c mut dyn Camera,
-    far: Option<f32>,
+pub(super) struct ClippedCamera<'c> {
+    pub(super) inner: &'c mut dyn Camera,
+    /// The near plane instead of the camera's (`CameraSetNearFar`).
+    pub(super) near: Option<f32>,
+    /// The far plane instead of the camera's.
+    pub(super) far: Option<f32>,
+}
+
+impl ClippedCamera<'_> {
+    /// The scale over the near plane, for this camera's near plane.
+    fn over_near(&mut self, inner: f64) -> f64 {
+        match self.near {
+            Some(near) => inner * f64::from(self.inner.z_near()) / f64::from(near),
+            None => inner,
+        }
+    }
 }
 
 impl Camera for ClippedCamera<'_> {
@@ -1318,7 +1477,7 @@ impl Camera for ClippedCamera<'_> {
         self.inner.fov_y_deg()
     }
     fn z_near(&mut self) -> f32 {
-        self.inner.z_near()
+        self.near.unwrap_or_else(|| self.inner.z_near())
     }
     fn z_far(&mut self) -> f32 {
         self.far.unwrap_or_else(|| self.inner.z_far())
@@ -1327,10 +1486,12 @@ impl Camera for ClippedCamera<'_> {
         self.inner.aspect()
     }
     fn x_scale_over_near(&mut self) -> f64 {
-        self.inner.x_scale_over_near()
+        let inner = self.inner.x_scale_over_near();
+        self.over_near(inner)
     }
     fn y_scale_over_near(&mut self) -> f64 {
-        self.inner.y_scale_over_near()
+        let inner = self.inner.y_scale_over_near();
+        self.over_near(inner)
     }
     fn project(&mut self, world: [f32; 3], out: &mut [f32; 3]) -> i32 {
         self.inner.project(world, out)
@@ -1362,6 +1523,7 @@ fn draw_backdrop_fans<B: Backend>(
     layer.set_depth_write(pipe, 0);
     let mut far = ClippedCamera {
         inner: &mut *camera,
+        near: None,
         far: Some(super::BACKDROP_FAR),
     };
     apply_camera(layer, pipe, &mut far);
@@ -1383,20 +1545,280 @@ fn draw_backdrop_fans<B: Backend>(
     layer.enable(pipe, capability::CULL_FACE);
 }
 
-/// `NebulaDrawCloudsPanels` and `TexturePanelDrawClouds`' states around
-/// the field fans: no depth writes, the fog given (`FogApplyColorAndRange`:
-/// linear vertex fog of its colour and range) or none, no culling, the
-/// depth test on (`ZENABLE` 1) and blending; each fan with its blend
-/// factors and texture, through the frame's camera as it is; then culling,
-/// depth writes and the fog off again (`Win3DDisable(0xb60)`).
+/// What a bucket draws.
+#[derive(Clone, Copy)]
+enum DrainEntry<'d> {
+    /// The model at this index.
+    Model(usize),
+    /// The owner's queued fans.
+    Fans(&'d [super::FanRun]),
+    /// A planet ring's piece.
+    Panels(&'d super::PanelStrip),
+}
+
+/// One stage of `DrawScene`'s drain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainStage {
+    /// A bucket (`DrainBucket`).
+    Bucket(super::ModelPass),
+    /// The models without a pass (the port's own).
+    Plain,
+    /// The field controller's `DrawFogShell`.
+    Shell,
+    /// Its `DrawFogOverlay`, then the suns' billboards.
+    Overlay,
+    /// Its `DrawBoltsPass`.
+    Bolts,
+    /// Its `DrawExclusionShell`.
+    Exclusion,
+    /// `TexturePanelsDrawAll`.
+    Dust,
+    /// `CliAsteroidTickFields`.
+    Fields,
+}
+
+/// The stages in order (`DrainBucket2Special`, `DrainMeshAndAsteroids`),
+/// outside every field or in one. Outside, the reference drains no bucket
+/// 4: a Veilborn object partly in the controller's nebula is not seen.
+fn drain_order(in_field: bool) -> &'static [DrainStage] {
+    use super::ModelPass::{Far, Inside, InsideVeilborn, Near, NearVeilborn};
+    use DrainStage::{Bolts, Bucket, Dust, Exclusion, Fields, Overlay, Plain, Shell};
+    if in_field {
+        &[
+            Bucket(Far),
+            Bucket(Near),
+            Bucket(NearVeilborn),
+            Shell,
+            Overlay,
+            Bolts,
+            Bucket(Inside),
+            Exclusion,
+            Plain,
+            Fields,
+            Bucket(InsideVeilborn),
+        ]
+    } else {
+        &[
+            Bucket(Far),
+            Shell,
+            Bucket(Inside),
+            Bolts,
+            Bucket(Near),
+            Dust,
+            Plain,
+            Fields,
+            Bucket(NearVeilborn),
+        ]
+    }
+}
+
+/// A run of the owner's fans (`DrawFogShell`, `DrawBoltsPass`,
+/// `CliAsteroidDrawFarPiece`): its fog and alpha reference set, its fans
+/// drawn as [`draw_backdrop_fans`] draws them, then the alpha reference
+/// back, blending off and, after a fog of its own, the fog off.
+fn draw_fan_run<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    camera: &mut dyn Camera,
+    run: &super::FanRun,
+) {
+    if let super::FanFog::Linear(fog) = run.fog {
+        pipe.set_render_state(RS_FOGTABLEMODE, 0);
+        pipe.set_render_state(RS_FOGVERTEXMODE, 3);
+        pipe.set_render_state(RS_FOGCOLOR, fog.color);
+        pipe.set_render_state(RS_FOGSTART, fog.start.to_bits());
+        pipe.set_render_state(RS_FOGEND, fog.end.to_bits());
+        pipe.set_render_state(RS_FOGENABLE, 1);
+    }
+    if !run.fans.is_empty() {
+        let saved_ref = pipe.render_state(RS_ALPHAREF);
+        if let Some(reference) = run.alpha_ref {
+            pipe.set_render_state(RS_ALPHAREF, reference);
+        }
+        draw_backdrop_fans(layer, pipe, camera, &run.fans);
+        pipe.set_render_state(RS_ALPHAREF, saved_ref);
+        layer.disable(pipe, capability::BLEND);
+    }
+    if matches!(run.fog, super::FanFog::Linear(_)) {
+        layer.disable(pipe, capability::FOG);
+    }
+}
+
+/// The stage states of a planet ring's texture (`COLOROP` to `ALPHAARG2`):
+/// the texture times the diffuse colour and alpha.
+const PANEL_STAGE: [u32; 6] = [4, 2, 0, 4, 2, 0];
+/// Its detail texture's: times the first stage, the colour doubled.
+const PANEL_DETAIL_STAGE: [u32; 6] = [5, 2, 1, 4, 2, 1];
+/// The stage after the last.
+const PANEL_STAGE_OFF: [u32; 6] = [1, 2, 1, 1, 2, 1];
+/// `D3DTSS_TEXCOORDINDEX`.
+const TSS_TEXCOORDINDEX: u32 = 0xB;
+
+/// `FTexturePanels::DrawPiece`: a planet ring's piece as a triangle strip
+/// in the world, its two textures in two stages, blended by its alpha,
+/// unlit, without culling or depth writes. The fog, the alpha test, the
+/// depth test and the far plane stay as the pass has them.
+fn draw_panel_strip<B: Backend + 'static>(
+    layer: &mut Win3dLayer,
+    services: &mut StackAppearance<'_, B>,
+    camera: &mut dyn Camera,
+    strip: &super::PanelStrip,
+) {
+    use crate::render::ff::fvf::Fvf;
+    use crate::render::material::MaterialServices;
+    /// `D3DPT_TRIANGLESTRIP`.
+    const TRIANGLE_STRIP: u32 = 5;
+    let Ok(count) = u32::try_from(strip.vertices.len()) else {
+        return;
+    };
+    let saved = [(RS_CULLMODE, 1), (RS_ZWRITEENABLE, 0), (rs::ZFUNC, 4)].map(|(state, value)| {
+        let old = AppearanceServices::render_state(services, state);
+        AppearanceServices::set_render_state(services, state, value);
+        (state, old)
+    });
+    {
+        let shading = &mut services.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        layer.set_texture_filter_linear(&mut pipe);
+        layer.set_texture_filter_point(&mut pipe);
+        let identity = neuron_core::math::Transform::IDENTITY.to_words();
+        let view = neuron_core::math::Transform::from_words(camera.view_transform());
+        layer.bind_modelview(&mut pipe, Some(&view), &identity, &identity);
+    }
+    let stack = &mut *services.stack;
+    let stage = |stack: &mut _, stage: u32, table: &[u32; 6]| {
+        for (state, &value) in (1u32..).zip(table) {
+            MaterialServices::set_stage_state(stack, stage, state, value);
+        }
+    };
+    stack.set_stage_texture(0, strip.texture);
+    MaterialServices::set_stage_state(stack, 0, TSS_TEXCOORDINDEX, 0);
+    if let Some(detail) = strip.detail {
+        stack.set_stage_texture(1, detail);
+        MaterialServices::set_stage_state(stack, 1, TSS_TEXCOORDINDEX, 1);
+        stage(stack, 0, &PANEL_STAGE);
+        stage(stack, 1, &PANEL_DETAIL_STAGE);
+        stage(stack, 2, &PANEL_STAGE_OFF);
+    } else {
+        stage(stack, 0, &PANEL_STAGE);
+        stage(stack, 1, &PANEL_STAGE_OFF);
+    }
+    for (state, value) in [
+        (RS_LIGHTING, 0),
+        (RS_SPECULARENABLE, 0),
+        (rs::ALPHABLENDENABLE, 1),
+        (rs::SRCBLEND, BLEND_SRC_ALPHA),
+        (rs::DESTBLEND, BLEND_INV_SRC_ALPHA),
+    ] {
+        MaterialServices::set_render_state(stack, state, value);
+    }
+    if count != 0 {
+        let _ = stack.shading.device.draw_up(
+            TRIANGLE_STRIP,
+            Fvf(super::PanelStrip::FVF),
+            &strip.bytes(),
+            count,
+        );
+    }
+    if strip.detail.is_some() {
+        stage(stack, 1, &PANEL_STAGE_OFF);
+    }
+    MaterialServices::set_render_state(stack, rs::ALPHABLENDENABLE, 0);
+    for (state, old) in saved.into_iter().rev() {
+        MaterialServices::set_render_state(stack, state, old);
+    }
+}
+
+/// `DrawFogOverlay`'s quad: the fog's colour blended by its alpha over the
+/// camera's viewport, without a texture, culling, depth test or depth
+/// writes; then the states and the camera back.
+fn draw_fog_overlay<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    camera: &mut dyn Camera,
+    color: [f32; 4],
+) {
+    use crate::ui::immediate::primitive;
+    #[allow(clippy::cast_precision_loss)]
+    let [l, t, r, b] = camera.viewport().map(|v| v as f32);
+    // `Win3DSetOrtho2DForCamera`: the viewport's size plus one.
+    layer.set_projection(pipe, [0.0, r - l + 1.0, b - t + 1.0, 0.0, -1.0, 1.0]);
+    layer.set_depth_write(pipe, 0);
+    layer.disable(pipe, capability::DEPTH_TEST);
+    layer.disable(pipe, capability::TEXTURE_2D);
+    layer.enable(pipe, capability::BLEND);
+    layer.disable(pipe, capability::CULL_FACE);
+    layer.set_blend_func(pipe, BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA);
+    layer.begin(primitive::QUADS);
+    layer.color4f(color[0], color[1], color[2], color[3]);
+    for [x, y] in [[0.0, 0.0], [r - l, 0.0], [r - l, b - t], [0.0, b - t]] {
+        layer.vertex(x, y, 0.0);
+    }
+    layer.end(pipe);
+    layer.set_depth_write(pipe, 1);
+    layer.enable(pipe, capability::DEPTH_TEST);
+    layer.disable(pipe, capability::BLEND);
+    layer.enable(pipe, capability::CULL_FACE);
+    apply_camera(layer, pipe, camera);
+}
+
+/// `DrawExclusionShell`'s draw of the shell's instance: the batcher's
+/// translucent bin put out of order, so its faces draw at once; unlit under
+/// a white ambient, without depth writes or fog, the depth test and culling
+/// left as they are; then the states back.
+fn draw_exclusion_shell<B: Backend + 'static>(
+    layer: &mut Win3dLayer,
+    services: &mut StackAppearance<'_, B>,
+    camera: &mut dyn Camera,
+    instance: usize,
+) {
+    let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, -1));
+    services.set_render_state(RS_LIGHTING, 0);
+    let saved = services.render_state(RS_AMBIENT);
+    services.set_render_state(RS_AMBIENT, 0xffff_ffff);
+    let depth_write = |layer: &mut Win3dLayer, services: &mut StackAppearance<'_, B>, on| {
+        let shading = &mut services.stack.shading;
+        let mut pipe = FfPipeline {
+            device: &mut shading.device,
+            handles: &shading.handles,
+        };
+        layer.set_depth_write(&mut pipe, on);
+        if on == 0 {
+            layer.disable(&mut pipe, capability::FOG);
+        }
+    };
+    depth_write(layer, services, 0);
+    let request = crate::render::mesh::manager::DrawRequest {
+        flags: 0x108,
+        matrix: None,
+        extra: None,
+    };
+    services.manager.render_instance(
+        &mut *services.stack,
+        &mut MeshView(camera),
+        instance,
+        1.0,
+        &request,
+    );
+    let _ = services.stack.with_batcher(|b, _| b.set_bin_order(1, 1));
+    services.set_render_state(RS_CULLMODE, 2);
+    services.set_render_state(RS_LIGHTING, 1);
+    services.set_render_state(RS_AMBIENT, saved);
+    depth_write(layer, services, 1);
+}
+
+/// `NebulaDrawCloudsPanels`' draw of the field fans: the fog given
+/// (`FogApplyColorAndRange`: linear vertex fog of its colour and range) or
+/// none around [`draw_puffs`], then the fog off (`Win3DDisable(0xb60)`).
 fn draw_field_fans<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
     fans: &[super::SceneFan],
     fog: Option<super::light::ModelFog>,
 ) {
-    use crate::ui::immediate::{capability, primitive};
-    layer.set_depth_write(pipe, 0);
     match fog {
         Some(fog) => {
             pipe.set_render_state(RS_FOGTABLEMODE, 0);
@@ -1408,10 +1830,28 @@ fn draw_field_fans<B: Backend>(
         }
         None => layer.disable(pipe, capability::FOG),
     }
+    draw_puffs(layer, pipe, fans);
+    layer.disable(pipe, capability::FOG);
+}
+
+/// `TexturePanelDrawClouds`' states around the puffs: no depth writes, no
+/// culling, the depth test on (`ZENABLE` 1), the alpha reference 5 and
+/// blending; each fan with its blend factors and texture, through the
+/// camera applied; then the alpha reference, culling and depth writes back
+/// and blending off. The fog stays as it is.
+fn draw_puffs<B: Backend>(
+    layer: &mut Win3dLayer,
+    pipe: &mut FfPipeline<'_, B>,
+    fans: &[super::SceneFan],
+) {
+    use crate::ui::immediate::primitive;
+    layer.set_depth_write(pipe, 0);
     layer.disable(pipe, capability::CULL_FACE);
     layer.enable(pipe, capability::DEPTH_TEST);
+    let saved_ref = pipe.render_state(RS_ALPHAREF);
+    pipe.set_render_state(RS_ALPHAREF, 5);
+    layer.enable(pipe, capability::BLEND);
     for fan in fans {
-        layer.enable(pipe, capability::BLEND);
         layer.set_blend_func(pipe, fan.blend.0, fan.blend.1);
         layer.bind_texture(fan.texture);
         layer.begin(primitive::TRIANGLE_FAN);
@@ -1422,9 +1862,10 @@ fn draw_field_fans<B: Backend>(
         }
         layer.end(pipe);
     }
+    layer.disable(pipe, capability::BLEND);
+    pipe.set_render_state(RS_ALPHAREF, saved_ref);
     layer.enable(pipe, capability::CULL_FACE);
     layer.set_depth_write(pipe, 1);
-    layer.disable(pipe, capability::FOG);
 }
 
 /// `CliAsteroidDrawNearField`'s draw of one field's cubes: the ALPHAREF
@@ -1590,6 +2031,38 @@ fn draw_fan<B: Backend>(
         layer.vertex(v.position[0], v.position[1], v.position[2]);
     }
     layer.end(pipe);
+}
+
+/// `StarSysApplyObjectLighting`'s result on the pipeline: the registered
+/// list cleared, the lights set in the camera's `view` and linked, the
+/// `AMBIENT` state, then fog off or the object's nebula's
+/// (`FogApplyColorAndRange`).
+pub(super) fn apply_model_lighting<B: Backend + 'static>(
+    lights: &mut super::lights::EngineLights,
+    stack: &mut crate::render::stack::RenderStack<B>,
+    lighting: &super::light::ModelLighting,
+    view: &neuron_core::math::Transform,
+) {
+    use crate::render::material::MaterialServices;
+    let pipe = &mut stack.shading.device.lights;
+    lights.clear_registered(pipe);
+    for (key, data) in &lighting.lights {
+        pipe.set_light(*key, camera_rewrite(*data, view));
+        lights.link(pipe, *key);
+    }
+    let mut set = |state, value| MaterialServices::set_render_state(stack, state, value);
+    set(RS_AMBIENT, lighting.ambient);
+    match lighting.fog {
+        Some(fog) => {
+            set(RS_FOGTABLEMODE, 0);
+            set(RS_FOGVERTEXMODE, 3);
+            set(RS_FOGCOLOR, fog.color);
+            set(RS_FOGSTART, fog.start.to_bits());
+            set(RS_FOGEND, fog.end.to_bits());
+            set(RS_FOGENABLE, 1);
+        }
+        None => set(RS_FOGENABLE, 0),
+    }
 }
 
 pub(super) fn apply_camera<B: Backend>(
@@ -1864,6 +2337,227 @@ mod field_fan_tests {
         assert!(after.key.depth.is_some_and(|(_, write)| write));
         assert_ne!(after.key.cull, Cull::None, "culling back on");
         assert!(after.key.blend.is_none(), "blending off");
+    }
+
+    /// `DrawScene`'s drain: fans queued in every pass and the field
+    /// controller's stages come out in the reference's order outside a field
+    /// and in one, each pass far to near; the exterior's billboards alone
+    /// under their fog, and the state they saved back after them.
+    #[test]
+    fn the_drain_draws_its_stages_in_the_references_order() {
+        use super::super::{
+            FanFog, FanRun, FanVertex, ModelPass, QueuedFans, SceneDraw, SceneEffects, SceneFan,
+        };
+        use crate::render::material::MaterialServices;
+
+        struct Drain(super::super::SceneDrain);
+        impl SceneEffects<RecordingBackend> for Drain {
+            fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+            fn scene_drain(&mut self, _: &mut dyn Camera) -> super::super::SceneDrain {
+                self.0.clone()
+            }
+        }
+        let fan = |blend| SceneFan {
+            texture: 0,
+            blend,
+            vertices: [[0.0f32, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]]
+                .map(|position| FanVertex {
+                    position,
+                    color: [1.0; 4],
+                    uv: [0.0; 2],
+                })
+                .to_vec(),
+        };
+        let run = |mark: u32, fog| FanRun {
+            fans: vec![fan((5, 6))],
+            fog,
+            alpha_ref: Some(mark),
+        };
+        let queued = |pass, key, mark| QueuedFans {
+            pass,
+            key,
+            runs: vec![run(mark, FanFog::Keep)],
+        };
+        // A planet ring's piece, at the pass's alpha reference.
+        let panel = super::super::QueuedPanels {
+            pass: ModelPass::Near,
+            key: 70.0,
+            strip: super::super::PanelStrip {
+                texture: 0,
+                detail: None,
+                color: [255, 0, 0, 128],
+                vertices: [[0.0f32, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]]
+                    .map(|position| super::super::PanelVertex {
+                        position,
+                        uv: [0.0; 2],
+                        detail_uv: [0.0; 2],
+                    })
+                    .to_vec(),
+            },
+        };
+        let fog = super::super::light::ModelFog {
+            color: 0xff10_2030,
+            start: 100.0,
+            end: 900.0,
+        };
+
+        let dir = std::env::temp_dir().join(format!("outpost-drain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mode = crate::window::DisplayMode {
+            width: 64,
+            height: 64,
+            fullscreen: false,
+        };
+        let mut config = super::super::EngineConfig::new(&dir, mode);
+        config.font_backend = Some(Box::new(crate::text::font::fake::FakeBackend::default()));
+        config.audio_device = false;
+        let mut engine: super::super::Engine<RecordingBackend> =
+            super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
+
+        for (in_field, want) in [
+            (false, vec![22, 21, 60, 10, 70, 2, 0x33, 1, 5, 30]),
+            (
+                true,
+                vec![22, 21, 2, 0x33, 1, 30, 60, 0x33, 0x33, 70, 10, 40],
+            ),
+        ] {
+            let mut scene = Drain(super::super::SceneDrain {
+                in_field,
+                queued: vec![
+                    queued(ModelPass::Near, 50.0, 1),
+                    queued(ModelPass::Near, 90.0, 2),
+                    queued(ModelPass::Inside, 10.0, 10),
+                    queued(ModelPass::Far, 1e8, 21),
+                    queued(ModelPass::Far, 2e8, 22),
+                    queued(ModelPass::NearVeilborn, 5.0, 30),
+                    queued(ModelPass::InsideVeilborn, 5.0, 40),
+                ],
+                shell: Some(run(60, FanFog::Keep)),
+                overlay: in_field.then_some([0.1, 0.2, 0.3, 0.5]),
+                stars: if in_field {
+                    vec![fan((2, 2))]
+                } else {
+                    Vec::new()
+                },
+                bolts: Some(run(70, FanFog::Linear(fog))),
+                exclusion: None,
+                panels: vec![panel.clone()],
+                dust: vec![fan((5, 6))],
+            });
+            let before = {
+                let mut side = engine.render();
+                let stack = &mut side.stack;
+                MaterialServices::set_render_state(stack, 0x0F, 1);
+                MaterialServices::set_render_state(stack, 0x19, 5);
+                MaterialServices::set_render_state(stack, RS_ALPHAREF, 0x33);
+                stack.shading.device.backend.draws.len()
+            };
+            let mut camera = super::super::ViewCamera::new((64, 64), 35.0, 1.0, 1000.0);
+            engine.frame_scene(FrameInput::idle(0.0), &mut camera, None, Some(&mut scene));
+            let mut side = engine.render();
+            let stack = &mut side.stack;
+            assert_eq!(
+                MaterialServices::render_state(stack, RS_ALPHAREF),
+                0x33,
+                "put back"
+            );
+            let draws = &stack.shading.device.backend.draws[before..];
+            let marks: Vec<_> = draws
+                .iter()
+                .filter_map(|d| d.constants.alpha_test.map(|(_, r)| r))
+                .collect();
+            assert_eq!(marks, want, "in a field: {in_field}");
+            for d in draws {
+                let bolts = d.constants.alpha_test.is_some_and(|(_, r)| r == 70);
+                assert_eq!(d.constants.fog.is_some(), bolts, "the fog");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The asteroid billboards and the cloud puffs draw through the near
+    /// pass's far plane (`G_DrawCtxZFar`), as the models in it, so their
+    /// depths compare; a puff's alpha is tested at 5.
+    #[test]
+    fn the_field_stages_draw_through_the_near_passs_planes() {
+        use super::super::{
+            BillboardFans, FanVertex, SceneDraw, SceneEffects, SceneFan, ScenePlanes,
+        };
+        use crate::render::material::MaterialServices;
+
+        const CORNERS: [[f32; 3]; 3] = [[0.0, 0.0, -5.0], [1.0, 0.0, -5.0], [0.0, 1.0, -5.0]];
+        fn fan() -> SceneFan {
+            SceneFan {
+                texture: 0,
+                blend: (5, 6),
+                vertices: CORNERS
+                    .map(|position| FanVertex {
+                        position,
+                        color: [1.0; 4],
+                        uv: [0.0; 2],
+                    })
+                    .to_vec(),
+            }
+        }
+        struct Fields;
+        impl SceneEffects<RecordingBackend> for Fields {
+            fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+            fn field_billboards(&mut self, _: &mut dyn Camera) -> BillboardFans {
+                BillboardFans {
+                    opaque: vec![fan()],
+                    blended: Vec::new(),
+                }
+            }
+            fn field_fans(
+                &mut self,
+                _: &mut dyn Camera,
+            ) -> (Vec<SceneFan>, Option<super::super::light::ModelFog>) {
+                (vec![fan()], None)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("outpost-planes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mode = crate::window::DisplayMode {
+            width: 64,
+            height: 64,
+            fullscreen: false,
+        };
+        let mut config = super::super::EngineConfig::new(&dir, mode);
+        config.font_backend = Some(Box::new(crate::text::font::fake::FakeBackend::default()));
+        config.audio_device = false;
+        let mut engine: super::super::Engine<RecordingBackend> =
+            super::super::Engine::new(config, RecordingBackend::default()).expect("the engine");
+        {
+            let mut side = engine.render();
+            MaterialServices::set_render_state(&mut side.stack, 0x0F, 1);
+            MaterialServices::set_render_state(&mut side.stack, 0x19, 5);
+        }
+        // The billboard's and the puff's draws through a camera with the
+        // far plane `z_far`, under the scene's planes.
+        let mut frame = |z_far, planes| {
+            engine.set_scene_planes(planes);
+            let before = engine.render().stack.shading.device.backend.draws.len();
+            let mut camera = super::super::ViewCamera::new((64, 64), 35.0, 2.0, z_far);
+            engine.frame_scene(FrameInput::idle(0.0), &mut camera, None, Some(&mut Fields));
+            engine.render().stack.shading.device.backend.draws[before..].to_vec()
+        };
+        let near = frame(21_000.0, None);
+        let scene = frame(
+            250_000.0,
+            Some(ScenePlanes {
+                far_pass: 250_000.0,
+                near_pass: 21_000.0,
+            }),
+        );
+        let whole = frame(250_000.0, None);
+        assert_eq!((near.len(), scene.len(), whole.len()), (2, 2, 2));
+        for ((near, scene), whole) in near.iter().zip(&scene).zip(&whole) {
+            assert_eq!(scene.constants.projection, near.constants.projection);
+            assert_ne!(scene.constants.projection, whole.constants.projection);
+        }
+        assert!(scene[1].constants.alpha_test.is_some_and(|(_, r)| r == 5));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `CliAsteroidDrawNearField`'s cube draws: one indexed draw per cube;

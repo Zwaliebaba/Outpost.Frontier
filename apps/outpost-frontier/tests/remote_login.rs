@@ -1,0 +1,614 @@
+//! From the main menu into a remote server and back (P6.1): Multiplayer,
+//! the account page, the server page over the address book, the connect
+//! and the login against a QUIC host that answers them, a wrong password,
+//! a refused login and a changed certificate; and the login on the real
+//! server's logic. On the original data in
+//! `outdir/`; the frames are the client's own.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use game_app::account_keys::AccountKeys;
+use game_app::account_store::ClientAccount;
+use game_app::address_book::client_list::ClientServers;
+use game_app::address_book::query::NetStatusSource;
+use game_app::client::{ClientContext, client_states};
+use game_app::client_state::ClientStates;
+use game_app::frame::{FrameState, tick_client_frame};
+use game_app::intro::{account_select, server_select};
+use game_app::login_history::{self, LoginHistory};
+use game_app::neuronet::{self, error, network_operation, prompt};
+use game_app::session::{LocalServerRequest, Session};
+use game_app::table_layouts::TableLayouts;
+use game_app::timing::ClientTiming;
+use game_logic::host::ServerHost;
+use game_logic::startup::{StartupInfo, startup};
+use game_sim::data::config::GameData;
+use game_sim::object::World;
+use game_sim::object::world::WorldConfig;
+use game_sim::protocol::to_client::{CharacterInfo, ConnectResponse, LoginResponse};
+use game_sim::protocol::{
+    ClientMessage, GAME_BUILD, MultiplayerToClient, MultiplayerToServer, ServerMessage, ToClient,
+    ToServer,
+};
+use neuron_client::ui::control::{ControlMesh, MeshLoader};
+use neuron_client::ui::controls::fast_table::UiFastTable;
+use neuron_client::ui::controls::rich_text_edit::RichTextEditWin;
+use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::ui::services::UiServices;
+use neuron_client::ui::tree::{NodeId, Ui, Widget};
+use neuron_client::ui::widescreen::Surface;
+use neuron_client::user_state::{
+    MachineIdentity, ProductIdKey, ProtectError, Protector, UserPaths, load,
+};
+use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::net::transport::{
+    LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
+};
+use neuron_core::time::ManualClock;
+use neuron_core::vfs::Host;
+use neuron_server::machine::{ClockSeed, PortableMachine};
+use neuron_server::net::{HostConfig, HostSettings, HostTiming, QuicServer, ServerIdentity};
+
+const WAIT: Duration = Duration::from_secs(20);
+const SIGNATURE: &str = "00010203-04050607-08090a0b-0c0d0e0f";
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("OUTPOST_DATA_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data"),
+        PathBuf::from,
+    )
+}
+
+struct NoMesh;
+
+impl ControlMesh for NoMesh {
+    fn transform(&self) -> Transform {
+        Transform::IDENTITY
+    }
+    fn set_position(&mut self, _: Vector) {}
+    fn set_orientation(&mut self, _: Matrix) {}
+    fn set_transform(&mut self, _: Transform) {}
+    fn hardpoint(&self, _: &[u8]) -> Option<Transform> {
+        None
+    }
+}
+
+impl MeshLoader for NoMesh {
+    fn load(&mut self, _: &[u8], _: &[u8]) -> Option<Box<dyn ControlMesh>> {
+        Some(Box::new(NoMesh))
+    }
+}
+
+struct DataFiles;
+
+impl UiServices for DataFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let path: Vec<u8> = path
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        let found = Host::new(data_dir()).locate(&path).ok().flatten()?;
+        fs::read(found.path).ok()
+    }
+}
+
+/// The in-process server of the main menu: it answers the connection, the
+/// login and the character list.
+struct LocalServer {
+    world: World,
+    end: LoopbackTransport<ToClient, ToServer>,
+}
+
+impl Session for LocalServer {
+    fn world(&mut self) -> &mut World {
+        &mut self.world
+    }
+    fn world_ref(&self) -> &World {
+        &self.world
+    }
+    fn update(&mut self) {
+        while let Some(event) = self.end.poll() {
+            let answer: ServerMessage = match event {
+                TransportEvent::Connected(_) => ConnectResponse { value: 1 }.into(),
+                TransportEvent::Message {
+                    message: ToServer::Client(ClientMessage::Login(_)),
+                    ..
+                } => LoginResponse { value: 3 }.into(),
+                TransportEvent::Message {
+                    message: ToServer::Client(ClientMessage::RequestCharInfo(_)),
+                    ..
+                } => CharacterInfo {
+                    records: Vec::new(),
+                    save_failure_count: 0,
+                }
+                .into(),
+                _ => continue,
+            };
+            let _ = self.end.send(LOOPBACK_CONNECTION, ToClient::Server(answer));
+        }
+    }
+    fn elapse_time(&mut self, _: f32) {}
+    fn single_player(&self) -> bool {
+        true
+    }
+}
+
+type RemoteHost = QuicServer<MultiplayerToClient, MultiplayerToServer>;
+
+/// The remote server: `OutpostServer`'s own logic, or only a host that
+/// gives a login the answer the test wants.
+struct Remote {
+    host: Rc<RefCell<RemoteHost>>,
+    logic: Option<Box<ServerHost<RemoteHost>>>,
+    /// The login's answer.
+    status: u8,
+    /// The account names that logged in, and the clients that left.
+    logins: Vec<String>,
+    left: u32,
+}
+
+impl Remote {
+    fn start(address: SocketAddr, identity: ServerIdentity, password: &str) -> Self {
+        let host = QuicServer::bind(HostConfig {
+            bind: address,
+            identity,
+            build: GAME_BUILD,
+            settings: HostSettings {
+                name: "Outpost One".to_owned(),
+                password: password.to_owned(),
+                server_id: 7,
+                server_signature: SIGNATURE.to_owned(),
+                ..HostSettings::default()
+            },
+            timing: HostTiming::default(),
+        })
+        .unwrap();
+        Self {
+            host: Rc::new(RefCell::new(host)),
+            logic: None,
+            status: 3,
+            logins: Vec::new(),
+            left: 0,
+        }
+    }
+
+    /// `OutpostServer` over `outdir/` in this process, as its `run` makes
+    /// it, its accounts under `user_data`.
+    fn real(user_data: PathBuf) -> Self {
+        let info = StartupInfo {
+            install_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir"),
+            user_data,
+            max_players: 4,
+            allow_new_players: true,
+            allow_pvp: false,
+            seed: 1,
+        };
+        let mut machine = PortableMachine::default();
+        let started = startup(&info, &mut machine, &mut ClockSeed::default()).unwrap();
+        let mut remote = Self::start(any_port(), ServerIdentity::generate().unwrap(), "");
+        remote.host.borrow_mut().set_settings(HostSettings {
+            max_players: 4,
+            new_players: true,
+            server_id: started.account.id,
+            server_signature: started.account.keys.signature.clone().unwrap(),
+            ..HostSettings::default()
+        });
+        remote.logic = Some(Box::new(ServerHost::new(
+            started.world,
+            started.logic,
+            started.files,
+            Rc::clone(&remote.host),
+        )));
+        remote
+    }
+
+    fn pump(&mut self) {
+        if let Some(logic) = &mut self.logic {
+            logic.frame(1.0 / 30.0, 1.0 / 30.0);
+            return;
+        }
+        let mut host = self.host.borrow_mut();
+        while let Some(event) = host.poll() {
+            let (connection, answer): (_, ServerMessage) = match event {
+                TransportEvent::Connected(c) => (c, ConnectResponse { value: 1 }.into()),
+                TransportEvent::Message {
+                    connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::Login(login))),
+                } => {
+                    assert_eq!(login.create_flag, 1);
+                    let name = String::from_utf16_lossy(&login.account_name);
+                    self.logins.push(name);
+                    let value = self.status;
+                    (connection, LoginResponse { value }.into())
+                }
+                TransportEvent::Disconnected { .. } => {
+                    self.left += 1;
+                    continue;
+                }
+                TransportEvent::Message { .. } => continue,
+            };
+            let message = MultiplayerToClient(ToClient::Server(answer));
+            let _ = host.send(connection, message);
+        }
+        host.flush();
+    }
+}
+
+struct Machine;
+
+impl MachineIdentity for Machine {
+    fn product_id(&mut self, _: ProductIdKey, _: &mut u32) -> Option<Option<Vec<u8>>> {
+        Some(Some(b"12345-OEM".to_vec()))
+    }
+    fn uuid(&mut self) -> [u8; 16] {
+        [0; 16]
+    }
+    fn user_name(&mut self) -> Option<Vec<u8>> {
+        Some(b"trent".to_vec())
+    }
+    fn milliseconds(&mut self) -> u32 {
+        0
+    }
+}
+
+struct Plain;
+
+impl Protector for Plain {
+    fn protect(&self, plain: &[u8]) -> Result<Vec<u8>, ProtectError> {
+        Ok(plain.to_vec())
+    }
+    fn unprotect(&self, sealed: &[u8]) -> Result<Vec<u8>, ProtectError> {
+        Ok(sealed.to_vec())
+    }
+}
+
+type Cx<'a> = ClientContext<'a, Ui, ManualClock>;
+
+struct Game<'g, 'a> {
+    states: &'g mut ClientStates<Cx<'a>>,
+    cx: &'g mut Cx<'a>,
+    frame: FrameState,
+    remote: Option<Remote>,
+    /// How many seconds the client's waits count for a second.
+    pace: Rc<Cell<f64>>,
+}
+
+impl Game<'_, '_> {
+    fn ui(&mut self) -> &mut Ui {
+        &mut self.cx.interface
+    }
+
+    /// Frames of 1/30 s until `done`, with the remote server beside them.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < WAIT, "no {what}");
+            if let Some(remote) = &mut self.remote {
+                remote.pump();
+            }
+            tick_client_frame(&mut self.frame, self.states, self.cx, 1.0 / 30.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn find<W: Widget>(&mut self) -> Option<NodeId> {
+        let ui = self.ui();
+        let ids: Vec<NodeId> = ui.registered().collect();
+        ids.into_iter().find(|&id| ui.widget::<W>(id).is_some())
+    }
+
+    fn click(&mut self, command: u32) {
+        self.ui().broadcast(server_select::MSG_CLICK, command, 0);
+    }
+
+    /// The prompt that is up answered with the box `which`.
+    fn answer(&mut self, which: prompt::PromptBox) {
+        self.until("prompt", |g| prompt::find(g.ui()).is_some());
+        let id = prompt::find(self.ui()).unwrap();
+        prompt::click(self.ui(), id, which);
+    }
+
+    /// The server page at rest with the server's row; the row pressed.
+    fn choose_server(&mut self) {
+        self.until("row of the server", |g| {
+            g.find::<UiFastTable>().is_some_and(|table| {
+                let t = g.ui().widget_mut::<UiFastTable>(table).unwrap();
+                t.row_mut(1).is_some_and(|r| r.selectable)
+            })
+        });
+        let table = self.find::<UiFastTable>().unwrap();
+        self.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 1);
+        });
+    }
+
+    fn on_server_page(&mut self) -> bool {
+        self.find::<server_select::PageServerSelect>().is_some()
+    }
+
+    /// The error box that comes up dismissed.
+    fn dismiss_error(&mut self, what: &str) -> String {
+        self.until(what, |g| error::find(g.ui()).is_some());
+        let ui = self.ui();
+        let id = error::find(ui).unwrap();
+        let text = ui.widget::<error::NnError>(id).unwrap().text.unwrap();
+        let text = ui.widget::<TextControlWidget>(text).unwrap();
+        let text = String::from_utf16_lossy(text.text.text.text().unwrap_or_default());
+        assert!(error::click_okay(ui, id));
+        self.until("end of the connection", |g| g.cx.core.link.is_none());
+        text
+    }
+
+    fn saved_logins(&self, paths: &UserPaths) -> LoginHistory {
+        load(&paths.file(login_history::FILE_NAME))
+            .unwrap()
+            .map(|t| LoginHistory::from_toml(&t, &Plain).unwrap())
+            .unwrap_or_default()
+    }
+}
+
+/// The client at its main menu with a new player's files in a folder of
+/// its own and `remote` in the address book.
+fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPaths)) {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-remote-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let paths = UserPaths::at(dir);
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.services = Box::new(DataFiles);
+    ui.mesh_loader = Some(Box::new(NoMesh));
+    neuronet::register(&mut ui.factory);
+
+    let mut start = |_: &LocalServerRequest| {
+        let (client, end) = loopback();
+        let world = World::new(Arc::new(GameData::default()), WorldConfig::default());
+        Some((
+            Box::new(LocalServer { world, end }) as Box<dyn Session>,
+            client,
+        ))
+    };
+    let request = LocalServerRequest {
+        install_dir: ".".into(),
+        user_data: ".".into(),
+        seed: 0,
+        oracle: false,
+    };
+    let pace = Rc::new(Cell::new(1.0));
+    let (mut last, mut seconds, at) = (Instant::now(), 0.0, Rc::clone(&pace));
+    let mut cx = ClientContext::new(
+        ui,
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        None,
+        &mut start,
+        request,
+        Box::new(move || {
+            seconds += last.elapsed().as_secs_f64() * at.get();
+            last = Instant::now();
+            seconds
+        }),
+    );
+    let source = NetStatusSource::new(GAME_BUILD, neuron_client::net::ClientTiming::default());
+    let token = format!("-s{}", remote.host.borrow().local_address());
+    let (servers, notices) = ClientServers::<NetStatusSource>::open(
+        paths.clone(),
+        &[token],
+        (LoginHistory::default(), Box::new(Plain)),
+        TableLayouts::default(),
+        source,
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+    cx.core.servers = Some(Rc::new(RefCell::new(servers)));
+    let account = ClientAccount::new(AccountKeys::default(), paths.clone(), Box::new(Machine));
+    cx.core.account = Some(Rc::new(RefCell::new(account)));
+    let mut states = client_states();
+    states.enter(&mut cx, 6);
+    let mut game = Game {
+        states: &mut states,
+        cx: &mut cx,
+        frame: FrameState::default(),
+        remote: Some(remote),
+        pace,
+    };
+    test(&mut game, &paths);
+    let _ = fs::remove_dir_all(paths.root());
+}
+
+/// Multiplayer from the main menu: the notice, the choice, a new player's
+/// account page, then the server page.
+fn to_the_server_page(game: &mut Game<'_, '_>) {
+    game.until("main menu", |g| {
+        g.find::<game_app::intro::type_select::TypeSelect>()
+            .is_some()
+    });
+    game.click(4);
+    if !game_app::intro::type_select::notice_accepted() {
+        game.answer(prompt::PromptBox::Yes);
+    }
+    game.answer(prompt::PromptBox::No);
+    game.until("account page", |g| {
+        g.find::<account_select::PageAccountSelect>().is_some()
+    });
+    game.click(account_select::CMD_SELECT_SERVER);
+    game.until("server page", Game::on_server_page);
+}
+
+fn any_port() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
+}
+
+#[test]
+fn a_new_player_joins_a_server_and_the_client_remembers_it() {
+    let identity = ServerIdentity::generate().unwrap();
+    let remote = Remote::start(any_port(), identity.clone(), "");
+    run("join", remote, |game, paths| {
+        to_the_server_page(game);
+        assert!(game.cx.core.link.is_none(), "no connection yet");
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        game.until("login", |g| {
+            g.remote.as_ref().is_some_and(|r| r.logins.len() == 1)
+        });
+        // The character page is still to come: back at the server page,
+        // logged out.
+        game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
+        game.until("server page", Game::on_server_page);
+        let name = game.remote.as_ref().unwrap().logins[0].clone();
+        assert_eq!(name.len(), SIGNATURE.len());
+        let logins = game.saved_logins(paths);
+        let record = logins.records.get(&7).expect("the login is kept");
+        assert_eq!(String::from_utf16_lossy(&record.account), name);
+        assert!(record.time > 0);
+        let book = fs::read_to_string(paths.file("servers.toml")).unwrap();
+        assert!(book.contains(&identity.fingerprint().to_string()), "{book}");
+
+        // Back in the main menu single player runs again.
+        game.until("page at rest", |g| g.find::<UiFastTable>().is_some());
+        game.click(server_select::CMD_MAIN_MENU);
+        game.until("main menu", |g| {
+            g.find::<game_app::intro::type_select::TypeSelect>()
+                .is_some()
+        });
+        let session = game.cx.core.session.as_ref().expect("a server");
+        assert!(session.single_player());
+    });
+}
+
+#[test]
+fn the_real_server_takes_the_clients_login() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-server-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let remote = Remote::real(server.clone());
+    run("real", remote, |game, paths| {
+        to_the_server_page(game);
+        for join in 0..2 {
+            game.choose_server();
+            game.click(server_select::CMD_CONNECT);
+            game.until("player on the server", |g| {
+                let logic = &g.remote.as_ref().unwrap().logic;
+                logic.as_ref().unwrap().logic.players.active_ids().count() == 1
+            });
+            game.until("saved login", |g| !g.saved_logins(paths).records.is_empty());
+            game.until("logout", |g| {
+                g.remote.as_ref().unwrap().host.borrow().connection_count() == 0
+            });
+            game.until("server page", Game::on_server_page);
+            assert_eq!(error::find(game.ui()), None, "join {join}");
+            game.until("page's list", |g| g.find::<UiFastTable>().is_some());
+            game.click(server_select::CMD_REFRESH);
+        }
+        assert_eq!(game.saved_logins(paths).records.len(), 1, "one account");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+#[test]
+fn a_wrong_password_and_a_refused_login_leave_the_player_at_the_server_page() {
+    let remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "s3cret");
+    run("password", remote, |game, paths| {
+        to_the_server_page(game);
+        let connect = |game: &mut Game<'_, '_>, password: &str| {
+            game.choose_server();
+            game.click(server_select::CMD_CONNECT);
+            game.until("password prompt", |g| prompt::find(g.ui()).is_some());
+            let id = prompt::find(game.ui()).unwrap();
+            let edit = game.ui().widget::<prompt::NnPrompt>(id).unwrap().edit;
+            let text: Vec<u16> = password.encode_utf16().collect();
+            game.ui()
+                .widget_mut::<RichTextEditWin>(edit.unwrap())
+                .unwrap()
+                .set_text(&text, None);
+            prompt::click(game.ui(), id, prompt::PromptBox::Yes);
+        };
+        connect(game, "wrong");
+        game.dismiss_error("box for the wrong password");
+        assert!(game.on_server_page());
+        assert!(game.remote.as_ref().unwrap().logins.is_empty());
+
+        // The right one, but the server does not take the login.
+        game.remote.as_mut().unwrap().status = 1;
+        connect(game, "s3cret");
+        game.dismiss_error("box for the refused login");
+        game.until("server page", Game::on_server_page);
+        assert_eq!(game.remote.as_ref().unwrap().logins.len(), 1);
+        assert!(game.saved_logins(paths).records.is_empty());
+    });
+}
+
+#[test]
+fn the_wait_for_a_silent_server_shows_its_window_and_can_be_cancelled() {
+    let remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "");
+    let address = remote.host.borrow().local_address();
+    run("silent", remote, |game, _| {
+        to_the_server_page(game);
+        game.choose_server();
+        game.remote = None;
+        // Something is at the address and says nothing.
+        let silent = std::net::UdpSocket::bind(address).unwrap();
+        game.pace.set(20.0);
+        game.click(server_select::CMD_CONNECT);
+        game.until("blocked interface", |g| {
+            let blocking = network_operation::BLOCKING_CLASS;
+            g.ui().find_by_class_name(blocking).is_some()
+        });
+        assert_eq!(network_operation::find(game.ui()), None);
+        game.until("window of the wait", |g| {
+            network_operation::find(g.ui()).is_some()
+        });
+        let window = network_operation::find(game.ui()).unwrap();
+        assert_eq!(game.ui().capture(), Some(window));
+        assert!(network_operation::on_event(game.ui(), window, 0xf));
+        game.dismiss_error("box for the failed connect");
+        assert!(game.on_server_page());
+        assert_eq!(game.ui().capture(), None);
+        drop(silent);
+    });
+}
+
+#[test]
+fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
+    let identity = ServerIdentity::generate().unwrap();
+    let remote = Remote::start(any_port(), identity.clone(), "");
+    let address = remote.host.borrow().local_address();
+    run("certificate", remote, |game, paths| {
+        to_the_server_page(game);
+        game.choose_server();
+        // Another server at the address once the status is known; the first
+        // join would take it, so join the first one before.
+        game.click(server_select::CMD_CONNECT);
+        game.until("logout", |g| g.remote.as_ref().is_some_and(|r| r.left == 1));
+        game.until("server page", Game::on_server_page);
+        game.choose_server();
+        game.remote = None;
+        game.remote = Some(Remote::start(
+            address,
+            ServerIdentity::generate().unwrap(),
+            "",
+        ));
+        game.click(server_select::CMD_CONNECT);
+        let warning = game.dismiss_error("warning");
+        assert_eq!(warning, game_app::remote::CERTIFICATE_CHANGED);
+        // The first certificate stays the one the client accepts, and the
+        // new server heard of no player.
+        let book = fs::read_to_string(paths.file("servers.toml")).unwrap();
+        assert!(book.contains(&identity.fingerprint().to_string()), "{book}");
+        let remote = game.remote.as_ref().unwrap();
+        assert_eq!(remote.host.borrow().connection_count(), 0);
+        assert_eq!(remote.left, 0, "nobody was admitted");
+        assert!(game.on_server_page());
+        assert!(game.remote.as_ref().unwrap().logins.is_empty());
+    });
+}
