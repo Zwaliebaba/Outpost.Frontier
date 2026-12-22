@@ -226,6 +226,13 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
         ship.is_some(),
         "SpawnPlayerShip made the ship in the shared world"
     );
+    // The entry is in open space, without a dock's launch: the game
+    // object's slot 92 turned the ship's collisions on.
+    let world = session.world();
+    let ship_body = ship.and_then(|h| world.get(h)).map(|o| &o.physical);
+    let (system, body) = ship_body.map(|p| (p.system, p.body)).unwrap();
+    let physics = world.physics(system).unwrap();
+    assert!(physics.collision_state(body.expect("a body")));
     // The opening's space script (`SendServerRequestSpaceScript` in frame
     // 118) set up the script camera, which the frame installed over the
     // `player` camera: the script loaded with its MONITOR bound, the

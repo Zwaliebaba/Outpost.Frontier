@@ -281,6 +281,9 @@ pub struct PlayerState {
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
+    /// The ship whose hull warning was spoken and has not recovered since
+    /// (`FClientShipGameobj` +0x154).
+    pub hull_warned: Option<game_sim::object::ObjHandle>,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -462,6 +465,10 @@ pub struct ClientReceiver {
     /// each ship's id and whether it is the player's, in the order they
     /// asked.
     pub lands: Vec<(u32, bool)>,
+    /// The player's ship's destroy, by its type, for the space frame: the
+    /// hull's report (type 1) and `SpaceAppArmDeathCamera`, before the
+    /// ship's death in [`Self::deaths`] (PT85).
+    pub player_death: Option<u8>,
     /// The deaths `SendServerDestroyObject` queued for the space frame
     /// (`Slot19c` with type 1, [`crate::destruction`]).
     pub deaths: Vec<crate::destruction::Death>,
@@ -533,6 +540,7 @@ impl ClientReceiver {
             jumps: crate::jump::Jumps::default(),
             lands: Vec::new(),
             docking_camera: None,
+            player_death: None,
             deaths: Vec::new(),
             pending_deaths: Vec::new(),
             cargo_jettisons: Vec::new(),
@@ -2499,9 +2507,18 @@ impl ClientReceiver {
             }
             return;
         };
-        if info.object_id == self.player.character_id {
-            self.unported_effect("SendServerDestroyObject(player)");
-        } else if self.single_player
+        let players_ship = info.object_id == self.player.character_id;
+        if players_ship {
+            if self.single_player {
+                // The hull's report and the death camera, before the ship's
+                // own death (PT85).
+                self.player_death = Some(info.field_04);
+            } else {
+                self.unported_effect("SendServerDestroyObject(player)");
+            }
+        }
+        if self.single_player
+            && !players_ship
             && info.field_04 == 0
             && world.is_some_and(|w| {
                 w.held_handle(info.object_id).is_none() && !w.handing_over(info.object_id)
@@ -2600,12 +2617,14 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerDamageObject` (slot 63): nothing without
-    /// the object. Its damage slot's groups ([`Self::queue_damage`]; the
-    /// rest of `Slot198` is not ported yet), then for the player's ship its
-    /// records ([`Self::player_damage_records`]).
+    /// the object. Its damage slot: a cruise disruptor's list on the
+    /// player's ship ends its cruise ([`damage::stop_player_cruise`]), the
+    /// groups ([`Self::queue_damage`]; D1429), the player's hull warning
+    /// ([`Self::hull_warning`]). Then for the player's ship its records
+    /// ([`Self::player_damage_records`]).
     fn damage_object(
         &mut self,
-        world: Option<&mut World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         object_id: u32,
         damage: &DamageList,
@@ -2618,11 +2637,16 @@ impl ClientReceiver {
             return;
         };
         self.unported_effect("SendServerDamageObject");
-        self.queue_damage(object_id, damage);
-        if object_id == self.player.character_id
-            && let (Some(world), Some(handle)) = (world, handle)
+        let own = handle.filter(|_| object_id == self.player.character_id);
+        if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
+            && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
         {
-            self.player_damage_records(world, handle, damage);
+            damage::stop_player_cruise(world, ship);
+        }
+        self.queue_damage(object_id, damage);
+        if let (Some(world), Some(ship)) = (world, own) {
+            self.hull_warning(world, ship, damage.destroyed != 0);
+            self.player_damage_records(world, ship, damage);
         }
     }
 

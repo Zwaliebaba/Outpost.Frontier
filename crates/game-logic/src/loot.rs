@@ -369,27 +369,15 @@ pub fn tractor_loot(
     }
 }
 
-/// `Archetype::Equipment::get_loot_appearance` (`Common/
-/// common_archetype_equipment.cpp:383-428`): a commodity's, repair kit's
-/// or shield battery's loot appearance when it has one, else the item
-/// itself. An appearance the data lacks reads as none.
+/// `Archetype::Equipment::get_loot_appearance` of the equipment `contents`
+/// ([`game_sim::data::archetype::ArchetypeDb::loot_appearance`]); an id the
+/// data lacks is itself.
 #[must_use]
 pub fn loot_appearance(world: &game_sim::object::World, contents: u32) -> u32 {
-    use game_sim::data::archetype::equipment::EquipmentKind;
-    let data = world.data();
-    let appearance = match data.archetypes.equipment.get(&contents).map(|a| &a.kind) {
-        Some(
-            EquipmentKind::Commodity {
-                loot_appearance, ..
-            }
-            | EquipmentKind::RepairKit { loot_appearance }
-            | EquipmentKind::ShieldBattery { loot_appearance },
-        ) => *loot_appearance,
-        _ => None,
-    };
-    appearance
-        .filter(|id| data.archetypes.equipment.contains_key(id))
-        .unwrap_or(contents)
+    let db = &world.data().archetypes;
+    db.equipment
+        .get(&contents)
+        .map_or(contents, |c| db.loot_appearance(c).root.nickname)
 }
 
 /// `StarSystem::spawn_mined_loot(Pos, ContainerArchId, ContentsArchId,

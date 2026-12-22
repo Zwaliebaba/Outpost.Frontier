@@ -279,3 +279,65 @@ fn the_player_ships_damage_updates_the_players_records() {
     assert_eq!(r.player.equipment[0].health, expected_gun_health);
     assert!(expected_gun_health < 1.0);
 }
+
+/// `FClientShipGameobj::Slot198` on the player's ship: a cruise disruptor's
+/// list ends its cruise, and a hull below a fifth is warned of once until it
+/// is above it again.
+#[test]
+fn a_disruptor_ends_the_players_cruise_and_a_weak_hull_is_warned_of() {
+    use game_sim::equip::{EquipKind, types};
+    use game_sim::object::Command;
+
+    let Some((mut world, ship)) = world() else {
+        println!("notice: outdir/ has no data; nothing compared");
+        return;
+    };
+    let mut r = receiver(&world, ship, create_id(b"he_fighter"), Vec::new());
+    let id = r.player.character_id;
+    let cruising = |w: &World| {
+        let eq = w.get(ship).and_then(|o| o.as_equipped()).unwrap();
+        let engine = eq.equipment.first(types::ENGINE).expect("the engine");
+        matches!(&engine.kind, EquipKind::Engine(e) if e.cruise_active)
+    };
+    let hit = |r: &mut ClientReceiver, world: &mut World, cause: u32, destroyed: u8| {
+        let damage = DamageList {
+            cause,
+            destroyed,
+            ..DamageList::default()
+        };
+        let object_id = id;
+        let message = DamageObject { object_id, damage };
+        r.deliver(Some(world), 1, ToClient::Server(message.into()));
+    };
+    let engage = Command::EngageCruise {
+        engage: true,
+        instant: true,
+    };
+    let _ = world.command(ship, engage);
+    assert!(cruising(&world));
+    hit(&mut r, &mut world, 1, 0);
+    assert!(cruising(&world), "a gun's hit leaves the cruise");
+    hit(&mut r, &mut world, 6, 0);
+    assert!(!cruising(&world));
+
+    let hull = |w: &mut World, part: f32| {
+        let o = w.get_mut(ship).unwrap();
+        o.simple.hit_pts = o.simple.max_hit_pts * part;
+    };
+    let warnings = |r: &ClientReceiver| r.player.nn_voice_requests.len();
+    hull(&mut world, 0.5);
+    hit(&mut r, &mut world, 1, 0);
+    assert_eq!(warnings(&r), 0);
+    hull(&mut world, 0.1);
+    hit(&mut r, &mut world, 1, 1);
+    assert_eq!(warnings(&r), 0, "not by the list that destroys the ship");
+    hit(&mut r, &mut world, 1, 0);
+    hit(&mut r, &mut world, 1, 0);
+    let line = (create_id(b"hull_breach_imminent"), false);
+    assert_eq!(r.player.nn_voice_requests, [line], "once");
+    hull(&mut world, 0.5);
+    hit(&mut r, &mut world, 1, 0);
+    hull(&mut world, 0.1);
+    hit(&mut r, &mut world, 1, 0);
+    assert_eq!(warnings(&r), 2, "again after it recovered");
+}
