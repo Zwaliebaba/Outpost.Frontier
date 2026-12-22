@@ -2487,11 +2487,11 @@ namespace
 
 namespace
 {
-    // TEMP (particle draw drift): the emissions of the first 700 frames, and the generator each
+    // TEMP (particle draw drift): the emissions of f1015 to f1080, and the generator each
     // frame its counter changed.
     void __cdecl OracleParticleEmit(FParticleFxOracleEmit const* E)
     {
-        if (G.Frame > 700u)
+        if (G.Frame < 1015u || G.Frame > 1080u)
             return;
         FOracleJson J;
         Head(J, "pfxemit");

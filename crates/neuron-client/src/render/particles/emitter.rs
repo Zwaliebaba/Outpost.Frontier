@@ -228,7 +228,7 @@ impl ParticleFx {
         }
         // TEMP (particle draw drift).
         let frame = super::rand::TRACE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
-        if frame <= 700 {
+        if (1015..=1080).contains(&frame) {
             println!(
                 "pt10-obj {{\"frame\":{frame},\"rec\":\"pfxemit\",\"c\":{},\"count\":{emit_count},\"now\":{emit_now},\"live\":{live},\"age\":\"{:08x}\",\"lod\":\"{:08x}\",\"freq\":\"{:08x}\",\"name\":\"{}\"}}",
                 self.rand.counter,
