@@ -21,7 +21,7 @@
 //!   masks of `port_run_masks.txt`, each counted under its row.
 //! - each listed dump's `cursor` and `button` records in `session.jsonl`
 //!   (the software cursor and every button's state, `WriteButtons`):
-//!   reported side by side, not judged (D2034's navigation bar).
+//!   reported side by side, not judged (D2034).
 //!
 //! A comparison that judges nothing fails: each C++ run must have its
 //! dumps and their nodes, and the list must name a run.
@@ -161,10 +161,8 @@ fn report_up_to(file: &str, port: &compare::Masked, cpp: &compare::Masked, shown
 /// divergence row: the C++ dump's root of that name and its subtree are
 /// taken out before the comparison (and counted), the later nodes'
 /// indices and the head's counts adjusted.
-const ABSENT_ROOTS: &[(&str, &str)] = &[
-    // D1231: walk mode's panel (`base_walk.cpp`, `FBaseWalkPanel`), P6.3.
-    ("D1231", "BaseWalkPanel"),
-];
+/// None now: walk mode's panel (D1231) is made by the port too.
+const ABSENT_ROOTS: &[(&str, &str)] = &[];
 
 /// The number after `"<key>":` in a record.
 fn field_int(line: &str, key: &str) -> Option<i64> {

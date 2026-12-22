@@ -5230,7 +5230,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
             // and the gameflow's time hold are gameflow globals that
             // `EnterGameflowBase` sets again.
             let _ = with_location_host(cx, |controller, server, host| {
-                crate::base::gameflow::tick_room_scene(remainder, controller, dt, server, host)
+                crate::base::gameflow::tick_room_scene(
+                    remainder, controller, dt, false, server, host,
+                )
             });
             // `TickMaterialAnimationPlayback` with the uncapped time
             // (`menu_enter_state.cpp:909`).
