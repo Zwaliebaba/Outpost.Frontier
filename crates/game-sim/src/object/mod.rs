@@ -373,6 +373,10 @@ pub struct Equipped {
     /// +0x194 a behaviour manager is attached (P2.5 runs it through the
     /// world's hook).
     pub has_behavior: bool,
+    /// A death fuse of the object is lit and not spent
+    /// (`is_death_fuse_burning`, from the wrapper's fuse list:
+    /// [`World::set_death_fuse_burning`]).
+    pub death_fuse_burning: bool,
     /// +0x198 the power.
     pub power: f32,
     /// The explosion damage sphere in the object's space, once computed

@@ -174,6 +174,18 @@ pub fn system_switch_out_complete(cx: &mut Cx<'_>, ship_id: u32, session: u32) {
         return;
     }
     let gate_id = crate::ship::ship_state(cx, ship).map_or(0, |s| s.death_sequence_obj_id);
+    // The server's own system of the ship (`Server_FindObject`'s `Sys`). In
+    // single player the ship is the client's object too, which its
+    // `ProcessPendingSystemSwitch` has already moved to the destination;
+    // the gate it docked with is still where the server has the ship.
+    let system = if cx.world.config().single_player {
+        match cx.world.find(gate_id).and_then(|h| cx.world.get(h)) {
+            Some(gate) => gate.physical.system,
+            None => return,
+        }
+    } else {
+        system
+    };
     let Some(gate) = find_jump_object(cx, system, gate_id) else {
         return;
     };
@@ -199,7 +211,7 @@ pub fn system_switch_out_complete(cx: &mut Cx<'_>, ship_id: u32, session: u32) {
             system,
         },
     );
-    let _ = crate::world::remove_ship(cx, ship);
+    let _ = crate::world::remove_ship_from(cx, system, ship);
     crate::world::player_switched_out(cx, system, session, dest_system);
     crate::world::add_player(cx, dest_system, session);
     let arrival = crate::dock::find_solar(cx, dest_system, dest_gate);

@@ -18,6 +18,10 @@
 //                                     OracleSeedRandom after srand
 //   client_timing.cpp TickFrameTimer  OracleFrameSeconds pacing and the fixed dt
 //   client_frame_tick.cpp             OracleFrameTick at the start of TickClientFrame
+//   oracle_mode.cpp TakeShot          the screenshots read the back buffer: the engine INI of
+//                                     the run folder must set LOCKABLE_BACKBUFFER (D2047)
+//   loading_screen.cpp LoadingScreen::Update
+//                                     force: the material animations stand still during a load
 //   nn_prompt.cpp PumpWhilePromptUp   OracleFrameTick in the prompt's modal loop
 //   client_state.cpp EnterClientState, menu_enter_state.cpp EnterMenuState,
 //   menu_universe_base.cpp ChangeClientLocation
@@ -142,7 +146,8 @@ void OracleSceneBegin();
 void OracleSceneRecord(std::string const& Line);
 
 // The room pass's records (PT49): RoomControlDraw starts a new set, each record is kept as
-// written, and the next dump writes the last set to layout.jsonl under a "roomdump" head.
+// written, and the next dump writes the last set to layout.jsonl under a "roomdump" head. The
+// particle draws of its effects pass are among them ("pfxdraw", D1716).
 void OracleRoomBegin();
 void OracleRoomRecord(std::string const& Line);
 
