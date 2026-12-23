@@ -278,6 +278,12 @@ fn run_jump_steps<T>(
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
             crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
+            crate::jump::JumpStep::DropTarget { ship } => {
+                let ship = link.receiver.objects.find(ship, 1);
+                if let Some(h) = ship.and_then(|(_, o)| o.handle) {
+                    world.drop_ship_target(h);
+                }
+            }
             crate::jump::JumpStep::PlayerCamera => {
                 let ship = link
                     .receiver
