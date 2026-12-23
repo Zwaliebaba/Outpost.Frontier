@@ -722,11 +722,25 @@ the first sample, stamped time 0 (`PhySys::RCBegin`). Two cases follow:
   several times a second and it is right within a few seconds.
 
 The port does the same, on purpose, and no divergence is recorded. The
-evidence: the C++ of both sides was read, and its `CDeadReckonedVector`,
-compiled with g++ and fed the samples of both runs, makes the same jump at
-the launch and is 939 m off where the port was 940 m. No C++ client was
-watched doing it. The test's bounds on positions count a ship from 5 s after
-it appeared, and Ann stops hers before Bob's view of it counts.
+evidence: the C++ of both sides was read, and its `CDeadReckonedVector`
+(`common_deadreckonedvector.cpp`), compiled with g++ and fed the updates of
+the runs, makes the same jump at the launch (run 51280580159) and the same
+flight for a player who arrives: 939 m off where the port was 940 m, at
+20.14 s of run 51304441199. No C++ client was watched doing it. To repeat the
+second: `AddSample` with the five updates below as they arrived, `Doit` with
+the time between them in steps of 1/75 s, and `GetProjectedPosition` beside
+the owner's place, which was (-32964.35, -337.31, -27205.75) at 20.14 s.
+
+| Arrived (s) | Update's time (s) | Place |
+| --- | --- | --- |
+| 4.719 | 0 (the server's place) | -33313.887, -41.625893, -28385.799 |
+| 5.068 | 6.2224 | -33298.69, -54.520287, -28332.283 |
+| 10.097 | 11.2528 | -33187.39, -148.67802, -27957.186 |
+| 20.103 | 21.2628 | -32965.848, -336.04214, -27210.79 |
+| 40.135 | 41.2925 | -32522.523, -710.95416, -25717.283 |
+
+The test's bounds on positions count a ship from 5 s after it appeared, and
+Ann stops hers before Bob's view of it counts.
 
 ### Owner check (decision O53 (5))
 

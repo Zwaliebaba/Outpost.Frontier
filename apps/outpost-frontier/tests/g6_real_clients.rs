@@ -396,45 +396,63 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
         .collect()
 }
 
-/// How far a ship as another client shows it was away from its place, in
-/// metres, by the part of the session.
-type Apart = Vec<(String, Vec<f32>)>;
+/// How far a ship as another client shows it was away from its place, by the
+/// part of the session: each frame's metres, and what a long frame is worth
+/// there, the ship's speed times the longest frame of either client around
+/// it or around the ship's update.
+type Apart = Vec<(String, Vec<(f32, f32)>)>;
 
-/// The most metres allowed, by the part of the session: at 80 m/s a frame
-/// that took a quarter of a second, as one with a screenshot does, is worth
-/// 20 m. A ship counts from 5 s after it appeared. Until then, and for a
+/// The most metres allowed, by the part of the session, and whether a
+/// long frame's metres come on top: a frame with a screenshot takes a quarter
+/// of a second, in which a ship flies 20 m at 80 m/s and one at rest
+/// nothing. A ship counts from 5 s after it appeared. Until then, and for a
 /// client that comes while the ship is flying until the ship's third or
 /// fourth update, the original shows it up to a kilometre off as well: it
 /// takes the place the server made the ship at for a sample of its owner's
 /// motion (design/reference-build.md, section 8, Gate G6.2).
-const BOUNDS: [(&str, f32); 7] = [
-    ("rest", 20.0),
-    ("fly", 15.0),
-    ("flown", 5.0),
-    ("goto", 50.0),
-    ("fight", 0.5),
-    ("dock", 20.0),
-    ("again", 20.0),
+const BOUNDS: [(&str, f32, bool); 7] = [
+    ("rest", 5.0, true),
+    ("fly", 15.0, false),
+    ("flown", 5.0, false),
+    ("goto", 50.0, false),
+    ("fight", 0.5, false),
+    ("dock", 5.0, true),
+    ("again", 5.0, true),
 ];
 
 /// The most metres allowed in half of a part's frames.
 const USUAL: f32 = 3.0;
 
 fn within_bounds(watcher: &Client, apart: &Apart) {
-    for (label, bound) in BOUNDS {
+    let name = watcher.name;
+    for (label, bound, timed) in BOUNDS {
         let part = apart.iter().find(|a| a.0 == label);
-        let part = part.unwrap_or_else(|| panic!("{}: no {label}", watcher.name));
-        let mut metres = part.1.clone();
+        let (_, frames) = part.unwrap_or_else(|| panic!("{name}: no {label}"));
+        let mut metres: Vec<f32> = frames.iter().map(|f| f.0).collect();
         metres.sort_by(f32::total_cmp);
-        let (half, most) = (metres[metres.len() / 2], metres[metres.len() - 1]);
+        let half = metres[metres.len() / 2];
+        // The frame that comes closest to its bound, or passes it most.
+        let allowed = |f: &(f32, f32)| bound + if timed { f.1 } else { 0.0 };
+        let left = |f: &(f32, f32)| allowed(f) - f.0;
+        let worst = frames.iter().min_by(|a, b| left(a).total_cmp(&left(b)));
+        let worst = worst.expect("a frame");
         println!(
-            "{}: {label} half of {} frames within {half:.2} m of {USUAL}, the most {most:.2} m of {bound}",
-            watcher.name,
+            "{name}: {label} half of {} frames within {half:.2} m of {USUAL}, the worst {:.2} m of {:.2}",
             metres.len(),
+            worst.0,
+            allowed(worst),
         );
-        assert!(half < USUAL, "{}: {label} {half} m", watcher.name);
-        assert!(most < bound, "{}: {label} {most} m", watcher.name);
+        assert!(half < USUAL, "{name}: {label} {half} m");
+        assert!(left(worst) > 0.0, "{name}: {label} {worst:?}");
     }
+}
+
+/// The longest frame, in seconds, that ended within 0.3 s of `wall`.
+fn longest_frame(ships: &[Seen], wall: f64) -> f64 {
+    let pairs = ships.windows(2).filter(|p| p[1].frame == p[0].frame + 1);
+    let ended = pairs.filter(|p| (p[1].wall - wall).abs() < 300.0);
+    let longest = ended.map(|p| p[1].wall - p[0].wall).fold(0.0, f64::max);
+    longest / 1000.0
 }
 
 /// How long after a player who docked left space another client still has
@@ -542,14 +560,24 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
                 sent.map(|o| s.wall - o.wall),
             );
         }
-        let Some((pos, o)) = sent.and_then(|sent| place_at(&own, sent.wall + s.since)) else {
+        let Some(update) = sent.map(|o| o.wall) else {
+            continue;
+        };
+        let Some((pos, o)) = place_at(&own, update + s.since) else {
             continue;
         };
         let apart = length(s.pos.iter().zip(&pos).map(|(a, b)| a - b));
         if s.wall - appeared >= 5000.0 {
+            let around = [&own, &seen]
+                .map(|ships| longest_frame(ships, update).max(longest_frame(ships, s.wall)));
+            #[allow(clippy::cast_possible_truncation)]
+            let frame = (
+                apart,
+                (f64::from(o.speed) * around[0].max(around[1])) as f32,
+            );
             match metres.last_mut().filter(|l| l.0 == s.label) {
-                Some((_, metres)) => metres.push(apart),
-                None => metres.push((s.label.clone(), vec![apart])),
+                Some((_, frames)) => frames.push(frame),
+                None => metres.push((s.label.clone(), vec![frame])),
             }
         }
         // The launch five times a second, the rest once.
