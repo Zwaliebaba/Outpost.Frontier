@@ -686,7 +686,9 @@ request that changes the session) on `windows-2025-vs2026`: two
 `OutpostFrontier.exe +oracle` and one `OutpostServer.exe` on one machine,
 without the server's traffic and pirates. Two players make characters,
 launch, fly, fight, write to each other, one docks and launches again, and
-both leave through the pause menu. The scripts wait for each other (`meet`)
+both leave through the pause menu. Each client has a user folder of its own
+(`OUTPOST_ORACLE_USER_DIR`, read only with `+oracle`), so that they are two
+players. The scripts wait for each other (`meet`)
 and record both players' ships (`players`). No C++ session stands beside it;
 the test asserts outcomes.
 
