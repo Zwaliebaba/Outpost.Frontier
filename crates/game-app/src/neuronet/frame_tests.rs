@@ -63,13 +63,20 @@ impl MeshLoader for CountingLoader {
 struct MeshHost {
     quads: QuadBatcher,
     meshes: Vec<(u32, MeshPass)>,
+    log: neuron_client::ui::immediate::ImmediateLog,
+    /// The immediate calls made before each mesh.
+    calls_before: Vec<usize>,
 }
 
 impl DrawHost for MeshHost {
+    fn immediate(&mut self) -> Option<&mut dyn neuron_client::ui::immediate::Immediate> {
+        Some(&mut self.log)
+    }
     fn quads(&mut self) -> &mut QuadBatcher {
         &mut self.quads
     }
     fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+        self.calls_before.push(self.log.calls.len());
         self.meshes
             .push((mesh.engine_instance().expect("an instance"), pass));
     }
@@ -742,4 +749,113 @@ fn the_mission_log_highlights_the_current_objective() {
     let w = ui.widget::<story_star::NeuroNetStoryStar>(id).unwrap();
     assert!(!w.mission_mode);
     assert_eq!(shown(&mut ui, id), [(plain, "A log line:".to_owned())]);
+}
+
+/// The player's own inventory with a gun mount and a mine mount empty and
+/// 12 of the 50 units of the hold taken (PT148). An empty mount has no
+/// picture, not the placeholder the row's control was made with. The
+/// hold's bar is full up to 12 / 50: after the children a mask in front of
+/// that part, then the empty bar's mesh over the rest; an item of 5 units
+/// under the mouse shows as the selected bar between the two.
+#[test]
+fn the_inventory_shows_its_empty_mounts_and_its_hold() {
+    use super::market::{ArchGoodView, EquipmentView, StockedGood};
+    use neuron_client::ui::immediate::Call;
+    let (mut ui, button) = ui();
+    let cargo = |id: u16, count: i32, volume: f32| inventory::LoadoutRow {
+        id,
+        view: StockedGood {
+            arch_id: 100 + u32::from(id),
+            filter_mode: 4,
+            equipment: Some(EquipmentView {
+                volume,
+                ..EquipmentView::default()
+            }),
+            arch_good: Some(ArchGoodView {
+                id: 200 + u32::from(id),
+                ..ArchGoodView::default()
+            }),
+            ..StockedGood::default()
+        },
+        count,
+        health: 1.0,
+        equipped: false,
+        mission: false,
+        has_launcher: false,
+        ammo: None,
+        hardpoint: None,
+    };
+    let input = inventory::InventoryInput {
+        ship_arch_id: 5,
+        hold_size: 50.0,
+        loadout: vec![cargo(1, 5, 1.0), cargo(2, 7, 1.0)],
+        ship_model: Rc::new(super::ship_hardpoints::ShipModel {
+            ship_arch_id: 5,
+            legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
+            names: vec![b"HpWeapon01".to_vec()],
+            ..Default::default()
+        }),
+        ..inventory::InventoryInput::default()
+    };
+    let id = inventory::open_own(&mut ui, button, &input).expect("the inventory");
+    inventory::open_window(&mut ui, id);
+    ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    let window = |ui: &Ui| {
+        let w = ui.widget::<inventory::NnInventory>(id).expect("the window");
+        (w.rows[0], w.cargo_bars, w.row_count)
+    };
+    let (row, bars, count) = window(&ui);
+    assert_eq!(count, 1, "the empty mount");
+    let picture = |ui: &Ui, node: Option<NodeId>| {
+        ui.win_control(node.expect("the control"))
+            .and_then(|c| c.mesh.as_ref())
+            .and_then(|m| m.engine_instance())
+    };
+    assert_eq!(picture(&ui, row.mesh), None, "no picture in it");
+
+    let [empty, full, selected] = bars.map(|b| picture(&ui, b).expect("its mesh"));
+    let half = ui.win_control(bars[1].unwrap()).unwrap().half_extents.x;
+    // What a draw makes of the three bars, and each mask's right end.
+    let draw = |ui: &mut Ui| {
+        let mut host = MeshHost::default();
+        ui.draw_node(id, &mut host);
+        let ours = [empty, full, selected];
+        let at = host.meshes.iter().position(|m| m.0 == full).unwrap();
+        let after = &host.log.calls[host.calls_before[at]..];
+        let masks: Vec<f32> = after
+            .windows(2)
+            .filter_map(|c| match c {
+                [Call::Begin(_), Call::Vertex(x, _, z)] if *z == 0.001 => Some(*x),
+                _ => None,
+            })
+            .collect();
+        let bars: Vec<_> = host.meshes.iter().map(|m| m.0).collect();
+        let bars: Vec<_> = bars.into_iter().filter(|m| ours.contains(m)).collect();
+        (bars, masks)
+    };
+    let close = |a: &[f32], b: &[f32]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-6)
+    };
+    let used = |units: f32| -half + 2.0 * half * units / 50.0;
+    let (order, masks) = draw(&mut ui);
+    assert_eq!(order, [full, empty]);
+    assert!(close(&masks, &[used(12.0)]), "{masks:?} {half}");
+
+    // Under the commodity filter, the mouse on the first item.
+    ui.with_widget(id, (), |w, ui| {
+        let w = w.as_any_mut().downcast_mut::<inventory::NnInventory>();
+        w.unwrap().set_mode(ui, id, 4, false);
+    });
+    ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    ui.widget_mut::<inventory::NnInventory>(id)
+        .unwrap()
+        .hover_index = 0;
+    ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    let (order, masks) = draw(&mut ui);
+    assert_eq!(order, [full, selected, empty]);
+    assert!(close(&masks, &[used(7.0), used(12.0)]), "{masks:?} {half}");
+
+    // The bar's tool tip is the hold's.
+    let asked = neuron_client::ui::tree::Property::ChildToolTip(bars[1].unwrap());
+    assert_eq!(ui.property(id, asked), 1);
 }

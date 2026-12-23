@@ -167,3 +167,9 @@ battle-2           port-sp7   sp7   battle-2            D1421
 battle-3           port-sp7   sp7   battle-3            D1421
 sp13-tunnel        port-sp13  sp13  tunnel              D1425
 sp13-arrival       port-sp13  sp13  arrival             D1425
+# The player's own inventory in the first base with a ship, five units of water in the hold, and
+# its trade routes (PT148, 2026-12-23: the hold's bar and the empty mounts' pictures).
+inventory-1   port-k1    k1    cargo-inventory      judged
+inventory-2   port-k1    k1    cargo-commodities    judged
+inventory-3   port-k1    k1    cargo-selected       judged
+trade-routes  port-k1    k1    commodity-by-base    judged
