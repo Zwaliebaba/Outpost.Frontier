@@ -1194,6 +1194,22 @@ impl WeaponsFx {
         }
     }
 
+    /// The bolt `shot` struck something (`FClientBeamGameobj::Slot194`'s
+    /// `BeamEffectSetHitFlags`): its beam then ends with it in the frame's
+    /// [`Self::sweep`]. The beam of a bolt that struck nothing fades over
+    /// 0.3 s where it was.
+    pub fn mark_hit(&self, shot: ObjHandle, on_player: bool, effects: &mut SpaceEffects) {
+        let beam = self
+            .bolts
+            .iter()
+            .find(|b| b.handle == shot)
+            .and_then(|b| b.beam.beam_alloc)
+            .and_then(|id| effects.beams.get_mut(id));
+        if let Some(beam) = beam {
+            beam.set_hit_flags(true, on_player);
+        }
+    }
+
     /// Each frame after the world's: a bolt's pending `const_effect` counts
     /// down by `dt` and starts at or below 0 (`FClientProjectileGameobj::
     /// update`); a bolt the world no longer has lets go of its client
