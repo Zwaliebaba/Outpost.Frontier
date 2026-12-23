@@ -1,8 +1,6 @@
 //! The target view's camera and sub-target pick (`SetupViewCamera`,
 //! `PickSubTarget`), and the update's clear of a cloaked or far target.
 
-use std::collections::BTreeMap;
-
 use game_sim::object::{ObjHandle, World};
 use neuron_client::ui::tree::QuadHost;
 use neuron_client::ui::widescreen::Surface;
@@ -265,11 +263,40 @@ fn ship_at(world: &mut World, id: u32, position: Vector) -> ObjHandle {
 
 fn view_of(world: &mut World, me: ObjHandle) -> Option<TargetView> {
     let mut names = super::super::target_view::SolarNames::default();
-    super::super::target_view::read(world, me, SYSTEM, &mut names, &BTreeMap::new())
+    super::super::target_view::read(
+        world,
+        me,
+        SYSTEM,
+        &mut names,
+        crate::hud::known::Known::default(),
+    )
 }
 
 fn target(world: &mut World, me: ObjHandle, other: ObjHandle) {
     let _ = crate::player_target::set_target(world, me, Some(other), SUBOBJ_ID_NONE);
+}
+
+/// `CShip::get_pilot_name`: the display name of the ship's vibe.
+#[test]
+fn the_information_window_names_a_ships_pilot() {
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = ship_at(&mut world, 1, Vector::ZERO);
+    let other = ship_at(&mut world, 2, Vector::new(0.0, 0.0, 500.0));
+    target(&mut world, me, other);
+    let vibe = 77;
+    world
+        .get_mut(other)
+        .unwrap()
+        .as_equipped_mut()
+        .unwrap()
+        .vibe = vibe;
+    let juni: Vec<u16> = "Juni".encode_utf16().collect();
+    let none = game_sim::protocol::fmtstr::FmtStr::default();
+    let vibes = world.vibes().0;
+    vibes.ensure_exists(vibe);
+    vibes.set_name(vibe, &none, &none, Some(&juni));
+    let view = view_of(&mut world, me).unwrap();
+    assert_eq!(view.info.pilot.as_deref(), Some(juni.as_slice()));
 }
 
 #[test]
@@ -524,6 +551,11 @@ fn only_a_far_ship_is_cleared_not_a_far_solar() {
     let mut ship = far(11);
     crate::hud::sync_target_objects(&mut ship, Some(&objects));
     assert!(!ship.lost && ship.far && ship.cloaked);
+    // A mission's mark keeps a far ship, not a cloaked one.
+    objects.set_watch_listed(11, 1);
+    let mut marked = far(11);
+    crate::hud::sync_target_objects(&mut marked, Some(&objects));
+    assert!(!marked.lost && !marked.far && marked.cloaked);
     let mut gone = far(12);
     crate::hud::sync_target_objects(&mut gone, Some(&objects));
     assert!(gone.lost);

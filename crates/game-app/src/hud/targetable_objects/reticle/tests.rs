@@ -602,3 +602,50 @@ fn the_on_screen_target_draws_its_caption_and_toughness_at_their_places() {
     draw_target_reticle(&mut ui, label, &fixture.frame(), &mut o.out());
     assert_eq!(o.labels.toughness_key, -1);
 }
+
+/// Each player's ship within 3000 that is not the target has its name 2
+/// pixels above its bracket, made once and kept.
+#[test]
+fn a_players_ship_nearby_has_its_name() {
+    let (mut ui, label) = ui();
+    let player = |id, x, distance| {
+        let (mut look, mut record) = on_screen(id, 0x1_0000, x, 300.0, distance);
+        (look.ship, look.player_ship, record.player_ship) = (true, true, true);
+        (look, record)
+    };
+    let mut npc = on_screen(12, 0x1_0000, 100.0, 300.0, 500.0);
+    npc.0.ship = true;
+    let mut fixture = Fixture::new(vec![
+        player(10, 400.0, 2999.0),
+        player(11, 600.0, 3000.0),
+        npc,
+    ]);
+    let name = |s: &str| (0, s.encode_utf16().collect::<Vec<u16>>());
+    fixture.scene.pilots.insert(10, name("Juni"));
+    fixture.scene.pilots.insert(11, name("King"));
+    let mut o = Outs::new();
+    let drawn = |ui: &mut Ui, fixture: &Fixture, o: &mut Outs| {
+        o.list = DrawList::default();
+        draw_target_reticle(ui, label, &fixture.frame(), &mut o.out());
+        let labels = o.list.items.iter().filter_map(|i| match *i {
+            DrawItem::Label { text, point } => Some((text, point)),
+            _ => None,
+        });
+        labels.collect::<Vec<_>>()
+    };
+    let text = |o: &Outs, id| {
+        let text = o.captions.text(LabelText::PlayerName(id));
+        text.map(String::from_utf16_lossy)
+    };
+    let labels = drawn(&mut ui, &fixture, &mut o);
+    let above = reticle_label_point(&ui.camera, 400.0, 300.0 - 20.0 - 2.0);
+    assert_eq!(labels, [(LabelText::PlayerName(10), above)]);
+    assert_eq!(text(&o, 10).as_deref(), Some("Juni"));
+    assert_eq!(text(&o, 11), None);
+    // A new name does not reach the label that is there.
+    fixture.scene.pilots.insert(10, name("Trent"));
+    assert_eq!(drawn(&mut ui, &fixture, &mut o).len(), 1);
+    assert_eq!(text(&o, 10).as_deref(), Some("Juni"));
+    o.captions.release(&mut ui);
+    assert_eq!(text(&o, 10), None);
+}

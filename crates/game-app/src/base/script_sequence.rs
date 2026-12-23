@@ -2134,6 +2134,8 @@ pub struct ScriptSequence {
     /// The manager's props for the rooms.
     room_props: SharedRoomProps,
     psys: super::scene_components::SharedPsys,
+    /// The manager's group offer.
+    group_offer: SharedGroupOffer,
 }
 
 impl ScriptSequence {
@@ -2152,6 +2154,7 @@ impl ScriptSequence {
             bodies: SharedBodies::default(),
             room_props: SharedRoomProps::default(),
             psys: super::scene_components::SharedPsys::default(),
+            group_offer: SharedGroupOffer::default(),
             id,
             pool,
             created,
@@ -2478,9 +2481,10 @@ impl ScriptSequence {
     }
 
     /// `OnOfferAnswer(answer)`: the first answer sets the flags and tells
-    /// the server (`MissionResponse`; single player's path, where a group
-    /// offer, type 3, answers at once); with the offer up, the box closes.
-    /// An answer other than 0 or 1 does nothing.
+    /// the server (`MissionResponse`); with the offer up, the box closes. A
+    /// server's group offer (type 3) that is accepted stays up until the
+    /// server says who has the mission, and tells it nothing when it has
+    /// said so already. An answer other than 0 or 1 does nothing.
     pub fn on_offer_answer(&mut self, answer: i32, host: &mut dyn SequenceHost) {
         let accepted = match answer {
             0 => true,
@@ -2490,18 +2494,43 @@ impl ScriptSequence {
         if !self.offer_answered {
             self.offer_answered = true;
             self.offer_accepted = accepted;
-            host.mission_response(
-                self.offer_arg.cast_unsigned(),
-                self.offer_mission_id.cast_unsigned(),
-                accepted,
-            );
+            let group = self.group_offer();
+            if !accepted || group.is_none_or(|g| g.answered == 0) {
+                if accepted && let Some(group) = group {
+                    self.group_offer.set(GroupOffer {
+                        waiting: Some(self.id),
+                        ..group
+                    });
+                }
+                host.mission_response(
+                    self.offer_arg.cast_unsigned(),
+                    self.offer_mission_id.cast_unsigned(),
+                    accepted,
+                );
+            }
         }
+        if accepted && self.group_offer().is_some_and(|g| g.answered == 0) {
+            return;
+        }
+        self.close_offer(host);
+    }
+
+    /// The offer's box closed, when it is up (`OnMissionOfferAnswered`'s
+    /// part of the sequence, and `OnOfferAnswer`'s end).
+    fn close_offer(&mut self, host: &mut dyn SequenceHost) {
         if !self.offer_shown {
             return;
         }
         let dialog = self.offer_dialog.take();
         self.close_dialog(dialog, host);
         self.offer_shown = false;
+    }
+
+    /// The manager's group offer, for this sequence's offer: `None` in
+    /// single player and for another type than 3.
+    fn group_offer(&self) -> Option<GroupOffer> {
+        let group = self.group_offer.get();
+        (group.multiplayer && self.offer_type == 3).then_some(group)
     }
 
     /// `OnInfoDialogClosed`: closed; with the box up, it closes.
@@ -2532,8 +2561,9 @@ impl ScriptSequence {
     }
 
     /// `NextEntryIndex`: the entry after the current one, by its kind. A
-    /// multiplayer group offer (type 3) is the single-player port's Accept
-    /// branch, as in single player.
+    /// server's group offer (type 3) that was accepted waits for the
+    /// server's word, then takes the Accept branch when the mission is this
+    /// player's, and the kind-6 one when it is another member's.
     #[must_use]
     pub fn next_entry_index(&self) -> i32 {
         let k = self.entries[self.current as usize].kind;
@@ -2541,7 +2571,11 @@ impl ScriptSequence {
             kind::PLAIN => 1,
             kind::OFFER if self.offer_answered => {
                 if self.offer_accepted {
-                    self.find_next_of_kinds(&[0, 2, 4])
+                    match self.group_offer() {
+                        Some(g) if g.answered == 0 => 0,
+                        Some(g) if g.acceptor != g.connection => self.find_next_of_kinds(&[0, 6]),
+                        _ => self.find_next_of_kinds(&[0, 2, 4]),
+                    }
                 } else {
                     self.find_next_of_kinds(&[0, 3])
                 }
@@ -2731,6 +2765,27 @@ impl ScriptSequence {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SequenceId(pub(super) u32);
 
+/// What a server says of its group's mission (`G_MissionOfferAnswered`,
+/// `G_MissionOfferAcceptorId`, IClient slot 114), and the sequence whose
+/// accepted offer waits for it (`G_MissionOfferSequence`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupOffer {
+    /// `!SinglePlayer()`.
+    pub multiplayer: bool,
+    /// The group's mission, 0 for none, and the member who took it.
+    pub answered: u32,
+    pub acceptor: u32,
+    /// `GetPlayerConnectionId`.
+    pub connection: u32,
+    /// The server said so since the last poll.
+    pub news: bool,
+    /// The manager's: the sequence that waits.
+    pub waiting: Option<SequenceId>,
+}
+
+/// The group offer, shared by the manager's sequences.
+type SharedGroupOffer = Rc<std::cell::Cell<GroupOffer>>;
+
 /// The script manager (`FGfScriptManager`): its sequences in order.
 #[derive(Default)]
 pub struct ScriptManager {
@@ -2752,6 +2807,7 @@ pub struct ScriptManager {
     /// The particle systems of the room being drawn, by serial and in
     /// `RoomControlDraw`'s order, for the client.
     pub psys_draws: Vec<u32>,
+    group_offer: SharedGroupOffer,
 }
 
 impl ScriptManager {
@@ -2784,6 +2840,7 @@ impl ScriptManager {
         sequence.bodies = self.bodies.clone();
         sequence.room_props = self.room_props.clone();
         sequence.psys = self.psys.clone();
+        sequence.group_offer = self.group_offer.clone();
         self.sequences.push((id, sequence));
         id
     }
@@ -2818,11 +2875,35 @@ impl ScriptManager {
             .filter_map(|e| e.script.as_mut())
     }
 
+    /// The group offer as the client has it now; the waiting sequence and
+    /// news not polled yet are kept.
+    pub fn set_group_offer(&self, offer: GroupOffer) {
+        let old = self.group_offer.get();
+        self.group_offer.set(GroupOffer {
+            news: old.news || offer.news,
+            waiting: old.waiting,
+            ..offer
+        });
+    }
+
     /// The offer and info boxes' answers of every sequence, as the boxes'
     /// callbacks run them inside the click that answers
     /// (`OnOfferAnswer`, `OnInfoDialogClosed`): the client polls them as
-    /// the interface update returns, before the local server's tick.
+    /// the interface update returns, before the local server's tick. Before
+    /// them the server's word of a group's mission, when there is one: the
+    /// offer that waits for it closes (`OnMissionOfferAnswered`).
     pub fn poll_dialogs(&mut self, host: &mut dyn SequenceHost) {
+        let offer = self.group_offer.get();
+        if offer.news {
+            self.group_offer.set(GroupOffer {
+                news: false,
+                waiting: None,
+                ..offer
+            });
+            if let Some(s) = offer.waiting.and_then(|id| self.sequence_mut(id)) {
+                s.close_offer(host);
+            }
+        }
         for (_, s) in &mut self.sequences {
             s.poll_dialogs(host);
         }
@@ -3274,6 +3355,56 @@ mod tests {
         assert_eq!(host.log, ["open ScriptSequence_OfferDialog 2 true"]);
         s.release(&mut host);
         assert!(!host.ui.contains(dialog), "the destructor deletes the box");
+    }
+
+    /// A group's offer on a server: accepted, it stays up until the server
+    /// says whose the mission is, then runs on by that.
+    #[test]
+    fn a_groups_offer_waits_for_the_servers_word() {
+        for (acceptor, next) in [(5, 1), (6, 2)] {
+            let mut host = UiHost::new();
+            let mut manager = ScriptManager::default();
+            let id = manager.create_sequence(Some(1), false);
+            let set = |manager: &ScriptManager, answered, news| {
+                manager.set_group_offer(GroupOffer {
+                    multiplayer: true,
+                    answered,
+                    acceptor,
+                    connection: 5,
+                    news,
+                    ..GroupOffer::default()
+                });
+            };
+            set(&manager, 0, false);
+            let s = manager.sequence_mut(id).unwrap();
+            for kind in [kind::OFFER, kind::ACCEPT, kind::OTHER] {
+                s.entries.push(ScriptEntry {
+                    kind,
+                    ..ScriptEntry::default()
+                });
+            }
+            s.current = 0;
+            s.set_dialog(3, 7, 42, &FmtStr::new(0x5cd), &FmtStr::new(0x5ce));
+            s.show_offer_dialog(true, false, &mut host);
+            s.offer_shown = true;
+            let dialog = s.offer_dialog.expect("the box");
+            host.log.clear();
+            click(&mut host, dialog, true);
+            manager.poll_dialogs(&mut host);
+            assert_eq!(host.log, ["response 7 42 true"]);
+            assert!(host.ui.contains(dialog), "it waits");
+            assert_eq!(manager.sequence(id).unwrap().next_entry_index(), 0);
+            // Another frame, then the server's word.
+            set(&manager, 0, false);
+            manager.poll_dialogs(&mut host);
+            assert!(host.ui.contains(dialog));
+            set(&manager, 42, true);
+            manager.poll_dialogs(&mut host);
+            assert!(!host.ui.contains(dialog));
+            let s = manager.sequence(id).unwrap();
+            assert!(!s.offer_shown);
+            assert_eq!(s.next_entry_index(), next, "acceptor {acceptor}");
+        }
     }
 
     /// The kind-4 info box: the map focused on its text first, then the box

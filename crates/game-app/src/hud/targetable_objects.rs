@@ -409,10 +409,12 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         .map_or((Vector::ZERO, 0), |o| {
             (o.engine.position, o.simple.system.unwrap_or(0))
         });
-    let empty = std::collections::BTreeMap::new();
-    let visited = scene.visited.unwrap_or(&empty);
+    let known = crate::hud::known::Known {
+        visited: scene.visited,
+        objects: Some(scene.objects),
+    };
     let target_label = looks.target.as_ref().and_then(|(h, _)| {
-        labels::LabelObject::read(scene.world, *h, me.0, me.1, &mut names, visited)
+        labels::LabelObject::read(scene.world, *h, me.0, me.1, &mut names, known)
     });
     let system = crate::hud::target_view::caption_system(scene.world, me.1);
     looks.hud_waypoint = hud_waypoint;
@@ -501,7 +503,7 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         scans: &handles,
         radar_range,
         system: me.1,
-        visited,
+        visited: scene.visited,
     };
     let under = cursor::UnderCursor::read(scene.world, &inputs, &mut names);
     if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
@@ -925,6 +927,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         target_name: Some(draw::new_label_text()),
         target_info: Some(draw::new_label_text()),
         toughness: Some(draw::new_label_text()),
+        names: std::collections::BTreeMap::default(),
     };
     if let Some(t) = ui.widget_mut::<HudTargetableObjects>(id) {
         t.alerts = alerts::Alerts::default();

@@ -21,8 +21,8 @@ use game_sim::protocol::common::{
 use game_sim::protocol::records::{CreateObject, DamageEntry, DamageList};
 use game_sim::protocol::to_client::{
     ActivateObject, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
-    CreateSolar, DamageObject, DestroyObject, LootRecord, MiscObjUpdate, ObjectCargoUpdate,
-    RemoteObjectCargoUpdate, UseItem,
+    CreateShip, CreateSolar, DamageObject, DestroyObject, LootRecord, MiscObjUpdate,
+    ObjectCargoUpdate, RemoteObjectCargoUpdate, UseItem,
 };
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
 use neuron_core::id::create_id;
@@ -669,4 +669,59 @@ fn another_ships_switches_are_the_servers() {
         "{:?}",
         c.r.unported_effects
     );
+}
+
+/// PT116: a create carries a mission's mark from before the client knew
+/// the object (`bMarkedBy`): it joins the watch list, one without does not.
+#[test]
+fn a_marked_create_joins_the_watch_list() {
+    let mut c = client!();
+    let archetypes = &c.world.data().archetypes;
+    let station = archetypes.large_to_small(create_id(b"smallstation1"));
+    let fighter = archetypes.large_to_small(create_id(b"ge_fighter"));
+    let (_, container) = c.archetype(|k| matches!(k, EquipmentKind::LootCrate));
+    let (_, contents) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
+    let object = |obj_id, archetype, x| CreateObject {
+        obj_id,
+        archetype,
+        position: [x, 0.0, 0.0],
+        orientation: [0x80, 0x80, 0x80, 0xff],
+        hull: 0xff,
+        ..CreateObject::default()
+    };
+    for (n, marked) in [(0, true), (1, false)] {
+        let x = 40_000.0 + 10_000.0 * n as f32;
+        c.deliver(CreateSolar {
+            object: object(0x300 + n, station, x),
+            marked_by: u8::from(marked),
+            ..CreateSolar::default()
+        });
+        c.deliver(CreateShip {
+            object: object(0x310 + n, fighter, -x),
+            marked_by: marked,
+            ..CreateShip::default()
+        });
+        c.deliver(CreateLoot {
+            owner_id: OTHER,
+            kind: 0,
+            loot: vec![LootRecord {
+                loot_id: 0x320 + n,
+                contents,
+                contents_hit_points: 1.0,
+                units: 1,
+                container,
+                hit_points: 5.0,
+                name_override: 0,
+                position: [0.0, x, 0.0],
+                velocity: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                marked_by: u8::from(marked),
+                temporary: 0,
+            }],
+        });
+    }
+    let all = [0x300, 0x301, 0x310, 0x311, 0x320, 0x321];
+    assert!(all.iter().all(|&id| c.r.objects.find(id, 0).is_some()));
+    assert_eq!(c.r.objects.watch_list, [0x300, 0x310, 0x320]);
+    assert!(c.r.objects.watch_listed.iter().eq(&[0x300, 0x310, 0x320]));
 }

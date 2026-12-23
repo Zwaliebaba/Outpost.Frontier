@@ -12,6 +12,7 @@ use game_sim::object::{KindData, ObjHandle, World, class};
 use super::label::{NameSource, RowLook, ShipName, SimpleName};
 use super::rebuild::{ContactObject, ContactPlayer, ContactSource, NavPoint, NavWaypoint};
 use crate::best_path::{NavView, WorldPlaces, resolve_object, resolve_position};
+use crate::hud::known::Known;
 use crate::objects::{ClientObjectKind, ClientObjects, GameobjKey};
 use neuron_core::math::Vector;
 
@@ -58,7 +59,7 @@ fn contact_object(
     h: ObjHandle,
     player: Option<ObjHandle>,
     player_group: u32,
-    visited: &BTreeMap<u32, u8>,
+    known: Known<'_>,
     large_solar: bool,
 ) -> Option<ContactObject> {
     let attitude = attitude_class(world, h, player);
@@ -93,10 +94,7 @@ fn contact_object(
                     .map(|s| s.eq_obj.veilborn)
             })
             .unwrap_or(false));
-    // `HudIsUnvisitedSolar`: a solar whose visit flags (the map's and its
-    // own) lack bit 0; the watch-listed exception has no watch list yet.
-    let unvisited = o.is(class::SOLAR)
-        && solar.is_some_and(|(_, own)| (visited.get(&id).copied().unwrap_or(0) | own) & 1 == 0);
+    let unvisited = known.is_unvisited_solar(o);
     let other_player_kind = if group != 0 && group == player_group {
         0xf
     } else {
@@ -157,7 +155,10 @@ impl WorldContacts {
                 h,
                 ship,
                 player_group,
-                visited,
+                Known {
+                    visited: Some(visited),
+                    objects: Some(objects),
+                },
                 objects.is_large_solar(key),
             )?;
             c.client_key = Some(key);
@@ -404,7 +405,7 @@ pub fn read_looks(
     world: &mut World,
     ship: Option<ObjHandle>,
     ids: &[u32],
-    visited: &BTreeMap<u32, u8>,
+    known: Known<'_>,
     system: u32,
     names: &mut crate::hud::target_view::SolarNames,
 ) -> BTreeMap<u32, RowLook> {
@@ -427,13 +428,7 @@ pub fn read_looks(
         let simple = o.is(class::SIMPLE);
         let is_player = o.as_ship().is_some_and(|s| s.is_player);
         let type_bits = o.simple.type_bits;
-        let unvisited = o.is(class::SOLAR)
-            && match &o.data {
-                KindData::Solar(s) => {
-                    (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0
-                }
-                _ => false,
-            };
+        let unvisited = known.is_unvisited_solar(o);
         let affiliation = vibe.map(|v| world.vibes().0.affiliation(v, false));
         let unaffiliated_npc = is_ship
             && !is_player
@@ -452,7 +447,7 @@ pub fn read_looks(
             })
         } else if simple {
             let caption = if type_bits & 0x80 != 0 {
-                target_view::caption_object(world, h, me, system, names)
+                target_view::caption_object(world, h, me, system, names, known)
             } else {
                 None
             };

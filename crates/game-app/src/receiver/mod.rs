@@ -28,8 +28,8 @@
 //! [`location::LocationDb`].
 //! A slot whose effect belongs to a
 //! sub-system not ported yet (the reputation vibes, the HUD's comm
-//! costumes, the story star, the best path, the space-script camera, the
-//! game objects' equipment) logs the call, does what is ported and counts
+//! costumes, the story star, the best path, the space-script camera)
+//! logs the call, does what is ported and counts
 //! the rest in [`ClientReceiver::unported_effects`]; the other messages are
 //! counted in [`ClientReceiver::unported`] until their packages port them,
 //! and each kind is named on stderr the first time it arrives.
@@ -42,7 +42,6 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 (`SendCommonRequestBestPath`); the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
@@ -286,6 +285,10 @@ pub struct PlayerShipNote {
 /// the session flags and the blocks the server keeps for the client).
 #[derive(Clone, Debug, Default)]
 pub struct PlayerState {
+    /// The group's mission and the member who took it (slot 114), and
+    /// whether the server said so since the client last looked.
+    pub group_mission: (u32, u32),
+    pub group_mission_news: bool,
     /// The NeuroNet voice messages asked for since the client last took
     /// them (`NnVoiceEnqueue`'s message and flag, in order): slot 69's.
     pub nn_voice_requests: Vec<(u32, bool)>,
@@ -677,8 +680,8 @@ impl ClientReceiver {
                 ServerMessage::CancelMusic(_) => self.cancel_music(c),
                 ServerMessage::SetStartRoom(m) => self.set_start_room(c, m.field_00, m.field_04),
                 ServerMessage::SetHullStatus(m) => self.set_hull_status(c, m.value),
-                ServerMessage::AdjustAttitude(m) => self.adjust_attitude(c, &m),
-                ServerMessage::SetGroupFeelings(m) => self.set_group_feelings(c, &m),
+                ServerMessage::AdjustAttitude(m) => self.adjust_attitude(world, c, &m),
+                ServerMessage::SetGroupFeelings(m) => self.set_group_feelings(world, c, &m),
                 ServerMessage::CfgInterfaceNotification(m) => {
                     self.cfg_interface_notification(c, &m);
                 }
@@ -841,8 +844,8 @@ impl ClientReceiver {
     /// on a remote server an object of the client's own, made by `own` in
     /// the player's system ([`own_objects`]);
     /// then the object registered (`ClientObjDb_RegisterGameobj`). The
-    /// game object's own set-up (companions, materials, watch list,
-    /// collisions) is P5.4's.
+    /// record's mark (`bMarkedBy`) sets the watch-list byte; the game
+    /// object's own set-up (companions, materials, collisions) is P5.4's.
     fn create(
         &mut self,
         mut world: Option<&mut World>,
@@ -868,7 +871,6 @@ impl ClientReceiver {
                 .uint("ArchetypeNickname", archetype)
                 .end_object();
         });
-        let _ = marked_by;
         if !self.physics_any_active(world.as_deref()) {
             return;
         }
@@ -892,8 +894,9 @@ impl ClientReceiver {
             );
             return;
         }
+        let object_id = object.obj_id;
         let object = ClientObject {
-            id: object.obj_id,
+            id: object_id,
             kind,
             archetype,
             handle,
@@ -906,6 +909,10 @@ impl ClientReceiver {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
+        // `SetWatchListed(connection, Info.bMarkedBy)`: a mission's mark
+        // from before the client knew the object.
+        self.objects
+            .set_watch_listed(object_id, i32::from(marked_by));
         // Outside single player a solar that appears over the player's
         // ship lifts it clear.
         if !self.single_player
@@ -920,7 +927,6 @@ impl ClientReceiver {
         if let (Some(world), Some(h)) = (world.as_deref(), ship) {
             let _ = self.objects.activate_lights(world, h, key);
         }
-        self.unported_effect(method);
     }
 
     /// The system the player is in (`GetPlayerStarSystemIdbaseline`), where a
@@ -1562,9 +1568,10 @@ impl ClientReceiver {
                     .uint("MissionId", m.field_38)
                     .uint("MissionSetBy", m.field_3c);
             });
-            // Multiplayer only (P6.1): single player never reads the
-            // mission globals this sets.
-            self.unported_effect("SendServerMiscObjUpdateMission");
+            // `SetMissionOfferAnswer`, and `OnMissionOfferAnswered` of the
+            // offer that waits for it.
+            self.player.group_mission = (m.field_38, m.field_3c);
+            self.player.group_mission_news = true;
         }
         if f & 0x10 != 0 {
             self.call(115, "SendServerMiscObjUpdateMotd", |a| {
@@ -2528,23 +2535,40 @@ impl ClientReceiver {
     }
 
     /// `IClientImpl::SendServerAdjustAttitude` (slot 67):
-    /// `Reputation::Vibe::AdjustAttitude(group, player vibe, change)` on
-    /// the client's reputation, which, like slot 66's, is P5.4's. No server
-    /// path sends it (the server's `SetAttitude` notifies with slot 66).
-    fn adjust_attitude(&mut self, client_id: u32, m: &AdjustAttitude) {
+    /// `Reputation::Vibe::AdjustAttitude(vibe, player vibe, change)` on the
+    /// session's vibes. No server path sends it (the server's `SetAttitude`
+    /// notifies with slot 66). Without a world the effect is counted as
+    /// unported.
+    fn adjust_attitude(&mut self, world: Option<&mut World>, client_id: u32, m: &AdjustAttitude) {
         let mut info = m.field_00.to_le_bytes().to_vec();
         info.extend_from_slice(&m.field_04.to_bits().to_le_bytes());
         self.call(67, "SendServerAdjustAttitude", |a| {
             a.uint("ClientId", client_id).bytes("Info", &info);
         });
-        self.unported_effect("SendServerAdjustAttitude");
+        let Some(world) = world else {
+            self.unported_effect("SendServerAdjustAttitude");
+            return;
+        };
+        let (vibes, rep) = world.vibes();
+        vibes.adjust_attitude(
+            m.field_00.cast_signed(),
+            self.player_vibe(),
+            m.field_04,
+            rep,
+        );
     }
 
     /// `IClientImpl::SendServerSetGroupFeelings` (slot 82):
-    /// `Reputation::set(name, relations)` on the client's reputation
-    /// (P5.4's, as slot 67). No server path sends it. The record's name is
-    /// the 16-byte field the receiver fills, the count a byte.
-    fn set_group_feelings(&mut self, client_id: u32, m: &SetGroupFeelings) {
+    /// `Reputation::set(name, relations)` on the session's reputation. No
+    /// server path sends it. The record's name is the 16-byte field the
+    /// receiver fills, the count a byte. Without a world the effect is
+    /// counted as unported.
+    fn set_group_feelings(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        m: &SetGroupFeelings,
+    ) {
         let mut name = [0u8; 0x10];
         let text = neuron_core::hash::c_str(&m.name);
         let n = text.len().min(0xf);
@@ -2567,7 +2591,19 @@ impl ClientReceiver {
             }
             a.end_array().end_object();
         });
-        self.unported_effect("SendServerSetGroupFeelings");
+        let Some(world) = world else {
+            self.unported_effect("SendServerSetGroupFeelings");
+            return;
+        };
+        let count = usize::from(m.relations.len() as u8);
+        let relations = m.relations.iter().take(count);
+        let relations: Vec<_> = relations
+            .map(|r| game_sim::data::reputation::Relation {
+                group_id: r.group_id,
+                feeling: r.feeling,
+            })
+            .collect();
+        world.reputation_mut().set(&text[..n], &relations);
     }
 
     /// `IClientImpl::SendServerCfgInterfaceNotification` (slot 76): the
@@ -2809,8 +2845,7 @@ impl ClientReceiver {
     /// `IClientImpl::SendCommonActivateCruise` (slot 2): the ship's
     /// `IObjAffect` slot 20 (`slot_50`) with the two bytes, nothing without
     /// the ship. In single player the ship is the shared world's, whose
-    /// engine the server set before it sent this; the client's engine
-    /// effects are not ported yet.
+    /// engine the server set before it sent this.
     fn activate_cruise(
         &mut self,
         world: Option<&mut World>,
@@ -2826,8 +2861,6 @@ impl ClientReceiver {
             && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
         {
             remote_equip::engage_cruise(world, h, info.active != 0, info.field_05 != 0);
-        } else if object.is_some() {
-            self.unported_effect("SendCommonActivateCruise");
         }
     }
 
@@ -2941,6 +2974,7 @@ impl ClientReceiver {
                 .push((info.object_id, info.field_04, key));
             return;
         }
+        // A destroy that queues no death.
         self.unported_effect("SendServerDestroyObject");
     }
 
@@ -3049,7 +3083,6 @@ impl ClientReceiver {
         let Some(handle) = self.objects.find(object_id, 0).map(|(_, o)| o.handle) else {
             return;
         };
-        self.unported_effect("SendServerDamageObject");
         let mut world = world;
         if !self.single_player
             && let (Some(world), Some(handle)) = (world.as_deref_mut(), handle)
@@ -3226,10 +3259,11 @@ impl ClientReceiver {
     /// container is the shared world's object of its loot id (`find`); a
     /// miss is warned of and the next follows; a found one is registered
     /// with the client's objects as a loot record, whose explosions
-    /// (`Slot170`'s archetypes) its death reads. Its companion's load,
-    /// the instance materials and its watch-list mark are not ported
-    /// (D1432); on a remote server each container is one of the client's
-    /// own ([`own_objects::create_loot`]).
+    /// (`Slot170`'s archetypes) its death reads. The record's
+    /// mark (`bMarkedBy`) sets its watch-list byte. Its companion's load
+    /// and the instance materials are not ported (D1432); on a remote
+    /// server each container is one of the client's own
+    /// ([`own_objects::create_loot`]).
     /// A jettison (kind 1) then queues the owner's cargo sound
     /// (`PlayCargoJettisonSound`, [`Self::cargo_jettisons`]).
     fn create_loot(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateLoot) {
@@ -3284,8 +3318,10 @@ impl ClientReceiver {
                 remote_physics: false,
             };
             self.objects.register(object, &*world);
+            // `SetWatchListed(connection, Desc->bMarkedBy)`.
+            self.objects
+                .set_watch_listed(r.loot_id, i32::from(r.marked_by));
         }
-        self.unported_effect("SendServerCreateLoot");
     }
 
     /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record
@@ -3470,7 +3506,6 @@ impl ClientReceiver {
         } else {
             self.player.pending_jump_system = dest_system;
         }
-        self.unported_effect("SendServerSystemSwitchOut");
     }
 
     /// `IClientImpl::SendServerSystemSwitchIn` (slot 58): nothing without
@@ -3543,8 +3578,6 @@ impl ClientReceiver {
             && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
         {
             remote_equip::activate_equip(world, h, info.equip_id, info.active != 0);
-        } else if object.is_some() {
-            self.unported_effect("SendCommonActivateEquip");
         }
     }
 
@@ -5261,6 +5294,35 @@ mod tests {
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn the_reputation_messages_change_the_sessions_store() {
+        use game_sim::protocol::to_client::Relation;
+        let (mut world, _, a, b) = vibe_world();
+        let mut r = ClientReceiver::new(false);
+        r.login.char_select = Some(game_sim::protocol::to_client::CharSelectVerified {
+            rep_instance: 200,
+            time: 0.0,
+        });
+        let feelings = SetGroupFeelings {
+            name: b"fc_a_grp\0".to_vec(),
+            relations: vec![Relation {
+                feeling: 0.75,
+                group_id: b,
+            }],
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(feelings.into()));
+        assert_eq!(world.reputation().feelings_towards(a, b), (0, Some(0.75)));
+        let attitude = AdjustAttitude {
+            field_00: 100,
+            field_04: -0.25,
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(attitude.into()));
+        // The change is the attitude the ship's vibe then has.
+        let (vibes, rep) = world.vibes();
+        assert_eq!(vibes.attitude_towards(100, 200, rep), (0, -0.25));
+        assert!(r.unported_effects.is_empty());
     }
 
     #[test]
