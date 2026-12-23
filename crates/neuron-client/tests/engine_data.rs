@@ -1601,6 +1601,7 @@ fn the_engine_draws_a_planet_and_its_atmosphere() {
 /// destructor cleans the effect up and releases its meshes.
 #[test]
 fn the_space_effects_drive_an_engine_effect() {
+    use neuron_client::engine::light::ModelFog;
     use neuron_client::engine::{SceneDraw, SceneEffects};
     use neuron_client::render::effects::batch::EffectVertexBatch;
     use neuron_client::render::effects::host::ParticleVis;
@@ -1608,6 +1609,7 @@ fn the_space_effects_drive_an_engine_effect() {
     use neuron_client::render::effects::set::{
         EFFECT_TYPE_BUCKETS, EffectCamera, EffectHost, EffectSet, EffectTypeParams, WalkFrame,
     };
+    use neuron_client::render::ff::state::FogMode;
     use neuron_core::math::{Transform, Vector};
 
     /// The space state's draw phase in miniature: `walks` walks of the
@@ -1619,10 +1621,12 @@ fn the_space_effects_drive_an_engine_effect() {
         batch: &'a mut EffectVertexBatch,
         walks: usize,
         reports: usize,
+        fog: Option<ModelFog>,
     }
     impl SceneEffects<RecordingBackend> for Space<'_> {
         fn draw_phase(&mut self, scene: &mut SceneDraw<'_, RecordingBackend>) {
             let dt = scene.dt;
+            scene.set_fog(self.fog);
             assert!(scene.particle_pass(|fx| {
                 for _ in 0..self.walks {
                     self.set
@@ -1630,6 +1634,7 @@ fn the_space_effects_drive_an_engine_effect() {
                 }
                 self.reports += fx.take_reports().len();
             }));
+            scene.set_fog(None);
         }
     }
 
@@ -1745,6 +1750,7 @@ fn the_space_effects_drive_an_engine_effect() {
         batch: &mut batch,
         walks: 1,
         reports: 0,
+        fog: None,
     };
     for _ in 0..5 {
         let report = engine.frame_scene(
@@ -1759,6 +1765,31 @@ fn the_space_effects_drive_an_engine_effect() {
     assert_eq!(space.reports, 0);
     assert_eq!(drawn, 5, "the walk drew the tube each frame");
     assert_eq!(engine.fx_double_calls(), 0, "one owner per effect");
+    // Under the black fog of a nebula every draw of the effect takes it,
+    // by each pixel's depth; none keeps it after.
+    let mut fogs = |space: &mut Space<'_>| -> Vec<_> {
+        let before = engine.device().backend.draws.len();
+        engine.frame_scene(FrameInput::idle(1.0 / 30.0), &mut Viewer, None, Some(space));
+        let draws = &engine.device().backend.draws[before..];
+        draws.iter().map(|d| d.constants.fog).collect()
+    };
+    let clear = fogs(&mut space);
+    assert!(!clear.is_empty() && clear.iter().all(Option::is_none));
+    space.fog = Some(ModelFog {
+        color: 0xff00_0000,
+        start: 50.0,
+        end: 2000.0,
+    });
+    let fogged = fogs(&mut space);
+    assert_eq!(fogged.len(), clear.len());
+    for fog in &fogged {
+        let fog = fog.expect("the effect is fogged");
+        assert_eq!((fog.start, fog.end), (50.0, 2000.0));
+        assert_eq!(fog.table, FogMode::Linear);
+        assert_eq!(fog.vertex, FogMode::None);
+    }
+    space.fog = None;
+    assert!(fogs(&mut space).iter().all(Option::is_none));
     // Two walks in one frame compose, update and draw it a second time,
     // and the count says so.
     space.walks = 2;
@@ -1810,6 +1841,7 @@ fn the_space_effects_drive_an_engine_effect() {
         batch: &mut batch,
         walks: 1,
         reports: 0,
+        fog: None,
     };
     for _ in 0..40 {
         engine.frame_scene(

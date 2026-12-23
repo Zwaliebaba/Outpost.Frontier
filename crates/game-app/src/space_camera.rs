@@ -273,9 +273,6 @@ pub struct CameraSwitch {
     pub selected: Option<SpaceCameraMode>,
     /// The cursor change.
     pub cursor: CursorChange,
-    /// `player`, `first_person` and `third_person` close the rear and
-    /// turret views first (`CloseRearAndTurretViewsForDocking`).
-    pub close_rear_and_turret: bool,
 }
 
 /// The in-flight controller's cameras (`SpaceApp` +0x00c to +0xba4).
@@ -399,7 +396,8 @@ impl SpaceCameras {
     /// `third_person` also set it. The selected camera is installed (a
     /// switch to `script` reinstalls it even when it is active). `None`
     /// for an unknown name, which changes nothing but
-    /// [`Self::switched`].
+    /// [`Self::switched`]. The rear and turret views' close that comes
+    /// first is [`crate::space_state::SpaceApp::switch_mode`]'s.
     pub fn switch_mode(&mut self, name: &[u8]) -> Option<CameraSwitch> {
         let name = &name[..name
             .iter()
@@ -408,29 +406,26 @@ impl SpaceCameras {
             .min(0x1f)];
         self.switched = true;
         self.last_was_script = false;
-        let (selected, close) = match name {
-            b"player" => (
-                match self.player_preference {
-                    0 => Some(SpaceCameraMode::FirstPerson),
-                    1 => Some(SpaceCameraMode::ThirdPerson),
-                    _ => None,
-                },
-                true,
-            ),
+        let selected = match name {
+            b"player" => match self.player_preference {
+                0 => Some(SpaceCameraMode::FirstPerson),
+                1 => Some(SpaceCameraMode::ThirdPerson),
+                _ => None,
+            },
             b"first_person" => {
                 self.player_preference = 0;
-                (Some(SpaceCameraMode::FirstPerson), true)
+                Some(SpaceCameraMode::FirstPerson)
             }
             b"third_person" => {
                 self.player_preference = 1;
-                (Some(SpaceCameraMode::ThirdPerson), true)
+                Some(SpaceCameraMode::ThirdPerson)
             }
             _ => {
                 let mode = SpaceCameraMode::ALL
                     .into_iter()
                     .find(|m| m.name().as_bytes() == name)?;
                 self.last_was_script = mode == SpaceCameraMode::Script;
-                (Some(mode), false)
+                Some(mode)
             }
         };
         let piloting = name == b"player" || selected.is_some_and(SpaceCameraMode::is_piloting);
@@ -443,11 +438,7 @@ impl SpaceCameras {
         if let Some(mode) = selected {
             self.install(Some(mode), self.last_was_script);
         }
-        Some(CameraSwitch {
-            selected,
-            cursor,
-            close_rear_and_turret: close,
-        })
+        Some(CameraSwitch { selected, cursor })
     }
 
     /// `SpaceApp::Resize(width, height)` on a new render surface: every

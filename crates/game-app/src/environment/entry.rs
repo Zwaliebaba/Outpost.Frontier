@@ -73,6 +73,11 @@ pub struct EntryFields {
     /// The asteroid field and nebula files read since the last take, in
     /// order (`OracleOnAsteroidFieldRead`, `OracleOnNebulaRead`).
     pub read: Vec<EntryFileRead>,
+    /// The engine meshes of the fields dropped since the last take (the
+    /// merged cube meshes and the dynamic rocks'), for the caller to
+    /// destroy: a field owns its copy in the reference
+    /// (`CliAsteroidDestruct`, `CliDynamicAsteroidDestroy`).
+    pub dropped_meshes: Vec<neuron_client::engine::field_mesh::FieldMeshId>,
 }
 
 /// A file the entry read, for the oracle's `asteroidfield` and `nebula`
@@ -95,6 +100,7 @@ impl Default for EntryFields {
             preloads: Vec::new(),
             record: false,
             read: Vec::new(),
+            dropped_meshes: Vec::new(),
         }
     }
 }
@@ -198,9 +204,27 @@ impl EntryFields {
         ));
     }
 
+    /// `CliDynamicAsteroidReleaseSlots` for every manager, as its field
+    /// goes with the system (`CliAsteroidDestroyAll`): the small rocks
+    /// around the camera leave the world, where the server's unload has not
+    /// taken them. Before [`Self::clear`].
+    pub fn release_rocks(&mut self, world: &mut World) {
+        for manager in self.fields.iter_mut().flat_map(|f| &mut f.dynamic) {
+            manager.release(world);
+            manager.placed.clear();
+        }
+    }
+
     /// Drops the system's fields, clouds and planet rings
     /// (`StarSysLeave`).
     pub fn clear(&mut self) {
+        let meshes = self.fields.iter().flat_map(|f| {
+            f.cube_mesh
+                .flatten()
+                .into_iter()
+                .chain(f.dynamic.iter().filter_map(|m| m.mesh.flatten()))
+        });
+        self.dropped_meshes.extend(meshes);
         self.rings.clear();
         self.fields.clear();
         self.nebulae.clear();

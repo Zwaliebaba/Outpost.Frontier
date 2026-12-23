@@ -7,16 +7,18 @@
 //! ([`crate::destruction::Destruction::receive_damage`]). The rest of the
 //! slot is not ported (D1429). The player's ship's own part
 //! (`FClientShipGameobj::Slot198`): a cruise disruptor ends its cruise, and
-//! a hull below a fifth is warned of.
+//! a hull below a fifth is warned of. A ship's slot ends in the note the
+//! battle music starts on ([`ClientReceiver::note_damage`]).
 
 use game_sim::equip::{EquipKind, Fate, types};
 use game_sim::object::damage::DamageEntry;
-use game_sim::object::{Command, ObjHandle, World};
+use game_sim::object::{Command, ObjHandle, ObjectKind, World};
 use game_sim::protocol::records::{DamageEntry as PacketEntry, DamageList};
 use neuron_core::id::create_id;
 use neuron_core::id::sub_object::{is_arch_group_id, is_equip_id};
 
 use super::ClientReceiver;
+use crate::hud::contact_list::source::attitude_class;
 
 /// The cause of a shield battery's list (`Damage.Cause == 0x13`).
 const CAUSE_SHIELD_BATTERY: u32 = 0x13;
@@ -124,6 +126,27 @@ impl ClientReceiver {
             player.hull_warned = Some(ship);
             let line = create_id(HULL_BREACH_LINE);
             player.nn_voice_requests.push((line, false));
+        }
+    }
+
+    /// `StarSysNoteDamage(victim, damage)` (`star_sys.cpp:1197`), the end of
+    /// a ship's damage slot: the battle music is called for when the
+    /// player's ship is hit by an object hostile to it, or hits a ship
+    /// hostile to it (`GetAttitudeClass` -1).
+    pub(super) fn note_damage(&mut self, world: &World, victim: ObjHandle, inflictor: u32) {
+        let id = self.player.character_id;
+        let handle = |id| self.objects.find(id, 0).and_then(|(_, o)| o.handle);
+        let Some(player) = handle(id) else {
+            return;
+        };
+        let Some(o) = world.get(victim).filter(|o| o.kind == ObjectKind::Ship) else {
+            return;
+        };
+        let hostile = |h| attitude_class(world, h, Some(player)) == -1;
+        if (o.simple.id == id && handle(inflictor).is_some_and(hostile))
+            || (inflictor == id && hostile(victim))
+        {
+            self.player.battle_noted = true;
         }
     }
 

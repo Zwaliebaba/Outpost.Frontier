@@ -1991,7 +1991,7 @@ fn draw_puffs<B: Backend>(
 /// A field's fog as its ambient pass leaves it (`StarSysApplyObjectLighting`):
 /// linear table fog (`FOGTABLEMODE` 3, `FOGVERTEXMODE` 0, as the
 /// reference's trace has it on a device with W-fog), or none.
-fn set_table_fog(fog: Option<super::light::ModelFog>, set: &mut dyn FnMut(u32, u32)) {
+pub(super) fn set_table_fog(fog: Option<super::light::ModelFog>, set: &mut dyn FnMut(u32, u32)) {
     let Some(fog) = fog else {
         set(RS_FOGENABLE, 0);
         return;

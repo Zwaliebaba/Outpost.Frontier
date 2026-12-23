@@ -617,6 +617,60 @@ main run. The same change removed runs b, c and d (run 6 above answered their
 question), l2, ng1t (PT9, fixed) and o2 and o3 with port-o2 and port-o3 (PT2,
 closed by the owner).
 
+### Multiplayer session (P6.0, the spike of 2026-12-23)
+
+The question of work package P6.0: can the C++ client and the C++ server
+play a scripted multiplayer session on the hosted runner? **Not answered:
+the two programs run and find each other, and the server stands in the
+client's server list, but the script did not manage to select its row, so no
+client joined.** Four runs (51260176752,
+51262128874, 51264314309 and 51266739753) of a workflow on the branch
+`claude/p6-stream-a-p60-spike`, which is not merged; one client, nothing
+compared.
+
+What works on `windows-2025-vs2026`, after DISM has enabled DirectPlay:
+
+- **The server starts unattended**: `OutpostServer.exe /L<log> /C /P2302`.
+  `/C` accepts the saved configuration without its dialog when
+  `Documents\My Games\OutpostFrontier\Accts\MultiPlayer\OutpostServer.cfg`
+  exists: 369 bytes, as `CServerConfigDlg::OnOK` writes them (version 3, the
+  name, description and password as UTF-16 of 33, 129 and 17 characters,
+  new players allowed, reported to the list server, the player limit,
+  PvP). It logs "Server running, ready for log in." after 4 s and closes
+  by itself on `WM_CLOSE`.
+- **It listens on each adapter's own address, not on 127.0.0.1**: DirectPlay
+  binds UDP 2302 there and offers no choice. A client on the same machine
+  needs `+S<the machine's address>:2302`; a firewall rule keeps other
+  machines out. Where the firewall is on, both programs need an allow
+  rule.
+- **The client reaches its server page by script**: the online-play notice
+  and the LAN question answered through their prompts, the account page
+  with its generated key, then menu state 5. `+S` only adds a server to
+  that page's list; the C++ has no way past the list.
+- **The client finds the server**: the firewall's log has the server's
+  answers from port 2302 to the client's 2303, none refused, and the last
+  run's screenshots show the row "P60 | 10.1.0.14 | NO | 0 | 0/16 | 1.0 |
+  NO", in the colour of a server of the client's own version (read by the
+  conductor).
+
+What is missing is the click. `UiFastTable` takes a pressed row from the one
+under the mouse, which it finds with a ray that only a mouse move sets
+(`ui_fast_table.cpp:936-1106`, `win3d.cpp:1549-1567`, event 5). The script's
+`cursor` line writes the pointer's place and makes no such event, so
+`click ServerTable` met no row; its `press=1` says nothing, because the table
+takes every press. Moving the real mouse from outside (the last run) did not
+help either; whether such moves reach DirectInput on the runner is not
+known. The way left is a script line that selects a row of a `UiFastTable`
+as the press itself does (`SelectRow`, which tells the page as well);
+`row` does that for a `ListBox` only.
+
+**What a comparison could judge**, once a session runs: two
+processes on a real network never repeat, so whole logs cannot be equal.
+Tree dumps at rest and the client's calls can be compared without their
+times, ids and positions in flight. Until then Gate G6.2 is planned without a
+C++ comparison: its scripts assert the outcomes
+([migration-plan.md](migration-plan.md)).
+
 ### Owner check (decision O53 (5))
 
 On 2026-11-26 the owner's machine repeated run 6's seven runs (w, a, b, c, d
