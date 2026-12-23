@@ -143,9 +143,10 @@ impl World {
             return;
         }
         let playback = self.anim_duration(&path, &name).map(Playback::new);
-        // A gate's script in the mixer as well, as the docking points': an
-        // airlock's leaves are in the ship's way until it moves them.
-        let mixer = if gate && playback.is_some() && root.is_some() {
+        // The script in the mixer as well, as the docking points': an
+        // airlock's leaves are in the ship's way until it moves them, and
+        // a ship's bay doors open.
+        let mixer = if playback.is_some() && root.is_some() {
             self.anim_script(&path).and_then(|script| {
                 self.animation
                     .play_script(&self.scene, &script, root, &name, 0, 0)
@@ -155,7 +156,10 @@ impl World {
         };
         if let Some(o) = self.objects.get_mut(h) {
             match &mut o.data {
-                KindData::Ship(s) => s.bay_anim = playback,
+                KindData::Ship(s) => {
+                    s.bay_anim = playback;
+                    s.bay_mixer = mixer;
+                }
                 KindData::Solar(s) => {
                     s.gate_anim = playback;
                     s.gate_mixer = mixer;
@@ -387,8 +391,14 @@ impl World {
                 s.bay_anim.as_mut(),
             )
         };
+        let mixer = s.bay_mixer;
         if req.play {
             self.register_playback(h, AnimKind::Bay);
+            // `EvalPlayback(BayAnim, !open, -2, 1, 0, 1, 1, 0)` and
+            // `AnimDB::Add`.
+            if let Some(id) = mixer {
+                self.eval_and_add(h, id, !open, -2.0, true);
+            }
         }
         if let Some(opened) = req.changed {
             self.events.push(WorldEvent::BayDoor {

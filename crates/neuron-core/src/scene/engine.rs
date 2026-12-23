@@ -925,6 +925,13 @@ impl Engine {
         Some(self.instance(id)?.archetype)
     }
 
+    /// The compound an instance is a part of, its root part included;
+    /// `None` for an instance that is not a part.
+    #[must_use]
+    pub fn instance_compound(&self, id: InstanceId) -> Option<ArchetypeId> {
+        Some(self.instance(id)?.part?.0)
+    }
+
     /// `GetInstanceName`: the part's object name and its CRC, `None` and 0
     /// for an instance that is not a part.
     #[must_use]

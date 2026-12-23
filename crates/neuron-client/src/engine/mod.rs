@@ -1657,6 +1657,42 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `SetJointParams(part, 0, params)` on each part of the model named by
+    /// its CRC; a name the model has no part of is passed over. The parts'
+    /// world transforms follow at the model's next
+    /// [`Self::set_model_transform`].
+    pub fn set_model_part_joints(&mut self, model: ModelId, parts: &[(u32, Vec<f32>)]) {
+        let Some(Some(m)) = self.models.get(model.0) else {
+            return;
+        };
+        let root = Some(m.root);
+        let mut scene = self.scene.borrow_mut();
+        let mut cursor = scene.related_instance(root, 0, None);
+        while let Some(node) = cursor {
+            let (_, name) = scene.instance_name(Some(node));
+            if let Some((_, params)) = parts.iter().find(|(part, _)| *part == name) {
+                scene.set_joint_params(Some(node), 0, params);
+            }
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+    }
+
+    /// The world transform of the model's part of the CRC `part`; `None`
+    /// without the model or the part.
+    #[must_use]
+    pub fn model_part_transform(&self, model: ModelId, part: u32) -> Option<Transform> {
+        let root = Some(self.models.get(model.0)?.as_ref()?.root);
+        let scene = self.scene.borrow();
+        let mut cursor = scene.related_instance(root, 0, None);
+        while let Some(node) = cursor {
+            if scene.instance_name(Some(node)).1 == part {
+                return Some(scene.instance_transform(Some(node)));
+            }
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+        None
+    }
+
     /// `FindHardpoint_PS(model's root, name)`: the hardpoint on the model's
     /// root instance or the first of its descendants (depth first) that
     /// has it, in the root's space; `None` without it (or without the

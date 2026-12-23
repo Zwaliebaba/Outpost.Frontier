@@ -268,6 +268,16 @@ pub trait ObjectView {
         Vec::new()
     }
 
+    /// The moving parts of the object's own model: each part of its compound
+    /// whose joint has parameters, by the part's name CRC, with them as the
+    /// world's animations left them (`GetJointParams(i, 0)`): the doors of a
+    /// dock or a cargo bay, a station's turning section, the lifeboat's pod
+    /// (PT150). The mounted items on the tree have their own
+    /// ([`Self::instance_joint_params`]).
+    fn moving_parts(&self, _object: &ClientObject) -> Vec<(u32, Vec<f32>)> {
+        Vec::new()
+    }
+
     /// The joint parameters of the instances below `instance` in the
     /// tree's depth-first order (`GetJointParams(i, 0)`, empty for a fixed
     /// joint): a turret's aim as the world's animation update left it.
@@ -434,6 +444,39 @@ impl ObjectView for World {
                 })
             })
             .collect()
+    }
+
+    fn moving_parts(&self, object: &ClientObject) -> Vec<(u32, Vec<f32>)> {
+        let Some(root) = object
+            .handle
+            .and_then(|h| self.get(h))
+            .and_then(|o| o.engine.instance)
+        else {
+            return Vec::new();
+        };
+        let scene = self.scene();
+        let Some(compound) = scene.instance_compound(root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(parent) = stack.pop() {
+            let mut cursor = None;
+            while let Some(child) = scene.related_instance(Some(parent), 1, cursor) {
+                cursor = Some(child);
+                // A mounted item's instance is no part or its own compound's.
+                if scene.instance_compound(child) != Some(compound) {
+                    continue;
+                }
+                let (_, part) = scene.instance_name(Some(child));
+                let params = scene.joint_params(Some(child), 0).unwrap_or_default();
+                if !params.is_empty() {
+                    out.push((part, params));
+                }
+                stack.push(child);
+            }
+        }
+        out
     }
 
     fn instance_joint_params(&self, instance: InstanceId) -> Vec<Vec<f32>> {

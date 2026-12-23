@@ -163,6 +163,10 @@ pub trait SceneModels {
     /// joint parameters of the instances below the model's root, in the
     /// tree's depth-first order. Nothing by default.
     fn set_model_joint_params(&mut self, _model: usize, _params: &[Vec<f32>]) {}
+    /// [`neuron_client::engine::Engine::set_model_part_joints`]: the joint
+    /// parameters of the model's parts, by their name CRCs. Nothing by
+    /// default.
+    fn set_model_part_joints(&mut self, _model: usize, _parts: &[(u32, Vec<f32>)]) {}
     /// `LoadSolarStarArchIni`: the star sphere's shapes from `path`.
     fn load_star_shapes(&mut self, _path: &[u8]) -> bool {
         false
@@ -306,6 +310,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             self,
             neuron_client::engine::ModelId::from_index(model),
             lighting,
+        );
+    }
+    fn set_model_part_joints(&mut self, model: usize, parts: &[(u32, Vec<f32>)]) {
+        neuron_client::engine::Engine::set_model_part_joints(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            parts,
         );
     }
     fn set_model_joint_params(&mut self, model: usize, params: &[Vec<f32>]) {
@@ -455,6 +466,8 @@ struct ObjectModel {
     /// How many of its parts that went in place are out of the model
     /// ([`ObjectView::vanished_parts`]).
     vanished: usize,
+    /// It has parts that move on joints ([`ObjectView::moving_parts`]).
+    moving: bool,
 }
 
 /// A ship's pilot (`FClientShipGameobj::AttachPilotMesh`): the model of
@@ -1194,6 +1207,7 @@ impl SpaceScene {
                         equipment: Vec::new(),
                         pilot: None,
                         vanished: 0,
+                        moving: !frame.view.moving_parts(object).is_empty(),
                     },
                 );
             }
@@ -1254,6 +1268,7 @@ impl SpaceScene {
                     equipment: Vec::new(),
                     pilot,
                     vanished: 0,
+                    moving: !frame.view.moving_parts(object).is_empty(),
                 }
             });
             let ival = entry.cloaked;
@@ -1514,6 +1529,11 @@ impl SpaceScene {
                     }
                 });
                 models.set_model_pass(model, pass);
+                // The reference draws the world's own instances, so a part
+                // stands where the animations moved its joint (PT150).
+                if entry.moving {
+                    models.set_model_part_joints(model, &frame.view.moving_parts(object));
+                }
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `EquippedObjSubmitDraw`: cloaked above 0, `1 - cloak` as the
                 // root's instance value (the Veilborn skin and the cloak
