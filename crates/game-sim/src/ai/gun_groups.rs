@@ -754,17 +754,23 @@ impl GunGroups {
         let self_may_engage = own.type_flags & 0xa0 == 0;
         let mut any_hostile = false;
         let guns = self.guns.clone();
+        // The list and what the attack order lets through are the same for
+        // every turret: a turret's target changes nothing of another object.
+        let mut candidates: Option<Vec<_>> = None;
         for slot in guns.iter().filter(|s| s.auto_turret) {
             let mut best_sq = f32::MAX;
             let mut best: Option<u32> = None;
-            for (h, v) in list.views(&mut *world, ship) {
-                if !matches_attack_order(p, v.type_flags) {
-                    continue;
-                }
-                let Some((barrel, _)) = world.equipment(ship, slot.id).and_then(|i| i.barrel)
-                else {
-                    continue;
-                };
+            let candidates = candidates.get_or_insert_with(|| {
+                let mut views = list.views(&mut *world, ship);
+                views.retain(|(_, v)| matches_attack_order(p, v.type_flags));
+                views
+            });
+            // A gun without a barrel sees nothing.
+            let barrel = world.equipment(ship, slot.id).and_then(|i| i.barrel);
+            let seen = barrel
+                .iter()
+                .flat_map(|(at, _)| candidates.iter().map(move |c| (at, c)));
+            for (barrel, &(h, ref v)) in seen {
                 let dx = e(v.position.x) - e(barrel.x);
                 let dy = e(v.position.y) - e(barrel.y);
                 let dz = e(v.position.z) - e(barrel.z);
