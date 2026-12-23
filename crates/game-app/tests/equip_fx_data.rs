@@ -38,11 +38,13 @@ fn outdir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
 }
 
-/// A particle system that makes every effect and keeps the intensities.
+/// A particle system that makes every effect and keeps the intensities and
+/// the effects told to stop emitting.
 #[derive(Default)]
 struct Particles {
     made: usize,
     intensities: Vec<f32>,
+    stopped: Vec<FxHandle>,
 }
 
 impl ParticleHost for Particles {
@@ -52,7 +54,11 @@ impl ParticleHost for Particles {
     }
     fn cleanup(&mut self, _: FxHandle) {}
     fn release_vis(&mut self, _: &ParticleVis) {}
-    fn dispatch(&mut self, _: FxHandle, _: u32) {}
+    fn dispatch(&mut self, fx: FxHandle, message: u32) {
+        if message == 1 {
+            self.stopped.push(fx);
+        }
+    }
     fn finished(&mut self, _: FxHandle, _: u32) -> bool {
         false
     }
@@ -337,29 +343,33 @@ fn the_thrusters_exhaust_follows_its_activation() {
         effects: true,
         particles: true,
     };
-    let mut run =
-        |world: &World, effects: &mut SpaceEffects, fx: &mut Hosts<Particles, RecordingSounds>| {
-            let mut cx = EquipFxCx {
-                world,
-                objects: &objects,
-                effects,
-                db: &db,
-                cli: &cli,
-                options,
-                fx,
-                dt: 1.0 / 30.0,
-                player_id: 0,
-                voices: &mut Vec::new(),
-                audio: 0,
-            };
-            equip.sync(&mut cx);
-            equip.update(&mut cx);
-            equip.wrappers.iter().find_map(|(&(_, item), w)| match w {
-                EquipFxWrapper::Thruster { companion, .. } => Some((item, *companion)),
-                _ => None,
-            })
+    let mut voices = Vec::new();
+    let mut run = |world: &World,
+                   effects: &mut SpaceEffects,
+                   fx: &mut Hosts<Particles, RecordingSounds>,
+                   voices: &mut Vec<(u32, bool)>| {
+        let mut cx = EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx,
+            dt: 1.0 / 30.0,
+            player_id: id,
+            voices,
+            audio: 0,
         };
-    let (item, companion) = run(&world, &mut effects, &mut fx).expect("the thruster's wrapper");
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+        equip.wrappers.iter().find_map(|(&(_, item), w)| match w {
+            EquipFxWrapper::Thruster { companion, .. } => Some((item, *companion)),
+            _ => None,
+        })
+    };
+    let (item, companion) =
+        run(&world, &mut effects, &mut fx, &mut voices).expect("the thruster's wrapper");
     let particle = companion
         .and_then(|c| c.particle)
         .expect("the exhaust started on hpthrust");
@@ -380,16 +390,119 @@ fn the_thrusters_exhaust_follows_its_activation() {
         .and_then(|eq| eq.equipment.by_id(item))
         .is_some_and(|e| e.active);
     set_active(&mut world, !was);
-    run(&world, &mut effects, &mut fx);
+    run(&world, &mut effects, &mut fx, &mut voices);
     let expect = if was { 0.0 } else { 1.0 };
     assert_eq!(fx.particles.intensities.last(), Some(&expect));
     set_active(&mut world, was);
-    run(&world, &mut effects, &mut fx);
+    run(&world, &mut effects, &mut fx, &mut voices);
     assert_eq!(fx.particles.intensities.last(), Some(&(1.0 - expect)));
     // No edge, no call.
     let calls = fx.particles.intensities.len();
-    run(&world, &mut effects, &mut fx);
+    run(&world, &mut effects, &mut fx, &mut voices);
     assert_eq!(fx.particles.intensities.len(), calls);
+    assert!(voices.is_empty());
+    // `EquipDestroying`: the exhaust leaves the host, and the live player
+    // hears of it, once.
+    assert!(fx.particles.stopped.is_empty());
+    if let Some(e) = world
+        .get_mut(fighter)
+        .and_then(|o| o.equipped.as_deref_mut())
+        .and_then(|eq| eq.equipment.by_id_mut(item))
+    {
+        e.destroy();
+    }
+    for _ in 0..2 {
+        let left = run(&world, &mut effects, &mut fx, &mut voices);
+        assert_eq!(left, Some((item, None)), "no exhaust");
+        assert_eq!(voices, [(create_id(b"thruster_destroyed"), false)]);
+        assert_eq!(fx.particles.stopped, [FxHandle(7)], "the exhaust is out");
+    }
+}
+
+/// D1417: the player's thruster that runs dry switches itself off
+/// (`Event_0xF`, `FClientShipGameobj::slot_54(false)`) and stays off while
+/// the power comes back, until the player asks for it again.
+#[test]
+fn a_starved_thruster_stays_off_until_it_is_asked_for() {
+    use game_app::player_behavior::PlayerShip;
+    use game_app::space_frame::{LocalPlayer, simulate};
+    use game_sim::equip::types;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was flown");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let he01 = create_id(b"he01");
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(he01);
+    let mut spawn = ShipSpawn::new(
+        create_id(b"ge_fighter"),
+        create_id(b"msn_playerloadout"),
+        Vector::new(0.0, 0.0, 0.0),
+        Matrix::IDENTITY,
+    );
+    spawn.owner_player = 1;
+    let fighter = world.spawn_ship(he01, &spawn).expect("the ship");
+    let id = world.get(fighter).expect("ship").simple.id;
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"ge_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let player = LocalPlayer {
+        connection: 1,
+        ship: id,
+        ..LocalPlayer::default()
+    };
+    // The thruster's flag and the ship's thrust power after a frame.
+    let frame = |world: &mut World| {
+        let dt = 1.0 / 30.0;
+        let _ = simulate(world, &objects, he01, player, dt, &mut Default::default());
+        let o = world.get(fighter).expect("the ship");
+        let on = o
+            .as_equipped()
+            .and_then(|eq| eq.equipment.first(types::THRUSTER))
+            .expect("a thruster")
+            .is_active();
+        (on, o.as_ship().expect("a ship").flight.thrust_power)
+    };
+    let (on, full) = frame(&mut world);
+    assert!(!on);
+    for burn in 0..2 {
+        PlayerShip {
+            world: &mut world,
+            ship: Some(fighter),
+        }
+        .afterburner(true);
+        let mut left = full;
+        let dry = (0..3000).find(|_| {
+            let (on, power) = frame(&mut world);
+            left = power;
+            !on
+        });
+        assert!(dry.is_some_and(|n| n > 0), "burn {burn}: {dry:?}, {left}");
+        // The power comes back; the thruster does not take it.
+        for _ in 0..60 {
+            let (on, power) = frame(&mut world);
+            assert!(!on, "burn {burn}");
+            assert!(power > left, "{power} after {left}");
+            left = power;
+        }
+    }
 }
 
 /// D1437/D1438: the cloak's wrapper (`FCliCloakEquipFx`). The Veilborn
@@ -1061,8 +1174,10 @@ fn a_handed_over_ships_effects_follow_it() {
 /// `offline_end_time` moving on, D1417) voices `nnv_shield_failed` for the
 /// live player and plays the collapse sound at the shield's world
 /// position (`CliShieldPlayAt`, a positioned key that draws the random
-/// pitch); coming back online plays the rebuilt sound there. A frame
-/// without a change plays nothing.
+/// pitch); coming back online plays the rebuilt sound there and voices
+/// `shield_restored`. Switched off and on, as the cargo bay's doors do, it
+/// voices `shield_deactivated` and `shield_activated`. Its generator's end
+/// voices `shield_destroyed`. A frame without a change plays nothing.
 #[test]
 fn a_shield_going_offline_plays_its_collapse_sound() {
     use game_app::cli_arch::EqCompanion;
@@ -1162,8 +1277,8 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
                 equip.sync(&mut cx);
                 equip.update(&mut cx);
             }
-            Hear::Delivery => equip.hear_shields(Some(fighter), &mut cx),
-            Hear::Pump => equip.hear_shields(None, &mut cx),
+            Hear::Delivery => equip.hear_damage(Some(fighter), &mut cx),
+            Hear::Pump => equip.hear_damage(None, &mut cx),
         }
     };
     run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
@@ -1240,6 +1355,29 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
             "{played:?}"
         );
     }
+    assert_eq!(voices[1..], [(create_id(b"shield_restored"), false)]);
+
+    // The cargo bay opens and closes.
+    voices.clear();
+    world.step(create_id(b"he01"), 1.0 / 30.0);
+    // The clock past the first collapse's rebuild time.
+    shield_of(&mut world, fighter, shield).offline_end_time = 0.0;
+    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
+    for (open, line) in [
+        (true, b"shield_deactivated".as_slice()),
+        (false, b"shield_activated".as_slice()),
+    ] {
+        if open {
+            world.open_bay(fighter);
+        } else {
+            world.close_bay(fighter);
+        }
+        run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
+        assert_eq!(voices, [(create_id(line), false)], "open {open}");
+        voices.clear();
+        run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
+        assert!(voices.is_empty(), "once");
+    }
 
     // The generator destroyed by a damage list (o1d f4019): the shield
     // goes offline with it, heard inside the delivery and once. The
@@ -1257,10 +1395,6 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         .expect("the generator item");
     let mut list = game_sim::object::damage::DamageList::default();
     list.add_damage_entry(generator_item, 0.0, game_sim::equip::Fate::Destroyed);
-    world.step(create_id(b"he01"), 1.0 / 30.0);
-    // The clock past the first collapse's rebuild time.
-    shield_of(&mut world, fighter, shield).offline_end_time = 0.0;
-    run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     let (before, made) = (plays(&fx).len(), effects.live());
     let _ = world.client_destroy_equipment(fighter, &list);
     run(&world, Hear::Delivery, &mut effects, &mut fx, &mut voices);
@@ -1271,13 +1405,21 @@ fn a_shield_going_offline_plays_its_collapse_sound() {
         "{played:?}"
     );
     assert_eq!(effects.live(), made, "no particle without a generator");
-    assert_eq!(voices.len(), 2, "the player's shield failed again");
+    // `CEShieldGenerator::Destroy`: out of its shield first, then its end.
+    assert_eq!(
+        voices,
+        [
+            (create_id(b"nnv_shield_failed"), false),
+            (create_id(b"shield_destroyed"), false)
+        ]
+    );
     run(&world, Hear::Frame, &mut effects, &mut fx, &mut voices);
     assert_eq!(
         plays(&fx).len(),
         before + 1,
         "the frame does not hear it again"
     );
+    assert_eq!(voices.len(), 2, "once");
 }
 
 /// PT42's open item: the ships' companions name their `pilot_mesh`

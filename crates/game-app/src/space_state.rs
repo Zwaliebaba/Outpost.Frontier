@@ -17,7 +17,7 @@ use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
-use crate::login::wait_for_server_response_refreshing;
+use crate::login::wait_in_entry;
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
@@ -45,7 +45,9 @@ pub enum SpaceEntry {
 /// `refresh` is `RefreshLoadingProgress` at the time it is given: called
 /// where `InitSpaceState` and `LoadSpaceSceneSlice` call it, and after
 /// each of the waits' server ticks (the server's `Update` refreshes the
-/// loading screen itself, D1305).
+/// loading screen itself, D1305). On a remote server `look` is asked in
+/// the waits whether to go on ([`crate::login::wait_in_entry`]).
+#[allow(clippy::too_many_arguments)]
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
@@ -53,6 +55,7 @@ pub fn enter_space<T, S>(
     fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
     refresh: &mut dyn FnMut(f64),
+    look: &mut dyn FnMut(f64) -> bool,
 ) -> SpaceEntry
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -66,12 +69,13 @@ where
     )));
     link.receiver.player.create_ship_answered = false;
     link.receiver.player.create_ship_result = 0;
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session.as_deref_mut(),
         |r| r.player.create_ship_answered,
         now,
         refresh,
+        look,
     );
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
@@ -126,12 +130,13 @@ where
     });
     refresh(now());
 
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session,
         |r| r.player.launch_acknowledged,
         now,
         refresh,
+        look,
     );
     // The launch's beam (`SendServerLaunch`, delivered in the wait) is the
     // caller's to apply ([`apply_launch_placement`]): the C++ installs and
@@ -1074,6 +1079,49 @@ pub fn draw_clouds(
     }
     let fog = nebula_fog(n);
     app.effects.cloud_fans = (fans, Some(fog));
+}
+
+/// The tractor beams' lines for the frame's draw
+/// ([`crate::tractor_beam::beam`]), with their draws from the shared
+/// `rand`, which the reference makes in the effects' walk after the rest of
+/// the scene. A beam whose reach (its tractor's `max_length`) is out of the
+/// camera's view is not drawn; its type exists off screen, so it goes on.
+pub fn draw_tractor_beams(app: &mut SpaceApp, world: &World, rand: &mut neuron_core::rng::CrtRand) {
+    app.effects.tractor_beams.clear();
+    let data = app.weapon_data.clone();
+    let Some(camera) = app.cameras.active_camera_mut() else {
+        return;
+    };
+    let camera = &mut camera.camera;
+    let view = camera.view_transform();
+    let eye = camera.world_pos.to_words();
+    for (h, id) in app.equip_fx.beams() {
+        let Some(tractor) = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| eq.equipment.by_id(id))
+        else {
+            continue;
+        };
+        let game_sim::equip::EquipKind::Tractor(state) = &tractor.kind else {
+            continue;
+        };
+        let Some(source) = world.tractor_source_pos(h, id) else {
+            continue;
+        };
+        let centre = neuron_core::math::transform_xform(&view, source).to_words();
+        if camera.classify_sphere(centre, state.max_length) < 3 {
+            continue;
+        }
+        let color = match data.cli.equipment(tractor.arch_id) {
+            Some(crate::cli_arch::EqCompanion::Tractor { color, .. }) => *color,
+            _ => continue,
+        };
+        let color = crate::tractor_beam::beam_color(color);
+        app.effects
+            .tractor_beams
+            .extend(crate::tractor_beam::beam(world, h, id, color, eye, rand));
+    }
 }
 
 /// Each `puff_shape` of the clouds as the shared shape database finds it
@@ -3078,13 +3126,18 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
+        let (requests, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             local,
             dt,
         );
+        let mut reports = requests.messages;
+        link.receiver
+            .player
+            .nn_voice_requests
+            .extend(requests.voices);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -3936,7 +3989,7 @@ pub fn server_pumped<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
-    app.equip_fx.hear_shields(None, &mut cx);
+    app.equip_fx.hear_damage(None, &mut cx);
     hear_doors(app, link, world, weapons);
 }
 
@@ -3997,7 +4050,7 @@ fn delivered_destruction<T>(
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
                 d.receive_damage(*key, list, cx, &mut |h, cx| {
-                    equip_fx.hear_shields(
+                    equip_fx.hear_damage(
                         Some(h),
                         &mut crate::equip_fx::EquipFxCx {
                             world: &*cx.world,

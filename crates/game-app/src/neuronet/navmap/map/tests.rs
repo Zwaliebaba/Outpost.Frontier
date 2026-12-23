@@ -398,6 +398,52 @@ fn the_maps_camera_is_fitted_to_the_frame_on_the_screen() {
     );
 }
 
+/// `DrawGroupMarkers`: a member where the player is has the green marker at
+/// the player's place, of the player's marker's size, in the zones' plane.
+#[test]
+fn a_group_member_is_drawn_at_its_place() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState::default();
+    let input = input();
+    state.build_system_items(&mut ui, &input, false);
+    let place = PlayerPlace {
+        last_position: Vector::new(4000.0, 0.0, -9000.0),
+        last_orientation: Matrix::IDENTITY,
+        ..PlayerPlace::default()
+    };
+    state.add_player_marker(&mut ui, &input, &place, 1, SYSTEM);
+    state.zoom_scale = 3.0;
+    state.place_items(&mut ui, &|_| 0, false);
+    let mut host = Host::default();
+    state.draw_group(&mut ui, &mut host, false);
+    assert!(host.meshes.is_empty(), "nobody in this system");
+    state.group = vec![crate::neuronet::navmap::GroupMember {
+        position: [4000.0, 0.0, -9000.0],
+        ..Default::default()
+    }];
+    state.draw_group(&mut ui, &mut host, false);
+    let path = loads.borrow().last().unwrap().0.clone();
+    assert!(path.ends_with(b"NAV_playership.3db"), "{path:?}");
+    let [(_, pass, marker)] = &host.meshes[..] else {
+        panic!("one marker: {}", host.meshes.len());
+    };
+    assert_eq!(*pass, MeshPass::Render { flags: ITEM_FLAGS });
+    let player = &state.items[state.player_item.unwrap()];
+    let player = player.mesh.as_deref().unwrap().transform();
+    let drawn = state.group_marker.as_deref().unwrap().transform();
+    let (p, m) = (player.translation, *marker);
+    assert_eq!(m, drawn.translation);
+    assert!((p.x - m.x).abs() < 1e-6 && (p.y - m.y).abs() < 1e-6);
+    assert!((m.z + 0.55).abs() < 1e-6);
+    // The player's marker is turned by its heading.
+    let [x, y] = [0, 1].map(|i| f64::from(player.rotation.m[i][0]));
+    let ratio = f64::from(drawn.rotation.m[0][0]) / x.hypot(y);
+    assert!((ratio - 1.0).abs() < 1e-5, "{ratio}");
+    let mesh = state.group_marker.as_deref().unwrap();
+    let green = mesh.user_floats().unwrap().get();
+    assert!((green[1] - 191.0 / 255.0).abs() < 1e-6, "{green:?}");
+}
+
 /// `Draw`'s map block: under the map's camera, the system view's zoomed
 /// map, then the shown items large enough to draw; once drawn, the blink
 /// hides the player's marker, a numbered marker draws its digit at its

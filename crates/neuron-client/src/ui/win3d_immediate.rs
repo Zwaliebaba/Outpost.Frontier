@@ -40,7 +40,7 @@ pub use super::immediate::{capability, primitive};
 
 pub mod fuzzy;
 
-pub use fuzzy::{FuzzyLine, random_vector};
+pub use fuzzy::{FuzzyLine, FuzzyQuad, random_vector};
 
 /// The accumulator's vertex format: `XYZ | DIFFUSE | TEX1`.
 pub const FVF: u32 = 0x142;

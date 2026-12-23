@@ -553,9 +553,31 @@ fn space_without_a_controller_leaves_at_once() {
         let mut space = SpaceEnvironment::default();
         assert_eq!(space.update(cx, 0.1), 6);
         assert!(cx.core.link.is_some());
-        assert!(!space.init(cx, 0));
+        // The state is entered all the same, for the frame that leaves it.
+        assert!(space.init(cx, 0));
         assert!(space.app.is_none());
         assert!(cx.core.quit_requested);
+    });
+}
+
+/// `USER_EXIT_GAME`, which the pause menu's and the save window's "yes" post,
+/// leads to the main menu in the game itself, which runs without a script.
+#[test]
+fn the_exit_command_leads_to_the_menu_without_a_script() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "quit\n", &calls, &mut start, |states, cx| {
+        cx.core.oracle = None;
+        let mut frame = FrameState::default();
+        let starts = || calls.borrow().iter().filter(|c| *c == "start").count();
+        tick_client_frame(&mut frame, states, cx, 0.02);
+        assert_eq!(starts(), 1, "the menu's server");
+        cx.interface.post_command(crate::hud_events::USER_EXIT_GAME);
+        tick_client_frame(&mut frame, states, cx, 0.02);
+        assert_eq!(starts(), 2, "the menu entered again");
+        tick_client_frame(&mut frame, states, cx, 0.02);
+        assert_eq!(starts(), 2, "once");
+        assert!(!cx.core.quit_posted);
     });
 }
 
@@ -573,8 +595,9 @@ fn the_space_entry_makes_the_neuronet_bar_before_the_servers_part() {
     run_with(ui, "quit\n", &calls, &mut start, |_, cx| {
         let mut space = SpaceEnvironment::default();
         assert!(!cx.core.loading_screen.started);
-        // No answer to the ship request: the entry fails after the bar.
-        assert!(!space.init(cx, 0));
+        // No answer to the ship request: the entry ends after the bar, with
+        // the state entered (`space_state.cpp:910`).
+        assert!(space.init(cx, 0));
         // `InitSpaceState`'s `LoadingScreenStart`: started, its frame
         // drawn (none presented without an engine).
         assert!(cx.core.loading_screen.started);

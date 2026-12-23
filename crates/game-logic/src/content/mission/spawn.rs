@@ -55,6 +55,7 @@ use crate::content::directives::{self, DirectiveList};
 use crate::content::guides::GuideDesc;
 use crate::content::npc_names::{self, NpcNameParams};
 use crate::content::npc_ships::{self, NpcShipParams};
+use crate::content::random_encounters::EncounterSpawn;
 use crate::content::ships::ShipKey;
 use crate::content::tables::voices::find_voice_properties;
 use crate::content::{dock_queues, formations, systems};
@@ -924,6 +925,10 @@ fn attach_rand_enc_npc(cx: &mut Cx<'_>, id: ControllerId, key: NpcShipKey) {
     if let Some(n) = cx.logic.content.state.npc_ships.get_mut(&key) {
         n.life_time = 24.0;
     }
+    // Its own ships being made, the encounter's parameters are out of the
+    // record.
+    let spawning = cx.logic.content.state.encounter_spawn.clone();
+    let spawning = spawning.filter(|p| p.controller == id.0);
     let Some(o) = object_mut(cx, id) else { return };
     let enc = &mut o.rand_encs[at];
     let arm_id = if let Some(arm) = enc
@@ -950,23 +955,13 @@ fn attach_rand_enc_npc(cx: &mut Cx<'_>, id: ControllerId, key: NpcShipKey) {
         arm_id
     };
     enc.npc_count += 1;
-    let (count, spawned, dock_target, encounter) = (
-        enc.npc_count,
-        enc.params.as_ref().map_or(0, |p| p.ships_spawned),
-        enc.params.as_ref().map_or(0, |p| p.dock_target),
-        enc.nickname_id,
-    );
+    let (count, encounter) = (enc.npc_count, enc.nickname_id);
     let arm_ids: Vec<u32> = enc.arms.iter().map(|a| a.id).collect();
-    let weights: Vec<(Option<u32>, f32)> = enc
-        .params
-        .as_ref()
-        .map(|p| {
-            p.formations
-                .iter()
-                .map(|f| (f.formation, f.weight))
-                .collect()
-        })
-        .unwrap_or_default();
+    let params = enc.params.as_ref().map(EncounterSpawn::of).or(spawning);
+    let (spawned, dock_target, weights) = params.map_or_else(
+        || (0, 0, Vec::new()),
+        |p| (p.ships_spawned, p.dock_target, p.formations),
+    );
     if let Some(n) = cx.logic.content.state.npc_ships.get_mut(&key) {
         n.field_0x17c.push(arm_id);
     }
