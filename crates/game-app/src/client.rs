@@ -290,11 +290,11 @@ impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_
         ))
     }
     #[cfg(windows)]
-    fn post_key(&mut self, vk: u32) -> bool {
-        neuron_client::platform::window::post_key(vk)
+    fn post_key(&mut self, vk: u32, half: crate::oracle::KeyHalf) -> bool {
+        neuron_client::platform::window::post_key(vk, half)
     }
     #[cfg(not(windows))]
-    fn post_key(&mut self, _: u32) -> bool {
+    fn post_key(&mut self, _: u32, _: crate::oracle::KeyHalf) -> bool {
         false
     }
     #[cfg(windows)]
@@ -683,7 +683,7 @@ pub struct ClientCore<'a, C: Clock> {
     /// once, at the first space entry with a server's data.
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
-    pub oracle_fire: Option<u32>,
+    pub oracle_fire: Option<crate::weapons_fx::FireAim>,
     /// The oracle's `rock` command (PT94), served before the fire.
     pub oracle_rock: Option<u32>,
     /// The HUD's fire commands (`hud::apply_commands`), for the space
@@ -3347,6 +3347,7 @@ impl RequestParts<'_> {
                 }
                 self.services.borrow_mut().skip_local_server_tick =
                     self.clock.skip_local_server_tick(!self.multiplayer);
+                self.services.borrow_mut().server_tick_paused = self.clock.server_tick_paused();
                 *self.cursor_drawn = ui.cursor_drawn;
             }
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
@@ -3564,6 +3565,7 @@ impl RequestParts<'_> {
             }
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
+            self.services.borrow_mut().server_tick_paused = self.clock.server_tick_paused();
         }
     }
 
@@ -4408,6 +4410,25 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                         &link.receiver.objects,
                     ));
                 }
+                if run.script.watching_players() {
+                    let wall = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+                    let list = self.interface.ui().and_then(|ui| {
+                        let id = ui.find_by_name(crate::hud::contact_list::NAME)?;
+                        ui.widget::<crate::hud::contact_list::HudContactList>(id)
+                    });
+                    let name = |id: u32| {
+                        let label = list.as_ref()?.labels.get(&id)?;
+                        label.text.text().map(String::from_utf16_lossy)
+                    };
+                    run.script.set_players_view(crate::oracle::ai::players_view(
+                        session.world_ref(),
+                        &link.receiver.objects,
+                        wall,
+                        name,
+                    ));
+                }
                 let watched = run.script.watched_ships();
                 run.script.set_ship_views(crate::oracle::ai::ship_views(
                     session.world_ref(),
@@ -4458,8 +4479,14 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .as_ref()
             .map(|link| link.receiver.player.character_id)
             .filter(|&id| id != 0);
+        let player_flies = core.link.as_ref().zip(player_ship).is_some_and(|(l, id)| {
+            let ship = l.receiver.objects.find(id, 1);
+            ship.is_some_and(|(_, o)| o.handle.is_some())
+        });
         let out = run.out.clone();
         let oracle_frame = core.frame;
+        let frame_seconds = core.clock.last_step();
+        let mut realtime = false;
         // The IClient log's frame is the new one from here on
         // (`OracleFrameNumber`, which the tick advances first): the calls the
         // script's lines make carry it. A resumed tick keeps its frame.
@@ -4523,6 +4550,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                player_flies,
+                frame_seconds,
+                realtime: &mut realtime,
             };
             if resume {
                 run.script.resume_after_modal(&mut host);
@@ -4530,6 +4560,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 run.script.frame_tick(&mut host);
             }
         });
+        if realtime {
+            core.clock.set_oracle_realtime();
+        }
         // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the
         // server, after the script and before the local server's tick, as
         // `OracleFrameTick` ends; -2 without a server (no Content.dll).
@@ -4539,6 +4572,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .as_deref_mut()
                 .map_or(-2, |s| s.oracle_destroy_label(&label));
             run.script.note_destroy(&label, count);
+        }
+        // `srand` (D1425), before anything of the frame draws.
+        if let (Some(seed), Some(link)) = (run.script.take_seed(), core.link.as_mut()) {
+            link.receiver.objects.rand.seed(seed);
         }
         let frame = run.script.frame();
         // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
@@ -7162,7 +7199,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let line = space_state::oracle_rock(link, session, &core.entry_fields, distance, at);
             run.effects.extend(line);
         }
-        if let Some(distance) = core.oracle_fire.take()
+        if let Some(aim) = core.oracle_fire.take()
             && let Some(session) = core.session.as_deref_mut()
         {
             let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
@@ -7174,7 +7211,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     link,
                     session,
                     space_state::WeaponsFrame { options, fx },
-                    distance,
+                    aim,
                     at,
                 ));
             });

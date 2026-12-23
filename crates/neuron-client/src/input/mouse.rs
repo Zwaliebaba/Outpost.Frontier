@@ -80,6 +80,21 @@ impl MouseEvent {
     }
 }
 
+/// What a frame's read of the mouse found, for a look that may take the
+/// motion ([`crate::engine::InterfaceLook`]): the cursor's motion, the
+/// cursor before it, and the buttons down after it (bit n for button n).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseRead {
+    pub dx: i32,
+    pub dy: i32,
+    pub start: (i32, i32),
+    pub buttons: u32,
+}
+
+/// A look at a frame's read: the cursor to put back when the look took the
+/// motion, which is then no move.
+pub type MouseTaker<'a> = &'a mut dyn FnMut(&MouseRead) -> Option<(i32, i32)>;
+
 /// One Raw Input mouse report, decoded by [`crate::input::raw`]: relative
 /// motion in device counts, the wheel in `WHEEL_DELTA` units (positive away
 /// from the user), the `RI_MOUSE_*` button transition flags, and the
@@ -590,6 +605,18 @@ impl Mouse {
     /// The C++ does nothing at all here until the cursors are loaded
     /// (`MouseInitCursors`); the caller keeps that gate.
     pub fn frame_update(&mut self, platform: &mut dyn MousePlatform, frame_ms: u32) {
+        self.frame_update_with(platform, frame_ms, &mut |_| None);
+    }
+
+    /// [`Mouse::frame_update`] with a look that may take the motion after
+    /// the read (walk mode's `BaseWalkMouseFrame`): then the cursor is
+    /// where the look puts it, and nothing moved.
+    pub fn frame_update_with(
+        &mut self,
+        platform: &mut dyn MousePlatform,
+        frame_ms: u32,
+        take: MouseTaker<'_>,
+    ) {
         let ready = self.active && self.take_exclusive(platform) && self.acquire(platform);
         if trace_enabled() {
             self.trace_frame_gate(platform);
@@ -625,7 +652,16 @@ impl Mouse {
         let dx = self.x.wrapping_sub(start_x);
         let dy = self.y.wrapping_sub(start_y);
         let mut wheel = self.z.wrapping_sub(start_z);
-        if dx == 0 && dy == 0 {
+        let taken = take(&MouseRead {
+            dx,
+            dy,
+            start: (start_x, start_y),
+            buttons: self.buttons,
+        });
+        if let Some((x, y)) = taken {
+            self.set_cursor(x, y);
+        }
+        if taken.is_some() || (dx == 0 && dy == 0) {
             self.moved = false;
         } else {
             self.moved = true;
@@ -990,6 +1026,33 @@ mod tests {
         mouse.set_cursor(10, 20);
         mouse.on_focus_gained(&mut p);
         assert_eq!(mouse.cursor(), (10, 20, 0));
+    }
+
+    /// A look that takes the frame's motion (`BaseWalkMouseFrame`): it sees
+    /// the motion, the cursor before it and the buttons; the cursor is
+    /// where it puts it and no move is queued. The next frame's motion is
+    /// the mouse's again.
+    #[test]
+    fn a_look_takes_the_frames_motion() {
+        const RIGHT_DOWN: u16 = 0x0004;
+        let mut p = focused();
+        let mut mouse = acquired(windowed(800, 600), &mut p);
+        let (x, y, _) = mouse.cursor();
+        mouse.feed(&input(30, -20, 0, RIGHT_DOWN, 40));
+        let mut seen = None;
+        mouse.frame_update_with(&mut p, 33, &mut |read| {
+            seen = Some(*read);
+            Some(read.start)
+        });
+        let read = seen.expect("asked");
+        assert_eq!((read.start, read.buttons), ((x, y), 2));
+        assert!(read.dx > 0 && read.dy < 0, "{read:?}");
+        assert_eq!(mouse.cursor(), (x, y, 0));
+        assert!(!mouse.moved());
+        assert!(!mouse.drain_events().contains(&MouseEvent::Moved));
+        mouse.feed(&input(30, -20, 0, 0, 80));
+        mouse.frame_update(&mut p, 66);
+        assert!(mouse.moved() && mouse.cursor() != (x, y, 0));
     }
 
     /// The oracle runs' start (design/reference-build.md section 8): the

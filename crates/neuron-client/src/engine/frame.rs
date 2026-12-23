@@ -69,13 +69,14 @@ use std::rc::Rc;
 
 use neuron_core::diag::tick_profile::{self, ClientTickSection};
 
-use crate::input::mouse::MousePlatform;
+use crate::input::mouse::{MousePlatform, MouseRead, MouseTaker};
 use crate::render::appearance::{AppearanceServices, Camera, MeshView};
 use crate::render::ff::device::{Backend, ClearFlags};
 use crate::render::mesh::manager::DRAW_PICK_SWITCH;
 use crate::render::stack::{StackAppearance, draw_deformable_counted};
 use crate::ui::message::Input;
 use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher, QuadDevice};
+use crate::ui::tree::Ui;
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability, rs};
 
 use super::light::camera_rewrite;
@@ -258,10 +259,23 @@ impl FrameInput<'_> {
 /// events the update queues are the caller's to route before the next
 /// frame (`MouseDispatchEvents` at the start of `PumpMessages`).
 pub trait FrameMouse {
-    /// `MouseFrameUpdate`'s reads at the frame's millisecond stamp.
-    fn frame_update(&mut self, frame_ms: u32);
+    /// `MouseFrameUpdate`'s reads at the frame's millisecond stamp; `take`
+    /// may take the read's motion ([`InterfaceLook::mouse_frame`]).
+    fn frame_update(&mut self, frame_ms: u32, take: MouseTaker<'_>);
     /// The software cursor in surface pixels.
     fn cursor(&self) -> (i32, i32);
+}
+
+/// A look around that a held mouse button gives the game (walk mode's,
+/// `base_walk.cpp`), over the interface's pass of the frame and the
+/// mouse's.
+pub trait InterfaceLook {
+    /// `FBaseWalkInterfaceDraw`: the opacity `Win3DDrawAll` draws the
+    /// interface at, the cursor not included.
+    fn opacity(&mut self, ui: &mut Ui) -> f32;
+    /// `BaseWalkMouseFrame`: the look at the mouse's read; the cursor to
+    /// put back when it took the motion.
+    fn mouse_frame(&mut self, ui: &mut Ui, read: &MouseRead) -> Option<(i32, i32)>;
 }
 
 /// What one frame did.
@@ -1437,6 +1451,13 @@ impl<B: Backend + 'static> Engine<B> {
             };
             self.win3d.set_depth_func(&mut pipe, 4);
         }
+        let opacity = match (self.look.as_mut(), self.ui.as_mut()) {
+            (Some(look), Some(ui)) => look.opacity(ui),
+            _ => 1.0,
+        };
+        self.win3d.opacity = opacity;
+        self.batchers.opacity = opacity;
+        self.quads.opacity = opacity;
         if let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) {
             let RenderSide { stack, manager } = &mut *side;
             let camera = ui.camera;
@@ -1475,11 +1496,18 @@ impl<B: Backend + 'static> Engine<B> {
             report.ui_montage_icons = host.montage_icons;
         }
         report.quad_lists = flush_quads(&mut self.quads, &mut side.stack.shading);
+        self.win3d.opacity = 1.0;
+        self.batchers.opacity = 1.0;
+        self.quads.opacity = 1.0;
         super::apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
         // MouseFrameUpdate: nothing at all until the cursors are loaded.
         let position = match frame_mouse {
             Some(mouse) => self.cursors.ready.then(|| {
-                mouse.frame_update(frame_ms);
+                let (look, ui) = (&mut self.look, &mut self.ui);
+                mouse.frame_update(frame_ms, &mut |read| {
+                    let (look, ui) = (look.as_mut()?, ui.as_mut()?);
+                    look.mouse_frame(ui, read)
+                });
                 mouse.cursor()
             }),
             None => self.mouse.as_ref().map(|m| {

@@ -1469,7 +1469,8 @@ fn shield_of(world: &World, id: u32) -> (SubObjId, f32, bool) {
 /// PT131: the client's own world has the frame's time in multiplayer too
 /// (`Timing::UpdateGlobalTime`, one clock per process), which the shield's
 /// generator and its rebuild time read. A shield that was hit fills again on
-/// the client as on the server, and one that went down comes back.
+/// the client as on the server, and one that went down comes back. Hits on
+/// the hull meanwhile show on the client too.
 #[test]
 fn a_clients_shield_recovers_as_the_servers_does() {
     if !data_dir().join("INTERFACE").is_dir() {
@@ -1501,7 +1502,8 @@ fn a_clients_shield_recovers_as_the_servers_does() {
             let (_, hit_pts, online) = shield_of(&logic.world, id);
             (hit_pts, online)
         };
-        let hit = |g: &Game<'_, '_>, count: usize| {
+        // Shots at the shield, or at the hull (sub-object 1).
+        let hit = |g: &Game<'_, '_>, count: usize, at_hull: bool| {
             let mut remote = g.remote.borrow_mut();
             let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
             let (shield, _, _) = shield_of(&logic.world, id);
@@ -1513,7 +1515,7 @@ fn a_clients_shield_recovers_as_the_servers_does() {
                     munition: create_id(b"li_gun01_mark01_ammo"),
                     shooter: 0,
                     object: id,
-                    sub_obj: shield,
+                    sub_obj: if at_hull { 1 } else { shield },
                     position,
                 };
                 munition_collision(&mut cx, system, &hit);
@@ -1522,15 +1524,29 @@ fn a_clients_shield_recovers_as_the_servers_does() {
         let full = client(game);
         assert_eq!((full, full.1), (server(game), true));
 
-        hit(game, 6);
+        hit(game, 6, false);
         game.until("the hit", |g| client(g).0 < full.0);
         assert!(client(game).1, "the shield holds");
         game.until("the server's full shield", |g| server(g) == full);
         game.until("the client's full shield", |g| client(g) == full);
 
-        hit(game, 100);
+        hit(game, 100, false);
         assert!(!server(game).1, "the server's shield is down");
         game.until("the client's shield down", |g| !client(g).1);
+        // The hull takes the next shots, on both sides.
+        let hull = |world: &World| {
+            let ship = world.find(id).expect("the ship");
+            world.get(ship).unwrap().simple.relative_health()
+        };
+        let own = |g: &Game<'_, '_>| hull(g.cx.core.session.as_ref().unwrap().world_ref());
+        let booked = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            hull(&remote.as_ref().unwrap().logic.as_ref().unwrap().world)
+        };
+        assert_eq!((own(game), booked(game)), (1.0, 1.0));
+        hit(game, 10, true);
+        assert!((0.5..0.95).contains(&booked(game)), "{}", booked(game));
+        game.until("the client's hull hit", |g| own(g) == booked(g));
         game.until("the server's shield up", |g| server(g).1);
         game.until("the client's shield up", |g| client(g).1);
     });

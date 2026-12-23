@@ -941,6 +941,9 @@ pub fn release_shared_lod(
 /// callers: the mouse's own hover and click of a character's hotspot
 /// (`FHotspot::SendEvent`) are not ported (D1712).
 pub trait CharacterClickHost {
+    /// `BaseWalkBeforeInteraction` (walk mode): the walking player let go
+    /// before the click.
+    fn before_interaction(&mut self) {}
     /// `Win3DAnyCaptured`.
     fn any_captured(&self) -> bool;
     /// `MouseSetCursor(name, false)`.
@@ -1026,13 +1029,15 @@ pub fn slot11(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
 }
 
 /// `FCharacterObject::Slot12` (`gf_character_object.cpp:1106-1147`), the
-/// character's click: nothing while a window holds the mouse; the leave
+/// character's click: a walking player let go first
+/// (`BaseWalkBeforeInteraction`); nothing while a window holds the mouse; the leave
 /// (`Slot11`); the faction marked met; then the NavBar may take the click
 /// (`NavBarCharacterClicked`); a character a script holds does nothing;
 /// one with a behaviour plays its behaviour script (the role's dealer
 /// opened at its stop) and selects itself on the server; else the role's
 /// dealer opens (`OpenRoleDealer`).
 pub fn slot12(character: &SharedCharacter, host: &mut dyn CharacterClickHost) {
+    host.before_interaction();
     if host.any_captured() {
         return;
     }
@@ -1306,10 +1311,16 @@ mod tests {
     struct Click {
         captured: bool,
         bar_takes: bool,
+        /// The walking player's releases (`BaseWalkBeforeInteraction`).
+        let_go: u32,
         log: Vec<String>,
     }
 
     impl CharacterClickHost for Click {
+        fn before_interaction(&mut self) {
+            assert!(self.log.is_empty(), "before the click does anything");
+            self.let_go += 1;
+        }
         fn any_captured(&self) -> bool {
             self.captured
         }
@@ -1371,6 +1382,7 @@ mod tests {
         };
         slot12(&trader, &mut host);
         assert!(host.log.is_empty(), "a window holds the mouse");
+        assert_eq!(host.let_go, 1, "walk mode lets the player go all the same");
 
         let mut host = Click {
             bar_takes: true,
