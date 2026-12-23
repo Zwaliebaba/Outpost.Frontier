@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use game_app::objects::{ClientObject, ClientObjectKind};
+use game_app::objects::{ClientObject, ClientObjectKind, ObjectView};
 use game_app::receiver::ClientReceiver;
 use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::archetype::equipment::EquipmentKind;
@@ -498,6 +498,62 @@ fn a_gate_opens_when_the_server_says_so() {
         });
         assert_eq!(c.world.activate_state(gate), (vec![on], on));
     }
+}
+
+/// PT150: the doors of a docking ring and of another ship's cargo bay move
+/// in a remote client's own world, from where its scene draws them.
+#[test]
+fn a_remote_servers_word_moves_the_doors() {
+    let mut c = client!();
+    let ring = create_id(b"he01_02_dock_ring");
+    c.world
+        .load_system_solars_where(c.system, |s| s.nickname == ring);
+    let object = ClientObject {
+        id: ring,
+        kind: ClientObjectKind::Solar,
+        archetype: create_id(b"dock_ring"),
+        handle: Some(c.world.find(ring).expect("the ring")),
+        remote_physics: false,
+    };
+    c.r.objects.register(object, &c.world);
+    // As the client does it when it enters the system: its solars update
+    // from the partition.
+    c.r.objects.rebuild_spatial(&c.world);
+    let doors = |c: &Client, id: u32| {
+        let (_, object) = c.r.objects.find(id, 0).expect("its record");
+        c.world.moving_parts(object)
+    };
+    let (ring_shut, bay_shut) = (doors(&c, ring), doors(&c, OTHER));
+    assert!(!ring_shut.is_empty() && !bay_shut.is_empty());
+    let _ = c.frame();
+    assert_eq!(doors(&c, ring), ring_shut, "nothing moves by itself");
+    assert_eq!(doors(&c, OTHER), bay_shut);
+
+    c.deliver(ActivateObject {
+        object_id: ring,
+        activate: 1,
+        field_08: 0,
+    });
+    let (goods, _) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
+    c.deliver(ObjectCargoUpdate {
+        object_id: OTHER,
+        arch_id: goods,
+        equip_id: 0x70,
+        count: 5,
+        status: 1.0,
+        mission: 0,
+    });
+    let jettison = JettisonCargo {
+        object_id: OTHER,
+        item_id: 0x70,
+        count: 1,
+    };
+    common(&mut c, jettison);
+    for _ in 0..15 {
+        let _ = c.frame();
+    }
+    assert_ne!(doors(&c, ring), ring_shut, "the ring opens");
+    assert_ne!(doors(&c, OTHER), bay_shut, "the bay opens");
 }
 
 /// A ship of the player `b` flies into one of the player `a`: the hits the

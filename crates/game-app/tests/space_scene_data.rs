@@ -13,6 +13,8 @@
 //!   `igraph.ini`, and the cruiser is lit by one.
 //! - `every_database_of_the_characters_animations_shares_the_scripts`
 //!   (P6.6): the bases' and the comm's, also of a second game.
+//! - `the_pilots_are_drawn_before_their_ships` (PT147): the player's and
+//!   another ship seen from the front.
 //! - `the_cockpit_is_drawn_behind_what_follows_it` (D2046): the first
 //!   person's cockpit mesh of the civilian ships.
 //!
@@ -299,6 +301,129 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
     scene.release(&mut engine);
     let report = engine.frame(FrameInput::idle(0.016), &mut camera);
     assert_eq!(report.models, 0, "everything released");
+}
+
+/// PT147: `FClientShipGameobj::Slot188` draws a ship's pilot and then the
+/// ship, so its cockpit's glass, which writes depth, is blended over them.
+/// The player's ship and another near the camera, seen from the front: the
+/// frame draws each pilot's faces just before the first of its ship's, and
+/// the ship has blended faces that write depth.
+#[test]
+fn the_pilots_are_drawn_before_their_ships() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was drawn");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let mut objects = ClientObjects::default();
+    let ships = [(&b"he_fighter"[..], 0.0), (b"he_elite", 25.0)].map(|(arch, x)| {
+        let h = ship(&mut world, arch, b"li_p_he_fighter_loadout01", x);
+        let o = world.get(h).expect("the ship");
+        let object = ClientObject {
+            id: o.simple.id,
+            kind: ClientObjectKind::Ship,
+            archetype: o.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        objects.register(object, &world)
+    });
+    let source = world.data_source().expect("data");
+    let cli = game_app::cli_arch::CliArchDb::from_config(source, &config);
+    let mut scene = SpaceScene::default();
+    scene.lods = game_app::arch_lod::ArchLodDb::from_config(source, &config);
+    let eye = Vector::new(12.0, 6.0, -30.0);
+    let mut engine = engine(&root);
+    let frame = SceneFrame {
+        options: SceneOptions {
+            background: true,
+            stars: true,
+            objects: true,
+            ships: true,
+            projectiles: true,
+            debris: true,
+            solar: true,
+            planets: true,
+            sun: true,
+        },
+        objects: &objects,
+        view: &world,
+        player: Some(ships[0]),
+        first_person: false,
+        camera: Some(eye),
+        lighting: LightingOptions {
+            lighting: true,
+            ambient: 0,
+        },
+        now: 0.0,
+        draw_range: 20_000.0,
+        fields: None,
+        pieces: &[],
+        pilots: Some(&cli),
+        jump_tunnel: false,
+        tunnel_lighting: Default::default(),
+        frustum: None,
+    };
+    scene.update(&mut engine, &frame);
+
+    // Looking along +z, the ships' noses towards the camera.
+    let mut camera = Camera::new(Surface::default());
+    camera.world_pos = eye;
+    camera.world = Matrix {
+        m: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+    };
+    // A frame's draws, without the model `hidden`.
+    let mut draws = |hidden: Option<usize>| {
+        let id = hidden.map(neuron_client::engine::ModelId::from_index);
+        if let Some(id) = id {
+            engine.set_model_visible(id, false);
+        }
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(0.0), &mut camera);
+        if let Some(id) = id {
+            engine.set_model_visible(id, true);
+        }
+        engine.device().backend.draws[before..]
+            .iter()
+            // Its triangles and texture, and whether it is blended and writes
+            // depth. (Its cull mode can be a state an earlier draw left.)
+            .map(|d| {
+                let writes = d.key.depth.is_some_and(|(_, write)| write);
+                let glass = d.key.blend.is_some() && writes;
+                (d.primitive_count, d.textures[0], glass)
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = draws(None);
+    // Where the model's draws lie in the frame.
+    let mut place = |model: usize| {
+        let without = draws(Some(model));
+        let start = all
+            .iter()
+            .zip(&without)
+            .position(|(a, b)| a != b)
+            .unwrap_or(without.len());
+        let end = start + all.len() - without.len();
+        assert_eq!(all[end..], without[start..], "one run of draws");
+        start..end
+    };
+    for (key, name) in ships.iter().zip(["the player's ship", "the other ship"]) {
+        assert!(scene.pilot_drawn(*key), "{name}");
+        let pilot = place(scene.pilot_model(*key).expect("the pilot"));
+        let hull = place(scene.object_model(*key).expect("the hull"));
+        assert!(!pilot.is_empty() && !hull.is_empty(), "{name}");
+        assert_eq!(pilot.end, hull.start, "{name}: {pilot:?}, {hull:?}");
+        assert!(all[hull].iter().any(|d| d.2), "{name}'s glass");
+        assert!(!all[pilot].iter().any(|d| d.2), "{name}'s pilot");
+    }
 }
 
 /// D1438: a piece split off an object draws the part it took from the

@@ -7,6 +7,12 @@
 //!   four running lights; the docking lights are off) are activated in
 //!   the equipment's order, each on the instance its hardpoint was found
 //!   on with two draws of the client's `rand()`, and their blink runs.
+//! - `a_docking_light_comes_and_goes_with_its_switch`: the docking lights
+//!   switched on in the world draw there, at the switch, and join the
+//!   lights; switched off they go; without the client's object nothing is
+//!   drawn (PT145).
+//! - `a_remote_servers_switch_lights_the_docking_lights`: the same from
+//!   the message of a remote server, for any ship, the player's own too.
 //! - `a_mission_solars_lights_are_seeded_when_it_is_announced`: so are
 //!   those of a solar the server announces.
 //!
@@ -16,16 +22,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use game_app::equip_light::{EquipLight, LightArchDb};
-use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects, GameobjKey};
 use game_app::receiver::ClientReceiver;
+use game_sim::data::archetype::equipment::EquipmentKind;
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::equip::types;
 use game_sim::object::World;
 use game_sim::object::world::{Assets, ShipSpawn, SolarSpawn, WorldConfig};
+use game_sim::object::{Command, ObjHandle};
 use game_sim::protocol::ToClient;
+use game_sim::protocol::common::ActivateEquip;
 use game_sim::protocol::records::CreateObject;
 use game_sim::protocol::to_client::CreateSolar;
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
+use neuron_core::rng::CrtRand;
 use neuron_core::vfs::Host;
 
 fn outdir() -> PathBuf {
@@ -90,7 +101,7 @@ fn a_fighters_active_lights_are_seeded_and_blink() {
         &world,
     );
     let before = objects.rand.clone();
-    let count = objects.activate_lights(&world, ship, key);
+    let count = objects.activate_lights(&mut world, ship, key);
     let seeds = objects.light_seeds[&key].clone();
     let archs: Vec<u32> = seeds.iter().map(|s| s.arch).collect();
     assert_eq!(count, 5, "{archs:?}");
@@ -123,6 +134,165 @@ fn a_fighters_active_lights_are_seeded_and_blink() {
         !objects.light_seeds.contains_key(&key),
         "its lights go with it"
     );
+}
+
+/// A he_fighter in the li_p loadout, which has two docking lights.
+fn fighter(world: &mut World, system: u32, x: f32) -> ObjHandle {
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        Vector::new(x, 0.0, 3000.0),
+        Matrix::IDENTITY,
+    );
+    world.spawn_ship(system, &spawn).expect("he_fighter spawns")
+}
+
+fn register(objects: &mut ClientObjects, world: &World, h: ObjHandle) -> GameobjKey {
+    objects.register(
+        ClientObject {
+            id: world.get(h).expect("the ship").simple.id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(h),
+            remote_physics: false,
+        },
+        world,
+    )
+}
+
+/// The docking lights of `h` (`CELightEquip`'s `bDockingLight`), in the
+/// equipment's order.
+fn docking_lights(world: &World, h: ObjHandle) -> Vec<u16> {
+    let eq = world.get(h).and_then(|o| o.equipped.as_deref()).unwrap();
+    let archs = &world.data().archetypes.equipment;
+    eq.equipment
+        .traverse(types::LIGHT, false)
+        .into_iter()
+        .filter_map(|slot| eq.equipment.get(slot))
+        .filter(|e| {
+            matches!(
+                archs[&e.arch_id].kind,
+                EquipmentKind::Light {
+                    docking_light: true,
+                    ..
+                }
+            )
+        })
+        .map(|e| e.id)
+        .collect()
+}
+
+#[test]
+fn a_docking_light_comes_and_goes_with_its_switch() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let (mut world, system) = world_in(&config, b"fp7");
+    let ship = fighter(&mut world, system, 3000.0);
+    let docking = docking_lights(&world, ship);
+    assert_eq!(docking.len(), 2);
+    let mut objects = ClientObjects::default();
+    // Single player: one `rand()` for the world and the client.
+    objects.rand.link(&world.rng().share());
+    let switch = |world: &mut World, on: bool| {
+        for &id in &docking {
+            let _ = world.command(ship, Command::ActivateEquip(id, on));
+        }
+    };
+
+    // The client doesn't have the ship yet.
+    let mut expected = CrtRand::with_seed(77);
+    world.rng().seed(77);
+    switch(&mut world, true);
+    switch(&mut world, false);
+    assert_eq!(*world.rng(), expected);
+
+    let key = register(&mut objects, &world, ship);
+    let count = objects.activate_lights(&mut world, ship, key);
+    for _ in 0..2 * count {
+        let _ = expected.rand();
+    }
+    let running = objects.light_seeds[&key].clone();
+    assert_eq!(running.len(), 5, "the docking lights are off");
+
+    // On: two draws a light inside the switch, before anything else draws.
+    switch(&mut world, true);
+    let draws: Vec<[i32; 2]> = (0..2).map(|_| [expected.rand(), expected.rand()]).collect();
+    assert_eq!(*world.rng(), expected, "drawn by the switch");
+    switch(&mut world, true);
+    objects.follow_lights(&mut world);
+    assert_eq!(*world.rng(), expected, "a light that is on stays as it is");
+    let seeds = objects.light_seeds[&key].clone();
+    assert_eq!(seeds[..5], running[..]);
+    for ((seed, &id), draw) in seeds[5..].iter().zip(&docking).zip(&draws) {
+        assert_eq!(seed.equip, id);
+        assert_eq!([seed.period_rand, seed.phase_rand], *draw);
+        assert!(seed.instance.is_some(), "on its part");
+    }
+    let db = LightArchDb::from_config(&Host::new(root.join("data")), &config);
+    let red = EquipLight::new(key, seeds[5], db.records[&seeds[5].arch]);
+    assert!(red.arch.color[0] > red.arch.color[1] && red.blink_rate > 0.0);
+
+    // Off: gone, with nothing drawn.
+    switch(&mut world, false);
+    objects.follow_lights(&mut world);
+    assert_eq!(objects.light_seeds[&key], running);
+    assert_eq!(*world.rng(), expected);
+
+    // Off and on again between two frames: a new light, not the old one.
+    switch(&mut world, true);
+    objects.follow_lights(&mut world);
+    let first = objects.light_seeds[&key].clone();
+    switch(&mut world, false);
+    switch(&mut world, true);
+    objects.follow_lights(&mut world);
+    let second = objects.light_seeds[&key].clone();
+    assert_eq!((first.len(), second.len()), (7, 7));
+    assert_ne!(first[5], second[5]);
+
+    // The client left the system: its wrappers are gone, the ship is not.
+    objects.clear_except(&[]);
+    world.keep_client_lights(None);
+    assert!(objects.light_seeds.is_empty());
+    world.rng().seed(77);
+    switch(&mut world, false);
+    switch(&mut world, true);
+    assert_eq!(*world.rng(), CrtRand::with_seed(77));
+    assert!(world.take_light_switches().is_empty());
+}
+
+#[test]
+fn a_remote_servers_switch_lights_the_docking_lights() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let (mut world, system) = world_in(&config, b"fp7");
+    let own = fighter(&mut world, system, 3000.0);
+    let other = fighter(&mut world, system, 3500.0);
+    let mut receiver = ClientReceiver::new(false);
+    receiver.single_player = false;
+    receiver.player.character_id = world.get(own).unwrap().simple.id;
+    for ship in [own, other] {
+        let key = register(&mut receiver.objects, &world, ship);
+        assert_eq!(receiver.objects.activate_lights(&mut world, ship, key), 5);
+        let object_id = world.get(ship).unwrap().simple.id;
+        for (active, lights) in [(1, 7), (0, 5)] {
+            for equip_id in docking_lights(&world, ship) {
+                let message = ActivateEquip {
+                    object_id,
+                    equip_id,
+                    active,
+                };
+                receiver.deliver(Some(&mut world), 1, ToClient::Common(message.into()));
+            }
+            receiver.objects.follow_lights(&mut world);
+            assert_eq!(receiver.objects.light_seeds[&key].len(), lights);
+        }
+    }
 }
 
 /// `FClientSolarGameobj::Slot170` makes the equipment wrappers of a solar
