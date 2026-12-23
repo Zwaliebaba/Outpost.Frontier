@@ -9,11 +9,20 @@
 //! set, after a first run on the owner's machine. Without the variable it
 //! prints a notice and returns.
 //!
-//! A line's `scene` begins a scene, which lasts to the next one. The frame
+//! The way to a file is to play with such a build for ten minutes
+//! (design/frame-times.md). The lines are then the minutes of play, each
+//! named by the client's state (`state`, carried to the next one): the
+//! menu, space or a base.
+//!
+//! In a script's run a line's `scene` begins a scene, which lasts to the next one. The frame
 //! that carries it is left out, as it holds the script's own work (a
 //! screenshot), and so are the frames of a loading screen (`loading`) and
 //! those that drew nothing (`"drawn":false`). `since`, the time from the
-//! last frame's start, holds the wait for the frame rate and is not read.
+//! last frame's start, holds the wait for the frame rate; it only counts the
+//! minutes.
+//!
+//! The file is to hold no name and no path of the player's: a line with any
+//! text but a script's labels is refused.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -24,7 +33,28 @@ const SIXTIETH_MS: f64 = 1000.0 / 60.0;
 const HITCH_MS: f64 = 50.0;
 
 /// The fields of a line that are no section.
-const NOT_SECTIONS: [&str; 7] = ["frame", "rec", "scene", "since", "Tick", "loading", "drawn"];
+const NOT_SECTIONS: [&str; 8] = [
+    "frame", "rec", "scene", "state", "since", "Tick", "loading", "drawn",
+];
+const MINUTE_MS: f64 = 60_000.0;
+
+/// The client's states a player is in, by number (`ClientStateId`).
+fn state_name(state: &str) -> String {
+    match state {
+        "2" | "5" => "space".to_owned(),
+        "3" | "4" => "base".to_owned(),
+        "6" => "menu".to_owned(),
+        other => format!("state {other}"),
+    }
+}
+
+/// The first field of the file that is a text and no script's label.
+fn foreign_text(file: &str) -> Option<String> {
+    file.lines().flat_map(fields).find_map(|(key, value)| {
+        let known = ["rec", "scene"].contains(&key) || ["true", "false"].contains(&value);
+        (!known && value.parse::<f64>().is_err()).then(|| key.to_owned())
+    })
+}
 
 /// The key and raw value of each field of a flat JSON line.
 fn fields(line: &str) -> Vec<(&str, &str)> {
@@ -57,13 +87,17 @@ struct Scene {
     sections: BTreeMap<String, f64>,
 }
 
-/// The scenes of a file, in its order; the frames before the first name are
-/// `start`.
+/// The scenes of a file, in its order. The frames before the first script's
+/// label, all of them when the game was played, are cut into the minutes of
+/// each state.
 fn scenes(file: &str) -> Vec<Scene> {
-    let mut out = vec![Scene {
-        name: "start".to_owned(),
+    let named = |name: String| Scene {
+        name,
         ..Scene::default()
-    }];
+    };
+    let mut out = vec![named("start, minute 1".to_owned())];
+    let (mut state, mut played, mut minute) = ("start".to_owned(), 0.0, 1);
+    let mut script = false;
     for line in file.lines() {
         let fields = fields(line);
         let field = |key: &str| fields.iter().find(|f| f.0 == key).map(|f| f.1);
@@ -71,11 +105,22 @@ fn scenes(file: &str) -> Vec<Scene> {
             continue;
         }
         if let Some(name) = field("scene") {
-            out.push(Scene {
-                name: name.to_owned(),
-                ..Scene::default()
-            });
+            script = true;
+            out.push(named(name.to_owned()));
             continue;
+        }
+        if !script {
+            played += field("since")
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let next = field("state").map_or_else(|| state.clone(), state_name);
+            if next != state || played >= MINUTE_MS * f64::from(minute) {
+                while played >= MINUTE_MS * f64::from(minute) {
+                    minute += 1;
+                }
+                state = next;
+                out.push(named(format!("{state}, minute {minute}")));
+            }
         }
         if field("loading").is_some() || field("drawn") == Some("false") {
             continue;
@@ -158,7 +203,9 @@ fn the_frame_times_are_printed() {
         return;
     };
     let file = fs::read(&path).expect("the tick profile's file");
-    let scenes = scenes(&String::from_utf8_lossy(&file));
+    let file = String::from_utf8_lossy(&file);
+    assert_eq!(foreign_text(&file), None, "a text that is no label");
+    let scenes = scenes(&file);
     assert!(!scenes.is_empty(), "the file has no frame");
     println!("{}", table(&scenes));
 }
@@ -191,8 +238,41 @@ fn the_table_follows_the_scenes() {
     assert_eq!(
         rows,
         [
-            "| start | 1 | 5.0 | 5.0 | 5.0 | 5.0 (f1) | 0 | 0 | Game 3.0, Present 1.5, Ui 0.5 | Game 3.0, Present 1.5, Ui 0.5 |",
+            "| start, minute 1 | 1 | 5.0 | 5.0 | 5.0 | 5.0 (f1) | 0 | 0 | Game 3.0, Present 1.5, Ui 0.5 | Game 3.0, Present 1.5, Ui 0.5 |",
             "| a, base | 100 | 10.0 | 10.0 | 10.0 | 60.0 (f104) | 1 | 1 | Game 8.5, Present 1.5, Ui 0.5 | Game 58.0, Present 1.5, Ui 0.5 |",
         ]
     );
+}
+
+#[test]
+fn the_minutes_of_play_are_named_by_the_state() {
+    let line = |more: &str, since: f64, tick: f64| {
+        format!(
+            "{{\"frame\":1,\"rec\":\"tick-profile\",{more}\"since\":{since},\"Tick\":{tick},\"Ui\":1.0}}\n"
+        )
+    };
+    let mut file = line("\"state\":6,", 20_000.0, 2.0);
+    file += &line("\"state\":2,", 20_000.0, 3.0);
+    file += &line("", 19_000.0, 4.0);
+    // Over two minutes at the end of one long frame: a load.
+    file += &line("\"loading\":9,", 62_000.0, 900.0);
+    file += &line("", 100.0, 5.0);
+    file += &line("\"state\":3,", 100.0, 6.0);
+    let found = scenes(&file);
+    let names: Vec<(&str, usize)> = found
+        .iter()
+        .map(|s| (s.name.as_str(), s.ticks.len()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("menu, minute 1", 1),
+            ("space, minute 1", 2),
+            ("space, minute 3", 1),
+            ("base, minute 3", 1),
+        ]
+    );
+    assert_eq!(foreign_text(&file), None);
+    file += "{\"frame\":7,\"rec\":\"tick-profile\",\"user\":\"some one\",\"Tick\":1}\n";
+    assert_eq!(foreign_text(&file).as_deref(), Some("user"));
 }
