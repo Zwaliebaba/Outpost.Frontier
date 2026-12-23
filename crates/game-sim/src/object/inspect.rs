@@ -224,6 +224,15 @@ impl World {
         CommandResult::Ok
     }
 
+    /// `CShip::set_target(nullptr)` on a ship, as its jump makes it
+    /// (`FClientShipGameobj::SetJumpState`): the old target forgets the
+    /// ship; the sub-target's index stays as it was.
+    pub fn drop_ship_target(&mut self, h: ObjHandle) {
+        if let Some(sub) = self.get(h).and_then(Object::as_ship).map(|s| s.sub_target) {
+            let _ = self.set_ship_target(h, None, sub);
+        }
+    }
+
     /// Commands an object.
     pub fn command(&mut self, h: ObjHandle, command: Command) -> CommandResult {
         let Some(o) = self.get(h) else {

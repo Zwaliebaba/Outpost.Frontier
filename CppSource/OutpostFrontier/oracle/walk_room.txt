@@ -1,0 +1,50 @@
+# Oracle script (P6.3): walk mode in the first base's city scene, from the save of the first
+# base. Run after single_player.txt, from the user folder it left, as load_game.txt is.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\walk_room.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+#
+# Each charpos gives the room's characters their positions and orientations, the player's
+# among them: where the walk has put it. The keys are held over frames: W (0x57), D (0x44)
+# and Shift (0x10). A held mouse button cannot be scripted.
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+charpos
+dump base
+# The toggle beside the room toolbar: the player leaves its idle script and stands, the
+# camera behind it.
+clickat BaseWalkToggle
+wait 30
+charpos
+dump walk-standing
+# A second forward at a walk, then a second at a run, then half a second forward and to the
+# right.
+key 0x57 down
+wait 30
+charpos
+dump walk-forward
+key 0x10 down
+wait 30
+charpos
+dump walk-running
+key 0x10 up
+key 0x44 down
+wait 15
+charpos
+key 0x44 up
+key 0x57 up
+wait 15
+charpos
+dump walk-stopped
+# The toggle again: the player, its idle script and the room's camera as before.
+clickat BaseWalkToggle
+wait 30
+charpos
+dump walk-over
+quit

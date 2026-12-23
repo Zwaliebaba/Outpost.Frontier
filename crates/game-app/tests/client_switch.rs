@@ -280,6 +280,7 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
         steps,
         [
             JumpStep::PlayerCamera,
+            JumpStep::DropTarget { ship: id },
             JumpStep::Effect(game_app::jump::JumpFx::Enter {
                 ship: id,
                 effect: 0
