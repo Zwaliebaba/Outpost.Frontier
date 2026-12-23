@@ -1577,6 +1577,8 @@ jobs:
             $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -eq 'port-o1b') { 2700000 } elseif ($name -eq 'port-o1c') { 1500000 } elseif ($name -eq 'port-o1d') { 3000000 } elseif ($name -eq 'port-soak') { 1500000 } else { 720000 }
             if (-not (Wait-PortRun $p $name $limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
+            # The run's log, which the soak's verdict reads (tests/soak_data.rs).
+            Copy-Item "$user\FLSpew.txt" "$out\FLSpew.txt" -ErrorAction SilentlyContinue
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
             if ($deny) { icacls "$deny" /remove:d "${env:USERNAME}" | Write-Host }

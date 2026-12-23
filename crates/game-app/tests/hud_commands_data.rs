@@ -467,13 +467,11 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
     let ship = f.ship;
     let ui =
         neuron_client::ui::tree::Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
-    let mut names = game_app::hud::target_view::SolarNames::default();
     // No target: no caption.
     assert_eq!(
         game_app::hud::status::live::docking_target_caption(
             &mut f.world,
             ship,
-            &mut names,
             game_app::hud::known::Known::default(),
             &ui
         ),
@@ -493,7 +491,6 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
         game_app::hud::status::live::docking_target_caption(
             &mut f.world,
             ship,
-            &mut names,
             game_app::hud::known::Known::default(),
             &ui
         ),
@@ -503,7 +500,6 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
     let caption = game_app::hud::status::live::docking_target_caption(
         &mut f.world,
         ship,
-        &mut names,
         game_app::hud::known::Known::default(),
         &ui,
     )
@@ -511,15 +507,9 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
     // Mode 1: the location line, as the caption builder makes it.
     let me = f.world.get(ship).unwrap().engine.position;
     let system = f.world.get(ship).unwrap().simple.system.unwrap_or(0);
-    let object = game_app::hud::target_view::caption_object(
-        &mut f.world,
-        with,
-        me,
-        system,
-        &mut names,
-        Default::default(),
-    )
-    .unwrap();
+    let object =
+        game_app::hud::target_view::caption_object(&mut f.world, with, me, Default::default())
+            .unwrap();
     let place = game_app::hud::target_view::caption_system(&f.world, system);
     let expected = game_app::hud::caption::build(
         &object,

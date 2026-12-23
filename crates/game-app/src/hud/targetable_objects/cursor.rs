@@ -21,7 +21,6 @@ use super::labels::{LabelObject, object_tooltip};
 use crate::hud::caption::{CaptionSystem, UiText};
 use crate::hud::contact_list::source::attitude_class;
 use crate::hud::known::Known;
-use crate::hud::target_view::SolarNames;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// `kDefaultRadarRange`: a radar range under it limits the ray's object.
@@ -143,7 +142,7 @@ impl UnderCursor {
     /// standing in): its attitude unless cloaked; its tooltip when it is a
     /// `CSimple`, a known parent being a solar, and uncloaked. The player
     /// is passed to the attitude only from the client's ship bucket.
-    pub fn read(world: &mut World, inputs: &CursorInputs<'_>, names: &mut SolarNames) -> Self {
+    pub fn read(world: &mut World, inputs: &CursorInputs<'_>) -> Self {
         let mut out = Self::default();
         let Some(ship) = inputs.ship.filter(|&h| world.get(h).is_some()) else {
             return out;
@@ -159,9 +158,7 @@ impl UnderCursor {
             visited: inputs.visited,
             objects: Some(inputs.objects),
         };
-        let label = |world: &mut World, h: ObjHandle, names: &mut SolarNames| {
-            LabelObject::read(world, h, me, inputs.system, names, known)
-        };
+        let label = |world: &mut World, h: ObjHandle| LabelObject::read(world, h, me, known);
         if inputs.contacts.hot_index < 0 {
             let Some(h) = inputs.contacts.ray_object.and_then(|id| world.find(id)) else {
                 return out;
@@ -181,7 +178,7 @@ impl UnderCursor {
             let blocked = cloaked(world, h);
             if !blocked && !out_of_range {
                 out.attitude = attitude;
-                out.tooltip = label(world, h, names).map(|o| (o, (!id).cast_signed()));
+                out.tooltip = label(world, h).map(|o| (o, (!id).cast_signed()));
             }
             return out;
         }
@@ -206,7 +203,7 @@ impl UnderCursor {
             Some(_) => return out,
         };
         if !cloaked(world, target) {
-            out.tooltip = label(world, target, names).map(|o| {
+            out.tooltip = label(world, target).map(|o| {
                 let id = o.id.cast_signed();
                 (o, id)
             });

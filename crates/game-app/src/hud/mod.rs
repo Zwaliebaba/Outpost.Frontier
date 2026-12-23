@@ -321,8 +321,6 @@ pub struct HudElements {
     /// The kept elements, in the file's order.
     pub items: Vec<Box<dyn HudItem>>,
     pub config: HudConfig,
-    /// The current system's solar names, for the target panel's caption.
-    pub solar_names: std::cell::RefCell<target_view::SolarNames>,
 }
 
 impl std::fmt::Debug for HudElements {
@@ -648,13 +646,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                     .as_mut()
                     .filter(|b| b.opaque_168 == 0 && !tradelane && b.docking_port_status != 0)
             }) {
-                let mut names = hud.solar_names.borrow_mut();
                 let known = known::Known {
                     visited: player.visited,
                     objects: player.objects,
                 };
-                behavior.target_caption =
-                    status::live::docking_target_caption(world, h, &mut names, known, ui);
+                behavior.target_caption = status::live::docking_target_caption(world, h, known, ui);
             }
             if let Some(objects) = player.objects {
                 loot_in_reach = crate::player_tractor::loot_in_reach(world, h, objects);
@@ -725,8 +721,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 // `SyncPlayerTarget`'s `CShip::VerifyTarget` first.
                 world.verify_target(h);
                 let system = world.get(h).and_then(|o| o.simple.system).unwrap_or(0);
-                let mut names = hud.solar_names.borrow_mut();
-                Some(target_view::read(world, h, system, &mut names, known))
+                Some(target_view::read(world, h, system, known))
             }
             _ => None,
         };
@@ -858,9 +853,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 .and_then(|h| world.get(h))
                 .and_then(|o| o.simple.system)
                 .unwrap_or(0);
-            let mut names = hud.solar_names.borrow_mut();
-            let looks =
-                contact_list::source::read_looks(world, ship, &rows, known, system, &mut names);
+            let looks = contact_list::source::read_looks(world, ship, &rows, known);
             let system = target_view::caption_system(world, system);
             contact_list::set_looks(ui, window, looks, system, player.name);
             contact_list::prune_labels(ui, window, |id| world.find(id).is_some());

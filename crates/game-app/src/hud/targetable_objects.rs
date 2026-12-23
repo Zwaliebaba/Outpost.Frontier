@@ -156,8 +156,6 @@ pub struct HudTargetableObjects {
     pub labels: labels::TargetLabels,
     /// `bFireAttitude`, `FireAttitude`.
     pub fire: cursor::FireAttitude,
-    /// The system's solar names the captions read.
-    pub solar_names: crate::hud::target_view::SolarNames,
 }
 
 impl HudTargetableObjects {
@@ -402,7 +400,6 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
     .read();
     let mut captions = std::mem::take(&mut t.captions);
     let mut target_labels = t.labels;
-    let mut names = std::mem::take(&mut t.solar_names);
     let me = scene
         .ship
         .and_then(|h| scene.world.get(h))
@@ -413,9 +410,10 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         visited: scene.visited,
         objects: Some(scene.objects),
     };
-    let target_label = looks.target.as_ref().and_then(|(h, _)| {
-        labels::LabelObject::read(scene.world, *h, me.0, me.1, &mut names, known)
-    });
+    let target_label = looks
+        .target
+        .as_ref()
+        .and_then(|(h, _)| labels::LabelObject::read(scene.world, *h, me.0, known));
     let system = crate::hud::target_view::caption_system(scene.world, me.1);
     looks.hud_waypoint = hud_waypoint;
     let mut list = draw::DrawList::default();
@@ -505,10 +503,7 @@ pub fn render_frame(ui: &mut Ui, window: NodeId, scene: &mut super::RenderScene<
         system: me.1,
         visited: scene.visited,
     };
-    let under = cursor::UnderCursor::read(scene.world, &inputs, &mut names);
-    if let Some(t) = ui.widget_mut::<HudTargetableObjects>(window) {
-        t.solar_names = names;
-    }
+    let under = cursor::UnderCursor::read(scene.world, &inputs);
     cursor::apply(ui, &under, fire, system, flight.0, flight.1);
 }
 

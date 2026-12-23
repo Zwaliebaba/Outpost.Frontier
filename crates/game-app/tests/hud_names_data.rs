@@ -11,7 +11,10 @@
 //!   (`source::read_looks`, `label::row_name`) is labelled "LSF - King"
 //!   and coloured by its attitude towards the player.
 //!
-//! Without the data it prints a notice.
+//! - The names of what is no ship (`GetObjectIdsName`, PT135): every solar
+//!   of the system files, a mission's battleship and a loot object.
+//!
+//! Without the data they print a notice.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,10 +23,10 @@ use std::sync::Arc;
 
 use game_app::hud::caption::{self, UiText};
 use game_app::hud::contact_list::{self, label, rebuild::ContactEntry};
-use game_app::hud::target_view::{self, SolarNames};
+use game_app::hud::target_view;
 use game_sim::data::config::{DataConfig, GameData};
-use game_sim::object::World;
-use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
+use game_sim::object::world::{Assets, LootSpawn, ShipSpawn, SolarSpawn, WorldConfig};
+use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::fmtstr::FmtStr;
 use neuron_client::ui::tree::Ui;
 use neuron_client::ui::widescreen::Surface;
@@ -114,14 +117,8 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
         game_app::player_target::SUBOBJ_ID_NONE,
     );
 
-    let view = target_view::read(
-        &mut world,
-        ship,
-        he01,
-        &mut SolarNames::default(),
-        Default::default(),
-    )
-    .expect("the target's view");
+    let view =
+        target_view::read(&mut world, ship, he01, Default::default()).expect("the target's view");
     assert!(view.ship && !view.player_ship);
     assert_ne!(view.caption.type_bits & 0x7f_0000, 0, "a ship's type bits");
     assert_eq!(view.caption.affiliation, Some(lsf));
@@ -139,14 +136,7 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
 
     // The contact list's row of the escort.
     let id = world.get(npc).unwrap().simple.id;
-    let looks = contact_list::source::read_looks(
-        &mut world,
-        Some(ship),
-        &[id],
-        Default::default(),
-        he01,
-        &mut SolarNames::default(),
-    );
+    let looks = contact_list::source::read_looks(&mut world, Some(ship), &[id], Default::default());
     let look = looks.get(&id).expect("the escort's look");
     assert!(!look.unaffiliated_npc);
     assert_eq!(
@@ -166,4 +156,150 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
             player_font: false,
         }
     );
+}
+
+/// The original data's world, `None` without it.
+fn data_world() -> Option<World> {
+    let root = outdir();
+    let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    Some(
+        World::new(Arc::new(data), WorldConfig::default())
+            .with_assets(Assets::new(root.join("data"))),
+    )
+}
+
+/// The contact list's name of the object `h`.
+fn row_text(world: &mut World, h: ObjHandle, ui: &Ui) -> String {
+    let id = world.get(h).expect("the object").simple.id;
+    let looks = contact_list::source::read_looks(world, None, &[id], Default::default());
+    // Kind 0 is a ship's row.
+    let entry = ContactEntry {
+        kind: 1,
+        id,
+        ..ContactEntry::default()
+    };
+    match label::row_name(&entry, looks.get(&id), 0, &[], None, &[], &mut UiText(ui)) {
+        label::RowName::Label { text, .. } | label::RowName::Text(text) => {
+            String::from_utf16_lossy(&text)
+        }
+        label::RowName::Skip => "no row".to_owned(),
+    }
+}
+
+/// `CEqObj::get_name` over every solar of every system file: its vibe has
+/// the file's `ids_name`.
+#[test]
+fn every_solar_of_a_system_file_has_the_files_name() {
+    let Some(mut world) = data_world() else {
+        println!("notice: outdir/ has no data; no names were read");
+        return;
+    };
+    let systems: Vec<u32> = world.data().universe.systems.keys().copied().collect();
+    let mut named = 0;
+    for system in systems {
+        world.load_system(system);
+        world.load_system_solars(system);
+        let (data, source) = (world.data(), world.data_source().expect("the data"));
+        let mut reports = game_sim::data::Reports(Vec::new());
+        let record = &data.universe.systems[&system];
+        let objects = data
+            .universe
+            .system_objects(source, record, world.strings(), &mut reports);
+        for o in objects {
+            let nickname = String::from_utf8_lossy(&o.nickname);
+            let h = world.find(create_id(&o.nickname)).expect(&nickname);
+            assert_eq!(
+                target_view::object_ids_name(&world, h),
+                o.ids_name.cast_unsigned(),
+                "{nickname}"
+            );
+            named += usize::from(o.ids_name != 0);
+        }
+    }
+    assert!(named > 1000, "{named} names");
+}
+
+/// PT135: a solar no system file has is named by its vibe too. Mission 7's
+/// `sluthammer1` (`string_id = 216707`, `MSN_d_r_battleship`), as
+/// `SpawnMissionSolarRecord` makes it: its contact list row, its caption
+/// and its name in the information window were "Object Unknown".
+#[test]
+fn a_mission_solar_is_named_by_its_reputation_instance() {
+    let Some(mut world) = data_world() else {
+        println!("notice: outdir/ has no data; no names were read");
+        return;
+    };
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.catalogs = Some(Rc::new(catalogs()));
+    let system = create_id(b"fr09");
+    world.load_system(system);
+    let vibe = 0x0100;
+    let (vibes, rep) = world.vibes();
+    let faction = rep.get_id(b"dm_n_grp");
+    assert_eq!(vibes.alloc(vibe), 0);
+    assert_eq!(vibes.set_affiliation(vibe, faction, false, rep), 0);
+    let name = FmtStr::new(216_707);
+    assert_eq!(vibes.set_name(vibe, &name, &FmtStr::new(0), None), 0);
+    let spawn = SolarSpawn {
+        archetype: create_id(b"MSN_d_r_battleship"),
+        nickname: create_id(b"sluthammer1"),
+        position: Vector::new(-22187.0, 150.0, -18508.0),
+        // Seen by the player, else its row has only its type.
+        visit: 1,
+        vibe,
+        dynamic: true,
+        ..SolarSpawn::default()
+    };
+    let h = world.spawn_solar(system, &spawn).expect("the battleship");
+
+    let expected = "Battleship RNC Schiller";
+    assert_eq!(row_text(&mut world, h, &ui), expected);
+    let known = game_app::hud::known::Known::default();
+    let caption = target_view::caption_object(&mut world, h, Vector::ZERO, known).expect("it");
+    let text = caption::build(&caption, 0, true, None, &mut UiText(&ui)).expect("a caption");
+    assert!(String::from_utf16_lossy(&text).contains(expected));
+    let info = target_view::object_info(&mut world, None, h, known).expect("it");
+    assert_eq!(info.ids_name, 216_707);
+}
+
+/// `CLoot::get_name`: a loot object's override, else its contents'
+/// `ids_name`; its caption counts the units over one.
+#[test]
+fn a_loot_object_is_named_by_its_contents() {
+    let Some(mut world) = data_world() else {
+        println!("notice: outdir/ has no data; no names were read");
+        return;
+    };
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.catalogs = Some(Rc::new(catalogs()));
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let contents = create_id(b"commodity_water");
+    let data = world.data_arc();
+    let arch = &data.archetypes.equipment[&contents];
+    let container = data.archetypes.loot_appearance(arch).root.nickname;
+    let mut spawn = LootSpawn {
+        archetype: container,
+        contents,
+        units: 3,
+        hit_pts: 100.0,
+        contents_hit_pts: 100.0,
+        ..LootSpawn::default()
+    };
+    let crate_of = |world: &mut World, spawn: &LootSpawn| {
+        let h = world.spawn_loot(system, spawn).expect("the crate");
+        let known = game_app::hud::known::Known::default();
+        let caption = target_view::caption_object(world, h, Vector::ZERO, known).expect("it");
+        let text = caption::build(&caption, 0, true, None, &mut UiText(&ui)).expect("a caption");
+        (row_text(world, h, &ui), String::from_utf16_lossy(&text))
+    };
+    let (row, caption) = crate_of(&mut world, &spawn);
+    assert_eq!((row.as_str(), caption.as_str()), ("Water", "Water (3)"));
+    // Mission 2's `[MsnLoot]` gives a name of its own.
+    spawn.name_id = 216_206;
+    let (row, caption) = crate_of(&mut world, &spawn);
+    assert!(row != "Water" && !row.contains("Unknown"), "{row}");
+    assert_eq!(caption, format!("{row} (3)"));
 }
