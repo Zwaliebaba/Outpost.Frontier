@@ -897,7 +897,7 @@ fn a_refused_shot_is_heard_and_a_shot_at_a_hostile_calls_for_battle_music() {
     let _ = heard(&mut fx);
     simulate(&mut world, 30);
     shoot(&mut world, &mut weapons, &mut state, &mut fx);
-    assert_eq!(heard(&mut fx), [String::new(); 0], "within the delay");
+    assert!(heard(&mut fx).is_empty(), "within the delay");
     wait(&mut weapons, &mut fx, &world, delay * 0.5);
     let _ = heard(&mut fx);
     simulate(&mut world, 30);
@@ -935,7 +935,7 @@ fn a_refused_shot_is_heard_and_a_shot_at_a_hostile_calls_for_battle_music() {
     simulate(&mut world, 30);
     assert!(shoot(&mut world, &mut weapons, &mut state, &mut fx) > 0);
     assert!(state.battle_noted, "at a hostile ship");
-    assert_eq!(heard(&mut fx), [String::new(); 0], "nothing was refused");
+    assert!(heard(&mut fx).is_empty(), "nothing was refused");
 }
 
 /// `FCliLauncherFx::Update` outside single player: a launcher of a ship
