@@ -32,6 +32,7 @@ use game_sim::object::damage::DamageEntry;
 use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
 use game_sim::object::{KindData, ObjHandle, World};
 use game_sim::protocol::{ClientMessage, ToServer};
+use neuron_client::render::effects::host::{FxCreateError, FxHandle, ParticleHost, ParticleVis};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -660,6 +661,140 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
         game_app::hit_effects::surface_records(&world, piece),
         ship_records,
         "the part's records are its ship's"
+    );
+}
+
+/// The particle systems shown: each made and not yet cleaned up.
+#[derive(Default)]
+struct Shown(std::collections::BTreeSet<usize>);
+
+impl ParticleHost for Shown {
+    fn create(&mut self, _: &ParticleVis) -> Result<FxHandle, FxCreateError> {
+        Err(FxCreateError::NoNode)
+    }
+    fn cleanup(&mut self, fx: FxHandle) {
+        self.0.remove(&fx.0);
+    }
+    fn release_vis(&mut self, _: &ParticleVis) {}
+    fn dispatch(&mut self, _: FxHandle, _: u32) {}
+    fn finished(&mut self, _: FxHandle, _: u32) -> bool {
+        false
+    }
+    fn set_intensity(&mut self, _: FxHandle, _: f32) {}
+    fn set_lod(&mut self, _: FxHandle, _: f32) {}
+    fn place(&mut self, _: FxHandle, _: &[f32; 12]) {}
+    fn compose(&mut self, _: FxHandle) {}
+    fn update(&mut self, _: FxHandle, _: f32) {}
+    fn draw(&mut self, _: FxHandle) {}
+    fn report(&mut self, _: String) {}
+}
+
+/// PT134: an object keeps three surface hits. The fourth takes the place
+/// of the oldest, whose particle system is gone in the same call
+/// (`ParticleEffectCleanupParticleFx` before `ParticleEffectArmDeath`)
+/// and does not run out where it was. The hull's hits and the shield's
+/// share the three; another object has its own.
+#[test]
+fn an_object_never_shows_more_than_three_surface_hits() {
+    use game_app::hit_effects::{HitCx, HitEffects};
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let (db, cli) = effect_data(&world);
+    let mut objects = ClientObjects::default();
+    let [struck, other] = [0.0, 200.0].map(|x| {
+        let h = ship(&mut world, system, Vector::new(x, 0.0, 0.0));
+        let id = world.get(h).expect("the ship").simple.id;
+        objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+        h
+    });
+    let hit = |target: ObjHandle, target_sub: u16| MunitionHit {
+        target,
+        target_sub,
+        munition: create_id(b"veilborn_torpedo01_rtc_ammo"),
+        owner: 0,
+        beam: true,
+        point: Vector::new(if target == struck { 0.0 } else { 200.0 }, 0.0, 5.0),
+        normal: Vector::new(0.0, 0.0, 1.0),
+        velocity: Vector::new(0.0, 0.0, -600.0),
+    };
+    let mut effects = game_app::space_effects::SpaceEffects::default();
+    let mut fx = game_app::fx_host::Hosts {
+        particles: Shown::default(),
+        sounds: game_app::audio::Silent::default(),
+    };
+    let mut rng = neuron_core::rng::CrtRand::default();
+    let mut voices = HitEffects::default();
+    let mut seen = Vec::new();
+    let mut shown = Vec::new();
+    let shield = 0xfff0;
+    for (target, sub) in [
+        (struck, 1),
+        (struck, 1),
+        (struck, shield),
+        (struck, 1),
+        (struck, shield),
+        (struck, 1),
+        (other, 1),
+    ] {
+        voices.slot_1a4(
+            &hit(target, sub),
+            &mut HitCx {
+                world: &world,
+                objects: &objects,
+                effects: &mut effects,
+                db: &db,
+                cli: &cli,
+                fx: &mut fx,
+                options: game_app::effect_spawn::SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                rng: &mut rng,
+                // The player's own ship shows its hits without the splash.
+                player: Some(target),
+                surface_hits: true,
+                splash_hits: false,
+                rock_effects: &mut std::collections::BTreeMap::new(),
+            },
+        );
+        // The step after the hit: the new effect gets its particle system,
+        // and each has less run time left.
+        let ids: Vec<_> = effects.particles.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            let p = effects.particles.get_mut(id).expect("listed");
+            p.run_time -= 0.01;
+            if !seen.contains(&id) {
+                seen.push(id);
+                p.fx = Some(FxHandle(seen.len()));
+                fx.particles.0.insert(seen.len());
+            }
+        }
+        shown.push(fx.particles.0.iter().copied().collect::<Vec<_>>());
+    }
+    assert_eq!(seen.len(), 7, "each hit makes one effect");
+    assert_eq!(
+        shown,
+        [
+            vec![1],
+            vec![1, 2],
+            vec![1, 2, 3],
+            vec![2, 3, 4],
+            vec![3, 4, 5],
+            vec![4, 5, 6],
+            vec![4, 5, 6, 7],
+        ],
+        "the oldest goes when the fourth comes"
     );
 }
 
