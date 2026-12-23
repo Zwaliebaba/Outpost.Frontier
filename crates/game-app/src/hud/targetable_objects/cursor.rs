@@ -20,6 +20,7 @@ use super::draw::{e, r};
 use super::labels::{LabelObject, object_tooltip};
 use crate::hud::caption::{CaptionSystem, UiText};
 use crate::hud::contact_list::source::attitude_class;
+use crate::hud::known::Known;
 use crate::hud::target_view::SolarNames;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
@@ -103,7 +104,7 @@ pub struct CursorInputs<'a> {
     /// `Scanner->GetRadarRange()`, `None` without a scanner.
     pub radar_range: Option<f32>,
     pub system: u32,
-    pub visited: &'a BTreeMap<u32, u8>,
+    pub visited: Option<&'a BTreeMap<u32, u8>>,
 }
 
 /// A `CEqObj` cloaked to at least 1.
@@ -154,8 +155,12 @@ impl UnderCursor {
             .any(|(_, c)| c.handle == Some(ship));
         let player_or_null = in_ships.then_some(ship);
         let range = inputs.radar_range.unwrap_or(DEFAULT_RADAR_RANGE);
+        let known = Known {
+            visited: inputs.visited,
+            objects: Some(inputs.objects),
+        };
         let label = |world: &mut World, h: ObjHandle, names: &mut SolarNames| {
-            LabelObject::read(world, h, me, inputs.system, names, inputs.visited)
+            LabelObject::read(world, h, me, inputs.system, names, known)
         };
         if inputs.contacts.hot_index < 0 {
             let Some(h) = inputs.contacts.ray_object.and_then(|id| world.find(id)) else {

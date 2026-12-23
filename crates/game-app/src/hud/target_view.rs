@@ -12,6 +12,7 @@ use neuron_core::math::{Transform, Vector, inverse_transform, transform_xform};
 use neuron_core::scene::InstanceId;
 
 use super::caption::{CaptionObject, CaptionSystem, VibeNames};
+use super::known::Known;
 use super::target::TargetView;
 use super::target::pick::{PartSphere, PickPart};
 use super::target::view_camera::ViewGeometry;
@@ -66,6 +67,7 @@ pub fn caption_object(
     me: Vector,
     system: u32,
     names: &mut SolarNames,
+    known: Known<'_>,
 ) -> Option<CaptionObject> {
     let vibe = world.get(h)?.as_equipped().map(|e| e.vibe);
     let affiliation = vibe.and_then(|v| match world.vibes().0.affiliation(v, false) {
@@ -88,7 +90,7 @@ pub fn caption_object(
     Some(CaptionObject {
         type_bits: o.simple.type_bits,
         ids_name,
-        watched: false,
+        watched: known.watch_listed(o.simple.id),
         eq_obj: o.is(class::EQ_OBJ),
         affiliation,
         short_name,
@@ -153,7 +155,7 @@ pub fn read(
     ship: ObjHandle,
     system: u32,
     names: &mut SolarNames,
-    visited: &BTreeMap<u32, u8>,
+    known: Known<'_>,
 ) -> Option<TargetView> {
     let inspect = world.inspect(ship)?.ship?;
     let target = inspect.target?;
@@ -168,8 +170,8 @@ pub fn read(
             _ => None,
         });
     let toughness = world.toughness(target);
-    let info = object_info(world, Some(ship), target, system, names, visited)?;
-    let caption = caption_object(world, target, me, system, names)?;
+    let info = object_info(world, Some(ship), target, system, names, known)?;
+    let caption = caption_object(world, target, me, system, names, known)?;
     let vibe = world.get(target)?.as_equipped().map(|e| e.vibe);
     // `CShip::get_group_name`: the group name, else the faction's name
     // when `GetAffiliation` answers (an unknown group's is 0).
@@ -186,10 +188,6 @@ pub fn read(
     let id = o.simple.id;
     let ship_view = o.is(class::SHIP);
     let eq = o.as_equipped();
-    let solar = match &o.data {
-        KindData::Solar(s) => Some(s),
-        _ => None,
-    };
     let p = o.engine.position;
     let distance = {
         let dx = f64::from(p.x) - f64::from(me.x);
@@ -218,10 +216,10 @@ pub fn read(
         keys.into_iter().collect()
     });
     let sub_target_name = eq.map_or(0, |e| sub_target_ids(e, sub_target));
-    // `HudTarget::Update`'s clear: a ship cloaked to at least 1, else (no
-    // object is watch-listed: the client keeps no watch list, D2003) one
+    // `HudTarget::Update`'s clear: a ship cloaked to at least 1, else one
     // more than 10 km from the player's ship. The caller keeps both for a
-    // target among the client's ships only (`hud::update_flight`, PT78).
+    // target among the client's ships only (PT78), and the distance only
+    // for one that is not watch-listed (`hud::sync_target_objects`).
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     let cloaked = o.is(class::SHIP) && eq.is_some_and(|e| !(e.cloak_percent < 1.0));
     let far = {
@@ -229,8 +227,7 @@ pub fn read(
         let (dx, dy, dz) = (d(me.x, p.x), d(me.y, p.y), d(me.z, p.z));
         (dx * dx + dz * dz) + dy * dy > f64::from(FAR_TARGET_SQUARED)
     };
-    let unvisited = o.is(class::SOLAR)
-        && solar.is_some_and(|s| (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
+    let unvisited = known.is_unvisited_solar(o);
     Some(TargetView {
         id,
         caption,
@@ -271,7 +268,7 @@ pub fn object_info(
     h: ObjHandle,
     system: u32,
     names: &mut SolarNames,
-    visited: &BTreeMap<u32, u8>,
+    known: Known<'_>,
 ) -> Option<crate::neuronet::help::ObjectInfo> {
     use neuron_core::num::trunc_to_i32;
     let vibe = world.get(h)?.as_equipped().map(|e| e.vibe);
@@ -299,9 +296,7 @@ pub fn object_info(
     let type_bits = o.simple.type_bits;
     let id = o.simple.id;
     let visit = match &o.data {
-        KindData::Solar(s) if o.is(class::SOLAR) => {
-            visited.get(&id).copied().unwrap_or(0) | s.visit_value
-        }
+        KindData::Solar(s) if o.is(class::SOLAR) => known.visit_flags(id) | s.visit_value,
         _ => 1,
     };
     let ids_name = ids_name_of(world, o, ids_names);

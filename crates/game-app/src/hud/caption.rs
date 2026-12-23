@@ -59,7 +59,7 @@ pub struct CaptionObject {
     /// `GetObjectIdsName`: a ship's archetype's `ids_name`, any other
     /// object's own (`CSimple::get_name`).
     pub ids_name: u32,
-    /// The client object is watch-listed (+0xa8); none is yet (D2003).
+    /// The client object's +0xa8 byte (`bWatchListed`).
     pub watched: bool,
     /// A `CEqObj` (class 0x103).
     pub eq_obj: bool,

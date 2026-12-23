@@ -29,6 +29,7 @@ pub mod cruise_progress;
 pub mod damage_indicator;
 pub mod fire;
 pub mod hazard;
+pub mod known;
 pub mod maneuver_input;
 pub mod maneuvers;
 pub mod receiver;
@@ -648,8 +649,12 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                     .filter(|b| b.opaque_168 == 0 && !tradelane && b.docking_port_status != 0)
             }) {
                 let mut names = hud.solar_names.borrow_mut();
+                let known = known::Known {
+                    visited: player.visited,
+                    objects: player.objects,
+                };
                 behavior.target_caption =
-                    status::live::docking_target_caption(world, h, &mut names, ui);
+                    status::live::docking_target_caption(world, h, &mut names, known, ui);
             }
             if let Some(objects) = player.objects {
                 loot_in_reach = crate::player_tractor::loot_in_reach(world, h, objects);
@@ -711,15 +716,17 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
     }
     // The target panel's player target (`SyncPlayerTarget`).
     if let Some(window) = window(target::SECTION) {
-        let empty = std::collections::BTreeMap::new();
-        let visited = player.visited.unwrap_or(&empty);
+        let known = known::Known {
+            visited: player.visited,
+            objects: player.objects,
+        };
         let target = match (player.world.as_deref_mut(), ship) {
             (Some(world), Some(h)) => {
                 // `SyncPlayerTarget`'s `CShip::VerifyTarget` first.
                 world.verify_target(h);
                 let system = world.get(h).and_then(|o| o.simple.system).unwrap_or(0);
                 let mut names = hud.solar_names.borrow_mut();
-                Some(target_view::read(world, h, system, &mut names, visited))
+                Some(target_view::read(world, h, system, &mut names, known))
             }
             _ => None,
         };
@@ -781,6 +788,10 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         let paused = ui.services.skip_local_server_tick();
         let empty = std::collections::BTreeMap::new();
         let visited = player.visited.unwrap_or(&empty);
+        let known = known::Known {
+            visited: player.visited,
+            objects: Some(objects),
+        };
         let ids = match (player.world.as_deref(), ship) {
             (Some(world), Some(h)) => {
                 let id = world.get(h).map_or(0, |o| o.simple.id);
@@ -849,7 +860,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
                 .unwrap_or(0);
             let mut names = hud.solar_names.borrow_mut();
             let looks =
-                contact_list::source::read_looks(world, ship, &rows, visited, system, &mut names);
+                contact_list::source::read_looks(world, ship, &rows, known, system, &mut names);
             let system = target_view::caption_system(world, system);
             contact_list::set_looks(ui, window, looks, system, player.name);
             contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
@@ -1186,7 +1197,9 @@ pub fn apply_panel_commands(
         let picked = match command {
             target::EnemyCommand::Next => crate::player_target::next_enemy(world, ship),
             target::EnemyCommand::Previous => crate::player_target::previous_enemy(world, ship),
-            target::EnemyCommand::Closest => crate::player_target::pick_next_target(world, ship),
+            target::EnemyCommand::Closest => {
+                crate::player_target::pick_next_target(world, ship, objects)
+            }
         };
         if let Some(enemy) = picked {
             out.extend(targets(
@@ -1433,7 +1446,8 @@ pub fn apply_commands(
 /// 0)`), and `HudTarget::Update`'s cloak and 10 km clear looks the target
 /// up among the client's ships (`ClientObjDb_FindObject(id, 1)`,
 /// `hud_target_panel.cpp:1199`): any other target, a solar's or a loot's,
-/// is never cleared by it (PT78).
+/// is never cleared by it (PT78), and a watch-listed one
+/// (`bWatchListed`, a mission's mark) at no distance.
 pub(crate) fn sync_target_objects(
     view: &mut target::TargetView,
     objects: Option<&crate::objects::ClientObjects>,
@@ -1441,6 +1455,9 @@ pub(crate) fn sync_target_objects(
     view.lost = objects.is_some_and(|o| o.find(view.id, 0).is_none());
     if !objects.is_some_and(|o| o.find(view.id, 1).is_some()) {
         view.cloaked = false;
+        view.far = false;
+    }
+    if objects.is_some_and(|o| o.watch_listed.contains(&view.id)) {
         view.far = false;
     }
 }
