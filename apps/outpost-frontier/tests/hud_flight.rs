@@ -4350,6 +4350,45 @@ fn a_planet_has_its_atmospheres_sphere_in_a_loaded_game() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT159: in single player the level the server sets is told on the banner.
+#[test]
+fn a_new_level_is_told() {
+    use game_app::neuronet::mission_objective;
+    use game_sim::protocol::ToClient;
+    use game_sim::protocol::to_client::MiscObjUpdate;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-level-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        game.in_the_base();
+        let link = game.cx.core.link.as_mut().expect("the server");
+        let player = link.receiver.login.connection_id;
+        let level = MiscObjUpdate {
+            flags: 0x44,
+            field_24: player,
+            field_2c: 7,
+            ..MiscObjUpdate::default()
+        };
+        link.receiver
+            .deliver(None, player, ToClient::Server(level.into()));
+        game.until("the banner", |g| mission_objective::find(g.ui()).is_some());
+        let shown = "You have advanced to level 7!";
+        game.until("its text", |g| g.shows(&format!("text:{shown}")));
+        assert_eq!(game.cx.core.story_star.rank_up, 0);
+        // It goes by itself and is not said again.
+        game.until("its end", |g| mission_objective::find(g.ui()).is_none());
+        game.frames(120);
+        assert!(mission_objective::find(game.ui()).is_none());
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The jettison run's name.
 const JETTISON_RUN: &str = "m01-jettison";
 /// The goods it drops: the first from the inventory, the second as the scan

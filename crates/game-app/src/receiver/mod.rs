@@ -239,6 +239,9 @@ pub enum StoryEvent {
     Reset,
     AddHistory(game_sim::protocol::fmtstr::FmtStr),
     PushPending(game_sim::protocol::fmtstr::FmtStr),
+    /// `StoryStarSetRankUp` (slot 117, single player): the level the player
+    /// has advanced to.
+    RankUp(i32),
 }
 
 /// The player's counts slots 78 to 80 set.
@@ -1609,6 +1612,10 @@ impl ClientReceiver {
             self.chat
                 .borrow_mut()
                 .set_player_rank(m.field_24, u32::from(m.field_2c));
+            if self.single_player {
+                let rank = i32::from(m.field_2c);
+                self.player.story_events.push(StoryEvent::RankUp(rank));
+            }
         }
         if f & 0x80 != 0 {
             self.call(119, "SendServerMiscObjUpdateSystem", |a| {
@@ -4951,6 +4958,24 @@ mod tests {
             ]
         );
         assert!(r.player.best_paths.story_requests.is_empty());
+    }
+
+    /// PT159: the level the server sets goes to the story star's banner in
+    /// single player, and only there.
+    #[test]
+    fn a_new_level_is_queued_for_the_story_star() {
+        let rank = MiscObjUpdate {
+            flags: 0x44,
+            field_24: 1,
+            field_2c: 7,
+            ..MiscObjUpdate::default()
+        };
+        for (single, events) in [(true, vec![StoryEvent::RankUp(7)]), (false, Vec::new())] {
+            let mut r = ClientReceiver::new(single);
+            r.single_player = single;
+            r.deliver(None, 1, ToClient::Server(rank.clone().into()));
+            assert_eq!(r.player.story_events, events);
+        }
     }
 
     #[test]

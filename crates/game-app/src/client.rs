@@ -1584,6 +1584,8 @@ impl<C: Clock> ClientCore<'_, C> {
         if self.multiplayer {
             self.chat.borrow_mut().reset();
         }
+        // `TeardownConnectLists`: no level is left to tell of.
+        self.story_star.set_rank_up(0);
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
@@ -5125,6 +5127,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 }
                 crate::receiver::StoryEvent::PushPending(marker) => {
                     let _ = self.with_story_host(|star, host| star.push_pending(&marker, host));
+                }
+                crate::receiver::StoryEvent::RankUp(rank) => {
+                    self.core.story_star.set_rank_up(rank);
                 }
             }
         }
