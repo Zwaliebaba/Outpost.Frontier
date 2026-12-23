@@ -7,7 +7,7 @@ mod support;
 
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::world::{ShipSpawn, WorldConfig, WorldEvent};
-use game_sim::object::{Command, ObjectKind};
+use game_sim::object::{Command, ObjHandle, ObjectKind, World};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::physics::StepMode;
@@ -2377,6 +2377,99 @@ fn a_group_gone_in_place_is_reported_with_its_parts_where_they_stood() {
     // The server's own destroys report nothing.
     let (again, none) = world.client_destroy_groups(station, &list);
     assert!(again.is_empty() && none.is_empty());
+}
+
+/// Two ships of a kind share the collision shapes of their model
+/// (`Surfaces`). One loses its wings with their hulls; the rays meet the
+/// other one in the same places and parts as before, and so does one made
+/// afterwards.
+#[test]
+fn a_ship_that_loses_a_wing_leaves_its_twin_whole() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no ship");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let places = [
+        Vector::new(15000.0, 3000.0, -25000.0),
+        Vector::new(15500.0, 3000.0, -25000.0),
+    ];
+    // Without the shield, which is around all of a ship.
+    let bare = |world: &mut World, at| {
+        let ship = fighter(world, system, at);
+        let equipped = world.get(ship).unwrap().as_equipped().unwrap();
+        let shields = equipped.equipment.iter();
+        let entries = shields
+            .filter(|e| matches!(e.kind, EquipKind::Shield(_)))
+            .map(|e| DamageEntry {
+                sub_obj_id: e.id,
+                hit_pts: 0.0,
+                fate: Fate::None,
+            })
+            .collect::<Vec<_>>();
+        world.client_apply_damage_entries(ship, &entries, false);
+        ship
+    };
+    let [loser, twin] = places.map(|at| bare(&mut world, at));
+    // Rays down through a grid over the ship: the part each meets first and
+    // where.
+    let rays = |world: &World, ship: ObjHandle| {
+        let at = world.get(ship).unwrap().engine.position;
+        let physics = world.physics(system).unwrap();
+        let mut met = Vec::new();
+        for x in -40..=40 {
+            for z in -40..=40 {
+                let (x, z) = (at.x + x as f32 * 0.5, at.z + z as f32 * 0.5);
+                let (from, to) = (
+                    Vector::new(x, at.y + 60.0, z),
+                    Vector::new(x, at.y - 60.0, z),
+                );
+                let hits = physics.find_ray_collisions(from, to, 1);
+                let first = hits.first().filter(|h| h.user_key == ship.to_key());
+                met.push(first.map(|h| (h.part_id, h.point.y.to_bits())));
+            }
+        }
+        met
+    };
+    let count = |met: &[Option<(u32, u32)>]| met.iter().flatten().count();
+    let (whole, twins) = (rays(&world, loser), rays(&world, twin));
+    assert!(count(&whole) > 100, "{} rays", count(&whole));
+    assert_eq!(count(&whole), count(&twins), "of one kind");
+    let mass = world.mass(twin);
+
+    let groups = &world.get(loser).unwrap().as_equipped().unwrap().arch_groups;
+    let wings: Vec<_> = groups
+        .iter()
+        .filter(|g| g.separable && g.root_instance.is_some())
+        .map(|g| DamageEntry {
+            sub_obj_id: g.id,
+            hit_pts: 0.0,
+            fate: Fate::Separated,
+        })
+        .collect();
+    assert!(!wings.is_empty(), "wings");
+    world.apply_damage_list(
+        loser,
+        &DamageList {
+            entries: wings,
+            ..DamageList::default()
+        },
+    );
+    let left = rays(&world, loser);
+    println!(
+        "{} rays met the ship, {} without its wings",
+        count(&whole),
+        count(&left)
+    );
+    assert!(count(&left) < count(&whole), "the wings' hulls are gone");
+    assert_eq!(rays(&world, twin), twins, "the twin's are where they were");
+    assert_eq!(world.mass(twin).to_bits(), mass.to_bits());
+    // A third one of the kind, made afterwards, is whole too.
+    let third = bare(&mut world, Vector::new(16000.0, 3000.0, -25000.0));
+    assert_eq!(count(&rays(&world, third)), count(&whole));
 }
 
 /// On a server a ship's collision group destroyed with the separated fate

@@ -160,6 +160,14 @@ pub fn run(
     };
     let mut machine = PortableMachine::default();
     let mut started = startup(&info, &mut machine, &mut ClockSeed::default())?;
+    // Before anyone can join: otherwise the first player in a system holds
+    // up everybody while its solars' models are read (P6.2).
+    let reading = Instant::now();
+    let models = started.world.read_solar_models();
+    notice(&format!(
+        "Read {models} solar models in {:.1} s",
+        reading.elapsed().as_secs_f64()
+    ));
     // The saves' `tstamp`, autosave descriptions and cheat log in the
     // machine's local time (`GetLocalTime`).
     started.logic.saves.clock = Box::new(clock::HostClock);
