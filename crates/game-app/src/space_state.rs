@@ -13,6 +13,7 @@
 use game_sim::object::World;
 use game_sim::protocol::to_server::{RequestCreateShip, RequestLaunch};
 use game_sim::protocol::{ClientMessage, ToClient, ToServer};
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
 use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
@@ -3207,6 +3208,8 @@ where
         .note_alive(&mut link.receiver.lanes, &app.effects, &*weapons.fx);
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The client objects' own part of the profile's object updates.
+        let _profile = tick_profile::scope(ClientTickSection::Objects);
         // What a delivery outside the local server's pump queued (the
         // pump's own is run inside it, [`delivered`]).
         delivered_destruction(app, link, world, &mut weapons);
@@ -3269,6 +3272,7 @@ where
         // stop_tradelane`) inside the step, and what the missions and the
         // AI make of it is the ship's from then on (PT64, D731).
         while paused {
+            let _step = crate::space_frame::step_profile();
             session.serve_world_requests();
             crate::oracle::trace::note_all(session.take_affect_trace());
             world = session.world();
@@ -3282,6 +3286,10 @@ where
             dt,
             &mut hits,
             &mut reports,
+        );
+        let hits_profile = (
+            tick_profile::scope(ClientTickSection::Physics),
+            tick_profile::scope(ClientTickSection::HitDispatch),
         );
         // What else the frame's physics left for the server, and its
         // `affect` notes, in this frame.
@@ -3305,6 +3313,8 @@ where
         for m in reports {
             link.send(m);
         }
+        drop(hits_profile);
+        let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         speak_ship_reports(&mut link.receiver, world);
         update_jumps(app, link, world, dt);
         for (key, h) in update_lands(&mut link.receiver, world, dt) {
@@ -3360,6 +3370,7 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
+        let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         // What the turret camera reads of the client (its mouse aim).
         app.turret_input = crate::space_camera_turret::TurretInput {
             left_button: flight_frame.mouse_buttons & 1 == 1,
