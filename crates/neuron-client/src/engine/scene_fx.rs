@@ -68,6 +68,20 @@ pub trait SceneEffects<B: Backend + 'static> {
         (Vec::new(), None)
     }
 
+    /// The volumetric nebulae for this frame, farthest first, drawn over
+    /// the finished opaque scene against its depth and before the effects
+    /// (`NebulaVolume::Draw`). `camera` is the frame's camera.
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes(&mut self, camera: &mut dyn Camera) -> Vec<crate::render::volume::VolumeDraw> {
+        let _ = camera;
+        Vec::new()
+    }
+
+    /// The engine could not draw a volumetric nebula and will not try
+    /// again: the owner draws the plain ones.
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes_refused(&mut self) {}
+
     /// The owner's asteroid fields for this frame
     /// ([`super::field_mesh::AsteroidFieldDraw`]), each drawn whole before
     /// the next, as `CliAsteroidTickFields` walks them in `DrawScene`'s
@@ -101,6 +115,11 @@ pub struct SceneDrain {
     /// equal keys before the models, in this order (the nebulae and the
     /// fields' pieces are queued before the objects).
     pub queued: Vec<QueuedFans>,
+    /// The volumetric nebulae drawn among the [`super::ModelPass::Far`]
+    /// models by their keys, after `queued` at equal keys, without the
+    /// scene's depth (`NebulaVolume::DrawBackground`).
+    #[cfg(feature = "volumetric-nebula")]
+    pub volumes: Vec<(f32, crate::render::volume::VolumeDraw)>,
     /// The planet rings' pieces among them, after `queued` at equal keys.
     pub panels: Vec<QueuedPanels>,
     /// Outside every field, the dust of the planet rings the camera is in

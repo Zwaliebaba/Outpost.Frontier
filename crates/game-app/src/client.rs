@@ -7778,10 +7778,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .is_some();
             // `SelectFieldControllers` as the draw begins (PT77).
             space_state::select_draw_fields(app, in_tunnel);
+            #[cfg(feature = "volumetric-nebula")]
+            space_state::begin_volumes(app, in_tunnel, core.clock.elapsed());
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
                 space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
+                let planes = space_state::extend_billboards(app, &mut core.entry_fields);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
+                for (field, planes) in planes {
+                    if let Some(block) = core.entry_fields.fields[field].billboards.as_mut() {
+                        block.fade_planes = planes;
+                    }
+                }
                 link.receiver.objects.rand = rng;
                 let fields = &mut core.entry_fields;
                 interface.with_fx(&mut |fx| space_state::sweep_dynamic_rocks(app, fields, fx));
@@ -7815,7 +7823,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::ring_pieces(app, fields, models);
                     space_state::ring_dust(app, fields, models);
-                    space_state::field_cubes(app, fields, world, lighting, now);
+                    let longest = space_state::field_cubes(app, fields, world, lighting, now);
+                    #[cfg(feature = "volumetric-nebula")]
+                    space_state::draw_volumes(
+                        app,
+                        longest.map(|(x, cube)| crate::environment::volume::AsteroidFade {
+                            end: x.fill as f32,
+                            band: x.band as f32,
+                            cube: cube as f32,
+                        }),
+                    );
+                    #[cfg(not(feature = "volumetric-nebula"))]
+                    let _ = longest;
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                     if effects {
