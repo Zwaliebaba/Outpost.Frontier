@@ -12,7 +12,7 @@
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
 //! its instance calls beside the UI and the sound). The base's solar and
 //! the visit flags are the controller's, through its server. Not yet the
-//! host's: `StoryStarForgetLastObjective` after the base's load, the rest of the room's runtime, what the room's
+//! host's: the rest of the room's runtime, what the room's
 //! scene sequences do to the rest of the client (`room_scenes`,
 //! `script_sequence`, divergences D1705 and D1706), and the navigation
 //! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
@@ -187,6 +187,8 @@ pub struct ClientLocationHost<'a> {
     /// (`SetClientQuitRequested(true)`), multiplayer is disconnected
     /// (`G_bServerDisconnected`).
     pub sync_failed: bool,
+    /// A base has loaded (`StoryStarForgetLastObjective`).
+    pub forget_objective: bool,
     /// The last base change of the step.
     pub base_change: Option<BaseChange>,
     /// The RTC ids of the sequences that stopped during the step.
@@ -337,6 +339,7 @@ impl LocationParts {
             layout: None,
             single_player,
             sync_failed: false,
+            forget_objective: false,
             base_change: None,
             rtc_done: Vec::new(),
             cinema: None,
@@ -1619,9 +1622,11 @@ impl LocationHost for ClientLocationHost<'_> {
     fn rand(&mut self) -> i32 {
         self.rand.rand()
     }
-    /// `StoryStarForgetLastObjective` is not the host's yet (module
-    /// documentation); the solar and its visit flags are the controller's.
-    fn base_loaded(&mut self, _base: u32) {}
+    /// `StoryStarForgetLastObjective`, for the client to apply; the solar
+    /// and its visit flags are the controller's.
+    fn base_loaded(&mut self, _base: u32) {
+        self.forget_objective = true;
+    }
     fn sync_failed(&mut self) {
         self.sync_failed = true;
     }

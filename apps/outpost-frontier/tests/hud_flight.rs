@@ -2627,6 +2627,23 @@ struct ProbeOut {
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
     listener: ListenerCheck,
+    /// Mission 1's frames with the letterbox up in space whose missile
+    /// alert was lit before the frame, and those that drew it (PT190).
+    letterboxed_alerts: [u32; 2],
+}
+
+/// Shows the HUD's missile alert icon, as its blink does, while the
+/// letterbox is up; the icon.
+fn light_the_missile_alert<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) -> Option<neuron_client::ui::tree::NodeId> {
+    let ui = cx.interface.ui()?;
+    if !ui.services.letterbox_visible() {
+        return None;
+    }
+    let icon = ui.find_by_name(b"MissileAlert")?;
+    ui.property(icon, neuron_client::ui::tree::Property::Hidden(false));
+    Some(icon)
 }
 
 /// [`ProbeOut::bullets`].
@@ -2744,6 +2761,7 @@ fn fly_probe_with(
             marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
+            letterboxed_alerts: [0; 2],
         };
     }
     println!("probe {name}");
@@ -2896,6 +2914,7 @@ fn fly_probe_with(
     let mut frame = FrameState::default();
     let mut camera = (None, 0.0);
     let mut listener = ListenerCheck::default();
+    let mut letterboxed_alerts = [0; 2];
     let press_at = 3200;
     let mut pressed = Vec::new();
     let mut headings = Vec::new();
@@ -2909,7 +2928,20 @@ fn fly_probe_with(
         if let Some(seconds) = wall.map(|w| w(cx.core.frame + 1)) {
             std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
         }
+        let lit = (name == "m01")
+            .then(|| light_the_missile_alert(&mut cx))
+            .flatten();
         update_client_frame(&mut frame, &mut states, &mut cx, dt);
+        if let Some(icon) = lit
+            && let Some(ui) = cx.interface.ui_mut()
+            && ui.services.letterbox_visible()
+        {
+            let drawn = ui
+                .node(icon)
+                .is_some_and(|n| n.is(neuron_client::ui::tree::VISIBLE));
+            letterboxed_alerts[0] += 1;
+            letterboxed_alerts[1] += u32::from(drawn);
+        }
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let input = FrameInput {
             ui_updated: true,
@@ -3413,6 +3445,7 @@ fn fly_probe_with(
         marks,
         autosave,
         listener,
+        letterboxed_alerts,
     }
 }
 
@@ -3732,6 +3765,9 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the player's camera is back: {mode:?}"
     );
     assert_eq!(letterbox, 0.0, "the letterbox is gone");
+    let [lit, drawn] = out.letterboxed_alerts;
+    assert!(lit > 100, "the opening's letterbox was up: {lit} frames");
+    assert_eq!(drawn, 0, "an alert was drawn over the letterbox (PT190)");
     // PT73: the base frame ticks the mixer with the room camera
     // (`gameflow.cpp:373`) and space with its active camera
     // (`space_state.cpp:1101`), so the listener is at the camera each
@@ -4371,6 +4407,75 @@ fn a_planet_has_its_atmospheres_sphere_in_a_loaded_game() {
         );
         let found = world.solars_in_sphere(system, place, 200.0);
         assert!(found.expect("the server's query").contains(&california));
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PT159: in single player the level the server sets is told on the banner.
+#[test]
+fn a_new_level_is_told() {
+    use game_app::neuronet::mission_objective;
+    use game_sim::protocol::ToClient;
+    use game_sim::protocol::to_client::MiscObjUpdate;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-level-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        game.in_the_base();
+        let link = game.cx.core.link.as_mut().expect("the server");
+        let player = link.receiver.login.connection_id;
+        let level = MiscObjUpdate {
+            flags: 0x44,
+            field_24: player,
+            field_2c: 7,
+            ..MiscObjUpdate::default()
+        };
+        link.receiver
+            .deliver(None, player, ToClient::Server(level.into()));
+        game.until("the banner", |g| mission_objective::find(g.ui()).is_some());
+        let shown = "You have advanced to level 7!";
+        game.until("its text", |g| g.shows(&format!("text:{shown}")));
+        assert_eq!(game.cx.core.story_star.rank_up, 0);
+        // It goes by itself and is not said again.
+        game.until("its end", |g| mission_objective::find(g.ui()).is_none());
+        game.frames(120);
+        assert!(mission_objective::find(game.ui()).is_none());
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PT164: a base's load makes the story star forget its last objective, so
+/// its key shows nothing.
+#[test]
+fn a_landing_forgets_the_objective() {
+    use game_app::neuronet::mission_objective;
+    use game_sim::protocol::fmtstr::FmtStr;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-objective-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        // An objective from before the landing, kept over the state's end as
+        // the death window's Respawn keeps it: the base's load forgets it.
+        game.cx.core.story_star.keep_pending = true;
+        game.cx.core.story_star.last_objective = FmtStr::new(0x3d4);
+        game.cx.core.story_star.has_last_objective = true;
+        game.in_the_base();
+        assert!(!game.cx.core.story_star.has_last_objective);
+        game.key(0x6e);
+        game.frames(30);
+        assert!(mission_objective::find(game.ui()).is_none());
     });
     let _ = fs::remove_dir_all(&dir);
 }

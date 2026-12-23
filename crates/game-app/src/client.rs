@@ -1612,6 +1612,8 @@ impl<C: Clock> ClientCore<'_, C> {
         if self.multiplayer {
             self.chat.borrow_mut().reset();
         }
+        // `TeardownConnectLists`: no level is left to tell of.
+        self.story_star.set_rank_up(0);
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
@@ -3336,10 +3338,9 @@ impl RequestParts<'_> {
                     && !ui.services.skip_local_server_tick()
                     && let Some(target) = world.find(id)
                 {
-                    for p in
-                        crate::player_target::set_target_with_guns(world, ship, Some(target), sub)
-                            .packets
-                    {
+                    let change =
+                        crate::player_target::set_target_with_guns(world, ship, Some(target), sub);
+                    for p in crate::hud::target::given(ui, change) {
                         link.send(ToServer::Common(CommonMessage::SetTarget(p)));
                     }
                 }
@@ -5155,6 +5156,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 crate::receiver::StoryEvent::PushPending(marker) => {
                     let _ = self.with_story_host(|star, host| star.push_pending(&marker, host));
                 }
+                crate::receiver::StoryEvent::RankUp(rank) => {
+                    self.core.story_star.set_rank_up(rank);
+                }
             }
         }
     }
@@ -5482,6 +5486,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             };
             crate::hud::waypoint::apply_row_selections(ui, &mut host);
             let (packets, voices) = (std::mem::take(&mut host.packets), host.voices);
+            if !packets.is_empty() {
+                crate::hud::target::refresh_labels(ui);
+            }
             for message in packets {
                 link.send(message);
             }
@@ -7773,6 +7780,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         objects: &mut link.receiver.objects,
                         visited: Some(&link.receiver.player.visited),
                         radiation_warning: core.hud_hazard.radiation,
+                        ping: link.transport.ping_delay(),
                     }),
                     _ => None,
                 };
@@ -7816,6 +7824,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.hud_camera.borrow_mut().aim_point = aim;
                 }
             }
+            crate::hud::targetable_objects::hide_alerts_in_letterbox(ui);
         }
         // The space camera's scene (P5.4c): the star sphere and the
         // objects' models, posed after the frame's simulation.
@@ -8431,6 +8440,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
     let mut out = None;
     let mut change = None;
     let mut failed = false;
+    let mut forget_objective = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
     let mut voices = Vec::new();
     let mut gf_ship_stands = false;
@@ -8498,6 +8508,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
         gf_ship_stands = host.gf_ship_stands();
         change = host.base_change;
         failed = host.sync_failed;
+        forget_objective = host.forget_objective;
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
@@ -8514,6 +8525,10 @@ fn location_host_step<I: Interface, C: Clock, R>(
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
+    // `StoryStarForgetLastObjective`: the base has loaded.
+    if forget_objective {
+        core.story_star.forget_last_objective();
+    }
     // `SetGameflowLocationBase`, on a base's entry (its leave keeps it).
     if let Some(c) = change
         && c.base != 0

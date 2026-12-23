@@ -2,7 +2,7 @@
 //! `DrawContactMarkers` (the contacts' brackets and the lead markers of
 //! the contacts the ship may lead), `DrawTargetReticle` (the waypoints'
 //! diamonds and arrows, every scanned contact's edge arrow, the target's
-//! reticle, the other players' name label places), `DrawOnScreenTarget`
+//! reticle, the other players' name labels), `DrawOnScreenTarget`
 //! (the reticle's corner, waypoint and hat tiles, its health and shield
 //! bars, the range read-out, the captions' places and the target's lead
 //! marker), `DrawOffScreenContact` (the edge arrows with their tiles, the
@@ -12,9 +12,8 @@
 //! The draw records its calls into a [`DrawList`] (D1284) and leaves the
 //! pick the hovered record and the forced id ([`PickHover`]).
 //!
-//! The target's caption and toughness strings are [`super::labels`]'.
-//! Not drawn yet: the other players' name labels (their places are kept;
-//! P6.1).
+//! The target's caption and toughness strings and the name labels' are
+//! [`super::labels`]'.
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 

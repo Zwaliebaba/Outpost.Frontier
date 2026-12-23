@@ -38,6 +38,31 @@ pub enum ClientEnd {
     Remote(Box<RemoteClientEnd>),
 }
 
+impl ClientEnd {
+    /// `CDPClient::GetPingDelay` in milliseconds; `None` for the in-process
+    /// server. The reference pings once a second and answers the last
+    /// round trip, or how long the open ping has waited when that is
+    /// longer. Here the round trip is QUIC's, whose keep-alive is a second
+    /// too, and a silence counts from when an answer was due (D2007).
+    #[must_use]
+    pub fn ping_delay(&self) -> Option<u32> {
+        let Self::Remote(end) = self else {
+            return None;
+        };
+        Some(delay(end.round_trip(), end.since_last_receive()))
+    }
+}
+
+/// [`ClientEnd::ping_delay`] of the round trip and the time since the last
+/// datagram.
+fn delay(round_trip: Option<std::time::Duration>, silence: Option<std::time::Duration>) -> u32 {
+    let waited = silence
+        .unwrap_or_default()
+        .saturating_sub(std::time::Duration::from_secs(1));
+    let longest = round_trip.unwrap_or_default().max(waited);
+    u32::try_from(longest.as_millis()).unwrap_or(u32::MAX)
+}
+
 impl From<LocalClientEnd> for ClientEnd {
     fn from(end: LocalClientEnd) -> Self {
         Self::Local(end)
@@ -323,6 +348,20 @@ mod tests {
             assert_eq!(ended(connect, reason), WaitStep::Done(result));
         }
         assert_eq!(ended(login, Closed), WaitStep::Done(0));
+    }
+
+    /// PT163: the round trip, or how long an answer is overdue: a datagram
+    /// is due every second.
+    #[test]
+    fn a_silent_connection_has_a_growing_delay() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!(delay(None, None), 0);
+        assert_eq!(delay(ms(45), ms(100)), 45);
+        assert_eq!(delay(ms(700), ms(990)), 700);
+        assert_eq!(delay(ms(45), ms(1700)), 700);
+        assert_eq!(delay(ms(45), ms(9000)), 8000);
+        let (local, _server) = loopback();
+        assert_eq!(ClientEnd::Local(local).ping_delay(), None);
     }
 
     #[test]
