@@ -1696,6 +1696,107 @@ fn the_mission_logs_open_reaches_the_bar_with_a_screen_up() {
     });
 }
 
+/// PT175: in multiplayer the log a message asks for while a control holds
+/// the mouse opens by itself with the next interface update, and no second
+/// time (`NN_MainButton::Update`'s first step).
+#[test]
+fn a_forced_mission_log_opens_once_the_mouse_is_free() {
+    use crate::neuronet::main_button::{self, BarGates, NnMainButton};
+    let calls = Calls::default();
+    let mut start = |_: &LocalServerRequest| None;
+    let mut ui = plain_ui();
+    crate::neuronet::register(&mut ui.factory);
+    run_with(ui, "wait 1000\n", &calls, &mut start, |_, cx| {
+        let mut bar = None;
+        main_button::system_init(&mut cx.interface, &mut bar, true, false);
+        let bar = bar.expect("the NeuroNet bar");
+        cx.core.nn_main_button = Some(bar);
+        cx.core.multiplayer = true;
+        let gates = BarGates {
+            docked: true,
+            ..BarGates::default()
+        };
+        main_button::set_gates(&mut cx.interface, Some(bar), gates);
+        let panel = |cx: &Cx<'_>| {
+            let b = cx.interface.widget::<NnMainButton>(bar).expect("the bar");
+            b.open_button.map(|_| b.open_panel_id)
+        };
+        cx.open_forced_mission_log();
+        assert_eq!(panel(cx), None, "nothing was asked for");
+        cx.interface.win_control_mut(bar).unwrap().captured = true;
+        cx.open_mission_log();
+        assert_eq!(panel(cx), None, "a control holds the mouse");
+        assert!(main_button::force_mission_log(&cx.interface));
+        // Released, but a closed panel still slides: the bar refuses the
+        // command, and the next update asks again.
+        cx.interface.win_control_mut(bar).unwrap().captured = false;
+        let slide = |cx: &mut Cx<'_>, on: bool| {
+            let b = cx.interface.widget_mut::<NnMainButton>(bar);
+            b.expect("the bar").mover.active = on;
+        };
+        slide(cx, true);
+        cx.open_forced_mission_log();
+        assert_eq!(panel(cx), None, "a panel slides");
+        slide(cx, false);
+        cx.open_forced_mission_log();
+        assert_eq!(panel(cx), Some(0x67));
+        assert!(cx.core.nn_screen_up && cx.core.cursor_drawn);
+        cx.open_forced_mission_log();
+        assert_eq!(panel(cx), Some(0x67), "it isn't closed again");
+    });
+}
+
+/// PT172: the first ship dealer after a load. The player's rank is not
+/// known yet, the window asks the server for it, and no ship is locked until
+/// the answer comes; then the rows take it.
+#[test]
+fn the_first_ship_dealer_locks_by_the_servers_rank() {
+    use crate::neuronet::ship_trader::{self, NnShipTrader, ShipRow, ShipTraderInput};
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
+        crate::neuronet::register(&mut cx.interface.factory);
+        let row = |good_id, min_level| ShipRow {
+            good_id,
+            package: true,
+            min_level,
+            ..ShipRow::default()
+        };
+        cx.core.sync_bar(cx.interface.ui().unwrap());
+        let rank_level = cx.core.panel_inputs.borrow().inventory.rank_level;
+        assert_eq!(rank_level, 0, "never asked for since the load");
+        let input = ShipTraderInput {
+            rows: vec![row(1, 5.0), row(2, 2.0)],
+            single_player: true,
+            rank_level,
+            ..ShipTraderInput::default()
+        };
+        let id = ship_trader::open(cx.interface.ui().unwrap(), input).expect("the dealer");
+        let rows = |cx: &mut Cx<'_>| {
+            let ui = cx.interface.ui().unwrap();
+            cx.core.sync_bar(ui);
+            ui.with_widget(id, (), |w, ui| w.update(ui, id));
+            let w = ui.widget::<NnShipTrader>(id).unwrap();
+            [0, 1].map(|r| (w.row_good_ids[r], w.row_status[r]))
+        };
+        let w = cx.interface.widget::<NnShipTrader>(id).unwrap();
+        assert_eq!(w.row_status[..2], [0, 0], "as it opens");
+        let mut asked = Vec::new();
+        cx.interface.drain_requests(&mut |_, r| asked.push(r));
+        for request in asked {
+            let ui = cx.interface.ui().unwrap();
+            cx.core.request_parts().serve(ui, None, request);
+        }
+        assert_eq!(rows(cx), [(1, 0), (2, 0)], "the answer is on its way");
+        let answer = game_sim::protocol::common::RequestRankLevel {
+            data: 3i32.to_le_bytes().to_vec(),
+        };
+        let receiver = &mut cx.core.link.as_mut().unwrap().receiver;
+        receiver.deliver(None, 1, game_sim::protocol::ToClient::Common(answer.into()));
+        assert_eq!(rows(cx), [(2, 0), (1, 1)], "rank 3: the second is for sale");
+    });
+}
+
 /// `NavMapPostPendingOpen`'s request, kept as the reference's global is:
 /// the bar sees a focus request as soon as it is served and stops seeing
 /// it as soon as the map shows the system (`InitialShow`'s clear), not

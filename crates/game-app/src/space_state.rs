@@ -634,6 +634,7 @@ fn player_spawn_equipment(
             desc.health = e.health;
             desc.id = e.id;
             desc.equipped = e.equipped;
+            desc.mission = crate::receiver::player_equipment::is_mission(e);
             let name = e.hardpoint.strip_suffix(&[0]).unwrap_or(&e.hardpoint);
             if name.is_empty() {
                 desc.make_internal(world.strings());

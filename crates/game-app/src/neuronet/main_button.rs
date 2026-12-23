@@ -886,12 +886,12 @@ impl Widget for NnMainButton {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `NN_MainButton::Update`: the base update, the slide and the scale
+    /// `NN_MainButton::Update` after the forced mission log (the client's,
+    /// `open_forced_mission_log`): the base update, the slide and the scale
     /// (with their finish handlers), the story star's tick (the client's,
     /// asked as `StoryStarTick` is called: decision O70), then the
     /// inventory re-open once the dealer window has gone, or while it is
-    /// still there. The multiplayer forced mission log is P6.1's; the
-    /// voice queue runs in the client (D2022).
+    /// still there. The voice queue runs in the client (D2022).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let dt = ui.frame_time;

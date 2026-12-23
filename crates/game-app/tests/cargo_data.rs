@@ -456,7 +456,6 @@ fn input(
             .get(&arch)
             .map(|e| e.root.ids_name),
         table: commodity_by_base::build_rows(data, Some(catalogs), arch, &flags),
-        docked: true,
     }
 }
 
@@ -579,13 +578,20 @@ fn the_table_lists_the_known_bases_by_price() {
     let all = commodity_by_base::build_rows(&data, None, water, &|_| 4);
     let none = commodity_by_base::build_rows(&data, None, water, &|_| 0);
     assert!(all.rows.len() > none.rows.len());
+    // The window stands in a base (`CommodityByBaseMustClose`).
+    struct Docked;
+    impl neuron_client::ui::services::UiServices for Docked {
+        fn docked(&mut self) -> bool {
+            true
+        }
+    }
+    engine.ui_mut().unwrap().services = Box::new(Docked);
     let window = commodity_by_base::open(
         engine.ui_mut().unwrap(),
         CommodityByBaseInput {
             arch_id: water,
             equipment_name_ids: None,
             table: all.clone(),
-            docked: true,
         },
     )
     .expect("NN_CommodityByBase");

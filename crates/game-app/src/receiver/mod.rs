@@ -2178,8 +2178,8 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerSetAddItem` (slot 26): the item rpclocal
     /// builds (`DeliverSetAddItem`: the id's low word, the cargo bay for no
-    /// hardpoint) added to the player's list (`AddPlayerEquipbaseline`),
-    /// folded by the goods' `arch_is_combinable`.
+    /// hardpoint, a mission's item marked) added to the player's list
+    /// (`AddPlayerEquipbaseline`), folded by the goods' `arch_is_combinable`.
     fn set_add_item(&mut self, world: Option<&World>, client_id: u32, info: &SetAddItem) {
         let item = EquipRecord {
             count: info.count,
@@ -2187,7 +2187,7 @@ impl ClientReceiver {
             arch_id: info.arch_id,
             id: (info.id & 0xffff) as u16,
             equipped: info.equipped,
-            field_0f: 0,
+            field_0f: u8::from(info.mission != 0),
             hardpoint: info.hardpoint.clone(),
         };
         let add_result = info.field_0c as i32;
@@ -2811,6 +2811,7 @@ impl ClientReceiver {
                 health: m.status,
                 arch_id: m.arch_id,
                 id: m.equip_id,
+                field_0f: u8::from(m.mission != 0),
                 ..EquipRecord::default()
             };
             self.player.add_equipment(&desc, &combinable);
@@ -4113,6 +4114,8 @@ mod tests {
             (r.player.equipment[0].id, r.player.equipment[0].count),
             (3, 1)
         );
+        // The mission's mark stays with it.
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert_eq!(r.player.equip_generation, 2);
         assert_eq!(r.player.credits, 900);
         // Only the rise plays the UI sound (`PlayOrRewindUiSoundSlot(0x26)`).
@@ -5341,6 +5344,13 @@ mod tests {
         r.deliver(None, 1, ToClient::Server(update(0, 0x12).into()));
         assert!(r.player.equipment.is_empty());
         assert_eq!(r.player.equip_generation, 3);
+        // A mission's cargo keeps its mark.
+        let mission = ObjectCargoUpdate {
+            mission: 1,
+            ..update(1, 0x12)
+        };
+        r.deliver(None, 1, ToClient::Server(mission.into()));
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert!(r.unported_effects.is_empty());
         let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
         assert_eq!(

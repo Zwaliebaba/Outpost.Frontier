@@ -1257,7 +1257,7 @@ impl<C: Clock> ClientCore<'_, C> {
                     }
                     link.send(ToServer::Client(
                         game_sim::protocol::ClientMessage::ReqEquipment(ReqEquipment {
-                            records: records.clone(),
+                            records: crate::receiver::player_equipment::request_records(&records),
                         }),
                     ));
                     // `GfShip->SetEquipment(&Ship.Loadout)` and
@@ -1457,6 +1457,14 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        // So does the ship dealer, the rank level the server answers with.
+        let rank_level = self.panel_inputs.borrow().inventory.rank_level;
+        crate::neuronet::ship_trader::refresh_rank(ui, rank_level);
+        // And the player information, the groups the player has met.
+        crate::neuronet::player_info::refresh_visits(
+            ui,
+            &self.panel_inputs.borrow().player_info.visit_flags,
+        );
         // The repair window reads the player's state each frame.
         let repair = match (self.link.as_ref(), self.session.as_deref()) {
             (Some(link), Some(session)) => {
@@ -2453,6 +2461,9 @@ pub enum ClientRequest {
     /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
     /// the universe's bases, their markets and the player's visit map).
     OpenCommodityByBase(u32),
+    /// `NN_Inventory::SetMode` without a dealer: the filter the next
+    /// inventory opens with (`G_NnInventoryLastMode`).
+    InventoryLastMode(i32),
     /// The own inventory window's jettison (`JettisonSelected`, the
     /// panel's accept): `JettisonCargo(item, count)` from the player's ship
     /// when the client has it, and the "cargo_jettisoned" voice
@@ -2978,7 +2989,6 @@ impl RequestParts<'_> {
                 arch_id,
                 &flags,
             ),
-            docked: self.panel_inputs.borrow().inventory.market.is_some(),
         };
         let _ = crate::neuronet::commodity_by_base::open(ui, input);
     }
@@ -3385,6 +3395,9 @@ impl RequestParts<'_> {
             ClientRequest::ShipPackage { window, good_id } => {
                 self.ship_packages.push((window, good_id));
             }
+            ClientRequest::InventoryLastMode(mode) => {
+                self.panel_inputs.borrow_mut().inventory.last_mode = mode;
+            }
             ClientRequest::OpenCommodityByBase(arch_id) => self.open_commodity_by_base(ui, arch_id),
             ClientRequest::InfoCardTexts { window, arch, ship } => {
                 let Some(data) = self.session.as_deref().map(|s| s.world_ref().data()) else {
@@ -3600,8 +3613,7 @@ impl RequestParts<'_> {
 
     /// The scan notice's Drop Cargo: the scanned good's archetype
     /// (`Good2Arch`, nothing for 0), the player's first non-mission item of
-    /// it (`FindPlayerNonMissionEquipbaseline`; the client's list holds no
-    /// mission items) when it is not mounted, with the player's ship:
+    /// it (`FindPlayerNonMissionEquipbaseline`) when it is not mounted, with the player's ship:
     /// `IServer::JettisonCargo` of the whole item.
     fn drop_scanned_cargo(&mut self) {
         let (Some(link), Some(session)) = (self.link.as_mut(), self.session.as_deref_mut()) else {
@@ -3616,7 +3628,9 @@ impl RequestParts<'_> {
             return;
         }
         let player = &link.receiver.player;
-        let Some(item) = player.equipment.iter().find(|e| e.arch_id == arch) else {
+        let Some(item) =
+            crate::receiver::player_equipment::first_non_mission(&player.equipment, arch)
+        else {
             return;
         };
         if item.equipped != 0 || link.receiver.objects.find(player.character_id, 1).is_none() {
@@ -5201,6 +5215,44 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::neuronet::main_button::reset_panel(ui);
         }
         force(ui);
+        self.post_mission_log();
+    }
+
+    /// `NN_MainButton::Update`'s first step: in multiplayer a forced
+    /// mission log opens as soon as no panel is open and the server's tick
+    /// runs, with the letterbox gone and the arrow cursor drawn. A control
+    /// held the mouse when the message came, or a panel was still sliding.
+    fn open_forced_mission_log(&mut self) {
+        if !self.core.multiplayer {
+            return;
+        }
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        if !crate::neuronet::main_button::force_mission_log(ui) {
+            return;
+        }
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+        if crate::neuronet::main_button::has_active_panel(ui, bar)
+            || ui.services.server_tick_paused()
+        {
+            return;
+        }
+        let opaque = self.core.cinema.fade.opaque();
+        self.core.cinema.letterbox.set_target(0.0, 3.0, opaque);
+        ui.cursor_drawn = true;
+        self.core.cursor_drawn = true;
+        ui.set_mouse_cursor(b"Arrow", false);
+        self.post_mission_log();
+    }
+
+    /// The mission-log command (0x67) with `G_bNnScreenUp` down around it
+    /// and up after.
+    fn post_mission_log(&mut self) {
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
         // `G_bNnScreenUp = false` around the post: the client's flag, the
         // bar's copy of it (its gates) and the services'; raised again
         // after, as the reference's global is.
@@ -5884,6 +5936,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.sync_chat(ui);
         self.core.sync_trade(ui);
         self.core.sync_bar(ui);
+        self.open_forced_mission_log();
         self.refresh_scan_notice();
         let Some(ui) = self.interface.ui() else {
             return;

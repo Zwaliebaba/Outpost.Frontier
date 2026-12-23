@@ -741,11 +741,11 @@ impl WeaponsFx {
                 .launcher_projectile(h, id)
                 .filter(|p| p.requires_ammo)
             && let Some(state) = cx.player_state.as_deref_mut()
-            && let Some(item) = state
-                .equipment
-                .iter()
-                .find(|e| e.arch_id == munition.nickname)
-                .map(|e| e.id)
+            && let Some(item) = crate::receiver::player_equipment::first_non_mission(
+                &state.equipment,
+                munition.nickname,
+            )
+            .map(|e| e.id)
         {
             let per_fire = cx
                 .world

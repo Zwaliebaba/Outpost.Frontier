@@ -56,14 +56,47 @@ pub fn same_hardpoint(a: &[u8], b: &[u8]) -> bool {
     hardpoint_name(a).eq_ignore_ascii_case(hardpoint_name(b))
 }
 
+/// `EquipDesc::bMission`: the item belongs to a mission (`Field_0x0f` of a
+/// character's record and of an item the server adds; the server's whole
+/// list, `SETEQUIPMENT`, carries none).
+#[must_use]
+pub fn is_mission(item: &EquipRecord) -> bool {
+    item.field_0f != 0
+}
+
+/// The list as `ReqPlayerEquipmentbaseline` sends it: the wire's records
+/// leave the mission flag at 0 (`RpcEquipHandleFromList`,
+/// `rpc_containers.cpp:93`), which only a character's record carries. The
+/// client's own list keeps it until the server's answer.
+#[must_use]
+pub fn request_records(items: &[EquipRecord]) -> Vec<EquipRecord> {
+    items
+        .iter()
+        .map(|item| EquipRecord {
+            field_0f: 0,
+            ..item.clone()
+        })
+        .collect()
+}
+
+/// `FindPlayerNonMissionEquipbaseline(arch)`: the list's first item of the
+/// archetype that no mission gave.
+#[must_use]
+pub fn first_non_mission(items: &[EquipRecord], arch: u32) -> Option<&EquipRecord> {
+    items
+        .iter()
+        .find(|item| item.arch_id == arch && !is_mission(item))
+}
+
 /// `EquipDescList::add_equipment_item(desc, combinable)`
 /// (`common_equipdesc.cpp:464-517`): folded into the first item of the
-/// archetype when `combinable` (1), else appended (0). The records carry no
-/// mission flag or owner, so only the hardpoint can differ: the C++ then
-/// scans again for ever, the port appends the item (D1725).
+/// archetype when `combinable` (1), else appended (0). A first item with
+/// another mission flag or hardpoint makes the C++ scan again for ever;
+/// the port appends the item (D1725). The records carry no owner.
 fn add_item(items: &mut Vec<EquipRecord>, desc: &EquipRecord, combinable: bool) -> i32 {
     if combinable
         && let Some(found) = items.iter_mut().find(|i| i.arch_id == desc.arch_id)
+        && is_mission(found) == is_mission(desc)
         && same_hardpoint(&found.hardpoint, &desc.hardpoint)
     {
         // "not below 1", NaN included; the sum kept exact in a double.
@@ -240,6 +273,35 @@ mod tests {
         assert_eq!(p.add_equipment(&record(3, 7, b"", 1, 1.0), &none), 0);
         assert_eq!(p.equipment.len(), 2);
         assert_eq!(p.equip_generation, 3);
+    }
+
+    /// A mission's item is a line of its own beside the same good bought
+    /// (PT171), and the uses of the good pass it over.
+    #[test]
+    fn a_missions_item_stays_apart() {
+        let mut p = PlayerState::default();
+        let mission = EquipRecord {
+            field_0f: 1,
+            ..record(1, 7, b"", 3, 1.0)
+        };
+        p.sync_equipment(vec![mission.clone()]);
+        assert_eq!(first_non_mission(&p.equipment, 7), None);
+        assert_eq!(p.add_equipment(&record(2, 7, b"", 2, 1.0), &all), 0);
+        assert_eq!(p.equipment.len(), 2);
+        assert_eq!(first_non_mission(&p.equipment, 7).map(|r| r.id), Some(2));
+        let more = EquipRecord {
+            id: 3,
+            ..mission.clone()
+        };
+        assert_eq!(p.add_equipment(&more, &all), 1);
+        assert_eq!(p.equipment[0].count, 6);
+        // The requests carry no mark; the client's list keeps it.
+        assert!(!request_records(&p.equipment).iter().any(is_mission));
+        assert!(is_mission(&p.equipment[0]));
+        // The other way round: the own stack first.
+        p.sync_equipment(vec![record(2, 7, b"", 2, 1.0)]);
+        assert_eq!(p.add_equipment(&mission, &all), 0);
+        assert_eq!(first_non_mission(&p.equipment, 7).map(|r| r.id), Some(2));
     }
 
     #[test]
