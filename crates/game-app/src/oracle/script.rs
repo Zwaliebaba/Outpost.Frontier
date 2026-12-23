@@ -407,6 +407,9 @@ pub struct OracleScript {
     /// The `destroy` lines' labels, in order, for the server after the
     /// frame's lines (PT10, [`Self::take_destroys`]).
     destroys: Vec<String>,
+    /// The seed of this frame's last `srand` line (D1425,
+    /// [`Self::take_seed`]).
+    seed: Option<u32>,
     /// The ships' behaviour managers as the client left them before the
     /// coming frame ([`Self::set_ai`]).
     ai_rows: Vec<AiRow>,
@@ -642,6 +645,7 @@ impl OracleScript {
             hud_gate: None,
             last_hud_gate: None,
             destroys: Vec::new(),
+            seed: None,
             ai_rows: Vec::new(),
             last_ai: std::collections::BTreeMap::new(),
             ship_watch: std::collections::BTreeMap::new(),
@@ -695,6 +699,13 @@ impl OracleScript {
     /// answer with [`Self::note_destroy`].
     pub fn take_destroys(&mut self) -> Vec<String> {
         std::mem::take(&mut self.destroys)
+    }
+
+    /// The seed of the last `srand` line run since the last call: the
+    /// client gives it to the shared `rand` after the frame's lines, before
+    /// anything of the frame draws (the C++ seeds as the line runs).
+    pub fn take_seed(&mut self) -> Option<u32> {
+        self.seed.take()
     }
 
     /// `OracleDestroyPending`'s `destroy` record: the label and the number
@@ -1328,6 +1339,10 @@ impl OracleScript {
                 self.psi_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
             }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
+            // D1425: the client seeds its `rand` after the frame's lines.
+            "srand" => {
+                self.seed = Some(parse_unsigned(rest).ok_or("usage: srand <seed>")?);
+            }
             "log" => {}
             "quit" => self.quit(host, "script"),
             _ => return Err("unknown command".into()),
@@ -2230,6 +2245,17 @@ wait 1
             "{:?}",
             s.session()
         );
+    }
+
+    /// D1425: an `srand` line keeps its seed for the client, once.
+    #[test]
+    fn an_srand_line_keeps_its_seed_for_the_client() {
+        let mut s = OracleScript::start("srand\nsrand 0x10\nwait 1\n", "s", "o");
+        let mut h = Host::default();
+        s.frame_tick(&mut h);
+        assert_eq!((s.take_seed(), s.take_seed()), (Some(16), None));
+        assert!(s.session()[1].contains(r#""ok":false,"note":"usage: srand <seed>""#));
+        assert!(s.session()[2].contains(r#""text":"srand 0x10","ok":true"#));
     }
 
     #[test]

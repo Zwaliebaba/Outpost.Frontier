@@ -371,6 +371,7 @@ hex after `0x`.
 | `shipview <id> [frames]` | (PT10, owner 2026-12-15) the ship `<id>` (decimal or `0x` hex; (PT81) `player` for `GetPlayerShipId()` as the line runs, the note then `id=<id>`) of the client's ship bucket (1) recorded as each of the next `[frames]` frames begins (default 1): one `shipview` record in `ai.jsonl` per frame (below). A missing or bad id or count fails with the note `usage: shipview <id> [frames]`; a later line for the same ship replaces its count |
 | `psitrace <frames>` | (PT10) every simulation unit's PSI of the next `<frames>` frames' physics, one `psiunit` record in `ai.jsonl` each (below), labelled with the frame that ran it. A missing or bad count fails with the note `usage: psitrace <frames>` |
 | `debrisview [frames]` | (PT48) every object of the client's ObjDB kind 10 (debris and the other plain objects) recorded, in link order, as each of the next `[frames]` frames begins (default 1): one `debrisview` record in `ai.jsonl` per object and frame (below). A bad count fails with the note `usage: debrisview [frames]` |
+| `srand <seed>` | (D1425) `srand(seed)` (decimal or `0x` hex) at the start of the frame, before anything of it draws, so that what the frame draws first is the same in both clients although their sequences have parted: `jump_gate.txt` gives both the same gate tunnel. The port seeds its shared `rand` after the frame's lines. A bad seed fails with `usage: srand <seed>` |
 | `log <text>` | a marker in `session.jsonl` |
 | `quit` | client state 1, the client's own quit path |
 
