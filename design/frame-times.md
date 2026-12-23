@@ -30,6 +30,17 @@ Visual Studio Code builds the game for you.
 If something is not right, the line stops with a sentence that says what to
 do. It never changes your files or your branch.
 
+**With the new nebula.** To measure the volumetric nebula as well, paste the
+same line with `-Nebula` at its end:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1 -Nebula
+```
+
+This time fly into a nebula, look around in it for a few minutes and wait for
+lightning, then look at it from outside. The file on the desktop is
+`frame-times-nebula.zip`; the first one stays.
+
 **What you send:** for each picture its number, how many milliseconds each
 part of the game took, and whether you were in space, in a base or in the
 menu; and your graphics card, the resolution and the monitor's refresh rate.
