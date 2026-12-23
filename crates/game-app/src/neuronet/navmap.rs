@@ -28,7 +28,7 @@ use neuron_client::ui::children::{
     create_static_control, create_text_control, create_ui_scroll, create_wire_button_control,
     create_wire_static_control,
 };
-use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::control::{WinControl, base, cursor_ray_inline};
 use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::factory::Factory;
@@ -3017,6 +3017,50 @@ impl NeuroNetNavMap {
         prop(ui, c.base_list_scroll, Property::ScrollRange(0, extra + 2));
     }
 
+    /// `Draw`'s colours of the base list (`nn_navmap_draw.cpp:966-1065`): a
+    /// shown row idle, or the pulse with the cursor on its base or its
+    /// system; the sorted column's title amber, the other idle or the pulse
+    /// under the cursor.
+    fn colour_base_list(&self, ui: &mut Ui) {
+        let ray = cursor_ray_inline(ui);
+        let hit = |ui: &mut Ui, node: NodeId| {
+            ui.with_widget(node, false, |w, ui| w.hit_test(ui, node, ray))
+        };
+        let c = &self.c;
+        for (base, system) in c.base_texts.into_iter().zip(c.base_system_texts) {
+            let (Some(b), Some(s)) = (base, system) else {
+                continue;
+            };
+            if !shown(ui, base) || !shown(ui, system) {
+                continue;
+            }
+            let colour = if hit(ui, b) || hit(ui, s) {
+                ui.pulse.blend()
+            } else {
+                palette::IDLE
+            };
+            for control in [base, system] {
+                prop(ui, control, Property::Colour(colour.to_le_bytes(), true));
+            }
+        }
+        for (title, sorted) in [
+            (c.base_title, self.base_list_by_base),
+            (c.system_title, !self.base_list_by_base),
+        ] {
+            let Some(t) = title.filter(|_| shown(ui, title)) else {
+                continue;
+            };
+            let colour = if sorted {
+                palette::AMBER
+            } else if hit(ui, t) {
+                ui.pulse.blend()
+            } else {
+                palette::IDLE
+            };
+            prop(ui, title, Property::Colour(colour.to_le_bytes(), true));
+        }
+    }
+
     /// `SetProperty`'s base list filter: the list built (asked of the
     /// client once; its rows show when it comes), shown, filter mode 7.
     fn base_list_filter(&mut self, ui: &mut Ui, id: NodeId) {
@@ -4072,8 +4116,7 @@ impl Widget for NeuroNetNavMap {
     /// and its labels; then over them the shown tools, the grid letters
     /// and numbers, in filter mode 7 the base list's rows, scroll bar and
     /// titles, and in mode 4 the legend's labels, else (outside 6 and 7)
-    /// the system's name. The window's other children are not drawn. The
-    /// base list's pulses and colours under the cursor are D1170's.
+    /// the system's name. The window's other children are not drawn.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         let _ = id;
         let c = self.c.clone();
@@ -4212,6 +4255,7 @@ impl Widget for NeuroNetNavMap {
         }
         let mode = self.statics.filter_mode;
         if mode == 7 {
+            self.colour_base_list(ui);
             for (base, system) in c.base_texts.into_iter().zip(c.base_system_texts) {
                 if shown(ui, base) && shown(ui, system) {
                     draw_shown(ui, host, base);
@@ -5416,6 +5460,76 @@ mod tests {
             rows(&list),
             [(2, "Gamma Base".to_owned()), (1, "beta base".to_owned())]
         );
+    }
+
+    /// The base list's colours: the row under the cursor pulses, by its base
+    /// or its system name; the sorted column's title is amber, the other
+    /// pulses under the cursor.
+    #[test]
+    fn the_base_list_lights_the_row_and_marks_the_sorted_column() {
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        click(&mut ui, id, c.base_list_filter);
+        let entry = |base_index| NavMapBaseEntry {
+            system: 1,
+            pos: [0.0; 3],
+            base_index,
+            system_index: 0,
+        };
+        let list = NavMapBaseList {
+            entries: vec![entry(0), entry(1)],
+            base_names: vec![w16("Manhattan"), w16("Newark")],
+            system_names: vec![w16("New York")],
+        };
+        set_base_list(&mut ui, id, list);
+        // Half way, where the pulse is neither idle nor amber.
+        ui.pulse.reset();
+        let pulse = ui.pulse.blend();
+        assert!(pulse != palette::IDLE && pulse != palette::AMBER);
+        let colour = |ui: &Ui, node: Option<NodeId>| {
+            let text = ui.widget::<TextControlWidget>(node.unwrap()).unwrap();
+            assert!(text.text.colour_override);
+            u32::from_le_bytes(text.text.override_colour)
+        };
+        let look = |ui: &mut Ui, over: Option<NodeId>| {
+            // The cursor on the middle of the text's box, or away from
+            // everything.
+            ui.cursor = over.map_or((0, 0), |n| {
+                let place = ui.node(n).unwrap().position;
+                let text = &ui.widget::<TextControlWidget>(n).unwrap().text;
+                let offset = text.control.offset;
+                let middle = Vector::new(
+                    place.x + offset.x + text.width * 0.5,
+                    place.y + offset.y - text.height * 0.5,
+                    place.z + offset.z,
+                );
+                let (x, y, _) = ui.camera.project(middle).expect("before the camera");
+                (x as i32, y as i32)
+            });
+            ui.with_widget(id, (), |w, ui| {
+                let map = w.as_any_mut().downcast_mut::<NeuroNetNavMap>().unwrap();
+                map.colour_base_list(ui);
+            });
+            [
+                c.base_texts[0],
+                c.base_system_texts[0],
+                c.base_texts[1],
+                c.base_title,
+                c.system_title,
+            ]
+            .map(|n| colour(ui, n))
+        };
+        let (idle, amber) = (palette::IDLE, palette::AMBER);
+        assert_eq!(look(&mut ui, None), [idle, idle, idle, amber, idle]);
+        let row = [pulse, pulse, idle, amber, idle];
+        assert_eq!(look(&mut ui, c.base_texts[0]), row);
+        assert_eq!(look(&mut ui, c.base_system_texts[0]), row);
+        let title = [idle, idle, idle, amber, pulse];
+        assert_eq!(look(&mut ui, c.system_title), title);
+        // The sorted column stays amber under the cursor too.
+        assert_eq!(look(&mut ui, c.base_title), [idle, idle, idle, amber, idle]);
+        click(&mut ui, id, c.system_title);
+        assert_eq!(look(&mut ui, None), [idle, idle, idle, idle, amber]);
     }
 
     /// The base list filter asks the client for the list once and shows
