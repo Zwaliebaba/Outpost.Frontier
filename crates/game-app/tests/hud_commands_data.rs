@@ -15,6 +15,8 @@
 //!   droppers, a launcher alone and a weapon group, and a launcher alone
 //!   fired through the client's weapons (`CliShipFireWeapons`).
 //! - `the_docking_hold_caption_names_a_target_with_bit_7`.
+//! - `the_tractors_beam_reaches_for_the_loot`, `a_refused_tractor_says_why`:
+//!   the tractor's wrapper on the client (PT110).
 //!
 //! Without the data each prints a notice.
 
@@ -572,4 +574,190 @@ fn an_item_tractored_drops_the_loot_from_the_players_tractor() {
     assert_eq!(arms(&f.world), 0);
     assert!(!tractor(&f.world, ship).1);
     assert!(r.unported.is_empty() && r.unported_effects.is_empty());
+}
+
+/// PT110: the player's tractor on the client (`FCliTractorEquipFx`). Its
+/// switching on starts the beam and the operating effect, which is the
+/// looping `tractor_operating`; the beam draws a
+/// line from the ship to the arm's tip, and five sparks once the tip is on
+/// the loot; its switching off plays the complete sound at the source and
+/// ends both.
+#[test]
+fn the_tractors_beam_reaches_for_the_loot() {
+    use game_app::cli_arch::EqCompanion;
+    use game_app::equip_fx::{EquipFx, EquipFxCx};
+    use game_app::fx_host::{Hosts, RecordingSounds};
+    use game_app::tractor_beam::{beam, beam_color};
+    use neuron_client::render::effects::host::NoParticles;
+
+    let Some(mut f) = fixture() else {
+        println!("notice: outdir/ has no data; no beam was drawn");
+        return;
+    };
+    let near = loot(&mut f, Vector::new(0.0, 0.0, -300.0), b"commodity_boron");
+    let ship = f.ship;
+    let ship_id = id(&f.world, ship);
+    let (tractor_id, _) = tractor(&f.world, ship);
+    let arch = f
+        .world
+        .get(ship)
+        .and_then(|o| o.as_equipped())
+        .and_then(|eq| eq.equipment.by_id(tractor_id))
+        .expect("a tractor")
+        .arch_id;
+    let Some(EqCompanion::Tractor {
+        color,
+        complete_sound,
+        ..
+    }) = f.cli.equipment(arch).cloned()
+    else {
+        panic!("the tractor's companion");
+    };
+    assert_ne!(complete_sound, 0, "a complete sound is named");
+    let mut fx = Hosts {
+        particles: NoParticles,
+        sounds: RecordingSounds {
+            known: vec![complete_sound, create_id(b"tractor_operating")],
+            ..RecordingSounds::default()
+        },
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let mut update =
+        |world: &World, objects: &ClientObjects, fx: &mut Hosts<NoParticles, RecordingSounds>| {
+            let mut voices = Vec::new();
+            let mut cx = EquipFxCx {
+                world,
+                objects,
+                effects: &mut effects,
+                db: &f.db,
+                cli: &f.cli,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                fx,
+                dt: 1.0 / 30.0,
+                player_id: ship_id,
+                voices: &mut voices,
+                audio: 0,
+            };
+            equip.sync(&mut cx);
+            equip.update(&mut cx);
+            equip.beams()
+        };
+    // The sources attached and playing.
+    let humming = |fx: &Hosts<NoParticles, RecordingSounds>| {
+        let sources = fx.sounds.sources.iter();
+        sources.filter(|s| s.1 != -1 && s.2).count()
+    };
+    assert!(update(&f.world, &f.objects, &mut fx).is_empty());
+    assert_eq!(humming(&fx), 0);
+
+    let sent = player_tractor::request_tractor(&mut f.world, ship, Some(near));
+    assert_eq!(sent.len(), 1);
+    let beams = update(&f.world, &f.objects, &mut fx);
+    assert_eq!(beams, [(ship, tractor_id)]);
+    assert_eq!(humming(&fx), 1);
+
+    let color = beam_color(color);
+    let mut rand = neuron_core::rng::CrtRand::default();
+    let mut lines = Vec::new();
+    for _ in 0..600 {
+        let _ = game_app::space_frame::simulate(
+            &mut f.world,
+            &f.objects,
+            create_id(b"he01"),
+            game_app::space_frame::LocalPlayer {
+                connection: 1,
+                ship: ship_id,
+                ..Default::default()
+            },
+            1.0 / 30.0,
+            &mut Default::default(),
+        );
+        let eye = [SHIP_POS.x, SHIP_POS.y + 20.0, SHIP_POS.z + 50.0];
+        let drawn = beam(&f.world, ship, tractor_id, color, eye, &mut rand).expect("it works");
+        assert_eq!(drawn.color, color);
+        assert!(!drawn.lines[0].is_empty());
+        lines.push(drawn.lines);
+        if lines.last().is_some_and(|l| l.len() == 6) {
+            break;
+        }
+    }
+    // Out one line; at the loot the five sparks with it.
+    assert_eq!(lines.first().map(Vec::len), Some(1), "reaching");
+    let last = lines.last().expect("a frame");
+    assert_eq!(last.len(), 6, "{} frames", lines.len());
+    let source = f
+        .world
+        .tractor_source_pos(ship, tractor_id)
+        .expect("the source")
+        .to_words();
+    let target = f.world.get(near).expect("the loot").engine.position;
+    let gap = |a: [f32; 3], b: [f32; 3]| {
+        let d: f32 = a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum();
+        d.sqrt()
+    };
+    let (from, to) = (last[0][0].mid, last[0].last().expect("a quad").mid);
+    assert!(gap(from, source) < 5.0, "{from:?} from {source:?}");
+    let radius = f.world.physical_radius_r(near).0;
+    let left = gap(to, target.to_words());
+    assert!(left < radius + 5.0, "{left} from the loot of {radius}");
+    assert!(
+        lines.windows(2).all(|w| w[1][0].len() + 1 >= w[0][0].len()),
+        "the beam grows"
+    );
+
+    let plays = |fx: &Hosts<NoParticles, RecordingSounds>| {
+        let calls = fx.sounds.calls.iter();
+        calls
+            .filter(|c| c.starts_with("play "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(plays(&fx).is_empty());
+    let sent = player_tractor::request_tractor(&mut f.world, ship, None);
+    assert_eq!(sent.len(), 1);
+    assert!(update(&f.world, &f.objects, &mut fx).is_empty());
+    assert_eq!(humming(&fx), 0);
+    let [x, y, z] = source;
+    assert_eq!(
+        plays(&fx),
+        [format!("play {complete_sound:#x} at {x} {y} {z}")]
+    );
+}
+
+/// PT110: loot the player's tractor cannot take asks for its line
+/// (`Event_0x14`, `Event_0x15`).
+#[test]
+fn a_refused_tractor_says_why() {
+    let Some(mut f) = fixture() else {
+        println!("notice: outdir/ has no data; nothing was refused");
+        return;
+    };
+    let far = loot(&mut f, Vector::new(0.0, 0.0, -20000.0), b"commodity_boron");
+    let near = loot(&mut f, Vector::new(0.0, 0.0, -300.0), b"commodity_boron");
+    let ship = f.ship;
+    let update = |f: &mut Fixture| {
+        let out = game_app::space_frame::update_all(&mut f.world, &f.objects, 1, 1.0 / 30.0);
+        out.voices
+    };
+    assert!(update(&mut f).is_empty());
+    let line = |name: &[u8]| vec![(create_id(name), false)];
+    let _ = player_tractor::request_tractor(&mut f.world, ship, Some(far));
+    assert_eq!(update(&mut f), line(b"target_out_of_range"));
+    assert!(update(&mut f).is_empty(), "once");
+    // With an arm out a refusal says nothing.
+    let _ = player_tractor::request_tractor(&mut f.world, ship, Some(near));
+    let (tractor_id, _) = tractor(&f.world, ship);
+    let _ = f.world.tractor_add_target(ship, tractor_id, far);
+    assert!(update(&mut f).is_empty());
+    // The one arm that is out loses its loot, now too big for the hold (an
+    // engine of volume 400).
+    if let Some(game_sim::object::KindData::Loot(l)) = f.world.get_mut(near).map(|o| &mut o.data) {
+        l.contents_arch = create_id(b"ge_t_engine_01");
+    }
+    assert_eq!(update(&mut f), line(b"nnv_tractor_failure"));
+    assert!(!tractor(&f.world, ship).1, "and the tractor stops");
 }

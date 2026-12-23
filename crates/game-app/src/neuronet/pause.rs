@@ -19,8 +19,9 @@
 //! preferences window ([`crate::client::ClientRequest::OpenPreferences`],
 //! [`crate::nn_preferences::open_in_game`]) and the quit's yes/no box
 //! ([`super::confirm::open`], whose yes posts `USER_EXIT_GAME` and
-//! resumes), and [`close_now`]. The disconnect's confirmation and the
-//! intro mode requests are P6.1's.
+//! resumes), and [`close_now`]. On a server the address book row leaves for
+//! its character page and the disconnect row asks and leaves for the server
+//! page.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, WireButtonInit, create_static_control, create_text_control,
@@ -257,7 +258,7 @@ impl NnPause {
     /// load and save window opens between `SetClientServerTickPause(true)`
     /// and `(false)` around the close, as the client serves the window's
     /// requests in order; the quit raises the yes/no box under it
-    /// ([`super::confirm::open`]) and the disconnect's box is P6.1's.
+    /// ([`super::confirm::open`]), and so does the disconnect.
     pub fn do_action(&mut self, ui: &mut Ui, id: NodeId, action: i32) -> Option<PauseAction> {
         use crate::client::ClientRequest;
         let taken = match action {
@@ -287,8 +288,23 @@ impl NnPause {
                 super::confirm::open(ui, Some(id), &text, None);
                 return Some(PauseAction::ConfirmQuit);
             }
-            6 => PauseAction::AddressBook,
-            7 => return Some(PauseAction::ConfirmDisconnect),
+            6 => {
+                ui.request(ClientRequest::IntroMode(
+                    crate::frame::INTRO_MODE_CHARACTERS,
+                ));
+                ui.post_command(crate::hud_events::USER_EXIT_GAME);
+                PauseAction::AddressBook
+            }
+            // The mode is set before the question and stays after a no, as
+            // the reference's does.
+            7 => {
+                ui.request(ClientRequest::IntroMode(
+                    crate::frame::INTRO_MODE_SERVER_SELECT,
+                ));
+                let text = super::arrival_text::ids_text(ui.catalogs.as_deref(), 0x76b, 0x400);
+                super::confirm::open(ui, Some(id), &text, None);
+                return Some(PauseAction::ConfirmDisconnect);
+            }
             _ => return None,
         };
         self.resume_and_delete(ui, id);

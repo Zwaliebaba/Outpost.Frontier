@@ -250,24 +250,15 @@ pub fn click(ui: &mut Ui, spec: &str) -> Result<String, String> {
     ))
 }
 
-/// `DoClickAt(spec)`: the software cursor put over the target control's
-/// hit box (its position, offset and hit offset in `f64`, into the
-/// interface camera's frame through the transpose of its orientation and
-/// projected, rounded half up), then [`click`]'s press and release; the
-/// note adds the cursor. `SetClientSoftwareCursor` sets the one cursor the
-/// C++ has: here the interface's (`ui.cursor`) and, through
-/// `set_software_cursor`, the window's mouse, which the frame draws, both
-/// before the click and kept if the click fails.
+/// The pixel of the target control's hit box: its position, offset and hit
+/// offset in `f64`, into the interface camera's frame through the
+/// transpose of its orientation and projected, rounded half up.
 ///
 /// # Errors
 ///
 /// The note of [`resolve_target`], or "not a control", or "behind the
 /// camera".
-pub fn click_at(
-    ui: &mut Ui,
-    spec: &str,
-    set_software_cursor: &mut dyn FnMut((i32, i32)),
-) -> Result<String, String> {
+pub fn aim_at(ui: &Ui, spec: &str) -> Result<(i32, i32), String> {
     let target = resolve_target(ui, spec)?;
     let position = ui
         .node(target)
@@ -291,10 +282,28 @@ pub fn click_at(
     let x = f64::from(cam.screen_center_x) + l[0] * f64::from(cam.x_scale) / -l[2];
     let y = f64::from(cam.screen_center_y) + l[1] * f64::from(cam.y_scale) / -l[2];
     // `static_cast<int>(X + 0.5)`: truncation toward zero.
-    let cursor = (
+    Ok((
         neuron_core::num::trunc_to_i32(x + 0.5),
         neuron_core::num::trunc_to_i32(y + 0.5),
-    );
+    ))
+}
+
+/// `DoClickAt(spec)`: the software cursor put over the target control
+/// ([`aim_at`]), then [`click`]'s press and release; the
+/// note adds the cursor. `SetClientSoftwareCursor` sets the one cursor the
+/// C++ has: here the interface's (`ui.cursor`) and, through
+/// `set_software_cursor`, the window's mouse, which the frame draws, both
+/// before the click and kept if the click fails.
+///
+/// # Errors
+///
+/// The note of [`aim_at`].
+pub fn click_at(
+    ui: &mut Ui,
+    spec: &str,
+    set_software_cursor: &mut dyn FnMut((i32, i32)),
+) -> Result<String, String> {
+    let cursor = aim_at(ui, spec)?;
     ui.cursor = cursor;
     set_software_cursor(cursor);
     let note = click(ui, spec)?;

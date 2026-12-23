@@ -157,3 +157,23 @@ fn the_single_player_login_reads_as_the_cpp_iclient_log() {
         println!("{var}: the first {} IClient lines are equal", run.len());
     }
 }
+
+/// PT111's search: the game's server takes a new seed from the clock at each
+/// start, as `srand(timeGetTime())` does, and only a script's run repeats.
+#[test]
+fn the_games_server_has_a_new_seed_at_each_start() {
+    use game_app::session::LocalServerRequest;
+    use outpost_frontier::local_server::startup_seed;
+    let request = |oracle| LocalServerRequest {
+        install_dir: PathBuf::new(),
+        user_data: PathBuf::new(),
+        seed: 0x4f52_4143,
+        oracle,
+    };
+    assert_eq!(startup_seed(&request(true)), 0x4f52_4143);
+    let first = startup_seed(&request(false));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = startup_seed(&request(false));
+    assert!(first != 0x4f52_4143 || second != 0x4f52_4143);
+    assert_ne!(first, second);
+}

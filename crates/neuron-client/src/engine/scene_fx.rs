@@ -16,7 +16,7 @@ use crate::render::material::MaterialServices;
 use crate::render::mesh::manager::{DRAW_NO_CULL, DrawRequest};
 use crate::render::particles::ParticleDraw;
 use crate::ui::quad_batch::QuadDevice;
-use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer};
+use crate::ui::win3d_immediate::{FfPipeline, FuzzyQuad, Win3dLayer};
 
 use super::frame::{
     ClippedCamera, RS_AMBIENT, RS_ZENABLE, RS_ZWRITEENABLE, apply_camera, apply_model_lighting,
@@ -698,5 +698,13 @@ impl<B: Backend> SceneImmediate<'_, B> {
     /// `Win3DEnd`.
     pub fn end(&mut self) {
         self.layer.end(&mut self.pipe);
+    }
+    /// `Win3DDrawFuzzyLine` of a textured line whose quads are made
+    /// ([`FuzzyLine::quads`]): its colour, additive blending, the quads.
+    ///
+    /// [`FuzzyLine::quads`]: crate::ui::win3d_immediate::FuzzyLine::quads
+    pub fn fuzzy_quads(&mut self, handle: u32, color: [f32; 3], quads: &[FuzzyQuad]) {
+        self.layer.color3f(color[0], color[1], color[2]);
+        self.layer.draw_fuzzy_quads(&mut self.pipe, handle, quads);
     }
 }

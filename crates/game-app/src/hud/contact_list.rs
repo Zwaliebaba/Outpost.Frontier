@@ -188,7 +188,7 @@ pub struct HudContactList {
     /// `HudSmallFont` and `PlayerNameFont` (`FindMenuFontImp`).
     pub fonts: (Option<FontId>, Option<FontId>),
     /// `GetPlayerCharacterNamebaseline`, the player's own row's name (the
-    /// formation list's; the character's name is D1126's).
+    /// formation list's), taken with the rows' objects ([`set_looks`]).
     pub own_name: Vec<u16>,
 }
 
@@ -690,7 +690,6 @@ pub fn prepare<S: rebuild::ContactSource>(
     ui: &mut Ui,
     window: NodeId,
     frame_time: f64,
-    single_player: bool,
     hud_renders: bool,
     player: (u32, Option<u32>),
     targets: rebuild::WaypointTargets,
@@ -749,7 +748,7 @@ pub fn prepare<S: rebuild::ContactSource>(
         let left = timer - f64::from(REBUILD_SECONDS);
         list.rebuild_timer = if left < 0.0 { 0.0 } else { r(left) };
         let src = source();
-        if let Some(entries) = rebuild::rebuild(&src, list.filter_mode, panel_mode, single_player) {
+        if let Some(entries) = rebuild::rebuild(&src, list.filter_mode, panel_mode) {
             list.entries = entries;
         }
         list.dirty = false;
@@ -1085,10 +1084,14 @@ pub fn set_looks(
     window: NodeId,
     looks: BTreeMap<u32, label::RowLook>,
     system: Option<crate::hud::caption::CaptionSystem>,
+    own_name: &[u16],
 ) {
     if let Some(list) = ui.widget_mut::<HudContactList>(window) {
         list.looks = looks;
         list.system = system;
+        if list.own_name != own_name {
+            list.own_name = own_name.to_vec();
+        }
     }
 }
 
@@ -1275,7 +1278,6 @@ mod tests {
                 &mut ui,
                 id,
                 1.0 / 30.0,
-                true,
                 false,
                 (7, None),
                 targets(auto_id, at),
@@ -1293,7 +1295,6 @@ mod tests {
             &mut ui,
             id,
             1.0 / 30.0,
-            true,
             false,
             (7, None),
             targets(1, 10.0),
@@ -1581,7 +1582,6 @@ mod tests {
                 id,
                 1.0 / 30.0,
                 true,
-                true,
                 (7, None),
                 rebuild::WaypointTargets::default(),
                 None,
@@ -1701,7 +1701,7 @@ mod tests {
             list.drawn = true;
             list.rebuilt = true;
         }
-        set_looks(&mut ui, id, looks, None);
+        set_looks(&mut ui, id, looks, None, &[]);
         let mut host = neuron_client::ui::tree::QuadHost::default();
         ui.with_widget(id, (), |w, ui| w.draw(ui, id, &mut host));
         if let Some(row) = hover {

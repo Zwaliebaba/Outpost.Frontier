@@ -18,8 +18,10 @@
 use game_sim::ai::manager::PlayerInput;
 use game_sim::ai::world::StrafeDir;
 use game_sim::equip::{EquipKind, types};
-use game_sim::object::{ObjHandle, ObjectKind, World};
+use game_sim::object::{ObjHandle, Object, ObjectKind, World};
 use neuron_core::math::Vector;
+
+use crate::objects::ClientObjects;
 
 /// `kMouseFlightHoldThreshold`: the hold before the mouse steers.
 pub const MOUSE_FLIGHT_HOLD: f32 = 0.25;
@@ -361,10 +363,18 @@ pub fn mouse_flight_offset(cursor: (i32, i32), surface: (i32, i32)) -> Vector {
 /// (`hud_target_panel.cpp`): the player's ship (class 0x503) flies in
 /// formation (its behaviour manager's current behaviour is 10,
 /// `Formation`), or it has formation followers (the follower vector's
-/// `size()`: a cleared slot still counts). False without the ship or for
-/// any other object. Multiplayer's group test is P6.1's.
+/// `size()`: a cleared slot still counts). In multiplayer, instead of the
+/// followers, the player's group `group` counts: it is in formation (the
+/// ship has a leader, or is the group's first) and at least two of its
+/// ships, the player's among them, are there. False without the ship or
+/// for any other object.
 #[must_use]
-pub fn formation_available(world: &World, ship: Option<ObjHandle>) -> bool {
+pub fn formation_available(
+    world: &World,
+    ship: Option<ObjHandle>,
+    objects: Option<&ClientObjects>,
+    group: &[u32],
+) -> bool {
     let Some(o) = ship.and_then(|h| world.get(h)) else {
         return false;
     };
@@ -374,9 +384,42 @@ pub fn formation_available(world: &World, ship: Option<ObjHandle>) -> bool {
     let behavior = ship
         .and_then(|h| world.behavior_manager(h))
         .is_some_and(|m| m.state.behavior == game_sim::ai::behavior::ids::FORMATION);
-    behavior
-        || o.as_ship()
-            .is_some_and(|s| !s.formation_followers.is_empty())
+    if behavior || world.config().single_player {
+        return behavior
+            || o.as_ship()
+                .is_some_and(|s| !s.formation_followers.is_empty());
+    }
+    let own = o.simple.id;
+    let there = |&id: &u32| id != 0 && objects.is_some_and(|o| o.find(id, 1).is_some());
+    group_in_formation(world, o, group)
+        && group.iter().filter(|id| there(id)).count() > 1
+        && group.iter().any(|id| *id == own && there(id))
+}
+
+/// Whether the player's group flies as a formation: the player's ship
+/// `ship` has a leader, or it is the group's first member.
+fn group_in_formation(world: &World, ship: &Object, group: &[u32]) -> bool {
+    let leader = ship.as_ship().and_then(|s| s.formation_leader);
+    leader.is_some_and(|l| world.get(l).is_some()) || group.first() == Some(&ship.simple.id)
+}
+
+/// The formation the contact list shows (`HUD_ContactList::RebuildContacts`)
+/// on a remote server: the ships of the player's group `group` that the
+/// client has, in the group's order, while it flies as a formation.
+#[must_use]
+pub fn group_members(
+    world: &World,
+    ship: Option<ObjHandle>,
+    objects: &ClientObjects,
+    group: &[u32],
+) -> Vec<ObjHandle> {
+    let own = ship.and_then(|h| world.get(h));
+    if !own.is_some_and(|o| group_in_formation(world, o, group)) {
+        return Vec::new();
+    }
+    let ids = group.iter().filter(|&&id| id != 0);
+    ids.filter_map(|&id| objects.find(id, 1)?.1.handle)
+        .collect()
 }
 
 /// Single player's formation as `HUD_ContactList::RebuildContacts` lists

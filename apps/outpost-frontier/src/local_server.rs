@@ -10,9 +10,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use game_app::session::Session;
+use game_app::session::{LocalServerRequest, Session};
 use game_logic::host::{ServerHost, drain_reports};
 use game_logic::startup::{LocalStartupInfo, StartupError, startup_single_player};
 use game_sim::object::World;
@@ -49,6 +49,19 @@ impl RealClock {
             }
         }
     }
+}
+
+/// `srand(GOracleSimHooks.bFixedClock ? StartupSeed : timeGetTime())`
+/// (`IServerImpl::Startup`): each start of the server has the clock's
+/// milliseconds for its seed; the oracle's runs have the request's.
+#[must_use]
+pub fn startup_seed(request: &LocalServerRequest) -> u32 {
+    if request.oracle {
+        return request.seed;
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| (d.as_millis() & 0xFFFF_FFFF) as u32)
 }
 
 /// The client's single-player session: the in-process server and the world

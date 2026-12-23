@@ -151,6 +151,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
             &mut fields,
             &mut now,
             &mut |_| {},
+            &mut |_| true,
         ),
         SpaceEntry::Entered
     );
@@ -373,6 +374,7 @@ where
         link,
         session: Some(session),
         now,
+        look: &mut |_| true,
     };
     assert!(enter_gameflow_base(
         &mut state,

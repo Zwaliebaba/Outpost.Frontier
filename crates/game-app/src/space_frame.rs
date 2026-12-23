@@ -28,10 +28,13 @@
 //! camera's update and draw) is the frame's caller's.
 
 use game_sim::equip::{EquipEvent, SubObjId};
-use game_sim::object::world::{Contact, ServerHooks, ServerRequest};
+use game_sim::object::world::{AiChange, Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
-use game_sim::protocol::common::{CommonMessage, GoTradeLane, StopTradeLane};
+use game_sim::protocol::common::{
+    ActivateCruise, ActivateEquip, ActivateThrusters, CommonMessage, GoTradeLane, SetTarget,
+    StopTradeLane,
+};
 use game_sim::protocol::to_server::{
     BadlandsObjCollision, JumpInComplete, LaunchComplete, MunCollision, ObjCollision,
     RequestCancel, RequestEvent,
@@ -80,9 +83,32 @@ fn update_flags_of(
 /// launch or a jump-in. In single player the server skips
 /// the player's ship's update (game-logic's `ship::object_update`), so
 /// the client's update is the only one that runs its behaviour.
-#[derive(Default)]
-struct PlayerRequests {
-    messages: Vec<ToServer>,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerRequests {
+    /// The messages, in order.
+    pub messages: Vec<ToServer>,
+    /// The voice lines the player's tractor asked for (`NnVoiceEnqueue(id,
+    /// 0)`), in order.
+    pub voices: Vec<(u32, bool)>,
+}
+
+/// `FCliTractorEquipFx::notify`'s lines of the player's tractor: loot
+/// refused while no arm is out (`Event_0x14`), or lost by the only arm that
+/// is (`Event_0x15`). Without contents there is no line.
+fn tractor_line(event: EquipEvent) -> Option<&'static [u8]> {
+    use game_sim::equip::misc::TractorFailure as F;
+    let code = match event {
+        EquipEvent::TractorRefused { code, arms: 0 }
+        | EquipEvent::TractorArmLost { code, arms: 1 } => code,
+        _ => return None,
+    };
+    match code {
+        F::OutOfRange => Some(b"target_out_of_range"),
+        F::CargoFull | F::ShieldBattFull | F::RepairKitFull | F::AmmoFull => {
+            Some(b"nnv_tractor_failure")
+        }
+        F::Ok | F::NoContents => None,
+    }
 }
 
 impl ServerHooks for PlayerRequests {
@@ -91,8 +117,14 @@ impl ServerHooks for PlayerRequests {
     }
 
     /// The server's equipment wrappers listen to the shared ship's items
-    /// (`SrvTractor::notify` takes the arm's loot into the hold).
+    /// (`SrvTractor::notify` takes the arm's loot into the hold), and the
+    /// client's own to the player's ship's (only it is updated here).
     fn equip_event(&mut self, world: &mut World, h: ObjHandle, equip: SubObjId, event: EquipEvent) {
+        if let Some(line) = tractor_line(event)
+            && world.get(h).is_some_and(|o| o.as_ship().is_some())
+        {
+            self.voices.push((neuron_core::id::create_id(line), false));
+        }
         if world.config().single_player {
             world.leave_equip_event(h, equip, event);
         }
@@ -130,9 +162,10 @@ impl ServerHooks for PlayerRequests {
 /// `go_tradelane`'s `GoTradelane` (the ship, both rings, the fast exit) and
 /// `stop_tradelane`'s `StopTradelane` (the ship, the entrance ring, the
 /// exit ring). The world already made the ship's part (the callback kept,
-/// the lane action, the behaviour's own lane event). The other requests
-/// (the shots, the changes and the content reports) are not sent: the
-/// shared world already holds what they change (D1728).
+/// the lane action, the behaviour's own lane event). The changes the
+/// behaviour made to the ship ([`change_message`]) go to a remote server
+/// only: the shared world of single player already holds them (D1728). The
+/// shots and the content reports are not sent.
 pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServer> {
     let id = |h: ObjHandle| world.get(h).map_or(0, |o| o.simple.id);
     let mut out = Vec::new();
@@ -190,23 +223,58 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
                     tradelane_ring2: exit,
                 },
             ))),
+            ServerRequest::Changed { ship, change } if !world.config().single_player => {
+                out.push(ToServer::Common(change_message(world, id(ship), change)));
+            }
             _ => {}
         }
     }
     out
 }
 
+/// A change of the ship `object_id` by its behaviour as its slots send it:
+/// `set_target` and `slot_44` (`SetTarget`), `slot_50` (`ActivateCruise`),
+/// `slot_54` (`ActivateThrusters`), `slot_4c` (`ActivateEquip`).
+fn change_message(world: &World, object_id: u32, change: AiChange) -> CommonMessage {
+    match change {
+        AiChange::Target {
+            equip,
+            target,
+            sub_target,
+        } => CommonMessage::SetTarget(SetTarget {
+            object_id,
+            target_id: target.and_then(|t| world.get(t)).map_or(0, |o| o.simple.id),
+            sub_obj_id: equip,
+            target_sub_obj_id: sub_target,
+        }),
+        AiChange::Cruise { engage, instant } => CommonMessage::ActivateCruise(ActivateCruise {
+            object_id,
+            active: u8::from(engage),
+            field_05: u8::from(instant),
+        }),
+        AiChange::Thrusters(on) => CommonMessage::ActivateThrusters(ActivateThrusters {
+            object_id,
+            active: u8::from(on),
+        }),
+        AiChange::Equip { equip, on } => CommonMessage::ActivateEquip(ActivateEquip {
+            object_id,
+            equip_id: equip,
+            active: u8::from(on),
+        }),
+    }
+}
+
 /// `ClientObjDb_UpdateAll(dt)`: every object in the reference's order
 /// ([`ClientObjects::update_order`]). `player` is the connection id
 /// (`GetPlayerConnectionId`). The requests the updates' behaviour ticks
 /// made of the server come back, in order, as the messages
-/// [`server_messages`] makes of them.
+/// [`server_messages`] makes of them, with the lines its tractor asked for.
 pub fn update_all(
     world: &mut World,
     objects: &ClientObjects,
     player: u32,
     dt: f32,
-) -> Vec<ToServer> {
+) -> PlayerRequests {
     let mut hooks = PlayerRequests::default();
     let single_player = world.config().single_player;
     for key in objects.update_order() {
@@ -244,7 +312,7 @@ pub fn update_all(
             world.update_object_hooked(h, dt, flags, &mut hooks);
         }
     }
-    hooks.messages
+    hooks
 }
 
 /// Who the local player is, as the client's objects read it.
@@ -278,13 +346,13 @@ pub fn simulate(
     while paused {
         paused = world.resume_physics(system);
     }
-    end_simulation(world, objects, system, player, dt, hits, &mut out);
-    out
+    end_simulation(world, objects, system, player, dt, hits, &mut out.messages);
+    out.messages
 }
 
 /// [`simulate`] up to the first lane that ends in the physics step
-/// ([`World::begin_physics`]): the messages so far, and whether it paused
-/// there for the server to serve the stop before
+/// ([`World::begin_physics`]): the messages and the lines so far, and
+/// whether it paused there for the server to serve the stop before
 /// [`World::resume_physics`].
 pub fn begin_simulation(
     world: &mut World,
@@ -292,7 +360,7 @@ pub fn begin_simulation(
     system: u32,
     player: LocalPlayer,
     dt: f32,
-) -> (Vec<ToServer>, bool) {
+) -> (PlayerRequests, bool) {
     let out = update_all(world, objects, player.connection, dt);
     world.update_anim(dt);
     if !world.config().single_player {
@@ -312,6 +380,7 @@ pub fn end_simulation(
     hits: &mut FrameHits,
     out: &mut Vec<ToServer>,
 ) {
+    stop_starved_thrusters(world, player.ship);
     world.client_phantom_events(system);
     world.move_beams(system, dt);
     out.extend(
@@ -319,6 +388,30 @@ pub fn end_simulation(
             .into_iter()
             .map(ToServer::Client),
     );
+}
+
+/// `FCliThrusterEquipFx::notify(Event_0xF)`: a thruster of the local
+/// player's ship that the physics step could not feed switches all of the
+/// ship's thrusters off (`FClientShipGameobj::slot_54(false,
+/// GetPlayerConnectionId())`), until the player asks for them again. The
+/// reference does it inside the step. The event stays with its item for the
+/// server's wrapper, which leaves a player's ship alone; the shared world
+/// already holds what `slot_54` tells the local server (D1728).
+fn stop_starved_thrusters(world: &mut World, ship: u32) {
+    let Some(h) = world.find(ship) else {
+        return;
+    };
+    let starved = world
+        .get(h)
+        .and_then(|o| o.equipped.as_deref())
+        .is_some_and(|eq| {
+            eq.equipment
+                .iter()
+                .any(|e| e.events.contains(&EquipEvent::ThrusterStarved))
+        });
+    if starved {
+        crate::receiver::activate_thrusters(world, h, false);
+    }
 }
 
 /// `ClientObjDb_ProcessCollisions`: the system's contacts

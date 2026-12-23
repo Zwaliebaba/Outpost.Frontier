@@ -33,7 +33,7 @@
 //!   (`G_BestPaths`), resolved as `StoryStarResolveIds` does.
 //!
 //! What the client cannot source yet stays the inputs' default (D1260): the
-//! inventory's last filter and a multiplayer player's affiliation. The mission briefing's
+//! inventory's last filter. The mission briefing's
 //! flag (`IsMissionBriefingNavMapUp`) is 0 whenever the bar makes a panel:
 //! the briefing sets it only around its own navigation map's create.
 
@@ -359,6 +359,13 @@ impl PanelSources {
                 && data.is_some_and(|d| d.universe.bases.contains_key(&frame.player_base)))
             .then(|| self.cached_base_position(frame, frame.player_base, frame.space_system)),
         };
+        let positions = player
+            .filter(|_| !frame.single_player)
+            .map_or(&[][..], |p| &p.group_positions[..]);
+        inputs.navmap.group = positions
+            .iter()
+            .filter_map(|p| self.group_member(frame, p))
+            .collect();
         // Each route record's place: the client's answer, else the map's
         // own walk of its tokens.
         let records = inputs
@@ -471,9 +478,11 @@ impl PanelSources {
 
         let info = &mut inputs.player_info;
         info.single_player = single_player;
-        if single_player {
-            info.affiliation = u32::MAX;
-        }
+        // `PlayerAffiliation`: on a remote server the player's vibe's.
+        info.affiliation = match frame.vibes {
+            Some((vibes, _)) if !single_player => vibes.affiliation(frame.player_vibe, false).1,
+            _ => u32::MAX,
+        };
         match player {
             Some(p) if p.visited != info.visit_flags => info.visit_flags.clone_from(&p.visited),
             None => info.visit_flags.clear(),
@@ -650,6 +659,37 @@ impl PanelSources {
     /// `CachedBasePosition(base, system)` (`nn_navmap_update.cpp:249`):
     /// the position of the system's object that docks with the base, else
     /// a mission-created solar's of the base, else zero.
+    /// A record of the server's group positions as the map keeps it
+    /// (`NavMapSetGroupPositions`): a docked member is at its base. Its name
+    /// is the one the map's hover asks for.
+    fn group_member(
+        &mut self,
+        frame: &PanelFrame<'_>,
+        record: &navmap::GroupPosition,
+    ) -> Option<navmap::GroupMember> {
+        let position = if record.base == 0 {
+            record.position
+        } else {
+            let at = self.cached_base_position(frame, record.base, record.system);
+            [at.x, at.y, at.z]
+        };
+        if !navmap::group_place_kept(position) {
+            return None;
+        }
+        let name = frame.vibes.and_then(|(vibes, _)| {
+            let (result, group) = vibes.affiliation(record.vibe, false);
+            (result != 0 || group == game_sim::data::vibe::NO_AFFILIATION)
+                .then(|| vibes.name(record.vibe).map(|n| n.2))
+                .flatten()
+        });
+        Some(navmap::GroupMember {
+            position,
+            system: record.system,
+            vibe: record.vibe,
+            name,
+        })
+    }
+
     fn cached_base_position(
         &mut self,
         frame: &PanelFrame<'_>,
