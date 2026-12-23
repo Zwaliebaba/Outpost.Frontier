@@ -840,7 +840,11 @@ impl World {
             return code;
         };
         if code != TractorFailure::Ok {
-            equip.notify(EquipEvent::TractorRefused(code));
+            let arms = match &equip.kind {
+                EquipKind::Tractor(t) => t.active_arms(),
+                _ => 0,
+            };
+            equip.notify(EquipEvent::TractorRefused { code, arms });
             return code;
         }
         if let EquipKind::Tractor(t) = &mut equip.kind {
@@ -923,6 +927,7 @@ impl World {
                     let crate::equip::Equip { kind, events, .. } = equip;
                     if let EquipKind::Tractor(t) = kind {
                         let reach = t.reach_speed;
+                        let arms = t.active_arms();
                         let a = &mut t.arms[i];
                         if code == TractorFailure::Ok {
                             let target = a.target;
@@ -933,7 +938,7 @@ impl World {
                             }
                         } else {
                             a.error = code;
-                            events.push(EquipEvent::TractorArmLost(code));
+                            events.push(EquipEvent::TractorArmLost { code, arms });
                             a.turn_off();
                         }
                     }

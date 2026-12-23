@@ -7523,6 +7523,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // objects' models, posed after the frame's simulation.
         if let Some(session) = core.session.as_deref_mut() {
             let options = crate::space_scene::SceneOptions::read(|i| interface.game_option(i));
+            let effects = interface.game_option(crate::space_effects::OPT_EFFECTS) != 0;
             let lighting = crate::scene_lights::LightingOptions {
                 lighting: interface.game_option(crate::scene_lights::OPT_LIGHTING) != 0,
                 ambient: interface.game_option(crate::scene_lights::OPT_AMBIENT),
@@ -7570,6 +7571,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.effects.exclusion_shell = None;
                     app.effects.asteroid_fields.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
+                    app.effects.tractor_beams.clear();
                 } else {
                     space_state::load_field_meshes(fields, models);
                     space_state::billboard_fans(app, fields, models, lighting, now);
@@ -7578,6 +7580,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     space_state::field_cubes(app, fields, world, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
+                    if effects {
+                        space_state::draw_tractor_beams(app, world, &mut rng);
+                    }
                 }
             });
             link.receiver.objects.rand = rng;

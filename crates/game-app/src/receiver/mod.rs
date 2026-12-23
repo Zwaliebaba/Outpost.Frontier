@@ -54,6 +54,7 @@ pub mod location;
 pub mod own_objects;
 pub mod player_equipment;
 mod remote_equip;
+pub(crate) use remote_equip::activate_thrusters;
 pub mod tractor;
 
 use std::collections::BTreeMap;
