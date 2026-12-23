@@ -4323,7 +4323,7 @@ pub fn oracle_fire<T, S>(
     link: &mut ClientLink<T>,
     session: &mut S,
     weapons: WeaponsFrame<'_>,
-    distance: u32,
+    aim: crate::weapons_fx::FireAim,
     frame: u32,
 ) -> Vec<String>
 where
@@ -4356,7 +4356,7 @@ where
         player_state: Some(&mut link.receiver.player),
     };
     let (lines, messages) =
-        crate::weapons_fx::oracle_fire(&mut app.weapons, &mut cx, ship, distance, frame);
+        crate::weapons_fx::oracle_fire(&mut app.weapons, &mut cx, ship, aim, frame);
     for m in messages {
         link.send(ToServer::Common(
             game_sim::protocol::CommonMessage::FireWeapon(m),

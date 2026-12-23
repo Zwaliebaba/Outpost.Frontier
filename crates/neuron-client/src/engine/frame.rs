@@ -1464,6 +1464,10 @@ impl<B: Backend + 'static> Engine<B> {
         let render = Rc::clone(&self.render);
         // The meshes dropped inside the last frame's interface draw.
         super::instances::release_retired(&self.material_cache);
+        // The models that draw asked for.
+        if let Some(loader) = self.ui.as_mut().and_then(|ui| ui.mesh_loader.as_mut()) {
+            loader.load_late();
+        }
         let mut side = render.borrow_mut();
         // The full-screen picture a state asked for (`Image::Draw`: the
         // intro menu's logo after `DrawClientLocation`).

@@ -11,6 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use neuron_core::diag::{self, DumpFlags};
 use neuron_core::hash::name_crc32;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::scene::{ArchetypeId, Hardpoints, InstanceId};
@@ -47,9 +48,48 @@ pub struct EngineMeshLoader<B: Backend + 'static> {
     /// The animation system, which [`MeshLoader::scene_handle`]'s handle
     /// carries with the scene.
     pub(super) animation: super::scene_host::SharedAnimation,
+    /// The models a draw asked for.
+    pub(super) late: SharedLateModels,
 }
 
+/// Models asked for while the interface's draw held the render side, which
+/// a load needs. The reference's device loads them there; here each is
+/// loaded before the next frame's interface draw, so its control gets it by
+/// asking again. A control that asks in its draw is a mistake of the port,
+/// which the log names.
+#[derive(Default)]
+pub(super) struct LateModels {
+    /// The path and the material path of each, until it is loaded.
+    waiting: Vec<(Vec<u8>, Vec<u8>)>,
+    /// How many were asked for in all.
+    pub(super) asked: usize,
+}
+
+/// The late models, shared by the engine and its loader.
+pub(super) type SharedLateModels = Rc<RefCell<LateModels>>;
+
 impl<B: Backend + 'static> EngineMeshLoader<B> {
+    /// Whether the interface's draw holds the render side; the model is
+    /// then put off to the next frame.
+    fn put_off(&self, path: &[u8], material_path: &[u8]) -> bool {
+        if self.render.try_borrow_mut().is_ok() {
+            return false;
+        }
+        let mut late = self.late.borrow_mut();
+        if !late.waiting.iter().any(|(p, _)| p == path) {
+            late.asked += 1;
+            late.waiting.push((path.to_vec(), material_path.to_vec()));
+            diag::dump(
+                DumpFlags::WARNING,
+                &format!(
+                    "Interface model asked for inside the draw, loaded for the next frame: {}",
+                    String::from_utf8_lossy(path)
+                ),
+            );
+        }
+        true
+    }
+
     fn open(&self, path: &[u8]) -> Option<UtfFileSystem> {
         UtfFileSystem::open(&self.data, &FsDesc::read(path).with_implementation(b"UTF")).ok()
     }
@@ -144,6 +184,9 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
             }
             return true;
         }
+        if self.put_off(path, aux_path) {
+            return false;
+        }
         let Some(mut fs) = self.open(path) else {
             return false;
         };
@@ -165,6 +208,13 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
             self.cache.push(made);
         }
         true
+    }
+
+    fn load_late(&mut self) {
+        let waiting = std::mem::take(&mut self.late.borrow_mut().waiting);
+        for (path, material_path) in waiting {
+            let _ = self.preload(&path, &material_path);
+        }
     }
 
     fn load_material_group(&mut self, path: &[u8]) -> i32 {
@@ -279,6 +329,9 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
         path: &[u8],
         libraries: &[Vec<u8>],
     ) -> Option<Box<dyn ControlMesh>> {
+        if self.put_off(path, libraries.first().map_or(b"", Vec::as_slice)) {
+            return None;
+        }
         let held: Vec<MaterialEntry> = libraries.iter().filter_map(|l| self.resolve(l)).collect();
         let mesh = self.load(path, b"");
         self.release(held);
@@ -306,6 +359,9 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
         let archetype = match found {
             Some(a) => a,
             None => {
+                if self.put_off(path, material_path) {
+                    return None;
+                }
                 let mut fs = self.open(path)?;
                 held.extend(self.resolve(path));
                 held.extend(self.resolve(material_path));

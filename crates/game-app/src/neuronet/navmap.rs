@@ -4062,7 +4062,7 @@ impl Widget for NeuroNetNavMap {
         self.open_pending_system(ui);
         let here = self.input.group.iter();
         let here = here.filter(|m| m.system == self.current_system);
-        self.map.group = here.cloned().collect();
+        self.map.set_group(ui, here.cloned().collect());
         self.build_entered_system(ui);
         self.hover_tip(ui, id);
         let mut rebuild = self.follow_cursor(ui, id);
