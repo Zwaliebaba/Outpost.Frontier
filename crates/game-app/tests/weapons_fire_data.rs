@@ -91,6 +91,8 @@ fn shots(text: &str) -> Vec<Shot> {
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| Line(l.to_string()))
+        // The particles' random generator, a frame's own record.
+        .filter(|l| l.rec() != "pfxrand")
     {
         if l.rec() == "fire" {
             out.push(Shot {
