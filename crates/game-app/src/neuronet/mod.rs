@@ -108,6 +108,8 @@ pub struct PanelInputs {
     /// The repair window's (`NN_Repair`, opened by the navigation bar's
     /// repair tab).
     pub repair: repair::RepairInput,
+    /// The thread's CRT state, for the navigation map's draws (D1421).
+    pub rand: neuron_core::rng::SharedCrtState,
 }
 
 /// The bar's [`main_button::PanelMaker`] over shared [`PanelInputs`], which
@@ -120,7 +122,13 @@ impl main_button::PanelMaker for SharedPanelMaker {
     fn make(&mut self, ui: &mut Ui, panel_id: i32, button: NodeId) -> Option<NodeId> {
         let inputs = self.0.borrow().clone();
         match panel_id {
-            0x63 => navmap::make(ui, button, inputs.navmap, inputs.navmap_statics),
+            0x63 => navmap::make(
+                ui,
+                button,
+                inputs.navmap,
+                inputs.navmap_statics,
+                &inputs.rand,
+            ),
             0x66 => inventory::open_own(ui, button, &inputs.inventory),
             0x67 => {
                 let input = story_star::StoryStarInput {

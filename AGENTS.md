@@ -41,8 +41,8 @@ data root (O31) and the windowed reference client (O72).
   end-to-end test of the QUIC transport (P3.8). NeuronServer never
   depends on NeuronClient.
 - `apps/outpost-server` uses NeuronClient only as a dev-dependency, for
-  Gate G3's scripted test client against the real server (P3.9, owner
-  2026-11-25).
+  the scripted test clients of Gate G3 (P3.9, owner 2026-11-25) and Gate
+  G6.1 against the real server.
 - Keep startup wiring in `apps/` and put reusable code in the owning crate
   under `crates/`.
 - `cargo xtask check-policy` enforces these edges. The table is in

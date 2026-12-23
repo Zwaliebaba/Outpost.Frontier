@@ -12,13 +12,11 @@
 //! The name of a character the player has on this server is asked about
 //! before the new one takes its place (D1315).
 //!
-//! The pilot's preview ("BaseCostume", `UIWinDeform`) is an empty window
-//! (D1313).
+//! The pilot's window is [`super::pilot_preview`]'s.
 
 use std::rc::Rc;
 
 use neuron_client::text::rdl::{Justify, RdlNode};
-use neuron_client::ui::control::{WinControl, base};
 use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::ui_rich_text::{UiRichTextWin, UiTextMsgButton};
 use neuron_client::ui::factory::Factory;
@@ -33,6 +31,7 @@ use neuron_core::math::Vector;
 use crate::neuronet::prompt::{self, ModalCaller};
 
 use super::page_util::{hide, ids_list, set_content, set_interactive, show, window};
+use super::pilot_preview::{PilotLook, UiWinDeform};
 
 /// `kPageCharacterCreate`.
 pub const PAGE_FILE: &[u8] = b"Interface\\intro\\PAGE_CharacterCreate.page";
@@ -60,36 +59,6 @@ const CAPTION_STYLE: u16 = 0x4433;
 const TEXT_STYLE: u16 = 0x9ca4;
 const TITLE_STYLE: u16 = 0x1df5;
 
-/// `UIWinDeform` without its deformable body: a place on the page.
-#[derive(Debug, Default)]
-pub struct UiWinDeform {
-    control: WinControl,
-}
-
-impl Widget for UiWinDeform {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-    fn win_control(&self) -> Option<&WinControl> {
-        Some(&self.control)
-    }
-    fn win_control_mut(&mut self) -> Option<&mut WinControl> {
-        Some(&mut self.control)
-    }
-    fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
-        base::set_position(ui, id, &mut self.control, position);
-    }
-    fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
-        base::destroy(ui, id, &mut self.control);
-    }
-    fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
-        base::on_delete(ui, id, &mut self.control);
-    }
-}
-
 /// `WINFACTORY<UIWinDeform>`.
 pub fn register(factory: &mut Factory) {
     factory.register("UIWinDeform", || Box::new(UiWinDeform::default()));
@@ -103,6 +72,9 @@ pub struct NewCharacter {
     pub base: u32,
     pub package: u32,
     pub pilot: u32,
+    /// Its body and animations, `None` when the game's data have no such
+    /// pilot ("Failed to retrieve pilot information.").
+    pub look: Option<PilotLook>,
     /// `ChatGetBaseName`.
     pub base_name: Vec<u16>,
     /// The package's, `None` without one.
@@ -429,6 +401,9 @@ impl Widget for PageCharacterCreate {
         }
         window(ui, w.start, |b| b.set_auto_scrollbar(true));
         self.show_start(ui, &w);
+        if let Some(c) = ui.widget_mut::<UiWinDeform>(w.costume) {
+            c.wanted.clone_from(&self.pick.look);
+        }
         Self::set_up_name(ui, w.name);
 
         self.slide_t = -1.0;
