@@ -75,6 +75,9 @@ jobs:
         # Record 0004, point 18: the committed blobs are what the sources
         # compile to with the pinned dxc.
         run: cargo xtask shaders --check
+      - name: Test the volumetric nebula
+        # Off by default (P6.4): its shaders on the software device.
+        run: cargo nextest run --locked -p neuron-client --lib --features volumetric-nebula --profile ci volum
 
   host:
     # Everything outside the Windows platform modules must build and test on
@@ -102,6 +105,11 @@ jobs:
           tool: cargo-nextest
       - name: Test workspace
         run: cargo nextest run --locked --workspace --all-targets --target host-tuple --profile ci
+      - name: Lint and test the volumetric nebula
+        # Off by default (P6.4): the feature's build, and its tests.
+        run: |
+          cargo clippy --locked -p outpost-frontier -p game-app -p neuron-client --all-targets --features volumetric-nebula --target host-tuple -- -D warnings
+          cargo nextest run --locked -p game-app -p neuron-client --features volumetric-nebula --target host-tuple --profile ci volum replaced
       - name: Check the synthetic render traces
         # Record 0004, point 15: the committed traces are what the generator writes.
         run: python3 crates/neuron-client/tests/fixtures/render/make_render_traces.py --check

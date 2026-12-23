@@ -9,6 +9,8 @@ publish.workspace = true
 default = ["walk-mode"]
 # Walk mode in the base rooms (`game-app`'s).
 walk-mode = ["game-app/walk-mode"]
+# The volumetric nebula (`game-app`'s), off by default.
+volumetric-nebula = ["game-app/volumetric-nebula"]
 
 [dependencies]
 game-app.workspace = true

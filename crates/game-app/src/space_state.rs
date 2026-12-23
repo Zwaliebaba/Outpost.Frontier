@@ -578,6 +578,8 @@ fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
     for n in app.nebulae.iter_mut().flatten() {
         n.release_light(&mut app.effects.game_lights);
     }
+    #[cfg(feature = "volumetric-nebula")]
+    app.volume.leave_system(&mut app.effects.game_lights);
     app.nebulae = None;
     app.music = None;
     app.scene.leave_system();
@@ -915,6 +917,12 @@ fn star_sys_nebulae(
             ),
             _ => Vec::new(),
         });
+        #[cfg(feature = "volumetric-nebula")]
+        app.volume.enter_system(
+            world
+                .data_source()
+                .map(|s| s as &dyn game_sim::data::DataSource),
+        );
         // The exteriors the system entry made (D1724), by zone.
         let exteriors = std::mem::take(&mut app.entry_exteriors);
         for n in app.nebulae.iter_mut().flatten() {
@@ -942,14 +950,24 @@ fn star_sys_nebulae(
         if !nebulae.is_empty() {
             app.nebula_update_note = Some((pos, cut, dt));
         }
-        for n in nebulae.iter_mut() {
+        for (i, n) in nebulae.iter_mut().enumerate() {
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
-            if let Some(color) = n.tick_ambient_light(pos, rand) {
-                let byte = color.into_iter().max().unwrap_or(0);
-                app.nebula_flash = Some(app.nebula_flash.map_or(byte, |b| b.max(byte)));
+            // The volumetric nebula's strikes may drive the light instead.
+            #[cfg(feature = "volumetric-nebula")]
+            let driven = app.volume.drives_light(i);
+            #[cfg(not(feature = "volumetric-nebula"))]
+            let driven = {
+                let _ = i;
+                false
+            };
+            if !driven {
+                if let Some(color) = n.tick_ambient_light(pos, rand) {
+                    let byte = color.into_iter().max().unwrap_or(0);
+                    app.nebula_flash = Some(app.nebula_flash.map_or(byte, |b| b.max(byte)));
+                }
+                n.light_scene(&mut app.effects.game_lights);
             }
-            n.light_scene(&mut app.effects.game_lights);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
             // the draw, once the zone is in view).
@@ -1029,7 +1047,126 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
         options,
         camera: p,
         overlay,
+        replaced: Default::default(),
     });
+}
+
+/// `DrawScene`'s `NebulaVolume::BeginFrame` after
+/// [`select_draw_fields`]: the volumetric nebulae of the frame (P6.4) and
+/// what they replace, at the client's clock `now`.
+#[cfg(feature = "volumetric-nebula")]
+pub fn begin_volumes(app: &mut SpaceApp, now: f64) {
+    use crate::environment::volume::{Eye, Frame};
+    if std::mem::take(&mut app.effects.volumes_refused) {
+        app.volume.refuse();
+    }
+    let options = app.field_options;
+    let replaced = app.volume.begin_frame(
+        &Frame {
+            nebulae: app.nebulae.as_deref().unwrap_or_default(),
+            fields: app.fields,
+            eye: app.cameras.active_camera().map(|c| Eye::of(&c.camera)),
+            enabled: options.effects && options.nebula,
+            scene_far: app.draw_range + 1000.0,
+            now,
+        },
+        &mut app.effects.game_lights,
+    );
+    if let Some(frame) = app.effects.field_frame.as_mut() {
+        if frame
+            .fields
+            .controller
+            .is_some_and(|i| replaced.of(i).overlay)
+        {
+            frame.overlay = None;
+        }
+        frame.replaced = replaced;
+    }
+}
+
+/// The frame's volumetric nebulae for the engine's draw, once the scene
+/// and the asteroid fields are known: `NoteStarGlow`'s suns and
+/// `NoteOpaqueSphere`'s planets with them.
+#[cfg(feature = "volumetric-nebula")]
+pub fn draw_volumes(app: &mut SpaceApp, asteroid_fade: Option<AsteroidFade>) {
+    use crate::environment::volume::{Glow, KeyStar, Notes};
+    let suns = &app.effects.star_billboards;
+    let (alpha, scale) = app.effects.star_factors;
+    let notes = Notes {
+        glows: suns
+            .iter()
+            .filter(|s| s.glow_shape.is_some())
+            .map(|s| {
+                let center = s.star.center.as_ref().map_or(0.0, |c| c.scale);
+                // Its solar draws it whole besides the star list.
+                let (alpha, scale) = if s.node.is_some() {
+                    (alpha.max(1.0), scale.max(1.0))
+                } else {
+                    (alpha, scale)
+                };
+                Glow {
+                    position: s.position,
+                    radius: s.star.radius * scale * s.star.glow.scale.max(center),
+                    alpha,
+                }
+            })
+            .collect(),
+        spheres: app.scene.planets.clone(),
+        asteroid_fade,
+    };
+    // `StarSphereList`'s first star.
+    let star = app
+        .scene
+        .first_star
+        .map(|(position, colour)| KeyStar { position, colour });
+    app.effects.volumes =
+        app.volume
+            .draws(app.nebulae.as_deref().unwrap_or_default(), star, &notes);
+}
+#[cfg(feature = "volumetric-nebula")]
+use crate::environment::volume::AsteroidFade;
+
+/// What the volumetric nebula draws in the nebulae's place this frame.
+fn replaced(app: &SpaceApp) -> crate::environment::replaced::Replaced {
+    app.effects
+        .field_frame
+        .as_ref()
+        .map(|f| f.replaced.clone())
+        .unwrap_or_default()
+}
+
+/// The longer cube walk of a field under a volumetric nebula.
+fn extended_fill(
+    replaced: &crate::environment::replaced::Replaced,
+    field: &crate::environment::billboards::ClientAsteroidField,
+) -> Option<crate::environment::replaced::ExtendedFill> {
+    let zone = field.field_zone.as_ref()?;
+    let params = &field.file.field;
+    let fill = f64::from(params.fill_dist) * f64::from(field.detail_scale);
+    replaced.asteroid_fill(zone.pos, zone.radius(), params.cube_size, fill)
+}
+
+/// `CliAsteroidTickOne`'s billboards under a volumetric nebula: they take
+/// over where the longer cube walk fades. The planes as they were come
+/// back, to be set again after the placement.
+pub fn extend_billboards(
+    app: &SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+) -> Vec<(usize, [f32; 2])> {
+    let replaced = replaced(app);
+    let mut saved = Vec::new();
+    if replaced.asteroids.is_empty() {
+        return saved;
+    }
+    for (i, field) in fields.fields.iter_mut().enumerate() {
+        if let Some(fill) = extended_fill(&replaced, field)
+            && let Some(block) = field.billboards.as_mut()
+        {
+            saved.push((i, block.fade_planes));
+            block.fade_planes = [fill.reach, (f64::from(fill.reach) - fill.band) as f32];
+        }
+    }
+    saved
 }
 
 /// `DrawScene`'s in-field `DrawCloudsPanels` (D1724) up to the puffs'
@@ -1065,6 +1202,11 @@ pub fn draw_clouds(
     let Some(n) = app.nebulae.as_mut().and_then(|v| v.get_mut(index)) else {
         return;
     };
+    // The volumetric nebula draws its own clouds.
+    let volume = app.effects.field_frame.as_ref();
+    if volume.is_some_and(|f| f.replaced.of(index).clouds) {
+        return;
+    }
     let zone_id = n.zone.nickname;
     let mut fans = Vec::new();
     for (i, c) in n.clouds.iter_mut().enumerate() {
@@ -1206,12 +1348,14 @@ fn field_ambient_pass(
     } else {
         (field.nebula.flatten(), None)
     };
+    let volume = app.effects.field_frame.as_ref();
     let nebula = index
-        .and_then(|i| nebulae.get(i))
-        .map(|n| crate::scene_lights::ObjectNebula {
+        .and_then(|i| Some((i, nebulae.get(i)?)))
+        .map(|(i, n)| crate::scene_lights::ObjectNebula {
             ambient: n.ambient,
             depth: depth.unwrap_or(1.0),
-            fog: Some(n.fog(n.fog_near_now, n.fog_end_at(point))),
+            fog: (!volume.is_some_and(|f| f.replaced.of(i).object_fog))
+                .then(|| n.fog(n.fog_near_now, n.fog_end_at(point))),
         });
     let base = app.scene.base_ambient();
     let mut lit = app.scene.lights.object_lighting_in(
@@ -1241,17 +1385,26 @@ pub const SPACE_COLOR: [u8; 3] = [0, 0, 0x40];
 /// through `ftol`, byte by byte.
 pub fn next_clear_color(app: &mut SpaceApp) -> [u8; 3] {
     let controller = app.fields.controller;
+    // Behind the volumetric nebula the space colour stays; the flash still
+    // runs.
+    let volume = app.effects.field_frame.as_ref();
+    let real_background = volume.is_some_and(|f| f.replaced.real_background);
     let Some(n) = controller.and_then(|i| app.nebulae.as_mut()?.get_mut(i)) else {
         return app.space_color;
     };
     let clear = if n.fog_amount < 1.0 || n.fog_amount.is_nan() {
         app.space_color
     } else {
-        n.fill_fog_rgb(&mut app.rand).map(|c| {
+        let fog = n.fill_fog_rgb(&mut app.rand).map(|c| {
             let [low, ..] =
                 neuron_core::num::trunc_to_i32(f64::from(c) * f64::from(255.0f32)).to_le_bytes();
             low
-        })
+        });
+        if real_background {
+            app.space_color
+        } else {
+            fog
+        }
     };
     app.fog_clear_note = Some(FogClearNote {
         amount: n.fog_amount,
@@ -1785,23 +1938,22 @@ pub fn load_field_meshes(
 /// ([`crate::environment::cube_field::walk`]); then its managers' rocks
 /// (`CliDynamicAsteroidDraw`), all under its ambient pass
 /// ([`field_ambient_pass`]). After [`billboard_fans`], which begins the
-/// frame's list.
+/// frame's list. The answer is the farthest walk a volumetric nebula made
+/// longer, and its cubes' size.
 pub fn field_cubes(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
     world: &game_sim::object::World,
     lighting: crate::scene_lights::LightingOptions,
     now: f32,
-) {
+) -> Option<(crate::environment::replaced::ExtendedFill, i32)> {
     use crate::environment::cube_field::{WalkCamera, WalkField, walk};
     use neuron_client::engine::field_mesh::FieldCubes;
     let options = app.asteroid_options;
     if !options.asteroids {
-        return;
+        return None;
     }
-    let Some(camera) = app.cameras.active_camera() else {
-        return;
-    };
+    let camera = app.cameras.active_camera()?;
     let cam = &camera.camera;
     let walk_camera = WalkCamera {
         orientation: cam.world.to_words(),
@@ -1810,21 +1962,45 @@ pub fn field_cubes(
         aspect: cam.aspect,
     };
     let cam_pos = cam.world_pos;
+    let replaced = replaced(app);
+    let mut farthest: Option<(crate::environment::replaced::ExtendedFill, i32)> = None;
     for (index, field) in fields.fields.iter().enumerate() {
         let params = field.file.field.clone();
+        // Under a volumetric nebula the walk goes out to where its haze
+        // hides the cubes, and the exclusion zones with it.
+        let extended = extended_fill(&replaced, field);
+        let mut longer = None;
+        if let (Some(x), Some(exclusion)) = (extended, field.exclusion.as_ref()) {
+            let cut_off = (x.fill * 1.25 * (x.fill * 1.25)) as f32;
+            let mut exclusion = exclusion.clone();
+            if cut_off > exclusion.max_cli_dist {
+                exclusion.set_max_cliasteroid_exclusion_distance_sq(cut_off);
+            }
+            longer = Some(exclusion);
+        }
+        let near = |zone| match extended {
+            Some(x) => field.common.near_within(
+                Some(zone),
+                cam_pos,
+                ((f64::from(params.cube_size) + x.fill) * 1.74) as f32,
+            ),
+            None => field.common.near_field(Some(zone), cam_pos),
+        };
         // The cubes: `[OBJECTS]`, `near_field` and no
         // `test_asteroid_placement` (`CliAsteroidDrawNearField`'s `+0x00`).
         let cubes = match field.field_zone.as_ref() {
-            Some(zone)
-                if options.objects
-                    && !params.test_asteroid_placement
-                    && field.common.near_field(Some(zone), cam_pos) =>
-            {
+            Some(zone) if options.objects && !params.test_asteroid_placement && near(zone) => {
+                if let Some(x) = extended
+                    && farthest.is_none_or(|(most, _)| x.fill > most.fill)
+                {
+                    farthest = Some((x, params.cube_size));
+                }
                 walk(
                     &WalkField {
                         common: &field.common,
                         zone,
-                        exclusion: field.exclusion.as_ref(),
+                        exclusion: longer.as_ref().or(field.exclusion.as_ref()),
+                        extended,
                         cube_size: params.cube_size,
                         fill_dist: params.fill_dist,
                         detail_scale: field.detail_scale,
@@ -1842,7 +2018,7 @@ pub fn field_cubes(
         }
         let fading = params.max_alpha < 1.0;
         let Some(lit) = field_ambient_pass(app, field, lighting, now) else {
-            return;
+            return farthest;
         };
         let ambient = if lighting.lighting && !fading {
             params.ambient
@@ -1893,6 +2069,7 @@ pub fn field_cubes(
             });
         }
     }
+    farthest
 }
 
 /// A manager's index in its field and its visible rocks' world frames
@@ -2467,6 +2644,9 @@ pub struct SpaceApp {
     /// The system's draw range (`G_SpaceDrawRange`: its `space_farclip`
     /// less 1000, at least 0; 20000 without one).
     pub draw_range: f32,
+    /// The volumetric nebula (P6.4).
+    #[cfg(feature = "volumetric-nebula")]
+    pub volume: crate::environment::volume::NebulaVolume,
     /// `G_SpaceColor`: the system's `space_color` (0, 0, 0x40 until one
     /// is read).
     pub space_color: [u8; 3],
@@ -2650,6 +2830,8 @@ impl SpaceApp {
             },
             asteroid_options: crate::environment::dynamic_asteroids::AsteroidOptions::default(),
             draw_range: 20_000.0,
+            #[cfg(feature = "volumetric-nebula")]
+            volume: Default::default(),
             space_color: SPACE_COLOR,
             clear_color: SPACE_COLOR,
             clear_next: SPACE_COLOR,
@@ -5226,6 +5408,21 @@ mod tests {
             "the fogclear note without FillFogRgb"
         );
         app.nebulae.as_mut().unwrap()[0].fog_amount = 1.0;
+        assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
+        app.effects.field_frame = Some(crate::space_effects::FieldFrame {
+            queue: Vec::new(),
+            nebulae: Vec::new(),
+            fields: app.fields,
+            options: app.field_options,
+            camera: neuron_core::math::Vector::ZERO,
+            overlay: None,
+            replaced: crate::environment::replaced::Replaced {
+                real_background: true,
+                ..Default::default()
+            },
+        });
+        assert_eq!(next_clear_color(&mut app), [10, 40, 80], "a volumetric one");
+        app.effects.field_frame = None;
         assert_eq!(next_clear_color(&mut app), [127, 63, 31]);
         assert_eq!(
             app.fog_clear_note.map(|n| (n.amount, n.clear)),

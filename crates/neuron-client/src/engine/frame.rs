@@ -702,6 +702,10 @@ impl<B: Backend + 'static> Engine<B> {
             for q in &drain.queued {
                 buckets.push((q.pass, q.key, DrainEntry::Fans(&q.runs)));
             }
+            #[cfg(feature = "volumetric-nebula")]
+            for (key, draw) in &drain.volumes {
+                buckets.push((super::ModelPass::Far, *key, DrainEntry::Volume(draw)));
+            }
             for q in &drain.panels {
                 buckets.push((q.pass, q.key, DrainEntry::Panels(&q.strip)));
             }
@@ -915,6 +919,17 @@ impl<B: Backend + 'static> Engine<B> {
                             services.set_render_state(RS_ZWRITEENABLE, u32::from(depth));
                             continue;
                         }
+                        #[cfg(feature = "volumetric-nebula")]
+                        DrainEntry::Volume(draw) => {
+                            services.stack.flush_all(1);
+                            let device = &mut services.stack.shading.device;
+                            if !self.volume.draw(device, &mut clipped, draw, true)
+                                && let Some(scene) = scene.as_deref_mut()
+                            {
+                                scene.volumes_refused();
+                            }
+                            continue;
+                        }
                         DrainEntry::Panels(strip) => {
                             draw_panel_strip(&mut self.win3d, &mut services, &mut clipped, strip);
                             report.backdrop_fans += 1;
@@ -981,6 +996,24 @@ impl<B: Backend + 'static> Engine<B> {
                     apply_camera(&mut self.win3d, &mut pipe, &mut clipped);
                     draw_field_fans(&mut self.win3d, &mut pipe, &fans, fog);
                     report.backdrop_fans += fans.len();
+                }
+            }
+            // The volumetric nebulae over the opaque scene, before the
+            // effects (`NebulaVolume::Draw`).
+            #[cfg(feature = "volumetric-nebula")]
+            if let Some(scene) = scene.as_deref_mut() {
+                let mut clipped = ClippedCamera {
+                    inner: &mut *camera,
+                    near: None,
+                    far: planes.map(|p| p.near_pass),
+                };
+                for draw in &scene.volumes(&mut clipped) {
+                    services.stack.flush_all(1);
+                    let device = &mut services.stack.shading.device;
+                    if !self.volume.draw(device, &mut clipped, draw, false) {
+                        scene.volumes_refused();
+                        break;
+                    }
                 }
             }
             if planes.is_some() {
@@ -1672,6 +1705,9 @@ enum DrainEntry<'d> {
     Model(usize),
     /// The owner's queued fans.
     Fans(&'d [super::FanRun]),
+    /// A volumetric nebula beyond the opaque scene.
+    #[cfg(feature = "volumetric-nebula")]
+    Volume(&'d crate::render::volume::VolumeDraw),
     /// A planet ring's piece.
     Panels(&'d super::PanelStrip),
 }
@@ -2568,6 +2604,8 @@ mod field_fan_tests {
                 },
                 bolts: Some(run(70, FanFog::Linear(fog))),
                 exclusion: None,
+                #[cfg(feature = "volumetric-nebula")]
+                volumes: Vec::new(),
                 panels: vec![panel.clone()],
                 dust: vec![fan((5, 6))],
             });
@@ -2600,6 +2638,76 @@ mod field_fan_tests {
             }
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The volumetric nebulae: one beyond the scene at its node of the far
+    /// pass without the depth, the others over the opaque scene; when they
+    /// cannot be drawn the owner is told.
+    #[cfg(feature = "volumetric-nebula")]
+    #[test]
+    fn the_volumes_draw_at_their_node_and_over_the_scene() {
+        use super::super::{SceneDraw, SceneEffects};
+        use crate::render::pass::ExFormat;
+        use crate::render::volume::{VolumeDraw, register, tests::fog};
+
+        #[derive(Default)]
+        struct Volumes(bool);
+        impl SceneEffects<RecordingBackend> for Volumes {
+            fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+            fn scene_drain(&mut self, _: &mut dyn Camera) -> super::super::SceneDrain {
+                super::super::SceneDrain {
+                    volumes: vec![(1.0e8, fog([1.0, 0.0, 0.0], 0.1))],
+                    ..Default::default()
+                }
+            }
+            fn volumes(&mut self, _: &mut dyn Camera) -> Vec<VolumeDraw> {
+                vec![fog([0.0, 1.0, 0.0], 0.1), fog([0.0, 0.0, 1.0], 0.1)]
+            }
+            fn volumes_refused(&mut self) {
+                self.0 = true;
+            }
+        }
+        for refuse in [false, true] {
+            let name = format!("outpost-volumes-{}-{refuse}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&dir).expect("a scratch folder");
+            let mode = crate::window::DisplayMode {
+                width: 64,
+                height: 64,
+                fullscreen: false,
+            };
+            let mut config = super::super::EngineConfig::new(&dir, mode);
+            config.font_backend = Some(Box::new(crate::text::font::fake::FakeBackend::default()));
+            config.audio_device = false;
+            let mut backend = RecordingBackend::default();
+            if refuse {
+                backend.ex.refuse_targets = vec![ExFormat::Rgba16Float, ExFormat::Bgra8];
+            }
+            let mut engine = super::super::Engine::new(config, backend).expect("the engine");
+            let mut camera = super::super::ViewCamera::new((64, 64), 35.0, 1.0, 1000.0);
+            let mut scene = Volumes::default();
+            engine.frame_scene(FrameInput::idle(0.0), &mut camera, None, Some(&mut scene));
+            assert_eq!(scene.0, refuse);
+            let side = engine.render();
+            let draws = &side.stack.shading.device.backend.ex.draws;
+            let marches: Vec<_> = draws
+                .iter()
+                .step_by(2)
+                .map(|d| {
+                    let r = &d.pixel_constants;
+                    let [red, green, blue, _] = r[register::HAZE_GLOW];
+                    ([red, green, blue], r[register::EXTERIOR][3])
+                })
+                .collect();
+            let want = [
+                ([1.0, 0.0, 0.0], 1.0),
+                ([0.0, 1.0, 0.0], 0.0),
+                ([0.0, 0.0, 1.0], 0.0),
+            ];
+            assert_eq!(marches, if refuse { &[][..] } else { &want });
+            drop(side);
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     /// The asteroid billboards, the cloud puffs and the owner's effects
