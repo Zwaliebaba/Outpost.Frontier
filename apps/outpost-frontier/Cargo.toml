@@ -20,6 +20,14 @@ tracing.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["walk-mode"]
+# Walk mode in the base rooms (`game-app`'s).
+walk-mode = ["game-app/walk-mode"]
+# The tick profile (decision O7, P6.5): the sections' times over the
+# picture and in `tick_profile.jsonl`. A measuring build; off by default.
+tick-profile = ["neuron-core/tick-profile"]
+
 [lib]
 path = "src/lib.rs"
 

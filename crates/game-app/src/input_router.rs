@@ -24,8 +24,8 @@
 //! as [`crate::client::ClientRequest::UnclaimedPress`]: in space mouse
 //! flight's raw message, docked the bar's own click.
 //!
-//! Not here (D1270): walk mode's key and mouse hooks (`BaseWalkHandleKey`,
-//! `BaseWalkConsumeMouseEvent`, P6.3).
+//! In the base, walk mode ([`crate::base::walk_mode`]) sees the keys and the
+//! mouse events first (`BaseWalkHandleKey`, `BaseWalkConsumeMouseEvent`).
 
 use std::cell::RefCell;
 
@@ -288,6 +288,22 @@ impl<'a> GameRouter<'a> {
     /// goes to [`Self::route_mouse_button`]. A button past the wheel has no
     /// key and posts nothing.
     pub fn mouse_event(&mut self, event: MouseEvent) {
+        let left_press = matches!(
+            event,
+            MouseEvent::Button {
+                index: 0,
+                down: true,
+                ..
+            }
+        );
+        let walk = std::rc::Rc::clone(&self.route.events.borrow().walk);
+        if self
+            .target
+            .ui()
+            .is_some_and(|ui| walk.borrow_mut().consume_mouse_event(left_press, ui))
+        {
+            return;
+        }
         let modifiers = self.target.modifiers();
         let taken = match event {
             MouseEvent::Moved => {
@@ -381,11 +397,26 @@ impl<'a> GameRouter<'a> {
     /// down with its live modifiers, which its key up borrows; then the
     /// commands bound to the key, in mode 1. Alt's own key is always taken.
     pub fn key_event(&mut self, event: &KeyEvent) -> bool {
-        let taken = self.route_key(event);
+        let taken = self.walk_key(event) || self.route_key(event);
         if taken {
             self.taken += 1;
         }
         taken
+    }
+
+    /// `BaseWalkHandleKey`: a key of walk mode's.
+    fn walk_key(&mut self, event: &KeyEvent) -> bool {
+        let (walk, focus) = {
+            let events = self.route.events.borrow();
+            (
+                std::rc::Rc::clone(&events.walk),
+                events.input_focus().is_some(),
+            )
+        };
+        self.target.ui().is_some_and(|ui| {
+            walk.borrow_mut()
+                .handle_key(event.message, event.wparam, ui, focus)
+        })
     }
 
     fn route_key(&mut self, event: &KeyEvent) -> bool {
@@ -445,6 +476,13 @@ impl<'a> GameRouter<'a> {
 
     /// The window events the edit boxes follow: the keyboard focus.
     pub fn window_event(&mut self, event: &WindowEvent) {
+        if let WindowEvent::FocusGained | WindowEvent::FocusLost = event {
+            let walk = std::rc::Rc::clone(&self.route.events.borrow().walk);
+            if let Some(ui) = self.target.ui() {
+                walk.borrow_mut()
+                    .window_focus(*event == WindowEvent::FocusGained, ui);
+            }
+        }
         match event {
             WindowEvent::FocusGained => self.target.window_focus(true, self.ime),
             WindowEvent::FocusLost => self.target.window_focus(false, self.ime),

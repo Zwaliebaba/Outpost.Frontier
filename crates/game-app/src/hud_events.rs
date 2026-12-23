@@ -165,6 +165,9 @@ pub struct HudEvents {
     /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
     /// shared with the base's rooms.
     pub hotspots: crate::base::hotspot::SharedHotspots,
+    /// Walk mode's controller, shared with the base's rooms and the
+    /// engine's frame.
+    pub walk: crate::base::walk_mode::SharedWalk,
 }
 
 /// What the Gf script manager's face (`FGfScriptManager`'s
@@ -799,6 +802,9 @@ impl UiServices for EventServices {
     }
     fn skip_local_server_tick(&mut self) -> bool {
         self.inner.skip_local_server_tick()
+    }
+    fn server_tick_paused(&mut self) -> bool {
+        self.inner.server_tick_paused()
     }
     fn mouse_buttons(&mut self) -> u32 {
         self.inner.mouse_buttons()

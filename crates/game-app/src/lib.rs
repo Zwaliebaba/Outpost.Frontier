@@ -193,6 +193,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::render::ff::device::Backend as _;
     use neuron_client::user_state::{LEGACY_REGISTRY_KEY, UserPaths};
     use neuron_client::window::{DisplayMode, WindowEvent};
+    use neuron_core::diag::tick_profile::{self, ClientTickSection};
     use neuron_core::time::InstantClock;
 
     // `-mousetrace`: the mouse chain's diagnostics on stdout, as with
@@ -565,6 +566,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         Box::new(move || started.elapsed().as_secs_f64()),
     );
     cx.core.set_thread_rand(thread_rand);
+    // Walk mode in the base rooms: its look around with the mouse.
+    cx.interface.look = Some(Box::new(base::walk_mode::WalkLook(std::rc::Rc::clone(
+        &cx.core.events,
+    ))));
     cx.core.loading_screen = loading;
     cx.core.hud_ini = hud_ini;
     cx.core.data_path.clone_from(&config.data_path);
@@ -718,6 +723,30 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 text.push('\n');
             }
             let _ = std::fs::write(dir.join(oracle::timing::FILE), text);
+        }
+    };
+    // P6.5: in a build with the feature `tick-profile`, a line per frame
+    // with its sections' times, in the run's port-only file, or without an
+    // oracle run in the user's directory.
+    let mut profile_log = match (cx.core.oracle.as_ref(), cx.core.user_dir.as_ref()) {
+        (Some(run), _) => Some(&run.out),
+        (None, dir) => dir,
+    }
+    .and_then(|dir| oracle::tick_log::TickLog::open(dir));
+    let log_profile = |log: &mut Option<oracle::tick_log::TickLog>,
+                       core: &mut client::ClientCore<'_, _>,
+                       state: Option<client_state::EnvironmentKind>,
+                       loading: u32,
+                       drawn: bool| {
+        if let (Some(log), Some(profile)) = (log.as_mut(), tick_profile::current()) {
+            let frame = oracle::tick_log::Frame {
+                frame: core.frame,
+                state,
+                scene: core.oracle.as_mut().and_then(|r| r.script.take_label()),
+                loading,
+                drawn,
+            };
+            let _ = log.end_frame(&frame, profile);
         }
     };
     // P6.6 (decision O65 (4)): in an oracle run, the process's memory every
@@ -949,6 +978,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // engine's frame after it (its interface update already ran),
             // and the next state is entered after the draw.
             mark(&mut timer, 1);
+            let profile_frame = tick_profile::frame();
             frame::update_client_frame(&mut frame_state, &mut states, &mut cx, dt);
             mark(&mut timer, 2);
             // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
@@ -1024,11 +1054,19 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let skipped = std::mem::take(&mut cx.core.skip_frame_draw);
             if skipped || !frame_state.drawn() {
                 frame::enter_next_state(&mut frame_state, &mut states, &mut cx);
+                profile_frame.stop();
                 note_particle_rand(&mut cx, &mut particle_draws);
                 let counters = cx.interface.device().backend.counters();
                 let presented = cx.core.loading_screen.presented;
                 let loading_frames = presented.wrapping_sub(loading_frames_seen);
                 loading_frames_seen = presented;
+                log_profile(
+                    &mut profile_log,
+                    &mut cx.core,
+                    states.current(),
+                    loading_frames,
+                    false,
+                );
                 end_frame(
                     &mut timer,
                     &mut memory,
@@ -1053,6 +1091,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 spill_oracle(&mut cx.core)?;
                 continue;
             }
+            // The draw is the state's update's in the C++.
+            let game_profile = tick_profile::scope(ClientTickSection::Game);
             let mut input = FrameInput {
                 delta_seconds: dt,
                 frame_ms,
@@ -1136,11 +1176,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             // (D1295): one whose next two ticks may take one (two, for a next
             // frame that is not drawn). The rest of the frame runs as ever, so
             // its records and `rand` draws stay.
-            let rasterize = cx
-                .core
-                .oracle
-                .as_ref()
-                .is_none_or(|r| r.script.shot_within(2));
+            // A measuring build draws them all, as the game does.
+            let rasterize = tick_profile::ENABLED
+                || cx
+                    .core
+                    .oracle
+                    .as_ref()
+                    .is_none_or(|r| r.script.shot_within(2));
             cx.interface.device().rasterize = rasterize;
             // PT47: the particle module's draws are noted in an oracle run
             // (`pfxdraw`, the C++'s `ParticleFxOracleSetDrawHook`).
@@ -1226,9 +1268,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             // `UpdateSpaceState`'s end: the objects done go after the draw.
             states.after_draw_current(&mut cx);
+            game_profile.stop();
             // The rest of `TickClientFrame`: the state the frame asked for,
             // entered after the last frame of the one before it.
             frame::enter_next_state(&mut frame_state, &mut states, &mut cx);
+            profile_frame.stop();
             note_particle_rand(&mut cx, &mut particle_draws);
             // The audio device's failed calls, the first of each (the console
             // is the only place they show).
@@ -1242,6 +1286,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let presented = cx.core.loading_screen.presented;
             let loading_frames = presented.wrapping_sub(loading_frames_seen);
             loading_frames_seen = presented;
+            log_profile(
+                &mut profile_log,
+                &mut cx.core,
+                states.current(),
+                loading_frames,
+                true,
+            );
             end_frame(
                 &mut timer,
                 &mut memory,

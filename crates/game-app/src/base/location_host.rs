@@ -840,6 +840,7 @@ impl ClientLocationHost<'_> {
             .runtimes
             .values()
             .flat_map(|r| r.character_objects.iter().flatten().cloned())
+            .chain(self.walk_avatar().map(|(_, c)| c))
             .collect();
         for (_, s) in self.sequences.sequences() {
             for (c, _) in &s.characters.borrow().own {
@@ -938,7 +939,10 @@ impl ClientLocationHost<'_> {
 
     /// The scripts' body calls go to the engine of this step, made at once
     /// ([`super::body_calls::BodyCalls`]).
-    fn begin_body_calls(&mut self) {
+    pub(super) fn begin_body_calls(&mut self) {
+        self.sequences
+            .bodies
+            .set_walk(self.events.map(|e| Rc::clone(&e.borrow().walk)));
         // `FCharacterObject::Update` walks nothing with the OBJECTS or the
         // CHARACTERS option off.
         let walks = self.ui.as_deref_mut().is_none_or(|ui| {
@@ -1537,6 +1541,57 @@ impl ClientLocationHost<'_> {
         self.apply_room_changes();
     }
 
+    /// `f` on the sequences with a script's context over the rooms, then
+    /// what it asked of the cameras, the sounds and the rooms done.
+    pub(super) fn with_script_cx(
+        &mut self,
+        rooms: &dyn RoomSource,
+        f: impl FnOnce(&mut ScriptManager, &mut ScriptCx<'_>),
+    ) {
+        self.begin_body_calls();
+        let mut host = RoomCameras {
+            skip_latch: self.skip_latch,
+            sound: &mut *self.sound,
+            cinema: self.cinema.as_deref_mut(),
+            effects: &mut self.effects,
+            sources: self.script_sources,
+            runtimes: self.runtimes,
+            entering: None,
+            pool: self.sequences.pool.clone(),
+            rtc_done: &mut self.rtc_done,
+            ui: self.ui.as_deref_mut(),
+            mission_responses: &mut self.mission_responses,
+            character_scripts: Vec::new(),
+        };
+        let mut cx = ScriptCx {
+            source: self.source,
+            module: self.scripts,
+            reports: self.reports,
+            host: &mut host,
+            game: self.game,
+            rooms: &HostRooms {
+                rooms,
+                runtimes: self.runtimes,
+            },
+            engine: self
+                .engine
+                .as_deref_mut()
+                .map(|e| -> &mut dyn InstanceEngine { e }),
+            rand: Some(self.rand),
+            light_archs: self.light_archs.as_deref(),
+            lods: self.lods.as_ref(),
+        };
+        f(self.sequences, &mut cx);
+        for r in std::mem::take(&mut host.character_scripts) {
+            if let Some(runtime) = self.runtimes.get_mut(&r) {
+                runtime.scene_flags[2] = true;
+            }
+        }
+        self.apply_camera_writes();
+        self.apply_sound_commands();
+        self.apply_room_changes();
+    }
+
     /// The interface's window `name`, when there is one.
     fn find(&mut self, name: &[u8]) -> Option<(&mut Ui, NodeId)> {
         let ui = self.ui.as_deref_mut()?;
@@ -1653,6 +1708,7 @@ impl LocationHost for ClientLocationHost<'_> {
     /// are released, and its props' instances and material entries are
     /// given back to the engine.
     fn destroy_room_runtime(&mut self, room: u32) {
+        self.walk_room_destroyed(room);
         self.destroy_all_sequences();
         self.release_script_props();
         let Some(mut runtime) = self.runtimes.remove(&room) else {
@@ -1807,16 +1863,17 @@ impl LocationHost for ClientLocationHost<'_> {
             nav_bar::location_entered(ui, bar, &inputs);
         }
     }
-    fn base_walk_tick(&mut self) {
-        let letterbox = self.cinema.as_deref().map_or(0.0, |c| c.letterbox.amount);
-        if let Some(ui) = self.ui.as_deref_mut() {
-            super::base_walk::tick(ui, letterbox);
-        }
+    fn base_walk_tick(&mut self, dt: f32, room: u32, rooms: &dyn RoomSource) {
+        self.walk_tick(dt, room, rooms);
+    }
+    fn base_walk_after_world(&mut self, rooms: &dyn RoomSource) {
+        self.walk_after_world(rooms);
+    }
+    fn base_walk_settle(&mut self, rooms: &dyn RoomSource) {
+        self.walk_settle(rooms);
     }
     fn base_walk_leave(&mut self) {
-        if let Some(ui) = self.ui.as_deref_mut() {
-            super::base_walk::leave(ui);
-        }
+        self.walk_leave();
     }
     /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed.
     fn nav_bar_destroy(&mut self) {
@@ -2102,6 +2159,11 @@ impl LocationHost for ClientLocationHost<'_> {
             .get(&room)
             .map(|r| r.character_objects.iter().flatten().cloned().collect())
             .unwrap_or_default();
+        characters.extend(
+            self.walk_avatar()
+                .filter(|(r, _)| *r == room)
+                .map(|(_, c)| c),
+        );
         for (_, s) in self
             .sequences
             .sequences()
@@ -2468,6 +2530,7 @@ impl LocationHost for ClientLocationHost<'_> {
             fade_duration,
             fades: Vec::new(),
             bodies: self.sequences.bodies.clone(),
+            released: None,
         };
         let needs_repair = self.player_needs_repair;
         ui.with_widget(bar, (), |w, ui| {
@@ -2485,8 +2548,13 @@ impl LocationHost for ClientLocationHost<'_> {
             visits,
             voices,
             fades,
+            released,
             ..
         } = calls;
+        // Before the click's own scripts, which take the character over.
+        if let Some(player) = released {
+            self.walk_resume(&player, rooms);
+        }
         for (target, speed) in fades {
             if let Some(c) = self.cinema.as_deref_mut() {
                 c.fade.set_target(target, speed);
@@ -2636,6 +2704,7 @@ impl LocationHost for ClientLocationHost<'_> {
         self.effects.location_change.take_if(|l| *l != spaceflight)
     }
     fn update_cinema(&mut self, room: u32, dt: f32) {
+        let looking = self.walk_looking();
         let Some(cinema) = self.cinema.as_deref_mut() else {
             return;
         };
@@ -2657,11 +2726,13 @@ impl LocationHost for ClientLocationHost<'_> {
                 .runtimes
                 .get(&room)
                 .is_some_and(|r| !r.camera_move.moving)
+            && !looking
             && let Some(ui) = self.ui.as_deref_mut()
             && !ui.cursor_drawn
         {
             ui.cursor_drawn = true;
         }
+        self.walk_room_checked();
     }
     fn update_camera_moves(&mut self, dt: f32) -> Vec<(u32, super::room_camera::CameraDone)> {
         let mut done = Vec::new();
@@ -2868,7 +2939,8 @@ impl LocationHost for ClientLocationHost<'_> {
         let characters = self_updating(
             self.runtimes
                 .values()
-                .flat_map(|r| r.character_objects.iter().flatten().cloned()),
+                .flat_map(|r| r.character_objects.iter().flatten().cloned())
+                .chain(self.walk_avatar().map(|(_, c)| c)),
         );
         if !characters.is_empty() {
             let mut host = RoomCameras {
@@ -2976,6 +3048,9 @@ struct NavCalls<'b> {
     fades: Vec<(f32, f32)>,
     /// The body calls, which `PlacePlayerAtSetpoint` makes.
     bodies: super::body_calls::SharedBodies,
+    /// A walking player a character's click let go: its idle script is
+    /// still to come back.
+    released: Option<super::walk_mode::WalkPlayer>,
 }
 
 /// A sequence a NavBar step started (D1721).
@@ -3000,6 +3075,19 @@ enum NavStart {
 }
 
 impl NavBarCalls for NavCalls<'_> {
+    fn before_interaction(&mut self, ui: &mut Ui) {
+        let Some(walk) = self.bodies.walk() else {
+            return;
+        };
+        let player = walk.borrow_mut().take_player(ui);
+        if let Some(player) = player {
+            super::walk_mode::restore_player(&self.bodies, &player);
+            if let Some(r) = self.runtime.as_deref_mut() {
+                super::walk_mode::restore_camera(&mut r.camera, &player.camera);
+            }
+            self.released = Some(player);
+        }
+    }
     /// `FindBehaviorNode`: the room's behaviour with the id.
     fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
         let b = self
@@ -3609,6 +3697,7 @@ mod tests {
             setpoints: &[],
             fade_duration: 0.0,
             fades: Vec::new(),
+            released: None,
             bodies: crate::base::body_calls::SharedBodies::default(),
         };
         for (equipment, line) in [

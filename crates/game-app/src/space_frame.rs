@@ -40,6 +40,7 @@ use game_sim::protocol::to_server::{
     RequestCancel, RequestEvent,
 };
 use game_sim::protocol::{ClientMessage, ToServer};
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
 use neuron_core::math::Vector;
 
 use crate::hit_effects::{CollisionHit, MunitionHit};
@@ -361,13 +362,30 @@ pub fn begin_simulation(
     player: LocalPlayer,
     dt: f32,
 ) -> (PlayerRequests, bool) {
-    let out = update_all(world, objects, player.connection, dt);
-    world.update_anim(dt);
+    let out = {
+        let _profile = tick_profile::scope(ClientTickSection::Objects);
+        update_all(world, objects, player.connection, dt)
+    };
+    {
+        let _profile = tick_profile::scope(ClientTickSection::WorldFx);
+        world.update_anim(dt);
+    }
+    let _step = step_profile();
     if !world.config().single_player {
         world.set_client_collisions(system, player.connection, player.collisions_suppressed);
     }
     let paused = world.begin_physics(system, dt);
     (out, paused)
+}
+
+/// The tick profile's scopes over a part of the physics step, which may
+/// pause: the client's physics block and its step.
+pub(crate) fn step_profile() -> impl Sized {
+    (
+        tick_profile::physics_block(),
+        tick_profile::scope(ClientTickSection::Physics),
+        tick_profile::scope(ClientTickSection::PhysicsStep),
+    )
 }
 
 /// The rest of [`simulate`] once the physics step has ended.
@@ -380,9 +398,16 @@ pub fn end_simulation(
     hits: &mut FrameHits,
     out: &mut Vec<ToServer>,
 ) {
-    stop_starved_thrusters(world, player.ship);
-    world.client_phantom_events(system);
-    world.move_beams(system, dt);
+    {
+        let _step = step_profile();
+        stop_starved_thrusters(world, player.ship);
+        world.client_phantom_events(system);
+    }
+    let _physics = tick_profile::scope(ClientTickSection::Physics);
+    {
+        let _profile = tick_profile::scope(ClientTickSection::MoveBeams);
+        world.move_beams(system, dt);
+    }
     out.extend(
         process_collisions(world, objects, system, player, hits)
             .into_iter()
@@ -435,7 +460,12 @@ pub fn process_collisions(
     hits: &mut FrameHits,
 ) -> Vec<ClientMessage> {
     let mut out = Vec::new();
-    for c in world.client_contacts(system) {
+    let contacts = {
+        let _profile = tick_profile::scope(ClientTickSection::BeamHits);
+        world.client_contacts(system)
+    };
+    let _profile = tick_profile::scope(ClientTickSection::HitDispatch);
+    for c in contacts {
         let unknown_rock = |h: ObjHandle| {
             world.get(h).is_some_and(|o| o.kind == ObjectKind::Asteroid)
                 && objects.find_by_handle(ObjectKind::Asteroid, h).is_none()

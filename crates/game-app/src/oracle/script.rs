@@ -367,6 +367,9 @@ pub struct OracleScript {
     script: Vec<String>,
     next_line: usize,
     frame: u32,
+    /// The name of the last dump, shot or `log` line, until it is taken
+    /// ([`Self::take_label`]).
+    label: Option<String>,
     wait_until: u32,
     wait_screen: Option<(String, u32, u32, usize)>,
     /// `waitflash`'s last frame and its line.
@@ -622,6 +625,7 @@ impl OracleScript {
             next_line: 0,
             deferred: None,
             frame: 0,
+            label: None,
             wait_until: 0,
             wait_screen: None,
             wait_flash: None,
@@ -672,6 +676,12 @@ impl OracleScript {
         let mut j = OracleJson::new();
         j.uint("frame", self.frame).str("rec", rec);
         j
+    }
+
+    /// The name of the last dump, shot or `log` line since the last call,
+    /// which names a scene to the tick profile's log (P6.5).
+    pub fn take_label(&mut self) -> Option<String> {
+        self.label.take()
     }
 
     /// The frame number: `TickClientFrame` calls so far.
@@ -1028,6 +1038,7 @@ impl OracleScript {
         cause: &str,
     ) {
         self.dump_count += 1;
+        self.label = Some(label.to_string());
         let dump = self.dump_count;
         let mut shot_name = String::new();
         if shot {
@@ -1343,7 +1354,7 @@ impl OracleScript {
             "srand" => {
                 self.seed = Some(parse_unsigned(rest).ok_or("usage: srand <seed>")?);
             }
-            "log" => {}
+            "log" => self.label = Some(rest.to_string()),
             "quit" => self.quit(host, "script"),
             _ => return Err("unknown command".into()),
         }
@@ -1815,6 +1826,9 @@ mod tests {
         );
         s.frame_tick(&mut h);
         assert!(lines(&s)[2].contains(r#""frame":4,"rec":"script","line":3,"text":"log after""#));
+        // The line names its frame to the tick profile's log, once.
+        assert_eq!(s.take_label().as_deref(), Some("after"));
+        assert_eq!(s.take_label(), None);
     }
 
     /// `OracleFade`: the first frame's fade, then only a changed one,

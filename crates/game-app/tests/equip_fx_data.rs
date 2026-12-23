@@ -1530,3 +1530,135 @@ fn a_disrupted_cruise_sparks_at_every_nozzle() {
     assert_eq!(run(&world), idle + nozzles, "one on each nozzle");
     assert_eq!(run(&world), idle + nozzles, "once");
 }
+
+/// PT133: the bounty hunters' heavy fighter loses the wing that carries one
+/// of its two exhaust nozzles, a contrail and running lights. They end
+/// while the wing is still in place (`CEquip::NotifyArchGroupDestroyed`
+/// from `destroy_equipment`), so the piece that then comes off takes none
+/// of them along; those of the other parts stay.
+#[test]
+fn a_wing_shot_off_takes_no_light_contrail_or_flame_along() {
+    use game_sim::equip::{Fate, SubObjId};
+    use game_sim::object::damage::DamageList;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let h = ship(&mut world, b"bh_elite", b"gd_bh_bh_elite_loadout01", 0.0);
+    let mut objects = ClientObjects::default();
+    let key = objects.register(
+        ClientObject {
+            id: world.get(h).expect("ship").simple.id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"bh_elite"),
+            handle: Some(h),
+            remote_physics: false,
+        },
+        &world,
+    );
+    objects.activate_lights(&world, h, key);
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    macro_rules! cx {
+        () => {
+            EquipFxCx {
+                world: &world,
+                objects: &objects,
+                effects: &mut effects,
+                db: &db,
+                cli: &cli,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                fx: &mut fx,
+                dt: 1.0 / 30.0,
+                player_id: 0,
+                voices: &mut Vec::new(),
+                audio: 0,
+            }
+        };
+    }
+    equip.sync(&mut cx!());
+    // The live contrails' items and the nozzles' groups.
+    let shown = |equip: &EquipFx| -> (Vec<SubObjId>, Vec<SubObjId>) {
+        let (mut trails, mut nozzles) = (Vec::new(), Vec::new());
+        for (&(_, id), w) in &equip.wrappers {
+            match w {
+                EquipFxWrapper::AttachedFx {
+                    companion: Some(_), ..
+                } => trails.push(id),
+                EquipFxWrapper::Engine { nozzles: n, .. } => {
+                    nozzles.extend(n.iter().map(|n| n.sub_obj_id));
+                }
+                _ => {}
+            }
+        }
+        (trails, nozzles)
+    };
+    // Where each light's or contrail's hardpoint is.
+    let part_of = |world: &World, id: SubObjId| {
+        let eq = world.get(h).and_then(|o| o.equipped.as_deref()).unwrap();
+        let mount = eq.equipment.by_id(id).and_then(|e| e.mount.clone());
+        world.inst_to_sub_obj_id(h, mount.and_then(|m| m.instance))
+    };
+    let (trails, nozzles) = shown(&equip);
+    let group = *nozzles
+        .iter()
+        .find(|&&g| neuron_core::id::sub_object::is_arch_group_id(g))
+        .expect("a nozzle on a part that comes off");
+    assert_eq!(nozzles.len(), 2);
+    let other_trails: Vec<_> = trails
+        .iter()
+        .copied()
+        .filter(|&t| part_of(&world, t) != group)
+        .collect();
+    assert_eq!(other_trails.len() + 1, trails.len());
+    let lights = |objects: &ClientObjects| -> Vec<SubObjId> {
+        objects.light_seeds[&key].iter().map(|s| s.equip).collect()
+    };
+    let before = lights(&objects);
+    let other_lights: Vec<_> = before
+        .iter()
+        .copied()
+        .filter(|&l| part_of(&world, l) != group)
+        .collect();
+    assert!(!other_lights.is_empty() && other_lights.len() < before.len());
+    // The removed one's node stays in the list, emptied.
+    let in_list = |effects: &SpaceEffects| {
+        let nodes = &effects.object_lists[&key.watch()].nodes;
+        nodes.iter().filter(|n| n.particle.is_some()).count()
+    };
+    let listed = in_list(&effects);
+
+    let mut list = DamageList::default();
+    list.add_damage_entry(group, 0.0, Fate::Separated);
+    let _ = world.client_destroy_equipment(h, &list);
+    objects.sweep_lights(&world, key);
+    equip.hear_damage(Some(h), &mut cx!());
+    let (trails, nozzles) = shown(&equip);
+    assert_eq!(trails, other_trails);
+    assert_eq!(nozzles.len(), 1, "one flame left");
+    assert!(!nozzles.contains(&group));
+    assert_eq!(lights(&objects), other_lights);
+    assert_eq!(in_list(&effects), listed - 1, "the contrail left the list");
+    let (separations, _) = world.client_destroy_groups(h, &list);
+    assert_eq!(separations.len(), 1, "then the wing comes off");
+}

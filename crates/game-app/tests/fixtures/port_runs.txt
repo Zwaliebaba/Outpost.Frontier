@@ -48,6 +48,9 @@
 # with iclient.jsonl to the dump after the second shot: the shots' FireWeapon reaches the server
 # in the frame they were fired, before its tick.
 #
+# port-wr1 walks the first base's city scene in walk mode (walk_room.txt, P6.3); its charpos
+# records are judged by port_runs_data.rs.
+#
 # port-sn1 is the police patrol's cargo scan (scan_notice.txt, D2023), its session judged to the
 # space dump (frame 492) and no tree: in the C++ run the scan has begun by then (the announce at
 # frame 314, the order to drop at 434, the comm up at 492; SendServerScanNotify at 543 with its
@@ -57,6 +60,7 @@
 # name     script                 cpp until  trees  streams
 port-l1    load_game.txt          l1  loaded loaded  fade
 port-nb1   navbar_rooms.txt       nb1 commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later  fade
+port-wr1   walk_room.txt          wr1 walk-over  base,walk-standing,walk-forward,walk-running,walk-stopped,walk-over  fade
 port-e1    environment_visit.txt  e1  space  space,space-later  fade
 port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
 port-f2    hud_fire.txt           f2  fired-forward  space,fired-forward  iclient,fade

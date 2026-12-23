@@ -26,6 +26,8 @@
 //! - `the_trader_rooms_conversation_is_heard`: with the sound tables
 //!   `run` loads, a click on Li01's trader-room character plays his
 //!   conversation's voice lines through his voice profile.
+//! - `the_player_walks_the_room` (P6.3): walk mode through the client's
+//!   context, in the first base's city scene and its trader room.
 //! - `the_intro_scenes_particle_effects_are_drawn` (P6.8, D1107): in the
 //!   intro behind the menu (frame 60, the `GasMiner3.thn` scene) the
 //!   scene's PSYS entities have made their effects (the gas miner's
@@ -152,8 +154,9 @@ fn setup_ui(ui: &mut Ui) {
     ui.services = Box::new(DataFiles(outdir().join("data")));
     game_app::boot_interface::register(&mut ui.factory);
     game_app::neuronet::register(&mut ui.factory);
-    // `WINFACTORY<NavBar>`, as `run` registers it.
+    // `WINFACTORY<NavBar>` and walk mode's panel, as `run` registers them.
     game_app::base::nav_bar::register(&mut ui.factory);
+    game_app::base::base_walk::register(&mut ui.factory);
     game_app::boot_interface::create(ui);
 }
 
@@ -1412,4 +1415,414 @@ fn the_intro_scenes_particle_effects_are_drawn() {
     // trail has no particle yet.
     assert_eq!(listed, names.len(), "every script effect is listed");
     assert_eq!(drawn, names.len() - 10, "those in the view are drawn");
+}
+
+/// The last frame the walk may take: the bar's button is clicked at about
+/// 5920.
+#[cfg(feature = "walk-mode")]
+const WALK_LAST_FRAME: u32 = 7000;
+
+/// What the walk's judge has seen, step by step.
+#[cfg(feature = "walk-mode")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkStep {
+    /// In the base's city scene, the opening over and the camera at rest.
+    Arrive,
+    /// The toggle off: the walk's keys and buttons for a second.
+    Off,
+    /// The toggle clicked.
+    Take,
+    /// W held for a second.
+    Walk,
+    /// The right button held for more than a second.
+    Look,
+    /// The toggle clicked again, and then once more.
+    Release,
+    /// Into the trader room by the bar's button, the walk still on.
+    Move,
+    /// That room's player taken out of it: the walk makes its own.
+    Alone,
+    /// The toggle's last click.
+    Gone,
+    /// The room's player back and walking, then a click on the trader's
+    /// tab.
+    Dealer,
+    /// The click let the player go.
+    Clicked,
+    /// The end.
+    Done,
+}
+
+/// P6.3: walk mode in the first base, through the client's context. The
+/// toggle takes the room's player from its idle script and gives the camera
+/// the walk's lens; W walks it 1.65 m in a second with the walk's motion,
+/// its root bone and the camera at the controller's pose; the right button
+/// turns it with the cursor away and the interface fading out; the toggle
+/// again gives the place, the idle script and the camera back. A walk that
+/// is on when the bar's button changes the room goes on with the next
+/// room's player; in a room without one it makes its own and deletes it.
+#[cfg(feature = "walk-mode")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn the_player_walks_the_room() {
+    use game_app::base::base_walk;
+    use game_app::base::walk_mode::{WALK_HALF_FOV, WALK_NEAR, WalkLook};
+    use game_app::engine_instance::InstanceEngine as _;
+    use neuron_client::engine::InterfaceLook as _;
+    use neuron_client::input::mouse::MouseRead;
+    use neuron_client::ui::tree::Property;
+
+    if !outdir().join("data").join("SHIPS").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = user_folder("walk-mode");
+    let into_the_trader_room = |text: String| {
+        text.replace(
+            "\nquit",
+            "\nwait 3500\nclickat MMOkButton\nwait 90\nclickat ButtonControl3\nwait 900\nquit",
+        )
+    };
+    let toggle = |cx: &mut Cx<'_>| {
+        let ui = cx.interface.ui_mut().expect("the interface");
+        let panel = ui.find_by_name(base_walk::NAME).expect("the panel");
+        let button = ui.find_by_name(base_walk::TOGGLE).expect("the toggle");
+        ui.property(
+            panel,
+            Property::FromChild {
+                msg: 0x26,
+                from: button,
+                value: 0,
+            },
+        );
+    };
+    let camera_of = |cx: &Cx<'_>, room: u32| {
+        let c = &cx.core.location_parts.runtimes[&room].camera;
+        (c.orientation, c.position, c.half_fov_x_deg, c.z_near)
+    };
+    let mut step = WalkStep::Arrive;
+    let mut frames = 0;
+    let mut classic = None;
+    let mut place = [0.0f32; 3];
+    let mut first_room = 0;
+    let mut characters = 0;
+    let mut made = None;
+    let mut registered = false;
+    let mut own_place = None;
+    let mut classic_there = None;
+    drive_with(
+        "basic_play.txt",
+        into_the_trader_room,
+        false,
+        &user,
+        WALK_LAST_FRAME,
+        &mut |cx, drawn| {
+            if !registered {
+                registered = true;
+                cx.interface.look = Some(Box::new(WalkLook(Rc::clone(&cx.core.events))));
+            }
+            let room = cx.core.location.current_room;
+            let walk = Rc::clone(&cx.core.events.borrow().walk);
+            frames += 1;
+            match step {
+                WalkStep::Arrive => {
+                    // A good hundred frames before the script's click on
+                    // the bar's button.
+                    if cx.core.frame < 5800 || room == 0 || cx.core.location.in_transition {
+                        return false;
+                    }
+                    let runtime = &cx.core.location_parts.runtimes[&room];
+                    let c = &cx.core.cinema;
+                    if runtime.camera_move.moving
+                        || c.fade.level != 0.0
+                        || c.letterbox.amount != 0.0
+                    {
+                        return false;
+                    }
+                    classic = Some(camera_of(cx, room));
+                    (step, frames) = (WalkStep::Off, 0);
+                }
+                WalkStep::Off => {
+                    // `BaseWalkHandleKey`, `BaseWalkConsumeMouseEvent` and
+                    // `BaseWalkMouseFrame` take nothing, and the camera,
+                    // the player, the cursor and the interface stay.
+                    assert_eq!(classic, Some(camera_of(cx, room)));
+                    let mut look = WalkLook(Rc::clone(&cx.core.events));
+                    let ui = cx.interface.ui_mut().expect("the interface");
+                    for key in [0x57, 0x53, 0x41, 0x44, 0x10] {
+                        assert!(!walk.borrow_mut().handle_key(0x100, key, ui, false));
+                    }
+                    for buttons in [0, 1, 2, 3] {
+                        let read = MouseRead {
+                            dx: 7,
+                            dy: 3,
+                            start: (500, 300),
+                            buttons,
+                        };
+                        assert_eq!(look.mouse_frame(ui, &read), None);
+                    }
+                    assert!(!walk.borrow_mut().consume_mouse_event(true, ui));
+                    assert!(ui.cursor_drawn && !ui.look_shows_interface);
+                    assert_eq!(look.opacity(ui), 1.0);
+                    assert!(walk.borrow().player.is_none());
+                    let runtime = &cx.core.location_parts.runtimes[&room];
+                    let player = runtime
+                        .character_objects
+                        .iter()
+                        .flatten()
+                        .find(|c| c.borrow().shared)
+                        .expect("the room's player");
+                    assert!(player.borrow().own_script.is_some());
+                    if frames < 30 {
+                        return false;
+                    }
+                    toggle(cx);
+                    assert!(walk.borrow().enabled);
+                    (step, frames) = (WalkStep::Take, 0);
+                }
+                WalkStep::Take => {
+                    let w = walk.borrow();
+                    let player = w.player.as_ref().expect("the player taken");
+                    println!(
+                        "frame {}: room {room:#x}, own {}, at {:?}, script {:?}",
+                        cx.core.frame,
+                        player.own,
+                        player.position,
+                        player.script.as_deref().map(String::from_utf8_lossy)
+                    );
+                    let c = player.character.borrow();
+                    assert!(!c.no_update && c.own_script.is_none());
+                    assert!(w.room_open);
+                    assert_eq!(player.motion, Some(0), "standing");
+                    let (_, at, fov, near) = camera_of(cx, room);
+                    assert_eq!((fov, near), (WALK_HALF_FOV, WALK_NEAR));
+                    assert_eq!(at, w.pose.camera_transform()[9..]);
+                    place = w.pose.position;
+                    drop(c);
+                    drop(w);
+                    let ui = cx.interface.ui_mut().expect("the interface");
+                    let mut w = walk.borrow_mut();
+                    assert!(w.handle_key(0x100, 0x57, ui, false), "W is the walk's");
+                    assert!(!w.handle_key(0x100, 0x58, ui, false), "X is not");
+                    (step, frames) = (WalkStep::Walk, 0);
+                }
+                WalkStep::Walk => {
+                    if frames < 30 {
+                        return false;
+                    }
+                    let w = walk.borrow();
+                    let player = w.player.as_ref().expect("the player");
+                    assert_eq!(player.motion, Some(1), "walking");
+                    let at = w.pose.position;
+                    let gone = (at[0] - place[0]).hypot(at[2] - place[2]);
+                    assert!((gone - 1.65).abs() < 1e-3, "{gone} m in a second");
+                    let root = cx
+                        .interface
+                        .scene_handle()
+                        .instance_position(Some(player.root));
+                    assert_eq!(root.to_words(), at, "the root bone at the pose");
+                    // The body is drawn from its bones' own transforms, which
+                    // the clip's root had moved before the walk's pose.
+                    let body = cx.interface.deformable_mut(player.body).expect("the body");
+                    let bone = &body.parts[0].lod.as_ref().expect("its level").bones[0];
+                    let facing = w.pose.character_orientation();
+                    assert_eq!(bone.local[..9], facing, "the drawn root's facing");
+                    assert_eq!(bone.local[9..], at, "the drawn root at the pose");
+                    drop(body);
+                    drop(w);
+                    (step, frames) = (WalkStep::Look, 0);
+                }
+                WalkStep::Look => {
+                    let mut look = WalkLook(Rc::clone(&cx.core.events));
+                    let ui = cx.interface.ui_mut().expect("the interface");
+                    let read = MouseRead {
+                        dx: 5,
+                        dy: 0,
+                        start: (500, 300),
+                        buttons: 2,
+                    };
+                    assert_eq!(look.mouse_frame(ui, &read), Some((500, 300)));
+                    assert!(!ui.cursor_drawn);
+                    let bar = ui
+                        .find_by_name(game_app::base::nav_bar::NAME)
+                        .expect("the bar");
+                    let frame = ui
+                        .widget::<game_app::base::nav_bar::NavBar>(bar)
+                        .and_then(|b| b.maneuver_frame)
+                        .expect("its frame");
+                    let shown = ui
+                        .node(frame)
+                        .is_some_and(|n| n.flags & neuron_client::ui::tree::VISIBLE != 0);
+                    let opacity = look.opacity(ui);
+                    if frames == 15 {
+                        assert!(
+                            (opacity - 0.5).abs() < 0.15,
+                            "{opacity} after half a second"
+                        );
+                        assert!(shown, "the bar while it fades");
+                    }
+                    if frames < 40 {
+                        return false;
+                    }
+                    assert_eq!(opacity, 0.0);
+                    assert!(!shown, "the bar gone");
+                    {
+                        let w = walk.borrow();
+                        assert!(w.looking());
+                        assert_eq!(w.pose.yaw, w.pose.camera_yaw, "steering");
+                    }
+                    // The button up: the cursor and the interface at once.
+                    let up = MouseRead { buttons: 0, ..read };
+                    assert_eq!(look.mouse_frame(ui, &up), Some((500, 300)));
+                    assert_eq!(look.mouse_frame(ui, &up), None);
+                    assert!(ui.cursor_drawn);
+                    assert_eq!(look.opacity(ui), 1.0);
+                    toggle(cx);
+                    assert!(!walk.borrow().enabled);
+                    (step, frames) = (WalkStep::Release, 0);
+                }
+                WalkStep::Release => {
+                    assert!(walk.borrow().player.is_none());
+                    let (orient, at, fov, near) = camera_of(cx, room);
+                    let (was_orient, was_at, was_fov, was_near) = classic.expect("the camera");
+                    assert_eq!((orient, at, near), (was_orient, was_at, was_near));
+                    assert!((fov - was_fov).abs() < 1e-4, "{fov} for {was_fov}");
+                    first_room = room;
+                    toggle(cx);
+                    (step, frames) = (WalkStep::Move, 0);
+                }
+                WalkStep::Move => {
+                    let walking_in = walk.borrow().player.as_ref().map(|p| p.room);
+                    if room == first_room || walking_in != Some(room) {
+                        return false;
+                    }
+                    let (_, at, fov, near) = camera_of(cx, room);
+                    println!(
+                        "frame {}: walking in room {room:#x} at {:?}",
+                        cx.core.frame,
+                        walk.borrow().pose.position
+                    );
+                    assert_eq!((fov, near), (WALK_HALF_FOV, WALK_NEAR));
+                    assert_eq!(at, walk.borrow().pose.camera_transform()[9..]);
+                    let bodies = &cx.core.location_parts.runtimes[&room].character_objects;
+                    let taken = walk
+                        .borrow()
+                        .player
+                        .as_ref()
+                        .map(|p| Rc::clone(&p.character));
+                    assert!(
+                        bodies
+                            .iter()
+                            .flatten()
+                            .any(|c| taken.as_ref().is_some_and(|t| Rc::ptr_eq(c, t))),
+                        "the new room's player"
+                    );
+                    // A room without a player: its body, the shared one,
+                    // stays with the test.
+                    toggle(cx);
+                    (step, frames) = (WalkStep::Alone, 0);
+                }
+                WalkStep::Alone => {
+                    if frames == 2 {
+                        let runtime = cx
+                            .core
+                            .location_parts
+                            .runtimes
+                            .get_mut(&room)
+                            .expect("the room");
+                        for slot in &mut runtime.character_objects {
+                            if slot.as_ref().is_some_and(|c| c.borrow().shared) {
+                                own_place = slot.take();
+                            }
+                        }
+                    }
+                    if frames == 3 {
+                        characters = drawn.report.room_characters;
+                        toggle(cx);
+                    }
+                    if frames < 6 {
+                        return false;
+                    }
+                    let w = walk.borrow();
+                    let player = w.player.as_ref().expect("a player made");
+                    assert!(player.own && player.motion == Some(0));
+                    println!(
+                        "frame {}: a player made at {:?}, {characters} characters without it",
+                        cx.core.frame, player.position
+                    );
+                    assert_eq!(drawn.report.room_characters, characters + 1, "drawn");
+                    let body = player.body;
+                    drop(w);
+                    if frames == 6 {
+                        toggle(cx);
+                        made = Some(body);
+                        (step, frames) = (WalkStep::Gone, 0);
+                    }
+                }
+                WalkStep::Gone => {
+                    assert!(walk.borrow().player.is_none());
+                    assert_eq!(drawn.report.room_characters, characters);
+                    let body = made.expect("the body");
+                    assert!(cx.interface.character_root(body).is_none(), "destroyed");
+                    let runtime = cx.core.location_parts.runtimes.get_mut(&room);
+                    let slots = &mut runtime.expect("the room").character_objects;
+                    let free = slots.iter_mut().find(|s| s.is_none());
+                    *free.expect("a free place") = own_place.take();
+                    toggle(cx);
+                    (step, frames) = (WalkStep::Dealer, 0);
+                }
+                WalkStep::Dealer => {
+                    let saved = {
+                        let w = walk.borrow();
+                        let Some(player) = w.player.as_ref() else {
+                            assert!(frames < 30, "nobody walks");
+                            return false;
+                        };
+                        assert!(!player.own, "the room's own player");
+                        let c = &player.camera;
+                        (c.half_fov_x, c.z_near)
+                    };
+                    classic_there = Some(saved);
+                    let ui = cx.interface.ui_mut().expect("the interface");
+                    let bar = ui
+                        .find_by_name(game_app::base::nav_bar::NAME)
+                        .expect("the bar");
+                    let tab = ui
+                        .widget::<game_app::base::nav_bar::NavBar>(bar)
+                        .and_then(|b| b.buttons.iter().find(|b| !b.room_switch && b.kind == 5))
+                        .map(|b| b.control)
+                        .expect("the trader's tab");
+                    ui.property(
+                        bar,
+                        Property::FromChild {
+                            msg: 0x26,
+                            from: tab,
+                            value: 0,
+                        },
+                    );
+                    assert!(walk.borrow().walking(), "until the base's step");
+                    (step, frames) = (WalkStep::Clicked, 0);
+                }
+                WalkStep::Clicked => {
+                    // `Slot12`'s `BaseWalkBeforeInteraction`: the walk's lens
+                    // is gone before the trader's script, and no walk
+                    // starts while the button is held.
+                    let w = walk.borrow();
+                    assert!(w.player.is_none() && w.waiting_for_release && w.enabled);
+                    let (_, _, fov, near) = camera_of(cx, room);
+                    let (was_fov, was_near) = classic_there.expect("the camera");
+                    println!("frame {}: clicked, {fov} and {near}", cx.core.frame);
+                    // From there the click's own move to the desk has begun.
+                    assert!((near - was_near).abs() < 0.01, "{near} for {was_near}");
+                    assert!((fov - was_fov).abs() < 0.1, "{fov} for {was_fov}");
+                    (step, frames) = (WalkStep::Done, 0);
+                    return true;
+                }
+                WalkStep::Done => {}
+            }
+            false
+        },
+    );
+    let _ = fs::remove_dir_all(&user);
+    assert_eq!(step, WalkStep::Done);
 }

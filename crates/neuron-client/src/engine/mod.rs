@@ -60,6 +60,7 @@ pub mod screen_image;
 mod shapes;
 pub mod sound;
 mod space_fx;
+mod tick_overlay;
 pub mod ui_host;
 pub mod ui_meshes;
 pub use instances::{EngineInstances, MaterialEntry, SceneHandle};
@@ -117,7 +118,7 @@ pub use crate::render::deformable::ik::MAX_JOINTS as AIM_MAX_JOINTS;
 pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
-pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport};
+pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport, InterfaceLook};
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -689,6 +690,8 @@ pub struct Engine<B: Backend + 'static> {
     mouse: Option<Mouse>,
     ui: Option<Ui>,
     cursors: Cursors,
+    /// The game's look around with a held mouse button.
+    pub look: Option<Box<dyn InterfaceLook>>,
     ui_shape_db: ShapeDb,
     /// `G_EffectShapeDB`: the `[Data] effect_shapes` files' shapes
     /// (`WarmUpEffectShapes`), which the beams' texture comes from.
@@ -727,6 +730,8 @@ pub struct Engine<B: Backend + 'static> {
     quads: crate::ui::quad_batch::QuadBatcher,
     /// The full-screen picture (`Image`: the intro menu's logo).
     screen_image: screen_image::ScreenImage,
+    /// The tick profile's overlay, made at its first draw.
+    tick_overlay: Option<tick_overlay::TickOverlay>,
     /// The client clock of the frames run, for the cursor's animation.
     elapsed: f64,
     ui_meshes: Rc<std::cell::Cell<usize>>,
@@ -1202,6 +1207,7 @@ impl<B: Backend + 'static> Engine<B> {
             mouse: Some(mouse),
             ui: Some(ui),
             cursors,
+            look: None,
             ui_shape_db,
             effect_shape_db: ShapeDb::new(),
             star_shape_db: ShapeDb::new(),
@@ -1223,6 +1229,7 @@ impl<B: Backend + 'static> Engine<B> {
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
             quads: crate::ui::quad_batch::QuadBatcher::new(),
             screen_image: screen_image::ScreenImage::default(),
+            tick_overlay: None,
             elapsed: 0.0,
             ui_meshes,
             frames: 0,
