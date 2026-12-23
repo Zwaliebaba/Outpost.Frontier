@@ -28,7 +28,7 @@ use std::sync::{Mutex, PoisonError};
 use neuron_core::diag::{Category, DumpFlags, Severity};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::{Event, Metadata, Subscriber};
 
 /// `FServerControl::LogLevel`'s start value.
 pub const DEFAULT_LOG_LEVEL: i32 = 4;
@@ -275,17 +275,6 @@ impl ServerLog {
 /// ([`ServerLog::write_notice`]).
 pub const NOTICE_TARGET: &str = "server_notice";
 
-/// The crates whose events below a warning reach the log; the network
-/// libraries' own diagnostics stay out.
-const OWN_TARGETS: &[&str] = &[
-    "neuron_",
-    "game_",
-    "outpost",
-    "OutpostServer",
-    neuron_core::diag::DUMP_TARGET,
-    NOTICE_TARGET,
-];
-
 /// A `tracing` subscriber writing to a [`ServerLog`]. An event from
 /// [`neuron_core::diag::dump`] carries its flags word; any other event is
 /// given its level's flags in the general category. Events below a
@@ -348,10 +337,7 @@ impl Visit for EventFields {
 
 impl Subscriber for ServerLogSubscriber {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= Level::WARN
-            || OWN_TARGETS
-                .iter()
-                .any(|prefix| metadata.target().starts_with(prefix))
+        neuron_core::diag::is_for_the_log(metadata) || metadata.target() == NOTICE_TARGET
     }
 
     fn new_span(&self, _span: &Attributes<'_>) -> Id {

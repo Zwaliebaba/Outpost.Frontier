@@ -251,7 +251,9 @@ fn install_log(config: &ServerConfig, accounts: &AccountsRoot) -> std::io::Resul
     };
     log.set_error_log(ErrorLog::new(errors, version));
     // A second server in one process (the tests) keeps the first log.
-    let _ = tracing::subscriber::set_global_default(ServerLogSubscriber::new(log));
+    if tracing::subscriber::set_global_default(ServerLogSubscriber::new(log)).is_ok() {
+        neuron_core::diag::panics::log_panics();
+    }
     Ok(())
 }
 

@@ -33,6 +33,7 @@
 
 pub mod callbacks;
 pub mod channels;
+pub mod panics;
 pub mod play_trace;
 pub mod subscriber;
 pub mod tick_profile;
@@ -222,6 +223,53 @@ pub fn dump(flags: DumpFlags, message: &str) {
         Level::DEBUG => tracing::debug!(target: DUMP_TARGET, flags = bits, "{message}"),
         _ => tracing::trace!(target: DUMP_TARGET, flags = bits, "{message}"),
     }
+}
+
+/// The crates whose events reach a log at any level.
+const OWN_TARGETS: &[&str] = &["neuron_", "game_", "outpost", "Outpost", DUMP_TARGET];
+
+/// Whether an event comes from the workspace, not from a library.
+#[must_use]
+pub fn is_our_own(metadata: &tracing::Metadata<'_>) -> bool {
+    let target = metadata.target();
+    OWN_TARGETS.iter().any(|own| target.starts_with(own))
+}
+
+/// Whether an event is one for a log: the workspace's own at any level, a
+/// library's from a warning on. The network library notes several lines for
+/// each packet, which would fill the player's log and cost each frame time.
+#[must_use]
+pub fn is_for_the_log(metadata: &tracing::Metadata<'_>) -> bool {
+    *metadata.level() <= Level::WARN || is_our_own(metadata)
+}
+
+/// `text` with `<address>` for each IP address in it, with or without a
+/// port: a player may hand the log on, and the server is not theirs to
+/// tell.
+#[must_use]
+pub fn without_addresses(text: &str) -> String {
+    use std::net::{IpAddr, SocketAddr};
+    let part = |c: char| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '[' | ']');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(part) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let run = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
+        rest = &rest[run.len()..];
+        let bare = run.trim_end_matches(['.', ':']);
+        // Not a piece of a word or a path, such as the `::e` of an `::end`.
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let inside = out.ends_with(word) || rest.starts_with(word);
+        let address = bare.parse::<SocketAddr>().is_ok() || bare.parse::<IpAddr>().is_ok();
+        if address && !inside {
+            out.push_str("<address>");
+            out.push_str(&run[bare.len()..]);
+        } else {
+            out.push_str(run);
+        }
+    }
+    out + rest
 }
 
 /// Formats a report the way most C++ call sites do:
