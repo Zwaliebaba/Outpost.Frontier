@@ -215,7 +215,7 @@ impl NnScanner {
             && ui.find_by_name(b"NN_Trade").is_none()
             && !main_button_has_active_panel(ui)
             && !ui.services.nn_screen_up()
-            && !ui.services.skip_local_server_tick()
+            && !ui.services.server_tick_paused()
             && !ui.services.letterbox_visible()
     }
 

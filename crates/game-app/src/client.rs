@@ -5496,7 +5496,7 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
     let (paused, cursor_drawn, player_ship) =
         cx.interface.ui().map_or((false, false, false), |ui| {
             (
-                ui.services.skip_local_server_tick(),
+                ui.services.server_tick_paused(),
                 ui.cursor_drawn,
                 ui.services.player_ship(),
             )
