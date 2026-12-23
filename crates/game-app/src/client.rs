@@ -2549,16 +2549,22 @@ impl RequestParts<'_> {
         // `SwitchSpaceCameraMode(name, null)`: a camera it installs is
         // attached to the player's ship (`InstallSpaceCamera`'s
         // `Attach(GetPlayerObjRW())`).
+        // The rear and turret views it closes close at once.
         let switch = |app: &mut space_state::SpaceApp,
+                      ui: &mut Ui,
                       session: &mut Option<Box<dyn Session>>,
                       name: &[u8]| {
-            let _ = app.cameras.switch_mode(name);
-            let installed = !app.cameras.installs.is_empty();
             if let Some(session) = session.as_deref_mut() {
+                app.hud_views = hud_views(Some(ui), app.closed_views);
+                app.switch_mode(session.world(), name, ship);
+                let installed = !app.cameras.installs.is_empty();
                 app.apply_camera_installs(session.world());
                 if installed {
                     app.attach_camera(session.world(), ship);
                 }
+                close_hud_views(app, ui);
+            } else {
+                let _ = app.cameras.switch_mode(name);
             }
         };
         match msg {
@@ -2588,8 +2594,10 @@ impl RequestParts<'_> {
                     1 => true,
                     _ => return true,
                 };
+                app.cameras.player_preference = i32::from(!first);
                 switch(
                     app,
+                    ui,
                     self.session,
                     if first {
                         b"first_person"
@@ -2621,10 +2629,10 @@ impl RequestParts<'_> {
                             m.reset_current_behavior_direction(w, h);
                         });
                     }
-                    switch(app, self.session, b"turret");
+                    switch(app, ui, self.session, b"turret");
                 } else {
                     ui.post_command(0x36);
-                    switch(app, self.session, b"player");
+                    switch(app, ui, self.session, b"player");
                 }
                 crate::hud::status::update_special_mode_captions(ui);
                 true
@@ -2639,7 +2647,7 @@ impl RequestParts<'_> {
                 }
                 crate::hud::status::set_views(ui, None, Some(rear));
                 if rear {
-                    switch(app, self.session, b"rearview");
+                    switch(app, ui, self.session, b"rearview");
                 } else if app.cameras.active() == Some(SpaceCameraMode::Rearview) {
                     // `SpaceAppRestoreViewAfterRear`.
                     let back: &[u8] = if crate::hud::status_views(ui).0 {
@@ -2647,7 +2655,7 @@ impl RequestParts<'_> {
                     } else {
                         b"player"
                     };
-                    switch(app, self.session, back);
+                    switch(app, ui, self.session, back);
                 }
                 crate::hud::status::update_special_mode_captions(ui);
                 true
@@ -2657,13 +2665,33 @@ impl RequestParts<'_> {
     }
 }
 
-/// The status panel's views and the mouse pick's gate for the player's death.
-fn hud_views(ui: Option<&mut Ui>) -> space_state::HudViews {
+/// The views the space state closed (`HudPostCommand(0x39)`,
+/// `HudPostCommand(0xbf)`) closed on the status panel; their cameras are
+/// the space state's ([`space_state::SpaceApp::close_rear_and_turret_views`]).
+fn close_hud_views(app: &mut space_state::SpaceApp, ui: &mut Ui) {
+    let closed = std::mem::take(&mut app.closed_views);
+    if closed == space_state::ClosedViews::default() {
+        return;
+    }
+    crate::hud::status::set_views(
+        ui,
+        closed.turret.then_some(false),
+        closed.rear.then_some(false),
+    );
+    if closed.turret {
+        ui.post_command(0x36);
+    }
+    crate::hud::status::update_special_mode_captions(ui);
+}
+
+/// The status panel's views and the mouse pick's gate for the views' close;
+/// a view in `closed` is still up on the panel but closed already.
+fn hud_views(ui: Option<&mut Ui>, closed: space_state::ClosedViews) -> space_state::HudViews {
     ui.map(|ui| {
         let (turret, rear) = crate::hud::status_views(ui);
         space_state::HudViews {
-            turret,
-            rear,
+            turret: turret && !closed.turret,
+            rear: rear && !closed.rear,
             pick_blocked: crate::hud::contact_list::mouse_pick_blocked(ui),
         }
     })
@@ -5862,7 +5890,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space.as_deref_mut() {
                 let single_player = s.single_player();
-                app.hud_views = hud_views(interface.ui());
+                app.hud_views = hud_views(interface.ui(), app.closed_views);
                 interface.with_fx(&mut |fx| {
                     space_state::delivered(
                         app,
@@ -7254,7 +7282,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
-        app.hud_views = hud_views(interface.ui());
+        app.hud_views = hud_views(interface.ui(), app.closed_views);
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -7305,21 +7333,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 );
             }
         }
-        // The views the player's death closed (`HudPostCommand(0x39)`,
-        // `HudPostCommand(0xbf)`); the cameras are the death's (PT85).
-        let closed = std::mem::take(&mut app.death_views);
-        if closed != space_state::ClosedViews::default()
-            && let Some(ui) = interface.ui()
-        {
-            crate::hud::status::set_views(
-                ui,
-                closed.turret.then_some(false),
-                closed.rear.then_some(false),
-            );
-            if closed.turret {
-                ui.post_command(0x36);
-            }
-            crate::hud::status::update_special_mode_captions(ui);
+        // The views the player's death (PT85), a dock's camera or a switch
+        // to a piloting camera closed.
+        if let Some(ui) = interface.ui() {
+            close_hud_views(app, ui);
         }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {

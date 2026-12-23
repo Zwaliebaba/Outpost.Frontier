@@ -366,7 +366,7 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     let mut app = game_app::space_state::SpaceApp::new(Default::default(), system);
     let _ = app.cameras.switch_mode(b"player");
     app.apply_camera_installs(&world);
-    app.request_docking_camera(&world, frame, 3.0);
+    app.request_docking_camera(&mut world, Some(ship), frame, 3.0);
     assert_eq!(
         app.cameras.active(),
         Some(game_app::space_camera::SpaceCameraMode::Docking)
@@ -379,6 +379,24 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
         cam_at
     );
     assert!(app.docking.fade_pending);
+    // Its attach holds the ship (PT118): no more steering or strafing from
+    // the keys, once for each time the camera comes.
+    let steer = |world: &mut World| {
+        let _ = world.with_behavior_manager(ship, |m, w| {
+            m.update_current_behavior_direction(w, ship, Vector::new(0.0, 1.0, 0.0));
+        });
+    };
+    let steered = |world: &mut World| {
+        let direction = world.with_behavior_manager(ship, |m, _| m.state.last_direction);
+        direction.expect("its behaviour manager") != Vector::ZERO
+    };
+    steer(&mut world);
+    assert!(steered(&mut world));
+    game_app::space_state::docking_attach(&mut app, &mut world, Some(ship));
+    assert!(!steered(&mut world), "the camera's attach stops it");
+    steer(&mut world);
+    game_app::space_state::docking_attach(&mut app, &mut world, Some(ship));
+    assert!(steered(&mut world), "not without the camera coming again");
     assert!(
         app.script_effects
             .contains(&game_app::space_camera_script::ScriptEffect::Letterbox {
