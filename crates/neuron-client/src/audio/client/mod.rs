@@ -22,8 +22,8 @@
 //! - [`streamed`]: the streamed sources over the streamer, and the
 //!   background music and ambience with their fades (P5.5).
 //!
-//! Not ported here (the game's, P5.5): the thruster sound and the
-//! equipment's emitters, and the single-player pause of every source.
+//! The sounds the game itself keeps are in `game-app`: the engine's
+//! emitters (`engine_sound`) and the thrusters' (`thruster_sound`).
 
 // The reference's x87 comparisons send unordered operands (NaN) to one side;
 // the port spells each outcome as the comparison that is true exactly when

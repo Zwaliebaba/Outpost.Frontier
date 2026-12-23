@@ -2672,6 +2672,8 @@ pub struct SpaceApp {
     pub flashes: crate::camera_particles::CameraFlashes,
     /// The ships' burns in an atmosphere.
     pub atmosphere: crate::atmosphere::AtmosphereBurns,
+    /// The sounds of the ships' thrusters.
+    pub thruster_sounds: crate::thruster_sound::ThrusterSounds,
     /// The trade lanes' companions (D1726).
     pub lane_effects: crate::lane_effects::LaneEffects,
     /// What they read.
@@ -2893,6 +2895,7 @@ impl SpaceApp {
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
+            thruster_sounds: crate::thruster_sound::ThrusterSounds::default(),
             lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -3513,6 +3516,17 @@ where
         link.receiver.objects.listener = app.cameras.active_camera().map(|c| c.camera.world_pos);
         // The ships in an atmosphere (`FClientShipGameobj::update`).
         atmosphere_burns(app, link, world, &mut weapons);
+        // Their thrusters' sounds (the same update, after the burn).
+        app.thruster_sounds
+            .update(&mut crate::thruster_sound::ThrusterCx {
+                world: &*world,
+                objects: &link.receiver.objects,
+                fx: &mut *weapons.fx,
+                player_id: link.receiver.player.character_id,
+                connection: player,
+                first_person: app.cameras.active()
+                    == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+            });
         // The objects' fuses burn (`FClientEquippedObj::update`'s last
         // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
         // collisions, whose hit effects come after them (D2031).
@@ -5323,6 +5337,7 @@ pub fn sweep_weapons<T, S>(
         session.world_ref(),
         weapons.fx,
     );
+    app.thruster_sounds.follow(session.world_ref(), weapons.fx);
 }
 
 /// The frames of the instances the effects' sounds are attached to, for
