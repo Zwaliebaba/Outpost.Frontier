@@ -274,6 +274,15 @@ where
             }
             IoEvent::Closed(reason) => {
                 if self.state != State::Closed {
+                    // Why, for the player's log, without the address: the
+                    // library says nothing of a server that fell silent.
+                    match self.state {
+                        _ if reason == DisconnectReason::Closed => {}
+                        State::Connecting => {
+                            tracing::warn!("no connection to the server: {reason:?}");
+                        }
+                        _ => tracing::warn!("the connection to the server ended: {reason:?}"),
+                    }
                     self.state = State::Closed;
                     self.link.queue.close();
                     self.pending.push_back(TransportEvent::Disconnected {
