@@ -3310,10 +3310,9 @@ impl RequestParts<'_> {
                     && !ui.services.skip_local_server_tick()
                     && let Some(target) = world.find(id)
                 {
-                    for p in
-                        crate::player_target::set_target_with_guns(world, ship, Some(target), sub)
-                            .packets
-                    {
+                    let change =
+                        crate::player_target::set_target_with_guns(world, ship, Some(target), sub);
+                    for p in crate::hud::target::given(ui, change) {
                         link.send(ToServer::Common(CommonMessage::SetTarget(p)));
                     }
                 }
@@ -5458,6 +5457,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             };
             crate::hud::waypoint::apply_row_selections(ui, &mut host);
             let (packets, voices) = (std::mem::take(&mut host.packets), host.voices);
+            if !packets.is_empty() {
+                crate::hud::target::refresh_labels(ui);
+            }
             for message in packets {
                 link.send(message);
             }

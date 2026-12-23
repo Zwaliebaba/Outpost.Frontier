@@ -206,6 +206,9 @@ pub fn render(
                 voices: 0,
             };
             waypoint::render(ui, window, &mut host, dt, f.cleared);
+            if !host.packets.is_empty() {
+                target::refresh_labels(ui);
+            }
             out.packets.append(&mut host.packets);
             out.voices += host.voices;
         }
@@ -1153,9 +1156,8 @@ pub fn apply_panel_commands(
         && !paused
         && let Some(object) = world.find(id)
     {
-        out.extend(targets(
-            crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
-        ));
+        let change = crate::player_target::set_target_with_guns(world, ship, Some(object), key);
+        out.extend(targets(target::given(ui, change)));
         // The panel's next update reads the new sub-target, as the
         // reference's reads the ship's.
         if let Some(view) = ui
@@ -1198,15 +1200,13 @@ pub fn apply_panel_commands(
             }
         };
         if let Some(enemy) = picked {
-            out.extend(targets(
-                crate::player_target::set_target_with_guns(
-                    world,
-                    ship,
-                    Some(enemy),
-                    crate::player_target::SUBOBJ_ID_NONE,
-                )
-                .packets,
-            ));
+            let change = crate::player_target::set_target_with_guns(
+                world,
+                ship,
+                Some(enemy),
+                crate::player_target::SUBOBJ_ID_NONE,
+            );
+            out.extend(targets(target::given(ui, change)));
         }
     }
     // The target panel's `USER_SCAN_CARGO` (`HudTarget::OpenScanner`): a
@@ -1358,15 +1358,13 @@ pub fn apply_commands(
         && !paused
         && let Some(target) = world.find(id)
     {
-        out.extend(targets(
-            crate::player_target::set_target_with_guns(
-                world,
-                ship,
-                Some(target),
-                crate::player_target::SUBOBJ_ID_NONE,
-            )
-            .packets,
-        ));
+        let change = crate::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(target),
+            crate::player_target::SUBOBJ_ID_NONE,
+        );
+        out.extend(targets(target::given(ui, change)));
     }
     // A click's pick (`HudTargetableObjects::OnEvent` 6): the select-target
     // command 0x1c with the picked object and its sub-object.
@@ -1377,9 +1375,8 @@ pub fn apply_commands(
         && !paused
         && let Some(target) = world.find(id)
     {
-        out.extend(targets(
-            crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
-        ));
+        let change = crate::player_target::set_target_with_guns(world, ship, Some(target), sub);
+        out.extend(targets(target::given(ui, change)));
     }
     // The maneuver bar's commands and its throttle ramp, queued by its
     // handler and applied here after the dispatch (D2005), after the

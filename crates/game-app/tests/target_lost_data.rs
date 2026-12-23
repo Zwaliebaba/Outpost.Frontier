@@ -3,6 +3,7 @@
 //! `hud_target_panel.cpp`):
 //!
 //! - `an_open_scanner_follows_the_target` (PT162).
+//! - `a_new_target_has_its_names_written_at_once`.
 //!
 //! Without the data they print a notice.
 
@@ -234,4 +235,27 @@ fn an_open_scanner_follows_the_target() {
     fight.aim_at(None);
     assert!(!view(&mut fight), "nothing to scan");
     fight.ui.delete_tree(scanner);
+}
+
+#[test]
+fn a_new_target_has_its_names_written_at_once() {
+    let Some(mut fight) = Fight::new() else {
+        return;
+    };
+    let first = fight.ship(2, 300.0, true);
+    let _ = fight.ship(3, 400.0, true);
+    fight.aim_at(Some(first));
+    // The names are written once a second; just after one of those times
+    // the next is a second off.
+    while fight.panel().label_refresh_timer > 0.1 {
+        let _ = fight.frame();
+    }
+    fight.panel().pending_enemy = Some(target::EnemyCommand::Closest);
+    assert!(fight.frame().is_empty(), "the target it has");
+    assert_eq!(fight.panel().label_refresh_timer, 1.0);
+    let _ = fight.frame();
+    assert!(
+        fight.panel().label_refresh_timer < 0.1,
+        "written by the next update"
+    );
 }

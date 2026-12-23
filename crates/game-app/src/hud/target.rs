@@ -639,6 +639,33 @@ pub struct TargetView {
     pub geometry: view_camera::ViewGeometry,
 }
 
+/// `HudPostCommand(0xcc, 0)`, which the reference makes as it gives the
+/// player's ship a target: the panel's next update writes its names anew,
+/// which otherwise it does once a second. Not while the mouse pick is
+/// blocked, as the panel's handler then takes no command.
+pub fn refresh_labels(ui: &mut Ui) {
+    if super::contact_list::mouse_pick_blocked(ui) {
+        return;
+    }
+    if let Some(t) = ui
+        .find_by_name(NAME)
+        .and_then(|t| ui.widget_mut::<HudTarget>(t))
+    {
+        t.label_refresh_timer = 1.0;
+    }
+}
+
+/// The packets of a `SetTargetWithGuns` the panel hears of.
+pub(crate) fn given(
+    ui: &mut Ui,
+    change: crate::player_target::TargetChange,
+) -> Vec<game_sim::protocol::common::SetTarget> {
+    if change.post_fire_weapons {
+        refresh_labels(ui);
+    }
+    change.packets
+}
+
 /// Hands the panel the player's ship's target for its next update
 /// (`None`: no player ship).
 pub fn set_player_target(ui: &mut Ui, window: NodeId, target: Option<Option<TargetView>>) {
