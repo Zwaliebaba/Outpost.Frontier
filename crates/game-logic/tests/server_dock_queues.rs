@@ -15,6 +15,8 @@
 //!   hands to `pub::SpaceObj::Activate`.
 //! - With every berth held, a player's ship waits (3, port -1) in the
 //!   waiting list, and the next finished dock grants it the freed berth.
+//! - An NPC ship of a mission waits before the ships SpacePop made, and a
+//!   gate closed to the NPCs lets it through (PT167).
 //! - A formation request between players who are not grouped is refused
 //!   (-8), and one from a ship Content does not know is -3.
 
@@ -24,6 +26,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_logic::api::space_obj::{self, ShipInfo};
+use game_logic::content::dock_queues::is_gate_locked_for_ship;
+use game_logic::content::npc_ships::{self, NpcShipParams};
 use game_logic::content::players::{PlayerShip, PlayerState};
 use game_logic::events::ControllerMessage;
 use game_logic::server::{ClientSink, CreateParams, Cx, Logic};
@@ -129,6 +133,29 @@ fn fighter(cx: &mut Cx<'_>, x: f32) -> (ObjHandle, u32) {
     );
     let ship = space_obj::create(cx, &info).expect("the ship is made");
     (cx.world.find(ship).unwrap(), ship)
+}
+
+/// Content's NPC fighter of creation kind `kind` (0 a mission's ship, 2
+/// SpacePop's) beside the station, owned by `controller`.
+fn npc(cx: &mut Cx<'_>, x: f32, kind: u32, controller: u32) -> u32 {
+    let params = NpcShipParams {
+        // The server refuses an unknown controller; the ship claims its
+        // own below.
+        controller: cx.logic.content.state.space_support.0,
+        archetype: create_id(b"he_fighter"),
+        loadout: create_id(b"li_p_he_fighter_loadout01"),
+        position: Vector::new(6173.0 + x, 300.0, -49000.0),
+        creation_type: kind,
+        class_ids: vec![create_id(b"can_use_berths")],
+        ..NpcShipParams::default()
+    };
+    let (result, key) = npc_ships::create_in_system(cx, he01(), &params, 0);
+    assert_eq!(result, 0);
+    let key = key.expect("the ship is made");
+    npc_ships::get_mut(cx, key)
+        .expect("in the arena")
+        .controller = controller;
+    npc_ships::space_obj(cx, key)
 }
 
 /// Player `player`'s Content ship (`FContentPlayerShip`) is `ship`, a
@@ -303,6 +330,72 @@ fn a_waiting_ship_gets_the_next_free_berth() {
             .is_empty()
     );
     assert!(docking(&cx).contains(&(ship, station, berths[0])));
+}
+
+/// `HandleDockRequest`'s waiting list (`DockQueues.cpp:1426-1445`): an NPC
+/// ship of creation kind 0 or 1 is placed as a player's is, before the
+/// first ship that is no player's; any other goes to the end (PT167).
+#[test]
+fn a_missions_npc_waits_before_the_populations() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("the NPCs' waiting list", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let (_, station) = station(&cx);
+    for (n, &berth) in berths(&cx, station).iter().enumerate() {
+        let q = &mut cx.logic.content.state.dock_queues;
+        let mut entry = q.new_entry(0.0);
+        entry.system = he01();
+        entry.ship = 0x7000 + n as u32;
+        entry.target = station;
+        entry.index = berth;
+        q.docking.entries.push(entry);
+    }
+    let first = npc(&mut cx, 0.0, 2, 0);
+    let second = npc(&mut cx, 100.0, 2, 0);
+    let story = npc(&mut cx, 200.0, 0, 0);
+    let random = npc(&mut cx, 300.0, 1, 0);
+    let (_, players) = fighter(&mut cx, 400.0);
+    as_players_ship(&mut cx, 1, players);
+    let _ = sink.returned();
+    for ship in [first, players, second, story, random] {
+        assert_eq!(space_obj::dock_request(&mut cx, ship, station), 0);
+        assert_eq!(sink.returned(), [(ship, 0, 3, -1)]);
+    }
+    let waiting = &cx.logic.content.state.dock_queues.waiting.entries;
+    let waiting: Vec<u32> = waiting.iter().map(|e| e.ship).collect();
+    assert_eq!(waiting, [players, random, story, first, second]);
+}
+
+/// `IsGateLockedForShip` (`SpaceSupport.cpp:1290-1309`): the NPC locks hold
+/// for SpacePop's ships and for ships Content does not know, not for
+/// another controller's (PT167).
+#[test]
+fn a_gate_closed_to_npcs_lets_a_missions_ship_through() {
+    const SPACE_POP: u32 = 0x7777;
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("the NPCs' gate locks", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    cx.logic.content.state.space_pop = ControllerId(SPACE_POP);
+    let gate = create_id(b"he01_to_he02");
+    let population = npc(&mut cx, 0.0, 2, SPACE_POP);
+    let story = npc(&mut cx, 100.0, 0, 0x1234);
+    let (_, unknown) = fighter(&mut cx, 200.0);
+    let locked = |cx: &Cx<'_>| {
+        [population, story, unknown].map(|ship| is_gate_locked_for_ship(cx, ship, gate))
+    };
+    assert_eq!(locked(&cx), [false, false, false]);
+    cx.logic.content.state.gate_locks.register_npc(gate);
+    assert_eq!(locked(&cx), [true, false, true]);
 }
 
 #[test]
