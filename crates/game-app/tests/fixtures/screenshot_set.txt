@@ -39,6 +39,10 @@
 # glow at the right edge equal, D1427).
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
+# The load page's title in the middle of its box and its buttons' letters (PT151), and the pause
+# menu, behind which the navigation bar is not drawn (PT152).
+load-page     port-l1    l1    load-page   judged
+pause-menu    port-r1    r1    pause       judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  judged
