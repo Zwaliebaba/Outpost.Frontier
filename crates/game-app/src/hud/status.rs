@@ -913,7 +913,8 @@ impl HudStatus {
                 });
                 true
             }
-            // USER_STATUS, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            // USER_STATUS, USER_MINIMIZE_HUD (`HUD_Core` sends it): the
+            // panel toggled.
             0x5e | 0x6d => {
                 self.run(ui, id, |s, ui, _| s.slot12(ui));
                 true

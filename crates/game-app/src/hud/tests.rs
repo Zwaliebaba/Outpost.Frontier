@@ -151,6 +151,56 @@ fn the_panels_handlers_ask_the_client_for_their_commands() {
     }
 }
 
+/// PT212: `USER_MINIMIZE_HUD` (Backspace) closes the open one of the two
+/// panels, and opens both when both are closed.
+#[test]
+fn the_minimize_key_closes_the_panels_or_opens_both() {
+    struct InFlight;
+    impl neuron_client::ui::services::UiServices for InFlight {
+        fn player_ship(&mut self) -> bool {
+            true
+        }
+    }
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.services = Box::new(InFlight);
+    ui.cursor_drawn = true;
+    let ini = &mut neuron_core::ini::IniReader::new();
+    let windows = [core::create, status::create, target::create]
+        .map(|create| create(ini, &mut ui).and_then(|i| i.window()).expect("made"));
+    let [gauge, status, target] = windows;
+    let open = |ui: &Ui| {
+        let s = ui.widget::<status::HudStatus>(status).expect("the status");
+        let t = ui.widget::<target::HudTarget>(target).expect("the target");
+        (s.state.expanded, t.expanded)
+    };
+    let record = neuron_client::ui::services::HudRecord::default();
+    let press = |ui: &mut Ui, node: NodeId, msg: u32| {
+        let taken = on_event(ui, node, msg, &record, 0, [false; 4]);
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        taken
+    };
+    // The first updates open the panels as the session's flags say.
+    let _ = press(&mut ui, gauge, 0);
+    if open(&ui) != (true, true) {
+        let _ = press(&mut ui, status, 0x5e);
+    }
+    assert_eq!(open(&ui), (true, true));
+    assert_eq!(press(&mut ui, gauge, core::EVENT), Some(true));
+    assert_eq!(open(&ui), (false, false));
+    assert_eq!(press(&mut ui, gauge, core::EVENT), Some(true));
+    assert_eq!(open(&ui), (true, true));
+    let _ = press(&mut ui, target, 0x5f);
+    assert_eq!(open(&ui), (true, false));
+    assert_eq!(press(&mut ui, gauge, core::EVENT), Some(true));
+    assert_eq!(open(&ui), (false, false), "only the open one is sent it");
+    // Nothing while the HUD may not pick.
+    ui.cursor_drawn = false;
+    assert_eq!(press(&mut ui, gauge, core::EVENT), Some(false));
+    assert_eq!(open(&ui), (false, false));
+}
+
 /// `USER_ASSIGN_WEAPON_GROUP1` to 6 (D2002's store): the client stores
 /// the active launchers as the group and sends the groups (`StoreActive`,
 /// `SendToServer`).

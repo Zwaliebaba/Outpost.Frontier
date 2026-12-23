@@ -514,6 +514,15 @@ pub fn on_event(
     {
         return Some(targetable_objects::on_event(ui, node, msg, record));
     }
+    if ui.widget::<core::HudCore>(node).is_some() {
+        if msg != core::EVENT || contact_list::mouse_pick_blocked(ui) {
+            return Some(false);
+        }
+        toggle_panels(ui, &mut |ui, panel| {
+            let _ = on_event(ui, panel, msg, record, wheel, strafe_held);
+        });
+        return Some(true);
+    }
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
@@ -549,6 +558,29 @@ pub fn on_event(
         ui.request(crate::client::ClientRequest::HudPanelCommands);
     }
     Some(taken)
+}
+
+/// `HUD_Core::OnEvent`'s command 0x6d (`USER_MINIMIZE_HUD`,
+/// `hud_status_core.cpp:253`): with the status and the target panel both
+/// closed both are sent it, which opens them; else each open one, which
+/// closes it. Then the NeuroNet bar's panel closes.
+fn toggle_panels(ui: &mut Ui, send: &mut dyn FnMut(&mut Ui, NodeId)) {
+    let registered: Vec<NodeId> = ui.registered().collect();
+    let status = registered.iter().copied().find_map(|id| {
+        let panel = ui.widget::<status::HudStatus>(id)?;
+        Some((id, panel.state.expanded))
+    });
+    let target = registered.iter().copied().find_map(|id| {
+        let panel = ui.widget::<target::HudTarget>(id)?;
+        Some((id, panel.expanded))
+    });
+    let both_closed = [status, target].into_iter().flatten().all(|(_, open)| !open);
+    for (panel, open) in [status, target].into_iter().flatten() {
+        if open || both_closed {
+            send(ui, panel);
+        }
+    }
+    crate::neuronet::main_button::on_modal_open(ui);
 }
 
 /// What the client hands the HUD each frame about the player
