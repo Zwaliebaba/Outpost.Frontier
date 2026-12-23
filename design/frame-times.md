@@ -7,13 +7,17 @@ time down (P6.5).
 
 ## What to do
 
-1. Build it, from a checkout of `main`:
+1. In PowerShell, in the folder of your checkout, on `main`, paste this
+   line. It fetches the newest state, builds the game with the measurement
+   in it and starts it:
 
    ```powershell
-   cargo build --locked --release -p outpost-frontier --features tick-profile
+   git pull; if ($?) { cargo build --locked --release -p outpost-frontier --features tick-profile }; if ($?) { cargo xtask catalog --out target\x86_64-pc-windows-msvc\release }; if ($?) { Start-Process -FilePath "$PWD\target\x86_64-pc-windows-msvc\release\OutpostFrontier.exe" -WorkingDirectory "$PWD\outdir" }
    ```
 
-   It is the normal game, and it is installed and started as the normal one.
+   It does what the start entry "OutpostFrontier (release)" in Visual
+   Studio Code does, and adds the measurement. It is the normal game, with
+   your settings and saves. The next normal build replaces it.
 2. Play for about ten minutes at your usual options: a base with its bar, a
    launch, a trade lane, a fight, and an asteroid field or a nebula if one is
    near. Nothing special needs doing for the measurement.
