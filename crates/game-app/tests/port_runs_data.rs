@@ -29,7 +29,13 @@
 //! whose comparison is printed and not judged: a play-test trace past a
 //! run's judged dump (PT10's o1 in space), each difference then logged as
 //! its own item. A dump the C++ run lacks is skipped there.
+//!
+//! `the_draws_of_rand_are_counted` prints, for each port run, the first
+//! frame in which the two clients draw a different number of random numbers
+//! (`rand.jsonl`), with the callers: a missing effect or a missing decision
+//! shows there first (D1421). It judges nothing.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -919,6 +925,108 @@ fn the_opening_shot_on_object_28_is_printed() {
                 ),
                 None => println!("  {side} object 28 not looked at"),
             }
+        }
+    }
+}
+
+/// The callers of `rand()` in each frame of a `rand.jsonl`, in order: the
+/// port's place in the source, the C++'s function (its module and address
+/// without a name).
+fn draws_by_frame<'l>(lines: impl Iterator<Item = &'l str>) -> BTreeMap<u32, Vec<String>> {
+    let mut frames: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let text = |line: &str, name: &str| json_field(line, name).trim_matches('"').to_owned();
+    for line in lines.filter(|l| l.contains("\"rec\":\"rand\"")) {
+        let caller = match (text(line, "at"), text(line, "fn")) {
+            (at, _) if !at.is_empty() => at.replace("\\\\", "/"),
+            (_, name) if !name.is_empty() => name,
+            _ => format!(
+                "{}+{}",
+                text(line, "mod"),
+                field_int(line, "rva").unwrap_or_default()
+            ),
+        };
+        frames.entry(record_frame(line)).or_default().push(caller);
+    }
+    frames
+}
+
+/// The first frame up to the shorter run's last in which the two sides'
+/// counts differ, and how many do.
+fn first_other_count(
+    port: &BTreeMap<u32, Vec<String>>,
+    cpp: &BTreeMap<u32, Vec<String>>,
+) -> Option<(u32, usize)> {
+    let last = *port.keys().last()?.min(cpp.keys().last()?);
+    let count = |side: &BTreeMap<u32, Vec<String>>, f| side.get(&f).map_or(0, Vec::len);
+    let mut other = (0..=last).filter(|&f| count(port, f) != count(cpp, f));
+    let first = other.next()?;
+    Some((first, 1 + other.count()))
+}
+
+/// `names` with each one's number of times, in the order they first come.
+fn tally(names: &[String]) -> String {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for name in names {
+        match seen.iter_mut().find(|(n, _)| *n == name.as_str()) {
+            Some((_, count)) => *count += 1,
+            None => seen.push((name, 1)),
+        }
+    }
+    let parts: Vec<String> = seen.iter().map(|(n, c)| format!("{c}x {n}")).collect();
+    parts.join("; ")
+}
+
+#[test]
+fn a_frame_with_another_number_of_draws_is_found() {
+    let port = [
+        r#"{"frame":7,"rec":"rand","i":0,"v":41,"at":"crates\\game-sim\\src\\a.rs:3","linked":true}"#,
+        r#"{"frame":9,"rec":"rand","i":1,"v":5,"at":"crates\\game-sim\\src\\b.rs:4","linked":true}"#,
+        r#"{"frame":12,"rec":"rand","i":2,"v":5,"at":"crates\\game-sim\\src\\b.rs:4","linked":true}"#,
+    ];
+    let cpp = [
+        r#"{"frame":7,"rec":"rand","i":0,"v":41,"mod":"Common.dll","rva":8,"fn":"RandomVector","off":2}"#,
+        r#"{"frame":9,"rec":"rand","i":1,"v":5,"mod":"Content.dll","rva":77,"fn":"","off":0}"#,
+        r#"{"frame":9,"rec":"rand","i":2,"v":6,"mod":"Content.dll","rva":77,"fn":"","off":0}"#,
+        r#"{"frame":9,"rec":"rand","i":3,"v":7,"mod":"Common.dll","rva":8,"fn":"RandomVector","off":2}"#,
+    ];
+    let (port, cpp) = (
+        draws_by_frame(port.into_iter()),
+        draws_by_frame(cpp.into_iter()),
+    );
+    assert_eq!(first_other_count(&port, &cpp), Some((9, 1)), "to f9 only");
+    assert_eq!(tally(&port[&9]), "1x crates/game-sim/src/b.rs:4");
+    assert_eq!(tally(&cpp[&9]), "2x Content.dll+77; 1x RandomVector");
+    assert_eq!(first_other_count(&port, &port), None);
+}
+
+/// Each port run's draws of the shared `rand()` against its C++ run's,
+/// frame by frame: printed, never judged.
+#[test]
+fn the_draws_of_rand_are_counted() {
+    let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was counted");
+        return;
+    };
+    println!("(reported, not judged)");
+    for run in runs.iter().filter(|run| selected(&run.name)) {
+        let read = |name: &str| fs::read_to_string(root.join(name).join("rand.jsonl")).ok();
+        let (Some(port), Some(cpp)) = (read(&run.name), read(&run.cpp)) else {
+            println!("{}: draws: no rand.jsonl on both sides", run.name);
+            continue;
+        };
+        let (port, cpp) = (draws_by_frame(port.lines()), draws_by_frame(cpp.lines()));
+        let Some((frame, others)) = first_other_count(&port, &cpp) else {
+            println!("{}: draws: the same number in every frame", run.name);
+            continue;
+        };
+        println!(
+            "{}: draws: f{frame} is the first of {others} frames with another number",
+            run.name
+        );
+        for (side, draws) in [("port", &port), ("C++ ", &cpp)] {
+            let names = draws.get(&frame).map_or(&[][..], Vec::as_slice);
+            println!("  {side} {}: {}", names.len(), tally(names));
         }
     }
 }
