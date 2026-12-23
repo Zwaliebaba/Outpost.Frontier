@@ -2,6 +2,9 @@
 //! over the original data (`HudTarget::Update`, `Slot16`,
 //! `hud_target_panel.cpp`):
 //!
+//! - `a_lost_enemy_gives_way_to_the_closest_one` (PT161): a hostile target
+//!   that is gone is followed by the closest enemy, with its sound; any
+//!   other target is not.
 //! - `an_open_scanner_follows_the_target` (PT162).
 //! - `a_new_target_has_its_names_written_at_once`.
 //!
@@ -199,6 +202,76 @@ fn ship(world: &mut World, system: u32, id: u32, ahead: f32, hostile: bool) -> O
         let _ = vibes.adjust_attitude(vibe, 1, -1.0, reputation);
     }
     h
+}
+
+#[test]
+fn a_lost_enemy_gives_way_to_the_closest_one() {
+    let Some(mut fight) = Fight::new() else {
+        return;
+    };
+    let first = fight.ship(2, 300.0, true);
+    let near = fight.ship(3, 400.0, true);
+    let far = fight.ship(4, 900.0, true);
+    let friend = fight.ship(5, 100.0, false);
+    fight.aim_at(Some(first));
+    assert!(fight.frame().is_empty());
+    assert!(fight.panel().clear_player_target);
+    let _ = fight.sounds();
+
+    // The enemy dies: the closest of the others is the target, told to the
+    // server and to the ear.
+    fight.gone(first);
+    assert_eq!(fight.frame(), [3]);
+    assert_eq!(fight.target(), Some(3));
+    assert_eq!(fight.sounds(), [target::TARGET_CHANGE_SOUND]);
+    assert!(fight.frame().is_empty(), "once");
+    assert!(fight.sounds().is_empty());
+
+    // One more, then the last: nobody is left and nothing sounds.
+    fight.gone(near);
+    assert_eq!(fight.frame(), [4]);
+    let _ = (fight.frame(), fight.sounds());
+    fight.gone(far);
+    assert!(fight.frame().is_empty());
+    assert_eq!(fight.target(), None);
+    assert!(fight.sounds().is_empty());
+
+    // A friend that goes is not replaced.
+    let last = fight.ship(6, 500.0, true);
+    fight.aim_at(Some(friend));
+    let _ = fight.frame();
+    assert!(!fight.panel().clear_player_target);
+    fight.gone(friend);
+    assert!(fight.frame().is_empty());
+    assert_eq!(fight.target(), None);
+
+    // Nor is an enemy the player lets go of by its key.
+    fight.aim_at(Some(last));
+    let _ = fight.frame();
+    let gates = game_app::hud::EventGates {
+        player_ship: true,
+        ..Default::default()
+    };
+    let taken = fight.ui.with_widget(fight.panel, true, |w, ui| {
+        let panel = w.as_any_mut().downcast_mut::<HudTarget>().expect("it");
+        panel.on_event(ui, 0x23, gates)
+    });
+    assert!(!taken, "the event goes on");
+    assert_eq!(fight.frame(), [0]);
+    assert!(fight.frame().is_empty());
+    assert_eq!(fight.target(), None);
+
+    // Behind a NeuroNet window the command is not taken, then or later.
+    let other = fight.ship(7, 600.0, true);
+    fight.aim_at(Some(last));
+    let _ = fight.frame();
+    *fight.client.screen_up.borrow_mut() = true;
+    fight.gone(last);
+    assert!(fight.frame().is_empty());
+    *fight.client.screen_up.borrow_mut() = false;
+    assert!(fight.frame().is_empty());
+    assert_eq!(fight.target(), None);
+    assert!(fight.world.get(other).is_some());
 }
 
 #[test]

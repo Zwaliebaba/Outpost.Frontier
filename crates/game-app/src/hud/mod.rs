@@ -1431,6 +1431,26 @@ pub fn apply_commands(
     {
         common(&mut out, CommonMessage::SetTarget(p));
     }
+    // The hostile target gone, the closest enemy in its place
+    // (`HudPostCommand(0x26, 0)` from the update).
+    let replace = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_replacement));
+    if replace
+        && let Some(ship) = ship
+        && let Some(enemy) = crate::player_target::pick_next_target(world, ship, client.objects)
+    {
+        let change = crate::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(enemy),
+            crate::player_target::SUBOBJ_ID_NONE,
+        );
+        out.extend(targets(target::given(ui, change)));
+        ui.services
+            .play_or_rewind_ui_sound_slot(target::TARGET_CHANGE_SOUND);
+    }
     out
 }
 
