@@ -140,12 +140,14 @@ pub fn typed(text: &str) -> String {
     lines
 }
 
-/// From the main menu to a new character in its base, then into space. A
-/// line that waits gives up after its frames, so that every script ends.
+/// From the main menu to a new character in its base, then into space, in
+/// real time: the waits count thirtieths of a second. A line that waits
+/// gives up after them, so that every script ends.
 pub fn opening(name: &str) -> String {
     let name_typed = typed(name);
     format!(
-        "waitscreen menu 1 1800
+        "realtime
+waitscreen menu 1 1800
 wait 60
 click text:MULTIPLAYER
 wait 30

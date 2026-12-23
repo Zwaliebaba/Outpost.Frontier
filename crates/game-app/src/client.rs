@@ -4478,6 +4478,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .filter(|&id| id != 0);
         let out = run.out.clone();
         let oracle_frame = core.frame;
+        let frame_seconds = core.clock.last_step();
+        let mut realtime = false;
         // The IClient log's frame is the new one from here on
         // (`OracleFrameNumber`, which the tick advances first): the calls the
         // script's lines make carry it. A resumed tick keeps its frame.
@@ -4541,6 +4543,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                frame_seconds,
+                realtime: &mut realtime,
             };
             if resume {
                 run.script.resume_after_modal(&mut host);
@@ -4548,6 +4552,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 run.script.frame_tick(&mut host);
             }
         });
+        if realtime {
+            core.clock.set_oracle_realtime();
+        }
         // `OracleDestroyPending` (PT10): the `destroy` lines' labels to the
         // server, after the script and before the local server's tick, as
         // `OracleFrameTick` ends; -2 without a server (no Content.dll).

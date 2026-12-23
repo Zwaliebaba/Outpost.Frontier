@@ -412,6 +412,10 @@ pub struct ClientHost<'a> {
     pub frame: u32,
     /// `GetPlayerShipId()`, for `shipview player` (PT81).
     pub player_ship: Option<u32>,
+    /// The frame's seconds as the client's clock measured them.
+    pub frame_seconds: f64,
+    /// Set by a `realtime` line, for the client's clock.
+    pub realtime: &'a mut bool,
 }
 
 impl ClientHost<'_> {
@@ -690,6 +694,12 @@ impl script::OracleHost for ClientHost<'_> {
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
     }
+    fn realtime(&mut self) {
+        *self.realtime = true;
+    }
+    fn frame_seconds(&mut self) -> f64 {
+        self.frame_seconds
+    }
     fn meet(&mut self, label: &str) -> Option<usize> {
         let dir = std::env::var_os(MEET_DIR_VARIABLE)?;
         meet_in(Path::new(&dir), label).ok()
@@ -898,6 +908,8 @@ mod tests {
             layout: None,
             frame: 0,
             player_ship: None,
+            frame_seconds: script::FRAME_SECONDS,
+            realtime: &mut false,
         })
     }
 

@@ -348,8 +348,8 @@ struct Seen {
     launching: bool,
     /// The samples so far, the newest one's time and place.
     sample: Option<(u32, f64, Vec<f32>)>,
-    /// The frames the watcher has moved the ship on since.
-    since: i64,
+    /// The milliseconds the watcher has moved the ship on since.
+    since: f64,
 }
 
 fn length(v: impl Iterator<Item = f32>) -> f32 {
@@ -380,8 +380,7 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
                 let time = double(l, "time");
                 (count.parse().unwrap_or(0), time, floats(l, "sample"))
             }),
-            #[allow(clippy::cast_possible_truncation)]
-            since: (double(l, "since") * 30.0).round() as i64,
+            since: double(l, "since") * 1000.0,
         })
         .collect()
 }
@@ -390,15 +389,11 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
 /// metres, by the part of the session.
 type Apart = Vec<(String, usize, f32)>;
 
-/// The most metres allowed in the parts where both clients keep up with the
-/// clock. They start 5 s after the launch, and for a client that comes to a
+/// The most metres allowed, by the part of the session. The parts start 5 s after the launch, and for a client that comes to a
 /// flight already under way after its third update of the ship: until then
 /// the original shows a ship up to a kilometre off as well, because it
 /// takes the place the server made the ship at for a sample of its owner's
-/// motion (design/reference-build.md, section 8, Gate G6.2). The docking
-/// and the flight after it have no bound: there the runner draws the
-/// watcher's frames at half the pace, its game time falls behind, and the
-/// ship starts from the old place at each update.
+/// motion (design/reference-build.md, section 8, Gate G6.2).
 const BOUNDS: [(&str, f32); 5] = [
     ("rest", 5.0),
     ("fly", 15.0),
@@ -411,14 +406,15 @@ fn within_bounds(watcher: &Client, apart: &Apart) {
     for (label, bound) in BOUNDS {
         let part = apart.iter().find(|a| a.0 == label);
         let (_, _, most) = part.unwrap_or_else(|| panic!("{}: no {label}", watcher.name));
+        println!("{}: {label} {most:.2} m of {bound}", watcher.name);
         assert!(*most < bound, "{}: {label} {most} m", watcher.name);
     }
 }
 
-/// How long a client keeps the ship of a player who docked: the frames from
-/// the one drawn when the player's client left space to the ship's last. The
-/// ship flies into the ring for 3 s (PT127), whatever the frames take.
-fn landing_frames(watcher: &Client, landed: &Client) -> usize {
+/// How long a client keeps the ship of a player who docked, in seconds: from
+/// the moment the player's client left space to the ship's last frame. The
+/// ship flies into the ring for 3 s (PT127).
+fn landing_seconds(watcher: &Client, landed: &Client) -> f64 {
     let id = own_ship(landed);
     // The frames up to the ship's first absence: it comes back with the
     // second launch.
@@ -435,20 +431,32 @@ fn landing_frames(watcher: &Client, landed: &Client) -> usize {
         whole.map(|(_, f)| f.1).collect()
     };
     let left = *of(landed).last().expect("the docking");
-    let kept = of(watcher).iter().filter(|w| **w > left).count();
-    println!("{} keeps the landing ship for {kept} frames", watcher.name);
+    let kept = (*of(watcher).last().expect("the docking") - left) / 1000.0;
+    println!("{} keeps the landing ship for {kept:.2} s", watcher.name);
     kept
+}
+
+/// Where a ship was at `wall` by its owner's records, between the two
+/// around it, and the later one; none where they leave a gap.
+fn place_at(own: &[Seen], wall: f64) -> Option<(Vec<f32>, &Seen)> {
+    let after = own.partition_point(|o| o.wall < wall);
+    let (a, b) = (own.get(after.checked_sub(1)?)?, own.get(after)?);
+    if b.frame != a.frame + 1 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let part = ((wall - a.wall) / (b.wall - a.wall)) as f32;
+    let between = a.pos.iter().zip(&b.pos).map(|(a, b)| a + (b - a) * part);
+    Some((between.collect(), b))
 }
 
 /// How `watcher` sees the ship of `flown`, beside what `flown` says of it.
 ///
-/// A client in the oracle mode steps 1/30 s a frame however long the frame
-/// took, so on a slow machine the two clients' game times drift from the
-/// wall clock and from each other. What the watcher should show follows
-/// from the owner's newest update instead: the place the owner's ship had
-/// as many frames after the one it sent as the watcher has moved it on
-/// since. That frame of the owner's is the one with the update's very
-/// place.
+/// What the watcher should show follows from the owner's newest update: the
+/// place the owner's ship had as long after the one it sent as the watcher
+/// has moved it on since. That leaves the way of the update out, some
+/// hundredths of a second. The moment it was sent is the owner's record with
+/// the update's very place.
 fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
     let (watched, flew) = (watcher.records("ai.jsonl"), flown.records("ai.jsonl"));
     let id = own_ship(flown);
@@ -504,15 +512,10 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
                 sent.map(|o| s.wall - o.wall),
             );
         }
-        let Some(o) = sent.and_then(|sent| {
-            let frame = sent.frame + s.since;
-            own.binary_search_by_key(&frame, |o| o.frame)
-                .ok()
-                .map(|i| &own[i])
-        }) else {
+        let Some((pos, o)) = sent.and_then(|sent| place_at(&own, sent.wall + s.since)) else {
             continue;
         };
-        let apart = length(s.pos.iter().zip(&o.pos).map(|(a, b)| a - b));
+        let apart = length(s.pos.iter().zip(&pos).map(|(a, b)| a - b));
         match largest.last_mut().filter(|l| l.0 == s.label) {
             Some((_, frames, most)) => {
                 *frames += 1;
@@ -595,7 +598,7 @@ fn two_real_clients_play_on_the_server() {
     server.quit();
     println!("--- the server\n{}", server.log.join("\n"));
     let apart = [compare_ships(&ann, &bob), compare_ships(&bob, &ann)];
-    let landing = landing_frames(&bob, &ann);
+    let landing = landing_seconds(&bob, &ann);
 
     let failed = [report(&ann), report(&bob)];
     compare_health(&ann, &bob, &save_of(&out, &bob));
@@ -609,7 +612,7 @@ fn two_real_clients_play_on_the_server() {
     they_see_each_other(&bob, &ann);
     within_bounds(&ann, &apart[0]);
     within_bounds(&bob, &apart[1]);
-    assert!((75..=120).contains(&landing), "{landing} frames");
+    assert!((2.5..=4.0).contains(&landing), "{landing} s");
     // The base, the launch's three states, space; Ann also the dock and the
     // second launch; then the menu, by the pause menu, and the end.
     assert_eq!(
