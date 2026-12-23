@@ -1,0 +1,59 @@
+name: Download runs
+description: >
+  Downloads a client-oracle artifact and checks it against the file list its upload wrote
+  (.github/scripts/artifact_files.py); once more when it is not whole, and then the step fails
+  and names what is missing.
+inputs:
+  artifact:
+    description: The artifact's name, with a `*` for the numbers of several.
+    required: true
+  numbers:
+    description: A JSON list of the numbers the `*` stands for.
+    default: ''
+  path:
+    description: The folder the files go to.
+    required: true
+runs:
+  using: composite
+  steps:
+    # `name` finds one artifact, `pattern` several.
+    - name: Download
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.numbers == '' && inputs.artifact || '' }}
+        pattern: ${{ inputs.numbers != '' && inputs.artifact || '' }}
+        merge-multiple: true
+        path: ${{ inputs.path }}
+    - name: Check the download
+      id: first
+      continue-on-error: true
+      shell: pwsh
+      env:
+        ROOT: ${{ inputs.path }}
+        ARTIFACT: ${{ inputs.artifact }}
+        NUMBERS: ${{ inputs.numbers }}
+      run: |
+        $numbers = if ($env:NUMBERS) { @('--numbers', $env:NUMBERS) } else { @() }
+        python .github/scripts/artifact_files.py check $env:ROOT $env:ARTIFACT @numbers
+        exit $LASTEXITCODE
+    - name: Download again
+      if: ${{ steps.first.outcome != 'success' }}
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.numbers == '' && inputs.artifact || '' }}
+        pattern: ${{ inputs.numbers != '' && inputs.artifact || '' }}
+        merge-multiple: true
+        path: ${{ inputs.path }}
+    - name: Check the second download
+      if: ${{ steps.first.outcome != 'success' }}
+      shell: pwsh
+      env:
+        ROOT: ${{ inputs.path }}
+        ARTIFACT: ${{ inputs.artifact }}
+        NUMBERS: ${{ inputs.numbers }}
+      run: |
+        $numbers = if ($env:NUMBERS) { @('--numbers', $env:NUMBERS) } else { @() }
+        python .github/scripts/artifact_files.py check $env:ROOT $env:ARTIFACT @numbers
+        exit $LASTEXITCODE
