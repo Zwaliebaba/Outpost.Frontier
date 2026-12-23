@@ -33,7 +33,8 @@
 //! `the_draws_of_rand_are_counted` prints, for each port run, the first
 //! frame in which the two clients draw a different number of random numbers
 //! (`rand.jsonl`), with the callers: a missing effect or a missing decision
-//! shows there first (D1421). It judges nothing.
+//! shows there (D1421). Draws that only change places keep the number and
+//! are not seen (D852). It judges nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
