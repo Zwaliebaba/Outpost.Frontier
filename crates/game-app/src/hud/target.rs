@@ -1473,7 +1473,8 @@ impl HudTarget {
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
         self.flash_sub_id = SUBOBJ_ID_NONE;
         self.sweep.cursor = 0;
-        if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
+        let scanner = ui.find_by_name(b"NN_Scanner");
+        if let Some(scanner) = scanner {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
         }
         if let Some(view) = view.filter(|v| !v.lost)
@@ -1486,6 +1487,11 @@ impl HudTarget {
         other(ui, c.ship_name, 0x50, 1, 0x14);
         other(ui, c.subtarget_name, 0x50, 1, 0x14);
         self.sub_target_count = view.map_or(0, sub_target_total);
+        if let Some(view) = view.filter(|v| !v.lost) {
+            // `OpenScanner`: the scanner was open, so the new target is
+            // scanned at once (applied by the client).
+            self.pending_scan |= scanner.is_some();
+        }
         self.withdraw_trade = true;
     }
 
