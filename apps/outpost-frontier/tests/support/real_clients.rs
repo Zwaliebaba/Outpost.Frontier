@@ -108,6 +108,10 @@ impl Server {
         }
     }
 
+    pub fn id(&self) -> u32 {
+        self.program.0.id()
+    }
+
     pub fn wait_for(&mut self, prefix: &str) -> String {
         let end = Instant::now() + SERVER_WAIT;
         loop {
@@ -259,6 +263,16 @@ impl Client {
             program: Program(child),
             out: dir,
         }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.program.0.id()
+    }
+
+    /// A file of the client's user folder, empty when it is not there.
+    pub fn user_file(&self, name: &str) -> String {
+        let bytes = std::fs::read(self.out.join("user").join(name)).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// The client's end, within a quarter of an hour.

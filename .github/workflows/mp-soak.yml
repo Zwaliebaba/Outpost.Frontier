@@ -1,0 +1,67 @@
+name: Multiplayer soak
+
+# P6.6 (decision O65 (4)), Gate G6.3's client half: two OutpostFrontier.exe on one
+# OutpostServer.exe for an hour (apps/outpost-frontier/tests/mp_soak.rs).
+on:
+  # Thursdays at 03:43 UTC, on main; the single-player soak runs on Sundays.
+  schedule:
+    - cron: "43 3 * * 4"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes to play
+        default: "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mp-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  hour:
+    name: Two clients and the server for an hour
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: false
+      - name: Build the executables and the test
+        run: |
+          cargo build --locked --release -p outpost-frontier -p outpost-server --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p outpost-frontier --test mp_soak --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The interface's texts, beside the client (decision T21).
+          cargo xtask catalog --out target\x86_64-pc-windows-msvc\release
+      - name: Prepare the display
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
+          catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+      - name: Play
+        env:
+          OUTPOST_MP_SOAK: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
+          OUTPOST_MP_SOAK_OUT: ${{ runner.temp }}\mp-soak
+          OUTPOST_MP_SOAK_MINUTES: ${{ inputs.minutes || '60' }}
+        run: cargo test --locked --release -p outpost-frontier --test mp_soak -- --nocapture
+      - name: Upload the records
+        # The programs' records and logs; the copied INI files are left out.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp-soak
+          path: |
+            ${{ runner.temp }}/mp-soak
+            !${{ runner.temp }}/mp-soak/install
+          if-no-files-found: warn
+          retention-days: 14
