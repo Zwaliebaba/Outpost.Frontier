@@ -8,7 +8,9 @@
 //! The list holds the server's records (`EquipRecord`), whose hardpoint is
 //! its name: where the C++ compares the string cache's handles, which the
 //! cache interns without letter case, the port compares the names without
-//! letter case, the cargo bay (an empty name) with `BAY` (D1725).
+//! letter case, the cargo bay (an empty name) with `BAY` (D1725). A
+//! character's record names the bay, the equipment messages leave it out;
+//! the list keeps it as the empty name (PT148).
 //!
 //! The slots that call these are `SendServerSetAddItem` (26),
 //! `SendServerSetRemoveItem` (27) and `SendServerObjectCargoUpdate` (86).
@@ -56,6 +58,15 @@ pub fn same_hardpoint(a: &[u8], b: &[u8]) -> bool {
     hardpoint_name(a).eq_ignore_ascii_case(hardpoint_name(b))
 }
 
+/// The record as the list keeps it: the cargo bay's hardpoint without its
+/// name (`is_internal` is then an empty one).
+fn kept(mut record: EquipRecord) -> EquipRecord {
+    if same_hardpoint(&record.hardpoint, b"") {
+        record.hardpoint.clear();
+    }
+    record
+}
+
 /// `EquipDescList::add_equipment_item(desc, combinable)`
 /// (`common_equipdesc.cpp:464-517`): folded into the first item of the
 /// archetype when `combinable` (1), else appended (0). The records carry no
@@ -85,7 +96,7 @@ fn add_item(items: &mut Vec<EquipRecord>, desc: &EquipRecord, combinable: bool) 
         }
         return 1;
     }
-    items.push(desc.clone());
+    items.push(kept(desc.clone()));
     0
 }
 
@@ -123,7 +134,7 @@ impl PlayerState {
 
     /// `SyncPlayerEquipDescListbaseline`: the list replaced.
     pub fn sync_equipment(&mut self, items: Vec<EquipRecord>) {
-        self.equipment = items;
+        self.equipment = items.into_iter().map(kept).collect();
         self.equip_generation = self.equip_generation.wrapping_add(1);
     }
 
@@ -226,6 +237,24 @@ mod tests {
 
     fn none(_: u32) -> bool {
         false
+    }
+
+    /// PT148: a character's record has its cargo on `BAY`, an equipment
+    /// message on no hardpoint; the list holds both the same way.
+    #[test]
+    fn the_cargo_bay_is_kept_without_its_name() {
+        let mut p = PlayerState::default();
+        p.sync_equipment(vec![
+            record(1, 7, b"BAY\0", 5, 1.0),
+            record(2, 8, b"HpWeapon01\0", 1, 1.0),
+        ]);
+        let held = |p: &PlayerState| -> Vec<Vec<u8>> {
+            p.equipment.iter().map(|i| i.hardpoint.clone()).collect()
+        };
+        assert_eq!(held(&p), [b"".to_vec(), b"HpWeapon01\0".to_vec()]);
+        p.add_equipment(&record(3, 9, b"BAY\0", 1, 1.0), &none);
+        assert!(p.modify_equipment(2, b"BAY\0", 1, 1.0, 0, &none));
+        assert_eq!(held(&p), [b"".to_vec(), b"".to_vec(), b"".to_vec()]);
     }
 
     #[test]
