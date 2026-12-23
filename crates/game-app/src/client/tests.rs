@@ -359,7 +359,7 @@ fn the_login_asks_for_the_applied_difficulty_scale() {
 }
 
 #[test]
-fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
+fn a_server_that_does_not_start_ends_the_client() {
     let calls = Calls::default();
     let mut start = |_: &LocalServerRequest| None;
     run_with(
@@ -375,6 +375,9 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
                     .iter()
                     .any(|l| l.contains(r#""kind":"menu","id":13"#))
             );
+            // The state's poll asks for client state 1.
+            frames(states, cx, 1);
+            assert!(cx.core.quit_posted);
         },
     );
 }
@@ -384,9 +387,9 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
 /// opens it, and while it is up the frames are the modal loop's (the
 /// server pumped without elapsing, no state update: the menu's page 13 is
 /// not built); once it is dismissed the connection is shut down and the
-/// menu goes on to state 0xd.
+/// menu goes on to state 0xd, which quits.
 #[test]
-fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
+fn a_failed_login_shows_its_box_then_ends_the_client() {
     let calls = Calls::default();
     let mut start = starter_with(&calls, 6);
     let mut ui = plain_ui();
@@ -423,6 +426,8 @@ fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
         assert_eq!(cx.core.pending_error, None);
         assert!(cx.core.link.is_none(), "shut down after the box");
         assert!(menu_13(cx));
+        frames(states, cx, 1);
+        assert!(cx.core.quit_posted);
     });
 }
 
