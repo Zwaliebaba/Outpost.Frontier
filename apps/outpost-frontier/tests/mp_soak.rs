@@ -24,7 +24,7 @@ use std::time::Duration;
 #[path = "support/real_clients.rs"]
 mod real_clients;
 use real_clients::{
-    Client, DOCK, FROM_THE_DOCK, LAUNCH, LEAVE, Server, install_dir, opening, typed,
+    Client, DOCK, FROM_THE_DOCK, LAUNCH, LEAVE, Server, field, install_dir, opening, typed,
 };
 
 /// The single-player soak's script, whose cycle this one repeats.
