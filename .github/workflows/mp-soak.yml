@@ -7,7 +7,7 @@ on:
     inputs:
       minutes:
         description: Minutes to play
-        default: "60"
+        default: "60" # the gate's hour
   # Until the pull request is open: a workflow that is not on main yet cannot be started by
   # hand. Only a change of this file or the test starts it.
   push:
