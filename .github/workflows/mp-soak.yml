@@ -9,7 +9,7 @@ on:
         description: Minutes to play
         default: "60"
   # Until the pull request is open: a workflow that is not on main yet cannot be started by
-  # hand. Only a change of this file or the test starts it.
+  # hand. Only a change of this file or the test starts it; it plays 20 minutes.
   push:
     branches: [claude/p6-stream-a-mp-hour]
     paths:
