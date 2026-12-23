@@ -249,8 +249,8 @@ impl EngineSounds {
         restart(fx, e[CHARACTER_START]);
     }
 
-    /// `CliEngineSetCruiseState(state)` (the backfire's one-shots are
-    /// P6.8's): 0 from charging or cruising stops the cruise's start or
+    /// `CliEngineSetCruiseState(state)` (the disruption's effects are
+    /// [`crate::equip_fx`]'s): 0 from charging or cruising stops the cruise's start or
     /// loop (the latter with the stop sound), 1 the same with the disrupt
     /// or backfire sound, each then starting the idle rumble and character
     /// loop; 2 and 3 stop the rumble, the character's sounds and the kill

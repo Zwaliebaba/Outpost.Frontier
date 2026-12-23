@@ -1113,6 +1113,8 @@ pub fn server(id: u32, case: u32, mode: Mode, g: &mut Gen) -> ServerMessage {
                     destroyed,
                     cause,
                     inflictor_id,
+                    // Not on the wire.
+                    inflictor_owner: 0,
                     entries,
                 },
             }

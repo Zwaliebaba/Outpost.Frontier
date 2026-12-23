@@ -495,6 +495,7 @@ fn the_player_adds_and_removes_servers() {
     assert_eq!(error::find(&p.ui), None);
     add(&mut p, "gamma", 0x0d);
     let id_error = error::find(&p.ui).expect("the error box");
+    assert!(error::modal_up(&p.ui), "it holds the client's frames");
     assert!(error::click_okay(&mut p.ui, id_error));
     p.frames(30);
     assert_eq!(p.state().selected, Some(id[1]), "the first stays");
@@ -814,6 +815,7 @@ fn a_notice_of_the_list_opens_once_at_rest() {
     p.list.borrow_mut().notice = Some("Left out: a.org".to_owned());
     p.frames(1);
     let id = error::find(&p.ui).expect("the box");
+    assert!(error::modal_up(&p.ui), "it holds the client's frames");
     let text = p.ui.widget::<error::NnError>(id).unwrap().text.unwrap();
     let text = p.ui.widget::<TextControlWidget>(text).unwrap();
     assert_eq!(
@@ -900,6 +902,7 @@ fn the_account_page_offers_a_new_key_and_checks_the_typed_one() {
     assert_eq!(text(&ui), "AB--2", "only the key's characters");
     assert!(click(&mut ui, account_select::CMD_SELECT_SERVER));
     let id_error = error::find(&ui).expect("the error box");
+    assert!(error::modal_up(&ui), "it holds the client's frames");
     assert!(error::click_okay(&mut ui, id_error));
     frames(&mut ui, 30);
     assert!(shown(&ui, id) && result(&ui) == 0);

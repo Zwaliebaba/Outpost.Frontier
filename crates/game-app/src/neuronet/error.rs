@@ -15,9 +15,9 @@
 //! hidden, the explanation's ids, the mouse capture), [`open_message`]
 //! (`NnErrorRunModalMessage`'s head: the title shown, the message as the
 //! explanation), `KeyEvent`'s, `SetProperty`'s and `OnEvent`'s dismissals
-//! and the dismissal itself (`Dismiss`). Left for later (D1220): the
-//! modal loops of `NnErrorRunModal` and `NnErrorRunModalMessage`, whose
-//! caller runs the client's frames until [`find`] has no box. The client
+//! and the dismissal itself (`Dismiss`). The modal loops of
+//! `NnErrorRunModal` and `NnErrorRunModalMessage` are the client's modal
+//! frames ([`run_modal`], [`run_modal_message`], [`modal_up`]; D1220). The client
 //! timing pause of the constructor and the destructor and the server tick
 //! of `NnModalPauseGame` and `NnModalResumeGame` are the client's, served
 //! as the call that made them returns; `Draw` flushes the overlay batch.
@@ -76,6 +76,9 @@ pub struct NnError {
     pub okay_text: Option<NodeId>,
     /// `+0x340` "ErrorDialogTitle".
     pub title: Option<NodeId>,
+    /// The port's: a page raised the box through [`run_modal`], and the
+    /// client's frames are the modal loop's until it is gone.
+    pub modal: bool,
 }
 
 #[derive(Default)]
@@ -390,8 +393,7 @@ fn capture(ui: &mut Ui, id: NodeId) {
 /// `NnErrorOpen(ids, parent)`, also `NnErrorRunModal`'s head: nothing while
 /// a box exists; else the box made under `parent`, centred, the title
 /// hidden, the explanation set to the text of `ids` (`SetProperty(0x1e)`)
-/// and the mouse captured. For `NnErrorRunModal` the caller then runs its
-/// frames until [`find`] has no box (D1220).
+/// and the mouse captured.
 pub fn open(ui: &mut Ui, ids: u32, parent: Option<NodeId>) -> Option<NodeId> {
     let id = raise(ui, parent, false)?;
     let text = ui.widget::<NnError>(id).and_then(|e| e.text);
@@ -405,7 +407,7 @@ pub fn open(ui: &mut Ui, ids: u32, parent: Option<NodeId>) -> Option<NodeId> {
 /// `NnErrorRunModalMessage(message)`'s head: nothing while a box exists;
 /// else a root box, centred, the title shown, the narrow `message` widened
 /// (`mbstowcs`, at most 0x400 characters) as the explanation
-/// (`SetProperty(0x1d)`) and the mouse captured. The loop is D1220's.
+/// (`SetProperty(0x1d)`) and the mouse captured.
 pub fn open_message(ui: &mut Ui, message: &[u8]) -> Option<NodeId> {
     let id = raise(ui, None, true)?;
     let wide: Vec<u16> = message
@@ -420,6 +422,34 @@ pub fn open_message(ui: &mut Ui, message: &[u8]) -> Option<NodeId> {
     }
     capture(ui, id);
     Some(id)
+}
+
+/// `NnErrorRunModal(ids, false, nullptr)` as a page calls it: the box, and
+/// from the next frame on the client's modal frames until it is gone
+/// (D1220). What the page does after the box is its own to hold back.
+pub fn run_modal(ui: &mut Ui, ids: u32) {
+    let id = open(ui, ids, None);
+    set_modal(ui, id);
+}
+
+/// [`run_modal`] with a text of the port's.
+pub fn run_modal_message(ui: &mut Ui, message: &[u8]) {
+    let id = open_message(ui, message);
+    set_modal(ui, id);
+}
+
+fn set_modal(ui: &mut Ui, id: Option<NodeId>) {
+    if let Some(e) = id.and_then(|id| ui.widget_mut::<NnError>(id)) {
+        e.modal = true;
+    }
+}
+
+/// Whether a box of [`run_modal`]'s is up.
+#[must_use]
+pub fn modal_up(ui: &Ui) -> bool {
+    find(ui)
+        .and_then(|id| ui.widget::<NnError>(id))
+        .is_some_and(|e| e.modal)
 }
 
 #[cfg(test)]

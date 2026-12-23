@@ -704,6 +704,24 @@ fn creators_tell_the_players_and_damage_waits_until_visible() {
     assert_eq!(damage.damage.entries[0].sub_obj_id, SUBOBJ_ID_ROOT);
     assert_eq!(damage.damage.entries[0].hit_points, hit);
     assert!(view(&cx, he01(), 1).pending_damage.is_empty());
+
+    // A hit it can see goes out at once with its inflictor and the
+    // inflictor's player, which single player's transport hands to the
+    // client (the wire leaves the player out).
+    let mut list = DamageList::new(2, own_id, 1);
+    list.add_damage_entry(SUBOBJ_ID_ROOT, hit * 0.5, Fate::None);
+    {
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        cx.world.apply_damage_list_hooked(solar, &list, &mut hooks);
+    }
+    let seen = sink.take().into_iter().find_map(|(c, m)| match m {
+        ToClient::Server(ServerMessage::DamageObject(d)) if c == 1 => Some(d.damage),
+        _ => None,
+    });
+    let seen = seen.expect("the hit in sight");
+    assert_eq!((seen.inflictor_id, seen.inflictor_owner), (own_id, 1));
 }
 
 #[test]
@@ -959,4 +977,59 @@ fn single_player_hands_an_announced_destroyed_object_to_the_client() {
     assert!(cx.world.get(held).is_some_and(|o| o.dead));
     assert!(cx.world.release_held(held));
     assert!(cx.world.get(held).is_none());
+}
+
+/// PT127: an NPC that lands is told to the client with `LAND` alone and
+/// destroyed at once, no destroy packet following. In single player the
+/// server's destroy lets go of its wrapper only (`GameObject::
+/// destroy_notify`, `~GameObject`'s `Release`), and the client's game
+/// object keeps the ship for `Action_Land`: the reap hands it over (O64).
+#[test]
+fn single_player_hands_a_landed_npc_to_the_client() {
+    let sink = Shared::default();
+    let Some(data) = data("single player's landed NPC") else {
+        return;
+    };
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(data, config).with_assets(Assets::new(outdir().join("data")));
+    let mut logic = Logic::new(Box::new(sink.clone()), 4, false);
+    logic.deliver_hook = Some(|_, _, _, _| {});
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    content(&mut cx);
+    join(&mut cx, 1, he02());
+    cx.world.load_system(he02());
+    cx.world.load_system_solars(he02());
+    let npc = fighter(&mut cx, he02(), 0, Vector::new(0.0, 3000.0, 90000.0));
+    let own = fighter(&mut cx, he02(), 1, Vector::new(0.0, 3000.0, -25000.0));
+    set_ship(&mut cx, 1, own);
+    world::add_player(&mut cx, he02(), 1);
+    sink.take();
+
+    let npc_id = id(&cx, npc);
+    let base = neuron_core::id::create_id(b"he02_01_base");
+    world::queue_dock(&mut cx, he02(), Some(npc), None, base, true);
+    world::step_system(&mut cx, he02(), 0.02);
+    let sent = sink.take();
+    let landed: Vec<_> = sent
+        .iter()
+        .filter_map(|(player, m)| match server(m)? {
+            ServerMessage::Land(x) => Some((*player, (x.field_00, x.field_04, x.field_08))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(landed, [(1, (npc_id, 0, base))]);
+    assert_eq!(destroyed(&sent), [], "the land is the only word of it");
+    cx.world.reap();
+    assert!(cx.world.get(npc).is_none(), "gone for the server");
+    assert_eq!(cx.world.find(npc_id), None);
+    let held = cx.world.held_handle(npc_id).expect("held for the client");
+    assert!(cx.world.get(held).is_some_and(|o| o.dead));
+    assert!(cx.world.release_held(held));
 }

@@ -501,7 +501,9 @@ impl Destruction {
                 entries: vec![*entry],
                 ..list.clone()
             };
-            let separations = cx.world.client_destroy_equipment(handle, &one);
+            let (separations, in_place) = cx.world.client_destroy_equipment(handle, &one);
+            // `notify(6)`: an item that goes without coming off.
+            stop_effects_on(key, in_place, cx);
             heard(handle, cx);
             for separation in separations {
                 self.spawn_part_debris(
@@ -518,25 +520,8 @@ impl Destruction {
         for separation in separations {
             self.separate(separation, cx);
         }
-        // `notify(8)`: a group whose parts go in place stops the owner's
-        // effects on them (`CliEffectListDetachPart(list, root, none)`).
-        for detach in in_place {
-            let parts: Vec<(i32, neuron_core::math::Transform)> = detach
-                .instances
-                .iter()
-                .filter_map(|(i, frame)| Some((i32::try_from(i.index()).ok()?, *frame)))
-                .collect();
-            let host = crate::space_effects::ObjectEffects {
-                objects: &*cx.objects,
-                view: &*cx.world,
-                lod: None,
-                fields: None,
-            };
-            let fx = &mut *cx.fx;
-            cx.effects.with_object_list(key.watch(), |effects, list| {
-                list.stop_on_parts(&parts, effects, &host, fx);
-            });
-        }
+        // `notify(8)`: a group whose parts go in place.
+        stop_effects_on(key, in_place, cx);
         if !cx.world.config().single_player {
             cx.world.client_clean_up(handle, &list);
         }
@@ -760,6 +745,33 @@ impl Destruction {
             self.debris.retain(|p| Some(p.key) != key);
             self.done(cx.world, cx.objects, key, running.action.owner);
         }
+    }
+}
+
+/// `FClientEquippedObj::notify` 6 and 8: the owner's effects on the parts
+/// that go in place are stopped (`CliEffectListDetachPart(list, root,
+/// none)`).
+fn stop_effects_on(
+    key: GameobjKey,
+    in_place: Vec<game_sim::object::world::InPlaceDetach>,
+    cx: &mut DestructionCx<'_>,
+) {
+    for detach in in_place {
+        let parts: Vec<(i32, neuron_core::math::Transform)> = detach
+            .instances
+            .iter()
+            .filter_map(|(i, frame)| Some((i32::try_from(i.index()).ok()?, *frame)))
+            .collect();
+        let host = crate::space_effects::ObjectEffects {
+            objects: &*cx.objects,
+            view: &*cx.world,
+            lod: None,
+            fields: None,
+        };
+        let fx = &mut *cx.fx;
+        cx.effects.with_object_list(key.watch(), |effects, list| {
+            list.stop_on_parts(&parts, effects, &host, fx);
+        });
     }
 }
 

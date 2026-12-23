@@ -295,6 +295,10 @@ pub struct PlayerState {
     /// The ship whose hull warning was spoken and has not recovered since
     /// (`FClientShipGameobj` +0x154).
     pub hull_warned: Option<game_sim::object::ObjHandle>,
+    /// `G_bMusicBattleHit` raised since the music's last update: a hit
+    /// between the player's ship and a hostile (`StarSysNoteDamage`), or a
+    /// shot of it with a hostile as its target (`StarSysNoteTargetChange`).
+    pub battle_noted: bool,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -1056,9 +1060,9 @@ impl ClientReceiver {
     /// of the launch point's letter (`'A' + index`, `"%s%c"`), else its
     /// `HPDockCam` of that letter, as the docking camera's frame
     /// (`SetDockingCameraTransform`, which switches to `docking`); with
-    /// neither, `RequestSpaceCameraMode("player")`. The rear and turret
-    /// views' close (`CloseRearAndTurretViewsForDocking`) is the HUD's
-    /// (D1290). `None` without the dock (the C++ reads through it).
+    /// neither, `RequestSpaceCameraMode("player")`. Either closes the rear
+    /// and turret views (`CloseRearAndTurretViewsForDocking`) as it is
+    /// taken. `None` without the dock (the C++ reads through it).
     fn launch_camera(
         world: &World,
         dock: Option<game_sim::object::ObjHandle>,
@@ -1663,11 +1667,22 @@ impl ClientReceiver {
             }
         }
         let Some((ship_key, ship)) = self.objects.find(info.field_00, 0) else {
+            // A landed ship the client does not have: the world lets go of
+            // what it held for the client (O64).
+            if self.single_player && info.field_00 != self.player.character_id {
+                self.declined.push(info.field_00);
+            }
             return;
         };
         let ship_handle = ship.handle;
         let is_player = self.player_ship_key() == Some(ship_key);
         let dock = self.objects.find(info.field_04, 0).map(|(_, o)| o.handle);
+        // The world keeps the ship for the client past the server's destroy
+        // (O64), or will from its next reap on.
+        let kept = self.single_player
+            && world.as_deref().is_some_and(|w| {
+                w.held_handle(info.field_00).is_some() || w.handing_over(info.field_00)
+            });
         let mut world = world;
         if let Some(dock_handle) = dock {
             if is_player {
@@ -1678,8 +1693,19 @@ impl ClientReceiver {
                     .and_then(|o| o.equipped.as_deref())
                     .map_or(0, |e| e.docking_point_base);
                 self.enter_base_from_dock(base, world.as_deref());
-            } else if let Some(o) = ship_handle.and_then(|h| world.as_deref_mut()?.get_mut(h)) {
-                o.simple.owner_player = self.login.connection_id;
+            } else if let (Some(h), Some(w)) = (ship_handle, world.as_deref_mut()) {
+                if kept {
+                    // The server destroyed the ship right after the landing
+                    // (PT127): its behaviour manager goes with the server's
+                    // wrapper (`CEqObj::disconnect(IObjRW*)`), and the
+                    // client's reference alone keeps the ship, which updates
+                    // as one of the player's own until its landing ends.
+                    let _ = w.drop_behavior_manager(h);
+                    w.client_takes(h);
+                }
+                if let Some(o) = w.get_mut(h) {
+                    o.simple.owner_player = self.login.connection_id;
+                }
             }
         }
         // Outside single player the ship no longer follows the server's
@@ -1721,6 +1747,23 @@ impl ClientReceiver {
             self.request_land(false, true, info.field_08);
             return;
         }
+        if dock.is_none() && !is_player {
+            // `Slot15c(true)` (`client_gameobj.cpp:4151`), as a destroy of
+            // type 0 has it: the ship goes in the frame's reap.
+            if kept {
+                self.pending_deaths.push((info.field_00, 0, ship_key));
+            } else if let (false, Some(handle)) = (self.single_player, ship_handle) {
+                self.deaths.push(crate::destruction::Death {
+                    id: info.field_00,
+                    destroy_type: 0,
+                    key: ship_key,
+                    handle,
+                });
+            } else {
+                self.vanished.push(ship_key);
+            }
+            return;
+        }
         self.request_land(dock.is_some(), is_player, info.field_08);
     }
 
@@ -1751,14 +1794,10 @@ impl ClientReceiver {
     /// camera are [`Self::land`]'s; the flag bit 3 of +0x18c is not kept. Without one, the player's ship asks for the base
     /// (an error for base 0, the base asked for anyway:
     /// `SetPendingLandBase`) and the fade cuts to covered
-    /// (`SetFadeImmediate(1.0f)`); any other ship's slot 87 (`Slot15c(true)`,
-    /// D1290) is not ported.
+    /// (`SetFadeImmediate(1.0f)`); any other ship goes at once
+    /// ([`Self::land`]).
     fn request_land(&mut self, dock: bool, is_player: bool, base: u32) {
-        if dock {
-            return;
-        }
-        if !is_player {
-            self.unported_effect("SendServerLand");
+        if dock || !is_player {
             return;
         }
         if base == 0 {
@@ -3099,12 +3138,20 @@ impl ClientReceiver {
             self.outbox.push(ToServer::Common(stopped));
         }
         self.queue_damage(object_id, damage);
-        if let (Some(world), Some(ship)) = (world, own) {
+        let Some(world) = world else {
+            return;
+        };
+        if let Some(ship) = own {
             for line in damage::notices(world, ship, damage) {
                 let line = neuron_core::id::create_id(line);
                 self.player.nn_voice_requests.push((line, false));
             }
             self.hull_warning(world, ship, damage.destroyed != 0);
+        }
+        if let Some(victim) = handle {
+            self.note_damage(world, victim, damage.inflictor_id);
+        }
+        if let Some(ship) = own {
             self.player_damage_records(world, ship, damage);
         }
     }

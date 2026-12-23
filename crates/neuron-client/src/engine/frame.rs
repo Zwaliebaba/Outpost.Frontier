@@ -922,6 +922,20 @@ impl<B: Backend + 'static> Engine<B> {
                         matrix: None,
                         extra: model.extra,
                     };
+                    let root = model.root.index() as usize;
+                    match model.lod_bind {
+                        Some(super::LodBind::Root(level)) => {
+                            services
+                                .manager
+                                .bind_instance_lods(services.stack, root, level, false);
+                        }
+                        Some(super::LodBind::Child(level)) => {
+                            services
+                                .manager
+                                .bind_instance_lods(services.stack, root, level, true);
+                        }
+                        None => {}
+                    }
                     let rank = services.manager.render_instance(
                         &mut *services.stack,
                         &mut MeshView(&mut clipped),
@@ -1949,7 +1963,7 @@ fn draw_puffs<B: Backend>(
 /// A field's fog as its ambient pass leaves it (`StarSysApplyObjectLighting`):
 /// linear table fog (`FOGTABLEMODE` 3, `FOGVERTEXMODE` 0, as the
 /// reference's trace has it on a device with W-fog), or none.
-fn set_table_fog(fog: Option<super::light::ModelFog>, set: &mut dyn FnMut(u32, u32)) {
+pub(super) fn set_table_fog(fog: Option<super::light::ModelFog>, set: &mut dyn FnMut(u32, u32)) {
     let Some(fog) = fog else {
         set(RS_FOGENABLE, 0);
         return;

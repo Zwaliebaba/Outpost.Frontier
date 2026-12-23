@@ -1468,6 +1468,52 @@ fn an_envmapped_hull_draws_its_reflection() {
     );
 }
 
+/// PT120: the player's gun at the low detail setting
+/// (`BindRendererLods(ship, 1)`): each of its parts at the second level, a
+/// part of one level not drawn. The binding holds for its own draw, though
+/// another gun of the same archetype, whose parts share the levels, is
+/// drawn before it at the first level.
+#[test]
+fn a_mounted_gun_is_drawn_at_the_level_its_ship_is_bound_to() {
+    use neuron_client::engine::LodBind;
+    use neuron_client::render::mesh::manager::DRAW_KEEP_CURRENT;
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    engine.destroy_model(ship);
+    let gun = |engine: &mut Engine<RecordingBackend>| {
+        engine
+            .create_model_with_materials(
+                b"equipment\\models\\weapons\\li_heavy_ion_blaster.cmp",
+                &[b"equipment\\models\\li_equip.mat".to_vec()],
+            )
+            .expect("the gun")
+    };
+    let first = gun(&mut engine);
+    let second = gun(&mut engine);
+    for (part, _, levels) in engine.model_lod_parts(first) {
+        println!("{}: {levels} levels", String::from_utf8_lossy(&part));
+    }
+    let triangles = |engine: &mut Engine<RecordingBackend>| -> (usize, u32) {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let draws = &engine.device().backend.draws[before..];
+        (draws.len(), draws.iter().map(|d| d.primitive_count).sum())
+    };
+    engine.set_model_visible(second, false);
+    let fine = triangles(&mut engine);
+    engine.set_model_visible(second, true);
+    engine.set_model_visible(first, false);
+    engine.set_model_draw(second, DRAW_KEEP_CURRENT, Some(LodBind::Child(1)));
+    let coarse = triangles(&mut engine);
+    println!("the first level {fine:?}, the second {coarse:?}");
+    assert!(coarse.1 > 0 && coarse.1 < fine.1);
+    engine.set_model_visible(first, true);
+    let both = triangles(&mut engine);
+    assert_eq!(both, (fine.0 + coarse.0, fine.1 + coarse.1));
+}
+
 /// A planet through the engine (the render residuals): the `SphereMesh`
 /// archetype draws its faces and, with an `AtmosphereMaterial` in its
 /// seventh slot, the atmosphere shell, whose material asks the engine its
@@ -1546,6 +1592,7 @@ fn the_engine_draws_a_planet_and_its_atmosphere() {
 /// destructor cleans the effect up and releases its meshes.
 #[test]
 fn the_space_effects_drive_an_engine_effect() {
+    use neuron_client::engine::light::ModelFog;
     use neuron_client::engine::{SceneDraw, SceneEffects};
     use neuron_client::render::effects::batch::EffectVertexBatch;
     use neuron_client::render::effects::host::ParticleVis;
@@ -1553,6 +1600,7 @@ fn the_space_effects_drive_an_engine_effect() {
     use neuron_client::render::effects::set::{
         EFFECT_TYPE_BUCKETS, EffectCamera, EffectHost, EffectSet, EffectTypeParams, WalkFrame,
     };
+    use neuron_client::render::ff::state::FogMode;
     use neuron_core::math::{Transform, Vector};
 
     /// The space state's draw phase in miniature: `walks` walks of the
@@ -1564,10 +1612,12 @@ fn the_space_effects_drive_an_engine_effect() {
         batch: &'a mut EffectVertexBatch,
         walks: usize,
         reports: usize,
+        fog: Option<ModelFog>,
     }
     impl SceneEffects<RecordingBackend> for Space<'_> {
         fn draw_phase(&mut self, scene: &mut SceneDraw<'_, RecordingBackend>) {
             let dt = scene.dt;
+            scene.set_fog(self.fog);
             assert!(scene.particle_pass(|fx| {
                 for _ in 0..self.walks {
                     self.set
@@ -1575,6 +1625,7 @@ fn the_space_effects_drive_an_engine_effect() {
                 }
                 self.reports += fx.take_reports().len();
             }));
+            scene.set_fog(None);
         }
     }
 
@@ -1690,6 +1741,7 @@ fn the_space_effects_drive_an_engine_effect() {
         batch: &mut batch,
         walks: 1,
         reports: 0,
+        fog: None,
     };
     for _ in 0..5 {
         let report = engine.frame_scene(
@@ -1704,6 +1756,31 @@ fn the_space_effects_drive_an_engine_effect() {
     assert_eq!(space.reports, 0);
     assert_eq!(drawn, 5, "the walk drew the tube each frame");
     assert_eq!(engine.fx_double_calls(), 0, "one owner per effect");
+    // Under the black fog of a nebula every draw of the effect takes it,
+    // by each pixel's depth; none keeps it after.
+    let mut fogs = |space: &mut Space<'_>| -> Vec<_> {
+        let before = engine.device().backend.draws.len();
+        engine.frame_scene(FrameInput::idle(1.0 / 30.0), &mut Viewer, None, Some(space));
+        let draws = &engine.device().backend.draws[before..];
+        draws.iter().map(|d| d.constants.fog).collect()
+    };
+    let clear = fogs(&mut space);
+    assert!(!clear.is_empty() && clear.iter().all(Option::is_none));
+    space.fog = Some(ModelFog {
+        color: 0xff00_0000,
+        start: 50.0,
+        end: 2000.0,
+    });
+    let fogged = fogs(&mut space);
+    assert_eq!(fogged.len(), clear.len());
+    for fog in &fogged {
+        let fog = fog.expect("the effect is fogged");
+        assert_eq!((fog.start, fog.end), (50.0, 2000.0));
+        assert_eq!(fog.table, FogMode::Linear);
+        assert_eq!(fog.vertex, FogMode::None);
+    }
+    space.fog = None;
+    assert!(fogs(&mut space).iter().all(Option::is_none));
     // Two walks in one frame compose, update and draw it a second time,
     // and the count says so.
     space.walks = 2;
@@ -1755,6 +1832,7 @@ fn the_space_effects_drive_an_engine_effect() {
         batch: &mut batch,
         walks: 1,
         reports: 0,
+        fog: None,
     };
     for _ in 0..40 {
         engine.frame_scene(

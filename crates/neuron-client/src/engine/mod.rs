@@ -219,6 +219,17 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// `BindRendererLods(instance, level, nullptr)` (`part_cache.cpp`) for one
+/// model: which of the call's two clamps its root instance takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LodBind {
+    /// The instance the call names: at most its last level.
+    Root(i32),
+    /// An instance below it (a mounted item of the ship): at most its level
+    /// count, past its last level, where it is not drawn.
+    Child(i32),
+}
+
 /// A model made through the scene engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModelId(usize);
@@ -337,8 +348,10 @@ struct Model {
     /// The material that replaces every face group's in its draw
     /// (`RenderInstance`'s `Extra`, [`Engine::set_model_cloak`]).
     extra: Option<crate::render::material::MaterialId>,
-    /// `RenderInstance`'s flags for its draw ([`Engine::set_model_draw_flags`]).
+    /// `RenderInstance`'s flags for its draw ([`Engine::set_model_draw`]).
     draw_flags: u32,
+    /// The level bound right before its draw.
+    lod_bind: Option<LodBind>,
 }
 
 /// One room object of [`Engine::set_room_scene`]: an engine instance's
@@ -1543,6 +1556,7 @@ impl<B: Backend + 'static> Engine<B> {
             materials: Vec::new(),
             extra: None,
             draw_flags: 0,
+            lod_bind: None,
         }));
         Ok(ModelId(self.models.len() - 1))
     }
@@ -1708,6 +1722,7 @@ impl<B: Backend + 'static> Engine<B> {
             materials,
             extra: None,
             draw_flags: 0,
+            lod_bind: None,
         }));
         Some(ModelId(self.models.len() - 1))
     }
@@ -1746,49 +1761,14 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// `GameobjSubmitDraw`'s flags for the model's `RenderInstance`
     /// (`DRAW_PICK_SWITCH` picks each level by its switch distances;
-    /// `DRAW_KEEP_CURRENT` draws the level bound last, as
-    /// [`Engine::bind_model_lods`] binds it).
-    pub fn set_model_draw_flags(&mut self, model: ModelId, flags: u32) {
+    /// `DRAW_KEEP_CURRENT` draws the level bound last), after the binding
+    /// `bind`. The binding is made at the draw: the bound level is the mesh
+    /// archetype's, which other models share, and their draws change it.
+    pub fn set_model_draw(&mut self, model: ModelId, flags: u32, bind: Option<LodBind>) {
         if let Some(Some(m)) = self.models.get_mut(model.0) {
             m.draw_flags = flags;
+            m.lod_bind = bind;
         }
-    }
-
-    /// `BindRendererLods(root, preferred, nullptr)` (`part_cache.cpp`):
-    /// the model's root bound to `preferred` (at most its last level), then
-    /// every instance of its subtree in depth-first order to `preferred`
-    /// (at most its level count). Returns the largest last-level index.
-    pub fn bind_model_lods(&mut self, model: ModelId, preferred: i32) -> i32 {
-        let Some(Some(m)) = self.models.get(model.0) else {
-            return 0;
-        };
-        let root = m.root;
-        let mut subtree = Vec::new();
-        {
-            let scene = self.scene.borrow();
-            let mut cursor = scene.related_instance(Some(root), 0, None);
-            while let Some(child) = cursor {
-                subtree.push(child);
-                cursor = scene.related_instance(Some(root), 0, Some(child));
-            }
-        }
-        let mut side = self.render.borrow_mut();
-        let RenderSide { stack, manager } = &mut *side;
-        let mut largest = 0;
-        let count = manager
-            .instance_lod_count(stack, root.index() as usize)
-            .unwrap_or(0);
-        let last = (count - 1).max(0);
-        let _ = manager.set_instance_lod(stack, root.index() as usize, preferred.min(last));
-        largest = largest.max(last);
-        for child in subtree {
-            let instance = child.index() as usize;
-            let count = manager.instance_lod_count(stack, instance).unwrap_or(0);
-            let last = (count - 1).max(0);
-            let _ = manager.set_instance_lod(stack, instance, preferred.min(last + 1));
-            largest = largest.max(last);
-        }
-        largest
     }
 
     /// `GameobjSubmitDraw`'s environment map (perf slot 0 above 0, the

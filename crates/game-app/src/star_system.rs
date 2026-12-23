@@ -350,6 +350,12 @@ pub fn enter_system(
     fields: &mut EntryFields,
     system: u32,
 ) -> Option<StarSystemFile> {
+    // A remote client's world has left the system ([`leave_own_system`]);
+    // still loaded, it would have its solars twice (PT130).
+    debug_assert!(
+        world.config().single_player || !world.system_loaded(system),
+        "system {system:#x} entered twice"
+    );
     world.load_system(system);
     objects.physics_active = true;
     objects.free_spatial();
@@ -361,6 +367,17 @@ pub fn enter_system(
     if let Some(file) = &file {
         // `CliAsteroidCreateAndLoad` and `FNebulaEffect::Load`'s clouds.
         fields.load_system(world, system, file, &mut objects.rand);
+        // In single player the fields made here are the ones the server walks
+        // (`SrvAsteroid_MapSystem` maps the `CmnAsteroid` registry's, which
+        // `CliAsteroidCreateAndLoad` filled), so the first cubes about the
+        // ships are made with the client's fill distance and empty-cube
+        // frequency (PT122). The server's own load finds them loaded.
+        if world.config().single_player {
+            world.load_asteroid_fields(system);
+            for (zone, fill, empty) in fields.common_fills() {
+                world.set_asteroid_field_fill(system, zone, fill, empty);
+            }
+        }
         // The sound and voice preloads, for the client's sounds.
         fields.preloads.clone_from(&file.preloads);
         // Each solar's `ring` lines, by its nickname's id.
@@ -396,6 +413,18 @@ pub fn enter_system(
     file
 }
 
+/// `StarSysLeave`'s end for the client's own world on a remote server
+/// (PT130): the system's objects, which `ClientObjDb_ClearExcept` deletes
+/// there, and its physics (`PhySys::Shutdown`) go, so that a return to the
+/// system makes them once. In single player the world is the server's,
+/// which unloads the system itself. The player's ship is out of the system
+/// by then, or gone with the rest.
+pub fn leave_own_system(world: &mut World, system: u32) {
+    if !world.config().single_player {
+        world.unload_system(system);
+    }
+}
+
 /// What [`SystemMusicState::update`] reads of the frame (`StarSysUpdate`'s
 /// music part).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -409,8 +438,8 @@ pub struct MusicFrame {
     /// player's position, when it names one (`GetSmallestZoneWithPropertiesAt`,
     /// `IZone::GetMusic`); read only without a space override.
     pub zone_music: Option<u32>,
-    /// The player's game object's +0x158 word is set (its jump or dock
-    /// state).
+    /// The player's game object's +0x158 word is set
+    /// ([`crate::jump::Jumps::jumping`]).
     pub player_jumping: bool,
     /// `MUSIC_CROSS_FADE_DELAY` (`constants.ini`, 30 by default).
     pub cross_fade_delay: f32,
@@ -754,6 +783,45 @@ file = n2\nzone = z3\n";
         f.background_finished = true;
         m.update(&f, || false);
         assert_eq!(m.override_track, 0);
+    }
+
+    /// PT129: a jump silences the music, in the new system too. Run jg1's
+    /// frames (run 51236108699) with the shipped 10 seconds of cross fade:
+    /// the jump begins under the danger music, whose scan at f919 sees no
+    /// enemy any more; the new system's first update is f1012, and neither
+    /// a track nor a scan follows until the fade is over, long after the
+    /// jump, when the system's music starts.
+    #[test]
+    fn a_jump_silences_the_music() {
+        let jump = |player_jumping| MusicFrame {
+            player_jumping,
+            cross_fade_delay: 10.0,
+            ..frame(1.0 / 30.0)
+        };
+        let tracks = |space| SystemMusic {
+            space,
+            danger: 2,
+            battle: 3,
+        };
+        let mut m = SystemMusicState::enter(tracks(1));
+        assert_eq!(m.update(&jump(false), || true).map(|c| c.track), Some(2));
+        for _ in 0..299 {
+            assert_eq!(m.update(&jump(true), || unreachable!()), None);
+        }
+        let silence = m.update(&jump(true), || false).expect("silence");
+        assert_eq!(
+            (silence.track, silence.no_fade, silence.fade),
+            (0, true, -1.0)
+        );
+        assert_eq!(m.state, 4);
+
+        let mut m = SystemMusicState::enter(tracks(7));
+        assert_eq!(m.update(&jump(true), || false), None, "silent already");
+        for update in 1..300 {
+            // The jump ends some 150 frames after the switch.
+            assert_eq!(m.update(&jump(update < 150), || unreachable!()), None);
+        }
+        assert_eq!(m.update(&jump(false), || false).map(|c| c.track), Some(7));
     }
 
     /// bp1's first `SendServerSetMusic` (frame 118): override 2661086280,

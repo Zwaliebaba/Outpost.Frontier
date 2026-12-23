@@ -67,6 +67,14 @@ impl World {
         let speed = r((e(v.x) * e(v.x) + e(v.y) * e(v.y) + e(v.z) * e(v.z)).sqrt());
         let no_docking_camera = !self.dock_docking_camera(dock);
         let _ = self.command(h, Command::SetThrottle(0.0));
+        // The client's landing of a ship the server destroyed already
+        // (PT127) refuses commands; the reference's `CShip` takes both.
+        if self.get(h).is_some_and(|o| o.dead)
+            && let Some(ship) = self.ship_data_mut(h)
+        {
+            ship.flight.throttle = 0.0;
+            ship.flight.steering.set_axis_throttle(Vector::ZERO);
+        }
         if let Some(ship) = self.ship_data_mut(h) {
             ship.land = Some(Land {
                 elapsed: 0.0,
