@@ -1317,9 +1317,10 @@ impl SpaceScene {
             let cloak = frame.view.cloak_percent(object);
             let drawn = drawn && !cloak.is_some_and(|c| c >= 1.0);
             // `SpaceObjDrawPass`'s jump arm draws the player's ship alone
-            // (its `Slot188`), and no star.
+            // (its `Slot188`, which draws nothing from the cockpit camera),
+            // and no star.
             let drawn = if frame.jump_tunnel {
-                frame.player == Some(key) && frame.camera.is_some()
+                frame.player == Some(key) && frame.camera.is_some() && !frame.first_person
             } else {
                 drawn
             };
@@ -2795,6 +2796,11 @@ mod tests {
         assert!(scene.object_drawn(player), "the player's ship");
         assert!(!scene.object_drawn(other), "no other ship");
         assert!(models.starspheres.is_empty(), "no star sphere");
+        // From the cockpit the ship's own draw answers nothing (PT154).
+        f.first_person = true;
+        scene.update(&mut models, &f);
+        assert!(!scene.object_drawn(player), "no hull around the cockpit");
+        f.first_person = false;
         f.jump_tunnel = false;
         scene.update(&mut models, &f);
         assert!(
