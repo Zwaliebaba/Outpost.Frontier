@@ -875,10 +875,13 @@ impl World {
         }
     }
 
-    /// The smallest zone of `system` with a physical effect at `pos`: its
-    /// nickname, drag modifier and the immersion there (`CSimple::
-    /// update_zones`' search).
-    pub(crate) fn physical_zone_at(&self, system: u32, pos: Vector) -> Option<(u32, f32, f32)> {
+    /// The smallest zone of `system` with a physical effect at `pos` and
+    /// the immersion there (`CSimple::update_zones`' search).
+    fn physical_zone_at(
+        &self,
+        system: u32,
+        pos: Vector,
+    ) -> Option<(&crate::data::zone::Zone, f32)> {
         let mut best: Option<(&crate::data::zone::Zone, f32)> = None;
         for zone in self.data.universe.system_zones(system) {
             if !zone.has_physical_effect() {
@@ -892,11 +895,12 @@ impl World {
                 best = Some((zone, radius));
             }
         }
-        best.map(|(z, _)| (z.nickname, z.drag_modifier, zone_immersion(z, pos)))
+        best.map(|(z, _)| (z, zone_immersion(z, pos)))
     }
 
     /// `CSimple::update_zones`: the smallest zone with a physical effect at
-    /// the object's position, its drag modifier and the immersion.
+    /// the object's position, its drag modifier and interference, and the
+    /// immersion.
     pub(crate) fn update_zones(&mut self, h: ObjHandle) {
         let Some(obj) = self.objects.get(h) else {
             return;
@@ -905,23 +909,28 @@ impl World {
             if let Some(o) = self.objects.get_mut(h) {
                 o.simple.zone = None;
                 o.simple.zone_drag = None;
-                o.simple.scanner_interference = 0.0;
+                o.simple.zone_interference = 0.0;
+                o.simple.zone_immersion = 0.0;
             }
             return;
         };
         let pos = obj.engine.position;
-        let found = self.physical_zone_at(system, pos);
+        let found = self
+            .physical_zone_at(system, pos)
+            .map(|(z, i)| (z.nickname, z.drag_modifier, z.interference, i));
         if let Some(o) = self.objects.get_mut(h) {
             match found {
-                Some((zone, drag, immersion)) => {
+                Some((zone, drag, interference, immersion)) => {
                     o.simple.zone = Some(zone);
                     o.simple.zone_drag = Some(drag);
-                    o.simple.scanner_interference = immersion;
+                    o.simple.zone_interference = interference;
+                    o.simple.zone_immersion = immersion;
                 }
                 None => {
                     o.simple.zone = None;
                     o.simple.zone_drag = None;
-                    o.simple.scanner_interference = 0.0;
+                    o.simple.zone_interference = 0.0;
+                    o.simple.zone_immersion = 0.0;
                 }
             }
         }

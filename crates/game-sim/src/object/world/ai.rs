@@ -120,7 +120,7 @@ impl World {
             max_bank_angle: ship_data
                 .and_then(|_| self.data.archetypes.ships.get(&o.archetype))
                 .map_or(0.0, |s| s.max_bank_angle),
-            scanner_interference: o.simple.scanner_interference,
+            scanner_interference: o.simple.scanner_interference(),
             atmosphere_range: match &o.data {
                 crate::object::KindData::Solar(s) => s.atmosphere_range,
                 _ => 0.0,
@@ -307,7 +307,7 @@ impl World {
             .collect();
         let (zone_drag, interference) = state
             .zone
-            .unwrap_or((o.simple.zone_drag, o.simple.scanner_interference));
+            .unwrap_or((o.simple.zone_drag, o.simple.zone_immersion));
         format!(
             "mass {:08x} arch linear_drag {:08x} {} thrusters {:?} zone {:?} drag {:?} interference {:08x}{}",
             self.mass(h).to_bits(),
@@ -344,7 +344,7 @@ impl ShipMotion<'_> {
         let o = self.world.get(self.h)?;
         let (zone_drag, interference) = self
             .zone
-            .unwrap_or((o.simple.zone_drag, o.simple.scanner_interference));
+            .unwrap_or((o.simple.zone_drag, o.simple.zone_immersion));
         Some((o.as_ship()?, o.as_equipped()?, zone_drag, interference))
     }
 
