@@ -425,6 +425,8 @@ jobs:
           git diff --no-index --stat crates/neuron-server/tests/vectors oracle-out-neuron-server
           git diff --no-index crates/neuron-server/tests/vectors oracle-out-neuron-server
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Check the data-dump mode on a synthetic installation
         # The same pipeline .github/workflows/data.yml runs on the original
         # data in outdir/, on a tree made from fixtures.

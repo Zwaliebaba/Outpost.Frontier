@@ -1501,6 +1501,66 @@ fn an_asteroid_field_fills_around_a_ship_and_empties_behind_it() {
     );
 }
 
+/// A station whose behaviour ticks (one that holds a dock request) gives its
+/// thrust commands as a ship does. In the reference they end in `GameObject`'s
+/// bodies (`server_gameobject.cpp:913-916`, `:931-939`): each of the slots that
+/// only `Ship` has answers -3 and changes nothing. `behavior_replay` leaves
+/// these commands out of its comparison, as the oracle does not record them.
+#[test]
+fn a_station_refuses_a_ships_commands() {
+    use game_sim::ai::world::{AiCommand, AiWorld, StrafeDir};
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no station");
+        return;
+    };
+    let system = create_id(b"he01");
+    let station = create_id(b"he01_11");
+    let made = world.load_system_solars_where(system, |s| s.nickname == station);
+    let h = *made.first().expect("he01_11 spawns");
+    let up = Vector::new(0.0, 1.0, 0.0);
+    let commands = [
+        AiCommand::SetThrottle(1.0),
+        AiCommand::SetAxisThrottle(up),
+        AiCommand::SetNudge(up),
+        AiCommand::SetStrafe(StrafeDir::from_value(1)),
+        AiCommand::SetTarget {
+            target: Some(h),
+            subtarget: 1,
+        },
+        AiCommand::EngageCruise {
+            engage: true,
+            instant: true,
+        },
+        AiCommand::SetThrustersActive(true),
+        AiCommand::Request {
+            kind: 0,
+            target: station,
+            second: 0,
+            flag: 0,
+        },
+        AiCommand::CancelRequest {
+            kind: 0,
+            target: station,
+            arg: 0,
+        },
+        AiCommand::GoTradeLane {
+            entrance: Some(h),
+            exit: Some(h),
+            fast_exit: false,
+            speed: 1.0,
+        },
+        AiCommand::StopTradeLane,
+    ];
+    let state = |w: &game_sim::object::World| format!("{:?}", w.get(h));
+    let before = state(&world);
+    for command in commands {
+        let name = format!("{command:?}");
+        assert_eq!(AiWorld::command(&mut world, h, command), -3, "{name}");
+        assert_eq!(state(&world), before, "{name} changed the station");
+    }
+    assert!(world.take_server_requests().is_empty());
+}
+
 #[test]
 fn a_docking_point_opens_and_closes() {
     use game_sim::object::world::ActivateResult;

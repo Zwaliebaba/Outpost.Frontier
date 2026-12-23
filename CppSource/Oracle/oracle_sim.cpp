@@ -113,11 +113,14 @@ namespace
         bool bEscort = false;    // P2.5 escort: the state graph's ESCORT variant (with `ai`)
         // P3.6c: `content`, the ship is Content's NPC ship (FSystemInfo::CreateNpcShip through
         // Content.dll's OracleSimCreateNpcShip), its manager's directive and content callback;
-        // `flee x y z distance` gives it that flee position (FContentNpcShip::SetFleePosition).
+        // `flee x y z distance` gives it that flee position (FContentNpcShip::SetFleePosition);
+        // `class name` gives it that ship class (FContentShipParams::ClassIds), such as
+        // can_use_berths, without which SpaceSupport finds it no berth at a station.
         bool bContent = false;
         bool bContentFlee = false;
         double ContentFlee[3] = {0.0, 0.0, 0.0};
         double ContentFleeDistance = 0.0;
+        std::string ContentClass;
         int Line = 0;
         // P3.6d (reporting): a ship Content's population spawned (`npc<k>`), recorded in
         // tick.jsonl beside the scenario's objects but in no other file.
@@ -417,6 +420,11 @@ namespace
                 Object.bContentFlee = true;
                 At += 5;
             }
+            else if (Key == "class" && At + 1 < T.size())
+            {
+                Object.ContentClass = T[At + 1];
+                At += 2;
+            }
             else
             {
                 Error = "unknown or incomplete option '" + T[At] + "'";
@@ -432,6 +440,11 @@ namespace
         if (Object.bContentFlee && !Object.bContent)
         {
             Error = "flee needs content";
+            return false;
+        }
+        if (!Object.ContentClass.empty() && !Object.bContent)
+        {
+            Error = "class needs content";
             return false;
         }
         if (!Object.bShip &&
@@ -2207,7 +2220,7 @@ namespace
     {
         typedef unsigned int(__cdecl * FCreateNpcShip)(
             unsigned int, unsigned int, unsigned int, Vector const*, Matrix const*, int, int,
-            pub::AI::Personality const*, int, bool, Vector const*, float);
+            pub::AI::Personality const*, int, bool, Vector const*, float, unsigned int);
         typedef bool(__cdecl * FPilotPersonality)(char const*, pub::AI::Personality*);
         HMODULE const Content = GetModuleHandleA("Content.dll");
         FCreateNpcShip const Create =
@@ -2243,7 +2256,8 @@ namespace
                                        &Position, &Orientation, Desc.HitPts, StateGraphId,
                                        &Personality, Vibe,
                                        Desc.bContentFlee, &FleePosition,
-                                       (float)Desc.ContentFleeDistance);
+                                       (float)Desc.ContentFleeDistance,
+                                       Desc.ContentClass.empty() ? 0u : CreateID(Desc.ContentClass.c_str()));
         Object.Id = Id;
         J.Uint("id", Id);
         if (Desc.bContentFlee)
@@ -2251,6 +2265,8 @@ namespace
             J.Bool("flee", true);
             J.Float("flee_distance", (float)Desc.ContentFleeDistance);
         }
+        if (!Desc.ContentClass.empty())
+            J.Str("class", Desc.ContentClass.c_str());
         return bPilot && Id != 0;
     }
 

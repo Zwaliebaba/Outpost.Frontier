@@ -408,8 +408,8 @@ impl ScenarioServer for ScenarioHooks<'_> {
     /// `OracleSimCreateNpcShip` makes it: the archetype, loadout, place,
     /// hit points, state graph (`LEADER`) and personality (the default, or
     /// the pilot's), owned by SpaceSupport, with a reputation handle of its
-    /// `faction`'s vibe (`FOracleNpcReputation`, which frees nothing) and
-    /// the `flee` position.
+    /// `faction`'s vibe (`FOracleNpcReputation`, which frees nothing), its
+    /// `class` and the `flee` position.
     fn spawn_content_ship(
         &mut self,
         world: &mut World,
@@ -448,6 +448,11 @@ impl ScenarioServer for ScenarioHooks<'_> {
             state_graph,
             personality: personality.unwrap_or_default(),
             controller: cx.logic.content.state.space_support.0,
+            class_ids: object
+                .class
+                .iter()
+                .map(|c| neuron_core::id::create_id(c.as_bytes()))
+                .collect(),
             ..NpcShipParams::default()
         };
         let (_, key) = npc_ships::create_in_system(&mut cx, system, &params, 0);

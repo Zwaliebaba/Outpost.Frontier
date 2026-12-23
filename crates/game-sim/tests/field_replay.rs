@@ -373,6 +373,21 @@ fn asteroid_fields_against_the_oracle() {
     assert!(failures.is_empty(), "asteroid fields differ: {failures:?}");
 }
 
+/// A recorded `CEqObj::activate` made on the Rust world, and how its answer
+/// differs.
+fn switch(world: &mut World, h: game_sim::object::ObjHandle, r: &Json) -> Option<String> {
+    use game_sim::object::world::ActivateResult;
+    let on = r.get("on").and_then(Json::as_bool) == Some(true);
+    let result = world.activate_docking_point(h, on, u32_of(r, "index") as usize);
+    let want = r.get("result").and_then(Json::as_i32).unwrap_or(-1);
+    let got = match result {
+        ActivateResult::Failed => 0,
+        ActivateResult::Changed => 1,
+        ActivateResult::NoChange => 2,
+    };
+    (got != want).then(|| format!("activate answers {got}, oracle {want}"))
+}
+
 #[test]
 fn docking_points_against_the_oracle() {
     let Some(dir) = oracle_dir("docking points") else {
@@ -461,19 +476,7 @@ fn docking_points_against_the_oracle() {
                         unknown = true;
                         continue;
                     };
-                    let on = r.get("on").and_then(Json::as_bool) == Some(true);
-                    let result = world.activate_docking_point(h, on, u32_of(r, "index") as usize);
-                    let want = r.get("result").and_then(Json::as_i32).unwrap_or(-1);
-                    let got = match result {
-                        game_sim::object::world::ActivateResult::Failed => 0,
-                        game_sim::object::world::ActivateResult::Changed => 1,
-                        game_sim::object::world::ActivateResult::NoChange => 2,
-                    };
-                    if got != want {
-                        diffs.push(format!(
-                            "tick {tick}: activate answers {got}, oracle {want}"
-                        ));
-                    }
+                    diffs.extend(switch(&mut world, h, r).map(|d| format!("tick {tick}: {d}")));
                 }
             }
             if unknown {
@@ -483,13 +486,6 @@ fn docking_points_against_the_oracle() {
             }
             world.step(system, s.frame as f32);
             world.take_events();
-            for r in after {
-                activations += 1;
-                if let Some(h) = handle(&world, u32_of(r, "obj_id")) {
-                    let on = r.get("on").and_then(Json::as_bool) == Some(true);
-                    world.activate_docking_point(h, on, u32_of(r, "index") as usize);
-                }
-            }
             for r in &recs {
                 if r.get("rec").and_then(Json::as_str) != Some("dock_anim") {
                     continue;
@@ -528,6 +524,15 @@ fn docking_points_against_the_oracle() {
                         r
                     ));
                 }
+            }
+            // The switches after the object's update: its records of this tick
+            // are the state before them.
+            for r in after {
+                activations += 1;
+                let Some(h) = handle(&world, u32_of(r, "obj_id")) else {
+                    continue;
+                };
+                diffs.extend(switch(&mut world, h, r).map(|d| format!("tick {tick}: {d}")));
             }
         }
         let line = format!(
