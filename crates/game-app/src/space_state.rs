@@ -3441,10 +3441,7 @@ impl SpaceApp {
 /// - A requested leave: 6.
 ///
 /// The active camera's update is the chase camera's own solve when it is
-/// `third_person`, the cockpit camera's when it is `first_person`; the other cameras' motion, and every camera's draw,
-/// are not here yet (P5.4b), nor the docking and lights passes, the sound
-/// mixer, the fade, the reap, the pending system switch's jump and the
-/// player's last position.
+/// `third_person`, the cockpit camera's when it is `first_person`.
 ///
 /// [`PlayerState::space_next_state`]: crate::receiver::PlayerState::space_next_state
 #[allow(clippy::too_many_arguments)]

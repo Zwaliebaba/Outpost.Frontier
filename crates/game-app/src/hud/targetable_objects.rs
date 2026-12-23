@@ -15,9 +15,6 @@
 //! The target's caption and toughness strings are [`labels`]', `Render`'s
 //! cursor (with the fire attitude of [`aim::update_aim`]) and object
 //! tooltip [`cursor`]'s.
-//!
-//! Not ported yet: the other players' name labels (P6.1) and the alerts'
-//! inputs the client does not keep (D2007).
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,

@@ -7,9 +7,9 @@
 //! places, composes, updates and draws each effect in one pass, between
 //! the particle system's `BeginDraw` and `EndDraw`; the beams are walked
 //! after it into one vertex batch, flushed with the `code_beam` texture.
-//! The space camera's `DrawScene` around the call (its lights, fog and
-//! near and far planes, the jump tunnel's two typed calls) is P5.4's and
-//! not ported (D1405).
+//! Of the space camera's `DrawScene` around the call the port has the fog,
+//! the far plane and the jump tunnel's two typed calls; what it leaves out
+//! is D1405's.
 
 use neuron_client::engine::{
     FanFog, FanRun, QueuedFans, SceneDrain, SceneDraw, SceneEffects, SceneFan,

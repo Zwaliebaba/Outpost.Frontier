@@ -37,7 +37,7 @@
 //! | `star_sphere` | the star sphere's detail | applied at entry and on change |
 //! | `AtmosphereMaterialConfig`, `HUDAnimConfig` | material global records 1 and 4 | applied at start-up and on change |
 //! | `level_of_detail` | the archetypes' LOD ranges | applied at entry and on change |
-//! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | not applied: the environment-map draw is not ported |
+//! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | read by the space scene and the base's rooms when they load their objects |
 //! | `high_detail_textures` | material records 0 and 2, texture slot 4, pipeline state 4 | applied at start-up and on change |
 //! | `sound_max_dist_scale`, `sound_level_of_detail`, `USE_3D_SOUNDS`, `audio_*`, `max_submitted_sounds` | the sound code | applied through [`PerfOptions::sound`] |
 //! | `rtc_performance` | `RtcSlider::set_slider` | applied |

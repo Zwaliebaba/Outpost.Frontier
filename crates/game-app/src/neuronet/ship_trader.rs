@@ -18,7 +18,7 @@
 //! 0x4e), and the buy button and the double click, which close the window
 //! and ask the client to open the ship dealer with the row's market order
 //! (`NavBarOpenDealer`, [`crate::base::nav_services::open_ship_dealer`]).
-//! Left for later: the 3D view's ship (D1143).
+//! The 3D view's ship is [`super::ship_view`]'s.
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
 use neuron_client::ui::children::{

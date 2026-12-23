@@ -464,8 +464,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// Plays a sound once, flat and centred (`PlayClientSoundArch` without
     /// a play key): a source joins the client's playing list, and the
     /// frame's sound tick ranks it and plays it through the mixer. False
-    /// when its archetype has no wav to play (or is a streamed one, which
-    /// is not ported yet).
+    /// when its archetype has no wav to play.
     pub fn play_sound(&mut self, sound: SoundId) -> bool {
         self.play_sound_with(sound, None, false).0
     }

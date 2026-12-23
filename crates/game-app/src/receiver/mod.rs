@@ -26,26 +26,12 @@
 //! `SendServerRequestReturned` (83), `SendServerFormationUpdate` (121), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
 //! [`location::LocationDb`].
-//! A slot whose effect belongs to a
-//! sub-system not ported yet (the reputation vibes, the HUD's comm
-//! costumes, the story star, the best path, the space-script camera)
-//! logs the call, does what is ported and counts
-//! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them,
-//! and each kind is named on stderr the first time it arrives.
-//!
-//! The C++ client's IClient slots this receiver does not take yet
-//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
-//! 125 left out), by owner as the conductor settled them (2026-12-01):
-//!
-//! | Owner | Slots |
-//! |---|---|
-//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//!
-//! A port that takes one of them removes it here. Slot 94
-//! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
-//! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
+//! A slot whose effect needs the session's world logs the call while there is
+//! none, does what it can and counts the rest in
+//! [`ClientReceiver::unported_effects`]. A message without a handler is counted
+//! in [`ClientReceiver::unported`] and named on stderr the first time it
+//! arrives: only `SendServerRepairObject` (84) has none, whose body is empty in
+//! the reference.
 
 mod args;
 pub(crate) mod damage;
@@ -778,18 +764,18 @@ impl ClientReceiver {
         }
     }
 
-    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// A message no handler takes: counted in [`Self::unported`], and
     /// named once on stderr the first time it arrives, so that a run shows
     /// every kind it met.
     fn unported_message(&mut self, name: &'static str) {
         let count = self.unported.entry(name).or_default();
         if *count == 0 {
-            eprintln!("IClient: {name} arrived and is not handled yet");
+            eprintln!("IClient: {name} arrived and is not handled");
         }
         *count += 1;
     }
 
-    /// A slot's effect on a sub-system not ported yet.
+    /// A slot's effect that was left out, for want of a world in most cases.
     fn unported_effect(&mut self, method: &'static str) {
         *self.unported_effects.entry(method).or_default() += 1;
     }

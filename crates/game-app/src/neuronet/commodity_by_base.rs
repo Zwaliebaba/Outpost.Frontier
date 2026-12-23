@@ -13,12 +13,9 @@
 //! data and the player's visit flags: [`build_rows`];
 //! `SortCommodityByBaseRows`: [`sort_rows`]), `IsCommodityByBaseListedName`,
 //! the construction and `Create`, `RefreshRows`, `SetProperty`'s scroll,
-//! sort, close and row clicks, `Update`'s colours and the closes it can
-//! test, `OnEvent`'s close. Left for later (D1240): the inventory's button
-//! opening the window, a row click's `NavMapRequestFocus`, `Update`'s
-//! closes on the navigation bar's service window or animation, an active
-//! NeuroNet panel and a NeuroNet screen, and `OnEvent`'s pick-block tests
-//! of a NeuroNet screen and a location transition.
+//! sort, close and row clicks, `Update`'s colours and closes, `OnEvent`'s
+//! close. A row click's `NavMapRequestFocus` waits for the bar, which opens
+//! the navigation map on it.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

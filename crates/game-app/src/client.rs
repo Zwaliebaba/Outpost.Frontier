@@ -19,9 +19,8 @@
 //!   `Init` and left by the menu (`LeaveIntroBase`) without the server,
 //!   its scene ticked and drawn behind the menu, the audio mode and the
 //!   sound mixer's tick in each menu frame, and the logo image
-//!   (`Nav.LogoImage`) loaded, drawn and released (D1108). Not ported: the
-//!   script events and the fade's draw (D1107); the mission-offer reset
-//!   and the login manager's server lists have no state yet.
+//!   (`Nav.LogoImage`) loaded, drawn and released (D1108). What
+//!   differs in its scene is D1107's.
 //! - [`SpaceEnvironment`] (client state 2, `SpaceApp`):
 //!   [`crate::space_state::enter_space`], then stream B's
 //!   [`crate::space_state::SpaceApp`] with the "player" camera, updated by
