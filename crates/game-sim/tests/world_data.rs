@@ -916,6 +916,58 @@ fn scanner_lists_and_tractor_pulls() {
     assert!(c > r + 25, "the tip holds the loot about a second");
 }
 
+/// PT117: at the centre of a zone with a physical effect the immersion is
+/// 1, but a scanner loses only the zone's `interference` of its range: all
+/// of it stays in a zone that only does damage (he04's radioactive area),
+/// 0.3 of it in fc06's Reppu cloud, so ships in there still see each other.
+#[test]
+fn a_scanner_in_a_zone_loses_its_interference_only() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    for (system, zone, kept) in [
+        (
+            &b"he04"[..],
+            &b"Zone_he04_East_Dallas_radioactive_area"[..],
+            1.0,
+        ),
+        (b"fc06", b"Zone_fc06_Reppu_cloud", 1.0 - f64::from(0.7f32)),
+    ] {
+        let (system, zone) = (create_id(system), create_id(zone));
+        world.load_system(system);
+        let centre = world
+            .data()
+            .universe
+            .system_zones(system)
+            .find(|z| z.nickname == zone)
+            .expect("the zone")
+            .pos;
+        let ahead = |z: f32| Vector::new(centre.x, centre.y, centre.z + z);
+        let ship = fighter(&mut world, system, centre);
+        let near = fighter(&mut world, system, ahead(1000.0));
+        for _ in 0..15 {
+            world.step(system, 1.0 / 30.0);
+        }
+        let o = world.get(ship).expect("the ship");
+        assert_eq!(o.simple.zone, Some(zone));
+        assert!(o.simple.zone_immersion > 0.99, "at the centre");
+        let (id, range) = o
+            .as_equipped()
+            .and_then(|eq| eq.equipment.first(types::SCANNER))
+            .and_then(|e| match &e.kind {
+                EquipKind::Scanner(s) => Some((e.id, s.range)),
+                _ => None,
+            })
+            .expect("a scanner");
+        let reach = f64::from(world.radar_range(ship, id).expect("a range"));
+        println!("range {range}, in the zone {reach}");
+        assert!((reach / f64::from(range) - kept).abs() < 0.01);
+        assert!(world.scan_list(ship).contains(&near), "the ship 1 km off");
+        assert!(world.scan_list(near).contains(&ship), "and the other way");
+    }
+}
+
 #[test]
 fn a_gate_opens_and_closes_and_a_bay_cycles() {
     use game_sim::object::KindData;
