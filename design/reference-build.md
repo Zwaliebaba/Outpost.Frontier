@@ -406,7 +406,7 @@ lightning more, D1724),
 its clear pocket around `he01_04`, D1724, and in `or03` above a planet's ring and
 in it, D1730),
 `mine_rock.txt` (the same load, in `he01`'s debris field at Detroit: the
-drifting asteroids shot for ore, PT94), and
+drifting asteroids shot for ore, PT94, and the crates taken in by the tractor beam, PT110), and
 `weapons_fire.txt` (the same space save, the player's guns fired twice with
 `fire`), and `mission_start.txt` (Gate G5.3: the same load, of each story
 mission's start save, which the job's `MissionSave` recipe makes from the
