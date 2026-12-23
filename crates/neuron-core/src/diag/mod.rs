@@ -224,6 +224,18 @@ pub fn dump(flags: DumpFlags, message: &str) {
     }
 }
 
+/// The crates whose events reach a log at any level.
+const OWN_TARGETS: &[&str] = &["neuron_", "game_", "outpost", "Outpost", DUMP_TARGET];
+
+/// Whether an event is one for a log: the workspace's own at any level, a
+/// library's from a warning on. The network library notes several lines for
+/// each packet, which would fill the player's log and cost each frame time.
+#[must_use]
+pub fn is_for_the_log(metadata: &tracing::Metadata<'_>) -> bool {
+    let target = metadata.target();
+    *metadata.level() <= Level::WARN || OWN_TARGETS.iter().any(|own| target.starts_with(own))
+}
+
 /// Formats a report the way most C++ call sites do:
 /// `"<file>(<line>) : <KIND>:General:<message>"`.
 #[must_use]
