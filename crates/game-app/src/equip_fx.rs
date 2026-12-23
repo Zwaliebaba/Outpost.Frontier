@@ -409,7 +409,7 @@ impl EquipFx {
             } = w
             {
                 engine_events(cx, h, id, *host, nozzles, destroyed, sounds);
-                engine_sound_events(cx, h, id, sounds);
+                engine_sound_events(cx, h, id, *host, sounds);
                 let old = *fx_throttle;
                 update_engine(cx, h, id, nozzles, fx_throttle);
                 update_engine_sound(cx, h, id, sounds, old, *fx_throttle);
@@ -984,20 +984,7 @@ fn engine(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> Equ
     let game_sim::equip::EquipKind::Engine(state) = &equip.kind else {
         return wrapper(nozzles, sounds);
     };
-    let found: Vec<_> = state
-        .nozzles
-        .iter()
-        .filter(|n| n.sub_obj_id != 0)
-        .map(|n| {
-            let local = Transform::new(n.orientation, n.position);
-            let part = n
-                .instance
-                .and_then(|i| i32::try_from(i.index()).ok())
-                .unwrap_or(-1);
-            (n.sub_obj_id, part, local)
-        })
-        .collect();
-    for (sub_obj_id, part, local) in found {
+    for (sub_obj_id, part, local) in nozzle_parts(state) {
         let flame = (flame != 0)
             .then(|| spawn_on_host_in(cx, flame, watch, part, local, false))
             .flatten();
@@ -1145,11 +1132,14 @@ fn nozzle_average(
 /// The engine's `EquipActivating`, `EquipDeactivating` and
 /// `EngineCruiseStateChanged` as the frame sees them (D1417): the active
 /// flag's edges (`CliEngineSetActiveSounds`) and the cruise state's
-/// changes (`CliEngineSetCruiseState`).
+/// changes (`CliEngineSetCruiseState`: the sounds, and at a disruption the
+/// companion's `cruise_disrupt_effect` once on each of the engine's
+/// nozzles).
 fn engine_sound_events(
     cx: &mut EquipFxCx<'_>,
     h: ObjHandle,
     id: SubObjId,
+    watch: u32,
     sounds: &mut crate::engine_sound::EngineSounds,
 ) {
     let Some(equip) = item(cx.world, h, id) else {
@@ -1167,8 +1157,45 @@ fn engine_sound_events(
     };
     if let Some(now) = crate::engine_sound::cruise_state(state, sounds.seen_cruise) {
         sounds.seen_cruise = now;
+        let effect = match cx.cli.equipment(equip.arch_id) {
+            Some(EqCompanion::Engine(c)) if now == CRUISE_DISRUPTED => c.cruise_disrupt_effect,
+            _ => 0,
+        };
+        let nozzles = if effect == 0 {
+            Vec::new()
+        } else {
+            nozzle_parts(state)
+        };
         sounds.set_cruise_state(cx.fx, now);
+        for (_, part, local) in nozzles {
+            let _ = spawn_on_host(cx, effect, watch, part, local);
+        }
     }
+}
+
+/// `EngineCruiseStateChanged`'s state of a disrupted cruise.
+const CRUISE_DISRUPTED: i32 = 1;
+
+/// The engine's nozzles whose hardpoint resolved
+/// (`ExhaustNozzleInfo::GetHardpointOffset_NS`): each one's carrier, part
+/// and frame on it.
+fn nozzle_parts(state: &game_sim::equip::flight::EngineState) -> Vec<(SubObjId, i32, Transform)> {
+    state
+        .nozzles
+        .iter()
+        .filter(|n| n.sub_obj_id != 0)
+        .map(|n| {
+            let part = n
+                .instance
+                .and_then(|i| i32::try_from(i.index()).ok())
+                .unwrap_or(-1);
+            (
+                n.sub_obj_id,
+                part,
+                Transform::new(n.orientation, n.position),
+            )
+        })
+        .collect()
 }
 
 /// `FCliEngineEquipFx::Update`'s sound half: the steady time (counted up
