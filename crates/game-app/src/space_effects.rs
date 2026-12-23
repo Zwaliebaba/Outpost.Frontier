@@ -384,6 +384,26 @@ pub struct FieldFrame {
     pub overlay: Option<[f32; 4]>,
 }
 
+impl FieldFrame {
+    /// The fog the space camera's `DrawScene` draws the effects under
+    /// (`space_scene_obj_draw.cpp:2929-2943`): in a field black, from the
+    /// controller's near distance (`GetFloat2AC`) to its fog end at the
+    /// camera (`FogFactor`), so that they fade out with their distance;
+    /// none outside.
+    #[must_use]
+    pub fn effect_fog(&self) -> Option<neuron_client::engine::light::ModelFog> {
+        if self.fields.enclosure == 0 {
+            return None;
+        }
+        let n = self.nebulae.get(self.fields.controller?)?;
+        Some(neuron_client::engine::light::ModelFog {
+            color: 0xff00_0000,
+            start: n.fog_near_now,
+            end: n.fog_end_at(self.camera.to_words()),
+        })
+    }
+}
+
 /// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
 /// object's own field is `StarSysFindNebula` at its position, which the
 /// reference's game object keeps from its last update with its previous
@@ -744,12 +764,14 @@ impl SpaceEffects {
     /// swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
     /// with the `FLASHLIGHTS` option at 1, draws its flare with the
     /// "shine" texture (`BuildGeometry`, `CliEquipLightDrawFlare`) at its
-    /// world frame (its instance's transform times the hardpoint's).
+    /// world frame (its instance's transform times the hardpoint's), faded
+    /// by the effects' `fog` ([`crate::equip_light::fog_flare`]).
     pub fn draw_lights<B: Backend + 'static>(
         &mut self,
         scene: &mut SceneDraw<'_, B>,
         objects: &ClientObjects,
         view: &dyn ObjectView,
+        fog: Option<neuron_client::engine::light::ModelFog>,
     ) {
         use crate::equip_light::EquipLight;
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.equip_lights)
@@ -806,7 +828,12 @@ impl SpaceEffects {
                 })
                 .unwrap_or(Transform::IDENTITY);
             let world = neuron_core::math::mul_transform(&parent, &light.local);
-            batches.extend(light.flare(&world, scene.camera(), shine, self.flare_notes.as_mut()));
+            let camera = scene.camera();
+            let mut batch = light.flare(&world, camera, shine, self.flare_notes.as_mut());
+            if let (Some(batch), Some(fog)) = (batch.as_mut(), fog.as_ref()) {
+                crate::equip_light::fog_flare(batch, camera, world.translation, fog);
+            }
+            batches.extend(batch);
         }
         if !batches.is_empty() {
             scene.draw_depth_tested_screen_batches(&batches);
@@ -1188,7 +1215,8 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
                 self.effects.draw_frame_of(scene, &host, Some(type_id));
             }
             self.effects.field_frame = frame;
-            self.effects.draw_lights(scene, self.objects, self.view);
+            self.effects
+                .draw_lights(scene, self.objects, self.view, None);
             // The first-person view's own draw runs the suns' effects in
             // the tunnel too.
             if self.effects.first_person.is_some() {
@@ -1197,9 +1225,16 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
             return;
         }
         self.effects.sweep_object_lists();
+        // The effects' fog, and none after them. The running lights'
+        // flares, the last part of `SpaceEffectsDrawFrame`, take theirs
+        // themselves.
+        let fog = frame.as_ref().and_then(FieldFrame::effect_fog);
+        scene.set_fog(fog);
         self.effects.draw_frame(scene, &host);
+        scene.set_fog(None);
         self.effects.field_frame = frame;
-        self.effects.draw_lights(scene, self.objects, self.view);
+        self.effects
+            .draw_lights(scene, self.objects, self.view, fog);
         self.effects.draw_after_scene(scene, self.view);
     }
 }
@@ -1749,6 +1784,43 @@ mod tests {
         let drain = frame(&mut effects, 1);
         assert!(drain.queued.is_empty());
         assert_eq!(drain.stars.len(), 1);
+    }
+
+    /// `DrawScene`'s fog around the effects: black, from the field
+    /// controller's near distance to its fog end at the camera, while the
+    /// camera is in it, partly or fully; none outside.
+    #[test]
+    fn the_effects_fade_to_black_in_a_nebula() {
+        let mut zone = game_sim::data::zone::Zone::new(1);
+        zone.shape = game_sim::data::zone::ZoneShape::Ellipsoid;
+        zone.size = Vector::new(1.0e6, 1.0e6, 1.0e6);
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_color = [0.5, 0.25, 0.125];
+        n.fog_near_now = 20.0;
+        n.fog_far = 2000.0;
+        let mut frame = FieldFrame {
+            nebulae: vec![n],
+            fields: crate::environment::fields::SpaceFields {
+                controller: Some(0),
+                ..Default::default()
+            },
+            options: crate::environment::fields::FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+            overlay: None,
+        };
+        assert_eq!(frame.effect_fog(), None, "outside");
+        for enclosure in [1, 2] {
+            frame.fields.enclosure = enclosure;
+            let fog = frame.effect_fog().expect("in the nebula");
+            assert_eq!(fog.color, 0xff00_0000);
+            assert_eq!((fog.start, fog.end), (20.0, 2000.0));
+        }
+        frame.fields.controller = None;
+        assert_eq!(frame.effect_fog(), None);
     }
 
     /// A host whose objects are all gone.
