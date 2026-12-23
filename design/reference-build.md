@@ -620,9 +620,10 @@ closed by the owner).
 ### Multiplayer session (P6.0, the spike of 2026-12-23)
 
 The question of work package P6.0: can the C++ client and the C++ server
-play a scripted multiplayer session on the hosted runner? **Not shown: the
-two programs run and hear each other, but the server never came into the
-client's server list, so no client joined.** Four runs (51260176752,
+play a scripted multiplayer session on the hosted runner? **Not answered:
+the two programs run and find each other, and the server stands in the
+client's server list, but the script did not manage to select its row, so no
+client joined.** Four runs (51260176752,
 51262128874, 51264314309 and 51266739753) of a workflow on the branch
 `claude/p6-stream-a-p60-spike`, which is not merged; one client, nothing
 compared.
@@ -646,29 +647,28 @@ What works on `windows-2025-vs2026`, after DISM has enabled DirectPlay:
   and the LAN question answered through their prompts, the account page
   with its generated key, then menu state 5. `+S` only adds a server to
   that page's list; the C++ has no way past the list.
-- **The server answers the client's enumeration**: the firewall's log has
-  the packets from the server's port 2302 to the client's 2303, on both
-  adapters, and none refused.
+- **The client finds the server**: the firewall's log has the server's
+  answers from port 2302 to the client's 2303, none refused, and the last
+  run's screenshots show the row "P60 | 10.1.0.14 | NO | 0 | 0/16 | 1.0 |
+  NO", in the colour of a server of the client's own version (read by the
+  conductor).
 
-What does not: the page's table stays empty (its rows hold grid lines only
-in the screenshots before and after the click), and Connect stays off. Why
-the answer makes no entry is open. `CLoginMgr::OnAddHost` drops a malformed
-answer and one with the server id -1, and `CDPClient` one over IPv6; the
-logs do not say whether one of these happened. The runner's DirectPlay, the
-oracle mode and the client itself are all possible causes, so the runs do
-not show that the C++ cannot play over a network. Instrumentation in
-`OnAddHost`, or a try by hand on another machine, would tell.
+What is missing is the click. `UiFastTable` takes a pressed row from the one
+under the mouse, which it finds with a ray that only a mouse move sets
+(`ui_fast_table.cpp:936-1106`, `win3d.cpp:1549-1567`, event 5). The script's
+`cursor` line writes the pointer's place and makes no such event, so
+`click ServerTable` met no row; its `press=1` says nothing, because the table
+takes every press. Moving the real mouse from outside (the last run) did not
+help either; whether such moves reach DirectInput on the runner is not
+known. The way left is a script line that selects a row of a `UiFastTable`
+as the press itself does (`SelectRow`, then the parent's message 0x300d);
+`row` does that for a `ListBox` only.
 
-For a later attempt: the `cursor` line of a script moves the pointer but not
-the ray the interface's tables find their row with, which only a mouse move
-sets (`win3d.cpp`, event 5). The last run moved the real mouse for that; it
-is untested, since the table had no row.
-
-**What a comparison could judge**, should a session run one day: two
+**What a comparison could judge**, once a session runs: two
 processes on a real network never repeat, so whole logs cannot be equal.
 Tree dumps at rest and the client's calls can be compared without their
-times, ids and positions in flight. Gate G6.2 therefore has no C++
-comparison: its scripts assert the outcomes
+times, ids and positions in flight. Until then Gate G6.2 is planned without a
+C++ comparison: its scripts assert the outcomes
 ([migration-plan.md](migration-plan.md)).
 
 ### Owner check (decision O53 (5))
