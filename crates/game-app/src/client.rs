@@ -5495,7 +5495,7 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
     let (paused, cursor_drawn, player_ship) =
         cx.interface.ui().map_or((false, false, false), |ui| {
             (
-                ui.services.skip_local_server_tick(),
+                ui.services.server_tick_paused(),
                 ui.cursor_drawn,
                 ui.services.player_ship(),
             )
@@ -7162,6 +7162,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // under the same id among them) are the only ones (PT59).
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
+        }
+        if let Some(session) = cx.core.session.as_deref_mut() {
+            session.world().keep_client_lights(None);
         }
         if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
             crate::star_system::leave_own_system(session.world(), system);

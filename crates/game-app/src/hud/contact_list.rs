@@ -1123,13 +1123,14 @@ pub fn drawn_ids(ui: &Ui, window: NodeId) -> Option<Vec<u32>> {
 }
 
 /// `HudIsMousePickBlocked` (`hud_target.cpp:413-438`): blocked while a
-/// NeuroNet screen is up, without the cursor, while the local server's
-/// tick is paused and while the location is in transition; not blocked when
+/// NeuroNet screen is up, without the cursor, while the server's tick is
+/// held (`IsClientServerTickPaused`, on a remote server too, whose tick
+/// goes on) and while the location is in transition; not blocked when
 /// docked; otherwise blocked without the player's ship.
 pub fn mouse_pick_blocked(ui: &mut Ui) -> bool {
     if ui.services.nn_screen_up()
         || !ui.cursor_drawn
-        || ui.services.skip_local_server_tick()
+        || ui.services.server_tick_paused()
         || ui.services.location_in_transition()
     {
         return true;
@@ -1378,7 +1379,7 @@ mod tests {
             fn nn_screen_up(&mut self) -> bool {
                 self.0.screen
             }
-            fn skip_local_server_tick(&mut self) -> bool {
+            fn server_tick_paused(&mut self) -> bool {
                 self.0.paused
             }
             fn location_in_transition(&mut self) -> bool {

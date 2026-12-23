@@ -164,7 +164,20 @@ fn the_afterburner_is_heard_while_it_pushes() {
     let v = world.velocity(fighter).to_words();
     assert!(v[2] < 0.0);
     assert!(calls.contains(&format!("velocity 0 {v:?}")), "{calls:?}");
+    // Its cone opens straight behind the ship, wherever the ship turns.
+    assert!(
+        calls.contains(&"direction 0 [0.0, 0.0, 1.0]".to_string()),
+        "{calls:?}"
+    );
+    world.add_to_angular_velocity_os(fighter, Vector::new(0.0, 6.0, 0.0));
     let (calls, playing) = frame(&mut world, &objects, false);
+    let behind = world.get(fighter).unwrap().engine.orientation.m;
+    let behind = [behind[0][2], behind[1][2], behind[2][2]];
+    assert!(behind[0] > 0.1, "{behind:?}");
+    assert!(
+        calls.contains(&format!("direction 0 {behind:?}")),
+        "{calls:?}"
+    );
     assert!(starts(&calls).is_empty(), "it plays on");
     assert_eq!(playing, [true, false]);
 

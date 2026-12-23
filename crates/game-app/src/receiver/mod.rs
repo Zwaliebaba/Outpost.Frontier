@@ -396,10 +396,6 @@ pub struct PlayerState {
     /// `SetFadeImmediate(level)`'s level, for the client to apply to its
     /// fade (`FadeToBlack::set_immediate`) when the delivery returns.
     pub fade_immediate: Option<f32>,
-    /// The base's gameflow messages (characters, script behaviours,
-    /// ambient scripts, mission computers, the mission vendor, news), in
-    /// order, for the bases (P5.9) to take.
-    pub gameflow: Vec<ServerMessage>,
     /// The story star's messages and mission-log loads, in order, for the
     /// client's data model (`StoryStarOnMissionMessage`,
     /// `StoryStarLoadHistory`).
@@ -914,7 +910,7 @@ impl ClientReceiver {
         }
         // `EquippedObjRebuildEquipFx` (slot 92 of both kinds): its active
         // lights' blink init.
-        if let (Some(world), Some(h)) = (world.as_deref(), handle) {
+        if let (Some(world), Some(h)) = (world, handle) {
             let _ = self.objects.activate_lights(world, h, key);
         }
     }
@@ -2200,7 +2196,7 @@ impl ClientReceiver {
     }
 
     /// The gameflow slots 29 to 45: each logged with the C++ proxy's
-    /// arguments and kept for the bases (P5.9) in delivery order.
+    /// arguments and handed to the base's location.
     fn gameflow(&mut self, c: u32, m: ServerMessage) {
         use ServerMessage as M;
         match &m {
@@ -2302,7 +2298,6 @@ impl ClientReceiver {
             _ => {}
         }
         self.location_forward(&m);
-        self.player.gameflow.push(m);
     }
 
     /// `IClientImpl::SendServerSetMusic` (slot 122): the system's music
@@ -4026,7 +4021,6 @@ mod tests {
             r.deliver(None, 1, ToClient::Server(m));
         }
         assert_eq!(r.player.start_room, Some((2_882_678_595, 2_695_128_518)));
-        assert_eq!(r.player.gameflow.len(), 2);
         // single_player.txt's lines at frames 2175 to 2178 (seq renumbered).
         assert_eq!(
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
@@ -4568,6 +4562,7 @@ mod tests {
         use_item(&mut r, 12, 0x13, 1);
         use_item(&mut r, 11, 0x15, 1);
         assert_eq!(r.player.equipment, [item(0x13, 3), item(0x14, 1)]);
+        assert_eq!(r.player.equip_generation, 0);
         // Part of a stack: the rest counts as undamaged.
         use_item(&mut r, 11, 0x13, 2);
         let mut rest = item(0x13, 1);
@@ -4577,6 +4572,7 @@ mod tests {
         use_item(&mut r, 11, 0x14, 1);
         assert_eq!(r.player.equipment.len(), 1);
         assert_eq!(r.player.equipment[0].id, 0x13);
+        assert_eq!(r.player.equip_generation, 2, "one for each removal");
         assert!(r.unported_effects.is_empty());
         // The same outside single player, where the object's cargo goes
         // too (`remote_objects`).

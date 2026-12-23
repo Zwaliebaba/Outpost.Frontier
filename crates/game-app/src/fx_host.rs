@@ -138,6 +138,9 @@ impl<P, S: SoundSources> SoundSources for Hosts<P, S> {
     fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
         self.sounds.set_cone(source, inner, outer, outside);
     }
+    fn set_cone_direction(&mut self, source: SourceKey, direction: [f32; 3]) {
+        self.sounds.set_cone_direction(source, direction);
+    }
 }
 
 impl<P, S: SoundArchetypes> SoundArchetypes for Hosts<P, S> {
@@ -234,6 +237,9 @@ impl<B: Backend + 'static> SoundSources for EngineHosts<'_, B> {
     }
     fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
         self.layer(|l| l.set_cone(source, inner, outer, outside));
+    }
+    fn set_cone_direction(&mut self, source: SourceKey, direction: [f32; 3]) {
+        self.layer(|l| l.set_cone_direction(source, direction));
     }
 }
 
@@ -351,6 +357,9 @@ impl SoundSources for RecordingSounds {
     fn set_cone(&mut self, s: SourceKey, inner: f32, outer: f32, outside: f32) {
         self.calls
             .push(format!("cone {} {inner} {outer} {outside}", s.0));
+    }
+    fn set_cone_direction(&mut self, s: SourceKey, direction: [f32; 3]) {
+        self.calls.push(format!("direction {} {direction:?}", s.0));
     }
 }
 

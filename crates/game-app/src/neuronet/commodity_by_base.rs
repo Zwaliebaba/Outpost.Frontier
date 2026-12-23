@@ -627,7 +627,7 @@ impl NnCommodityByBase {
                 return true;
             }
         }
-        ui.services.skip_local_server_tick() || ui.services.letterbox_visible() || !ui.cursor_drawn
+        ui.services.server_tick_paused() || ui.services.letterbox_visible() || !ui.cursor_drawn
     }
 
     /// `Update`'s colours: each visible column title idle, the sorted
@@ -868,7 +868,7 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32, pick_blocked: bool) -> bool {
 /// blocks; in space, no player ship. (A NeuroNet screen and a location
 /// transition: D1240.)
 pub fn mouse_pick_blocked(ui: &mut Ui, id: NodeId) -> bool {
-    if !ui.cursor_drawn || ui.services.skip_local_server_tick() {
+    if !ui.cursor_drawn || ui.services.server_tick_paused() {
         return true;
     }
     let docked = ui

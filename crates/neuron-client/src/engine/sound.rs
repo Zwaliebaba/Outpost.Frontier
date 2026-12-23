@@ -359,6 +359,15 @@ impl crate::audio::client::Attachments for SceneAttachments<'_> {
             [l.x, l.y, l.z]
         })
     }
+    fn direction_to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3] {
+        self.transform(instance).map_or(local, |t| {
+            neuron_core::math::transform_matrix(
+                &t.rotation,
+                neuron_core::math::Vector::from_words(local),
+            )
+            .to_words()
+        })
+    }
     fn velocity(&self, _: i32) -> [f32; 3] {
         [0.0; 3]
     }
