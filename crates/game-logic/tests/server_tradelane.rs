@@ -781,9 +781,24 @@ fn an_npc_rides_the_he01_lane_from_ring_16_to_ring_20() {
     );
 }
 
-/// Content's NPC fighter at `at`, told to dock with ring 16: the ship's
-/// Content side and its object.
+/// [`content_ship`], told to dock with ring 16.
 fn content_npc(
+    cx: &mut Cx<'_>,
+    controller: u32,
+    at: Vector,
+) -> (game_logic::events::NpcShipKey, ObjHandle) {
+    let (key, h) = content_ship(cx, controller, at);
+    let op = DirectiveOp::Dock(DockOp {
+        dock_object: id(cx, ring(cx, 16)),
+        ..DockOp::default()
+    });
+    cx.world.submit_directive(h, &DirectiveOp::Cancel);
+    cx.world.submit_directive(h, &op);
+    (key, h)
+}
+
+/// Content's NPC fighter at `at`: the ship's Content side and its object.
+fn content_ship(
     cx: &mut Cx<'_>,
     controller: u32,
     at: Vector,
@@ -806,12 +821,6 @@ fn content_npc(
         .state_graphs
         .find(b"FIGHTER", GraphType::Leader);
     assert_eq!(cx.world.submit_state(h, graph, None), 0);
-    let op = DirectiveOp::Dock(DockOp {
-        dock_object: id(cx, ring(cx, 16)),
-        ..DockOp::default()
-    });
-    cx.world.submit_directive(h, &DirectiveOp::Cancel);
-    cx.world.submit_directive(h, &op);
     (key, h)
 }
 
@@ -909,6 +918,50 @@ fn a_ship_gone_inside_the_lane_leaves_its_list() {
         assert!(space_obj::destroy(&mut cx, ship, kind).is_ok());
         assert_eq!(lane_ships(&cx), (vec![], vec![], 0.0, -1.0), "kind {kind}");
     }
+}
+
+/// `FleeBehavior::Perform` with a destination of type 2 (PT178): a trader
+/// whose guide sends it to a lane docks with the ring and gets away
+/// through the lane.
+#[test]
+fn a_damaged_ship_flees_through_the_lane_its_guide_names() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a flee through a lane", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_records(&mut cx);
+    let (key, h) = content_ship(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    let ship = id(&cx, h);
+    let first = id(&cx, ring(&cx, 16));
+    npc_ships::set_flee_object(&mut cx, key, first, 300.0, true);
+    let mut p = ai::SetPersonalityParams {
+        state_graph: cx
+            .world
+            .data()
+            .state_graphs
+            .find(b"FIGHTER", GraphType::Leader),
+        content_callback: ai::CallbackArg::Set(npc_ships::get(&cx, key).unwrap().callback),
+        set_personality: true,
+        ..ai::SetPersonalityParams::default()
+    };
+    p.personality.job.flee_when_hull_damaged_percent = 0.75;
+    let op = ai::BaseOp::new(ai::Op::SetPersonalityParams(Box::new(p)));
+    assert_eq!(ai::submit_state(&mut cx, ship, &op), ai::OpRType::SUCCESS);
+    for _ in 0..30 {
+        frame(&mut cx);
+    }
+    let behavior = |cx: &Cx<'_>| cx.world.behavior_manager(h).unwrap().state.behavior;
+    assert_ne!(behavior(&cx), ids::FLEE);
+    let object = cx.world.get_mut(h).unwrap();
+    object.simple.hit_pts = object.simple.max_hit_pts * 0.1;
+    let frames = until_in_the_lane(&mut cx, h);
+    assert!(frames > 30, "{frames}");
+    assert_eq!(behavior(&cx), ids::FLEE);
+    assert_eq!(lane_ships(&cx).0, [ship]);
 }
 
 #[test]
