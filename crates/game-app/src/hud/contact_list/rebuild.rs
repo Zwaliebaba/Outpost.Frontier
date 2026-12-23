@@ -453,8 +453,7 @@ fn solar_entry(
 
 /// `RebuildContacts`: `None` while the local server's tick is skipped (the
 /// list keeps its rows). `filter` is `FilterMode`, `panel_mode` the
-/// target panel's `GetMode(false)`. The client's watch list is not kept
-/// yet (D2003): none is listed.
+/// target panel's `GetMode(false)`.
 #[must_use]
 pub fn rebuild(src: &dyn ContactSource, filter: i32, panel_mode: i32) -> Option<Vec<ContactEntry>> {
     if src.paused() {

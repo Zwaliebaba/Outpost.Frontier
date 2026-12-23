@@ -15,6 +15,7 @@ use neuron_core::math::{Vector, inverse_transform};
 
 use super::draw::{Bars, r, target_marker_colour};
 use super::targeting::{Projection, project_contact_writes};
+use crate::hud::known::is_watched_type;
 use crate::hud::reputation::hud_reputation_colour;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
@@ -42,7 +43,7 @@ pub struct ObjectLook {
     pub simple: bool,
     /// A player's ship (`CShip::bIsPlayer`).
     pub player_ship: bool,
-    /// The client object's watch flag (the client keeps no watch list).
+    /// The client object's +0xa8 byte (`bWatchListed`).
     pub watch_listed: bool,
     /// `GetAttitudeClass(player, object) == -1`.
     pub hostile: bool,
@@ -236,7 +237,8 @@ impl LookReader<'_> {
             affiliated,
             simple,
             player_ship,
-            watch_listed: false,
+            watch_listed: type_bits.is_some_and(is_watched_type)
+                && self.objects.watch_listed.contains(&id),
             hostile,
             reputation,
             attitude: attitude.unwrap_or(0.0),

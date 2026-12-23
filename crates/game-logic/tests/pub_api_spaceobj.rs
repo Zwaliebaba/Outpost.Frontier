@@ -466,7 +466,7 @@ fn spaceobj_getters_over_he01() {
     let EquipKind::Scanner(s) = &scanner.kind else {
         panic!("a scanner");
     };
-    let clear = 1.0 - f64::from(cx.world.get(npc).unwrap().simple.scanner_interference);
+    let clear = 1.0 - f64::from(cx.world.get(npc).unwrap().simple.scanner_interference());
     assert_eq!(
         so::scanner_range(&cx, npc_id),
         Ok((

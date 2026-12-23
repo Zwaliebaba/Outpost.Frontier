@@ -893,7 +893,7 @@ pub fn tick_zone_damage(cx: &mut Cx<'_>, h: ObjHandle, dt: f32) {
             .map(|z| z.damage),
         _ => None,
     };
-    let immersion = o.simple.scanner_interference;
+    let immersion = o.simple.zone_immersion;
     let total = o.total_max_hit_pts();
     let Some(s) = ship_state(cx, h) else {
         return;
