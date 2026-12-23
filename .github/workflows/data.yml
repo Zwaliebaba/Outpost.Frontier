@@ -369,6 +369,8 @@ jobs:
           # repository's 10 GB and evicted main's, which every branch restores from. A merge
           # group's temporary branch saves none either (O58).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Compare the port with the oracle
         shell: pwsh
         run: |
@@ -995,6 +997,8 @@ jobs:
           # repository's 10 GB and evicted main's, which every branch restores from. A merge
           # group's temporary branch saves none either (O58).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Replay the recorded PSIs through the port
         # Decision O20, replay layer: every psi.jsonl the scenarios wrote is replayed one PSI
         # at a time through neuron-core::physics (crates/neuron-core/tests/sim_replay.rs).
@@ -1022,7 +1026,8 @@ jobs:
           $env:OUTPOST_ORACLE_DIR = "$env:RUNNER_TEMP\outpost-sim"
           $failed = 0
           foreach ($test in 'controller_replay', 'damage_replay', 'scenario_replay', 'behavior_replay', 'field_replay') {
-            cargo test --locked --release -p game-sim --test $test -- --nocapture
+            # The seed ensemble has a step of its own below.
+            cargo test --locked --release -p game-sim --test $test -- --nocapture --skip g2_seed_ensemble
             if ($LASTEXITCODE -ne 0) { $failed = 1 }
           }
           Copy-Item "$env:OUTPOST_ORACLE_DIR\rust-*-replay.txt" "$env:RUNNER_TEMP\outpost-sim-summaries\" -ErrorAction SilentlyContinue
@@ -1056,6 +1061,20 @@ jobs:
           $code = $LASTEXITCODE
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\outpost-sim-summaries" | Out-Null
           Copy-Item "$env:OUTPOST_ORACLE_DIR\rust-content-startup.txt" "$env:RUNNER_TEMP\outpost-sim-summaries\" -ErrorAction SilentlyContinue
+          exit $code
+      - name: Compare the load-time draws
+        # Work package P3.6: each scenario's system loaded through game-logic from the run's seed,
+        # its rand() draws against the first run's load_rand.jsonl: how many, and in which step of
+        # the load each (crates/game-logic/tests/content_population.rs). Summary
+        # rust-load-draws.txt.
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:OUTPOST_ORACLE_DIR = "$env:RUNNER_TEMP\outpost-sim"
+          cargo test --locked --release -p game-logic --test content_population -- the_load_draws_equal_the_oracle --nocapture
+          $code = $LASTEXITCODE
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\outpost-sim-summaries" | Out-Null
+          Copy-Item "$env:OUTPOST_ORACLE_DIR\rust-load-draws.txt" "$env:RUNNER_TEMP\outpost-sim-summaries\" -ErrorAction SilentlyContinue
           exit $code
       - name: Compare the system loads
         # Work package P3.3 (decision record 0007 point 11): the port loads every system through

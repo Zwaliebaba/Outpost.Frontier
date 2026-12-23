@@ -12,7 +12,8 @@
 // creates the space object and submits its state with the personality and the ship as both its
 // directive and its content callback, and CreateNpcShip announces the ship (NpcShipCreated). With
 // bFlee the ship gets a flee position (FContentNpcShip::SetFleePosition), which it answers
-// request_flee_destination with.
+// request_flee_destination with. ClassId, unless 0, is the ship's one class (ClassIds), which
+// SpaceSupport asks when it looks for a berth or a moor for the ship.
 
 #include "ContentInternal.h"      // GSpaceSupportControllerId
 #include "ContentPlayerState.h"   // FContentPlayerStateBase
@@ -37,7 +38,7 @@ extern "C" __declspec(dllexport) unsigned int __cdecl OracleSimCreateNpcShip(
     unsigned int SystemId, unsigned int ShipArchId, unsigned int LoadoutId, Vector const* Position,
     Matrix const* Orientation, int HitPoints, int StateGraphId,
     pub::AI::Personality const* Personality, int Vibe, bool bFlee, Vector const* FleePosition,
-    float FleeDistance)
+    float FleeDistance, unsigned int ClassId)
 {
     FSystemInfo* System = FindSystemInfo(&SystemId);
     if (System == nullptr)
@@ -54,6 +55,8 @@ extern "C" __declspec(dllexport) unsigned int __cdecl OracleSimCreateNpcShip(
     Params.StateGraph = StateGraphId;
     Params.Personality = *Personality;
     Params.ControllerId = GSpaceSupportControllerId;
+    if (ClassId != 0)
+        Params.ClassIds.push_back(ClassId);
 
     FContentNpcShip* Ship = nullptr;
     System->CreateNpcShip(&Params, 0, &Ship);
