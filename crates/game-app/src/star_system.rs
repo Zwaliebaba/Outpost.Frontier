@@ -350,6 +350,12 @@ pub fn enter_system(
     fields: &mut EntryFields,
     system: u32,
 ) -> Option<StarSystemFile> {
+    // A remote client's world has left the system ([`leave_own_system`]);
+    // still loaded, it would have its solars twice (PT130).
+    debug_assert!(
+        world.config().single_player || !world.system_loaded(system),
+        "system {system:#x} entered twice"
+    );
     world.load_system(system);
     objects.physics_active = true;
     objects.free_spatial();
