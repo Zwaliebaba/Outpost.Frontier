@@ -607,10 +607,26 @@ pub struct CliArchDb {
     /// The ships' `FCliShip` `pilot_mesh` (+0x64), the `[Simple]` archetype
     /// by the ship archetype's nickname id, for those that name one.
     pub ship_pilots: BTreeMap<u32, u32>,
+    /// The solars' `FCliSolar` `open_sound` and `close_sound` (+0x54,
+    /// +0x58), by the solar's nickname id.
+    pub solar_doors: BTreeMap<u32, DoorSounds>,
+    /// The ships' `FCliShip` `bay_doors_open_snd` and
+    /// `bay_doors_close_snd` (+0x58, +0x5c), by the ship archetype's
+    /// nickname id.
+    pub ship_bay_doors: BTreeMap<u32, DoorSounds>,
     /// The dynamic asteroids' `FCliDynamicAsteroid::ParticleEffect`
     /// (`particle_effect`), by the archetype's nickname id, for those that
     /// name one (`bHasParticleEffect`).
     pub dynamic_asteroid_effects: BTreeMap<u32, u32>,
+}
+
+/// A solar's or a ship's door sounds, by id (0 for none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DoorSounds {
+    /// As the doors start to open.
+    pub open: u32,
+    /// As they start to close.
+    pub close: u32,
 }
 
 /// `FCliSolar`'s default `shape_name`.
@@ -643,6 +659,7 @@ impl CliArchDb {
 
     /// A solar file's `[Solar]` companions (`FCliSolar::ReadUnknown`): the
     /// `shape_name` (cut to 31 bytes; a key without a value empties it),
+    /// the door sounds,
     /// `inherit` taking the donor's (`FCliSolar::Inherit`); a nickname an
     /// earlier section took keeps its first name (`Redefine` leaves it).
     pub fn read_solars(&mut self, reader: &mut IniReader) {
@@ -652,6 +669,7 @@ impl CliArchDb {
             }
             let mut nickname = 0;
             let mut shape = DEFAULT_SOLAR_SHAPE.to_vec();
+            let mut doors = DoorSounds::default();
             while reader.read_value() {
                 if reader.is_value(b"nickname") {
                     nickname = create_id(&reader.value_string());
@@ -659,7 +677,12 @@ impl CliArchDb {
                     let donor = create_id(&reader.value_string());
                     if let Some(d) = self.solar_shapes.get(&donor) {
                         shape.clone_from(d);
+                        doors = self.solar_doors(donor);
                     }
+                } else if reader.is_value(b"open_sound") {
+                    doors.open = create_id(&reader.value_string());
+                } else if reader.is_value(b"close_sound") {
+                    doors.close = create_id(&reader.value_string());
                 } else if reader.is_value(b"shape_name") {
                     let mut name = reader.value_string();
                     if let Some(end) = name.iter().position(|&b| b == 0) {
@@ -671,13 +694,15 @@ impl CliArchDb {
             }
             if nickname != 0 {
                 self.solar_shapes.entry(nickname).or_insert(shape);
+                self.solar_doors.entry(nickname).or_insert(doors);
             }
         }
     }
 
     /// A ship file's `[Ship]` companions' `pilot_mesh` (`FCliShip::ReadUnknown`,
-    /// +0x64): set where a section names one, `inherit` taking the donor's;
-    /// a nickname an earlier section took keeps its first.
+    /// +0x64) and bay door sounds: set where a section names one, `inherit`
+    /// taking the donor's; a nickname an earlier section took keeps its
+    /// first.
     pub fn read_ship_pilots(&mut self, reader: &mut IniReader) {
         while reader.read_header() {
             if !reader.is_header(b"Ship") {
@@ -685,15 +710,24 @@ impl CliArchDb {
             }
             let mut nickname = 0;
             let mut pilot = None;
+            let mut doors = DoorSounds::default();
             while reader.read_value() {
                 if reader.is_value(b"nickname") {
                     nickname = create_id(&reader.value_string());
                 } else if reader.is_value(b"inherit") {
                     let donor = create_id(&reader.value_string());
                     pilot = self.ship_pilots.get(&donor).copied();
+                    doors = self.ship_bay_doors(donor);
+                } else if reader.is_value(b"bay_doors_open_snd") {
+                    doors.open = create_id(&reader.value_string());
+                } else if reader.is_value(b"bay_doors_close_snd") {
+                    doors.close = create_id(&reader.value_string());
                 } else if reader.is_value(b"pilot_mesh") {
                     pilot = Some(create_id(&reader.value_string()));
                 }
+            }
+            if nickname != 0 {
+                self.ship_bay_doors.entry(nickname).or_insert(doors);
             }
             if nickname != 0
                 && let Some(pilot) = pilot
@@ -738,6 +772,21 @@ impl CliArchDb {
     #[must_use]
     pub fn ship_pilot(&self, nickname: u32) -> Option<u32> {
         self.ship_pilots.get(&nickname).copied()
+    }
+
+    /// `CliSolarDoorSound`: a solar's door sounds.
+    #[must_use]
+    pub fn solar_doors(&self, nickname: u32) -> DoorSounds {
+        self.solar_doors.get(&nickname).copied().unwrap_or_default()
+    }
+
+    /// `CliShipBayDoorSound`: a ship archetype's bay door sounds.
+    #[must_use]
+    pub fn ship_bay_doors(&self, nickname: u32) -> DoorSounds {
+        self.ship_bay_doors
+            .get(&nickname)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// `CliDynamicAsteroidParticleEffect`: a dynamic asteroid's

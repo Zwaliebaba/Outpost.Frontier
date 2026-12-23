@@ -154,6 +154,152 @@ fn side_and_mid(
     (rescale(side, wanted), mid)
 }
 
+/// One segment of a textured fuzzy line or arc (`FuzzyEmitQuad`): the quad
+/// `mid` plus and minus `along` and `side`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FuzzyQuad {
+    /// The segment's midpoint.
+    pub mid: [f32; 3],
+    /// Half the segment, stretched.
+    pub along: [f32; 3],
+    /// The side towards the camera.
+    pub side: [f32; 3],
+}
+
+/// The arc's numbers after its two radius tests.
+struct Arc {
+    /// `start - control`.
+    from_centre: [f32; 3],
+    /// `end - control` rescaled to the start's radius.
+    to_end: [f32; 3],
+    /// The segments.
+    count: i32,
+    /// The angle of one.
+    step: f32,
+    /// The turn's axis, not normalised.
+    axis: [f32; 3],
+}
+
+impl Arc {
+    /// `from_centre` turned by the quaternion `(w, axis * factor)`.
+    fn turn(&self, w: f32, factor: f32) -> [f32; 3] {
+        let v = scale(self.axis, factor);
+        let m = quaternion_to_matrix(&Quaternion::new(w, v[0], v[1], v[2]));
+        let [x, y, z] = self.from_centre;
+        let t = transform_matrix(&m, Vector::new(x, y, z));
+        [t.x, t.y, t.z]
+    }
+}
+
+/// The straight line's numbers.
+struct Straight {
+    /// The segments.
+    count: i32,
+    /// One segment along the line.
+    unit: [f32; 3],
+}
+
+impl FuzzyLine {
+    fn straight(&self) -> Straight {
+        let dir = sub(self.end, self.start);
+        let length_ext = inline_length(dir);
+        let length = r(length_ext);
+        let count = trunc_to_i32((length_ext / e(self.width)).floor() + 1.0);
+        let step = r(e(length) / f64::from(count));
+        let unit = rescale(dir, step);
+        Straight { count, unit }
+    }
+
+    /// `None` when either radius is under 0.001.
+    fn arc(&self) -> Option<Arc> {
+        let from_centre = sub(self.start, self.control);
+        let to_end = sub(self.end, self.control);
+        let radius_ext = inline_length(from_centre);
+        let radius = r(radius_ext);
+        if radius_ext < 0.001 || inline_length(to_end) < 0.001 {
+            return None;
+        }
+        let to_end = rescale(to_end, radius);
+        let radius_sq = radius * radius;
+        let cosine_ext = (e(to_end[2]) * e(from_centre[2])
+            + e(to_end[1]) * e(from_centre[1])
+            + e(to_end[0]) * e(from_centre[0]))
+            / e(radius_sq);
+        let mut cosine = r(cosine_ext);
+        if cosine_ext < -1.0 {
+            cosine = -1.0;
+        } else if cosine > 1.0 {
+            cosine = 1.0;
+        }
+        let angle = r(e(cosine).acos());
+        let width = e(self.width);
+        // NaN stays NaN, as the reference's ordered compares leave it.
+        let chord = r(1.0 - width * width / (e(radius_sq) + e(radius_sq))).clamp(-1.0, 1.0);
+        let count = trunc_to_i32((e(angle) / e(chord).acos()).floor() + 1.0);
+        let step = r(e(angle) / f64::from(count));
+        let axis = cross(from_centre, to_end);
+        Some(Arc {
+            from_centre,
+            to_end,
+            count,
+            step,
+            axis,
+        })
+    }
+
+    /// The quads of the textured line or arc, with its draws from `rand`:
+    /// what [`Win3dLayer::draw_fuzzy_line`] draws, for a caller that draws
+    /// them later ([`Win3dLayer::draw_fuzzy_quads`]).
+    #[must_use]
+    pub fn quads(&self, rand: &mut CrtRand) -> Vec<FuzzyQuad> {
+        let radius = self.jitter_scale * self.width;
+        let mut quads = Vec::new();
+        let mut cur = self.start;
+        if self.curved {
+            let Some(arc) = self.arc() else {
+                return quads;
+            };
+            for index in 1..=arc.count {
+                let next = if index == arc.count {
+                    add(self.control, arc.to_end)
+                } else {
+                    let half_ext = f64::from(index) * e(arc.step) * 0.5;
+                    let half = r(half_ext);
+                    let sine = r(half_ext.sin());
+                    let rotated = arc.turn(r(e(half).cos()), r(e(sine) / vec_length(arc.axis)));
+                    jitter(add(self.control, rotated), radius, rand)
+                };
+                let (side, mid) = side_and_mid(cur, next, self.eye, None, true);
+                quads.push(FuzzyQuad {
+                    mid,
+                    along: scale(sub(cur, mid), ARC_QUAD_SCALE),
+                    side: scale(side, ARC_QUAD_SCALE),
+                });
+                cur = next;
+            }
+            return quads;
+        }
+        let Straight { count, unit } = self.straight();
+        for index in 1..=count {
+            let next = if index == count {
+                self.end
+            } else {
+                #[allow(clippy::cast_precision_loss)]
+                let offset = scale(unit, index as f32);
+                jitter(add(self.start, offset), radius, rand)
+            };
+            let (side, mid) = side_and_mid(cur, next, self.eye, Some(0.5), false);
+            quads.push(FuzzyQuad {
+                mid,
+                along: scale(sub(cur, mid), LINE_QUAD_SCALE),
+                side: scale(scale(side, LINE_QUAD_SCALE), self.side_scale),
+            });
+            cur = next;
+        }
+        quads
+    }
+}
+
 impl Win3dLayer {
     /// `Win3DDrawFuzzyLine` (the arc's record goes to
     /// [`Win3dLayer::draw_fuzzy_arc`]). `frame_handle` is
@@ -169,59 +315,37 @@ impl Win3dLayer {
             self.draw_fuzzy_arc(pipe, line, rand, frame_handle);
             return;
         }
-        let dir = sub(line.end, line.start);
-        let length_ext = inline_length(dir);
-        let length = r(length_ext);
-        let count = trunc_to_i32((length_ext / e(line.width)).floor() + 1.0);
-        let step = r(e(length) / f64::from(count));
-        let unit = rescale(dir, step);
         self.color3f(line.color[0], line.color[1], line.color[2]);
-        let radius = line.jitter_scale * line.width;
-        let Some(texture) = line.texture else {
-            self.disable(pipe, capability::TEXTURE_2D);
-            self.disable(pipe, capability::BLEND);
-            self.begin(primitive::LINE_STRIP);
-            self.vertex(line.start[0], line.start[1], line.start[2]);
-            for index in 1..count {
-                let s = f64::from(index);
-                let step_y = r(e(unit[1]) * s);
-                let step_z = r(e(unit[2]) * s);
-                let on_line = [
-                    r(e(unit[0]) * s + e(line.start[0])),
-                    step_y + line.start[1],
-                    step_z + line.start[2],
-                ];
-                let p = jitter(on_line, radius, rand);
-                self.vertex(p[0], p[1], p[2]);
-            }
-            self.vertex(line.end[0], line.end[1], line.end[2]);
-            self.end(pipe);
+        if let Some(texture) = line.texture {
+            let handle = frame_handle(texture);
+            self.draw_fuzzy_quads(pipe, handle, &line.quads(rand));
             return;
-        };
-        let handle = frame_handle(texture);
-        self.enable(pipe, capability::BLEND);
-        self.set_blend_func(pipe, BLEND_ONE, BLEND_ONE);
-        let mut cur = line.start;
-        for index in 1..=count {
-            let next = if index == count {
-                line.end
-            } else {
-                #[allow(clippy::cast_precision_loss)]
-                let offset = scale(unit, index as f32);
-                jitter(add(line.start, offset), radius, rand)
-            };
-            let (side, mid) = side_and_mid(cur, next, line.eye, Some(0.5), false);
-            let along = scale(sub(cur, mid), LINE_QUAD_SCALE);
-            let side_quad = scale(scale(side, LINE_QUAD_SCALE), line.side_scale);
-            emit_quad(self, pipe, handle, mid, along, side_quad);
-            cur = next;
         }
+        let Straight { count, unit } = line.straight();
+        let radius = line.jitter_scale * line.width;
+        self.disable(pipe, capability::TEXTURE_2D);
+        self.disable(pipe, capability::BLEND);
+        self.begin(primitive::LINE_STRIP);
+        self.vertex(line.start[0], line.start[1], line.start[2]);
+        for index in 1..count {
+            let s = f64::from(index);
+            let step_y = r(e(unit[1]) * s);
+            let step_z = r(e(unit[2]) * s);
+            let on_line = [
+                r(e(unit[0]) * s + e(line.start[0])),
+                step_y + line.start[1],
+                step_z + line.start[2],
+            ];
+            let p = jitter(on_line, radius, rand);
+            self.vertex(p[0], p[1], p[2]);
+        }
+        self.vertex(line.end[0], line.end[1], line.end[2]);
+        self.end(pipe);
     }
 
     /// `Win3DDrawFuzzyArc`: the arc about `control` from `start` through
     /// the angle to `end`, stepped by quaternion turns of `start -
     /// control`; nothing when either radius is under 0.001.
-    #[allow(clippy::too_many_lines)]
     pub fn draw_fuzzy_arc(
         &mut self,
         pipe: &mut dyn Win3dPipeline,
@@ -229,80 +353,46 @@ impl Win3dLayer {
         rand: &mut CrtRand,
         frame_handle: &mut dyn FnMut(u32) -> u32,
     ) {
-        let from_centre = sub(line.start, line.control);
-        let to_end = sub(line.end, line.control);
-        let radius_ext = inline_length(from_centre);
-        let radius = r(radius_ext);
-        if radius_ext < 0.001 || inline_length(to_end) < 0.001 {
-            return;
-        }
-        let jitter_radius = line.jitter_scale * line.width;
-        let to_end = rescale(to_end, radius);
-        let radius_sq = radius * radius;
-        let cosine_ext = (e(to_end[2]) * e(from_centre[2])
-            + e(to_end[1]) * e(from_centre[1])
-            + e(to_end[0]) * e(from_centre[0]))
-            / e(radius_sq);
-        let mut cosine = r(cosine_ext);
-        if cosine_ext < -1.0 {
-            cosine = -1.0;
-        } else if cosine > 1.0 {
-            cosine = 1.0;
-        }
-        let angle = r(e(cosine).acos());
-        let width = e(line.width);
-        // NaN stays NaN, as the reference's ordered compares leave it.
-        let chord = r(1.0 - width * width / (e(radius_sq) + e(radius_sq))).clamp(-1.0, 1.0);
-        let count = trunc_to_i32((e(angle) / e(chord).acos()).floor() + 1.0);
-        let step = r(e(angle) / f64::from(count));
-        let axis = cross(from_centre, to_end);
-        let source = Vector::new(from_centre[0], from_centre[1], from_centre[2]);
-        let turn = |w: f32, factor: f32| -> [f32; 3] {
-            let v = scale(axis, factor);
-            let m = quaternion_to_matrix(&Quaternion::new(w, v[0], v[1], v[2]));
-            let t = transform_matrix(&m, source);
-            [t.x, t.y, t.z]
-        };
-        let Some(texture) = line.texture else {
-            self.disable(pipe, capability::TEXTURE_2D);
-            self.disable(pipe, capability::BLEND);
-            self.color3f(line.color[0], line.color[1], line.color[2]);
-            self.begin(primitive::LINE_STRIP);
-            self.vertex(line.start[0], line.start[1], line.start[2]);
-            for index in 1..count {
-                let half = f64::from(index) * e(step) * 0.5;
-                let axis_len =
-                    (e(axis[0]) * e(axis[0]) + e(axis[2]) * e(axis[2]) + e(axis[1]) * e(axis[1]))
-                        .sqrt();
-                let rotated = turn(r(half.cos()), r(half.sin() / axis_len));
-                let on_arc = add(rotated, line.control);
-                let p = jitter(on_arc, jitter_radius, rand);
-                self.vertex(p[0], p[1], p[2]);
-            }
-            let last = add(to_end, line.control);
-            self.vertex(last[0], last[1], last[2]);
-            self.end(pipe);
+        let Some(arc) = line.arc() else {
             return;
         };
-        let handle = frame_handle(texture);
+        if let Some(texture) = line.texture {
+            let handle = frame_handle(texture);
+            self.draw_fuzzy_quads(pipe, handle, &line.quads(rand));
+            return;
+        }
+        let axis = arc.axis;
+        self.disable(pipe, capability::TEXTURE_2D);
+        self.disable(pipe, capability::BLEND);
+        self.color3f(line.color[0], line.color[1], line.color[2]);
+        self.begin(primitive::LINE_STRIP);
+        self.vertex(line.start[0], line.start[1], line.start[2]);
+        for index in 1..arc.count {
+            let half = f64::from(index) * e(arc.step) * 0.5;
+            let axis_len =
+                (e(axis[0]) * e(axis[0]) + e(axis[2]) * e(axis[2]) + e(axis[1]) * e(axis[1]))
+                    .sqrt();
+            let rotated = arc.turn(r(half.cos()), r(half.sin() / axis_len));
+            let on_arc = add(rotated, line.control);
+            let p = jitter(on_arc, line.jitter_scale * line.width, rand);
+            self.vertex(p[0], p[1], p[2]);
+        }
+        let last = add(arc.to_end, line.control);
+        self.vertex(last[0], last[1], last[2]);
+        self.end(pipe);
+    }
+
+    /// The textured draw of both: additive blending on, then the quads.
+    pub fn draw_fuzzy_quads(
+        &mut self,
+        pipe: &mut dyn Win3dPipeline,
+        handle: u32,
+        quads: &[FuzzyQuad],
+    ) {
         self.enable(pipe, capability::BLEND);
         self.set_blend_func(pipe, BLEND_ONE, BLEND_ONE);
-        let mut cur = line.start;
-        for index in 1..=count {
-            let next = if index == count {
-                add(line.control, to_end)
-            } else {
-                let half_ext = f64::from(index) * e(step) * 0.5;
-                let half = r(half_ext);
-                let sine = r(half_ext.sin());
-                let rotated = turn(r(e(half).cos()), r(e(sine) / vec_length(axis)));
-                jitter(add(line.control, rotated), jitter_radius, rand)
-            };
-            let (side, mid) = side_and_mid(cur, next, line.eye, None, true);
-            let along = scale(sub(cur, mid), ARC_QUAD_SCALE);
-            let side_quad = scale(side, ARC_QUAD_SCALE);
-            emit_quad(self, pipe, handle, mid, along, side_quad);
-            cur = next;
+        for q in quads {
+            emit_quad(self, pipe, handle, q.mid, q.along, q.side);
         }
     }
 }
