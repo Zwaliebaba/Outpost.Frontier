@@ -498,7 +498,8 @@ impl HitEffects {
     /// `SpawnSurfaceHitEffect`'s slot for the started `effect`: the first
     /// empty or dying one, else the one whose run time left is lowest
     /// below [`SURFACE_REPLACE_CEILING`], else the first; its old effect is
-    /// stopped and released.
+    /// wiped, stopped and released, so an object never shows more than
+    /// [`SURFACE_SLOTS`] of them.
     fn keep_surface(&mut self, key: GameobjKey, effect: Companion, cx: &mut HitCx<'_>) {
         let slots = self.surface.entry(key).or_default();
         let particle = |slot: &Option<Companion>| {
@@ -529,6 +530,12 @@ impl HitEffects {
                 lod: None,
                 fields: None,
             };
+            // `ParticleEffectCleanupParticleFx` first: what it shows is gone
+            // at once and does not run out (PT134).
+            let old_particle = old.particle.and_then(|id| cx.effects.particles.get_mut(id));
+            if let Some(p) = old_particle {
+                p.cleanup_particle_fx(cx.fx);
+            }
             old.arm_stop(cx.effects, &host, cx.fx);
             old.clear(cx.effects, cx.fx);
         }
