@@ -50,6 +50,7 @@ use neuron_client::render::ff::device::Backend;
 use neuron_client::ui::page::PageDesc;
 use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_client::ui::widescreen::Surface;
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
 use neuron_core::time::Clock;
 
 use game_sim::protocol::common::PopUpDialog;
@@ -7361,6 +7362,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // (`space_state.cpp:1089`), which runs with an active camera unless
         // the local server's tick is skipped.
         if had_camera && !skip {
+            let _profile = tick_profile::scope(ClientTickSection::WorldFx);
             interface.tick_material_animations(dt);
         }
         // The sound block (`space_state.cpp:1096-1101`): the active

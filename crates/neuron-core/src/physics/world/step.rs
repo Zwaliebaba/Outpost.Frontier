@@ -11,6 +11,7 @@ use super::{
     PhysicsWorld, PsiClock, RayHit, Vector, cross, dot, e, names_collide, r, revive_core,
     short_name, unit_psi_begin, unit_psi_end,
 };
+use crate::diag::tick_profile::{self, PhysicsTickSection};
 use crate::physics::golem::GolemOutcome;
 use crate::physics::ivp::core::FLAG_FIXED_MASK;
 use crate::physics::ivp::math::IvpMatrix;
@@ -118,9 +119,13 @@ impl PhysicsWorld {
         host: &mut dyn ControllerHost,
         random: &mut IvpRandom,
     ) -> bool {
-        self.seed_fresh_phantom_overlaps();
-        self.clock.begin_dtime(delta_time);
-        self.psi = Some(self.begin_psi());
+        {
+            let _simulate = tick_profile::physics(PhysicsTickSection::Simulate);
+            let _prepare = tick_profile::physics(PhysicsTickSection::PsiPrepare);
+            self.seed_fresh_phantom_overlaps();
+            self.clock.begin_dtime(delta_time);
+            self.psi = Some(self.begin_psi());
+        }
         self.resume_step(host, random)
     }
 
@@ -130,12 +135,17 @@ impl PhysicsWorld {
         let Some(mut psi) = self.psi.take() else {
             return false;
         };
-        if self.run_units(&mut psi, host, random) {
+        let _simulate = tick_profile::physics(PhysicsTickSection::Simulate);
+        let units = tick_profile::physics(PhysicsTickSection::SimUnits);
+        let paused = self.run_units(&mut psi, host, random);
+        units.stop();
+        if paused {
             self.psi = Some(psi);
             return true;
         }
         self.end_psi(psi);
         self.clock.end_dtime();
+        let _contacts = tick_profile::physics(PhysicsTickSection::Contacts);
         self.update_phantoms();
         false
     }
@@ -364,6 +374,7 @@ impl PhysicsWorld {
             all.push(t);
         }
         let commit = clock.commit_event_sim();
+        let committing = tick_profile::physics(PhysicsTickSection::CommitHulls);
         for index in simulated.iter().rev() {
             if let Some(slot) = self.cores.get_mut(*index) {
                 psi::calc_next_psi_matrix(
@@ -375,6 +386,8 @@ impl PhysicsWorld {
                 );
             }
         }
+        committing.stop();
+        let _contacts = tick_profile::physics(PhysicsTickSection::Contacts);
         self.contacts(clock);
     }
 

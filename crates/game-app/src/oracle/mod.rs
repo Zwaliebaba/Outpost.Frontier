@@ -17,6 +17,7 @@ pub mod memory;
 pub mod port_runs;
 pub mod room;
 pub mod script;
+pub mod tick_log;
 pub mod timing;
 pub mod trace;
 pub mod tree;
