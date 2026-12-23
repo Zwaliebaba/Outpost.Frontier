@@ -1428,6 +1428,8 @@ const WALK_LAST_FRAME: u32 = 7000;
 enum WalkStep {
     /// In the base's city scene, the opening over and the camera at rest.
     Arrive,
+    /// The toggle off: the walk's keys and buttons for a second.
+    Off,
     /// The toggle clicked.
     Take,
     /// W held for a second.
@@ -1530,6 +1532,42 @@ fn the_player_walks_the_room() {
                         return false;
                     }
                     classic = Some(camera_of(cx, room));
+                    (step, frames) = (WalkStep::Off, 0);
+                }
+                WalkStep::Off => {
+                    // `BaseWalkHandleKey`, `BaseWalkConsumeMouseEvent` and
+                    // `BaseWalkMouseFrame` take nothing, and the camera,
+                    // the player, the cursor and the interface stay.
+                    assert_eq!(classic, Some(camera_of(cx, room)));
+                    let mut look = WalkLook(Rc::clone(&cx.core.events));
+                    let ui = cx.interface.ui_mut().expect("the interface");
+                    for key in [0x57, 0x53, 0x41, 0x44, 0x10] {
+                        assert!(!walk.borrow_mut().handle_key(0x100, key, ui, false));
+                    }
+                    for buttons in [0, 1, 2, 3] {
+                        let read = MouseRead {
+                            dx: 7,
+                            dy: 3,
+                            start: (500, 300),
+                            buttons,
+                        };
+                        assert_eq!(look.mouse_frame(ui, &read), None);
+                    }
+                    assert!(!walk.borrow_mut().consume_mouse_event(true, ui));
+                    assert!(ui.cursor_drawn && !ui.look_shows_interface);
+                    assert_eq!(look.opacity(ui), 1.0);
+                    assert!(walk.borrow().player.is_none());
+                    let runtime = &cx.core.location_parts.runtimes[&room];
+                    let player = runtime
+                        .character_objects
+                        .iter()
+                        .flatten()
+                        .find(|c| c.borrow().shared)
+                        .expect("the room's player");
+                    assert!(player.borrow().own_script.is_some());
+                    if frames < 30 {
+                        return false;
+                    }
                     toggle(cx);
                     assert!(walk.borrow().enabled);
                     (step, frames) = (WalkStep::Take, 0);

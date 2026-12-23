@@ -289,11 +289,11 @@ impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_
         ))
     }
     #[cfg(windows)]
-    fn post_key(&mut self, vk: u32) -> bool {
-        neuron_client::platform::window::post_key(vk)
+    fn post_key(&mut self, vk: u32, half: crate::oracle::KeyHalf) -> bool {
+        neuron_client::platform::window::post_key(vk, half)
     }
     #[cfg(not(windows))]
-    fn post_key(&mut self, _: u32) -> bool {
+    fn post_key(&mut self, _: u32, _: crate::oracle::KeyHalf) -> bool {
         false
     }
     #[cfg(windows)]

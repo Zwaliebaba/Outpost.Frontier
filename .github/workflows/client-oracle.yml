@@ -245,6 +245,8 @@ jobs:
         #   l1     load_game.txt: the newest save, the first base s2 left (P5.3)
         #   nb1    navbar_rooms.txt: the same save, then the navigation bar's commodity room
         #          button clicked (P5.9, D1710)
+        #   wr1    walk_room.txt: the same save, then walk mode in the first base's city scene
+        #          (P6.3)
         #   r1     base_screens.txt: the same save, then the first base's dealer screens and
         #          repair room opened and dumped (P5.10)
         #   b1     nn_bar.txt: the same save, then the NeuroNet bar's five panels opened through
@@ -396,7 +398,7 @@ jobs:
           # outside the group's set is skipped, and so is a recipe that only one skipped run uses.
           $group = $env:ORACLE_GROUP
           $owned = @{
-            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 k1 c1'
+            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 wr1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 k1 c1'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
             '4' = 'sn1 ast1 dr1 neb4 jg1 mv1 bk1 lb1'
@@ -514,6 +516,7 @@ jobs:
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:RUNNER_TEMP\user-before-o1" $user -Recurse -Force
           $result += RunOracle 'nb1' 'navbar_rooms.txt' 'none'
+          $result += RunOracle 'wr1' 'walk_room.txt' 'none'
           # The newest save (AutoSave.fl, the first base) moved to space in he01: no base, last
           # base (the server falls back to it for a missing base) or location, the system, and a
           # point 2.5 km past Dock_Ring_he01_01 from its planet. The opening scene leaves the
@@ -1450,7 +1453,7 @@ jobs:
             'port-m07' = 72; 'port-m08' = 72; 'port-m09' = 72; 'port-m10' = 72; 'port-m11' = 72
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
-            'port-h1' = 31; 'port-nb1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
+            'port-h1' = 31; 'port-nb1' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
             'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'

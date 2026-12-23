@@ -100,9 +100,10 @@ impl<T> At<T> for windows::core::Result<T> {
 /// and the key's scan code (`MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) & 0xff`)
 /// in bits 16 to 23, the key up's also with its previous-state and
 /// transition bits (as the 32-bit reference's `LPARAM`, sign extended).
-/// Both are posted either way; false when there is no window or either
-/// post failed.
-pub fn post_key(vk: u32) -> bool {
+/// Both are posted either way, or the one `half` names; false when there is
+/// no window or a post failed.
+pub fn post_key(vk: u32, half: crate::window::KeyHalf) -> bool {
+    use crate::window::KeyHalf;
     use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyA};
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageA, WM_KEYDOWN, WM_KEYUP};
     let Some(hwnd) = with_state(|s| s.window) else {
@@ -115,9 +116,10 @@ pub fn post_key(vk: u32) -> bool {
     let wparam = WPARAM(vk as usize);
     // SAFETY: posting to the window this thread made; the message carries
     // no pointers.
-    let posted_down = unsafe { PostMessageA(Some(hwnd), WM_KEYDOWN, wparam, down) }.is_ok();
-    // SAFETY: as above.
-    let posted_up = unsafe { PostMessageA(Some(hwnd), WM_KEYUP, wparam, up) }.is_ok();
+    let post =
+        |message, lparam| unsafe { PostMessageA(Some(hwnd), message, wparam, lparam).is_ok() };
+    let posted_down = half == KeyHalf::Up || post(WM_KEYDOWN, down);
+    let posted_up = half == KeyHalf::Down || post(WM_KEYUP, up);
     posted_down && posted_up
 }
 

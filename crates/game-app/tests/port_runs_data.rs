@@ -482,6 +482,60 @@ fn the_bars_talks_use_the_rooms_marks_and_cameras() {
     );
 }
 
+/// P6.3: the player walks as in the C++ client (run wr1). At each of the
+/// script's `charpos` lines, before the walk, standing, after a second's
+/// walk and a second's run, after half a second aslant, stopped, and given
+/// back, the player's root bone is where the C++ client's is and faces the
+/// same way.
+#[test]
+fn the_player_walks_as_in_the_cpp_client() {
+    const RUN: (&str, &str) = ("port-wr1", "wr1");
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; nothing was compared");
+        return;
+    };
+    if !selected(RUN.0) {
+        return;
+    }
+    let floats = |line: &str, name: &str| -> Vec<f32> {
+        json_field(line, name)
+            .trim_matches(['[', ']'])
+            .split(',')
+            .filter_map(|w| u32::from_str_radix(w.trim_matches('"'), 16).ok())
+            .map(f32::from_bits)
+            .collect()
+    };
+    // The player's: its idle script is the pc's fidget.
+    let player = |run: &str| -> Vec<Vec<f32>> {
+        lines(&root.join(run), "layout.jsonl")
+            .iter()
+            .filter(|l| l.contains("\"rec\":\"charpos\"") && l.contains("player_fidget"))
+            .map(|l| [floats(l, "pos"), floats(l, "orient")].concat())
+            .collect()
+    };
+    let (port, cpp) = (player(RUN.0), player(RUN.1));
+    for (at, (port, cpp)) in port.iter().zip(&cpp).enumerate() {
+        println!("{at}: port {:?}\n   C++  {:?}", &port[..3], &cpp[..3]);
+    }
+    assert_eq!(
+        (port.len(), cpp.len()),
+        (7, 7),
+        "the script's charpos lines"
+    );
+    let gone = |from: usize, to: usize| {
+        let d = |i: usize| cpp[to][i] - cpp[from][i];
+        d(0).hypot(d(2))
+    };
+    assert!((gone(1, 2) - 1.65).abs() < 0.1, "the C++ client walked");
+    assert!((gone(2, 3) - 4.2).abs() < 0.2, "and ran");
+    for (at, (port, cpp)) in port.iter().zip(&cpp).enumerate() {
+        assert_eq!(port.len(), 12);
+        for (port, cpp) in port.iter().zip(cpp) {
+            assert!((port - cpp).abs() < 1e-3, "charpos {at}: {port} for {cpp}");
+        }
+    }
+}
+
 /// D1430: the opening's cityscape scene (run mp1) lets an extra and the
 /// player's character go in one frame, and their own scripts restart in the
 /// order the characters were made: every `gfspawn` record after the base's
