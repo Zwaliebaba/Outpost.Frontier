@@ -4900,6 +4900,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         let game = world.map(game_sim::object::World::data);
         let portraits = &mut core.portraits;
+        let hints = std::mem::take(&mut receiver.player.comm_costume_hints);
         interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
@@ -4954,6 +4955,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     game,
                     portraits: &mut *portraits,
                 };
+                crate::hud::comm::preload_costumes(&mut host, &hints);
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
                 std::mem::take(&mut host.ui_sounds)
