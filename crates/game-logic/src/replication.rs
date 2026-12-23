@@ -2272,8 +2272,9 @@ pub fn ship_switched_in(
 /// when it had the object or the object is the player's ship. Outside
 /// single player the player's own ship landing first autosaves the
 /// player's slot ([`crate::saves::auto_save`]); in single player the ship
-/// and its dock are marked for the client, which keeps them past the
-/// system's unload ([`World::hold_for_client`], O64; D2043).
+/// is marked for the client, which keeps it past the server's destroy, and
+/// with the player's own ship its dock, past the system's unload
+/// ([`World::hold_for_client`], O64; D2043).
 pub fn object_landed(cx: &mut Cx<'_>, system: u32, index: usize, id: u32, dock: u32, base: u32) {
     let Some(player) = observer(cx, system, index).map(|v| v.player) else {
         return;
@@ -2300,14 +2301,15 @@ pub fn object_landed(cx: &mut Cx<'_>, system: u32, index: usize, id: u32, dock: 
             field_08: base,
         },
     );
-    // The single-player client runs `Action_Land` on its own ship and the
-    // dock after the server's unload of the system that follows: the world
-    // hands both over to it there (`World::hold_for_client`, O64; D2043).
-    if id == own_ship {
-        for object in [id, dock] {
-            if let Some(h) = cx.world.find(object) {
-                cx.world.hold_for_client(h);
-            }
+    // The single-player client runs `Action_Land` on the ship after the
+    // server let go of it: an NPC's is destroyed right after this, with no
+    // destroy packet, and the player's goes with the unload of the system
+    // that follows, its dock too. The world hands them over to the client
+    // there (`World::hold_for_client`, O64; D2043, PT127).
+    let landing = [Some(id), (id == own_ship).then_some(dock)];
+    for object in landing.into_iter().flatten() {
+        if let Some(h) = cx.world.find(object) {
+            cx.world.hold_for_client(h);
         }
     }
 }
