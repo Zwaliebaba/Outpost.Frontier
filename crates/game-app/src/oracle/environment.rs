@@ -923,6 +923,24 @@ pub fn particle_draw_line(
     j.finish()
 }
 
+/// `OracleParticleRand`: the particle module's own random generator as
+/// `frame` begins, a `pfxrand` record of `effects.jsonl` when it moved: the
+/// numbers drawn since the run's start and the register. Every particle
+/// draws from this one sequence, so the first frame whose count differs
+/// between two runs is where their particles part.
+#[must_use]
+pub fn particle_rand_line(
+    frame: u32,
+    rand: &neuron_client::render::particles::rand::ParticleRand,
+) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "pfxrand")
+        .uint("draws", rand.counter)
+        .uint("state", rand.state);
+    j.finish()
+}
+
 #[cfg(test)]
 mod tests {
     /// D1724: `nebext` names the zone, fade, sheets (or null), whether the
@@ -1067,6 +1085,21 @@ mod tests {
         assert_eq!(
             particle_draw_line(7, &note),
             r#"{"frame":7,"rec":"pfxdraw","context":0,"prim":4,"verts":8,"indices":12,"sums":[510,255,0,1],"min":["3f800000","00000000","00000000"],"max":["40000000","00000000","00000000"],"states":[5,2,1]}"#
+        );
+    }
+    /// `pfxrand` in the C++ writer's field order, after three draws.
+    #[test]
+    fn a_particle_rand_line_writes_the_draws_and_the_register() {
+        let mut rand = neuron_client::render::particles::rand::ParticleRand::default();
+        for _ in 0..3 {
+            let _ = rand.next_unit();
+        }
+        assert_eq!(
+            particle_rand_line(9, &rand),
+            format!(
+                r#"{{"frame":9,"rec":"pfxrand","draws":3,"state":{}}}"#,
+                rand.state
+            )
         );
     }
     use neuron_client::engine::light::{D3dLight, ModelLighting};

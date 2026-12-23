@@ -145,6 +145,10 @@ unsigned OracleFrameNumber();
 void OracleSceneBegin();
 void OracleSceneRecord(std::string const& Line);
 
+// Oracle instrumentation (D1724, waitflash): NebulaAmbientTick lit a nebula's lightning light
+// this frame with this colour.
+void OracleNoteNebulaFlash(int Red, int Green, int Blue);
+
 // The room pass's records (PT49): RoomControlDraw starts a new set, each record is kept as
 // written, and the next dump writes the last set to layout.jsonl under a "roomdump" head. The
 // particle draws of its effects pass are among them ("pfxdraw", D1716).
