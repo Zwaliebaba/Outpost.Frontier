@@ -254,7 +254,13 @@ fn the_shots_equal_the_cpp_clients() {
             single_player: true,
             player_state: None,
         };
-        let (lines, _) = weapons_fx::oracle_fire(&mut weapons, &mut cx, ship, distance, 0);
+        let (lines, _) = weapons_fx::oracle_fire(
+            &mut weapons,
+            &mut cx,
+            ship,
+            weapons_fx::FireAim::Ahead(distance),
+            0,
+        );
         let ours: Vec<Line> = lines.into_iter().map(Line).collect();
         let theirs = &shot.lines;
         let mut differ = Vec::new();

@@ -1309,16 +1309,26 @@ impl WeaponsFx {
     }
 }
 
+/// Where the oracle's `fire` command shoots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireAim {
+    /// This far ahead of the ship (its -Z), as `DoFire`.
+    Ahead(u32),
+    /// Where the ship's target is, 1000 ahead without one: the port's only
+    /// (Gate G6.2).
+    Target,
+}
+
 /// The oracle's `fire` command (`DoFire`): the ship's `fire` record and a
 /// `gun` record per gun (the equipment traverser's order), then
-/// `CliShipFireWeapons` without a list at the point `distance` ahead of the
-/// ship (its -Z), as the local player; the records' lines, the bolts'
-/// last, and the messages for the server.
+/// `CliShipFireWeapons` without a list at the point `at` names, as the
+/// local player; the records' lines, the bolts' last, and the messages for
+/// the server.
 pub fn oracle_fire(
     weapons: &mut WeaponsFx,
     cx: &mut FireCx<'_>,
     ship: ObjHandle,
-    distance: u32,
+    at: FireAim,
     frame: u32,
 ) -> (Vec<String>, Vec<FireWeapon>) {
     use crate::oracle::effects::{FireGun, FireShip, bolt_line, fire_line, gun_line};
@@ -1327,12 +1337,22 @@ pub fn oracle_fire(
         return (lines, Vec::new());
     };
     let (m, pos) = (o.engine.orientation.m, o.engine.position);
-    let d = f64::from(distance);
-    let aim = Vector::new(
-        r(e(pos.x) - e(m[0][2]) * d),
-        r(e(pos.y) - e(m[1][2]) * d),
-        r(e(pos.z) - e(m[2][2]) * d),
-    );
+    let ahead = |distance: u32| {
+        let d = f64::from(distance);
+        Vector::new(
+            r(e(pos.x) - e(m[0][2]) * d),
+            r(e(pos.y) - e(m[1][2]) * d),
+            r(e(pos.z) - e(m[2][2]) * d),
+        )
+    };
+    let aim = match at {
+        FireAim::Ahead(distance) => ahead(distance),
+        FireAim::Target => o
+            .as_ship()
+            .and_then(|s| s.target)
+            .and_then(|t| cx.world.get(t))
+            .map_or_else(|| ahead(1000), |t| t.engine.position),
+    };
     let record = FireShip {
         id: o.simple.id,
         position: pos,

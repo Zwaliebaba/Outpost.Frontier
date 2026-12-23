@@ -23,6 +23,14 @@ pub const RAND_SEED: u32 = 0x4f52_4143;
 /// (`kOracleSettleFrames`).
 pub const SETTLE_FRAMES: u32 = 30;
 
+/// The thirtieths of a second [`OracleScript::shot_within`] reckons with a
+/// frame after `realtime`, more than a drawn one takes on a software
+/// renderer.
+const SLOW_FRAME: u32 = 15;
+
+/// How many clients a `meet` line waits for.
+const MEET_CLIENTS: usize = 2;
+
 /// `kOracleFlashByte`: the least brightest byte `waitflash` takes.
 const FLASH_BYTE: u8 = 64;
 
@@ -255,6 +263,20 @@ pub trait OracleHost {
         let _ = nickname;
         Err("not ported yet".into())
     }
+    /// `realtime`: from the next frame on the client's frames take the time
+    /// they took, not 1/30 s.
+    fn realtime(&mut self) {}
+    /// The seconds of the frame that begins, as the client's clock measured
+    /// it; asked for after `realtime` only.
+    fn frame_seconds(&mut self) -> f64 {
+        FRAME_SECONDS
+    }
+    /// `meet <label> <frames>`: this client has come to `label`; how many
+    /// have, itself among them. `None` when it has nowhere to meet (the
+    /// default).
+    fn meet(&mut self, _label: &str) -> Option<usize> {
+        None
+    }
     /// The gates the last successful `command` left (`DoCommand`'s
     /// `cmdgates` record, written after its dispatches), taken once.
     fn take_cmd_gates(&mut self) -> Option<CmdGates> {
@@ -367,13 +389,22 @@ pub struct OracleScript {
     script: Vec<String>,
     next_line: usize,
     frame: u32,
+    /// The thirtieths of a second the waits and watches count: the frame's
+    /// number, until a `realtime` line lets them follow the frames' time.
+    time: u32,
+    /// After `realtime`: the part of a thirtieth `time` has not counted.
+    realtime: Option<f64>,
     /// The name of the last dump, shot or `log` line, until it is taken
     /// ([`Self::take_label`]).
     label: Option<String>,
     wait_until: u32,
+    /// Until when `fire target` holds the fire.
+    fire_until: u32,
     wait_screen: Option<(String, u32, u32, usize)>,
     /// `waitflash`'s last frame and its line.
     wait_flash: Option<(u32, usize)>,
+    /// `meet`'s label, last frame and line.
+    wait_meet: Option<(String, u32, usize)>,
     /// The last frame a nebula's lightning light was lit in, with its
     /// colour's brightest byte.
     flash: (u32, u8),
@@ -432,6 +463,10 @@ pub struct OracleScript {
     /// The kind-10 objects as the client left them before the coming frame
     /// ([`Self::set_debris_views`]).
     debris_views: Vec<DebrisView>,
+    /// The `players` line's label and last frame, and the client's objects
+    /// for the coming frame ([`Self::set_players_view`]).
+    players_watch: Option<(String, u32)>,
+    players_view: Option<PlayersView>,
     /// The first and last frame whose physics the `psiunit` records cover
     /// (PT10), `(0, 0)` for none.
     psi_frames: (u32, u32),
@@ -510,6 +545,46 @@ pub struct ShipView {
     pub movement_check: i32,
     /// `IVP_FastRandomFloat`'s seed, 0 without a core.
     pub ivp_seed: u32,
+}
+
+/// A player's ship as a `players` record shows it (the port's, Gate G6.2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerShipView {
+    pub id: u32,
+    /// The player's connection number on the server.
+    pub player: u32,
+    /// The name the contact list shows for the ship; none before the list
+    /// has shown it, and for the own ship.
+    pub name: Option<String>,
+    /// The archetype's id.
+    pub arch: u32,
+    pub pos: [f32; 3],
+    /// In row order.
+    pub orient: [f32; 9],
+    pub vel: [f32; 3],
+    /// `get_relative_health` and the shields' ratio, 0 to 1.
+    pub hull: f32,
+    pub shield: f32,
+    /// The ship is on a dock's launch path (`CShip::is_launching`).
+    pub launching: bool,
+    /// The samples another player's ship has had since it was made, the
+    /// newest one's place, its time on its owner's clock (`PhySys::RCSet`)
+    /// and the seconds the ship has moved on since; none for a ship that
+    /// takes none, as the own one.
+    pub sample: Option<(u32, [f32; 3], f64, f64)>,
+}
+
+/// What a `players` record shows of the client's objects (the port's, Gate
+/// G6.2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayersView {
+    /// The machine's clock in milliseconds since 1970, which two clients on
+    /// one machine share.
+    pub wall_ms: f64,
+    /// Per bucket with objects its number, the objects, and the ids among
+    /// them: fewer ids than objects is an object the client has twice.
+    pub counts: Vec<[u32; 3]>,
+    pub ships: Vec<PlayerShipView>,
 }
 
 /// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
@@ -625,10 +700,14 @@ impl OracleScript {
             next_line: 0,
             deferred: None,
             frame: 0,
+            time: 0,
+            realtime: None,
             label: None,
             wait_until: 0,
+            fire_until: 0,
             wait_screen: None,
             wait_flash: None,
+            wait_meet: None,
             flash: (0, 0),
             done: false,
             auto_dump: None,
@@ -658,6 +737,8 @@ impl OracleScript {
             psi_frames: (0, 0),
             psi_units: Vec::new(),
             debris_views: Vec::new(),
+            players_watch: None,
+            players_view: None,
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -863,7 +944,7 @@ impl OracleScript {
     /// The ships the coming frame's `shipview` records watch, in id order.
     #[must_use]
     pub fn watched_ships(&self) -> Vec<u32> {
-        let next = self.frame + 1;
+        let next = self.time + 1;
         self.ship_watch
             .iter()
             .filter(|&(_, &last)| next <= last)
@@ -881,8 +962,8 @@ impl OracleScript {
     /// records, a `shipview` record per watched ship the client has, in id
     /// order; a watch past its last frame is dropped.
     fn note_ship_views(&mut self) {
-        let frame = self.frame;
-        self.ship_watch.retain(|_, &mut last| frame <= last);
+        let time = self.time;
+        self.ship_watch.retain(|_, &mut last| time <= last);
         let views = std::mem::take(&mut self.ship_views);
         let ids: Vec<u32> = self.ship_watch.keys().copied().collect();
         for id in ids {
@@ -953,8 +1034,71 @@ impl OracleScript {
         }
     }
 
+    /// Whether the coming frame's start records the players' ships.
+    #[must_use]
+    pub fn watching_players(&self) -> bool {
+        self.players_watch
+            .as_ref()
+            .is_some_and(|&(_, last)| self.time < last)
+    }
+
+    /// The client's objects as it left them before the coming frame.
+    pub fn set_players_view(&mut self, view: PlayersView) {
+        self.players_view = Some(view);
+    }
+
+    /// The port's `players` record (Gate G6.2), one a frame in `ai.jsonl`
+    /// while a `players` line lasts.
+    fn note_players(&mut self) {
+        let view = self.players_view.take();
+        let time = self.time;
+        let Some((label, _)) = self.players_watch.clone().filter(|w| time <= w.1) else {
+            self.players_watch = None;
+            return;
+        };
+        let Some(view) = view else {
+            return;
+        };
+        let mut j = self.head("players");
+        j.str("label", &label).double("wall", view.wall_ms);
+        j.begin_array("counts");
+        for count in view.counts {
+            for n in count {
+                j.item_uint(n);
+            }
+        }
+        j.end_array();
+        j.uint("ships", u32::try_from(view.ships.len()).unwrap_or(u32::MAX));
+        self.ai.push(j.finish());
+        for v in view.ships {
+            let mut j = self.head("playership");
+            j.str("label", &label)
+                .double("wall", view.wall_ms)
+                .uint("id", v.id)
+                .uint("player", v.player)
+                .uint("arch", v.arch);
+            match &v.name {
+                Some(name) => j.str("name", name),
+                None => j.null("name"),
+            };
+            j.float_array("pos", &v.pos)
+                .float_array("orient", &v.orient)
+                .float_array("vel", &v.vel)
+                .float("hull", v.hull)
+                .float("shield", v.shield)
+                .bool("launching", v.launching);
+            if let Some((count, place, time, since)) = v.sample {
+                j.uint("samples", count)
+                    .float_array("sample", &place)
+                    .double("time", time)
+                    .double("since", since);
+            }
+            self.ai.push(j.finish());
+        }
+    }
+
     pub fn watching_debris(&self) -> bool {
-        self.debris_until != 0 && self.frame < self.debris_until
+        self.debris_until != 0 && self.time < self.debris_until
     }
 
     /// The kind-10 objects as the client left them before the coming
@@ -967,7 +1111,7 @@ impl OracleScript {
     /// `shipview` records, a `debrisview` record per kind-10 object.
     fn note_debris_views(&mut self) {
         let views = std::mem::take(&mut self.debris_views);
-        if self.debris_until == 0 || self.frame > self.debris_until {
+        if self.debris_until == 0 || self.time > self.debris_until {
             return;
         }
         for v in views {
@@ -1019,7 +1163,7 @@ impl OracleScript {
         let mut j = self.head("screen");
         j.str("kind", kind).uint("id", id);
         self.session.push(j.finish());
-        self.auto_dump = Some((self.frame + SETTLE_FRAMES, format!("{kind}-{id}")));
+        self.auto_dump = Some((self.time + SETTLE_FRAMES, format!("{kind}-{id}")));
     }
 
     /// `OracleNoteNebulaFlash`: this frame lit a nebula's lightning light,
@@ -1165,7 +1309,7 @@ impl OracleScript {
         match command {
             "wait" => {
                 let frames = parse_unsigned(rest).ok_or("bad frame count")?;
-                self.wait_until = self.frame.wrapping_add(frames);
+                self.wait_until = self.time.wrapping_add(frames);
             }
             "waitscreen" => {
                 let (kind, tail) = first_word(rest);
@@ -1179,7 +1323,7 @@ impl OracleScript {
                 self.wait_screen = Some((
                     kind.to_string(),
                     id,
-                    self.frame.wrapping_add(frames),
+                    self.time.wrapping_add(frames),
                     self.next_line,
                 ));
             }
@@ -1190,7 +1334,21 @@ impl OracleScript {
             // D1724: a nebula's lightning, for the next line's dump.
             "waitflash" => {
                 let frames = parse_unsigned(rest).ok_or("usage: waitflash <frames>")?;
-                self.wait_flash = Some((self.frame.wrapping_add(frames), self.next_line));
+                self.wait_flash = Some((self.time.wrapping_add(frames), self.next_line));
+            }
+            // Port only: the client's frames take their real time.
+            "realtime" => {
+                self.realtime = Some(0.0);
+                host.realtime();
+            }
+            // Gate G6.2: two clients' scripts wait for each other.
+            "meet" => {
+                let usage = || "usage: meet <label> <frames>".to_string();
+                let (label, frames) = first_word(rest);
+                let frames = parse_unsigned(frames).ok_or_else(usage)?;
+                let label = sanitize_label(label);
+                host.meet(&label).ok_or("nowhere to meet")?;
+                self.wait_meet = Some((label, self.time.wrapping_add(frames), self.next_line));
             }
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
@@ -1296,7 +1454,17 @@ impl OracleScript {
             "clickchar" => return host.click_char(rest),
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
-            "fire" => return host.fire(rest),
+            "fire" => {
+                // The port's only (Gate G6.2): held for a time, so that the
+                // guns fire as fast as they load at any frame rate.
+                if let Some(held) = rest.strip_prefix("target ") {
+                    const USAGE: &str = "usage: fire target [frames]";
+                    let frames = parse_unsigned(trim(held)).ok_or(USAGE)?;
+                    self.fire_until = self.time.saturating_add(frames);
+                    return host.fire("target");
+                }
+                return host.fire(rest);
+            }
             "rock" => return host.rock(rest),
             "select" => {
                 if rest.is_empty() {
@@ -1330,7 +1498,7 @@ impl OracleScript {
                 } else {
                     parse_unsigned(frames).ok_or(USAGE)?
                 };
-                self.ship_watch.insert(id, self.frame.wrapping_add(frames));
+                self.ship_watch.insert(id, self.time.wrapping_add(frames));
                 if player {
                     return Ok(format!("id={id}"));
                 }
@@ -1342,7 +1510,21 @@ impl OracleScript {
                 } else {
                     parse_unsigned(rest).ok_or("usage: debrisview [frames]")?
                 };
-                self.debris_until = self.frame.wrapping_add(frames);
+                self.debris_until = self.time.wrapping_add(frames);
+            }
+            // The port's (Gate G6.2): recorded from the next frame on.
+            "players" => {
+                const USAGE: &str = "usage: players <label> [frames]";
+                let (label, frames) = first_word(rest);
+                if label.is_empty() {
+                    return Err(USAGE.into());
+                }
+                let frames = if frames.is_empty() {
+                    1
+                } else {
+                    parse_unsigned(frames).ok_or(USAGE)?
+                };
+                self.players_watch = Some((label.into(), self.time.wrapping_add(frames)));
             }
             // PT10: the simulation units' PSIs of the next `frames` frames.
             "psitrace" => {
@@ -1364,12 +1546,12 @@ impl OracleScript {
     /// `RunScript`: lines until one waits or the script ends.
     fn run(&mut self, host: &mut dyn OracleHost) {
         while !self.done {
-            if self.frame < self.wait_until {
+            if self.time < self.wait_until {
                 return;
             }
             if let Some((kind, id, deadline, line)) = self.wait_screen.clone() {
                 let matched = self.last_screen(&kind).is_some_and(|last| *last == id);
-                if !matched && self.frame < deadline {
+                if !matched && self.time < deadline {
                     return;
                 }
                 self.wait_screen = None;
@@ -1386,7 +1568,7 @@ impl OracleScript {
                     0
                 };
                 let lit = byte >= FLASH_BYTE;
-                if !lit && self.frame < deadline {
+                if !lit && self.time < deadline {
                     return;
                 }
                 self.wait_flash = None;
@@ -1394,6 +1576,17 @@ impl OracleScript {
                 j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
                     .str("result", if lit { "lit" } else { "timeout" })
                     .uint("byte", u32::from(byte));
+                self.session.push(j.finish());
+            }
+            if let Some((label, deadline, line)) = self.wait_meet.clone() {
+                let met = host.meet(&label).unwrap_or(0) >= MEET_CLIENTS;
+                if !met && self.time < deadline {
+                    return;
+                }
+                self.wait_meet = None;
+                let mut j = self.head("meet");
+                j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+                    .str("result", if met { "met" } else { "timeout" });
                 self.session.push(j.finish());
             }
             let Some(line) = self.script.get(self.next_line).cloned() else {
@@ -1453,7 +1646,13 @@ impl OracleScript {
     /// only when this is true.
     #[must_use]
     pub fn shot_within(&self, frames: u32) -> bool {
-        let last = self.frame.saturating_add(frames);
+        // After `realtime` a slow frame counts for several.
+        let frames = if self.realtime.is_some() {
+            frames.saturating_mul(SLOW_FRAME)
+        } else {
+            frames
+        };
+        let last = self.time.saturating_add(frames);
         if self.auto_dump.as_ref().is_some_and(|(due, _)| *due <= last) {
             return true;
         }
@@ -1461,7 +1660,7 @@ impl OracleScript {
             return false;
         }
         // The tick at which the next line may run at the earliest.
-        let mut at = self.frame.saturating_add(1).max(self.wait_until);
+        let mut at = self.time.saturating_add(1).max(self.wait_until);
         for line in self.script.iter().skip(self.next_line) {
             if at > last {
                 return false;
@@ -1503,7 +1702,7 @@ impl OracleScript {
             }
             if matches!(
                 word,
-                "wait" | "waitframe" | "waitscreen" | "waitflash" | "quit"
+                "wait" | "waitframe" | "waitscreen" | "waitflash" | "meet" | "quit"
             ) {
                 return false;
             }
@@ -1511,20 +1710,39 @@ impl OracleScript {
         false
     }
 
+    /// The waits' time for this frame: one more, or after `realtime` the
+    /// whole thirtieths of a second the frame's time completes.
+    fn count_time(&mut self, host: &mut dyn OracleHost) {
+        let Some(rest) = self.realtime else {
+            self.time = self.frame;
+            return;
+        };
+        let passed = rest + host.frame_seconds() / FRAME_SECONDS;
+        self.realtime = Some(passed.fract());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let whole = passed as u32;
+        self.time = self.time.saturating_add(whole);
+    }
+
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
+        self.count_time(host);
         super::trace::set_frame(self.frame);
         self.note_ai();
         self.note_ship_views();
         self.note_debris_views();
+        self.note_players();
         self.note_psi_units();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
-            && self.frame >= due
+            && self.time >= due
         {
             self.auto_dump = None;
             self.dump(host, &label, true, true, "screen");
+        }
+        if self.time < self.fire_until {
+            let _ = host.fire("target");
         }
         self.run(host);
     }
@@ -1658,6 +1876,190 @@ mod tests {
         );
         assert!(!s.ai()[1].contains("ipos"), "no instance: {}", s.ai()[1]);
         assert!(!s.watching_debris());
+    }
+
+    /// G6.2: `players <label> <frames>` records the players' ships and the
+    /// object counts as each of the next frames begins, then stops.
+    /// After `realtime` a wait's thirtieths follow the frames' time: three a
+    /// frame at a tenth of a second, and a part left over counts later.
+    #[test]
+    fn realtime_waits_by_the_frames_time() {
+        struct Slow(f64, u32);
+        impl OracleHost for Slow {
+            fn realtime(&mut self) {
+                self.1 += 1;
+            }
+            fn frame_seconds(&mut self) -> f64 {
+                self.0
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                true
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let text = "wait 2\nrealtime\nwait 9\nlog a\nwait 3\nlog b\nwait 60\nshot c\n";
+        let mut s = OracleScript::start(text, "s", "o");
+        let mut host = Slow(0.1, 0);
+        for frame in 1..=9 {
+            if frame == 7 {
+                host.0 = 0.06;
+            }
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(host.1, 1);
+        let at = |line: &str| {
+            let said = s.session().iter().find(|l| l.contains(line)).unwrap();
+            said.split(',').next().unwrap().to_owned()
+        };
+        // Frame 3 reads the line; 4 to 6 are three thirtieths each; 7 and 8
+        // are 1.8, together three.
+        assert_eq!(at("\"log a\""), "{\"frame\":6");
+        assert_eq!(at("\"log b\""), "{\"frame\":8");
+        assert!(!s.shot_within(1), "57 thirtieths are left");
+        assert!(s.shot_within(4), "four slow frames may pass them");
+    }
+
+    #[test]
+    fn fire_target_is_held_for_its_frames() {
+        struct Gun(Vec<String>);
+        impl OracleHost for Gun {
+            fn fire(&mut self, arg: &str) -> Result<String, String> {
+                self.0.push(arg.to_owned());
+                Ok(String::new())
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let shots = |text: &str| {
+            let mut s = OracleScript::start(&format!("{text}\nwait 9"), "s", "o");
+            let mut host = Gun(Vec::new());
+            for _ in 0..8 {
+                s.frame_tick(&mut host);
+            }
+            host.0
+        };
+        assert_eq!(shots("fire target 3"), ["target"; 3]);
+        assert_eq!(shots("fire target"), ["target"]);
+        assert_eq!(shots("fire 80"), ["80"]);
+        assert!(shots("fire target far").is_empty());
+    }
+
+    #[test]
+    fn meet_waits_for_the_other_client() {
+        struct Two(usize);
+        impl OracleHost for Two {
+            fn meet(&mut self, label: &str) -> Option<usize> {
+                let met = if label == "space" { self.0 } else { 1 };
+                (label != "nowhere").then_some(met)
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let text = "meet space 9\nlog met\nmeet base 2\nlog alone\nmeet nowhere 5\nmeet x\n";
+        let mut s = OracleScript::start(text, "s", "o");
+        let mut host = Two(1);
+        for frame in 1..=6 {
+            host.0 = if frame == 3 { 2 } else { 1 };
+            s.frame_tick(&mut host);
+        }
+        let lines: Vec<&String> = s.session().iter().skip(1).collect();
+        assert_eq!(
+            lines[..7],
+            [
+                r#"{"frame":1,"rec":"script","line":1,"text":"meet space 9","ok":true}"#,
+                r#"{"frame":3,"rec":"meet","line":1,"result":"met"}"#,
+                r#"{"frame":3,"rec":"script","line":2,"text":"log met","ok":true}"#,
+                r#"{"frame":3,"rec":"script","line":3,"text":"meet base 2","ok":true}"#,
+                r#"{"frame":5,"rec":"meet","line":3,"result":"timeout"}"#,
+                r#"{"frame":5,"rec":"script","line":4,"text":"log alone","ok":true}"#,
+                r#"{"frame":5,"rec":"script","line":5,"text":"meet nowhere 5","ok":false,"note":"nowhere to meet"}"#,
+            ]
+        );
+        assert!(lines[7].contains("usage: meet <label> <frames>"));
+    }
+
+    #[test]
+    fn players_records_the_players_ships_for_its_frames() {
+        let mut s = OracleScript::start("players flight 2\nplayers\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        assert!(!s.watching_players());
+        s.frame_tick(&mut host);
+        assert!(s.watching_players());
+        assert!(
+            s.session()
+                .iter()
+                .any(|l| l.contains("usage: players <label> [frames]"))
+        );
+        for _ in 0..3 {
+            s.set_players_view(PlayersView {
+                wall_ms: 1.0,
+                counts: vec![[1, 2, 2], [3, 280, 140]],
+                ships: vec![PlayerShipView {
+                    id: 9,
+                    player: 2,
+                    arch: 5,
+                    name: Some("Bob".into()),
+                    hull: 1.0,
+                    sample: Some((3, [1.0, 0.0, 0.0], 1.0, 0.0)),
+                    ..PlayerShipView::default()
+                }],
+            });
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[0],
+            r#"{"frame":2,"rec":"players","label":"flight","wall":"3ff0000000000000","counts":[1,2,2,3,280,140],"ships":1}"#
+        );
+        assert!(
+            s.ai()[1].starts_with(
+                r#"{"frame":2,"rec":"playership","label":"flight","wall":"3ff0000000000000","id":9,"player":2,"arch":5,"name":"Bob","pos":"#
+            ),
+            "{}",
+            s.ai()[1]
+        );
+        assert!(s.ai()[1].ends_with(r#""shield":"00000000","launching":false,"samples":3,"sample":["3f800000","00000000","00000000"],"time":"3ff0000000000000","since":"0000000000000000"}"#));
+        assert!(!s.watching_players());
     }
 
     /// PT10: `psitrace <frames>` records each simulation unit's PSI of the
