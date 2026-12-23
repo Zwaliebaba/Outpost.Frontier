@@ -33,6 +33,6 @@ jobs:
           path: ${{ runner.temp }}/port
       - run: |
           mkdir -p "$RUNNER_TEMP/cpp"
-          for t in "$RUNNER_TEMP"/tars/*.tar; do tar -xf "$t" -C "$RUNNER_TEMP/cpp" --wildcards '*rand.jsonl' || true; done
+          for t in "$RUNNER_TEMP"/tars/*.tar; do tar -xf "$t" -C "$RUNNER_TEMP/cpp" --wildcards '*.jsonl' || true; done
           find "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port" -name rand.jsonl | wc -l
-          python3 .github/scripts/draw_counts.py "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port" crates/game-app/tests/fixtures/port_runs.txt
+          python3 .github/scripts/around.py "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port"
