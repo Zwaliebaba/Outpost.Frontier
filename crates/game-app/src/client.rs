@@ -7717,7 +7717,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             // `SelectFieldControllers` as the draw begins (PT77).
             space_state::select_draw_fields(app, in_tunnel);
             #[cfg(feature = "volumetric-nebula")]
-            space_state::begin_volumes(app, core.clock.elapsed());
+            space_state::begin_volumes(app, in_tunnel, core.clock.elapsed());
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
                 space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);

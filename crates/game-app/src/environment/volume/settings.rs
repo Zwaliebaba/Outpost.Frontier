@@ -438,6 +438,38 @@ mod tests {
         assert_eq!(file.of(b"solar\\nebula\\other.ini"), &file.nebula);
     }
 
+    /// The table of `design/reference-build.md`, section 11, read as the
+    /// file: every key is one of ours, and its default is ours.
+    #[test]
+    fn the_documented_defaults_are_these() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../design/reference-build.md"
+        );
+        let text = std::fs::read_to_string(path).expect("the document");
+        let (_, section) = text
+            .split_once("| Key | Default | What it sets |")
+            .expect("the table");
+        let mut ini = String::from("[Nebula]\n");
+        for row in section.lines().filter(|l| l.starts_with("| `")) {
+            let cells: Vec<_> = row.split('|').map(str::trim).collect();
+            ini += &format!("{} = {}\n", cells[1].trim_matches('`'), cells[2]);
+        }
+        assert_eq!(ini.lines().count(), 111, "every key once");
+        let mut reader = IniReader::new();
+        assert!(reader.open_memory(ini.as_bytes()));
+        assert!(reader.read_header());
+        // Nothing left of numbers that differ from the defaults.
+        let mut read = Settings::default();
+        while reader.read_value() {
+            if let Some(number) = read.number(&reader) {
+                *number = f32::NAN;
+            }
+            read.apply(&mut reader);
+        }
+        assert_eq!(read, Settings::default());
+    }
+
     #[test]
     fn without_the_file_the_defaults_stand() {
         struct Nothing;

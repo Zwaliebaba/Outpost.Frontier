@@ -105,14 +105,42 @@ jobs:
           tool: cargo-nextest
       - name: Test workspace
         run: cargo nextest run --locked --workspace --all-targets --target host-tuple --profile ci
-      - name: Lint and test the volumetric nebula
-        # Off by default (P6.4): the feature's build, and its tests.
-        run: |
-          cargo clippy --locked -p outpost-frontier -p game-app -p neuron-client --all-targets --features volumetric-nebula --target host-tuple -- -D warnings
-          cargo nextest run --locked -p game-app -p neuron-client --features volumetric-nebula --target host-tuple --profile ci volum replaced
       - name: Check the synthetic render traces
         # Record 0004, point 15: the committed traces are what the generator writes.
         run: python3 crates/neuron-client/tests/fixtures/render/make_render_traces.py --check
+
+  features:
+    # The port-only features (decision O7, Gate G6.4). The other jobs build the defaults,
+    # walk mode on and the volumetric nebula off; here each is the other way about.
+    name: Features, ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: all off
+            packages: -p outpost-frontier -p game-app --no-default-features
+          - name: all on
+            packages: -p outpost-frontier -p game-app -p neuron-client --features volumetric-nebula
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see the job above.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint
+        run: cargo clippy --locked ${{ matrix.packages }} --all-targets --target host-tuple -- -D warnings
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Test
+        run: cargo nextest run --locked ${{ matrix.packages }} --all-targets --target host-tuple --profile ci
 
   policy:
     name: Policy

@@ -1053,9 +1053,11 @@ pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
 
 /// `DrawScene`'s `NebulaVolume::BeginFrame` after
 /// [`select_draw_fields`]: the volumetric nebulae of the frame (P6.4) and
-/// what they replace, at the client's clock `now`.
+/// what they replace, at the client's clock `now`. In the jump tunnel, with
+/// no nebula near or once the engine refused one, nothing is replaced: the
+/// far plane, the asteroid cubes and the plain nebulae are the reference's.
 #[cfg(feature = "volumetric-nebula")]
-pub fn begin_volumes(app: &mut SpaceApp, now: f64) {
+pub fn begin_volumes(app: &mut SpaceApp, in_tunnel: bool, now: f64) {
     use crate::environment::volume::{Eye, Frame};
     if std::mem::take(&mut app.effects.volumes_refused) {
         app.volume.refuse();
@@ -1066,7 +1068,7 @@ pub fn begin_volumes(app: &mut SpaceApp, now: f64) {
             nebulae: app.nebulae.as_deref().unwrap_or_default(),
             fields: app.fields,
             eye: app.cameras.active_camera().map(|c| Eye::of(&c.camera)),
-            enabled: options.effects && options.nebula,
+            enabled: options.effects && options.nebula && !in_tunnel,
             scene_far: app.draw_range + 1000.0,
             now,
         },
@@ -5462,6 +5464,58 @@ mod tests {
         assert!(app.effects.field_frame.is_some());
         select_draw_fields(&mut app, true);
         assert_eq!(app.fields.controller, None);
+    }
+
+    /// The volumetric nebula replaces the plain one's parts, pushes the far
+    /// plane out and the asteroid cubes with it only in the frames it draws:
+    /// with the option off, in the jump tunnel, far from every nebula or
+    /// after the engine refused it, all of it is the reference's again.
+    #[cfg(feature = "volumetric-nebula")]
+    #[test]
+    fn what_a_volume_replaces_comes_back_when_none_draws() {
+        use crate::environment::replaced::Replaced;
+        use neuron_core::math::Vector;
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        let _ = app.cameras.switch_mode(b"player");
+        app.field_options = crate::environment::fields::FieldOptions {
+            effects: true,
+            nebula: true,
+        };
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = Vector::new(20_000.0, 0.0, 0.0);
+        let mut n = crate::environment::fields::SpaceNebula::new(zone, 1000.0, 0.0);
+        n.fog_amount = 1.0;
+        app.nebulae = Some(vec![n]);
+        let frame = |app: &mut SpaceApp, tunnel| {
+            select_draw_fields(app, false);
+            begin_volumes(app, tunnel, 1.0);
+            let replaced = app.effects.field_frame.as_ref().unwrap().replaced.clone();
+            draw_volumes(app, None);
+            (replaced, app.effects.volumes.scene.len())
+        };
+        let (replaced, drawn) = frame(&mut app, false);
+        assert_eq!(drawn, 1);
+        assert!(replaced.of(0).overlay && replaced.real_background);
+        assert!(replaced.far_plane.is_some() && !replaced.asteroids.is_empty());
+
+        let plain = (Replaced::default(), 0);
+        assert_eq!(frame(&mut app, true), plain, "in the tunnel");
+        assert_eq!(frame(&mut app, false).1, 1);
+        app.field_options.nebula = false;
+        assert_eq!(frame(&mut app, false), plain, "the option off");
+        app.field_options.nebula = true;
+        let zone = |app: &mut SpaceApp, x, fog| {
+            let n = &mut app.nebulae.as_mut().unwrap()[0];
+            (n.zone.pos.x, n.fog_amount) = (x, fog);
+        };
+        zone(&mut app, 1.0e6, 0.0);
+        assert_eq!(frame(&mut app, false), plain, "far from it");
+        zone(&mut app, 0.0, 1.0);
+        assert_eq!(frame(&mut app, false).1, 1);
+        app.effects.volumes_refused = true;
+        assert_eq!(frame(&mut app, false), plain, "refused");
+        assert_eq!(frame(&mut app, false), plain, "and not tried again");
     }
 
     /// `CliDynamicAsteroidDraw`'s sweep (neb1 fxobj `flags` 1): an active
