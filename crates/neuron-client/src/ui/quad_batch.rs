@@ -229,7 +229,7 @@ const FLUSH_STAGE_STATES: [(u32, u32, u32); 16] = [
 
 /// The batcher's state: the list map, the material key and whether the
 /// active list (`G_ActiveContainer`) is the current key's.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct QuadBatcher {
     lists: BTreeMap<u32, MaterialList>,
     material_key: u32,
@@ -238,6 +238,22 @@ pub struct QuadBatcher {
     active: bool,
     /// The `ScreenQuadSet*` cache of the menu path.
     pub state_cache: StateCache,
+    /// The interface pass's opacity, which the quads' colours take as they
+    /// are drawn (`BaseWalkGetInterfaceDrawOpacity`); 1 outside it.
+    pub opacity: f32,
+}
+
+impl Default for QuadBatcher {
+    fn default() -> Self {
+        QuadBatcher {
+            lists: BTreeMap::new(),
+            material_key: 0,
+            default_key: 0,
+            active: false,
+            state_cache: StateCache::default(),
+            opacity: 1.0,
+        }
+    }
 }
 
 impl QuadBatcher {
@@ -486,10 +502,10 @@ impl QuadBatcher {
             self.ensure_list();
             let current = self.material_key;
             if let Some(list) = self.lists.get_mut(&current) {
-                flush_list(list, device);
+                flush_list(list, device, self.opacity);
             }
         } else if let Some(list) = self.lists.get_mut(&key) {
-            flush_list(list, device);
+            flush_list(list, device, self.opacity);
         }
 
         device.set_render_state(RS_COLORVERTEX, 0);
@@ -650,19 +666,25 @@ impl QuadBatcher {
 
 /// `FlushContainer`: every live node with anything queued is drawn, then
 /// all of them leave the live list; no current node.
-fn flush_list(list: &mut MaterialList, device: &mut dyn QuadDevice) {
+fn flush_list(list: &mut MaterialList, device: &mut dyn QuadDevice, opacity: f32) {
     for node in list.live.drain(..) {
         if node.vertex_count() != 0 {
-            flush_node(&node, device);
+            flush_node(&node, device, opacity);
         }
     }
     list.current = None;
 }
 
-/// `FlushOneBatch`.
-fn flush_node(node: &BatchNode, device: &mut dyn QuadDevice) {
+/// `FlushOneBatch`. Under an opacity below 1 an opaque node blends too, and
+/// the colours fade in the drawn copy alone.
+fn flush_node(node: &BatchNode, device: &mut dyn QuadDevice, opacity: f32) {
     device.set_stage_texture(node.texture);
-    match node.blend_mode {
+    let blend_mode = if node.blend_mode == 0 && opacity < 1.0 {
+        2
+    } else {
+        node.blend_mode
+    };
+    match blend_mode {
         1 => {
             device.set_render_state(RS_SRCBLEND, 2);
             device.set_render_state(RS_DESTBLEND, 2);
@@ -673,8 +695,11 @@ fn flush_node(node: &BatchNode, device: &mut dyn QuadDevice) {
         }
         _ => {}
     }
-    device.set_render_state(RS_ALPHABLENDENABLE, u32::from(node.blend_mode != 0));
-    let vertices = node.vertices();
+    device.set_render_state(RS_ALPHABLENDENABLE, u32::from(blend_mode != 0));
+    let mut vertices = node.vertices();
+    for v in &mut vertices {
+        v.color = super::fade::fade_color(v.color, opacity, blend_mode == 1);
+    }
     if !vertices.is_empty() {
         let quads = vertices.len() >> 2;
         let indices: Vec<u16> = (0..quads)
@@ -1148,6 +1173,29 @@ mod tests {
         let mut d = RecordingQuadDevice::default();
         b.flush(&mut d, 9);
         assert!(d.draws().is_empty());
+    }
+
+    /// Under an opacity below 1 (walk mode's look) the drawn copy fades: an
+    /// opaque node blends by its alpha, an additive one by its colour too.
+    #[test]
+    fn a_faded_flush_blends_the_opaque_nodes_too() {
+        let mut b = QuadBatcher::new();
+        b.set_material_key(9);
+        b.begin_frame(Frame::texture_only(5), 0, false);
+        b.append_record(record(0.0, 0xFF80_4020));
+        b.begin_frame(Frame::texture_only(6), 1, false);
+        b.append_record(record(20.0, 0xFF80_4020));
+        b.opacity = 0.5;
+        let mut d = RecordingQuadDevice::default();
+        b.flush(&mut d, 9);
+        let draws = d.draws();
+        assert_eq!(draws[0].0[0].color, 0x7F80_4020);
+        assert_eq!(draws[1].0[0].color, 0x7F40_2010);
+        assert!(d.calls.contains(&DeviceCall::RenderState(RS_SRCBLEND, 5)));
+        assert!(
+            d.calls
+                .contains(&DeviceCall::RenderState(RS_ALPHABLENDENABLE, 1))
+        );
     }
 
     #[test]
