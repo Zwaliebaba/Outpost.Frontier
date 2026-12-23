@@ -10,6 +10,7 @@ use super::PhySysConstants;
 use super::ivp::IvpRandom;
 use super::ivp::math::IvpTime;
 use super::world::{ControllerHost, PhysicsWorld};
+use crate::diag::tick_profile::{self, PhysicsTickSection};
 
 /// How `PhysicalSystem::Update` steps (record 0002 point 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,7 @@ impl PhysicsSystems {
         world.clear_collisions();
         let paused = world.start_step(single_player_step(dt), host, &mut self.random);
         if !paused {
+            let _profile = tick_profile::physics(PhysicsTickSection::SyncObjects);
             sync(world);
         }
         paused
@@ -159,6 +161,7 @@ impl PhysicsSystems {
         };
         let paused = world.resume_step(host, &mut self.random);
         if !paused {
+            let _profile = tick_profile::physics(PhysicsTickSection::SyncObjects);
             sync(world);
         }
         paused
@@ -180,6 +183,10 @@ impl PhysicsSystems {
             return;
         };
         world.clear_collisions();
+        let mut timed_sync = |world: &PhysicsWorld| {
+            let _profile = tick_profile::physics(PhysicsTickSection::SyncObjects);
+            sync(world);
+        };
         match mode {
             StepMode::SinglePlayer => {
                 world.simulate_dtime(single_player_step(dt), host, &mut self.random);
@@ -190,7 +197,7 @@ impl PhysicsSystems {
                     while self.accumulator > 0.0999 {
                         world.simulate_dtime(0.0999f64 as f32, host, &mut self.random);
                         self.accumulator -= 0.0999;
-                        sync(world);
+                        timed_sync(world);
                     }
                     if self.accumulator > f64::from(1.0e-5f32) {
                         world.simulate_dtime(self.accumulator as f32, host, &mut self.random);
@@ -199,7 +206,7 @@ impl PhysicsSystems {
                 }
             }
         }
-        sync(world);
+        timed_sync(world);
     }
 }
 
