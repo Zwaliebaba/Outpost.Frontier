@@ -661,7 +661,7 @@ under the mouse, which it finds with a ray that only a mouse move sets
 takes every press. Moving the real mouse from outside (the last run) did not
 help either; whether such moves reach DirectInput on the runner is not
 known. The way left is a script line that selects a row of a `UiFastTable`
-as the press itself does (`SelectRow`, then the parent's message 0x300d);
+as the press itself does (`SelectRow`, which tells the page as well);
 `row` does that for a `ListBox` only.
 
 **What a comparison could judge**, once a session runs: two
