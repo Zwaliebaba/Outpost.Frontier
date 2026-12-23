@@ -374,6 +374,7 @@ hex after `0x`.
 | `meet <label> <frames>` | The port's only (Gate G6.2): this client has come to `<label>`; continue once two clients have, or after `<frames>` frames with result `timeout`. The clients meet in the folder `OUTPOST_ORACLE_MEET_DIR` names, where each leaves an empty file; without the variable the line fails with the note `nowhere to meet` |
 | `players <label> [frames]` | The port's only (Gate G6.2, two clients on one server): as each of the next `[frames]` frames begins (default 1), one `players` record in `ai.jsonl` and one `playership` record per player's ship the client has, its own among them. `players`: wall (the machine's clock in ms, which two clients on one machine share), counts (triples of bucket, objects and distinct ids, one per bucket with objects) and ships; `playership`: wall, id, player (the connection number), arch, name (what the contact list shows for the ship, null before it has), pos, orient (row order), vel, hull and shield (0 to 1), launching (on a dock's launch path) and, for a ship that follows its owner's updates, samples (how many it has had), sample (the newest one's position) time (its time, a double, on the owner's clock) and since (the seconds the ship has moved on since, a double) |
 | `debrisview [frames]` | (PT48) every object of the client's ObjDB kind 10 (debris and the other plain objects) recorded, in link order, as each of the next `[frames]` frames begins (default 1): one `debrisview` record in `ai.jsonl` per object and frame (below). A bad count fails with the note `usage: debrisview [frames]` |
+| `srand <seed>` | (D1425) `srand(seed)` (decimal or `0x` hex) at the start of the frame, before anything of it draws, so that what the frame draws first is the same in both clients although their sequences have parted: `jump_gate.txt` gives both the same gate tunnel. The port seeds its shared `rand` after the frame's lines. A bad seed fails with `usage: srand <seed>` |
 | `log <text>` | a marker in `session.jsonl` |
 | `quit` | client state 1, the client's own quit path |
 
@@ -603,7 +604,7 @@ runners, each cached on its own key:
 | 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, fp1, n1, neb1, neb2, neb3, rg1, rg2, k1, c1 | 24 min |
 | 2 | o1, la1, o1b, o1c, o1d | 34 min |
 | 3 | m01a to m13, mp1 | 29 min |
-| 4 | wr1, sn1, ast1, dr1, neb4, jg1, mv1, bk1, lb1 | 22 min (without jg1 and wr1) |
+| 4 | wr1, sn1, ast1, dr1, neb4, jg1, sp3, sp5, sp7, sp13, mv1, bk1, lb1 | 22 min (without jg1, wr1 and sp3 to sp13) |
 
 A group first runs again, in the script's order, the earlier runs whose user folders
 its own runs start from (groups 2 to 4: w to j1, and nb1 for groups 3 and 4), into a

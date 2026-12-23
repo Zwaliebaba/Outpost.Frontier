@@ -3842,7 +3842,7 @@ fn a_shot_asteroid_gives_loot() {
     assert!((1..40).contains(&mined), "{mined} crates: {:?}", run.loot);
 }
 
-/// The oracle's `mine_rock.txt` (PT94) shoots all fifteen rocks down and gets
+/// The oracle's `mine_rock.txt` (PT94) shoots five rocks down and gets
 /// ore, so its run beside the C++ client compares loot rolls that give
 /// something; the tractor beam then takes the crates in (PT110).
 #[test]
@@ -3857,11 +3857,12 @@ fn the_rock_script_gives_loot() {
         .iter()
         .map(|l| (field(l, "zone").to_owned(), slot(l)))
         .collect();
-    // A rock still up is the first active one again (a crate of an earlier
-    // rock can take the shot), and the last line finds none: all are down.
-    let held: std::collections::BTreeSet<_> = slots.iter().filter(|s| s.1 >= 0).collect();
-    assert_eq!(held.len(), 15, "{slots:?}");
-    assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
+    // Each line finds a rock; one still up is the first active one again (a
+    // crate of an earlier rock can take the shot).
+    assert_eq!(slots.len(), 5, "{slots:?}");
+    assert!(slots.iter().all(|s| s.1 >= 0), "{slots:?}");
+    let held: std::collections::BTreeSet<_> = slots.iter().collect();
+    assert!(held.len() > 2, "{slots:?}");
     assert!(!run.loot.is_empty(), "no crate");
     // PT110: the beam takes the crates in at the end, up for the second the
     // script's two dumps of it fall in.

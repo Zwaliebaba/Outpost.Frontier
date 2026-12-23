@@ -73,13 +73,14 @@ env:
   # the exclusion zone's shell, D1724); port-rg1 and port-rg2, as short, a planet's ring from above and its dust (D1730);
   # port-dr1, as short, the drifting asteroids shot for ore (PT94); port-neb4, as short, an asteroid
   # field's billboards in a nebula's fog (D1724); port-jg1, a short run too, the jump tunnel
-  # (Gate G5.4); port-wr1, as short, walk mode's held keys (P6.3). Main and a manual run take every
+  # (Gate G5.4); port-sp3, as short, another ship's landing (PT127); port-wr1, as short, walk
+  # mode's held keys (P6.3). Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -225,7 +226,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v9-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v10-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
       - name: Run the oracle scripts
         if: ${{ steps.cpp-runs.outputs.cache-hit != 'true' }}
@@ -297,6 +298,13 @@ jobs:
         #          field's billboards in that nebula's fog, bblight's fog among them (D1724)
         #   jg1    jump_gate.txt after FreeSave in front of he01's jump gate to he03, every gate
         #          open: the jump and its tunnel (Gate G5.4, D1425)
+        #   sp3, sp5, sp7, sp13   point_landing.txt, point_gate.txt, point_battle.txt and
+        #          point_hole.txt after FreeSave at a save point of Missions 3, 5, 7 and 13, at the
+        #          owner's options: a ship landing at a ring (PT127), a jump with a fight behind
+        #          (PT126), the battle of the fleets, a jump near the story's end. sp5 and sp13
+        #          start 2 km before the gate or hole, not at the mission's place. DIFFICULTY_SCALE
+        #          is 0.00 in these four, so nothing damages the player: they show the pictures and
+        #          prove nothing about the player surviving there
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
         #          accepted (D1211)
@@ -404,7 +412,7 @@ jobs:
             '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 k1 c1'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
-            '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 mv1 bk1 lb1'
+            '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
           }
           $before = @{
             '1' = ''
@@ -759,7 +767,9 @@ jobs:
           # folder's newplayer.fl and $Cargo in its hold. Only the runner's user folder changes;
           # no save is committed (decision O15).
           # With -Open no jump gate or hole is locked for the player (jg1).
-          function FreeSave([string]$Pos, [string]$Cargo, [string]$System = 'he01', [switch]$Open) {
+          # With -Mission the save has that story mission instead, accepted, with the chapter's
+          # number, at the save point whose trigger has the id -Trigger (sp3 to sp13).
+          function FreeSave([string]$Pos, [string]$Cargo, [string]$System = 'he01', [switch]$Open, [string]$Mission = '', [int]$Number = 4, [long]$Trigger = 0) {
             $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
             if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "FreeSave: no account folder or base save"; return }
             $ship = @()
@@ -768,7 +778,7 @@ jobs:
               if ($l -match '^\s*\[(.+)\]') { $template = $Matches[1] }
               if ($template -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $l.Trim() }
             }
-            $ship += "cargo = $Cargo"
+            if ($Cargo) { $ship += "cargo = $Cargo" }
             $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
             $section = ''
             $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
@@ -782,11 +792,12 @@ jobs:
             }
             $lines += '[StoryInfo]'
             $lines += 'ship_bought = false'
-            $lines += 'Mission = No_Mission'
-            $lines += 'MissionNum = 4'
-            $lines += 'delta_worth = 100000000.000000'
+            $lines += "Mission = $(if ($Mission) { $Mission } else { 'No_Mission' })"
+            $lines += "MissionNum = $Number"
+            $lines += "delta_worth = $(if ($Mission) { '-1.000000' } else { '100000000.000000' })"
             $lines += 'debug = 0'
             $lines += ''
+            if ($Mission) { $lines += '[MissionState]', 'mission_accepted = true', '', '[TriggerSave]', "trigger = $Trigger", '' }
             Get-ChildItem $acctDir -Filter '*.fl' | Where-Object { $_.Name -ne 'Restart.fl' } | Remove-Item -Force
             $lines | Set-Content -Encoding ascii "$acctDir\AutoSave.fl"
             Write-Host "FreeSave: $acctDir\AutoSave.fl"
@@ -827,6 +838,30 @@ jobs:
           if (Want 'jg1') {
             FreeSave '-13278,0,-80576' 'commodity_water, 1' -Open
             $result += RunOracle 'jg1' 'jump_gate.txt' 'none'
+          }
+          # The story's save points in space (sp3 to sp13), at the owner's options but for the
+          # difficulty, 0.00 (the server damages nothing of the player's, whom these fights kill
+          # before the shots; it is no proof that the player survives there): FreeSave with the
+          # mission, its chapter's number and the id of the save point's trigger. THE PLACES OF sp5
+          # AND sp13 ARE NOT THE MISSION'S: the player is 2 km before the gate or hole the run jumps
+          # through, as the flight there would take 1100 and 2400 frames more in every trial.
+          $pointFile = "$env:RUNNER_TEMP\point_perf_options.ini"
+          (Get-Content "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini") -replace '^DIFFICULTY_SCALE = .*', 'DIFFICULTY_SCALE = 0.00' | Set-Content -Encoding ascii $pointFile
+          if (-not (Select-String -Quiet -Path $pointFile -Pattern '^DIFFICULTY_SCALE = 0\.00$')) { throw 'point_perf_options.ini has no difficulty of 0.00' }
+          foreach ($p in @(
+              # spe_cap_battle: another ship lands at a docking ring (PT127).
+              @('sp3', 'point_landing.txt', '3575,0,37267', 'he02', 'Mission_03', 10, -1321508032),
+              # key_fr01_05_spe, whose own place is -32304,0,5510: the jump through fr01_to_ve03.
+              @('sp5', 'point_gate.txt', '-39337,0,144', 'fr01', 'Mission_05', 16, -1753084542),
+              # spe_key_save_at_fleet_battle: the battle of the fleets.
+              @('sp7', 'point_battle.txt', '-22237,-50,-16394', 'fr09', 'Mission_07', 22, -2030436026),
+              # goto_hole_story, whose own place is 25210,0,-19840: the jump through ep01_to_ep03_hole.
+              @('sp13', 'point_hole.txt', '45139,0,-11469', 'ep01', 'Mission_13', 40, -1665008818))) {
+            if (-not (Want $p[0])) { continue }
+            FreeSave $p[2] '' $p[3] -Mission $p[4] -Number $p[5] -Trigger $p[6]
+            $script:perfFile = $pointFile
+            $result += RunOracle $p[0] $p[1] 'none'
+            $script:perfFile = $null
           }
           # The bar's mission board with an offer accepted (mission_board.txt, D1211): the first
           # base's save as v1 left it, with no story mission (StoryInfo Mission = No_Mission, as
@@ -1477,7 +1512,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
