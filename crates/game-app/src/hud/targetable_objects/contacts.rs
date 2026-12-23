@@ -336,8 +336,7 @@ impl ContactScene {
                 .then(|| objects.find(w.object_id, 0))
                 .flatten()
                 .and_then(|(_, c)| c.handle)
-                .and_then(|h| world.get(h))
-                .map(|o| (o.engine.position, o.engine.radius));
+                .and_then(|h| Some((world.get(h)?.engine.position, world.centered_radius(h)?.0)));
             let (position, radius, object_id) = match object {
                 Some((p, radius)) => (p, radius, w.object_id),
                 None => (w.position, NAV_RADIUS, 0),

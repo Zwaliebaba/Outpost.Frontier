@@ -3,32 +3,37 @@
 //! level of the archetype (`MultiLevel`, or the single one) offered to the
 //! plugins, and at `CreateInstance` each level's mesh instance made in
 //! order. A `Sphere` level sets the instance's own extent to its radius
-//! (times its scale, 1 without the client's materials) about its origin
-//! (`FSphereMeshPlugin::CreateMeshInstance`). A `VMeshPart` level, which
+//! times its scale about its origin
+//! (`FSphereMeshPlugin::CreateMeshInstance`). The scale is 1, or that of
+//! the `AtmosphereMaterial` its seventh side names, when the client's
+//! materials are loaded before the mesh (`FSphereHandle::Load`,
+//! [`MeshSpheres::add_materials`]). A `VMeshPart` level, which
 //! only the client's plugins claim, sets the `VMeshRef`'s bounding sphere
 //! (its centre and radius) when the instance's own extent is not yet
 //! positive (`FVMeshPlugin::CreateMeshInstance`).
 //!
 //! The dedicated server's plugins (`NeuronComponentssrv.ini`: `SphereMesh`
 //! then `TriMesh`, no `VMesh`) are the default ([`MeshSpheres::server`]).
-//! A single-player world shares the client process's engine, set up from
-//! `NeuronComponents.ini` (`VMesh`, `TriMesh`, `SphereMesh`), and takes
-//! [`MeshSpheres::client`]. A simulation without a renderer adds this
+//! A client's world, and a single-player server's, are in the client
+//! process's engine, set up from `NeuronComponents.ini` (`VMesh`,
+//! `TriMesh`, `SphereMesh`), and take [`MeshSpheres::client`]. A simulation without a renderer adds this
 //! component and applies the spheres after each instance it makes
 //! ([`apply_pending`]); the client's renderer sets its own.
 //!
 //! The trimesh plugin's sphere (`FTriMeshPlugin::CreateMeshInstance`) is
-//! not here: no ship, solar or equipment model of the data is a trimesh.
-//! Nor is the scale an `AtmosphereMaterial` gives a sphere, which needs
-//! the client's materials (D1420).
+//! not here: no ship, solar or equipment model of the data is a trimesh
+//! (D1420).
 
 use std::any::Any;
 use std::collections::BTreeMap;
 
 use super::SceneError;
 use super::engine::{ArchetypeId, Engine, EngineComponent, InstanceId};
+use crate::hash::name_crc32;
+use crate::material_data::{MaterialEntry, load_material_library};
 use crate::math::Vector;
 use crate::mesh_data::render::{self, RenderClaim, RenderPlugin};
+use crate::mesh_data::sphere::SphereMesh;
 use crate::vfs::FileSystem;
 
 /// The dedicated server's `[RenderManager]` plugins, in order.
@@ -36,6 +41,14 @@ const SERVER_PLUGINS: [RenderPlugin; 2] = [
     RenderPlugin::SphereMesh,
     RenderPlugin::TriMesh { tristrips: false },
 ];
+
+/// The type of a planet's atmosphere shell, and the index of its `Scale`
+/// parameter.
+const ATMOSPHERE_MATERIAL: &[u8] = b"AtmosphereMaterial";
+const ATMOSPHERE_SCALE: usize = 8;
+
+/// The side of a sphere that is its atmosphere.
+const ATMOSPHERE_SIDE: u32 = 6;
 
 /// What a level's mesh gives its instances.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +65,9 @@ enum MeshSphere {
 #[derive(Debug)]
 pub struct MeshSpheres {
     plugins: &'static [RenderPlugin],
+    /// The scales of the atmosphere materials loaded, by the CRC of their
+    /// names.
+    atmospheres: BTreeMap<u32, f32>,
     archetypes: BTreeMap<ArchetypeId, Vec<MeshSphere>>,
     pending: Vec<(InstanceId, MeshSphere)>,
 }
@@ -79,9 +95,39 @@ impl MeshSpheres {
     fn with_plugins(plugins: &'static [RenderPlugin]) -> Self {
         Self {
             plugins,
+            atmospheres: BTreeMap::new(),
             archetypes: BTreeMap::new(),
             pending: Vec::new(),
         }
+    }
+
+    /// A material file of the client's library (`LoadFromFileSystem`), of
+    /// which the spheres read only the atmospheres. The archetypes created
+    /// after it take their scale from it; a name loaded before stays.
+    pub fn add_materials(&mut self, fs: &mut dyn FileSystem) {
+        for node in load_material_library(fs).unwrap_or_default() {
+            if let MaterialEntry::Typed {
+                type_name,
+                material: Some(material),
+            } = node.entry
+                && type_name == ATMOSPHERE_MATERIAL
+                && let Some(scale) = material.parameter(ATMOSPHERE_SCALE)
+            {
+                self.atmospheres
+                    .entry(name_crc32(&node.name))
+                    .or_insert(f32::from_bits(scale.words[0]));
+            }
+        }
+    }
+
+    /// A sphere's scale: that of the atmosphere material its seventh side
+    /// names, else the one its load seeds.
+    fn scale_of(&self, sphere: &SphereMesh) -> f32 {
+        sphere
+            .material_name(ATMOSPHERE_SIDE)
+            .and_then(|name| self.atmospheres.get(&name_crc32(name)))
+            .copied()
+            .unwrap_or(sphere.scale)
     }
 
     /// The instances made since the last call, with their spheres.
@@ -134,7 +180,7 @@ impl EngineComponent for MeshSpheres {
                 RenderClaim::Sphere(s) => {
                     let extent = if 0.0 <= s.radius {
                         #[allow(clippy::cast_possible_truncation)]
-                        let scaled = (f64::from(s.scale) * f64::from(s.radius)) as f32;
+                        let scaled = (f64::from(self.scale_of(s)) * f64::from(s.radius)) as f32;
                         scaled
                     } else {
                         s.radius

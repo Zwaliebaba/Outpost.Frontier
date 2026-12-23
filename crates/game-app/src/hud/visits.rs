@@ -99,10 +99,10 @@ impl VisitScan {
                 if !within(entry.position, entry.radius, me, SOLAR_QUERY_RADIUS) {
                     continue;
                 }
-                let Some(o) = objects
+                let Some((h, o)) = objects
                     .get(entry.key)
                     .and_then(|c| c.handle)
-                    .and_then(|h| world.get(h))
+                    .and_then(|h| Some((h, world.get(h)?)))
                 else {
                     continue;
                 };
@@ -120,7 +120,7 @@ impl VisitScan {
                 let dx = f64::from(fdiff(p.x, me.x));
                 let dy = f64::from(fdiff(p.y, me.y));
                 let dz = f64::from(fdiff(p.z, me.z));
-                let radius = o.engine.radius;
+                let radius = world.centered_radius(h).map_or(0.0, |r| r.0);
                 let gap = (dy * dy + dz * dz + dx * dx).sqrt() - f64::from(radius);
                 let mut range = f64::from(radius) * f64::from(RADIUS_SCALE);
                 if range < f64::from(MIN_RANGE) {

@@ -1178,7 +1178,7 @@ pub fn atmosphere_range(cx: &Cx<'_>, object: u32) -> Result<f32, PubError> {
         return Ok(0.0);
     };
     if range > 0.0 {
-        let radius = cx.world.get(h).map_or(0.0, |o| o.engine.radius);
+        let radius = cx.world.centered_radius(h).map_or(0.0, |r| r.0);
         return Ok(r(e(range) - e(radius)));
     }
     Ok(range)

@@ -1846,7 +1846,7 @@ impl CommHost for ClientComm<'_> {
         let world = self.world?;
         let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
         let o = world.get(h)?;
-        Some((o.engine.position, o.engine.radius))
+        Some((o.engine.position, world.centered_radius(h)?.0))
     }
     fn player(&self) -> Option<(u32, Vector)> {
         self.player
