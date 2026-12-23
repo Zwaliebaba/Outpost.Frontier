@@ -146,6 +146,35 @@ pub fn spawn(cx: &mut Cx<'_>, params: &mut RandEncParams) {
     cx.logic.content.state.directives.release(leader);
 }
 
+/// What `AttachRandEncNpc` reads of an encounter's parameters while its
+/// ships are made (`EncIt->Params`): the callers take the parameters out of
+/// the mission's record for the calls that make ships.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EncounterSpawn {
+    /// `ControllerId`.
+    pub controller: u32,
+    /// `ShipsSpawned`, the formation being made included.
+    pub ships_spawned: i32,
+    /// `DockTarget`.
+    pub dock_target: u32,
+    /// Each of `Formations`' formation and weight.
+    pub formations: Vec<(Option<u32>, f32)>,
+}
+
+impl EncounterSpawn {
+    /// Of `params` as they are now.
+    #[must_use]
+    pub fn of(params: &RandEncParams) -> Self {
+        let formations = params.formations.iter();
+        Self {
+            controller: params.controller,
+            ships_spawned: params.ships_spawned,
+            dock_target: params.dock_target,
+            formations: formations.map(|f| (f.formation, f.weight)).collect(),
+        }
+    }
+}
+
 /// `FRandEncParams::SpawnFormation(Placement, Count, Directives, Choices,
 /// Names, Priority, DockTarget)` (`RandomMissionDB.cpp:1899-2017`): a
 /// weighted formation (none: false) and its ship count (`-1`: drawn from
@@ -270,7 +299,11 @@ pub fn spawn_formation(
         blocks.push(block);
     }
     super::dock_queues::place_formation_blocks(cx, &mut blocks, formation.formation, placement);
+    // The ships tell the mission as they are made (`AttachRandEncNpc`).
+    let spawning = Some(EncounterSpawn::of(params));
+    let outer = std::mem::replace(&mut cx.logic.content.state.encounter_spawn, spawning);
     npc_ships::create_npc_ships(cx, system, &blocks, dock_target);
+    cx.logic.content.state.encounter_spawn = outer;
     for b in blocks {
         npc_ships::release_params(cx, b);
     }

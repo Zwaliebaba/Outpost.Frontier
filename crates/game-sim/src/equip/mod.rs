@@ -187,9 +187,19 @@ pub enum EquipEvent {
     /// 0x13: the shield can come back.
     ShieldCanReactivate,
     /// 0x14: `CETractor::AddTarget` refused the loot.
-    TractorRefused(misc::TractorFailure),
+    TractorRefused {
+        /// Why.
+        code: misc::TractorFailure,
+        /// `CountActiveArms` then.
+        arms: usize,
+    },
     /// 0x15: an arm lost its loot (the arm's failure) and turned off.
-    TractorArmLost(misc::TractorFailure),
+    TractorArmLost {
+        /// Why.
+        code: misc::TractorFailure,
+        /// `CountActiveArms` then, the arm itself included.
+        arms: usize,
+    },
     /// 0x17: an arm's tip reached its loot.
     TractorReached(Option<crate::object::ObjHandle>),
     /// 0x18: an arm held its loot for `ACQUIRE_DELAY`.

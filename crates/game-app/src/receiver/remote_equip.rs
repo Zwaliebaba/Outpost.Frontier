@@ -59,8 +59,9 @@ pub(super) fn engage_cruise(world: &mut World, h: ObjHandle, engage: bool, insta
     }
 }
 
-/// `slot_54(on, 0)`: every thruster, on a ship with an engine.
-pub(super) fn activate_thrusters(world: &mut World, h: ObjHandle, on: bool) {
+/// `slot_54(on, 0)`: every thruster, on a ship with an engine; also the
+/// local player's own `slot_54(false)` when a thruster starves.
+pub(crate) fn activate_thrusters(world: &mut World, h: ObjHandle, on: bool) {
     let engine = world
         .get(h)
         .and_then(|o| o.equipped.as_deref())
