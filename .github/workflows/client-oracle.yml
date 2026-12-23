@@ -1054,6 +1054,8 @@ jobs:
         with:
           # Only main saves (owner, 2026-12-01); see build.yml.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Run the port's client
         # The Rust OutpostFrontier.exe in its +oracle mode (decision O53 (2)) on menu_walk.txt
         # from the run folder and a fresh user folder, as run w. Its start-up is ported (the
@@ -1265,6 +1267,8 @@ jobs:
         with:
           # Only main saves (owner, 2026-12-01); see build.yml.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Compare the port with the C++ client
         # Decision O53 (2), (4) and (5): the port's oracle files against this runner's C++
         # runs: keymap.jsonl and layout.jsonl's key and option lists, pages and navbar.ini
@@ -1408,6 +1412,22 @@ jobs:
           # and drawn with triangles at v1's bar-entry frame; bp1's first base lists its five.
           cargo test --locked -p outpost-frontier --test base_scene_draws -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare the menu walk and the opening's fuses with the C++ client
+        # menu_walk.txt through the client's context and a recording server: session.jsonl and
+        # tree.jsonl against run a. Freeport 7's fuses in the opening (P5.6): bp1's twelve burn
+        # calls, and the draws of their effects against its rand.jsonl, frame by frame.
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          OUTPOST_CLIENT_ORACLE_DIR: ${{ runner.temp }}\oracle-out\a
+          OUTPOST_CLIENT_ORACLE_ROOT: ${{ runner.temp }}\oracle-out
+        run: |
+          $failed = 0
+          foreach ($test in 'client_context_data', 'client_fuses') {
+            cargo test --locked -p game-app --test $test -- --nocapture
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          }
+          exit $failed
 
   port-runs:
     # The port runs of port_runs.txt, split over the jobs the build job names (owner,
@@ -1678,6 +1698,8 @@ jobs:
       - name: Prepare Rust
         if: ${{ always() }}
         run: rustup toolchain install
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Judge the soak
         if: ${{ always() }}
         shell: pwsh
@@ -1765,6 +1787,8 @@ jobs:
         with:
           # Only main saves (owner, 2026-12-01); see build.yml.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Write the port's saves
         shell: pwsh
         env:
@@ -1987,6 +2011,8 @@ jobs:
         with:
           # Only main saves (owner, 2026-12-01); see build.yml.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Guard the comparisons
+        uses: ./.github/actions/compare-guard
       - name: Compare the port's scripts with the C++ client
         # Each port run of tests/fixtures/port_runs.txt against its C++ run, in game-app's
         # tests/port_runs_data.rs: session.jsonl's screen, dump, waitscreen and script records up

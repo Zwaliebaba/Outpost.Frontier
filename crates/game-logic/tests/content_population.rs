@@ -296,6 +296,7 @@ fn the_load_draws_equal_the_oracle() {
     let _ = writeln!(summary, "compared {compared} runs");
     print!("{summary}");
     let _ = std::fs::write(dir.join("rust-load-draws.txt"), &summary);
+    assert!(compared > 0, "no load_rand.jsonl in {}", dir.display());
     assert!(failures.is_empty(), "load-time draws differ: {failures:?}");
 }
 
