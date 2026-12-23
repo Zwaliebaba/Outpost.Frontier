@@ -9,9 +9,12 @@
 //!   of their movement.
 //! - `every_moving_part_is_drawn_in_its_place`: each ship and solar whose
 //!   docking points, bay or gate animate a part, with all of them opened.
+//! - `an_open_cargo_bay_moves_its_doors_alone`: no hull, no launch point and no
+//!   mounted item of a ship moves with them.
 //!
 //! Without the data they print a notice.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -310,4 +313,90 @@ fn every_moving_part_is_drawn_in_its_place() {
     }
     println!("{objects} ships and solars with {parts} moving parts, {moved} of them moved");
     assert!(moved > 100, "{moved}");
+}
+
+/// The first loadout of each ship in the ships' loadout files, by the ids of
+/// the two names.
+fn ship_loadouts() -> BTreeMap<u32, u32> {
+    let mut out = BTreeMap::new();
+    for file in [
+        "loadouts.ini",
+        "loadouts_special.ini",
+        "loadouts_utility.ini",
+    ] {
+        let bytes = fs::read(outdir().join("data/SHIPS").join(file)).unwrap_or_default();
+        let (mut ship, mut loadout) = (None, None);
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            if line.starts_with('[') {
+                (ship, loadout) = (None, None);
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let id = Some(create_id(value.trim().as_bytes()));
+            match key.trim().to_ascii_lowercase().as_str() {
+                "nickname" => loadout = id,
+                "archetype" => ship = id,
+                _ => continue,
+            }
+            if let (Some(ship), Some(loadout)) = (ship, loadout) {
+                out.entry(ship).or_insert(loadout);
+            }
+        }
+    }
+    out
+}
+
+/// What an open cargo bay moves in the world besides its doors: no hull (a
+/// ship is one body, only a solar's free parts have their own,
+/// `CSolar::init_physics`), neither the points its cargo leaves by
+/// (`compute_jettison_launch`) nor a mounted item.
+#[test]
+fn an_open_cargo_bay_moves_its_doors_alone() {
+    let Some((data, _)) = load() else {
+        return;
+    };
+    let (mut ships, mut points, mut items) = (0, 0, 0);
+    let loadouts = ship_loadouts();
+    for (&id, arch) in &data.archetypes.ships {
+        let loadout = loadouts.get(&id).copied().unwrap_or(0);
+        let Some(mut shown) = Shown::new(&data, ClientObjectKind::Ship, id, loadout, 0) else {
+            continue;
+        };
+        let object = shown.world.get(shown.handle).expect("the ship");
+        if object.as_ship().is_none_or(|s| s.bay_mixer.is_none()) {
+            continue;
+        }
+        ships += 1;
+        assert!(object.physical.free_parts.is_empty(), "{id} is one body");
+        let names = [arch.hp_bay_surface, arch.hp_bay_external]
+            .map(|n| shown.world.strings().get(n).to_vec());
+        let places = |s: &Shown| {
+            let bay: Vec<Vector> = names
+                .iter()
+                .filter_map(|n| Some(s.world.hardpoint_world(s.handle, n)?.0))
+                .collect();
+            let ship = s.world.get(s.handle).and_then(|o| o.equipped.as_deref());
+            let mounted: Vec<Vector> = ship
+                .into_iter()
+                .flat_map(|eq| eq.equipment.iter())
+                .filter_map(|e| e.attached.as_ref()?.attachment.as_ref()?.root_instance())
+                .map(|i| s.world.scene().instance_transform(Some(i)).translation)
+                .collect();
+            (bay, mounted)
+        };
+        let shut = places(&shown);
+        let doors = shown.parts();
+        let _ = shown.world.open_bay(shown.handle);
+        for _ in 0..600 {
+            shown.world.update_anim(DT);
+        }
+        let open = shown.parts();
+        assert!(open.iter().zip(&doors).any(|(a, b)| a.2 != b.2), "{id}");
+        assert_eq!(places(&shown), shut, "{id}");
+        points += shut.0.len();
+        items += shut.1.len();
+    }
+    println!("{ships} ships with {points} bay points and {items} mounted items");
+    assert!(ships > 30 && points > 60 && items > 300, "the ships' items");
 }
