@@ -44,7 +44,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
 ///   its scene-script tests (decision O18).
 /// - `neuron-client` runs its QUIC transport against `neuron-server`'s host
 ///   in its end-to-end test (P3.8, owner 2026-11-25).
-/// - `outpost-server` drives Gate G3's scripted test client, a
+/// - `outpost-server` drives the scripted test clients of Gates G3 and G6.1, a
 ///   `neuron-client` QUIC connection, against the real server (P3.9,
 ///   owner 2026-11-25).
 const DEV_ONLY: &[(&str, &[&str])] = &[

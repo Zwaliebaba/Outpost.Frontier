@@ -1,0 +1,42 @@
+# Oracle script (Gate G5.4, D1425): the player's ship docks with he01's jump gate to he03
+# (he01_to_he03) and jumps, for the gate tunnel's shots of the screenshot set.
+# Run from FreeSave's space save (.github/workflows/client-oracle.yml, step "Run the oracle
+# scripts") at -13278,0,-80576, in front of the gate, with no story mission and no locked gate. No
+# save is committed: it is made from the game data (AGENTS.md, decision O15).
+# In the port's client the ship enters the tunnel 503 frames after the dock command (frame 800),
+# asks for the switch of the system 211 frames later and leaves the tunnel 91 frames after that,
+# in he03. The picture fades to white over the 45 frames before the switch and back over the 45
+# after it. The shots lie away from that: one with the gate's rings as the jump starts (23 frames
+# before the tunnel), two in the tunnel before the switch (57 and 117 frames in), one after it (30
+# before the tunnel's end), and one in he03 when the jump is over.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\jump_gate.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 100
+dump space
+
+select he01_to_he03
+wait 5
+command USER_MANEUVER_DOCK
+wait 480
+dump jump-gate
+wait 80
+dump jump-tunnel
+wait 60
+dump jump-tunnel-later
+wait 155
+dump jump-tunnel-in
+wait 125
+dump jump-arrival
+
+quit
