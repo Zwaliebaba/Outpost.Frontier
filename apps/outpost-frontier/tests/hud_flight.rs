@@ -6424,3 +6424,60 @@ impl tracing::Subscriber for SpewCount {
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
 }
+
+/// PT184: who flies with the cockpit's camera has it at the next launch,
+/// and again when the save is loaded: the choice is in the save's session
+/// flags.
+#[test]
+fn the_cockpit_camera_outlives_a_landing_and_a_load() {
+    use game_app::space_camera::SpaceCameraMode;
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-cockpit-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let launch = LAUNCH_SCRIPT
+        .replace("dump base\n", "")
+        .replace("dump space\nquit\n", "");
+    let run = |name, script: &str| {
+        fly_probe_with(
+            name,
+            &(launch.clone() + script),
+            Some(&made),
+            &|_| FRAME_SECONDS,
+            &|_, _| Vec::new(),
+            None,
+            RAND_SEED,
+            9000,
+        )
+    };
+    assert_eq!(
+        run("chase", "quit\n").camera.0,
+        Some(SpaceCameraMode::ThirdPerson)
+    );
+    let landed = run(
+        "cockpit",
+        "command USER_COCKPIT_CAMERA_MODE\nwait 30\nselect Dock_Ring_he01_01\nwait 5\n\
+         command USER_MANEUVER_DOCK\nwaitscreen client 3 5400\nwait 300\n\
+         clickat ButtonControl1\nwait 150\nclickat RoomControl2\nwait 200\n\
+         clickat ButtonControl1\nwait 150\nclickat RoomControl2\n\
+         waitscreen client 2 1800\nwait 900\nquit\n",
+    );
+    assert_eq!(
+        landed.camera.0,
+        Some(SpaceCameraMode::FirstPerson),
+        "the next launch"
+    );
+    assert_eq!(saved(&landed.autosave, "interface"), Some("11"));
+    // Its save loaded in a new process: the flag alone names the camera.
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    fs::write(&save, &landed.autosave).expect("the save");
+    let loaded = run("cockpit-load", "quit\n").camera.0;
+    assert_eq!(
+        loaded,
+        Some(SpaceCameraMode::FirstPerson),
+        "the loaded game"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

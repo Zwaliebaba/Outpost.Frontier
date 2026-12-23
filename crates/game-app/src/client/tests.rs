@@ -612,9 +612,16 @@ fn the_scripts_end_quits_through_state_one() {
 
 #[test]
 fn a_launched_controller_has_the_player_camera_and_the_system() {
-    let app = launched_app(Surface::new(1024, 768), 7);
-    assert!(app.cameras.active().is_some());
-    assert_eq!(app.system, 7);
+    let launched = |preference, flags| {
+        let app = launched_app(Surface::new(1024, 768), 7, preference, flags);
+        assert!(app.cameras.active().is_some());
+        assert_eq!(app.system, 7);
+        app.cameras.player_preference
+    };
+    // The cockpit's camera by the last choice or by the save's flag.
+    assert_eq!(launched(1, 3), 1);
+    assert_eq!(launched(0, 3), 0);
+    assert_eq!(launched(1, 3 | 8), 0);
 }
 
 #[test]

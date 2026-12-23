@@ -655,6 +655,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_SpaceColor`: the last system file's `space_color` (0, 0, 0x40
     /// until one sets it), kept from one space entry to the next (D1436).
     pub space_color: [u8; 3],
+    /// `SpaceApp::PlayerPreference` of the one controller the C++ keeps for
+    /// the process: 0 the cockpit's camera, 1 the chase camera, the
+    /// player's last choice.
+    pub camera_preference: i32,
     /// The client's asteroid fields and nebula clouds of the system, and
     /// the `Asteroids` and `Nebula` options' details; the space entry
     /// makes them.
@@ -908,6 +912,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 space_color: space_state::SPACE_COLOR,
+                camera_preference: 1,
                 entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
                 panel_inputs,
@@ -6540,10 +6545,22 @@ fn player_system_strid(session: Option<&mut (dyn Session + '_)>, system: u32) ->
 /// The controller once the ship launched: in `system`, for the surface,
 /// `bSpaceReady` raised and the "player" camera installed (`InitSpaceState`
 /// switches to it when no camera is active, which a new controller never
-/// has).
-fn launched_app(surface: Surface, system: u32) -> space_state::SpaceApp {
+/// has). It is the cockpit's camera when the save's session flags name it
+/// (`space_state.cpp:988`), else the last choice's (`preference`).
+fn launched_app(
+    surface: Surface,
+    system: u32,
+    preference: i32,
+    session_flags: u32,
+) -> space_state::SpaceApp {
     let mut app = space_state::SpaceApp::new(surface, system);
     app.space_ready = true;
+    app.cameras.player_preference =
+        if crate::session_flags::test_game_session_flags(session_flags, 8) {
+            0
+        } else {
+            preference
+        };
     let _ = app.cameras.switch_mode(b"player");
     app
 }
@@ -6945,11 +6962,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // left (the launch script's fade to black).
         core.cinema.fade.fade_in(true);
         let system = space_state::player_system(link);
+        let flags = link.receiver.player.session_flags;
         let surface = cx
             .interface
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
-        let mut app = launched_app(surface, system);
+        let mut app = launched_app(surface, system, cx.core.camera_preference, flags);
         if cx.core.multiplayer {
             cx.core.chat.borrow_mut().show_window(true);
         }
@@ -7115,6 +7133,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {
             cx.core.space_color = app.space_color;
+            cx.core.camera_preference = app.cameras.player_preference;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
         }
