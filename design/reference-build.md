@@ -681,7 +681,8 @@ C++ comparison: its scripts assert the outcomes
 ### Two real clients of the port (Gate G6.2)
 
 `apps/outpost-frontier/tests/g6_real_clients.rs`, run by the workflow "Real
-clients" (`.github/workflows/g62.yml`) on `windows-2025-vs2026`: two
+clients" (`.github/workflows/g62.yml`; every night, by hand, and on a pull
+request that changes the session) on `windows-2025-vs2026`: two
 `OutpostFrontier.exe +oracle` and one `OutpostServer.exe` on one machine,
 without the server's traffic and pirates. Two players make characters,
 launch, fly, fight, write to each other, one docks and launches again, and
