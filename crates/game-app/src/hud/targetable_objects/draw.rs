@@ -66,6 +66,8 @@ pub enum LabelText {
     TargetInfo,
     /// `RangeText`: the target's toughness.
     Toughness,
+    /// `NameLabels`' entry of the player's ship of this id.
+    PlayerName(u32),
 }
 
 /// One recorded draw call.
@@ -165,7 +167,8 @@ impl DrawList {
 }
 
 /// The strings the draw swaps into the range text control: the two
-/// waypoint captions, the target's two captions and its toughness.
+/// waypoint captions, the target's two captions, its toughness and the
+/// players' names by their ships' ids.
 #[derive(Default)]
 pub struct Captions {
     pub waypoint: Option<Box<dyn ControlText>>,
@@ -173,6 +176,7 @@ pub struct Captions {
     pub target_name: Option<Box<dyn ControlText>>,
     pub target_info: Option<Box<dyn ControlText>>,
     pub toughness: Option<Box<dyn ControlText>>,
+    pub names: std::collections::BTreeMap<u32, Option<Box<dyn ControlText>>>,
 }
 
 impl std::fmt::Debug for Captions {
@@ -183,6 +187,7 @@ impl std::fmt::Debug for Captions {
             .field("target_name", &self.target_name.is_some())
             .field("target_info", &self.target_info.is_some())
             .field("toughness", &self.toughness.is_some())
+            .field("names", &self.names.keys())
             .finish()
     }
 }
@@ -197,6 +202,7 @@ impl Captions {
             LabelText::TargetName => Some(&mut self.target_name),
             LabelText::TargetInfo => Some(&mut self.target_info),
             LabelText::Toughness => Some(&mut self.toughness),
+            LabelText::PlayerName(id) => Some(self.names.entry(id).or_default()),
         }
     }
 
@@ -208,9 +214,11 @@ impl Captions {
             target_name,
             target_info,
             toughness,
+            names,
         } = std::mem::take(self);
         for mut text in [waypoint, best_path, target_name, target_info, toughness]
             .into_iter()
+            .chain(names.into_values())
             .flatten()
         {
             text.clear_contents(ui);
@@ -228,6 +236,7 @@ impl Captions {
             LabelText::TargetName => &self.target_name,
             LabelText::TargetInfo => &self.target_info,
             LabelText::Toughness => &self.toughness,
+            LabelText::PlayerName(id) => self.names.get(&id)?,
         };
         slot.as_ref().and_then(|s| s.text())
     }

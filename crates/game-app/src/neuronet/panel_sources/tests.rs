@@ -422,6 +422,7 @@ fn the_base_feeling_is_the_players_vibes_towards_the_docking_objects_group() {
         inputs.inventory.base_feeling.to_bits(),
         (-0.25f32).to_bits()
     );
+    assert_eq!(inputs.inventory.base_group, Some(group));
 
     // No record of the player's vibe (-2): 1.
     let unknown = PanelFrame {

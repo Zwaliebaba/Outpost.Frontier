@@ -12,6 +12,7 @@
 //!   the guns' muzzle flashes start. The space frame flies the bolts; once
 //!   their lifetime ends the world drops them and the sweep lets go of
 //!   their client objects and effects.
+//! - `a_disabled_launcher_sparks_until_it_works_again`.
 //!
 //! Without the data each prints a notice.
 
@@ -738,4 +739,75 @@ fn a_missiles_trail_sits_on_its_exhaust() {
     assert!(at.x.abs() < 1e-6, "{at:?}");
     assert!((at.y + 0.0062).abs() < 1e-4, "{at:?}");
     assert!((at.z - 0.504).abs() < 1e-3, "{at:?}");
+}
+
+/// `FCliLauncherFx::Update` outside single player: a launcher of a ship
+/// whose weapons are offline, with no health left, sparks on its root; the
+/// sparks stay one, and go once it works again.
+#[test]
+fn a_disabled_launcher_sparks_until_it_works_again() {
+    let Some(Fixture {
+        mut world,
+        ship,
+        db,
+        cli,
+    }) = fixture()
+    else {
+        println!("notice: outdir/ has no data; nothing sparked");
+        return;
+    };
+    let mut objects = ClientObjects::default();
+    let id = world.get(ship).expect("ship").simple.id;
+    objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut effects = SpaceEffects::default();
+    let mut fx = game_app::fx_host::no_fx();
+    let mut weapons = WeaponsFx::default();
+    weapons.sync_launchers(&world, &objects, &mut effects, &cli, &mut fx);
+    assert!(weapons.launchers.len() >= 4);
+    let (_, gun) = *weapons.launchers.keys().next().expect("a launcher");
+    let mut update = |world: &World, weapons: &mut WeaponsFx, effects: &mut SpaceEffects| {
+        weapons.update_sparks(&mut game_app::equip_fx::EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options: SpawnOptions {
+                effects: true,
+                particles: true,
+            },
+            fx: &mut fx,
+            dt: 1.0 / 30.0,
+            player_id: 1,
+            voices: &mut Vec::new(),
+            audio: 1,
+        });
+    };
+    update(&world, &mut weapons, &mut effects);
+    assert!(weapons.sparks.is_empty(), "they all work");
+    let set = |world: &mut World, offline: bool| {
+        let eq = world.get_mut(ship).unwrap().as_equipped_mut().unwrap();
+        eq.weapons_offline = offline;
+        eq.equipment.by_id_mut(gun).unwrap().set_hit_points(0.0);
+    };
+    set(&mut world, true);
+    update(&world, &mut weapons, &mut effects);
+    let made = weapons.sparks.clone();
+    assert_eq!(made.keys().copied().collect::<Vec<_>>(), [(ship, gun)]);
+    let particle = made[&(ship, gun)].particle.expect("the sparks");
+    assert!(effects.particles.get(particle).is_some());
+    update(&world, &mut weapons, &mut effects);
+    assert_eq!(weapons.sparks, made, "still running: not started again");
+    set(&mut world, false);
+    update(&world, &mut weapons, &mut effects);
+    assert!(weapons.sparks.is_empty());
 }

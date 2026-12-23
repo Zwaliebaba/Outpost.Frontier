@@ -4,6 +4,8 @@
 //! per frame from the shared world ([`LookScene::read`]) where the C++
 //! asks the objects as it draws.
 
+use std::collections::BTreeMap;
+
 use game_sim::ai::world::AiWorld;
 use game_sim::equip::{EquipKind, types};
 use game_sim::object::{KindData, ObjHandle, Object, World, class};
@@ -97,6 +99,10 @@ pub struct LookScene {
     /// The HUD waypoint's object position (`GetHudWaypoint`), while one is
     /// live and targeted ([`crate::hud::waypoint::live_position`]).
     pub hud_waypoint: Option<Vector>,
+    /// The scanned players' ships by id, for their name labels: the ids of
+    /// the short name of the vibe's affiliation (0 without one) and the
+    /// pilot's name (`CShip::get_pilot_name`).
+    pub pilots: BTreeMap<u32, (u32, Vec<u16>)>,
 }
 
 /// `HudSampleShieldHitPoints(object)` with its active flag: the summed
@@ -242,6 +248,20 @@ impl LookReader<'_> {
         })
     }
 
+    /// The faction's short name and the pilot's name of a ship's label.
+    fn pilot(&mut self, h: ObjHandle) -> (u32, Vec<u16>) {
+        let vibe = self.world.get(h).and_then(|o| o.as_equipped());
+        let vibe = vibe.map_or(0, |e| e.vibe);
+        let (result, group) = self.world.vibes().0.affiliation(vibe, false);
+        let faction = if result == 0 {
+            self.world.reputation().get_short_name(group)
+        } else {
+            0
+        };
+        let names = crate::hud::target_view::vibe_names(self.world, vibe);
+        (faction, names.map(|n| n.display_name).unwrap_or_default())
+    }
+
     /// The frame's scene: the player, its ship's scanner, trade lane and
     /// cruise, its target's look and one look per scan entry.
     pub fn read(&mut self) -> LookScene {
@@ -275,6 +295,9 @@ impl LookReader<'_> {
         scene.target = target.and_then(|t| self.look(t).map(|l| (t, l)));
         for h in scans.unwrap_or_default() {
             let look = self.look(h);
+            if let Some(look) = look.filter(|l| l.player_ship) {
+                scene.pilots.insert(look.id, self.pilot(h));
+            }
             scene.scans.push(look);
         }
         scene

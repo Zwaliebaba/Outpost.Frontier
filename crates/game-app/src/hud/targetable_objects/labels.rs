@@ -116,16 +116,25 @@ pub fn target_caption(
         }
         return Some(out);
     }
-    let short = o.caption.short_name;
-    if o.caption.affiliation.is_some() && !NO_SHORT_NAMES.contains(&short) {
-        let faction = ids_into(text, short, 0x80);
-        if faction.len() > 1 || faction.first() != Some(&u16::from(b' ')) {
-            out.extend(faction);
-            out.extend(" - ".encode_utf16());
-        }
+    if o.caption.affiliation.is_some() {
+        out = faction_prefix(o.caption.short_name, text);
     }
     out.extend(caption);
     Some(out)
+}
+
+/// "<faction short name> - " of the name `short`, nothing for one of
+/// [`NO_SHORT_NAMES`] or a lone space.
+fn faction_prefix(short: u32, text: &mut dyn CaptionText) -> Vec<u16> {
+    if NO_SHORT_NAMES.contains(&short) {
+        return Vec::new();
+    }
+    let mut faction = ids_into(text, short, 0x80);
+    if faction.as_slice() == [u16::from(b' ')] {
+        return Vec::new();
+    }
+    faction.extend(" - ".encode_utf16());
+    faction
 }
 
 /// The toughness text: "%d" for 0 to 9999, `None` (an empty string, the
@@ -209,6 +218,28 @@ impl Default for TargetLabels {
 }
 
 impl TargetLabels {
+    /// The name label of the player's ship `id` (`NameLabels`): made once,
+    /// "<faction short name> - <pilot>" in the `PlayerName` font at 0.171,
+    /// and kept as it was made.
+    pub fn name_label(
+        &self,
+        ui: &mut Ui,
+        captions: &mut Captions,
+        id: u32,
+        (faction, pilot): &(u32, Vec<u16>),
+    ) {
+        let slot = captions.names.entry(id).or_default();
+        if slot.is_some() {
+            return;
+        }
+        let mut text = faction_prefix(*faction, &mut caption::UiText(ui));
+        text.extend_from_slice(pilot);
+        let string = slot.insert(super::draw::new_label_text());
+        string.set_font(ui, self.player_name_font);
+        string.set_scale(ui, LABEL_WIDTH, -1.0);
+        string.set_text(ui, Some(&text));
+    }
+
     /// The caption's part of `DrawOnScreenTarget` for a `CSimple` target:
     /// unless the cache keys match (its id, loot units and visited), the
     /// caption rebuilt into the string a player-owned ship uses

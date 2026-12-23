@@ -420,7 +420,8 @@ impl PanelSources {
         inventory.single_player = single_player;
         inventory.max_player_ammo = data.map_or(0, |d| d.constants.general.max_player_ammo);
         inventory.rank_level = player.map_or(0, |p| p.rank_level);
-        inventory.base_feeling = self.base_feeling(frame, system);
+        inventory.base_group = self.base_group(frame, system);
+        inventory.base_feeling = Self::base_feeling(frame, inventory.base_group);
         let ship = data.and_then(|d| d.archetypes.ships.get(&inventory.ship_arch_id));
         inventory.hold_size = ship.map_or(0.0, |s| s.hold_size);
         inventory.packed_limits = ship.map(|s| (s.nanobot_limit, s.shield_battery_limit));
@@ -512,14 +513,12 @@ impl PanelSources {
         }
     }
 
-    /// `NnDealer::GetBaseFactionFeeling` (`nn_dealer.cpp` 2000-2031): in
-    /// the player's system (the base's when docked), the first system
-    /// object that docks with the player's base; the player's vibe's
-    /// feeling towards that object's reputation group
-    /// (`Vibe::GetGroupFeelingsTowards`, its name cut to `TString<16>` by
-    /// `Reputation::get_id`). 1 without the system or such an object, or
-    /// when the store answers an error.
-    fn base_feeling(&mut self, frame: &PanelFrame<'_>, system: u32) -> f32 {
+    /// The reputation group of the player's base (`nn_dealer.cpp`
+    /// 2000-2064): in the player's system (the base's when docked), the
+    /// first system object that docks with the base, its name cut to
+    /// `TString<16>` by `Reputation::get_id`. `None` without the system,
+    /// such an object or a store.
+    fn base_group(&mut self, frame: &PanelFrame<'_>, system: u32) -> Option<u32> {
         if self.feeling.as_ref().is_none_or(|f| {
             (f.server, f.system, f.base_id) != (frame.server, system, frame.base_id)
         }) {
@@ -531,14 +530,17 @@ impl PanelSources {
                 reputation,
             });
         }
-        let Some(name) = self.feeling.as_ref().and_then(|f| f.reputation.as_ref()) else {
+        let name = self.feeling.as_ref()?.reputation.as_ref()?;
+        Some(frame.vibes?.1.get_id(name))
+    }
+
+    /// `NnDealer::GetBaseFactionFeeling`: the player's vibe's feeling
+    /// towards the base's `group` (`Vibe::GetGroupFeelingsTowards`); 1
+    /// without a group, or when the store answers an error.
+    fn base_feeling(frame: &PanelFrame<'_>, group: Option<u32>) -> f32 {
+        let (Some(group), Some((vibes, reputation))) = (group, frame.vibes) else {
             return 1.0;
         };
-        let Some((vibes, reputation)) = frame.vibes else {
-            // No store: no record of the player's vibe (-2).
-            return 1.0;
-        };
-        let group = reputation.get_id(name);
         match vibes.group_feelings_towards(frame.player_vibe, group, reputation) {
             (0, feeling) => feeling,
             _ => 1.0,
