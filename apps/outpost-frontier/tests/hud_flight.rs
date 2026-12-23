@@ -4069,16 +4069,21 @@ impl Played<'_, '_> {
         self.states.current()
     }
 
-    /// The save of the Load Game page's first row loaded into its base (the
-    /// menu's own controls pressed as a script does).
+    /// The save of the Load Game page's first row loaded into its base.
     fn load_the_first(&mut self) {
+        self.press_load();
+        self.in_the_base();
+    }
+
+    /// The Load Game page's first row loaded (the menu's own controls
+    /// pressed as a script does).
+    fn press_load(&mut self) {
         use game_app::oracle::tree;
         tree::click(self.ui(), "text:LOAD GAME").expect("the button");
         self.until("the list", |g| g.shows("CharSelDesc"));
         self.frames(60);
         tree::row(self.ui(), "CharSelDesc 0").expect("the row");
         tree::click(self.ui(), "LoadCharacter").expect("the button");
-        self.in_the_base();
     }
 
     /// The base with its server running.
@@ -4140,17 +4145,9 @@ impl Played<'_, '_> {
     }
 }
 
-/// PT111: every button of the pause menu and of the save window, pressed
-/// with the mouse in a game without a script, and what follows.
-#[test]
-fn the_pause_menu_and_the_save_window_work_without_a_script() {
-    if !outdir().join("data").is_dir() {
-        println!("notice: outdir/ has no data; nothing was run");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("outpost-played-{}", std::process::id()));
-    let made = launch_user(&dir);
-    let servers = std::cell::Cell::new(0);
+/// The game started without a script on the user folder `user` and played by
+/// `play`; `servers` counts the servers it starts.
+fn play_game(user: &Path, servers: &std::cell::Cell<u32>, play: &dyn Fn(&mut Played<'_, '_>)) {
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         servers.set(servers.get() + 1);
         let info = LocalStartupInfo {
@@ -4170,7 +4167,7 @@ fn the_pause_menu_and_the_save_window_work_without_a_script() {
         &mut start,
         LocalServerRequest {
             install_dir: outdir(),
-            user_data: made.clone(),
+            user_data: user.to_path_buf(),
             seed: RAND_SEED,
             oracle: false,
         },
@@ -4193,83 +4190,163 @@ fn the_pause_menu_and_the_save_window_work_without_a_script() {
         cx: &mut cx,
         frame: FrameState::default(),
     };
+    play(&mut game);
+}
+
+/// PT111: every button of the pause menu and of the save window, pressed
+/// with the mouse in a game without a script, and what follows.
+#[test]
+fn the_pause_menu_and_the_save_window_work_without_a_script() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-played-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let servers = std::cell::Cell::new(0);
     let saves = || {
         let folder = fs::read_dir(made.join("Accts").join("SinglePlayer")).expect("the saves");
         folder.count()
     };
-    game.at_the_menu();
-    game.load_the_first();
+    play_game(&made, &servers, &|game| {
+        game.at_the_menu();
+        game.load_the_first();
 
-    // The pause menu: resume, save, load, options, quit.
-    game.pause();
-    game.click("PauseButtonBox0");
-    game.goes_on("PauseButtonBox0");
-    for (row, button) in [(1, "LoadSave_SaveGame"), (2, "LoadSave_LoadGame")] {
+        // The pause menu: resume, save, load, options, quit.
         game.pause();
-        game.click(&format!("PauseButtonBox{row}"));
-        assert!(game.shows(button), "row {row}");
-        assert!(game.cx.core.clock.server_tick_paused());
-        game.click("LoadSave_ResumeGame");
-        game.goes_on("LoadSave_ResumeGame");
-    }
-    game.pause();
-    game.click("PauseButtonBox3");
-    assert!(game.shows("AudioButton"), "the options");
-    // The column's last button leads back into the game.
-    game.click("MainMenuButton");
-    game.until("the game", |g| !g.shows("AudioButton"));
-    game.goes_on("AudioButton");
-    game.pause();
-    game.click("PauseButtonBox4");
-    game.click("Confirm_delBtnNo");
-    assert!(!game.shows("Confirm_delBtnNo"));
-    assert!(game.shows("PauseButtonBox4"), "a no keeps the menu");
-    game.click("PauseButtonBox4");
-    game.click("Confirm_delBtnYes");
-    game.at_the_menu();
-
-    // The save window: save, delete, load, main menu.
-    game.load_the_first();
-    let before = saves();
-    game.pause();
-    game.click("PauseButtonBox1");
-    game.click("LoadSave_SaveGame");
-    game.until("the new save", |_| saves() == before + 1);
-    if game.shows("LoadSave_ResumeGame") {
-        game.click("LoadSave_ResumeGame");
-    }
-    game.goes_on("LoadSave_ResumeGame");
-    game.pause();
-    game.click("PauseButtonBox1");
-    game.pick(0);
-    game.click("LoadSave_Delete");
-    game.click("Confirm_delBtnYes");
-    game.until("the save's end", |_| saves() == before);
-    game.click("LoadSave_ResumeGame");
-    game.goes_on("LoadSave_ResumeGame");
-    let before = servers.get();
-    game.pause();
-    game.click("PauseButtonBox2");
-    game.pick(0);
-    game.click("LoadSave_LoadGame");
-    game.until("another server", |_| servers.get() != before);
-    game.in_the_base();
-    for yes in [false, true] {
-        game.pause();
-        game.click("PauseButtonBox1");
-        game.click("LoadSave_MainMenu");
-        game.click(if yes {
-            "Confirm_delBtnYes"
-        } else {
-            "Confirm_delBtnNo"
-        });
-        if !yes {
-            assert!(game.shows("LoadSave_MainMenu"), "a no keeps the window");
+        game.click("PauseButtonBox0");
+        game.goes_on("PauseButtonBox0");
+        for (row, button) in [(1, "LoadSave_SaveGame"), (2, "LoadSave_LoadGame")] {
+            game.pause();
+            game.click(&format!("PauseButtonBox{row}"));
+            assert!(game.shows(button), "row {row}");
+            assert!(game.cx.core.clock.server_tick_paused());
             game.click("LoadSave_ResumeGame");
             game.goes_on("LoadSave_ResumeGame");
         }
+        game.pause();
+        game.click("PauseButtonBox3");
+        assert!(game.shows("AudioButton"), "the options");
+        // The column's last button leads back into the game.
+        game.click("MainMenuButton");
+        game.until("the game", |g| !g.shows("AudioButton"));
+        game.goes_on("AudioButton");
+        game.pause();
+        game.click("PauseButtonBox4");
+        game.click("Confirm_delBtnNo");
+        assert!(!game.shows("Confirm_delBtnNo"));
+        assert!(game.shows("PauseButtonBox4"), "a no keeps the menu");
+        game.click("PauseButtonBox4");
+        game.click("Confirm_delBtnYes");
+        game.at_the_menu();
+
+        // The save window: save, delete, load, main menu.
+        game.load_the_first();
+        let before = saves();
+        game.pause();
+        game.click("PauseButtonBox1");
+        game.click("LoadSave_SaveGame");
+        game.until("the new save", |_| saves() == before + 1);
+        if game.shows("LoadSave_ResumeGame") {
+            game.click("LoadSave_ResumeGame");
+        }
+        game.goes_on("LoadSave_ResumeGame");
+        game.pause();
+        game.click("PauseButtonBox1");
+        game.pick(0);
+        game.click("LoadSave_Delete");
+        game.click("Confirm_delBtnYes");
+        game.until("the save's end", |_| saves() == before);
+        game.click("LoadSave_ResumeGame");
+        game.goes_on("LoadSave_ResumeGame");
+        let before = servers.get();
+        game.pause();
+        game.click("PauseButtonBox2");
+        game.pick(0);
+        game.click("LoadSave_LoadGame");
+        game.until("another server", |_| servers.get() != before);
+        game.in_the_base();
+        for yes in [false, true] {
+            game.pause();
+            game.click("PauseButtonBox1");
+            game.click("LoadSave_MainMenu");
+            game.click(if yes {
+                "Confirm_delBtnYes"
+            } else {
+                "Confirm_delBtnNo"
+            });
+            if !yes {
+                assert!(game.shows("LoadSave_MainMenu"), "a no keeps the window");
+                game.click("LoadSave_ResumeGame");
+                game.goes_on("LoadSave_ResumeGame");
+            }
+        }
+        game.at_the_menu();
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PT136 through the game's own start: the client loads a save in he02, so
+/// its in-process server (`startup_single_player`) makes the system's
+/// planets. California Minor has the sphere its atmosphere's material gives
+/// it (1.025 times 2500 m), and the server's query for solars finds it
+/// where the C++ client's spawn search does (its run sp3, recording
+/// 51298688093, the fifth place).
+#[test]
+fn a_planet_has_its_atmospheres_sphere_in_a_loaded_game() {
+    use game_sim::object::KindData;
+    use neuron_core::id::create_id;
+    use neuron_core::math::Vector;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
     }
-    game.at_the_menu();
+    let dir = std::env::temp_dir().join(format!("outpost-planet-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut text = Vec::new();
+    for line in fs::read(&save)
+        .expect("the launch save")
+        .split_inclusive(|&b| b == b'\n')
+    {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        text.extend_from_slice(match key.trim_ascii() {
+            b"system" => b"system = he02\n",
+            b"base" => b"pos = 3575, 0, 37267\nrotate = 0, 0, 0\n",
+            _ => line,
+        });
+    }
+    fs::write(&save, text).expect("the save in space");
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        game.until("space", |g| {
+            g.kind() == Some(game_app::client_state::EnvironmentKind::Space)
+        });
+        game.frames(60);
+        let system = create_id(b"he02");
+        let session = game.cx.core.session.as_deref().expect("the server");
+        let world = session.world_ref();
+        let california = world
+            .objects_in(system)
+            .into_iter()
+            .find(|&h| {
+                matches!(world.get(h).map(|o| &o.data), Some(KindData::Solar(s))
+                    if s.nickname == create_id(b"he02_02"))
+            })
+            .expect("Planet California Minor");
+        assert_eq!(world.centered_radius(california).map(|r| r.0), Some(2562.5));
+        let [distance, turn] = [24821.0, 29830.0].map(|draw: f64| draw / 32768.0);
+        let (distance, turn) = (distance.sqrt() * 2000.0, turn * std::f64::consts::TAU);
+        let place = Vector::new(
+            (3575.0 + turn.sin() * distance) as f32,
+            0.0,
+            (37265.0 + turn.cos() * distance) as f32,
+        );
+        let found = world.solars_in_sphere(system, place, 200.0);
+        assert!(found.expect("the server's query").contains(&california));
+    });
     let _ = fs::remove_dir_all(&dir);
 }
 
