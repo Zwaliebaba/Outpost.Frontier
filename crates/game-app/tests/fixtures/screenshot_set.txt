@@ -126,7 +126,8 @@ fog-field     port-neb4  neb4  space              D1724
 fog-field-later port-neb4 neb4 space-later        D1724
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
-# the offer dialog, whose text differs (D1731).
+# the offer dialog, whose text differs (D1731): the tenth is judged since run 51363289602 (0.381 %, the
+# same in every run since 51141326089).
 bar-talk-1    port-bk1   bk1   know-1-offer         judged
 bar-talk-2    port-bk1   bk1   know-2-offer         judged
 bar-talk-3    port-bk1   bk1   know-3-offer         judged
@@ -136,7 +137,7 @@ bar-talk-6    port-bk1   bk1   know-6-offer         judged
 bar-talk-7    port-bk1   bk1   know-7-offer         judged
 bar-talk-8    port-bk1   bk1   know-8-offer         judged
 bar-talk-9    port-bk1   bk1   know-9-offer         D1731
-bar-talk-10   port-bk1   bk1   know-10-offer        D1731
+bar-talk-10   port-bk1   bk1   know-10-offer        judged
 # The opening's torpedo flash (PT47), judged since run 51122036016 (0.001 %): the C++ shot reads the
 # back buffer, so both show the same frame (D2047).
 opening-960   port-ng1   ng1   opening-960          judged
