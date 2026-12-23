@@ -397,7 +397,8 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
 
 /// How far a ship as another client shows it was away from its place, by the
 /// part of the session: each frame's metres, what the way of an update is
-/// worth there, and when.
+/// worth there, and when; then how many frames of the part the other client
+/// had the ship in, compared or not.
 ///
 /// The way of an update: until it arrives, the other client flies the ship
 /// on at the speed it had. The owner's client sends it in the frame after
@@ -412,7 +413,7 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
 ///
 /// Do not raise this for a run that goes past it: look for the cause in the
 /// port (the conductor, 2026-12-23).
-type Apart = Vec<(String, Vec<(f32, f32, f64)>)>;
+type Apart = Vec<(String, Vec<(f32, f32, f64)>, usize)>;
 
 /// The most metres allowed, by the part of the session, and whether an
 /// update's way comes on top: at 80 m/s a frame with a screenshot, which
@@ -441,7 +442,14 @@ fn within_bounds(watcher: &Client, apart: &Apart) -> Vec<String> {
     let mut out = Vec::new();
     for (label, bound, timed) in BOUNDS {
         let part = apart.iter().find(|a| a.0 == label);
-        let (_, frames) = part.unwrap_or_else(|| panic!("{name}: no {label}"));
+        let (_, frames, had) = part.unwrap_or_else(|| panic!("{name}: no {label}"));
+        // Both clients record a part at nearly the same time.
+        if frames.len() * 2 < *had {
+            out.push(format!("{name}: {label}, only {} of {had}", frames.len()));
+        }
+        if frames.is_empty() {
+            continue;
+        }
         let mut metres: Vec<f32> = frames.iter().map(|f| f.0).collect();
         metres.sort_by(f32::total_cmp);
         let half = metres[metres.len() / 2];
@@ -451,7 +459,7 @@ fn within_bounds(watcher: &Client, apart: &Apart) -> Vec<String> {
         let worst = frames.iter().min_by(|a, b| left(a).total_cmp(&left(b)));
         let worst = worst.expect("a frame");
         println!(
-            "{name}: {label} half of {} frames within {half:.2} m of {USUAL}, the worst {:.2} m of {:.2} at {:.2} s",
+            "{name}: {label} half of {} of {had} frames within {half:.2} m of {USUAL}, the worst {:.2} m of {:.2} at {:.2} s",
             metres.len(),
             worst.0,
             allowed(worst),
@@ -601,8 +609,10 @@ fn an_update_from_a_standing_ship_has_its_moment() {
 /// What the watcher should show follows from the owner's newest update: the
 /// place the owner's ship had as long after it sent that ([`sent`]) as the
 /// watcher has moved it on since. That leaves the way of the update out,
-/// some hundredths of a second. A ship without an update stands where the
-/// server made it, and is compared with the owner's at once.
+/// some hundredths of a second. A ship that stands, or had no update yet, is
+/// compared with the owner's at once: its body sleeps then, in the original
+/// too, and the time since the update stops until the next one wakes it
+/// (`do_simulation_controller`, `common_remotephysics.cpp:134`).
 fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
     let (watched, flew) = (watcher.records("ai.jsonl"), flown.records("ai.jsonl"));
     let id = own_ship(flown);
@@ -657,12 +667,24 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
                 sent.map(|sent| s.wall - sent),
             );
         }
-        let (update, now) = sent.map_or((s.wall, s.wall), |sent| (sent, sent + s.since));
+        let settled = s.wall - appeared >= 5000.0;
+        if settled {
+            match metres.last_mut().filter(|l| l.0 == s.label) {
+                Some(part) => part.2 += 1,
+                None => metres.push((s.label.clone(), Vec::new(), 1)),
+            }
+        }
+        let update = sent.unwrap_or(s.wall);
+        let now = if s.speed > 0.0 {
+            sent.map_or(s.wall, |sent| sent + s.since)
+        } else {
+            s.wall
+        };
         let Some((pos, o)) = place_at(&own, now) else {
             continue;
         };
         let apart = length(s.pos.iter().zip(&pos).map(|(a, b)| a - b));
-        if s.wall - appeared >= 5000.0 {
+        if settled {
             let frames = [&own, &seen]
                 .map(|ships| longest_frame(ships, update).max(longest_frame(ships, s.wall)));
             let recent = own
@@ -672,10 +694,7 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
             #[allow(clippy::cast_possible_truncation)]
             let way = (f64::from(speed) * (frames[0] + frames[1])) as f32;
             let frame = (apart, way, at(s.wall));
-            match metres.last_mut().filter(|l| l.0 == s.label) {
-                Some((_, frames)) => frames.push(frame),
-                None => metres.push((s.label.clone(), vec![frame])),
-            }
+            metres.last_mut().expect("the part").1.push(frame);
         }
         // The launch five times a second, the rest once.
         let every = if s.label == "launch" { 200.0 } else { 1000.0 };
