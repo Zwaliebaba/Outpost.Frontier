@@ -922,6 +922,20 @@ impl<B: Backend + 'static> Engine<B> {
                         matrix: None,
                         extra: model.extra,
                     };
+                    let root = model.root.index() as usize;
+                    match model.lod_bind {
+                        Some(super::LodBind::Root(level)) => {
+                            services
+                                .manager
+                                .bind_instance_lods(services.stack, root, level, false);
+                        }
+                        Some(super::LodBind::Child(level)) => {
+                            services
+                                .manager
+                                .bind_instance_lods(services.stack, root, level, true);
+                        }
+                        None => {}
+                    }
                     let rank = services.manager.render_instance(
                         &mut *services.stack,
                         &mut MeshView(&mut clipped),
