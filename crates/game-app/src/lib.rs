@@ -858,6 +858,8 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 cx.core.mouse_buttons = buttons;
                 let mut ime = w.ime();
                 cx.core.publish_script_events();
+                // What the window said during an entry's waits (D1312).
+                let waited = cx.core.entry_wait.take_events();
                 let pumped = {
                     let route = input_router::KeyRoute {
                         events: &cx.core.events,
@@ -907,9 +909,8 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         wheel,
                     )
                     .serving(&mut serve);
-                    // What the window said during an entry's waits (D1312).
-                    for event in cx.core.entry_wait.take_events() {
-                        router.window_event(&event);
+                    for event in &waited {
+                        router.window_event(event);
                     }
                     let pumped = w.pump_routed(&mut entry_wait::AfterWait {
                         wait: &mut cx.core.entry_wait,
@@ -923,6 +924,12 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     }
                     pumped
                 };
+                if let Some(run) = cx.core.oracle.as_mut() {
+                    let (Pump::Events(events) | Pump::Quit(_, events)) = &pumped;
+                    for event in waited.iter().chain(events) {
+                        run.script.note_window(event);
+                    }
+                }
                 // The sounds' pause or resume the dispatches' requests asked for.
                 client::apply_sound_pauses(&mut cx);
                 cx.core.apply_script_events();
