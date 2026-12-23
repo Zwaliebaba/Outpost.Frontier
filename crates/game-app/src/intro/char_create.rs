@@ -269,7 +269,7 @@ impl PageCharacterCreate {
         match answer {
             1 => self.begin_leave(ui, Leave::Characters),
             4 => {
-                let _ = crate::neuronet::error::open(ui, IDS_NAME_TAKEN, None);
+                crate::neuronet::error::run_modal(ui, IDS_NAME_TAKEN);
             }
             _ => self.begin_leave(ui, Leave::Servers),
         }

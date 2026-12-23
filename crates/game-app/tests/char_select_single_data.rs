@@ -468,8 +468,8 @@ fn a_failed_delete_without_a_list_returns_to_state_five() {
         finish(&mut ui, page, &mut login);
         let calls = if boxes { 5 } else { 2 };
         assert_eq!(login.calls.len(), calls, "{:?}", login.calls);
-        // 0x73b's box, which the port's caller does not run modally
-        // (D1220), is still up, so 0x73c's opens none.
+        // 0x73b's box is still up when the page goes on (its modal frames
+        // are the client's, D1103), so 0x73c's opens none.
         assert_eq!(error::find(&ui).is_some(), boxes);
         assert_eq!(the_page(&ui, page).result, 5);
         if let Some(e) = error::find(&ui) {

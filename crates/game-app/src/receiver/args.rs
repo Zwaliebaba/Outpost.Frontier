@@ -342,9 +342,9 @@ pub fn fire_weapon(j: &mut OracleJson, name: &str, info: &FireWeapon) {
 }
 
 /// `DamageList` as rpclocal's receiver rebuilds it: the entries' count,
-/// the destroyed flag, the cause, the inflictor, the inflictor's owner
-/// (not on the wire, 0 from the constructor) and the entries (sub-object,
-/// hit points, fate).
+/// the destroyed flag, the cause, the inflictor, the inflictor's owner (its
+/// player in single player; not on the wire, so 0 from a remote server) and
+/// the entries (sub-object, hit points, fate).
 pub fn damage_list(j: &mut OracleJson, name: &str, damage: &DamageList) {
     let count = i32::try_from(damage.entries.len()).unwrap_or(i32::MAX);
     j.begin_object(name)
@@ -352,7 +352,7 @@ pub fn damage_list(j: &mut OracleJson, name: &str, damage: &DamageList) {
         .bool("bDestroyed", damage.destroyed != 0)
         .int("Cause", i32::from_ne_bytes(damage.cause.to_ne_bytes()))
         .uint("InflictorId", damage.inflictor_id)
-        .uint("InflictorOwner", 0);
+        .uint("InflictorOwner", damage.inflictor_owner);
     j.begin_array("Entries");
     for e in &damage.entries {
         j.begin_array_item()
@@ -741,6 +741,7 @@ mod tests {
             destroyed: 0,
             cause: 2,
             inflictor_id: 18,
+            inflictor_owner: 1,
             entries: vec![DamageEntry {
                 sub_obj_id: 1,
                 fate: 0,
@@ -751,7 +752,7 @@ mod tests {
         damage_list(&mut j, "Damage", &damage);
         assert_eq!(
             j.finish(),
-            r#"{"Damage":{"Count":1,"bDestroyed":false,"Cause":2,"InflictorId":18,"InflictorOwner":0,"Entries":[[1,"456fd000",0]]}}"#
+            r#"{"Damage":{"Count":1,"bDestroyed":false,"Cause":2,"InflictorId":18,"InflictorOwner":1,"Entries":[[1,"456fd000",0]]}}"#
         );
     }
 
