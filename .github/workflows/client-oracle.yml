@@ -32,6 +32,10 @@ on:
         description: Also run the two-hour single-player soak (P6.6, job port-soak-long)
         type: boolean
         default: false
+      volumetric:
+        description: Also draw the volumetric nebula's pictures (P6.4, job volumetric-pictures)
+        type: boolean
+        default: false
   push:
     paths:
       - ".github/workflows/client-oracle.yml"
@@ -1694,6 +1698,155 @@ jobs:
         run: |
           cargo test --locked -p game-app --test soak_data -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  volumetric-pictures:
+    # P6.4: pairs of pictures for the owner (Gate G6.4), on a dispatch that asks for them: the
+    # same places drawn with the feature `volumetric-nebula` and without it, and both clients'
+    # frame times. Nothing is judged.
+    name: Volumetric nebula, pictures
+    needs: client
+    if: ${{ !cancelled() && inputs.volumetric && needs.client.outputs.shards != '' }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        # Each change is tried and logged; the run below shows whether the client needs it.
+        # DirectPlay: section 5 enables it for single player too (the login manager uses it).
+        # The display: a windowed 1024x768 client area with its frame does not fit a
+        # 1024x768 screen, and a windowed Direct3D 8 screenshot copies the screen area.
+        shell: pwsh
+        run: |
+          DISM /Online /Enable-Feature /FeatureName:DirectPlay /All /NoRestart /Quiet
+          Write-Host "DISM DirectPlay: exit code $LASTEXITCODE"
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
+          catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+          try {
+            Set-Service Audiosrv -StartupType Automatic -ErrorAction Stop
+            Start-Service AudioEndpointBuilder, Audiosrv -ErrorAction Stop
+            Write-Host 'Audio service: started'
+          } catch { Write-Host "Audio service: $($_.Exception.Message)" }
+          Add-Type -AssemblyName System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Screen now $($screen.Width)x$($screen.Height)"
+
+      - name: Download the port runs' stage
+        uses: ./.github/actions/download-runs
+        with:
+          artifact: client-oracle-stage
+          path: ${{ runner.temp }}/stage
+      - name: Prepare the run folder
+        # The build job's run folder with its data junction and intro.ini's value made again
+        # in this checkout, the C++ runs' starting user folders, and the registry key.
+        shell: pwsh
+        run: |
+          $run = "$env:RUNNER_TEMP\run"
+          Move-Item "$env:RUNNER_TEMP\stage\run" $run
+          New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null
+          $intro = 'outdir\data\INTERFACE\intro.ini'
+          (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
+          Select-String -Path $intro -Pattern 'bDrawScripts' | ForEach-Object { Write-Host $_.Line }
+          Move-Item "$env:RUNNER_TEMP\stage\oracle-out" "$env:RUNNER_TEMP\oracle-out"
+          if (Test-Path "$env:RUNNER_TEMP\stage\registry.reg") { reg import "$env:RUNNER_TEMP\stage\registry.reg"; Write-Host "registry key imported: exit $LASTEXITCODE" }
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the client with the feature
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p outpost-frontier --features volumetric-nebula
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target\x86_64-pc-windows-msvc\release\OutpostFrontier.exe "$env:RUNNER_TEMP\run\OutpostFrontierVolumetric.exe"
+      - name: Draw the places
+        # Each place is neb1's save with another position in he01, about the Badlands nebula
+        # (centre -7460,0,63000; an ellipsoid of 55000, 20000, 35000). Without a turn the player
+        # looks along -z. "lightning" is the inside with one strike after another ([Debug]
+        # lightning_force in the run folder's DATA_EXTRA, which is removed after it).
+        shell: pwsh
+        timeout-minutes: 60
+        env:
+          OUTPOST_ORACLE_TIMING: "1"
+          RUST_BACKTRACE: "1"
+        run: |
+          $run = "$env:RUNNER_TEMP\run"
+          $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
+          $keep = "$env:RUNNER_TEMP\pictures"
+          New-Item -ItemType Directory -Force $keep | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $from = "$env:RUNNER_TEMP\oracle-out\neb1\user-start"
+          if (-not (Test-Path $from)) { Write-Host 'no user folder of run neb1'; exit 1 }
+          $places = @(
+            @{ Name = 'inside'; Pos = '-7460,0,63000'; Turn = '0,0,0' },
+            @{ Name = 'edge'; Pos = '-34000,0,32800'; Turn = '0,0,0' },
+            @{ Name = 'pocket'; Pos = '-10844,0,79591'; Turn = '0,0,0' },
+            @{ Name = 'outside-lit'; Pos = '-7460,2000,10000'; Turn = '0,180,0' },
+            @{ Name = 'outside-backlit'; Pos = '-7460,2000,130000'; Turn = '0,0,0' },
+            @{ Name = 'lightning'; Pos = '-7460,0,63000'; Turn = '0,0,0' })
+          $failed = 0
+          foreach ($place in $places) {
+            foreach ($client in @('off', 'on')) {
+              $exe = if ($client -eq 'on') { "$run\OutpostFrontierVolumetric.exe" } else { "$run\OutpostFrontierPort.exe" }
+              $name = "$($place.Name)-$client"
+              Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
+              New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
+              Copy-Item $from $user -Recurse -Force
+              $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
+              $time = $save.LastWriteTime
+              $section = ''
+              $lines = foreach ($l in Get-Content $save.FullName) {
+                if ($l -match '^\s*\[(.+)\]') { $section = $Matches[1] }
+                if ($section -eq 'Player' -and $l -match '^\s*pos\s*=') { "pos = $($place.Pos)" }
+                elseif ($section -eq 'Player' -and $l -match '^\s*rotate\s*=') { "rotate = $($place.Turn)" }
+                else { $l }
+              }
+              $lines | Set-Content -Encoding ascii $save.FullName
+              $save.LastWriteTime = $time
+              if ($place.Name -eq 'lightning') {
+                New-Item -ItemType Directory -Force "$run\DATA_EXTRA\VOLUMETRIC" | Out-Null
+                "[Debug]", "lightning_force = 1" | Set-Content -Encoding ascii "$run\DATA_EXTRA\VOLUMETRIC\volumetric.ini"
+              }
+              [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
+              $out = "$env:RUNNER_TEMP\oracle-out\$name"
+              $script = "$PWD\CppSource\OutpostFrontier\oracle\nebula_edge.txt"
+              if ($place.Name -eq 'lightning') {
+                # Each shot is of the frame that drew a bright flash (waitflash).
+                $text = (Get-Content $script) -replace '^(dump nebula-edge.*)$', "waitflash 600`n`$1"
+                $script = "$env:RUNNER_TEMP\nebula_flash.txt"
+                $text -join "`n" | Set-Content -Encoding ascii $script
+              }
+              $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\$name-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\$name-stderr.txt"
+              if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
+              if ("$code" -ne '0') { $failed++ }
+              Remove-Item "$run\DATA_EXTRA" -Recurse -Force -ErrorAction SilentlyContinue
+              Get-Content "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host
+              Select-String -Path "$user\FLSpew.txt" -Pattern 'volumetric' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "${name}: $($_.Line)" }
+              # The frame times of the whole run, menu and load included, in both clients alike.
+              $times = @(Select-String -Path "$env:RUNNER_TEMP\$name-stdout.txt" -Pattern 'ms per frame|timing: draw' -ErrorAction SilentlyContinue | ForEach-Object { $_.Line.Trim() -replace '\s+', ' ' }) -join '; '
+              "${name}: exit $code; $times" | Tee-Object -Append "$keep\times.txt" | Write-Host
+              foreach ($shot in Get-ChildItem $out -Filter 'shot_*nebula-edge*' -ErrorAction SilentlyContinue) {
+                $label = if ($shot.Name -match 'later') { '2' } else { '1' }
+                $bitmap = [System.Drawing.Image]::FromFile($shot.FullName)
+                $bitmap.Save("$keep\$($place.Name)-$label-$client.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $bitmap.Dispose()
+              }
+            }
+          }
+          Get-ChildItem $keep | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+          if ($failed) { Write-Host "$failed runs failed"; exit 1 }
+      - name: Upload the pictures
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: volumetric-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 14
+          if-no-files-found: warn
 
   save-interchange:
     # Gate G5.2 (decision O62), direction 2: the C++ build loads the port's save. For each

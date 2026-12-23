@@ -655,6 +655,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The client's mesh factory, bound to the particle system
     /// (`WarmUpEffectShapes`).
     fx_meshes: FxMeshes,
+    /// The volumetric nebulae's renderer (P6.4).
+    #[cfg(feature = "volumetric-nebula")]
+    volume: crate::render::volume::VolumeRenderer,
     scene: SharedScene,
     links: SharedLinks,
     /// The animation system.
@@ -1190,6 +1193,8 @@ impl<B: Backend + 'static> Engine<B> {
             ale_lib: std::collections::HashMap::new(),
             particle_batcher: false,
             fx_meshes: FxMeshes::default(),
+            #[cfg(feature = "volumetric-nebula")]
+            volume: crate::render::volume::VolumeRenderer::default(),
             scene,
             links,
             animation,

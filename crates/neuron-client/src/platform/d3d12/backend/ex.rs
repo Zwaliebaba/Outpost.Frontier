@@ -740,6 +740,42 @@ mod tests {
         .unwrap()
     }
 
+    /// The volumetric nebula's own programs (P6.4): even haze about the
+    /// camera hides the far part of the scene behind its colour and leaves
+    /// a surface at the camera as it was.
+    #[cfg(feature = "volumetric-nebula")]
+    #[test]
+    fn the_volumetric_nebula_draws_over_the_scene() {
+        use crate::render::volume::{VolumeRenderer, tests::fog};
+        let Some(mut d) = device() else { return };
+        d.state.set_render_state(RenderState::ZEnable(ZBuffer::On));
+        d.state.set_render_state(RenderState::ZWriteEnable(true));
+        d.state
+            .set_render_state(RenderState::ZFunc(Compare::LessEqual));
+        d.clear(ClearFlags::TARGET | ClearFlags::DEPTH, None);
+        // The left half white at the near plane, the right half empty.
+        let half = SIZE as f32 / 2.0;
+        d.draw_up(4, XYZRHW_DIFFUSE, &quad(0.0, half, 0.0, 0xffff_ffff), 6)
+            .unwrap();
+        let side = SIZE.cast_signed();
+        let mut camera =
+            crate::ui::camera::Camera::win3d(crate::ui::widescreen::Surface::new(side, side));
+        camera.set_near_far(1.0, 1001.0);
+        let mut volume = VolumeRenderer::default();
+        let drawn = volume.draw(&mut d, &mut camera, &fog([0.25, 0.5, 0.75], 0.02), false);
+        let pixels = d.backend.read_back().unwrap();
+        check(&d);
+        assert!(drawn);
+        for y in 0..SIZE {
+            let near = pixel(&pixels, SIZE, 1, y);
+            assert!(near[..3].iter().all(|&c| c > 245), "{near:?}");
+            let [b, g, r, _] = pixel(&pixels, SIZE, SIZE - 2, y);
+            for (value, want) in [(r, 64), (g, 128), (b, 191)] {
+                assert!((i32::from(value) - want).abs() <= 4, "{r} {g} {b}");
+            }
+        }
+    }
+
     /// A program draws into a target of half the back buffer, which is
     /// read back; after a resize the same handle has the new size.
     #[test]

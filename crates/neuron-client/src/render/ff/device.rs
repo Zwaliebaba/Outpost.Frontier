@@ -133,7 +133,7 @@ pub struct BackendCounters {
 }
 
 /// What a renderer backend does with the model's output.
-pub trait Backend {
+pub trait Backend: crate::render::pass::ExBackend {
     /// A resource changed; called before the draw that may read it.
     fn resource(&mut self, event: ResourceEvent<'_>);
     /// The gamma ramp changed; the backend applies it when it presents.
