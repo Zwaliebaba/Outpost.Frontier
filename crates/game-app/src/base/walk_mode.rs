@@ -440,7 +440,7 @@ fn restore_pose(bodies: &BodyCalls, player: &WalkPlayer) {
         None,
     );
     player.character.borrow_mut().height = player.height;
-    bodies.place_root(player.root, player.position, true);
+    bodies.place_root(player.body, player.root, player.position, true);
 }
 
 /// `BaseWalkCharacterScriptStarting`: a script takes `character` over. A
@@ -503,7 +503,7 @@ pub(super) fn apply_pose(bodies: &BodyCalls, player: &WalkPlayer, pose: &WalkPos
         None,
         None,
     );
-    bodies.place_root(player.root, pose.position, update);
+    bodies.place_root(player.body, player.root, pose.position, update);
 }
 
 #[cfg(test)]

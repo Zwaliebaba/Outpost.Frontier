@@ -1621,6 +1621,14 @@ fn the_player_walks_the_room() {
                         .scene_handle()
                         .instance_position(Some(player.root));
                     assert_eq!(root.to_words(), at, "the root bone at the pose");
+                    // The body is drawn from its bones' own transforms, which
+                    // the clip's root had moved before the walk's pose.
+                    let body = cx.interface.deformable_mut(player.body).expect("the body");
+                    let bone = &body.parts[0].lod.as_ref().expect("its level").bones[0];
+                    let facing = w.pose.character_orientation();
+                    assert_eq!(bone.local[..9], facing, "the drawn root's facing");
+                    assert_eq!(bone.local[9..], at, "the drawn root at the pose");
+                    drop(body);
                     drop(w);
                     (step, frames) = (WalkStep::Look, 0);
                 }
