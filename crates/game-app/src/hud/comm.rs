@@ -1779,8 +1779,7 @@ impl CommHost for ClientComm<'_> {
     /// `Reputation::get_name`) and its archetype's `ids_name`; any other
     /// `CEqObj` (`CommObjectOf`'s class test), a solar such as a docking
     /// ring, has no pilot or group line and its own name
-    /// (`GetObjectIdsName`: `CSimple::get_name`, the system file's
-    /// `ids_name`).
+    /// (`GetObjectIdsName`).
     fn speaker_names(&self, id: u32) -> Option<SpeakerNames> {
         let world = self.world?;
         let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
@@ -1789,13 +1788,10 @@ impl CommHost for ClientComm<'_> {
             return None;
         }
         let Some(ship) = o.as_ship() else {
-            let system = o.simple.system.unwrap_or(0);
-            let mut names = super::target_view::SolarNames::default();
             return Some(SpeakerNames {
                 pilot: None,
                 group_ids: None,
-                object_ids: super::target_view::object_ids_name(world, h, system, &mut names)
-                    .unwrap_or(0),
+                object_ids: super::target_view::object_ids_name(world, h),
             });
         };
         let object_ids = world

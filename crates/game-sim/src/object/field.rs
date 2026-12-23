@@ -204,11 +204,17 @@ impl FieldRuntime {
     /// true without a zone.
     #[must_use]
     pub fn near_field(&self, zone: Option<&Zone>, pos: Vector) -> bool {
+        let f = &self.field;
+        let margin = r(f64::from(f.cube_size.wrapping_add(f.fill_dist)) * e(1.74_f32));
+        self.near_within(zone, pos, margin)
+    }
+
+    /// [`Self::near_field`] with another margin.
+    #[must_use]
+    pub fn near_within(&self, zone: Option<&Zone>, pos: Vector, margin: f32) -> bool {
         let Some(zone) = zone else {
             return true;
         };
-        let f = &self.field;
-        let margin = r(f64::from(f.cube_size.wrapping_add(f.fill_dist)) * e(1.74_f32));
         let delta = Vector::new(pos.x - zone.pos.x, pos.y - zone.pos.y, pos.z - zone.pos.z);
         let reach = e(zone.radius()) + e(margin);
         let dist_sq_wide =

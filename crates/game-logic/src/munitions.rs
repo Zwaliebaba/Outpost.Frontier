@@ -176,17 +176,10 @@ fn is_destroyed(cx: &Cx<'_>, h: ObjHandle) -> bool {
     cx.logic.objects.get(h).is_some_and(|o| o.destroyed) || cx.world.get(h).is_none_or(|o| o.dead)
 }
 
-/// The root of a phantom intruder (`GetRoot`): an attached item's body
-/// stands for its owner.
+/// The root of a phantom intruder ([`World::root_object`]).
 fn intruder_root(world: &World, key: u64) -> Option<ObjHandle> {
     let intruder = ObjHandle::from_key(key);
-    match world.get(intruder).map(|o| &o.data) {
-        Some(KindData::EquipmentObject {
-            owner: Some(owner), ..
-        }) => Some(*owner),
-        Some(_) => Some(intruder),
-        None => None,
-    }
+    world.get(intruder).map(|_| world.root_object(intruder))
 }
 
 /// The root of an intruder when it is a `CSimple` (`(ObjectClass & 3) ==

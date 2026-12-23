@@ -271,6 +271,16 @@ pub trait OracleHost {
     fn frame_seconds(&mut self) -> f64 {
         FRAME_SECONDS
     }
+    /// `waitfor <target> <frames>`: whether the control is there and shown.
+    fn shown(&mut self, _target: &str) -> bool {
+        false
+    }
+    /// `waitnear <nickname> <metres> <frames>`: how far the player's ship is
+    /// from the object, in metres, as the frame begins ([`OracleScript::
+    /// near_wanted`] names it before); none without either.
+    fn distance(&mut self) -> Option<f64> {
+        None
+    }
     /// `meet <label> <frames>`: this client has come to `label`; how many
     /// have, itself among them. `None` when it has nowhere to meet (the
     /// default).
@@ -403,6 +413,13 @@ pub struct OracleScript {
     wait_screen: Option<(String, u32, u32, usize)>,
     /// `waitflash`'s last frame and its line.
     wait_flash: Option<(u32, usize)>,
+    /// `waitfor`'s target, last frame and line.
+    wait_for: Option<(String, u32, usize)>,
+    /// `waitnear`'s object, distance, last frame and line.
+    wait_near: Option<(u32, f64, u32, usize)>,
+    /// The frame its line ran in: the distance handed for that frame is
+    /// still the object's of the line before.
+    near_since: u32,
     /// `meet`'s label, last frame and line.
     wait_meet: Option<(String, u32, usize)>,
     /// The last frame a nebula's lightning light was lit in, with its
@@ -707,6 +724,9 @@ impl OracleScript {
             fire_until: 0,
             wait_screen: None,
             wait_flash: None,
+            wait_for: None,
+            wait_near: None,
+            near_since: 0,
             wait_meet: None,
             flash: (0, 0),
             done: false,
@@ -1342,6 +1362,29 @@ impl OracleScript {
                 host.realtime();
             }
             // Gate G6.2: two clients' scripts wait for each other.
+            "waitfor" => {
+                let usage = || "usage: waitfor <target> <frames>".to_string();
+                let (target, frames) = rest.rsplit_once(' ').ok_or_else(usage)?;
+                let frames = parse_unsigned(frames).ok_or_else(usage)?;
+                let target = trim(target).to_owned();
+                self.wait_for = Some((target, self.time.wrapping_add(frames), self.next_line));
+            }
+            "waitnear" => {
+                let usage = || "usage: waitnear <nickname> <metres> <frames>".to_string();
+                let words: Vec<&str> = rest.split_ascii_whitespace().collect();
+                let [name, metres, frames] = words[..] else {
+                    return Err(usage());
+                };
+                let metres = parse_unsigned(metres).ok_or_else(usage)?;
+                let frames = parse_unsigned(frames).ok_or_else(usage)?;
+                self.near_since = self.frame;
+                self.wait_near = Some((
+                    neuron_core::id::create_id(name.as_bytes()),
+                    f64::from(metres),
+                    self.time.wrapping_add(frames),
+                    self.next_line,
+                ));
+            }
             "meet" => {
                 let usage = || "usage: meet <label> <frames>".to_string();
                 let (label, frames) = first_word(rest);
@@ -1578,16 +1621,40 @@ impl OracleScript {
                     .uint("byte", u32::from(byte));
                 self.session.push(j.finish());
             }
+            if let Some((target, deadline, line)) = self.wait_for.clone() {
+                let shown = host.shown(&target);
+                if !shown && self.time < deadline {
+                    return;
+                }
+                self.wait_for = None;
+                self.waited("waitfor", line, if shown { "shown" } else { "timeout" });
+            }
+            if let Some((_, metres, deadline, line)) = self.wait_near {
+                if self.near_since == self.frame {
+                    return;
+                }
+                let distance = host.distance();
+                let near = distance.is_some_and(|d| d <= metres);
+                if !near && self.time < deadline {
+                    return;
+                }
+                self.wait_near = None;
+                let mut j = self.head("waitnear");
+                j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+                    .str("result", if near { "near" } else { "timeout" });
+                match distance {
+                    Some(d) => j.int("metres", neuron_core::num::trunc_to_i32(d)),
+                    None => j.null("metres"),
+                };
+                self.session.push(j.finish());
+            }
             if let Some((label, deadline, line)) = self.wait_meet.clone() {
                 let met = host.meet(&label).unwrap_or(0) >= MEET_CLIENTS;
                 if !met && self.time < deadline {
                     return;
                 }
                 self.wait_meet = None;
-                let mut j = self.head("meet");
-                j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
-                    .str("result", if met { "met" } else { "timeout" });
-                self.session.push(j.finish());
+                self.waited("meet", line, if met { "met" } else { "timeout" });
             }
             let Some(line) = self.script.get(self.next_line).cloned() else {
                 self.quit(host, "end of script");
@@ -1611,6 +1678,20 @@ impl OracleScript {
             }
             self.push_line(self.next_line, text, &result);
         }
+    }
+
+    /// The record of a wait that ended.
+    fn waited(&mut self, what: &str, line: usize, result: &str) {
+        let mut j = self.head(what);
+        j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+            .str("result", result);
+        self.session.push(j.finish());
+    }
+
+    /// The object a `waitnear` line waits to come near to.
+    #[must_use]
+    pub fn near_wanted(&self) -> Option<u32> {
+        self.wait_near.map(|w| w.0)
     }
 
     /// A line's `script` record.
@@ -1702,7 +1783,14 @@ impl OracleScript {
             }
             if matches!(
                 word,
-                "wait" | "waitframe" | "waitscreen" | "waitflash" | "meet" | "quit"
+                "wait"
+                    | "waitframe"
+                    | "waitscreen"
+                    | "waitflash"
+                    | "waitfor"
+                    | "waitnear"
+                    | "meet"
+                    | "quit"
             ) {
                 return false;
             }
@@ -1968,6 +2056,91 @@ mod tests {
         assert_eq!(shots("fire target"), ["target"]);
         assert_eq!(shots("fire 80"), ["80"]);
         assert!(shots("fire target far").is_empty());
+    }
+
+    #[test]
+    fn the_port_waits_for_a_control_and_a_place() {
+        struct There(u32);
+        impl OracleHost for There {
+            fn shown(&mut self, target: &str) -> bool {
+                self.0 += 1;
+                target == "text:Accept trade" && self.0 >= 3
+            }
+            fn distance(&mut self) -> Option<f64> {
+                self.0 += 1;
+                (self.0 > 4).then(|| 900.0 - f64::from(self.0) * 100.0)
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let text = "waitfor text:Accept trade 9\nwaitnear Ring 200 9\nwaitfor Gone 2\n\
+                    waitnear Ring 200\nwaitfor 5\n";
+        let mut s = OracleScript::start(text, "s", "o");
+        let mut host = There(0);
+        for _ in 0..12 {
+            s.frame_tick(&mut host);
+            if host.0 == 4 {
+                assert_eq!(s.near_wanted(), Some(neuron_core::id::create_id(b"Ring")));
+            }
+        }
+        assert_eq!(s.near_wanted(), None);
+        // The client measures before the script runs: a second wait does not
+        // end by the first one's distance.
+        let mut s = OracleScript::start("waitnear A 200 9\nwaitnear B 200 4", "s", "o");
+        let id = neuron_core::id::create_id;
+        for frame in 0..12 {
+            let far = s.near_wanted() == Some(id(b"B"));
+            let mut host = There(if far { 0 } else { 7 });
+            s.frame_tick(&mut host);
+            assert_eq!(s.near_wanted() == Some(id(b"B")), (1..5).contains(&frame));
+        }
+        assert!(
+            s.session()
+                .iter()
+                .any(|l| l.contains(r#""line":2,"result":"timeout""#))
+        );
+        let mut s = OracleScript::start(text, "s", "o");
+        let mut host = There(0);
+        for _ in 0..12 {
+            s.frame_tick(&mut host);
+        }
+        let lines = s.session().iter();
+        let waits: Vec<&String> = lines.filter(|l| !l.contains(r#""rec":"script""#)).collect();
+        assert!(
+            waits[1..]
+                .iter()
+                .any(|l| l.contains(r#""rec":"waitfor","line":1,"result":"shown""#))
+        );
+        assert!(
+            waits
+                .iter()
+                .any(|l| l.contains(r#""rec":"waitnear","line":2,"result":"near""#))
+        );
+        assert!(
+            waits
+                .iter()
+                .any(|l| l.contains(r#""rec":"waitfor","line":3,"result":"timeout""#))
+        );
+        let failed = s
+            .session()
+            .iter()
+            .filter(|l| l.contains("usage: wait"))
+            .count();
+        assert_eq!(failed, 2);
     }
 
     #[test]

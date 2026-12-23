@@ -590,12 +590,20 @@ fn a_backlog_saturates_the_link_and_drains() {
         host.send(id, blob).unwrap();
     }
     host.flush();
+    let sent = Instant::now();
     // The governor's three samples reach 0.9 once the mean backlog is
     // 1800 bytes.
     pump_until(&rt, &mut host, |host| host.link_saturation(id) >= 0.9);
     let stats = host.link_stats(id).unwrap();
     assert!(stats.queued_bytes > 30_000, "{stats:?}");
     assert!(stats.queued_messages > 0);
+    // The load record's figures say the same, and since when.
+    let since = sent.elapsed();
+    let load = host.link_loads().next().expect("the client's");
+    assert_eq!(load.slot, 1);
+    assert!(load.queued_bytes > 30_000 && load.queued_frames > 0);
+    assert!(load.waited >= since, "{load:?}, {since:?}");
+    let before = host.sent_bytes();
 
     // The client reads; the backlog empties and the saturation falls.
     let mut received = 0;
@@ -607,6 +615,9 @@ fn a_backlog_saturates_the_link_and_drains() {
     });
     pump_until(&rt, &mut host, |host| host.link_saturation(id) == 0.0);
     assert_eq!(host.link_stats(id).unwrap().queued_messages, 0);
+    let load = host.link_loads().next().expect("the client's");
+    assert_eq!((load.queued_frames, load.waited), (0, Duration::ZERO));
+    assert!(host.sent_bytes() > before + 30_000);
 }
 
 /// A UDP relay between a client and the host that can stop forwarding.

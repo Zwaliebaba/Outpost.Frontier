@@ -586,9 +586,9 @@ fn a_scenes_characters_restart_in_the_cpp_clients_order() {
 /// fog: each `bblight` record of the three space dumps has the C++ client's
 /// zone, fog colour and fog range, and in the first its colours but for
 /// last bits (the C++ client draws in 24-bit precision). The colours go by
-/// the camera's view. From f320 on a ship attacks the C++ client's player
-/// and turns it, and nothing attacks the port's (PT117), so the later
-/// dumps' colours are printed only, until that is fixed.
+/// the camera's view. Ships attack the player in both clients and turn it,
+/// but their shots part from f201 on (two draws in another order, D852), so
+/// the later dumps' colours are printed only.
 #[test]
 fn a_fields_billboards_have_the_cpp_clients_light_and_fog() {
     const RUN: (&str, &str) = ("port-neb4", "neb4");

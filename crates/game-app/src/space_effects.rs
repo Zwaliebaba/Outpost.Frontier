@@ -124,6 +124,12 @@ pub struct SpaceEffects {
     /// The field controller's clouds as its draw leaves them this frame,
     /// for the `clouds` records; `None` outside an oracle run.
     pub cloud_notes: Option<Vec<crate::environment::clouds::CloudsNote>>,
+    /// The volumetric nebulae to draw this frame (P6.4).
+    #[cfg(feature = "volumetric-nebula")]
+    pub volumes: crate::environment::volume::VolumeDraws,
+    /// The engine could not draw one.
+    #[cfg(feature = "volumetric-nebula")]
+    pub volumes_refused: bool,
     /// The suns' effects (`FStarSphere`'s lens glow, flare and spines),
     /// by their solar's id, with the state they keep between frames.
     pub suns: std::collections::BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -382,6 +388,8 @@ pub struct FieldFrame {
     pub queue: Vec<(f32, usize)>,
     /// The controller's `DrawFogOverlay` this frame.
     pub overlay: Option<[f32; 4]>,
+    /// What the volumetric nebula draws in the nebulae's place (P6.4).
+    pub replaced: crate::environment::replaced::Replaced,
 }
 
 impl FieldFrame {
@@ -511,6 +519,10 @@ impl Default for SpaceEffects {
             sound_frames: SoundFrames::default(),
             object_lists: std::collections::BTreeMap::new(),
             star_billboards: Vec::new(),
+            #[cfg(feature = "volumetric-nebula")]
+            volumes: Default::default(),
+            #[cfg(feature = "volumetric-nebula")]
+            volumes_refused: false,
             exterior_notes: None,
             band_pieces: Vec::new(),
             ring_pieces: Vec::new(),
@@ -955,6 +967,8 @@ impl SpaceEffects {
         SceneDrain {
             in_field,
             queued,
+            #[cfg(feature = "volumetric-nebula")]
+            volumes: self.background_volumes(),
             panels: self.ring_pieces.clone(),
             dust: self.ring_dust.clone(),
             shell,
@@ -970,6 +984,21 @@ impl SpaceEffects {
                 .filter(|_| in_field)
                 .map(neuron_client::engine::ModelId::from_index),
         }
+    }
+
+    /// The volumetric nebulae beyond the opaque scene, each at its node of
+    /// the far pass.
+    #[cfg(feature = "volumetric-nebula")]
+    fn background_volumes(&self) -> Vec<(f32, neuron_client::render::volume::VolumeDraw)> {
+        let queue = self.field_frame.as_ref().map_or(&[][..], |f| &f.queue);
+        self.volumes
+            .background
+            .iter()
+            .filter_map(|(nebula, draw)| {
+                let (key, _) = queue.iter().find(|(_, i)| i == nebula)?;
+                Some((*key, draw.clone()))
+            })
+            .collect()
     }
 
     /// The nebulae's exteriors (D1724): the far pass's nebulae, each a node
@@ -1017,15 +1046,16 @@ impl SpaceEffects {
                 .exterior_shapes
                 .as_ref()
                 .map_or((&[][..], None), |(s, f)| (s.as_slice(), *f));
+            let replaced = frame.replaced.of(i);
             // `DrawFogShell`: only before the camera is fully inside.
-            let (sheets, faces) = if n.fog_amount < 1.0 {
+            let (sheets, faces) = if n.fog_amount < 1.0 && !replaced.sheets {
                 NebulaExterior::sheets(&n.zone, cam, n.fog_color, fill)
             } else {
                 (Vec::new(), None)
             };
             // `NebulaDrawBolts` classifies the zone only with anchors and
             // before the camera is fully inside.
-            let in_view = !x.anchors.is_empty() && n.fog_amount < 1.0 && {
+            let in_view = !x.anchors.is_empty() && n.fog_amount < 1.0 && !replaced.bolts && {
                 let centre = neuron_core::math::inverse_transform(&cam_t, n.zone.pos);
                 camera.classify_sphere([centre.x, centre.y, centre.z], n.zone.radius()) >= 3
             };
@@ -1092,6 +1122,17 @@ fn quad_fans(quads: Vec<crate::environment::exterior::ExteriorQuad>) -> Vec<Scen
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::render::volume::VolumeDraw> {
+        self.volumes.scene.clone()
+    }
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes_refused(&mut self) {
+        self.volumes_refused = true;
+    }
     /// Without the client's objects every effect stands free.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         self.draw_frame(scene, &FreeStanding);
@@ -1144,6 +1185,21 @@ pub struct SpaceScene<'a> {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes(
+        &mut self,
+        _camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::render::volume::VolumeDraw> {
+        // The jump arm draws none of it.
+        if self.in_tunnel {
+            return Vec::new();
+        }
+        self.effects.volumes.scene.clone()
+    }
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes_refused(&mut self) {
+        self.effects.volumes_refused = true;
+    }
     fn backdrop_fans(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -1350,6 +1406,23 @@ pub enum Frame<'a> {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::render::volume::VolumeDraw> {
+        match self {
+            Frame::Free(effects) => SceneEffects::<B>::volumes(*effects, camera),
+            Frame::Objects(space) => SceneEffects::<B>::volumes(space, camera),
+        }
+    }
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes_refused(&mut self) {
+        match self {
+            Frame::Free(effects) => SceneEffects::<B>::volumes_refused(*effects),
+            Frame::Objects(space) => SceneEffects::<B>::volumes_refused(space),
+        }
+    }
     fn backdrop_fans(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -1708,6 +1781,7 @@ mod tests {
         n.exterior_shapes = Some((Vec::new(), Some(fill)));
         let mut effects = SpaceEffects::default();
         effects.field_frame = Some(FieldFrame {
+            replaced: Default::default(),
             nebulae: vec![n],
             fields: crate::environment::fields::SpaceFields {
                 controller: Some(0),
@@ -1799,6 +1873,7 @@ mod tests {
         n.fog_near_now = 20.0;
         n.fog_far = 2000.0;
         let mut frame = FieldFrame {
+            replaced: Default::default(),
             nebulae: vec![n],
             fields: crate::environment::fields::SpaceFields {
                 controller: Some(0),

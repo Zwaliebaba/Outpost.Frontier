@@ -598,7 +598,12 @@ fn pass_far_plane(frame: &SceneFrame<'_>) -> f32 {
         return far;
     };
     let clamp = nebula.fog_far_clamp();
-    if clamp > far { far } else { clamp }
+    let clamp = if clamp > far { far } else { clamp };
+    // The volumetric nebula's thinner haze shows farther.
+    match fields.replaced.far_plane {
+        Some(wanted) => wanted.min(far).max(clamp),
+        None => clamp,
+    }
 }
 
 /// The port-only `piecemodel` record (PT48): a piece split off an object
@@ -727,6 +732,12 @@ pub struct SpaceScene {
     /// `sun_burnthrough_intensity`, and its `sun_burnthrough_scaler`
     /// (`DrawScene`'s star list, D1427).
     pub star_factors: (f32, f32),
+    /// The system's first star (`StarSphereList`'s): its position and its
+    /// glow's inner colour, for the volumetric nebula's key light.
+    pub first_star: Option<([f32; 3], [f32; 3])>,
+    /// The planets and moons drawn this frame, their centres and radii,
+    /// which end the volumetric nebula's rays (`NoteOpaqueSphere`).
+    pub planets: Vec<([f32; 3], f32)>,
     /// The stars' effects as they load (`FStarSphere::Load`'s
     /// `lens_glow`, `lens_flare` and `spines`), by their solar's id.
     pub sun_effects: BTreeMap<u32, crate::sun_effect::SunEffect>,
@@ -769,6 +780,8 @@ impl Default for SpaceScene {
             shells_released: false,
             star_billboards: Vec::new(),
             star_factors: (1.0, 1.0),
+            first_star: None,
+            planets: Vec::new(),
             sun_effects: BTreeMap::new(),
             sun_frame: Vec::new(),
             cockpit: crate::cockpit_pass::CockpitMesh::default(),
@@ -904,6 +917,8 @@ impl SpaceScene {
         // `DrawScene` with the camera in a field draws every star through
         // the list, with the controller's factors.
         self.star_factors = star_factors(frame.fields);
+        self.first_star = None;
+        self.planets.clear();
 
         self.sun_frame.clear();
         self.update_star_sphere(models, frame);
@@ -924,8 +939,11 @@ impl SpaceScene {
                 }
             }
         }
-        // Not from fully inside a nebula's core (`G_FieldEnclosure == 2`).
-        let enclosed = frame.fields.is_some_and(|f| f.fields.enclosure == 2);
+        // Not from fully inside a nebula's core (`G_FieldEnclosure == 2`),
+        // but behind the volumetric nebula's haze.
+        let enclosed = frame
+            .fields
+            .is_some_and(|f| f.fields.enclosure == 2 && !f.replaced.real_background);
         let drawn = frame.camera.is_some()
             && frame.options.background
             && frame.options.stars
@@ -1348,6 +1366,8 @@ impl SpaceScene {
             // `FClientSolarGameobj::Slot188`: a solar with a star draws the
             // star (with `SUN` on, `DrawSimple`) and never its model.
             if solar && let Some(star) = self.stars.get(&object.id).cloned() {
+                self.first_star
+                    .get_or_insert((pose.position.to_words(), star.glow.inner_color));
                 let names = self.sun_effects.get(&object.id).map(|effect| {
                     (
                         effect.glow.shape.clone(),
@@ -1410,6 +1430,9 @@ impl SpaceScene {
                 continue;
             }
             if drawn {
+                if solar && type_bits & 7 != 0 {
+                    self.planets.push((pick_centre.to_words(), pick_radius));
+                }
                 // `EnqueueObject`'s bucket: at or past the draw range the far
                 // bucket, else a near one; the key is the squared distance,
                 // less a planet's squared radius in the near pass.
@@ -1934,7 +1957,8 @@ pub(crate) fn object_nebula(
     let fields = frame.fields?;
     let (found, depth) =
         crate::environment::fields::find_nebula(&fields.nebulae, fields.options, pos, None);
-    let n = &fields.nebulae[found?];
+    let index = found?;
+    let n = &fields.nebulae[index];
     let [r, g, b] = n.fog_color.map(|c| {
         u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
             .unwrap_or(0)
@@ -1942,10 +1966,12 @@ pub(crate) fn object_nebula(
     Some(crate::scene_lights::ObjectNebula {
         ambient: n.ambient,
         depth,
-        fog: Some(neuron_client::engine::light::ModelFog {
-            color: 0xff00_0000 | r << 16 | g << 8 | b,
-            start: n.fog_near_now,
-            end: n.fog_end_at(fogged),
+        fog: (!fields.replaced.of(index).object_fog).then(|| {
+            neuron_client::engine::light::ModelFog {
+                color: 0xff00_0000 | r << 16 | g << 8 | b,
+                start: n.fog_near_now,
+                end: n.fog_end_at(fogged),
+            }
         }),
     })
 }
@@ -2260,6 +2286,7 @@ mod tests {
         zone.shape = game_sim::data::zone::ZoneShape::Sphere;
         zone.size = Vector::new(1000.0, 1000.0, 1000.0);
         let mut fields = crate::space_effects::FieldFrame {
+            replaced: Default::default(),
             overlay: None,
             nebulae: vec![SpaceNebula::new(zone, 100.0, 0.0)],
             fields: SpaceFields {
@@ -2314,6 +2341,7 @@ mod tests {
         let mut nebula = SpaceNebula::new(game_sim::data::zone::Zone::new(0), 100.0, 0.0);
         nebula.fog_far = 3000.0;
         let mut fields = crate::space_effects::FieldFrame {
+            replaced: Default::default(),
             overlay: None,
             nebulae: vec![nebula],
             fields: SpaceFields {
@@ -2336,6 +2364,15 @@ mod tests {
             ..frame(&objects, &view, ALL)
         };
         assert_eq!(pass_far_plane(&f), 5000.0, "the 5000 floor");
+        for (wanted, plane) in [(9000.0, 9000.0), (1.0e6, 21_000.0), (10.0, 5000.0)] {
+            let mut volume = fields.clone();
+            volume.replaced.far_plane = Some(wanted);
+            let f = SceneFrame {
+                fields: Some(&volume),
+                ..frame(&objects, &view, ALL)
+            };
+            assert_eq!(pass_far_plane(&f), plane, "a volumetric nebula");
+        }
         let mut models = Models::default();
         SpaceScene::default().update(
             &mut models,
@@ -2653,6 +2690,7 @@ mod tests {
         let (fields, _) = select_field_controllers(&nebulae, options, [0.0; 3], 20_000.0);
         assert_eq!(fields.enclosure, 2, "the camera is in the core");
         let field_frame = crate::space_effects::FieldFrame {
+            replaced: Default::default(),
             overlay: None,
             queue: Vec::new(),
             nebulae,
@@ -3557,6 +3595,7 @@ mod tests {
         n.fog_amount = 0.5;
         n.sun_burnthrough = [0.5, 1.75];
         let mut frame = crate::space_effects::FieldFrame {
+            replaced: Default::default(),
             overlay: None,
             queue: Vec::new(),
             nebulae: vec![n],
