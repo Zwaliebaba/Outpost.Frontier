@@ -485,6 +485,32 @@ fn enqueue_flare(
     })
 }
 
+/// The black fog of the effects' pass ([`crate::space_effects::FieldFrame::
+/// effect_fog`]) on a flare at `position`. The reference's quads are
+/// pre-transformed, all their vertices at the flare's depth (`RHW`), so the
+/// table fog is one factor for the whole quad, and under black fog the
+/// factor times the colour. The port's quads go through a flat projection
+/// without that depth, so they take the factor here.
+pub fn fog_flare(
+    batch: &mut ScreenBatch,
+    camera: &mut dyn Camera,
+    position: Vector,
+    fog: &neuron_client::engine::light::ModelFog,
+) {
+    let view = Transform::from_words(camera.view_transform());
+    let cs = transform_xform(&view, position);
+    let depth = -r(e(cs.z) - e(cs.z) * 0.001);
+    if fog.end.to_bits() == fog.start.to_bits() {
+        return;
+    }
+    let factor = r(((e(fog.end) - e(depth)) / (e(fog.end) - e(fog.start))).clamp(0.0, 1.0));
+    for vertex in &mut batch.vertices {
+        for channel in &mut vertex.color[..3] {
+            *channel = r(e(*channel) * e(factor));
+        }
+    }
+}
+
 /// `EnqueueFlareQuad`: nothing unless the horizontal radius is above 1;
 /// the colour's bytes (each `x * 255` truncated, its low byte kept),
 /// nothing when the three sum to 1 or less; the square clipped to the
@@ -741,6 +767,42 @@ mod tests {
         assert_eq!(batch.vertices.len(), 8);
         assert!(batch.vertices.iter().all(|v| v.position[2] == expected));
         assert!(expected > 0.0 && expected < 1.0);
+    }
+
+    /// In a nebula a flare fades to black with its depth, whole before the
+    /// fog's start and gone past its end; its alpha stays.
+    #[test]
+    fn a_flare_fades_in_the_effects_fog() {
+        let mut camera = neuron_client::ui::camera::Camera::default();
+        camera.set_viewport([0, 0, 640, 480]);
+        let fog = neuron_client::engine::light::ModelFog {
+            color: 0xff00_0000,
+            start: 100.0,
+            end: 1100.0,
+        };
+        for (z, factor) in [(-50.0f32, 1.0), (-600.0, 0.5006), (-2000.0, 0.0)] {
+            let at = Vector::new(0.0, 0.0, z);
+            let mut batch = ScreenBatch {
+                texture: 7,
+                blend: (2, 2),
+                primitive: primitive::QUADS,
+                vertices: vec![
+                    FanVertex {
+                        position: [0.0; 3],
+                        color: [1.0, 0.5, 0.25, 1.0],
+                        uv: [0.0; 2],
+                    };
+                    4
+                ],
+            };
+            fog_flare(&mut batch, &mut camera, at, &fog);
+            for v in &batch.vertices {
+                for (got, full) in v.color.iter().zip([1.0, 0.5, 0.25]) {
+                    assert!((got - full * factor).abs() < 1e-5, "{z}: {:?}", v.color);
+                }
+                assert_eq!(v.color[3], 1.0);
+            }
+        }
     }
 
     /// `ScreenQuadClip1D`: inside, a clipped edge with its UV, and outside.
