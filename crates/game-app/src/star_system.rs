@@ -361,6 +361,17 @@ pub fn enter_system(
     if let Some(file) = &file {
         // `CliAsteroidCreateAndLoad` and `FNebulaEffect::Load`'s clouds.
         fields.load_system(world, system, file, &mut objects.rand);
+        // In single player the fields made here are the ones the server walks
+        // (`SrvAsteroid_MapSystem` maps the `CmnAsteroid` registry's, which
+        // `CliAsteroidCreateAndLoad` filled), so the first cubes about the
+        // ships are made with the client's fill distance and empty-cube
+        // frequency (PT122). The server's own load finds them loaded.
+        if world.config().single_player {
+            world.load_asteroid_fields(system);
+            for (zone, fill, empty) in fields.common_fills() {
+                world.set_asteroid_field_fill(system, zone, fill, empty);
+            }
+        }
         // The sound and voice preloads, for the client's sounds.
         fields.preloads.clone_from(&file.preloads);
         // Each solar's `ring` lines, by its nickname's id.
