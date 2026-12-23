@@ -486,6 +486,19 @@ enum DeleteFailed {
     NoList,
 }
 
+/// How far the replacement of the player's own character has come: the old
+/// one is deleted, then the new one created (D1315).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Replacing {
+    /// The delete is asked for; the character to create after it.
+    Delete(CreateNewChar),
+    /// The old one is gone and the new one asked for.
+    Create,
+    /// A box says what failed; [`PageCharacterCreate::created`]'s answer
+    /// once it is gone.
+    Told(i32),
+}
+
 /// `NnErrorRunModal`'s ids of a failed delete and of the list that does not
 /// come after it.
 const IDS_DELETE_FAILED: u32 = 0x73b;
@@ -745,6 +758,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// again.
     create_page: Option<NodeId>,
     create_refused: bool,
+    /// The replacement under way on the creation page.
+    replacing: Option<Replacing>,
     /// The character whose selection the server is asked to verify.
     remote_selection: Option<game_sim::protocol::to_client::CharacterRecord>,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
@@ -942,6 +957,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 delete_failed: None,
                 create_page: None,
                 create_refused: false,
+                replacing: None,
                 remote_selection: None,
                 account: None,
                 options_page: None,
@@ -1978,6 +1994,60 @@ impl<C: Clock> ClientCore<'_, C> {
             .and_then(|l| l.characters.as_ref())
             .map(|c| c.records.iter().map(|r| r.name.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// The id of the listed character the server keeps under `name`.
+    fn own_character(&self, name: &[u16]) -> Option<Vec<u8>> {
+        let login = &self.link.as_ref()?.receiver.login;
+        let records = &login.characters.as_ref()?.records;
+        let record = records
+            .iter()
+            .find(|r| char_create::same_character(&r.name, name))?;
+        Some(record.character_id.clone())
+    }
+
+    /// The delete that makes room for a new character has the answer
+    /// `result`: with the old one off the list the new one is asked for.
+    /// Otherwise nothing is created, and the player is told as the
+    /// character page tells it (0x73b) and goes back there; a cancelled
+    /// wait leaves for the server page as any other's does. The answer for
+    /// the page, if it has one already.
+    fn old_character_deleted(&mut self, ui: &mut Ui, result: i32) -> Option<i32> {
+        let Some(Replacing::Delete(new)) = self.replacing.take() else {
+            return Some(result);
+        };
+        if result == 2 || self.connection_lost() {
+            return Some(result);
+        }
+        if result == 1 && self.own_character(&new.name).is_none() {
+            login::send_create_character(self.link.as_mut()?, new);
+            self.replacing = Some(Replacing::Create);
+            self.begin_wait(ui, WaitKind::Create);
+        } else {
+            crate::neuronet::error::run_modal(ui, IDS_DELETE_FAILED);
+            self.replacing = Some(Replacing::Told(1));
+        }
+        None
+    }
+
+    /// The new character's answer. After a delete a missing one is not
+    /// passed over in silence, as `Confirm` does: the old character is
+    /// gone, so the box 0x73c comes before the server page.
+    fn replacement_answered(&mut self, ui: &mut Ui, answer: i32) -> Option<i32> {
+        let replaced = self.replacing.take() == Some(Replacing::Create);
+        if !replaced || matches!(answer, 1 | 2 | 4) || self.connection_lost() {
+            return Some(answer);
+        }
+        crate::neuronet::error::run_modal(ui, IDS_LIST_FAILED);
+        self.replacing = Some(Replacing::Told(answer));
+        None
+    }
+
+    /// The server is gone, which its own box (0x737) tells the player.
+    fn connection_lost(&self) -> bool {
+        self.link
+            .as_ref()
+            .is_none_or(|l| l.dropped.is_some() || l.receiver.login.server_disconnected)
     }
 
     /// The characters as the multiplayer page's table shows them.
@@ -3952,6 +4022,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .get_or_insert_with(|| char_create::make_page(ui));
         self.character_answer = None;
         self.create_refused = false;
+        self.replacing = None;
         char_create::enter_create_page(ui, page, pick).then_some(page)
     }
     fn serve_create(&mut self, ui: &mut Ui, page: NodeId) {
@@ -3963,32 +4034,54 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                 self.ask_characters(ui);
                 None
             }
+            Some((WaitKind::Delete, result)) => self.old_character_deleted(ui, result),
             Some((_, result)) => {
                 let refused = std::mem::take(&mut self.create_refused);
-                Some(if refused && result == 1 { 4 } else { result })
+                let answer = if refused && result == 1 { 4 } else { result };
+                self.replacement_answered(ui, answer)
             }
-            None => None,
+            // The box that told of a failed replacement is gone.
+            None => match self.replacing.take() {
+                Some(Replacing::Told(answer)) => Some(answer),
+                step => {
+                    self.replacing = step;
+                    None
+                }
+            },
         };
+        let names = (answer == Some(4)).then(|| self.character_names());
         let mut request = None;
         ui.with_widget(page, (), |w, ui| {
             if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterCreate>() {
                 if let Some(answer) = answer {
                     p.created(ui, answer);
                 }
-                request = p.create_requested.take().map(|name| (name, p.pick.clone()));
+                if let Some(names) = names {
+                    p.pick.taken = names;
+                }
+                request = p.create_requested.take().map(|r| (r, p.pick.clone()));
             }
         });
-        if let (Some((name, pick)), Some(link)) = (request, self.link.as_mut()) {
-            login::send_create_character(
-                link,
-                CreateNewChar {
-                    name,
-                    faction: pick.faction,
-                    base: pick.base,
-                    package: pick.package,
-                    pilot: pick.pilot,
-                },
-            );
+        let Some((request, pick)) = request else {
+            return;
+        };
+        let new = CreateNewChar {
+            name: request.name,
+            faction: pick.faction,
+            base: pick.base,
+            package: pick.package,
+            pilot: pick.pilot,
+        };
+        let old = request.replace.then(|| self.own_character(&new.name));
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        if let Some(Some(old)) = old {
+            login::send_destroy_character(link, &old);
+            self.replacing = Some(Replacing::Delete(new));
+            self.begin_wait(ui, WaitKind::Delete);
+        } else {
+            login::send_create_character(link, new);
             self.begin_wait(ui, WaitKind::Create);
         }
     }

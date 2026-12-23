@@ -421,9 +421,26 @@ fn a_created_character_passes_the_registry_on_outdir() {
         b"played"
     );
 
+    // One that cannot be made (no such package) is not registered.
+    let info = CreateCharacterInfo {
+        name: wide("Finch"),
+        pilot: create_id(b"rellan"),
+        ..CreateCharacterInfo::default()
+    };
+    session::create_new_character(&mut cx, &files, &info, 1);
+    assert_eq!(characters(&cx, "Lead").len(), 1);
+    assert_eq!(
+        cx.logic.accounts.find_by_character_name(&wide("Finch")),
+        None
+    );
+
     for name in ["Kite", "Crow", "Wren", "Lark", "Rook"] {
         create(&mut cx, 1, name);
     }
     assert_eq!(characters(&cx, "Lead").len(), 5);
+    assert_eq!(
+        cx.logic.accounts.find_by_character_name(&wide("Rook")),
+        None
+    );
     assert!(file("Lead", "Lark").exists() && !file("Lead", "Rook").exists());
 }
