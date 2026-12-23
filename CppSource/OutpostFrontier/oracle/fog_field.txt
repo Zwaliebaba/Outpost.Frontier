@@ -1,0 +1,30 @@
+# Oracle script (D1724): environment_visit.txt inside an asteroid field in a nebula's fog (run neb4),
+# with one dump before it, `space-early`, while nothing has touched the player's ship: later a ship
+# attacks it and turns it, and the light on the field's billboards goes by the camera's view.
+# `space` and `space-later` stay on environment_visit.txt's frames.
+# Run after load_game.txt from FreeSave's save at the centre of fc06's Zone_fc06_Reppu_asteroids
+# (.github/workflows/client-oracle.yml, step "Run the oracle scripts"). No such save is committed
+# (AGENTS.md, O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\fog_field.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+# Load Game as load_game.txt does; the save has no base, so the client enters space (client
+# state 2) and loads the system's fields and nebulae there.
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+dump load-page
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+waitframe 251
+dump space-early
+waitframe 491
+dump space
+wait 150
+dump space-later
+
+quit

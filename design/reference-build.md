@@ -402,6 +402,9 @@ runner's `AutoSave.fl`, giving it `newplayer.fl`'s ship because the opening
 scene leaves the player without one, and commits no save, decision O15),
 `nebula_visit.txt` (the same load inside the Badlands nebula, a dump of its
 lightning more, D1724),
+`fog_field.txt` (the same load at the centre of `fc06`'s Reppu asteroid
+field, inside a nebula's fog, a dump more before the player is attacked,
+D1724),
 `nebula_edge.txt` (the same load, in the fringe of the Badlands nebula, in
 its clear pocket around `he01_04`, D1724, and in `or03` above a planet's ring and
 in it, D1730),
