@@ -303,6 +303,7 @@ where
     if system == 0 {
         return None;
     }
+    let left = player_system(link);
     // `SetPlayerStarSystemIdbaseline(G_PendingJumpSystem)`, between the
     // leave and the entry (nothing in them reads it).
     if let Some(r) = link.receiver.login.selected.as_mut() {
@@ -328,6 +329,7 @@ where
         });
         let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
+        crate::star_system::leave_own_system(w, left);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
     match ship {

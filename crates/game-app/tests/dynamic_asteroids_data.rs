@@ -269,6 +269,22 @@ fn a_left_systems_rocks_and_meshes_go_with_it() {
         .map(|m| m.released.len())
         .sum();
     assert_eq!(released, rocks.len(), "their effects' owners are told");
+
+    // The server's unload in single player takes them first: none is left
+    // to release, and none is noted at the origin.
+    let m = fields
+        .fields
+        .iter_mut()
+        .flat_map(|f| &mut f.dynamic)
+        .next()
+        .expect("a manager");
+    m.released.clear();
+    m.slots = None;
+    m.update(true, &frame([0.0; 3], false), &mut world, &mut rand);
+    assert!(m.slots.iter().flatten().any(Option::is_some));
+    world.unload_system(create_id(LI01));
+    m.release(&mut world);
+    assert!(m.released.is_empty());
     assert!(fields.dropped_meshes.is_empty(), "still the fields'");
     enter(&mut world, &mut fields, b"he03");
     assert_eq!(fields.dropped_meshes, meshes);

@@ -6968,6 +6968,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 cx.interface.ui(),
             );
         }
+        let system = self.app.as_ref().map(|app| app.system);
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
@@ -6995,6 +6996,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // under the same id among them) are the only ones (PT59).
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
+        }
+        if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
+            crate::star_system::leave_own_system(session.world(), system);
         }
         // Deleting the game objects lets go of the last references on the
         // objects the server handed over to the client (O64): the world

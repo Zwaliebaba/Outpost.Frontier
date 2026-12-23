@@ -396,6 +396,18 @@ pub fn enter_system(
     file
 }
 
+/// `StarSysLeave`'s end for the client's own world on a remote server
+/// (PT130): the system's objects, which `ClientObjDb_ClearExcept` deletes
+/// there, and its physics (`PhySys::Shutdown`) go, so that a return to the
+/// system makes them once. In single player the world is the server's,
+/// which unloads the system itself. The player's ship is out of the system
+/// by then, or gone with the rest.
+pub fn leave_own_system(world: &mut World, system: u32) {
+    if !world.config().single_player {
+        world.unload_system(system);
+    }
+}
+
 /// What [`SystemMusicState::update`] reads of the frame (`StarSysUpdate`'s
 /// music part).
 #[derive(Clone, Copy, Debug, PartialEq)]

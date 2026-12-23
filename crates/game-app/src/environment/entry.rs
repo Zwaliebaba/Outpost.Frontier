@@ -206,7 +206,8 @@ impl EntryFields {
 
     /// `CliDynamicAsteroidReleaseSlots` for every manager, as its field
     /// goes with the system (`CliAsteroidDestroyAll`): the small rocks
-    /// around the camera leave the shared world. Before [`Self::clear`].
+    /// around the camera leave the world, where the server's unload has not
+    /// taken them. Before [`Self::clear`].
     pub fn release_rocks(&mut self, world: &mut World) {
         for manager in self.fields.iter_mut().flat_map(|f| &mut f.dynamic) {
             manager.release(world);
