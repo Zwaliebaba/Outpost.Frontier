@@ -5169,6 +5169,44 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             crate::neuronet::main_button::reset_panel(ui);
         }
         force(ui);
+        self.post_mission_log();
+    }
+
+    /// `NN_MainButton::Update`'s first step: in multiplayer a forced
+    /// mission log opens as soon as no panel is open and the server's tick
+    /// runs, with the letterbox gone and the arrow cursor drawn. A control
+    /// held the mouse when the message came, or a panel was still sliding.
+    fn open_forced_mission_log(&mut self) {
+        if !self.core.multiplayer {
+            return;
+        }
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        if !crate::neuronet::main_button::force_mission_log(ui) {
+            return;
+        }
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
+        if crate::neuronet::main_button::has_active_panel(ui, bar)
+            || ui.services.server_tick_paused()
+        {
+            return;
+        }
+        let opaque = self.core.cinema.fade.opaque();
+        self.core.cinema.letterbox.set_target(0.0, 3.0, opaque);
+        ui.cursor_drawn = true;
+        self.core.cursor_drawn = true;
+        ui.set_mouse_cursor(b"Arrow", false);
+        self.post_mission_log();
+    }
+
+    /// The mission-log command (0x67) with `G_bNnScreenUp` down around it
+    /// and up after.
+    fn post_mission_log(&mut self) {
+        let Some(ui) = self.interface.ui() else {
+            return;
+        };
+        let bar = ui.find_by_name(crate::neuronet::main_button::CLASS);
         // `G_bNnScreenUp = false` around the post: the client's flag, the
         // bar's copy of it (its gates) and the services'; raised again
         // after, as the reference's global is.
@@ -5847,6 +5885,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         self.core.sync_chat(ui);
         self.core.sync_trade(ui);
         self.core.sync_bar(ui);
+        self.open_forced_mission_log();
         self.refresh_scan_notice();
         let Some(ui) = self.interface.ui() else {
             return;
