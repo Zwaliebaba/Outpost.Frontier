@@ -1455,6 +1455,11 @@ impl<C: Clock> ClientCore<'_, C> {
         // So does the ship dealer, the rank level the server answers with.
         let rank_level = self.panel_inputs.borrow().inventory.rank_level;
         crate::neuronet::ship_trader::refresh_rank(ui, rank_level);
+        // And the player information, the groups the player has met.
+        crate::neuronet::player_info::refresh_visits(
+            ui,
+            &self.panel_inputs.borrow().player_info.visit_flags,
+        );
         // The repair window reads the player's state each frame.
         let repair = match (self.link.as_ref(), self.session.as_deref()) {
             (Some(link), Some(session)) => {
