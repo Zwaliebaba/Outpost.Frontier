@@ -387,7 +387,7 @@ f3\|null, `nudge` f3\|null, `strafe` i\|null, `cruise` [b, b]\|null
 `lane` b\|null (P3.6d, `is_using_tradelane`, which a formation follower
 asks of its leader), (P3.6d, an object with `CSimple`) `zone_drag` f\|null
 (`ZoneAtA4->GetDragModifier()`, null outside a zone) and `interference` f
-(`ScannerInterference`), which the motion model reads, `target` u\|null, `subtarget` u\|null,
+(`ScannerInterference`, the immersion), which the motion model reads, `target` u\|null, `subtarget` u\|null,
 `formation_leader` u\|null, `follow_leader` u\|null, `followers` [u, …],
 (P2.5 escort) `formation_offset` f3\|null and `follow_offset` f3\|null
 (`get_formation_offset`, `get_follow_offset`, which the formation and
