@@ -829,6 +829,31 @@ impl<S: MeshServices + ?Sized> RenderManager<S> {
         }
     }
 
+    /// `BindRendererLods(root, preferred, nullptr)` (`part_cache.cpp:824`):
+    /// `root` bound to `preferred`, at most its last level, and every
+    /// instance below it to `preferred`, at most its level count: past the
+    /// last level, which [`DRAW_KEEP_CURRENT`] does not draw. With `below`
+    /// the root itself hangs below the call's instance. Returns the largest
+    /// last-level index.
+    pub fn bind_instance_lods(
+        &mut self,
+        services: &mut S,
+        root: Instance,
+        preferred: i32,
+        below: bool,
+    ) -> i32 {
+        let last = (self.instance_lod_count(services, root).unwrap_or(0) - 1).max(0);
+        let most = if below { last + 1 } else { last };
+        self.set_instance_lod(services, root, preferred.min(most));
+        let mut largest = last;
+        let mut child = services.related_instance(root, None);
+        while let Some(current) = child {
+            largest = largest.max(self.bind_instance_lods(services, current, preferred, true));
+            child = services.related_instance(root, Some(current));
+        }
+        largest
+    }
+
     /// `IRenderer` slot 11.
     ///
     /// # Errors
