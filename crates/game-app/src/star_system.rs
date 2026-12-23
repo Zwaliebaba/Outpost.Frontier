@@ -409,8 +409,8 @@ pub struct MusicFrame {
     /// player's position, when it names one (`GetSmallestZoneWithPropertiesAt`,
     /// `IZone::GetMusic`); read only without a space override.
     pub zone_music: Option<u32>,
-    /// The player's game object's +0x158 word is set (its jump or dock
-    /// state).
+    /// The player's game object's +0x158 word is set
+    /// ([`crate::jump::Jumps::jumping`]).
     pub player_jumping: bool,
     /// `MUSIC_CROSS_FADE_DELAY` (`constants.ini`, 30 by default).
     pub cross_fade_delay: f32,
@@ -760,6 +760,45 @@ file = n2\nzone = z3\n";
     /// flag clear, fade 3. The C++ client's next update plays it as
     /// `SetClientBackgroundMusic(2661086280, 1, 3.0)` (bp1's audio.jsonl,
     /// frame 119).
+    /// PT129: a jump silences the music, in the new system too. Run jg1's
+    /// frames (run 51236108699) with the shipped 10 seconds of cross fade:
+    /// the jump begins under the danger music, whose scan at f919 sees no
+    /// enemy any more; the new system's first update is f1012, and neither
+    /// a track nor a scan follows until the fade is over, long after the
+    /// jump, when the system's music starts.
+    #[test]
+    fn a_jump_silences_the_music() {
+        let jump = |player_jumping| MusicFrame {
+            player_jumping,
+            cross_fade_delay: 10.0,
+            ..frame(1.0 / 30.0)
+        };
+        let tracks = |space| SystemMusic {
+            space,
+            danger: 2,
+            battle: 3,
+        };
+        let mut m = SystemMusicState::enter(tracks(1));
+        assert_eq!(m.update(&jump(false), || true).map(|c| c.track), Some(2));
+        for _ in 0..299 {
+            assert_eq!(m.update(&jump(true), || unreachable!()), None);
+        }
+        let silence = m.update(&jump(true), || false).expect("silence");
+        assert_eq!(
+            (silence.track, silence.no_fade, silence.fade),
+            (0, true, -1.0)
+        );
+        assert_eq!(m.state, 4);
+
+        let mut m = SystemMusicState::enter(tracks(7));
+        assert_eq!(m.update(&jump(true), || false), None, "silent already");
+        for update in 1..300 {
+            // The jump ends some 150 frames after the switch.
+            assert_eq!(m.update(&jump(update < 150), || unreachable!()), None);
+        }
+        assert_eq!(m.update(&jump(false), || false).map(|c| c.track), Some(7));
+    }
+
     #[test]
     fn the_servers_music_override_plays_with_its_fade() {
         let mut m = SystemMusicState::enter(SystemMusic {

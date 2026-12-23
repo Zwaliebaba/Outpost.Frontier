@@ -2164,6 +2164,7 @@ fn star_sys_music(
     ship: Option<game_sim::object::ObjHandle>,
     commands: &[crate::receiver::MusicCommand],
     battle_noted: bool,
+    player_jumping: bool,
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -2203,8 +2204,7 @@ fn star_sys_music(
         dt,
         background_finished: std::mem::take(&mut app.background_music_finished),
         zone_music,
-        // The player's game object's jump state comes with its game object.
-        player_jumping: false,
+        player_jumping,
         cross_fade_delay: data.constants.general.music_cross_fade_delay,
     };
     // ScannerSeesHostile: a scanned object whose attitude to the player is
@@ -3398,7 +3398,11 @@ where
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
         let battle_noted = std::mem::take(&mut link.receiver.player.battle_noted);
-        star_sys_music(app, world, ship, &music, battle_noted, dt);
+        let jumping = link
+            .receiver
+            .jumps
+            .jumping(link.receiver.player.character_id);
+        star_sys_music(app, world, ship, &music, battle_noted, jumping, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
         field_rocks(app, link, world, fields);
