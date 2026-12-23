@@ -279,6 +279,7 @@ fn a_new_game_draws_the_station_and_ships() {
         keymap: Vec::new(),
         layout: Vec::new(),
         audio: game_app::oracle::audio::AudioLog::new(),
+        sources: Vec::new(),
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),
