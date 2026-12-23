@@ -23,6 +23,9 @@ pub const RAND_SEED: u32 = 0x4f52_4143;
 /// (`kOracleSettleFrames`).
 pub const SETTLE_FRAMES: u32 = 30;
 
+/// How many clients a `meet` line waits for.
+const MEET_CLIENTS: usize = 2;
+
 /// `kOracleFlashByte`: the least brightest byte `waitflash` takes.
 const FLASH_BYTE: u8 = 64;
 
@@ -255,6 +258,12 @@ pub trait OracleHost {
         let _ = nickname;
         Err("not ported yet".into())
     }
+    /// `meet <label> <frames>`: this client has come to `label`; how many
+    /// have, itself among them. `None` when it has nowhere to meet (the
+    /// default).
+    fn meet(&mut self, _label: &str) -> Option<usize> {
+        None
+    }
     /// The gates the last successful `command` left (`DoCommand`'s
     /// `cmdgates` record, written after its dispatches), taken once.
     fn take_cmd_gates(&mut self) -> Option<CmdGates> {
@@ -371,6 +380,8 @@ pub struct OracleScript {
     wait_screen: Option<(String, u32, u32, usize)>,
     /// `waitflash`'s last frame and its line.
     wait_flash: Option<(u32, usize)>,
+    /// `meet`'s label, last frame and line.
+    wait_meet: Option<(String, u32, usize)>,
     /// The last frame a nebula's lightning light was lit in, with its
     /// colour's brightest byte.
     flash: (u32, u8),
@@ -656,6 +667,7 @@ impl OracleScript {
             wait_until: 0,
             wait_screen: None,
             wait_flash: None,
+            wait_meet: None,
             flash: (0, 0),
             done: false,
             auto_dump: None,
@@ -1258,6 +1270,15 @@ impl OracleScript {
                 let frames = parse_unsigned(rest).ok_or("usage: waitflash <frames>")?;
                 self.wait_flash = Some((self.frame.wrapping_add(frames), self.next_line));
             }
+            // Gate G6.2: two clients' scripts wait for each other.
+            "meet" => {
+                let usage = || "usage: meet <label> <frames>".to_string();
+                let (label, frames) = first_word(rest);
+                let frames = parse_unsigned(frames).ok_or_else(usage)?;
+                let label = sanitize_label(label);
+                host.meet(&label).ok_or("nowhere to meet")?;
+                self.wait_meet = Some((label, self.frame.wrapping_add(frames), self.next_line));
+            }
             "dump" => self.dump(host, rest, true, true, "script"),
             "tree" => self.dump(host, rest, true, false, "script"),
             "shot" => self.dump(host, rest, false, true, "script"),
@@ -1472,6 +1493,17 @@ impl OracleScript {
                     .uint("byte", u32::from(byte));
                 self.session.push(j.finish());
             }
+            if let Some((label, deadline, line)) = self.wait_meet.clone() {
+                let met = host.meet(&label).unwrap_or(0) >= MEET_CLIENTS;
+                if !met && self.frame < deadline {
+                    return;
+                }
+                self.wait_meet = None;
+                let mut j = self.head("meet");
+                j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+                    .str("result", if met { "met" } else { "timeout" });
+                self.session.push(j.finish());
+            }
             let Some(line) = self.script.get(self.next_line).cloned() else {
                 self.quit(host, "end of script");
                 return;
@@ -1579,7 +1611,7 @@ impl OracleScript {
             }
             if matches!(
                 word,
-                "wait" | "waitframe" | "waitscreen" | "waitflash" | "quit"
+                "wait" | "waitframe" | "waitscreen" | "waitflash" | "meet" | "quit"
             ) {
                 return false;
             }
@@ -1739,6 +1771,54 @@ mod tests {
 
     /// G6.2: `players <label> <frames>` records the players' ships and the
     /// object counts as each of the next frames begins, then stops.
+    #[test]
+    fn meet_waits_for_the_other_client() {
+        struct Two(usize);
+        impl OracleHost for Two {
+            fn meet(&mut self, label: &str) -> Option<usize> {
+                let met = if label == "space" { self.0 } else { 1 };
+                (label != "nowhere").then_some(met)
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let text = "meet space 9\nlog met\nmeet base 2\nlog alone\nmeet nowhere 5\nmeet x\n";
+        let mut s = OracleScript::start(text, "s", "o");
+        let mut host = Two(1);
+        for frame in 1..=6 {
+            host.0 = if frame == 3 { 2 } else { 1 };
+            s.frame_tick(&mut host);
+        }
+        let lines: Vec<&String> = s.session().iter().skip(1).collect();
+        assert_eq!(
+            lines[..7],
+            [
+                r#"{"frame":1,"rec":"script","line":1,"text":"meet space 9","ok":true}"#,
+                r#"{"frame":3,"rec":"meet","line":1,"result":"met"}"#,
+                r#"{"frame":3,"rec":"script","line":2,"text":"log met","ok":true}"#,
+                r#"{"frame":3,"rec":"script","line":3,"text":"meet base 2","ok":true}"#,
+                r#"{"frame":5,"rec":"meet","line":3,"result":"timeout"}"#,
+                r#"{"frame":5,"rec":"script","line":4,"text":"log alone","ok":true}"#,
+                r#"{"frame":5,"rec":"script","line":5,"text":"meet nowhere 5","ok":false,"note":"nowhere to meet"}"#,
+            ]
+        );
+        assert!(lines[7].contains("usage: meet <label> <frames>"));
+    }
+
     #[test]
     fn players_records_the_players_ships_for_its_frames() {
         let mut s = OracleScript::start("players flight 2\nplayers\nwait 100\n", "t.txt", "out");

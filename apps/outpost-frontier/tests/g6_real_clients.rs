@@ -140,11 +140,9 @@ fn typed(text: &str) -> String {
     lines
 }
 
-/// A player's session: from the main menu to a new character in its base,
-/// then into space, where both record what they see, and out again. A line
-/// that waits for a screen gives up after its frames, so that every script
-/// ends.
-fn script(name: &str) -> String {
+/// From the main menu to a new character in its base, then into space. A
+/// line that waits gives up after its frames, so that every script ends.
+fn opening(name: &str) -> String {
     let name_typed = typed(name);
     format!(
         "waitscreen menu 1 1800
@@ -181,24 +179,144 @@ waitscreen client 3 1800
 wait 150
 players base
 dump base
-clickat ButtonControl1
+{LAUNCH}"
+    )
+}
+
+/// The base's launch: the city, its launch button, space.
+const LAUNCH: &str = "clickat ButtonControl1
 wait 150
-dump cityscape
 clickat RoomControl2
 waitscreen client 2 1800
-players space 1500
+";
+
+/// The dock of the first base, whose ring takes the player in.
+const DOCK: &str = "select Dock_Ring_he01_01
+wait 5
+command USER_MANEUVER_DOCK
+";
+
+/// The pause menu's disconnect and its question's yes.
+const LEAVE: &str = "command USER_PAUSE
 wait 30
-dump space-30
-wait 270
-dump space-300
-contactview space-300
-wait 600
-dump space-900
-wait 600
-dump space-1500
+dump pause
+clickat PauseButtonBox2
+wait 30
+dump disconnect
+clickat Confirm_delBtnYes
+wait 300
+dump left
 quit
-"
-    )
+";
+
+/// Both players' sessions after the launch: Ann watches Bob fly, flies to
+/// him and fires at him, writes to the system and to him, docks, launches
+/// again and leaves; Bob does the rest. The scripts meet between the steps,
+/// because their frames do not keep to one clock.
+fn sessions() -> [String; 2] {
+    let shots = "command USER_FIRE_FORWARD\nwait 10\n".repeat(12);
+    let (hello, secret) = (typed("hello"), typed("secret"));
+    let ann = format!(
+        "players launch 200
+meet space 1800
+players rest 90
+wait 100
+contactview rest
+dump rest
+meet fly 600
+players fly 750
+wait 760
+meet flown 600
+players flown 60
+wait 70
+clickat ShipsFilterButton
+wait 40
+clickat ContactListIcon0
+wait 40
+dump target
+players goto 900
+command USER_MANEUVER_GOTO
+wait 910
+dump beside
+meet fight 1200
+players fight 300
+{shots}wait 190
+dump fought
+meet chat 600
+command USER_CHAT
+wait 10
+{hello}key 13
+wait 60
+command USER_CHAT
+wait 10
+key 40
+wait 5
+{secret}dump secret
+key 13
+wait 60
+dump chat
+meet dock 600
+players dock 1800
+{DOCK}waitscreen client 3 1800
+wait 60
+dump docked
+wait 200
+meet docked 2400
+{LAUNCH}players again 400
+wait 410
+dump again
+meet again 2400
+{LEAVE}"
+    );
+    let bob = format!(
+        "players launch 200
+meet space 1800
+players rest 90
+wait 100
+contactview rest
+dump rest
+meet fly 600
+players fly 750
+command USER_INC_THROTTLE down
+wait 45
+command USER_INC_THROTTLE up
+cursor 358 384
+command USER_TURN_SHIP
+wait 90
+cursor 358 307
+wait 90
+cursor 512 384
+command USER_TURN_SHIP
+command USER_DEC_THROTTLE down
+wait 60
+command USER_DEC_THROTTLE up
+wait 475
+meet flown 600
+players flown 60
+wait 70
+players goto 900
+meet fight 1800
+players fight 300
+wait 310
+dump fought
+meet chat 900
+wait 200
+dump chat
+meet dock 900
+players dock 1800
+meet docked 2400
+contactview docked
+dump docked
+wait 60
+players again 1200
+meet again 2400
+dump again
+wait 400
+contactview alone
+dump alone
+{LEAVE}"
+    );
+    [opening("Ann") + &ann, opening("Bob") + &bob]
 }
 
 struct Client {
@@ -208,7 +326,13 @@ struct Client {
 }
 
 impl Client {
-    fn start(exe: &Path, install: &Path, out: &Path, server: &str, name: &'static str) -> Self {
+    fn start(
+        exe: &Path,
+        install: &Path,
+        out: &Path,
+        server: &str,
+        (name, script): (&'static str, &str),
+    ) -> Self {
         let dir = out.join(name);
         std::fs::create_dir_all(dir.join("user")).unwrap();
         // The low-machine warning is a dialog of its own.
@@ -218,7 +342,7 @@ impl Client {
         )
         .unwrap();
         let script_path = dir.join("script.txt");
-        std::fs::write(&script_path, script(name)).unwrap();
+        std::fs::write(&script_path, script).unwrap();
         let log = std::fs::File::create(dir.join("stdout.txt")).unwrap();
         let errors = std::fs::File::create(dir.join("stderr.txt")).unwrap();
         let child = Command::new(exe)
@@ -228,6 +352,7 @@ impl Client {
             .arg(dir.join("run"))
             .current_dir(install)
             .env("OUTPOST_ORACLE_USER_DIR", dir.join("user"))
+            .env("OUTPOST_ORACLE_MEET_DIR", out.join("meet"))
             .stdout(log)
             .stderr(errors)
             .spawn()
@@ -299,33 +424,48 @@ fn wall(line: &str) -> f64 {
     f64::from_bits(bits.unwrap_or(0))
 }
 
-/// What a client recorded, in short: its screens, the lines that failed and
-/// its frame rate over the flight.
-fn report(client: &Client) {
-    let session = client.records("session.jsonl");
+/// What a client recorded, in short: its screens, the lines that failed,
+/// the ships it had contacts of and where the other player's name stands in
+/// its trees.
+fn report(client: &Client, other: &str) {
     println!("--- {}: screens and failed lines", client.name);
-    for line in &session {
-        let failed = field(line, "ok") == Some("false") || field(line, "result") == Some("timeout");
-        if field(line, "rec") == Some("screen") || failed {
+    for line in client.records("session.jsonl") {
+        let rec = field(&line, "rec");
+        let failed =
+            field(&line, "ok") == Some("false") || field(&line, "result") == Some("timeout");
+        if matches!(rec, Some("screen" | "meet")) || failed {
             println!("  {line}");
         }
     }
-    let ai = client.records("ai.jsonl");
-    let players: Vec<&String> = ai
-        .iter()
-        .filter(|l| field(l, "rec") == Some("players") && field(l, "label") == Some("space"))
-        .collect();
-    if let (Some(first), Some(last)) = (players.first(), players.last()) {
-        let seconds = (wall(last) - wall(first)) / 1000.0;
-        println!(
-            "  {} frames in space in {seconds:.1} s; first {first}; last {last}",
-            players.len()
-        );
+    for line in client.records("layout.jsonl") {
+        if field(&line, "rec") == Some("contactview") {
+            println!("  {line}");
+        }
+    }
+    println!("--- {}: {other} in the trees", client.name);
+    for line in client.records("tree.jsonl") {
+        let small = line.to_ascii_lowercase();
+        if line.contains(other) || small.contains("hello") || small.contains("secret") {
+            println!("  {}", line.chars().take(400).collect::<String>());
+        }
     }
 }
 
+/// One player's ship in one frame.
+struct Seen {
+    label: String,
+    wall: f64,
+    pos: Vec<f32>,
+    speed: f32,
+    health: Vec<f32>,
+}
+
+fn length(v: impl Iterator<Item = f32>) -> f32 {
+    v.map(|c| c * c).sum::<f32>().sqrt()
+}
+
 /// How `watcher` sees the ship of `flown`, beside what `flown` says of it at
-/// the nearest time: the largest and the last distance.
+/// the nearest time: a line per second and label.
 fn compare_ships(watcher: &Client, flown: &Client) {
     let ships = |client: &Client| -> Vec<String> {
         client
@@ -335,44 +475,65 @@ fn compare_ships(watcher: &Client, flown: &Client) {
             .collect()
     };
     let (seen, own) = (ships(watcher), ships(flown));
-    // The player's own ship is the one its records have from the first.
-    let Some(id) = own.first().and_then(|l| field(l, "id")).map(str::to_owned) else {
+    // A launch gives the ship an id of its own; the player stays.
+    let Some(player) = own
+        .iter()
+        .find(|l| field(l, "label") == Some("launch"))
+        .and_then(|l| field(l, "player"))
+        .map(str::to_owned)
+    else {
         println!("{} recorded no ship", flown.name);
         return;
     };
-    let of = |lines: &[String]| -> Vec<(f64, Vec<f32>)> {
+    let of = |lines: &[String]| -> Vec<Seen> {
         lines
             .iter()
-            .filter(|l| field(l, "id") == Some(&id))
-            .map(|l| (wall(l), floats(l, "pos")))
+            .filter(|l| field(l, "player") == Some(&player))
+            .map(|l| Seen {
+                label: field(l, "label").unwrap_or_default().to_owned(),
+                wall: wall(l),
+                pos: floats(l, "pos"),
+                speed: length(floats(l, "vel").into_iter()),
+                health: ["hull", "shield"]
+                    .iter()
+                    .flat_map(|k| floats(l, k))
+                    .collect(),
+            })
             .collect()
     };
     let (seen, own) = (of(&seen), of(&own));
-    let mut largest = 0.0_f32;
-    let mut last = None;
-    for (time, at) in &seen {
-        let nearest = own
-            .iter()
-            .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()));
-        let Some((own_time, own_at)) = nearest.filter(|n| (n.0 - time).abs() < 50.0) else {
-            continue;
-        };
-        let apart = at
-            .iter()
-            .zip(own_at)
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f32>()
-            .sqrt();
-        largest = largest.max(apart);
-        last = Some((apart, time - own_time));
-    }
     println!(
-        "{} sees {}'s ship {id} in {} frames ({} of its own): at most {largest} m apart, last {last:?}",
+        "--- {} sees {}'s ship (player {player}) in {} frames ({} of its own)",
         watcher.name,
         flown.name,
         seen.len(),
         own.len(),
     );
+    let mut last = (String::new(), 0.0);
+    let start = own.first().map_or(0.0, |o| o.wall);
+    for s in &seen {
+        if last.0 == s.label && s.wall - last.1 < 1000.0 {
+            continue;
+        }
+        last = (s.label.clone(), s.wall);
+        let nearest = own
+            .iter()
+            .min_by(|a, b| (a.wall - s.wall).abs().total_cmp(&(b.wall - s.wall).abs()));
+        let Some(o) = nearest else { continue };
+        let apart = length(s.pos.iter().zip(&o.pos).map(|(a, b)| a - b));
+        println!(
+            "  {} {:7.2} s ({:+5.0} ms): {apart:8.2} m apart; seen {:?} at {:.1} m/s, {:?}; own {:?} at {:.1} m/s, {:?}",
+            s.label,
+            (s.wall - start) / 1000.0,
+            o.wall - s.wall,
+            s.pos,
+            s.speed,
+            s.health,
+            o.pos,
+            o.speed,
+            o.health,
+        );
+    }
 }
 
 #[test]
@@ -392,17 +553,18 @@ fn two_real_clients_play_on_the_server() {
     server.wait_for("Server running, ready for log in.");
 
     let exe = bin.join("OutpostFrontier.exe");
-    let mut ann = Client::start(&exe, &install, &out, &address, "Ann");
+    std::fs::create_dir_all(out.join("meet")).unwrap();
+    let [ann, bob] = sessions();
+    let mut ann = Client::start(&exe, &install, &out, &address, ("Ann", &ann));
     std::thread::sleep(Duration::from_secs(5));
-    let mut bob = Client::start(&exe, &install, &out, &address, "Bob");
+    let mut bob = Client::start(&exe, &install, &out, &address, ("Bob", &bob));
     ann.end();
     bob.end();
     server.quit();
     println!("--- the server\n{}", server.log.join("\n"));
 
-    for client in [&ann, &bob] {
-        report(client);
-    }
+    report(&ann, "Bob");
+    report(&bob, "Ann");
     compare_ships(&ann, &bob);
     compare_ships(&bob, &ann);
 }

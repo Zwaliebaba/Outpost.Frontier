@@ -339,6 +339,24 @@ pub fn user_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// The variable that names the folder where two `+oracle` clients meet
+/// (the script's `meet` line; Gate G6.2, the port's only).
+pub const MEET_DIR_VARIABLE: &str = "OUTPOST_ORACLE_MEET_DIR";
+
+/// This client's mark at `label` in the folder `dir`, and how many clients
+/// have left theirs there.
+fn meet_in(dir: &Path, label: &str) -> std::io::Result<usize> {
+    let mark = dir.join(format!("{label}@{}", std::process::id()));
+    if !mark.exists() {
+        std::fs::write(&mark, b"")?;
+    }
+    let start = format!("{label}@");
+    let names = std::fs::read_dir(dir)?.filter_map(Result::ok);
+    Ok(names
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&start))
+        .count())
+}
+
 /// The client's answers to the script for one frame: the tree of its
 /// interface, its screenshot, clicks on it, the key map's commands and the
 /// posted keys; the pending state it takes.
@@ -671,6 +689,10 @@ impl script::OracleHost for ClientHost<'_> {
     }
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
+    }
+    fn meet(&mut self, label: &str) -> Option<usize> {
+        let dir = std::env::var_os(MEET_DIR_VARIABLE)?;
+        meet_in(Path::new(&dir), label).ok()
     }
     fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
         self.gates.take()
