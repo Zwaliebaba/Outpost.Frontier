@@ -984,3 +984,48 @@ fn he03s_bands_keep_the_jump_tunnels_light() {
         }
     }
 }
+
+/// PT130: a client on a remote server has a world of its own. A system it
+/// leaves goes from there, so that a return makes the system's solars once;
+/// in single player the world is the server's and keeps them.
+#[test]
+fn a_left_system_goes_from_a_remote_clients_world() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let data = Arc::new(data);
+    let system = create_id(b"he01");
+    for single_player in [false, true] {
+        let wc = WorldConfig {
+            single_player,
+            server_physics: false,
+            ..WorldConfig::default()
+        };
+        let mut world =
+            World::new(Arc::clone(&data), wc).with_assets(Assets::new(root.join("data")));
+        let mut solars = 0;
+        for _ in 0..2 {
+            let mut objects = ClientObjects::default();
+            let mut fields = EntryFields::default();
+            let _ =
+                game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
+            solars = objects.solar_count();
+            game_app::star_system::leave_own_system(&mut world, system);
+        }
+        assert!(solars > 100, "he01's solars: {solars}");
+        assert_eq!(world.system_loaded(system), single_player);
+        if !single_player {
+            let _ = game_app::star_system::enter_system(
+                &mut world,
+                &mut ClientObjects::default(),
+                &mut EntryFields::default(),
+                system,
+            );
+            assert_eq!(world.unload_system(system), solars, "made once");
+        }
+    }
+}

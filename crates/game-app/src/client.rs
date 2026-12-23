@@ -6561,6 +6561,45 @@ impl<C: Clock> ClientCore<'_, C> {
     }
 }
 
+/// The engine meshes of the asteroid fields dropped with their system.
+fn destroy_dropped_meshes<I: Interface>(
+    interface: &mut I,
+    fields: &mut crate::environment::entry::EntryFields,
+) {
+    let meshes = std::mem::take(&mut fields.dropped_meshes);
+    if meshes.is_empty() {
+        return;
+    }
+    interface.with_scene(&mut |models| {
+        for &mesh in &meshes {
+            models.destroy_field_mesh(mesh);
+        }
+    });
+}
+
+/// The oracle's records of the asteroid field and nebula files the entry
+/// into a system read, in the system file's order.
+fn write_field_files(
+    fields: &mut crate::environment::entry::EntryFields,
+    oracle: Option<&mut OracleRun>,
+) {
+    let read = std::mem::take(&mut fields.read);
+    let Some(run) = oracle else {
+        return;
+    };
+    let frame = run.script.frame();
+    for r in &read {
+        run.layout.push(match r {
+            crate::environment::entry::EntryFileRead::Asteroids(path, file) => {
+                crate::oracle::environment::asteroid_field_line(frame, path, file)
+            }
+            crate::environment::entry::EntryFileRead::Nebula(path, file) => {
+                crate::oracle::environment::nebula_line(frame, path, file)
+            }
+        });
+    }
+}
+
 /// `GraphLibraryLoad` of the client INI's `[Data] igraph` file (a path of
 /// the data), loaded for the space scene's lights; empty without the file
 /// or a world to read it through.
@@ -6796,7 +6835,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The entry's file records: `GateTunnelIniLoad`'s `gatetunnel` (each
         // entry loads the tunnels), then each asteroid field's and nebula's
         // file in the system file's order.
-        let read = std::mem::take(&mut core.entry_fields.read);
         if let Some(run) = core.oracle.as_mut() {
             let frame = run.script.frame();
             // The entry hands the loaded tunnels to the jumps.
@@ -6804,17 +6842,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 run.layout
                     .push(crate::oracle::environment::gate_tunnel_line(frame, i, t));
             }
-            for r in &read {
-                run.layout.push(match r {
-                    crate::environment::entry::EntryFileRead::Asteroids(path, file) => {
-                        crate::oracle::environment::asteroid_field_line(frame, path, file)
-                    }
-                    crate::environment::entry::EntryFileRead::Nebula(path, file) => {
-                        crate::oracle::environment::nebula_line(frame, path, file)
-                    }
-                });
-            }
         }
+        write_field_files(&mut core.entry_fields, core.oracle.as_mut());
         if entry == SpaceEntry::Quit {
             core.quit_requested = true;
         }
@@ -7019,6 +7048,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 cx.interface.ui(),
             );
         }
+        let system = self.app.as_ref().map(|app| app.system);
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
@@ -7047,6 +7077,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
         }
+        if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
+            crate::star_system::leave_own_system(session.world(), system);
+        }
         // Deleting the game objects lets go of the last references on the
         // objects the server handed over to the client (O64): the world
         // frees them, and the physics world of a system the server
@@ -7054,28 +7087,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(session) = cx.core.session.as_deref_mut() {
             session.world().release_all_held();
         }
-        // The asteroid fields (their cube and dynamic rock meshes released) and the
+        // The asteroid fields (their rocks and meshes released) and the
         // sound and voice preloads go with the system (`StarSysLeave`).
-        let meshes: Vec<_> = cx
-            .core
-            .entry_fields
-            .fields
-            .iter()
-            .flat_map(|f| {
-                f.cube_mesh
-                    .flatten()
-                    .into_iter()
-                    .chain(f.dynamic.iter().filter_map(|m| m.mesh.flatten()))
-            })
-            .collect();
-        if !meshes.is_empty() {
-            cx.interface.with_scene(&mut |models| {
-                for &mesh in &meshes {
-                    models.destroy_field_mesh(mesh);
-                }
-            });
+        if let Some(session) = cx.core.session.as_deref_mut() {
+            cx.core.entry_fields.release_rocks(session.world());
         }
         cx.core.entry_fields.clear();
+        destroy_dropped_meshes(&mut cx.interface, &mut cx.core.entry_fields);
         let system_preloads = &mut cx.core.system_preloads;
         cx.interface.with_sound(&mut |s| {
             system_preloads.leave(&mut crate::system_preloads::SoundPreloads(s));
@@ -7298,6 +7316,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
             );
         });
+        // A jump's `StarSysLeave` and `StarSysEnter` in the update: the old
+        // fields' meshes and the old system's preloads go, the new system's
+        // preloads are taken and its fields' files recorded.
+        if app.system_switched {
+            destroy_dropped_meshes(interface, &mut core.entry_fields);
+            let preloads = std::mem::take(&mut core.entry_fields.preloads);
+            let system_preloads = &mut core.system_preloads;
+            interface.with_sound(&mut |s| {
+                let mut sounds = crate::system_preloads::SoundPreloads(s);
+                system_preloads.leave(&mut sounds);
+                system_preloads.load(&preloads, &mut sounds);
+            });
+            write_field_files(&mut core.entry_fields, core.oracle.as_mut());
+        }
         // `TickMaterialAnimationPlayback(dt)` at the end of the world step
         // (`space_state.cpp:1089`), which runs with an active camera unless
         // the local server's tick is skipped.

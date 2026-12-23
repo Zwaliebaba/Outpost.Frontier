@@ -350,6 +350,12 @@ pub fn enter_system(
     fields: &mut EntryFields,
     system: u32,
 ) -> Option<StarSystemFile> {
+    // A remote client's world has left the system ([`leave_own_system`]);
+    // still loaded, it would have its solars twice (PT130).
+    debug_assert!(
+        world.config().single_player || !world.system_loaded(system),
+        "system {system:#x} entered twice"
+    );
     world.load_system(system);
     objects.physics_active = true;
     objects.free_spatial();
@@ -405,6 +411,18 @@ pub fn enter_system(
     }
     objects.rebuild_spatial(world);
     file
+}
+
+/// `StarSysLeave`'s end for the client's own world on a remote server
+/// (PT130): the system's objects, which `ClientObjDb_ClearExcept` deletes
+/// there, and its physics (`PhySys::Shutdown`) go, so that a return to the
+/// system makes them once. In single player the world is the server's,
+/// which unloads the system itself. The player's ship is out of the system
+/// by then, or gone with the rest.
+pub fn leave_own_system(world: &mut World, system: u32) {
+    if !world.config().single_player {
+        world.unload_system(system);
+    }
 }
 
 /// What [`SystemMusicState::update`] reads of the frame (`StarSysUpdate`'s

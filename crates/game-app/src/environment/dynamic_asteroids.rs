@@ -368,9 +368,14 @@ impl DynamicAsteroidManager {
     }
 
     /// Every rock released (`CliDynamicAsteroidReleaseSlots`, the array
-    /// freed as `DYN_ASTEROIDS` off does).
+    /// freed as `DYN_ASTEROIDS` off does). A rock the world has lost already
+    /// (single player's server unloads the system before the client leaves
+    /// it) has no pose to note.
     pub fn release(&mut self, world: &mut World) {
         for rock in self.slots.take().into_iter().flatten().flatten() {
+            if world.get(rock.handle).is_none() {
+                continue;
+            }
             self.released.push(RockPose::of(world, rock.handle));
             world.release_dynamic_asteroid(rock.handle);
         }
