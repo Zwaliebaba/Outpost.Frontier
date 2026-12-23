@@ -334,6 +334,76 @@ fn fast_small_bodies_do_not_tunnel() {
     assert!(world.contains(wall));
 }
 
+/// The impacts of one PSI come in the order of their times, as IVP's events
+/// do; those of one moment in the order the bodies were made, not in that of
+/// their slots, which are used again.
+#[test]
+fn the_impacts_of_a_psi_come_in_time_order() {
+    // Two shots at one target: `near` and `far` are their distances, and
+    // `reused` makes them in two freed slots, which come back in reverse.
+    let hits = |near: f32, far: f32, reused: bool| {
+        let mut world = PhysicsWorld::new(1, &constants());
+        let mut random = IvpRandom::default();
+        let old = [
+            ball(&mut world, 8, 1.0, Vector::new(0.0, 500.0, 0.0)),
+            ball(&mut world, 9, 1.0, Vector::new(0.0, 600.0, 0.0)),
+        ];
+        ball(&mut world, 1, 5.0, Vector::ZERO);
+        if reused {
+            for body in old {
+                world.destroy_body(body);
+            }
+        }
+        for (key, x) in [(2, -near), (3, far)] {
+            let shot = ball(&mut world, key, 0.1, Vector::new(x, 0.0, 0.0));
+            world.set_single_contact(shot, true);
+            world.add_to_velocity(shot, Vector::new(-x.signum() * 400.0, 0.0, 0.0));
+        }
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            step(&mut world, &mut NoControllers, &mut random, 0.0999);
+            let events = world.collisions();
+            order.extend(events.iter().map(|e| e.object_a.max(e.object_b)));
+        }
+        order
+    };
+    for reused in [false, true] {
+        assert_eq!(hits(12.0, 20.0, reused), [2, 3], "reused {reused}");
+        assert_eq!(hits(20.0, 12.0, reused), [3, 2], "reused {reused}");
+        assert_eq!(hits(15.0, 15.0, reused), [2, 3], "reused {reused}");
+    }
+}
+
+/// A projectile that meets two bodies in one PSI hits the first alone: it
+/// leaves the simulation in that contact.
+#[test]
+fn a_projectile_hits_one_body_in_a_psi() {
+    for (first, second) in [(10.0, 15.0), (15.0, 10.0)] {
+        let mut world = PhysicsWorld::new(1, &constants());
+        let mut random = IvpRandom::default();
+        for (key, x) in [(1, first), (2, second)] {
+            let body = ball(&mut world, key, 1.0, Vector::new(x, 0.0, 0.0));
+            // Towards the shot, so that they still meet once it has stopped.
+            world.add_to_velocity(body, Vector::new(-20.0, 0.0, 0.0));
+        }
+        let shot = ball(&mut world, 3, 0.1, Vector::ZERO);
+        world.set_single_contact(shot, true);
+        world.add_to_velocity(shot, Vector::new(900.0, 0.0, 0.0));
+        let mut hits = Vec::new();
+        for _ in 0..3 {
+            step(&mut world, &mut NoControllers, &mut random, 0.0999);
+            // The first body, pushed, can bump into the second.
+            let events = world.collisions().iter().map(|e| (e.object_a, e.object_b));
+            hits.extend(
+                events
+                    .filter(|e| e.0 == 3 || e.1 == 3)
+                    .map(|e| e.0.min(e.1)),
+            );
+        }
+        assert_eq!(hits, [if first < second { 1 } else { 2 }]);
+    }
+}
+
 #[test]
 fn rays_spheres_and_detached_parts() {
     let mut world = PhysicsWorld::new(1, &constants());
