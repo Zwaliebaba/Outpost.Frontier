@@ -46,13 +46,16 @@ float view_depth(float2 uv)
     return (ProjZ.y - depth * ProjZ.w) / (depth * ProjZ.z - ProjZ.x);
 }
 
+// The brightest channel is mapped and the others keep their share of it
+// (as in nebula_volume.hlsl).
 float3 tonemap(float3 colour)
 {
     colour *= Tone.x;
+    float p = max(max(colour.r, colour.g), max(colour.b, 1.0e-6));
     if (Tone.y > 1.5)
-        return saturate(colour * (2.51 * colour + 0.03) / (colour * (2.43 * colour + 0.59) + 0.14));
+        return colour * (saturate(p * (2.51 * p + 0.03) / (p * (2.43 * p + 0.59) + 0.14)) / p);
     if (Tone.y > 0.5)
-        return saturate(colour * (1.0 + colour / (Tone.z * Tone.z)) / (1.0 + colour));
+        return colour * (saturate(p * (1.0 + p / (Tone.z * Tone.z)) / (1.0 + p)) / p);
     return colour;
 }
 

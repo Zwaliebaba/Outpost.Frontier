@@ -369,7 +369,8 @@ quit
 const JUDGED: u32 = 300;
 
 /// A place, and what the volumes do there on average over the picture: the
-/// light they add (of 255) and the part of the scene they hide.
+/// light they add (of 255) and the part of the scene they hide. The plain
+/// nebula's picture has 23, 37, 11, 10 and 7 there (run 51330436221).
 struct Place {
     name: &'static str,
     pos: [f32; 3],
@@ -383,43 +384,44 @@ const PLACES: [Place; 5] = [
         name: "inside",
         pos: [-7460.0, 0.0, 63_000.0],
         turn: [0.0; 3],
-        light: 20.0..=80.0,
+        light: 15.0..=60.0,
         hidden: 0.9..=1.0,
     },
     Place {
         name: "pocket",
         pos: [-10_844.0, 0.0, 79_591.0],
         turn: [0.0; 3],
-        light: 20.0..=80.0,
+        light: 15.0..=60.0,
         hidden: 0.9..=1.0,
     },
     Place {
         name: "edge",
         pos: [-34_000.0, 0.0, 32_800.0],
         turn: [0.0; 3],
-        light: 1.0..=60.0,
-        hidden: 0.1..=1.0,
+        light: 4.0..=45.0,
+        hidden: 0.3..=0.9,
     },
     Place {
         name: "outside-lit",
         pos: [-7460.0, 2000.0, 10_000.0],
         turn: [0.0, 180.0, 0.0],
-        light: 1.0..=60.0,
-        hidden: 0.2..=1.0,
+        light: 4.0..=45.0,
+        hidden: 0.5..=1.0,
     },
     Place {
         name: "outside-backlit",
         pos: [-7460.0, 2000.0, 130_000.0],
         turn: [0.0; 3],
-        light: 1.0..=60.0,
-        hidden: 0.2..=1.0,
+        light: 4.0..=45.0,
+        hidden: 0.5..=1.0,
     },
 ];
 
-/// The mean light and the mean hidden part of `volumes` through `camera`,
-/// drawn on the software device over an empty scene.
+/// The mean light (red, green and blue) and the mean hidden part of
+/// `volumes` through `camera`, drawn on the software device over an empty
+/// scene.
 #[cfg(windows)]
-fn measure(camera: &mut dyn Camera, volumes: &VolumeDraws) -> (f64, f64) {
+fn measure(camera: &mut dyn Camera, volumes: &VolumeDraws) -> ([f64; 3], f64) {
     use neuron_client::platform::d3d12::AdapterChoice;
     use neuron_client::platform::d3d12::backend::D3d12Backend;
     use neuron_client::render::ff::defaults::Defaults;
@@ -447,15 +449,15 @@ fn measure(camera: &mut dyn Camera, volumes: &VolumeDraws) -> (f64, f64) {
             device.backend.errors
         );
         let (pixels, _) = pixels.as_chunks::<4>();
-        let sum: u64 = pixels
-            .iter()
-            .flat_map(|[b, g, r, _]| [*b, *g, *r])
-            .map(u64::from)
-            .sum();
-        sum as f64 / (3 * pixels.len()) as f64
+        [2, 1, 0].map(|channel| {
+            let sum: u64 = pixels.iter().map(|p| u64::from(p[channel])).sum();
+            sum as f64 / pixels.len() as f64
+        })
     };
     let light = mean(0xff00_0000);
-    (light, 1.0 - (mean(0xffff_ffff) - light) / 255.0)
+    let through = mean(0xffff_ffff);
+    let through: f64 = (0..3).map(|i| through[i] - light[i]).sum::<f64>() / 3.0;
+    (light, 1.0 - through / 255.0)
 }
 
 fn dump(dir: &Path, name: &str, draws: &[ExDraw]) {
@@ -505,10 +507,14 @@ fn the_client_draws_the_nebula() {
             }
             #[cfg(windows)]
             {
-                let (light, hidden) = measure(camera, volumes);
-                println!("{name}: light {light:.1}, hidden {hidden:.3}");
+                let ([r, g, b], hidden) = measure(camera, volumes);
+                println!("{name}: light {r:.1} {g:.1} {b:.1}, hidden {hidden:.3}");
+                let light = (r + g + b) / 3.0;
                 assert!(place.light.contains(&light), "{name}: light {light}");
                 assert!(place.hidden.contains(&hidden), "{name}: hidden {hidden}");
+                // The nebula's violet: its fog is 10, 7, 30.
+                assert!((0.25..0.7).contains(&(r / b)), "{name}: {r} of {b}");
+                assert!((0.17..0.7).contains(&(g / b)), "{name}: {g} of {b}");
             }
             #[cfg(not(windows))]
             let _ = (camera, &place.light, &place.hidden);

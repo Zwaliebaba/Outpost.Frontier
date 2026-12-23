@@ -16,9 +16,9 @@ use crate::environment::fields::SpaceNebula;
 /// (`kShadowStepGrowth`).
 const SHADOW_GROWTH: f64 = 1.6;
 /// The part of the key light the shaders' medium scatters. They are the
-/// port's own (D1733): a quarter makes the inside of he01's Badlands about as
+/// port's own (D1733): with this the inside of he01's Badlands is about as
 /// bright as the plain nebula there.
-const KEY_SHARE: f32 = 0.25;
+const KEY_SHARE: f32 = 0.06;
 
 fn with(v: [f64; 3], w: f64) -> [f32; 4] {
     let [x, y, z] = narrow(v);

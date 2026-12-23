@@ -18,8 +18,17 @@
 #define MAX_LIGHTS 4
 #define MAX_SPHERES 4
 #define MAX_GLOWS 3
-// 1 / (4 pi): the strikes' intensity goes out over the whole sphere.
-#define SPHERE 0.0795774715
+// The strikes' light, of what the registers give.
+#define STRIKE 1.0
+// The large shapes seen from outside: the key light on them, of its light
+// inside, and the density between them and in them, of the haze's inside.
+#define FAR_KEY 10.0
+#define FAR_GAP 0.02
+#define FAR_BODY 5.0
+// The star's glow in the haze: how bright, and 1 over the angle in radians
+// it falls off over.
+#define SUN_GLOW 4.4
+#define SUN_FALLOFF 9.7
 
 cbuffer PixelRegisters : register(b0)
 {
@@ -57,7 +66,7 @@ cbuffer PixelRegisters : register(b0)
     float4 LightColour[MAX_LIGHTS];            // c73  w: squared distance to the camera
     float4 Lod;                                // c77  start, 1 / range, step fraction, shadow switch
     float4 Exterior;                           // c78  strength, pixel angle, 1 / detail texel, no scene depth
-    float4 Budget;                             // c79  w: 1 / exterior shadow fade-in
+    float4 Budget;                             // c79  not read
     float4 MacroShadow;                        // c80  x: extinction of the large-scale haze shadow
     float4 ShadowStepHalf[SHADOW_STEPS_HALF];  // c81
     float4 LightShape;                         // c84  core^2, 1 / radius^2, 1 - g^2, shadow density
@@ -134,13 +143,29 @@ float dither(float2 pixel)
     return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
 }
 
+// The brightest channel is mapped and the others keep their share of it, so
+// that the nebula's own hue stays.
 float3 tonemap(float3 colour)
 {
+    float p = max(max(colour.r, colour.g), max(colour.b, 1.0e-6));
     if (Counts.z > 1.5)
-        return saturate(colour * (2.51 * colour + 0.03) / (colour * (2.43 * colour + 0.59) + 0.14));
+        return colour * (saturate(p * (2.51 * p + 0.03) / (p * (2.43 * p + 0.59) + 0.14)) / p);
     if (Counts.z > 0.5)
-        return saturate(colour * (1.0 + colour / (TargetSize.z * TargetSize.z)) / (1.0 + colour));
+        return colour * (saturate(p * (1.0 + p / (TargetSize.z * TargetSize.z)) / (1.0 + p)) / p);
     return colour;
+}
+
+// The large shapes, seen from outside: the medium's density in the zone's
+// unit space, FAR_GAP to FAR_BODY. Three lookups turned against each other,
+// so that no tile is seen again.
+float shapes(float3 q)
+{
+    float3 a = float3(q.x * 0.8 - q.z * 0.6, q.y, q.x * 0.6 + q.z * 0.8);
+    float3 b = float3(q.x * 0.36 + q.y * 0.93, q.x * 0.93 - q.y * 0.36, q.z);
+    float value = 0.45 * noise(q * 0.47 + ShellNoise.xyz).a + 0.35 * noise(a * 0.71 + ShellNoise.zxy).r
+        + 0.2 * noise(b * 1.87 + ShellNoise.yzx).r;
+    float body = smoothstep(0.42, 0.66, value);
+    return lerp(FAR_GAP, FAR_BODY, body * body);
 }
 
 // The coverage cut of a ray's clouds: the threshold's middle and the ramp,
@@ -169,7 +194,7 @@ struct Sample
     float blend;   // the puff colours' blend
 };
 
-Sample medium(float3 p, float distance, float lod, int exclusions)
+Sample medium(float3 p, float distance, float lod, float far, int exclusions)
 {
     Sample s;
     s.haze = 0.0;
@@ -187,9 +212,10 @@ Sample medium(float3 p, float distance, float lod, int exclusions)
     if (r > Shell.z)
         r += Shell.y * (2.0 * noise(q * ShellNoise.w + ShellNoise.xyz).a - 1.0);
     float outer = saturate((r - 1.0) * Shell.x + 1.0);
-    float body = (1.0 - outer * outer) * (1.0 + ShellMore.x * outer);
+    float body = (1.0 - outer * outer * outer * outer) * (1.0 + ShellMore.x * outer);
     float halo = saturate(1.0 - max(r - 1.0, 0.0) * Halo.y) * Halo.z * outer;
-    float haze = body + halo * halo / max(Halo.z, 1.0e-4);
+    // Near the zone the halo is thicker, so that the haze comes gradually.
+    float haze = body + halo * halo / max(Halo.z, 1.0e-4) * (3.0 - 2.0 * far);
     if (haze <= 0.0)
         return s;
 
@@ -206,11 +232,13 @@ Sample medium(float3 p, float distance, float lod, int exclusions)
         open *= 1.0 - inside;
     }
 
+    // From outside the shapes stand out, and carry the clouds.
+    float shape = far > 0.0 ? lerp(1.0, shapes(q), far) : 1.0;
     float clear = HazeGlow.w > 0.0 ? smoothstep(0.0, 1.0, saturate(distance * HazeGlow.w)) : 1.0;
-    s.haze = haze * thin * clear;
+    s.haze = haze * thin * clear * shape;
 
     float near = saturate((distance - Warp.y) * PuffColourB.w);
-    s.mask = saturate(body) * open * near;
+    s.mask = saturate(body) * open * near * shape;
     if (s.mask <= 0.0 || ShellMore.w > 100.0)
         return s;
 
@@ -241,7 +269,7 @@ Sample medium(float3 p, float distance, float lod, int exclusions)
         float cut = edge * Shape.z;
         cloud = saturate((cloud - cut) / max(1.0 - cut, 0.05));
     }
-    s.cloud = cloud * s.mask;
+    s.cloud = cloud * s.mask * (1.0 - 0.8 * far);
     return s;
 }
 
@@ -269,20 +297,38 @@ float key_depth(Sample s, bool coarse)
     return depth * s.mask;
 }
 
-// The large-scale shadow of the haze toward the key light, from outside.
-float macro_shadow(float3 p, float weight)
+// The light that reaches the haze from outside: the key light's part in x,
+// the rest's in y.
+float2 outside_light(float3 p, float far)
 {
-    if (MacroShadow.x * weight <= 0.0)
-        return 1.0;
+    if (MacroShadow.x * far <= 0.0)
+        return float2(1.0, 1.0);
     float3 q = to_zone(p - ZoneCentre.xyz);
-    float b = dot(q, KeyLocal.xyz);
-    float root = b * b - KeyLocal.w * (dot(q, q) - 1.0);
-    if (root <= 0.0)
-        return 1.0;
-    float exit = (sqrt(root) - b) / KeyLocal.w;
+    float metres = 1.0 / sqrt(KeyLocal.w);
+    float3 toward = KeyLocal.xyz * metres;
+    // The haze's own depth in three steps toward the light, each longer.
+    float depth = 0.0;
+    float at = 0.0;
+    float size = 0.035;
+    for (int i = 0; i < 3; ++i)
+    {
+        float3 there = q + toward * (at + 0.5 * size);
+        depth += shapes(there) * saturate((1.1 - length(there)) * 3.0) * size;
+        at += size;
+        size *= 2.0;
+    }
+    float over = shapes(q * 1.1) * max(1.05 - length(q), 0.0);
+    float density = MacroShadow.x * metres;
     // Light scattered on the way falls off more slowly than what is left
     // of the beam.
-    return 1.0 / (1.0 + MacroShadow.x * weight * max(exit, 0.0));
+    float2 light = float2(FAR_KEY, 1.0) / (1.0 + density * float2(3.0 * depth, 0.7 * over));
+    return lerp(1.0, light, far);
+}
+
+// What lightning lights: half way from the medium's colour to white.
+float3 whitened(float3 albedo)
+{
+    return lerp(albedo, max(max(albedo.r, albedo.g), albedo.b), 0.5);
 }
 
 // The lightning's light at a point: to the clouds (rgb of the first) and
@@ -313,7 +359,7 @@ void strikes(float3 p, float3 dir, Sample s, int lights, out float3 to_cloud, ou
         }
         float cosine = dot(dir, to) / away;
         float base = max(LightExtra.z - LightExtra.w * cosine, 1.0e-4);
-        float lobe = LightShape.z * SPHERE / (base * sqrt(base));
+        float lobe = LightShape.z * STRIKE / (base * sqrt(base));
         float3 light = LightColour[i].rgb * (fall * between * lobe);
         to_cloud += light;
         to_haze += light * LightMore.y;
@@ -385,7 +431,8 @@ float4 ps_raymarch(VsOut i) : SV_Target
     float lod = saturate((enter - Lod.x) * Lod.y);
     float steps = clamp(March.x * lerp(1.0, Lod.z, lod), 1.0, float(MAX_STEPS));
     bool coarse = lod >= Lod.w;
-    float macro_weight = saturate(enter * Budget.w);
+    // The camera from the zone's surface (0) to a third of its size away.
+    float far = smoothstep(1.0, 1.35, length(q0));
 
     // The exclusion zones the ray crosses are among the first of these.
     int exclusions = 0;
@@ -404,8 +451,13 @@ float4 ps_raymarch(VsOut i) : SV_Target
     float3 lobes = float3(key_phase(cosine, 1.0), key_phase(cosine, Scatter.z) * Scatter.x,
                           key_phase(cosine, Scatter.z * Scatter.z) * Scatter.x * Scatter.x);
 
-    // The haze is lit by light already scattered.
-    float wide = key_phase(cosine, Scatter.z);
+    // The haze is lit by light already scattered. About a star it glows in
+    // the star's colour.
+    float wide = lerp(key_phase(cosine, Scatter.z), 1.0, far);
+    float ambient = 0.5 * max(max(Ambient.r, Ambient.g), Ambient.b);
+    float3 sun = StarDistance.x > 0.0
+        ? KeyColour.rgb * (SUN_GLOW * exp(-SUN_FALLOFF * acos(clamp(cosine, -1.0, 1.0))))
+        : float3(0.0, 0.0, 0.0);
 
     float3 light = 0.0;
     float through = 1.0;
@@ -425,21 +477,22 @@ float4 ps_raymarch(VsOut i) : SV_Target
         float size = end - start;
         float distance = start + size * offset;
         float3 p = dir * distance;
-        Sample s = medium(p, distance, lod, exclusions);
+        Sample s = medium(p, distance, lod, far, exclusions);
         float haze = Medium.x * s.haze;
         float cloud = Medium.y * s.cloud;
         float extinction = haze + cloud;
         float left = through;
         if (extinction > 0.0)
         {
-            float shade = macro_shadow(p, macro_weight);
+            float2 shade = outside_light(p, far);
             float3 to_cloud = 0.0;
             float3 to_haze = 0.0;
             if (lights > 0)
                 strikes(p, dir, s, lights, to_cloud, to_haze);
             float3 source = haze
-                * (HazeGlow.rgb
-                    + HazeAlbedo.rgb * (Ambient.rgb + KeyColour.rgb * (wide * shade) + to_haze));
+                * (HazeGlow.rgb * shade.y + sun * min(shade.x, 1.0)
+                    + HazeAlbedo.rgb * (ambient * shade.y + KeyColour.rgb * (wide * shade.x))
+                    + whitened(HazeAlbedo.rgb) * to_haze);
             if (cloud > 0.0)
             {
                 float depth = key_depth(s, coarse);
@@ -448,10 +501,11 @@ float4 ps_raymarch(VsOut i) : SV_Target
                 float above = base_cloud(s.warped + OcclusionProbe.xyz, s.ramp) * s.mask;
                 float3 albedo = PuffColourA.rgb + PuffColourDelta.rgb * s.blend;
                 source += cloud
-                    * (CloudGlow.rgb
+                    * (CloudGlow.rgb * shade.y + sun * min(shade.x, 1.0)
                         + albedo
-                            * (Ambient.rgb * exp(-above * Ambient.w)
-                                + KeyColour.rgb * (lit * powder * shade) + to_cloud));
+                            * (ambient * shade.y * exp(-above * Ambient.w)
+                                + KeyColour.rgb * (lit * powder * shade.x))
+                        + whitened(albedo) * to_cloud);
                 shadow_view += left * (1.0 - exp(-cloud * size)) * exp(-depth);
             }
             float kept = exp(-extinction * size);
@@ -490,7 +544,7 @@ float4 ps_raymarch(VsOut i) : SV_Target
     // The haze past the longest march, taken as even between there and the
     // middle of the outer shell; and behind the fading rocks, for the part
     // they let through.
-    float3 tail_light = HazeGlow.rgb + HazeAlbedo.rgb * (Ambient.rgb + KeyColour.rgb * wide);
+    float3 tail_light = HazeGlow.rgb + sun + HazeAlbedo.rgb * (ambient + KeyColour.rgb * wide);
     float middle = 1.0 - 0.5 / Shell.x;
     float troot = qb * qb - qa * (dot(q0, q0) - middle * middle);
     float core_end = troot > 0.0 ? (-qb + sqrt(troot)) / qa : enter;
@@ -524,7 +578,7 @@ float4 ps_raymarch(VsOut i) : SV_Target
             continue;
         float square = max(LightColour[c].w - along * along, 0.0);
         float seen = LightExtra.x > 0.5 ? 1.0 : through_light[c];
-        light += LightColour[c].rgb * (SPHERE * LightMore.z * exp(-square * LightMore.x) * seen);
+        light += LightColour[c].rgb * (STRIKE * LightMore.z * exp(-square * LightMore.x) * seen);
     }
 
     // A star's glow has no depth: where it is most of the scene the medium

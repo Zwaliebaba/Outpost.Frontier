@@ -1456,7 +1456,9 @@ folder, each time a system is loaded, when it is built with the feature
 `volumetric-nebula` (P6.4, D1733) and the file exists. The data does not have
 the file (fact F12). The keys and defaults are the C++ client's
 (`nebula_volume.cpp`, `DefaultSettings`); what they do to the picture is the
-port's own shader's.
+port's own shader's, which does not read `exterior_shadow_fade_in`: the
+shapes seen from outside come in from the zone's surface to a third of its
+size away.
 
 - `[Nebula]` holds the keys below. A switch is on above 0.5.
 - `[NebulaOverride]` holds `file = <nebula file>` and any of the keys, over
