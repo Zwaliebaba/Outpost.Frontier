@@ -32,23 +32,30 @@ impl MapState {
         })
     }
 
+    /// The members shown in the open system, with their marker loaded at the
+    /// first of them. The reference loads it in `DrawGroupMarkers`; here the
+    /// draw holds the renderer, which a load needs (PT138), so the map's
+    /// update does it.
+    pub(in crate::neuronet::navmap) fn set_group(&mut self, ui: &mut Ui, group: Vec<GroupMember>) {
+        self.group = group;
+        if self.group.is_empty() || self.group_marker.is_some() {
+            return;
+        }
+        self.group_marker = load(ui, &space_object_path(MARKER_MESH), SPACE_OBJECTS_MAT);
+        if let Some(mesh) = self.group_marker.as_deref() {
+            set_colour(mesh, palette_bytes(palette::GREEN));
+        }
+    }
+
     /// `DrawGroupMarkers`: a marker for each member in the open system, of the
     /// player marker's size over the zoom (eased while a transition runs).
     pub(in crate::neuronet::navmap) fn draw_group(
         &mut self,
-        ui: &mut Ui,
         host: &mut dyn DrawHost,
         transition: bool,
     ) {
         if self.group.is_empty() {
             return;
-        }
-        if self.group_marker.is_none() {
-            let mesh = load(ui, &space_object_path(MARKER_MESH), SPACE_OBJECTS_MAT);
-            if let Some(mesh) = mesh.as_deref() {
-                set_colour(mesh, palette_bytes(palette::GREEN));
-            }
-            self.group_marker = mesh;
         }
         let frame = self.zone_frame();
         let ship = f64::from(self.ship_marker_size);
