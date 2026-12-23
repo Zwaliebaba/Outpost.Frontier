@@ -8386,6 +8386,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
     let mut out = None;
     let mut change = None;
     let mut failed = false;
+    let mut forget_objective = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
     let mut voices = Vec::new();
     let mut gf_ship_stands = false;
@@ -8453,6 +8454,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
         gf_ship_stands = host.gf_ship_stands();
         change = host.base_change;
         failed = host.sync_failed;
+        forget_objective = host.forget_objective;
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
@@ -8469,6 +8471,10 @@ fn location_host_step<I: Interface, C: Clock, R>(
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
+    // `StoryStarForgetLastObjective`: the base has loaded.
+    if forget_objective {
+        core.story_star.forget_last_objective();
+    }
     // `SetGameflowLocationBase`, on a base's entry (its leave keeps it).
     if let Some(c) = change
         && c.base != 0

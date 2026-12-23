@@ -4389,6 +4389,36 @@ fn a_new_level_is_told() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT164: a base's load makes the story star forget its last objective, so
+/// its key shows nothing.
+#[test]
+fn a_landing_forgets_the_objective() {
+    use game_app::neuronet::mission_objective;
+    use game_sim::protocol::fmtstr::FmtStr;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-objective-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        // An objective from before the landing, kept over the state's end as
+        // the death window's Respawn keeps it: the base's load forgets it.
+        game.cx.core.story_star.keep_pending = true;
+        game.cx.core.story_star.last_objective = FmtStr::new(0x3d4);
+        game.cx.core.story_star.has_last_objective = true;
+        game.in_the_base();
+        assert!(!game.cx.core.story_star.has_last_objective);
+        game.key(0x6e);
+        game.frames(30);
+        assert!(mission_objective::find(game.ui()).is_none());
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The jettison run's name.
 const JETTISON_RUN: &str = "m01-jettison";
 /// The goods it drops: the first from the inventory, the second as the scan
