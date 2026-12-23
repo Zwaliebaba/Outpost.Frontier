@@ -1,9 +1,9 @@
 # The port's window in front while a run lasts, for the steps of client-oracle.yml that start
 # OutpostFrontierPort.exe. A script's held keys count only while the game has the keyboard (walk
-# mode's `window_active`, as the C++ asks for the foreground window), and any window the runner
-# opens takes it away: the likely reason why port-wr1's player stood still in trial 51339565774.
-# The C++ steps bring their client's window to the front once it is there; so does this one, and
-# it looks again every second.
+# mode's `window_active`, as the C++ asks for the foreground window). While the game was a console
+# program (PT139), the console window Windows opened for it took the front: port-wr1's player stood
+# still in trial 51339565774. The C++ steps bring their client's window to the front once it is
+# there; so does this one, and it looks again every second.
 #
 #   . "$PWD\.github\scripts\port_window.ps1"
 #   if (-not (Wait-PortRun $p $name $limitMs)) { ... it did not end in time ... }
