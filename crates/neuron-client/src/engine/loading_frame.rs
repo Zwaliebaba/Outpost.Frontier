@@ -17,6 +17,8 @@
 //! the cursor and the fade are not drawn: the loading frame has none of
 //! them.
 
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
+
 use crate::render::ff::device::{Backend, ClearFlags};
 use crate::ui::tree::{DrawHost, NodeId, Ui};
 use crate::ui::win3d_immediate::FfPipeline;
@@ -65,6 +67,7 @@ pub(super) fn begin_loading_frame<B: Backend + 'static>(
     side: &mut RenderSide<B>,
     clear: Option<u32>,
 ) {
+    tick_profile::begin_render();
     let device = &mut side.stack.shading.device;
     let _ = device.state.set_render_state_raw(RS_DITHERENABLE, 0);
     let _ = device.state.set_stage_state_raw(0, TSS_MIPFILTER, 1);
@@ -94,7 +97,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// screen draws its frames from inside it).
     pub fn present_loading_frame_in(
         &mut self,
-        ui: Option<&mut Ui>,
+        mut ui: Option<&mut Ui>,
         frame: LoadingFrame<'_>,
     ) -> LoadingFrameReport {
         let render = std::rc::Rc::clone(&self.render);
@@ -109,11 +112,11 @@ impl<B: Backend + 'static> Engine<B> {
             self.loading_image_pass(&mut side, surface);
         }
         if let Some((draws, material_dt)) = frame.bar
-            && let Some(ui) = ui
+            && let Some(ui) = ui.as_deref_mut()
         {
             self.draw_loading_bar(&mut side, ui, draws, material_dt);
         }
-        self.end_loading_frame(&mut side);
+        self.end_loading_frame(&mut side, ui);
         let draws = side.stack.shading.device.draw_count - draws_before;
         LoadingFrameReport {
             presented: true,
@@ -123,7 +126,7 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// `UiOverlayPrepPipeline`, `EndClientRenderScene` and
     /// `PresentClientRenderFrame`.
-    pub(super) fn end_loading_frame(&mut self, side: &mut RenderSide<B>) {
+    pub(super) fn end_loading_frame(&mut self, side: &mut RenderSide<B>, ui: Option<&mut Ui>) {
         {
             let shading = &mut side.stack.shading;
             let mut pipe = FfPipeline {
@@ -138,6 +141,7 @@ impl<B: Backend + 'static> Engine<B> {
             );
         }
         side.stack.flush_all(1);
+        self.draw_tick_profile(side, ui);
         {
             let shading = &mut side.stack.shading;
             let mut pipe = FfPipeline {
@@ -146,6 +150,8 @@ impl<B: Backend + 'static> Engine<B> {
             };
             super::frame::end_scene(&mut self.win3d, &mut pipe);
         }
+        tick_profile::end_render();
+        let _present = tick_profile::scope(ClientTickSection::Present);
         side.stack.shading.device.present();
         self.win3d
             .on_present_frame(self.options.get(super::options::LIKE_PETAL));

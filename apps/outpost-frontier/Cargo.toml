@@ -20,6 +20,11 @@ tracing.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The tick profile (decision O7, P6.5): the sections' times over the
+# picture and in `tick_profile.jsonl`. A measuring build; off by default.
+tick-profile = ["neuron-core/tick-profile"]
+
 [lib]
 path = "src/lib.rs"
 
