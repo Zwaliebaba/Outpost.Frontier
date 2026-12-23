@@ -56,7 +56,7 @@ jobs:
         env:
           OUTPOST_MP_SOAK: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
           OUTPOST_MP_SOAK_OUT: ${{ runner.temp }}\mp-soak
-          OUTPOST_MP_SOAK_MINUTES: ${{ inputs.minutes || '30' }}
+          OUTPOST_MP_SOAK_MINUTES: ${{ inputs.minutes || '60' }}
         run: cargo test --locked --release -p outpost-frontier --test mp_soak -- --nocapture
       - name: Upload the records
         # The programs' records and logs; the copied INI files are left out.
