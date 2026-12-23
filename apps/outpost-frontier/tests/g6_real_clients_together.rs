@@ -12,8 +12,8 @@ use std::time::Duration;
 #[path = "support/real_clients.rs"]
 mod real_clients;
 use real_clients::{
-    Client, LAUNCH, LEAVE, Server, end_both, field, install_dir, opening, report, save_of, states,
-    typed,
+    Client, LAUNCH, LEAVE, Server, end_both, field, floats, install_dir, opening, own_ship, report,
+    save_of, states, typed, wall,
 };
 
 /// How long a client may take: the way to the other system is long.
@@ -71,7 +71,8 @@ meet traded 600
 fn travel() -> String {
     let [first, second] = LANES;
     format!(
-        "waitnear {first} 1500 3000
+        "players way 18000
+waitnear {first} 1500 3000
 command USER_MANEUVER_DOCK
 waitnear {second} 2700 3600
 wait 300
@@ -266,6 +267,44 @@ fn texts(client: &Client) {
     print(None, &mut shown);
 }
 
+/// Where a client had both ships on the way, every five seconds: the own
+/// one's place and speed, and the other's distance from it.
+fn way(client: &Client) {
+    println!("--- {}: the way", client.name);
+    let own = own_ship(client);
+    let (mut next, mut at) = (0.0, Vec::new());
+    for line in client.records("ai.jsonl") {
+        if field(&line, "rec") != Some("playership") || field(&line, "label") != Some("way") {
+            continue;
+        }
+        let place = floats(&line, "pos");
+        if field(&line, "id") == Some(&own) {
+            at = Vec::new();
+            if wall(&line) >= next {
+                next = wall(&line) + 5000.0;
+                let speed = floats(&line, "vel")
+                    .iter()
+                    .map(|v| v * v)
+                    .sum::<f32>()
+                    .sqrt();
+                println!(
+                    "  {} {:?} {speed:.0} m/s",
+                    field(&line, "frame").unwrap_or_default(),
+                    place.iter().map(|v| v.round()).collect::<Vec<_>>()
+                );
+                at = place;
+            }
+        } else if !at.is_empty() {
+            let apart = at
+                .iter()
+                .zip(&place)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>();
+            println!("    the other {:.0} m away", apart.sqrt());
+        }
+    }
+}
+
 /// The money and the cargo of a save.
 fn goods(save: &str) -> Vec<&str> {
     let kept = |l: &&str| {
@@ -305,6 +344,7 @@ fn two_real_clients_travel_together() {
     let failed = [report(&ann), report(&bob)];
     for client in [&ann, &bob] {
         texts(client);
+        way(client);
         println!("--- {}: states {:?}", client.name, states(client));
         println!(
             "--- {}'s save: {:#?}",

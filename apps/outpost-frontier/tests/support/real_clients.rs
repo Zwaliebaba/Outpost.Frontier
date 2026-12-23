@@ -346,7 +346,9 @@ pub fn report(client: &Client) -> Vec<String> {
         if field(&line, "ok") == Some("false") || field(&line, "result") == Some("timeout") {
             failed.push(line.clone());
         }
-        if matches!(field(&line, "rec"), Some("screen" | "meet")) {
+        let commands = field(&line, "text")
+            .is_some_and(|t| t.starts_with("select ") || t.starts_with("command USER_MANEUVER"));
+        if matches!(field(&line, "rec"), Some("screen" | "meet" | "waitnear")) || commands {
             println!("  {line}");
         }
     }

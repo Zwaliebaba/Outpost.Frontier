@@ -1610,12 +1610,20 @@ impl OracleScript {
                 self.waited("waitfor", line, if shown { "shown" } else { "timeout" });
             }
             if let Some((_, metres, deadline, line)) = self.wait_near {
-                let near = host.distance().is_some_and(|d| d <= metres);
+                let distance = host.distance();
+                let near = distance.is_some_and(|d| d <= metres);
                 if !near && self.time < deadline {
                     return;
                 }
                 self.wait_near = None;
-                self.waited("waitnear", line, if near { "near" } else { "timeout" });
+                let mut j = self.head("waitnear");
+                j.uint("line", u32::try_from(line).unwrap_or(u32::MAX))
+                    .str("result", if near { "near" } else { "timeout" });
+                match distance {
+                    Some(d) => j.int("metres", neuron_core::num::trunc_to_i32(d)),
+                    None => j.null("metres"),
+                };
+                self.session.push(j.finish());
             }
             if let Some((label, deadline, line)) = self.wait_meet.clone() {
                 let met = host.meet(&label).unwrap_or(0) >= MEET_CLIENTS;
