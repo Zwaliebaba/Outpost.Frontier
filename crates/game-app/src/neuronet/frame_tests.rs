@@ -787,6 +787,7 @@ fn the_inventory_shows_its_empty_mounts_and_its_hold() {
         has_launcher: false,
         ammo: None,
         hardpoint: None,
+        owner: inventory::RowOwner::None,
     };
     let input = inventory::InventoryInput {
         ship_arch_id: 5,

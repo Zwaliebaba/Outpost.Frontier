@@ -1061,8 +1061,7 @@ pub fn apply_panel_commands(
                 } else {
                     status::SHIELD_BATTERY_ARCH
                 });
-                let item =
-                    crate::receiver::player_equipment::first_non_mission(equipment, arch);
+                let item = crate::receiver::player_equipment::first_non_mission(equipment, arch);
                 let request = match (item, ship) {
                     (Some(item), Some(ship)) => use_item(world, ship, item, repair),
                     _ => None,

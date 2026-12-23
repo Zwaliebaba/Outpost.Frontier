@@ -2430,6 +2430,9 @@ pub enum ClientRequest {
     /// the commodity's archetype (`WinFactoryCreate`, its `Create` reading
     /// the universe's bases, their markets and the player's visit map).
     OpenCommodityByBase(u32),
+    /// `NN_Inventory::SetMode` without a dealer: the filter the next
+    /// inventory opens with (`G_NnInventoryLastMode`).
+    InventoryLastMode(i32),
     /// The own inventory window's jettison (`JettisonSelected`, the
     /// panel's accept): `JettisonCargo(item, count)` from the player's ship
     /// when the client has it, and the "cargo_jettisoned" voice
@@ -3361,6 +3364,9 @@ impl RequestParts<'_> {
             ClientRequest::OpenLoadSave(mode) => self.open_load_save(ui, mode),
             ClientRequest::ShipPackage { window, good_id } => {
                 self.ship_packages.push((window, good_id));
+            }
+            ClientRequest::InventoryLastMode(mode) => {
+                self.panel_inputs.borrow_mut().inventory.last_mode = mode;
             }
             ClientRequest::OpenCommodityByBase(arch_id) => self.open_commodity_by_base(ui, arch_id),
             ClientRequest::InfoCardTexts { window, arch, ship } => {

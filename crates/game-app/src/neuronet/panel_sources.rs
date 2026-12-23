@@ -1020,6 +1020,7 @@ pub(crate) fn addon_rows(
             has_launcher: fired.contains(&a.arch_id),
             ammo: launcher_ammo(data, a.arch_id),
             hardpoint: crate::base::equip_visuals::LoadoutItem::from_desc(a, data).hardpoint,
+            owner: super::inventory::RowOwner::None,
         })
         .collect()
 }
@@ -1046,6 +1047,7 @@ fn loadout_rows(
             has_launcher: fired.contains(&r.arch_id),
             ammo: launcher_ammo(data, r.arch_id),
             hardpoint: crate::base::equip_visuals::LoadoutItem::from_record(r).hardpoint,
+            owner: super::inventory::RowOwner::None,
         })
         .collect()
 }

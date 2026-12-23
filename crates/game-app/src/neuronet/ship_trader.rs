@@ -276,7 +276,7 @@ pub fn ship_trader_input(
             equipment: super::inventory::equipment_items(&inventory.loadout),
         });
     let loadout = market.map_or(0, |m| {
-        super::inventory::loadout_resale_value(&inventory.loadout, &[], m)
+        super::inventory::loadout_resale_value(&inventory.loadout, None, None, m)
     });
     ShipTraderInput {
         rows: market.map_or_else(Vec::new, |m| market_ship_rows(data, &m.market)),
