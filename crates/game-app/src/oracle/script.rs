@@ -522,11 +522,14 @@ pub struct ShipView {
 }
 
 /// A player's ship as a `players` record shows it (the port's, Gate G6.2).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerShipView {
     pub id: u32,
     /// The player's connection number on the server.
     pub player: u32,
+    /// The name the contact list shows for the ship; none before the list
+    /// has shown it, and for the own ship.
+    pub name: Option<String>,
     /// The archetype's id.
     pub arch: u32,
     pub pos: [f32; 3],
@@ -539,9 +542,10 @@ pub struct PlayerShipView {
     /// The ship is on a dock's launch path (`CShip::is_launching`).
     pub launching: bool,
     /// The samples another player's ship has had since it was made, the
-    /// newest one's place and its time on its owner's clock (`PhySys::
-    /// RCSet`); none for a ship that takes none, as the own one.
-    pub sample: Option<(u32, [f32; 3], f64)>,
+    /// newest one's place, its time on its owner's clock (`PhySys::RCSet`)
+    /// and the seconds the ship has moved on since; none for a ship that
+    /// takes none, as the own one.
+    pub sample: Option<(u32, [f32; 3], f64, f64)>,
 }
 
 /// What a `players` record shows of the client's objects (the port's, Gate
@@ -1028,17 +1032,22 @@ impl OracleScript {
                 .double("wall", view.wall_ms)
                 .uint("id", v.id)
                 .uint("player", v.player)
-                .uint("arch", v.arch)
-                .float_array("pos", &v.pos)
+                .uint("arch", v.arch);
+            match &v.name {
+                Some(name) => j.str("name", name),
+                None => j.null("name"),
+            };
+            j.float_array("pos", &v.pos)
                 .float_array("orient", &v.orient)
                 .float_array("vel", &v.vel)
                 .float("hull", v.hull)
                 .float("shield", v.shield)
                 .bool("launching", v.launching);
-            if let Some((count, place, time)) = v.sample {
+            if let Some((count, place, time, since)) = v.sample {
                 j.uint("samples", count)
                     .float_array("sample", &place)
-                    .double("time", time);
+                    .double("time", time)
+                    .double("since", since);
             }
             self.ai.push(j.finish());
         }
@@ -1851,8 +1860,9 @@ mod tests {
                     id: 9,
                     player: 2,
                     arch: 5,
+                    name: Some("Bob".into()),
                     hull: 1.0,
-                    sample: Some((3, [1.0, 0.0, 0.0], 1.0)),
+                    sample: Some((3, [1.0, 0.0, 0.0], 1.0, 0.0)),
                     ..PlayerShipView::default()
                 }],
             });
@@ -1865,12 +1875,12 @@ mod tests {
         );
         assert!(
             s.ai()[1].starts_with(
-                r#"{"frame":2,"rec":"playership","label":"flight","wall":"3ff0000000000000","id":9,"player":2,"arch":5,"pos":"#
+                r#"{"frame":2,"rec":"playership","label":"flight","wall":"3ff0000000000000","id":9,"player":2,"arch":5,"name":"Bob","pos":"#
             ),
             "{}",
             s.ai()[1]
         );
-        assert!(s.ai()[1].ends_with(r#""shield":"00000000","launching":false,"samples":3,"sample":["3f800000","00000000","00000000"],"time":"3ff0000000000000"}"#));
+        assert!(s.ai()[1].ends_with(r#""shield":"00000000","launching":false,"samples":3,"sample":["3f800000","00000000","00000000"],"time":"3ff0000000000000","since":"0000000000000000"}"#));
         assert!(!s.watching_players());
     }
 

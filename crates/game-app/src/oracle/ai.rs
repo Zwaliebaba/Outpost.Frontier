@@ -128,7 +128,12 @@ pub fn ship_views(world: &World, objects: &ClientObjects, ids: &[u32]) -> Vec<Sh
 /// The ships of players the client has, its own among them, and how many
 /// objects of each bucket (the port's `players` record, Gate G6.2).
 #[must_use]
-pub fn players_view(world: &World, objects: &ClientObjects, wall_ms: f64) -> PlayersView {
+pub fn players_view(
+    world: &World,
+    objects: &ClientObjects,
+    wall_ms: f64,
+    name: impl Fn(u32) -> Option<String>,
+) -> PlayersView {
     let mut counts = Vec::new();
     for kind in ClientObjectKind::ALL {
         let mut ids: Vec<u32> = objects.bucket(kind).map(|(_, o)| o.id).collect();
@@ -154,6 +159,7 @@ pub fn players_view(world: &World, objects: &ClientObjects, wall_ms: f64) -> Pla
         ships.push(PlayerShipView {
             id: o.id,
             player: object.simple.owner_player,
+            name: name(o.id),
             arch: o.archetype,
             pos: v(object.engine.position),
             orient: [
@@ -165,7 +171,8 @@ pub fn players_view(world: &World, objects: &ClientObjects, wall_ms: f64) -> Pla
             launching: world.is_launching(h),
             sample: world.rc_simulation(h).map(|sim| {
                 let time = sim.position_drv.timestamps[0];
-                (sim.sample_count(), v(sim.latest_update()), time)
+                let since = sim.simulation_time();
+                (sim.sample_count(), v(sim.latest_update()), time, since)
             }),
         });
     }

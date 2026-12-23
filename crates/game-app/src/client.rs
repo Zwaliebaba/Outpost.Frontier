@@ -4411,10 +4411,19 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     let wall = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+                    let list = self.interface.ui().and_then(|ui| {
+                        let id = ui.find_by_name(crate::hud::contact_list::NAME)?;
+                        ui.widget::<crate::hud::contact_list::HudContactList>(id)
+                    });
+                    let name = |id: u32| {
+                        let label = list.as_ref()?.labels.get(&id)?;
+                        label.text.text().map(String::from_utf16_lossy)
+                    };
                     run.script.set_players_view(crate::oracle::ai::players_view(
                         session.world_ref(),
                         &link.receiver.objects,
                         wall,
+                        name,
                     ));
                 }
                 let watched = run.script.watched_ships();
