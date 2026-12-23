@@ -9,12 +9,15 @@ use std::sync::Arc;
 
 use game_logic::api::ai::{self, Op, SetPersonalityParams};
 use game_logic::api::space_obj::{self, ShipInfo};
+use game_logic::cargo::use_shield_batteries;
 use game_logic::server::{CreateParams, Cx, Logic, RecordingSink};
 use game_logic::world;
 use game_sim::ai::personality::{Personality, Repair};
 use game_sim::ai::state_graph::GraphType;
 use game_sim::data::config::{DataConfig, GameData};
-use game_sim::equip::{EquipKind, types};
+use game_sim::equip::shield::Shield;
+use game_sim::equip::{EquipKind, Fate, types};
+use game_sim::object::damage::{CAUSE_GUN, DamageList};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
 use neuron_core::id::create_id;
@@ -28,6 +31,10 @@ fn he01() -> u32 {
 /// he01 on a multiplayer server with a player's ship parked in it, so that
 /// its frames step the physics.
 fn setup() -> Option<(World, Logic)> {
+    setup_with(WorldConfig::default())
+}
+
+fn setup_with(world_config: WorldConfig) -> Option<(World, Logic)> {
     let outdir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
     let Some(config) = DataConfig::read(&Host::new(outdir.clone()), b"OutpostFrontier.ini") else {
         println!("outdir/ is missing: nothing was repaired");
@@ -35,8 +42,8 @@ fn setup() -> Option<(World, Logic)> {
     };
     let mut data = GameData::new();
     data.load(&Host::new(outdir.join("data")), &config, None);
-    let mut world = World::new(Arc::new(data), WorldConfig::default())
-        .with_assets(Assets::new(outdir.join("data")));
+    let mut world =
+        World::new(Arc::new(data), world_config).with_assets(Assets::new(outdir.join("data")));
     let mut logic = Logic::new(Box::new(RecordingSink::default()), 4, true);
     let mut cx = Cx {
         world: &mut world,
@@ -213,4 +220,85 @@ fn an_npc_charges_its_shield_with_the_batteries_of_its_hold() {
     assert_eq!(count(&cx, h, b"ge_s_battery_01"), 9);
     assert_eq!(count(&cx, h, b"ge_s_repair_01"), 10);
     assert!(shield(&mut cx, None) > 0.1);
+}
+
+/// The ship's shield.
+fn shield(cx: &Cx<'_>, h: ObjHandle) -> (u16, Shield) {
+    let eq = cx.world.get(h).unwrap().equipped.as_deref().unwrap();
+    let slot = eq.equipment.find_first(types::SHIELD).expect("a shield");
+    let item = eq.equipment.get(slot).unwrap();
+    match &item.kind {
+        EquipKind::Shield(s) => (item.id, s.clone()),
+        _ => panic!("no shield"),
+    }
+}
+
+/// Shoots the ship's shield down.
+fn break_shield(cx: &mut Cx<'_>, h: ObjHandle) {
+    let (id, before) = shield(cx, h);
+    assert!(before.online);
+    let mut list = DamageList::new(CAUSE_GUN, 0, 0);
+    list.add_damage_entry(id, 0.0, Fate::None);
+    let mut hooks = world::Hooks {
+        logic: &mut *cx.logic,
+    };
+    cx.world.apply_damage_list_hooked(h, &list, &mut hooks);
+    let (_, down) = shield(cx, h);
+    assert!(!down.online && down.offline_rebuild_time > 5.0);
+}
+
+/// PT214: a battery ends the wait of a shield that is down
+/// (`CEShield::ShieldBatteryBoost`), on a server and in single player.
+#[test]
+fn a_battery_brings_a_broken_shield_back_at_once() {
+    for single_player in [false, true] {
+        let config = WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        };
+        let Some((mut world, mut logic)) = setup_with(config) else {
+            return;
+        };
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        let h = king(&mut cx, STORY);
+        break_shield(&mut cx, h);
+        let (_, s) = shield(&cx, h);
+        let threshold = s.max_hit_pts * s.offline_threshold;
+        // Below its threshold it stays down.
+        assert_eq!(use_shield_batteries(&mut cx, h, threshold * 0.5, 1), 1);
+        let (_, s) = shield(&cx, h);
+        assert!(!s.online && s.hit_pts > 0.0);
+        assert_eq!(use_shield_batteries(&mut cx, h, threshold, 1), 1);
+        let (_, s) = shield(&cx, h);
+        assert!(s.online, "single player {single_player}: {s:?}");
+    }
+}
+
+/// PT214: so does the battery of an NPC's hold.
+#[test]
+fn an_npc_brings_its_broken_shield_back_with_a_battery() {
+    let Some((mut world, mut logic)) = setup() else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let h = king(&mut cx, STORY);
+    frame(&mut cx);
+    break_shield(&mut cx, h);
+    let mut back = None;
+    for f in 1..=150 {
+        frame(&mut cx);
+        if back.is_none() && shield(&cx, h).1.online {
+            back = Some(f);
+        }
+    }
+    println!("{back:?} {:?}", shield(&cx, h).1);
+    assert_eq!(count(&cx, h, b"ge_s_battery_01"), 9);
+    // 0.2 s after the hit, long before its rebuild time.
+    assert!(back.is_some_and(|f| f <= 8), "{back:?}");
 }

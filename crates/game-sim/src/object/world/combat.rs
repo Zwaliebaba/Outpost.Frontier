@@ -1258,7 +1258,11 @@ impl World {
                 let max = equip.arch.hit_pts;
                 let crate::equip::Equip { kind, events, .. } = equip;
                 if let EquipKind::Shield(s) = kind {
-                    s.set_hit_points(entry.hit_pts, status, now, events);
+                    if owned.cause == damage::CAUSE_SHIELD_BATTERY {
+                        s.battery_boost(entry.hit_pts, status, now, events);
+                    } else {
+                        s.set_hit_points(entry.hit_pts, status, now, events);
+                    }
                 } else if let EquipKind::Cargo(c) = kind
                     && stack_rule
                     && c.count > 1
@@ -1355,13 +1359,10 @@ impl World {
                 match kind {
                     EquipKind::Shield(s) => {
                         if battery {
-                            // `CEShield::ShieldBatteryBoost`.
-                            if !(s.max_hit_pts > 0.0) {
-                                continue;
-                            }
-                            s.offline_end_time = 0.0;
+                            s.battery_boost(entry.hit_pts, status, now, events);
+                        } else {
+                            s.set_hit_points(entry.hit_pts, status, now, events);
                         }
-                        s.set_hit_points(entry.hit_pts, status, now, events);
                     }
                     EquipKind::Cargo(c) if c.count > 1 && entry.hit_pts == 0.0 => {
                         c.remove_from_stack(1, max);
