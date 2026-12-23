@@ -30,6 +30,7 @@ pub struct PhysicsSystems {
     systems: BTreeMap<u32, (PhysicsWorld, u32)>,
     accumulator: f64,
     random: IvpRandom,
+    steps: u64,
 }
 
 impl PhysicsSystems {
@@ -41,6 +42,7 @@ impl PhysicsSystems {
             systems: BTreeMap::new(),
             accumulator: 0.0,
             random: IvpRandom::default(),
+            steps: 0,
         }
     }
 
@@ -126,6 +128,13 @@ impl PhysicsSystems {
         self.accumulator
     }
 
+    /// The steps the multiplayer accumulator has run so far, over every
+    /// system: one an update as a rule, more after a late frame.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
     /// [`PhysicsSystems::update`] in single-player stepping up to the first
     /// controller that pauses the step ([`PhysicsWorld::start_step`]); true
     /// when one did, for [`PhysicsSystems::resume_update`].
@@ -196,11 +205,13 @@ impl PhysicsSystems {
                 if self.accumulator > 0.0051 {
                     while self.accumulator > 0.0999 {
                         world.simulate_dtime(0.0999f64 as f32, host, &mut self.random);
+                        self.steps += 1;
                         self.accumulator -= 0.0999;
                         timed_sync(world);
                     }
                     if self.accumulator > f64::from(1.0e-5f32) {
                         world.simulate_dtime(self.accumulator as f32, host, &mut self.random);
+                        self.steps += 1;
                     }
                     self.accumulator = 0.0;
                 }

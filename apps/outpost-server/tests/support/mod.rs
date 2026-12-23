@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -154,7 +154,11 @@ pub fn start_server(dir: &Path, options: &str) -> Server {
         toml_string(&dir.join("user")),
     );
     std::fs::write(&config, text).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_OutpostServer"))
+    // A load run names the server it measures; otherwise it is the test
+    // build's.
+    let server = std::env::var_os("OUTPOST_SERVER_EXE");
+    let server = server.unwrap_or_else(|| env!("CARGO_BIN_EXE_OutpostServer").into());
+    let mut child = Command::new(server)
         .arg("--config")
         .arg(&config)
         .stdin(Stdio::piped())
@@ -285,8 +289,8 @@ impl Pilot {
         pilot
     }
 
-    /// The handshake, the client id (`id`, the lowest free one) and the
-    /// message of the day.
+    /// The handshake, the client id (`id`, the lowest free one, or any for
+    /// 0) and the message of the day.
     pub fn connect(
         address: SocketAddr,
         fingerprint: &str,
@@ -338,7 +342,10 @@ impl Pilot {
             ServerMessage::ConnectResponse(r) => Some(r.value),
             _ => None,
         });
-        assert_eq!(connected, id, "the lowest free client id");
+        if id == 0 {
+            pilot.id = connected;
+        }
+        assert_eq!(connected, pilot.id, "the lowest free client id");
         pilot.server("the message of the day", |m| match m {
             ServerMessage::MiscObjUpdate(u) if u.flags == 0x10 => Some(()),
             _ => None,
@@ -538,11 +545,18 @@ impl Pilot {
 
 /// A line between one client and the server that can be cut: the datagrams
 /// go through until [`Relay::cut`], then neither side hears the other, as
-/// when a player's network goes.
+/// when a player's network goes; [`Relay::narrow`] makes the way to the
+/// client a slow line.
 pub struct Relay {
     pub address: SocketAddr,
     cut: Arc<AtomicBool>,
+    /// The bytes a second the way to the client carries, 0 for no limit.
+    rate: Arc<AtomicU32>,
 }
+
+/// What a slow line holds back before it drops datagrams, in seconds of
+/// its rate.
+const LINE_BUFFER: f64 = 0.5;
 
 impl Relay {
     pub fn to(server: SocketAddr) -> Self {
@@ -552,17 +566,36 @@ impl Relay {
         let relay = Self {
             address: front.local_addr().expect("an address"),
             cut: Arc::new(AtomicBool::new(false)),
+            rate: Arc::new(AtomicU32::new(0)),
         };
         let client = Arc::new(Mutex::new(None));
+        // The way to the client: each datagram when the line has sent it.
+        let (line, sent) = mpsc::channel::<(Instant, Vec<u8>)>();
+        {
+            let (front, client) = (Arc::clone(&front), Arc::clone(&client));
+            std::thread::spawn(move || {
+                for (due, datagram) in sent {
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                    let to = *client.lock().unwrap();
+                    if let Some(to) = to {
+                        let _ = front.send_to(&datagram, to);
+                    }
+                }
+            });
+        }
         for outward in [true, false] {
             let (front, back) = (Arc::clone(&front), Arc::clone(&back));
             let (client, cut) = (Arc::clone(&client), Arc::clone(&relay.cut));
+            let rate = Arc::clone(&relay.rate);
+            let line = line.clone();
             let from = if outward { &front } else { &back };
             // So that the thread sees the cut without a datagram.
             from.set_read_timeout(Some(Duration::from_millis(100)))
                 .expect("a timeout");
             std::thread::spawn(move || {
                 let mut buffer = [0; 0x1_0000];
+                // When the slow line has sent what it took so far.
+                let mut free = Instant::now();
                 while !cut.load(Ordering::Relaxed) {
                     if outward {
                         if let Ok((n, from)) = front.recv_from(&mut buffer) {
@@ -570,15 +603,27 @@ impl Relay {
                             let _ = back.send(&buffer[..n]);
                         }
                     } else if let Ok(n) = back.recv(&mut buffer) {
-                        let to = *client.lock().unwrap();
-                        if let Some(to) = to {
-                            let _ = front.send_to(&buffer[..n], to);
+                        let rate = f64::from(rate.load(Ordering::Relaxed));
+                        let now = Instant::now();
+                        if rate > 0.0 {
+                            let waits = free.saturating_duration_since(now);
+                            if waits.as_secs_f64() > LINE_BUFFER {
+                                continue;
+                            }
+                            free = free.max(now) + Duration::from_secs_f64(n as f64 / rate);
                         }
+                        let _ = line.send((free.max(now), buffer[..n].to_vec()));
                     }
                 }
             });
         }
         relay
+    }
+
+    /// The way to the client carries `rate` bytes a second from now on; a
+    /// datagram that finds half a second's worth waiting is lost.
+    pub fn narrow(&self, rate: u32) {
+        self.rate.store(rate, Ordering::Relaxed);
     }
 
     pub fn cut(&self) {
