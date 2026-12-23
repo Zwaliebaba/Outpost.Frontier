@@ -1024,6 +1024,8 @@ pub fn notify_rand_encs(cx: &mut Cx<'_>, id: ControllerId, message: &ControllerM
         };
         let fire = accept(cx, &mut params, message);
         if fire {
+            // The count before the wave, the switch after it
+            // (`MissionObject.cpp:2576-2578`).
             if let Some(super::Instance::Mission(s)) = cx.logic.content.instance_mut(id)
                 && let Some(r) = s.object.rand_encs.get_mut(at)
             {
