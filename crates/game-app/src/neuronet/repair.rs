@@ -291,7 +291,7 @@ pub fn repair_messages(
             groups_changed = true;
         }
     }
-    let mut records = equipment.to_vec();
+    let mut records = crate::receiver::player_equipment::request_records(equipment);
     let mut equipment_changed = false;
     for r in &mut records {
         if order.equipment.contains(&r.id) {

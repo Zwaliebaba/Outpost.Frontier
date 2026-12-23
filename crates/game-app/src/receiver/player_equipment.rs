@@ -64,6 +64,21 @@ pub fn is_mission(item: &EquipRecord) -> bool {
     item.field_0f != 0
 }
 
+/// The list as `ReqPlayerEquipmentbaseline` sends it: the wire's records
+/// leave the mission flag at 0 (`RpcEquipHandleFromList`,
+/// `rpc_containers.cpp:93`), which only a character's record carries. The
+/// client's own list keeps it until the server's answer.
+#[must_use]
+pub fn request_records(items: &[EquipRecord]) -> Vec<EquipRecord> {
+    items
+        .iter()
+        .map(|item| EquipRecord {
+            field_0f: 0,
+            ..item.clone()
+        })
+        .collect()
+}
+
 /// `FindPlayerNonMissionEquipbaseline(arch)`: the list's first item of the
 /// archetype that no mission gave.
 #[must_use]
@@ -274,9 +289,19 @@ mod tests {
         assert_eq!(p.add_equipment(&record(2, 7, b"", 2, 1.0), &all), 0);
         assert_eq!(p.equipment.len(), 2);
         assert_eq!(first_non_mission(&p.equipment, 7).map(|r| r.id), Some(2));
-        let more = EquipRecord { id: 3, ..mission };
+        let more = EquipRecord {
+            id: 3,
+            ..mission.clone()
+        };
         assert_eq!(p.add_equipment(&more, &all), 1);
         assert_eq!(p.equipment[0].count, 6);
+        // The requests carry no mark; the client's list keeps it.
+        assert!(!request_records(&p.equipment).iter().any(is_mission));
+        assert!(is_mission(&p.equipment[0]));
+        // The other way round: the own stack first.
+        p.sync_equipment(vec![record(2, 7, b"", 2, 1.0)]);
+        assert_eq!(p.add_equipment(&mission, &all), 0);
+        assert_eq!(first_non_mission(&p.equipment, 7).map(|r| r.id), Some(2));
     }
 
     #[test]

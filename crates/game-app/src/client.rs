@@ -1252,7 +1252,7 @@ impl<C: Clock> ClientCore<'_, C> {
                     }
                     link.send(ToServer::Client(
                         game_sim::protocol::ClientMessage::ReqEquipment(ReqEquipment {
-                            records: records.clone(),
+                            records: crate::receiver::player_equipment::request_records(&records),
                         }),
                     ));
                     // `GfShip->SetEquipment(&Ship.Loadout)` and

@@ -2767,6 +2767,7 @@ impl ClientReceiver {
                 health: m.status,
                 arch_id: m.arch_id,
                 id: m.equip_id,
+                field_0f: u8::from(m.mission != 0),
                 ..EquipRecord::default()
             };
             self.player.add_equipment(&desc, &combinable);
@@ -5281,6 +5282,13 @@ mod tests {
         r.deliver(None, 1, ToClient::Server(update(0, 0x12).into()));
         assert!(r.player.equipment.is_empty());
         assert_eq!(r.player.equip_generation, 3);
+        // A mission's cargo keeps its mark.
+        let mission = ObjectCargoUpdate {
+            mission: 1,
+            ..update(1, 0x12)
+        };
+        r.deliver(None, 1, ToClient::Server(mission.into()));
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert!(r.unported_effects.is_empty());
         let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
         assert_eq!(
