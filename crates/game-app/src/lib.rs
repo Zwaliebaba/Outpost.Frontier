@@ -26,6 +26,7 @@ pub mod cockpit_pass;
 pub mod debris;
 pub mod debris_arch;
 pub mod destruction;
+pub mod doors;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
