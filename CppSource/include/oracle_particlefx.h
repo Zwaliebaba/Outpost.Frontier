@@ -25,3 +25,9 @@ typedef void(__cdecl* FParticleFxOracleDrawHook)(FParticleFxOracleDraw const* Dr
 typedef void(__cdecl* FParticleFxOracleSetDrawHook)(FParticleFxOracleDrawHook Hook);
 
 #define PARTICLEFX_ORACLE_SET_DRAW_HOOK "ParticleFxOracleSetDrawHook"
+
+// The module's own random generator (ParticleFxRand01) as it stands: Out[0] the numbers drawn
+// since the module was loaded, Out[1] its register. It draws nothing.
+typedef void(__cdecl* FParticleFxOracleRandState)(unsigned* Out);
+
+#define PARTICLEFX_ORACLE_RAND_STATE "ParticleFxOracleRandState"

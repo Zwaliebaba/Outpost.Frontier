@@ -7663,6 +7663,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             // the reference writes one per draw pass.
             if let Some(run) = core.oracle.as_mut() {
                 let frame = run.script.frame();
+                if let Some(byte) = app.nebula_flash.take() {
+                    run.script.note_nebula_flash(byte);
+                }
                 if let Some((camera, cut, dt)) = app.nebula_update_note.take() {
                     run.layout
                         .push(crate::oracle::environment::nebula_update_line(
@@ -7697,6 +7700,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             } else {
                 app.nebula_update_note = None;
+                app.nebula_flash = None;
                 app.dynast_notes.clear();
                 app.fields_note = None;
                 app.fog_clear_note = None;

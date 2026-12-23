@@ -695,6 +695,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut screen_shots = screen_shot::ScreenShots::default();
     // The phase timer (`OUTPOST_ORACLE_TIMING`, a measurement only).
     let mut timer = oracle::timing::PhaseTimer::from_env();
+    // The particles' random numbers drawn at the last `pfxrand` record.
+    let mut particle_draws = 0;
     let mark = |timer: &mut Option<oracle::timing::PhaseTimer>, phase: usize| {
         if let Some(t) = timer.as_mut() {
             t.mark(phase);
@@ -1138,6 +1140,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
             cx.interface.device().rasterize = true;
+            // `OracleParticleRand`: the particles' random generator as the
+            // next frame begins (`pfxrand`).
+            let particle_rand = cx.interface.particles.rand;
+            if particle_rand.counter != particle_draws
+                && let Some(run) = cx.core.oracle.as_mut()
+            {
+                particle_draws = particle_rand.counter;
+                run.effects.push(oracle::environment::particle_rand_line(
+                    run.script.frame() + 1,
+                    &particle_rand,
+                ));
+            }
             // `OracleOnEffectWalk`: the walk's particle effects join the
             // scene's records the next dump writes (D2036).
             let draws = cx
