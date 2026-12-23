@@ -560,6 +560,27 @@ fn space_without_a_controller_leaves_at_once() {
     });
 }
 
+/// `USER_EXIT_GAME`, which the pause menu's and the save window's "yes" post,
+/// leads to the main menu in the game itself, which runs without a script.
+#[test]
+fn the_exit_command_leads_to_the_menu_without_a_script() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "quit\n", &calls, &mut start, |states, cx| {
+        cx.core.oracle = None;
+        let mut frame = FrameState::default();
+        let starts = || calls.borrow().iter().filter(|c| *c == "start").count();
+        tick_client_frame(&mut frame, states, cx, 0.02);
+        assert_eq!(starts(), 1, "the menu's server");
+        cx.interface.post_command(crate::hud_events::USER_EXIT_GAME);
+        tick_client_frame(&mut frame, states, cx, 0.02);
+        assert_eq!(starts(), 2, "the menu entered again");
+        tick_client_frame(&mut frame, states, cx, 0.02);
+        assert_eq!(starts(), 2, "once");
+        assert!(!cx.core.quit_posted);
+    });
+}
+
 #[test]
 fn the_inverse_mouse_option_defaults_to_off() {
     assert_eq!(plain_ui().game_option(OPT_INVERSE_MOUSE), 0);
