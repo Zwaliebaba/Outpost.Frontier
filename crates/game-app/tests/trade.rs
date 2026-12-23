@@ -313,3 +313,38 @@ fn closing_gives_the_trade_up_and_the_server_ends_it() {
     w.frame();
     assert!(trade::find(w.ui()).is_none());
 }
+
+/// PT140: the window's controls stand at the hardpoints of its background, a
+/// compound file, whose root part has them (`NnTrade::GetHardpointTransform`
+/// asks the instance's archetype).
+#[test]
+fn the_controls_stand_at_the_backgrounds_hardpoints() {
+    let Some(data) = game_data() else { return };
+    let Some(mut w) = Window::open(&data) else {
+        return;
+    };
+    let children = w.all("");
+    let ui = w.ui();
+    let mut at_hardpoints = 0;
+    for child in children {
+        let Some(c) = ui.win_control(child).filter(|c| !c.hardpoint.is_empty()) else {
+            continue;
+        };
+        let [name, hardpoint] = [ui.node(child).unwrap().name(), &c.hardpoint]
+            .map(|n| String::from_utf8_lossy(n).into_owned());
+        assert!(c.attached, "{name} at {hardpoint}");
+        at_hardpoints += 1;
+    }
+    assert!(at_hardpoints > 25, "{at_hardpoints}");
+    // The other player's five rows, the player's and the offer's, by name
+    // (the quantity's row is the first).
+    let frames = w.all("IconFrame");
+    let x = |w: &mut Window, n: usize| w.ui().win_control(frames[n]).unwrap().offset.x;
+    let (theirs, mine, offer) = (x(&mut w, 1), x(&mut w, 6), x(&mut w, 11));
+    assert!(
+        mine < offer - 0.3 && offer < theirs - 0.3,
+        "{mine} {offer} {theirs}"
+    );
+    let y = |w: &mut Window, n: usize| w.ui().win_control(frames[n]).unwrap().offset.y;
+    assert!(y(&mut w, 7) < y(&mut w, 6) - 0.05, "a row below the other");
+}
