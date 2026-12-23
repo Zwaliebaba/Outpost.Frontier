@@ -292,6 +292,46 @@ fn a_shot_makes_bolts_that_fly_and_end() {
     }
     assert!(weapons.bolts.is_empty(), "the bolts ended");
     assert_eq!(objects.bucket(ClientObjectKind::Beam).count(), 0);
+
+    // PT126: a jump clears the old system's client objects while bolts fly
+    // (`ClientObjDb_ClearExcept`). The next sweep ends them with their
+    // effects; one kept until the world ends it would stop its effects on
+    // an object the client no longer has, which ends the process (D1404).
+    let mut cx = FireCx {
+        world: &mut world,
+        objects: &mut objects,
+        effects: &mut effects,
+        db: &db,
+        cli: &cli,
+        fx: &mut fx,
+        options,
+        player: Some(ship),
+        player_id: 1,
+        first_person: false,
+        single_player: true,
+        player_state: None,
+    };
+    let _ = weapons.fire_weapons(&mut cx, ship, &[], Some(aim), 1);
+    let flying: Vec<_> = weapons.bolts.iter().map(|b| b.handle).collect();
+    let beams: Vec<_> = weapons.bolts.iter().map(|b| b.beam.beam_alloc).collect();
+    assert_eq!((flying.len(), beams.iter().flatten().count()), (3, 3));
+    let (own, _) = objects.find(ship_id, 1).expect("the ship");
+    objects.clear_except(&[own]);
+    let spent = weapons.sweep(
+        &world,
+        &mut objects,
+        &mut effects,
+        &db,
+        &cli,
+        options,
+        &mut fx,
+        dt,
+    );
+    assert!(weapons.bolts.is_empty(), "the bolts go with their objects");
+    assert_eq!(spent, flying, "the world's bullets are let go");
+    // Stopped beams fade out where they were, on no instance.
+    let free = |b| effects.beams.get(b).is_none_or(|b| b.base.instance == -1);
+    assert!(beams.into_iter().flatten().all(free), "the beams let go");
 }
 
 /// The launchers that fire together play one fire sound per one-shot
