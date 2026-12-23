@@ -244,8 +244,7 @@ impl std::fmt::Debug for HudFactory {
 /// The factories in chain order. The reference's chain is the order of
 /// the static constructors that register them; the section names are all
 /// different, so only the elements a section names are made, whatever the
-/// order. The elements not ported yet are missing: their sections answer
-/// "unknown INI entry".
+/// order.
 pub const FACTORIES: &[HudFactory] = &[
     HudFactory {
         section: core::SECTION,

@@ -296,7 +296,7 @@ impl ContactScene {
             });
         let project = |world: &mut World, h: ObjHandle| {
             let center = world.center_of_mass(h);
-            let (radius, _) = world.object_radius_r(h);
+            let (radius, _) = world.physical_radius_r(h);
             project_contact_writes(listener, surface, center, radius, player_pos)
         };
         if let Some((id, scans)) = scanner {
@@ -373,7 +373,7 @@ impl ContactScene {
             } else {
                 0
             };
-            let (radius, center) = world.object_radius_r(h);
+            let (radius, center) = world.physical_radius_r(h);
             scene.ray = Some(RayObject {
                 id,
                 simple,

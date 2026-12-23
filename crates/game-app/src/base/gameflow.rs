@@ -7,13 +7,9 @@
 //! these with the location controller, its server over the client's link
 //! and its host over the client's parts.
 //!
-//! Not yet ported, and so not done here: the loading screen,
-//! the flashlight textures, the sound preloads and the audio mode, the
-//! hotspot tracking and cursor, the Gf script manager (whose millisecond
-//! tick is kept, [`GameflowState::ms_remainder`]), the room
-//! objects' updates, the room letterbox, the frame cap, and the base
-//! frame's drawing.
-//! They come with the room runtime and the base screens.
+//! The base frame's other steps (the room's scripts, objects, lights, sounds
+//! and drawing, the hotspots and the screens) are the room runtime's
+//! ([`super::room_runtime`]) and the client state's.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
 use super::nav_bar::{NavBar, NavBarCalls, NavBarClick, NavRoom};

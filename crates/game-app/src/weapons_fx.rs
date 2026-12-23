@@ -965,7 +965,7 @@ impl WeaponsFx {
     /// `CliLauncherPlayMuzzleFx`'s particle flash: the launcher's companion
     /// `flash_particle_name` at barrel 0, replacing the previous one. From
     /// the cockpit camera the player's own launcher makes a light instead
-    /// (D1406), which is not here.
+    /// ([`Self::muzzle_light`]).
     fn play_muzzle(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId) {
         let Some(info) = launcher_info(cx.world, h, id) else {
             return;

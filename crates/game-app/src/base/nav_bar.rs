@@ -900,8 +900,15 @@ impl Widget for NavBar {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `NavBar::Draw`: nothing without the cursor, during a fade or while the
+    /// mouse pick is blocked, as it is behind the pause menu (PT152); a look
+    /// around in walk mode needs neither the cursor nor the pick.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        let walk = super::base_walk::draws_interface(ui);
+        let pick = ui.cursor_drawn && !crate::hud::contact_list::mouse_pick_blocked(ui);
+        if (walk || pick) && !self.fading() {
+            ui.draw_children(id, host);
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)

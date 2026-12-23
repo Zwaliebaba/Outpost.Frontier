@@ -1569,7 +1569,7 @@ fn a_wing_shot_off_takes_no_light_contrail_or_flame_along() {
         },
         &world,
     );
-    objects.activate_lights(&world, h, key);
+    objects.activate_lights(&mut world, h, key);
     let mut fx = Hosts {
         particles: Particles::default(),
         sounds: RecordingSounds::default(),

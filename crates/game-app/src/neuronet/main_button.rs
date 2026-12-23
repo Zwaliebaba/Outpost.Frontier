@@ -478,7 +478,7 @@ impl NnMainButton {
     pub fn mouse_pick_blocked(&self, ui: &mut Ui) -> bool {
         if self.gates.nn_screen_up
             || !ui.cursor_drawn
-            || ui.services.skip_local_server_tick()
+            || ui.services.server_tick_paused()
             || self.gates.in_transition
         {
             return true;
@@ -495,7 +495,7 @@ impl NnMainButton {
         if msg == 0x67 {
             if self.gates.nn_screen_up
                 || !ui.cursor_drawn
-                || ui.services.skip_local_server_tick()
+                || ui.services.server_tick_paused()
                 || self.gates.in_transition
             {
                 return false;

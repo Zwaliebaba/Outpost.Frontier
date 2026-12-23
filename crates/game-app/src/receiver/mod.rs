@@ -26,26 +26,12 @@
 //! `SendServerRequestReturned` (83), `SendServerFormationUpdate` (121), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
 //! [`location::LocationDb`].
-//! A slot whose effect belongs to a
-//! sub-system not ported yet (the reputation vibes, the HUD's comm
-//! costumes, the story star, the best path, the space-script camera)
-//! logs the call, does what is ported and counts
-//! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them,
-//! and each kind is named on stderr the first time it arrives.
-//!
-//! The C++ client's IClient slots this receiver does not take yet
-//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
-//! 125 left out), by owner as the conductor settled them (2026-12-01):
-//!
-//! | Owner | Slots |
-//! |---|---|
-//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//!
-//! A port that takes one of them removes it here. Slot 94
-//! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
-//! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
+//! A slot whose effect needs the session's world logs the call while there is
+//! none, does what it can and counts the rest in
+//! [`ClientReceiver::unported_effects`]. A message without a handler is counted
+//! in [`ClientReceiver::unported`] and named on stderr the first time it
+//! arrives: only `SendServerRepairObject` (84) has none, whose body is empty in
+//! the reference.
 
 mod args;
 pub(crate) mod damage;
@@ -390,6 +376,9 @@ pub struct PlayerState {
     pub best_paths: crate::best_path::BestPaths,
     /// `G_bNavMapNoBestPath`, the best-path answer's byte.
     pub nav_map_no_best_path: u8,
+    /// How many best-path answers came: the navigation map takes the byte
+    /// of an answer it has not seen, where the reference's map clears it.
+    pub best_path_answers: u32,
     /// `G_NavMapGroupPositions`: where the group's other members are, as
     /// the server's last answer gives them.
     pub group_positions: Vec<crate::neuronet::navmap::GroupPosition>,
@@ -407,10 +396,6 @@ pub struct PlayerState {
     /// `SetFadeImmediate(level)`'s level, for the client to apply to its
     /// fade (`FadeToBlack::set_immediate`) when the delivery returns.
     pub fade_immediate: Option<f32>,
-    /// The base's gameflow messages (characters, script behaviours,
-    /// ambient scripts, mission computers, the mission vendor, news), in
-    /// order, for the bases (P5.9) to take.
-    pub gameflow: Vec<ServerMessage>,
     /// The story star's messages and mission-log loads, in order, for the
     /// client's data model (`StoryStarOnMissionMessage`,
     /// `StoryStarLoadHistory`).
@@ -775,18 +760,18 @@ impl ClientReceiver {
         }
     }
 
-    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// A message no handler takes: counted in [`Self::unported`], and
     /// named once on stderr the first time it arrives, so that a run shows
     /// every kind it met.
     fn unported_message(&mut self, name: &'static str) {
         let count = self.unported.entry(name).or_default();
         if *count == 0 {
-            eprintln!("IClient: {name} arrived and is not handled yet");
+            eprintln!("IClient: {name} arrived and is not handled");
         }
         *count += 1;
     }
 
-    /// A slot's effect on a sub-system not ported yet.
+    /// A slot's effect that was left out, for want of a world in most cases.
     fn unported_effect(&mut self, method: &'static str) {
         *self.unported_effects.entry(method).or_default() += 1;
     }
@@ -925,7 +910,7 @@ impl ClientReceiver {
         }
         // `EquippedObjRebuildEquipFx` (slot 92 of both kinds): its active
         // lights' blink init.
-        if let (Some(world), Some(h)) = (world.as_deref(), handle) {
+        if let (Some(world), Some(h)) = (world, handle) {
             let _ = self.objects.activate_lights(world, h, key);
         }
     }
@@ -2211,7 +2196,7 @@ impl ClientReceiver {
     }
 
     /// The gameflow slots 29 to 45: each logged with the C++ proxy's
-    /// arguments and kept for the bases (P5.9) in delivery order.
+    /// arguments and handed to the base's location.
     fn gameflow(&mut self, c: u32, m: ServerMessage) {
         use ServerMessage as M;
         match &m {
@@ -2313,7 +2298,6 @@ impl ClientReceiver {
             _ => {}
         }
         self.location_forward(&m);
-        self.player.gameflow.push(m);
     }
 
     /// `IClientImpl::SendServerSetMusic` (slot 122): the system's music
@@ -3746,6 +3730,7 @@ impl ClientReceiver {
         });
         let (no_path, _cleared) = self.player.waypoints.apply_best_path_block(data);
         self.player.nav_map_no_best_path = no_path;
+        self.player.best_path_answers = self.player.best_path_answers.wrapping_add(1);
     }
 
     /// `IClientImpl::SendCommonRequestGroupPositions` (slot 96):
@@ -4036,7 +4021,6 @@ mod tests {
             r.deliver(None, 1, ToClient::Server(m));
         }
         assert_eq!(r.player.start_room, Some((2_882_678_595, 2_695_128_518)));
-        assert_eq!(r.player.gameflow.len(), 2);
         // single_player.txt's lines at frames 2175 to 2178 (seq renumbered).
         assert_eq!(
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
@@ -4578,6 +4562,7 @@ mod tests {
         use_item(&mut r, 12, 0x13, 1);
         use_item(&mut r, 11, 0x15, 1);
         assert_eq!(r.player.equipment, [item(0x13, 3), item(0x14, 1)]);
+        assert_eq!(r.player.equip_generation, 0);
         // Part of a stack: the rest counts as undamaged.
         use_item(&mut r, 11, 0x13, 2);
         let mut rest = item(0x13, 1);
@@ -4587,6 +4572,7 @@ mod tests {
         use_item(&mut r, 11, 0x14, 1);
         assert_eq!(r.player.equipment.len(), 1);
         assert_eq!(r.player.equipment[0].id, 0x13);
+        assert_eq!(r.player.equip_generation, 2, "one for each removal");
         assert!(r.unported_effects.is_empty());
         // The same outside single player, where the object's cargo goes
         // too (`remote_objects`).
