@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use neuron_client::engine::LodBind;
 use neuron_client::engine::light::ModelLighting;
 use neuron_client::render::mesh::manager::{DRAW_KEEP_CURRENT, DRAW_PICK_SWITCH};
 use neuron_core::graph::GraphLibrary;
@@ -100,7 +101,7 @@ pub trait SceneModels {
     }
     /// `GameobjSubmitDraw`'s `RenderInstance` flags for the model, after
     /// `BindRendererLods(root, level, nullptr)` when `bind` holds a level.
-    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<LodBind>) {
         let _ = (model, flags, bind);
     }
     /// `SetInstanceUserData`: the five floats the model's materials read.
@@ -250,12 +251,9 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             name,
         );
     }
-    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+    fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<LodBind>) {
         let id = neuron_client::engine::ModelId::from_index(model);
-        if let Some(level) = bind {
-            self.bind_model_lods(id, level);
-        }
-        self.set_model_draw_flags(id, flags);
+        neuron_client::engine::Engine::set_model_draw(self, id, flags, bind);
     }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
@@ -1458,6 +1456,7 @@ impl SpaceScene {
                 // override from the cloak and an `envmap_material`: the
                 // name as the root's instance value and `EnvMapMaterial`
                 // over the model's draw.
+                let mut hull_envmap = None;
                 if let Some((name, distance_render)) = &entry.envmap {
                     let near = *distance_render <= 0.0
                         || frame.camera.is_some_and(|camera| {
@@ -1465,7 +1464,8 @@ impl SpaceScene {
                             d < f64::from(*distance_render) * f64::from(*distance_render)
                         });
                     let envmap = self.envmap_slot > 0.0 && near && !cloak_override;
-                    models.set_model_envmap(model, envmap.then_some(name.as_slice()));
+                    hull_envmap = envmap.then_some(name.as_slice());
+                    models.set_model_envmap(model, hull_envmap);
                 }
                 // `GameobjSubmitDraw`'s flags: every object but the
                 // player's ship picks its level by the switch distances
@@ -1482,7 +1482,7 @@ impl SpaceScene {
                 } else {
                     (DRAW_KEEP_CURRENT, Some(1))
                 };
-                models.set_model_draw(model, draw_flags, bind);
+                models.set_model_draw(model, draw_flags, bind.map(LodBind::Root));
                 // `GameobjUpdateDrawLighting`: the object's lights at its
                 // position and radius; the caller flag only matters for
                 // lights a caller flagged, which the system's are not.
@@ -1530,6 +1530,11 @@ impl SpaceScene {
                         .map(|bits| (f32::from_bits(bits), cloak_override)),
                     &self.lods,
                     self.lod_globals,
+                    OwnerDraw {
+                        flags: draw_flags,
+                        bind,
+                        envmap: hull_envmap,
+                    },
                 );
                 // `GameobjSubmitDraw` lights (and the oracle's `objlight`
                 // records) only an object its LOD pick finds in the view
@@ -1813,12 +1818,26 @@ fn star_factors(fields: Option<&crate::space_effects::FieldFrame>) -> (f32, f32)
     })
 }
 
+/// What the owner's `RenderInstance` hands down to its mounted items: its
+/// flags, the level `BindRendererLods` bound its tree to, and the
+/// environment map over its draw (`Extra`, whose name the material takes
+/// from the tree's root).
+#[derive(Clone, Copy, Debug)]
+struct OwnerDraw<'a> {
+    flags: u32,
+    bind: Option<i32>,
+    envmap: Option<&'a [u8]>,
+}
+
 /// The models of `object`'s mounted items for a frame it is drawn
 /// (D1418, PT5): the world's items each get their archetype's model once
 /// (and lose it when the item goes), then take the world's joint
 /// parameters below the item's root (a turret's aim), its instance's world
-/// transform, the owner's pass, lights and cloak, as the reference's child
-/// instances are drawn with their owner's tree.
+/// transform, the owner's pass, lights, cloak, environment map and level
+/// flags, as the reference's child instances are drawn with their owner's
+/// tree (PT120): on the player's ship at the low setting each item's parts
+/// are bound to the second level, and a part of a single level is not
+/// drawn.
 #[allow(clippy::too_many_arguments)]
 fn sync_equipment(
     models: &mut dyn SceneModels,
@@ -1830,6 +1849,7 @@ fn sync_equipment(
     cloak: Option<(f32, bool)>,
     lods: &crate::arch_lod::ArchLodDb,
     lod_globals: (bool, f32),
+    owner: OwnerDraw<'_>,
 ) {
     let wanted = frame.view.equipment_models(object);
     let same = |d: &EquipmentDraw, w: &crate::objects::EquipmentModel| {
@@ -1884,6 +1904,10 @@ fn sync_equipment(
             Some((opacity, material)) => models.set_model_cloak(m, Some(opacity), material),
             None => models.set_model_cloak(m, None, false),
         }
+        if owner.envmap.is_some() {
+            models.set_model_envmap(m, owner.envmap);
+        }
+        models.set_model_draw(m, owner.flags, owner.bind.map(LodBind::Child));
         models.set_model_lighting(m, Some(lighting.clone()));
     }
 }
@@ -2053,7 +2077,7 @@ mod tests {
         envmaps: Vec<(usize, Option<Vec<u8>>)>,
         joints: BTreeMap<usize, Vec<Vec<f32>>>,
         lod_flags: Vec<(i32, u32)>,
-        draws: BTreeMap<usize, (u32, Option<i32>)>,
+        draws: BTreeMap<usize, (u32, Option<LodBind>)>,
         planes: Option<neuron_client::engine::ScenePlanes>,
     }
 
@@ -2094,7 +2118,7 @@ mod tests {
         fn set_model_envmap(&mut self, model: usize, name: Option<&[u8]>) {
             self.envmaps.push((model, name.map(<[u8]>::to_vec)));
         }
-        fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<i32>) {
+        fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<LodBind>) {
             self.draws.insert(model, (flags, bind));
         }
         fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
@@ -2494,6 +2518,28 @@ mod tests {
         assert_eq!(models.joints[&1], [Vec::new(), vec![0.25]]);
         assert_eq!(models.passes.get(&1), models.passes.get(&0));
         assert!(models.lighting.contains_key(&2));
+        // Its owner's flags too (PT120): by the switch distances, and on
+        // the player's ship at the low setting the second level, as
+        // instances below the ship's root; above it the first.
+        assert_eq!(models.draws[&0], (DRAW_PICK_SWITCH, None));
+        assert_eq!(models.draws[&1], (DRAW_PICK_SWITCH, None));
+        let mut f = frame(&objects, &view, ALL);
+        f.player = Some(ship);
+        scene.lod_globals = (true, 0.5);
+        scene.update(&mut models, &f);
+        assert_eq!(
+            models.draws[&0],
+            (DRAW_KEEP_CURRENT, Some(LodBind::Root(1)))
+        );
+        for item in [1, 2] {
+            assert_eq!(
+                models.draws[&item],
+                (DRAW_KEEP_CURRENT, Some(LodBind::Child(1)))
+            );
+        }
+        scene.lod_globals = (false, 2.0);
+        scene.update(&mut models, &f);
+        assert_eq!(models.draws[&1], (0, None));
 
         // The pod goes (destroyed or separated): its model with it.
         view.items.borrow_mut().pop();
@@ -2663,7 +2709,10 @@ mod tests {
             scene.object_model(player).expect("player model"),
         );
         assert_eq!(models.draws[&o], (DRAW_PICK_SWITCH, None));
-        assert_eq!(models.draws[&p], (DRAW_KEEP_CURRENT, Some(1)));
+        assert_eq!(
+            models.draws[&p],
+            (DRAW_KEEP_CURRENT, Some(LodBind::Root(1)))
+        );
         scene.lod_globals = (false, 2.0);
         scene.update(&mut models, &f);
         assert_eq!(models.draws[&o], (DRAW_PICK_SWITCH, None));

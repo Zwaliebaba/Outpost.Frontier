@@ -33,7 +33,7 @@
 //! DestroyCharacter` on, through [`PageCharacterSelectSingle::finish_delete`]
 //! with its login manager ([`PageLogin`]) as soon as the call that
 //! delivered the answer returns (D1103). A failed delete opens the error
-//! box (`NnErrorRunModal`'s head, whose loop is D1220's).
+//! box (`NnErrorRunModal`, whose loop is the client's modal frames).
 //!
 //! The load's loading screen is the page's own: its `Update` starts it
 //! ([`crate::loading_screen::start_from_interface`]) and the client takes
@@ -638,7 +638,7 @@ impl PageCharacterSelectSingle {
     /// 569-605`) for the record [`Self::delete_victim`] holds, in its order:
     /// `G_LoginMgr.DestroyCharacter`; on 1 no selection, the bar's range
     /// one lower, the details emptied and the lists refilled; on anything
-    /// but 2 the error box 0x73b (`NnErrorRunModal`, whose loop is D1220's),
+    /// but 2 the error box 0x73b (`NnErrorRunModal`, whose loop is the client's modal frames),
     /// the slide at -2, `ReloadFactions` and `RequestCharacterInfo`, whose 1
     /// refills the lists and whose other answers but 2 open the box 0x73c;
     /// then the result 5 and the lists refilled. Nothing without a victim.
@@ -666,7 +666,7 @@ impl PageCharacterSelectSingle {
             return;
         }
         if destroyed != 2 {
-            crate::neuronet::error::open(ui, 0x73b, None);
+            crate::neuronet::error::run_modal(ui, 0x73b);
             self.slide_t = -2.0;
             login.reload_factions();
             let relisted = login.request_character_info();
@@ -676,7 +676,7 @@ impl PageCharacterSelectSingle {
                 return;
             }
             if relisted != 2 {
-                crate::neuronet::error::open(ui, 0x73c, None);
+                crate::neuronet::error::run_modal(ui, 0x73c);
             }
         }
         self.result = 5;
