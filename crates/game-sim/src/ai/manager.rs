@@ -1199,6 +1199,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
                     p,
                     content_callback,
                     directive,
+                    &mut self.state.pathfind,
                 );
             }
             let target = world.inspect(ship).and_then(|v| v.target);

@@ -13,6 +13,7 @@
 use super::fire_control::FireEnv;
 use super::gun_convergence::{FormationState, LeaderNotification};
 use super::gun_groups::GunGroups;
+use super::pathfind::PathfindManager;
 use super::personality::Personality;
 use super::repair::RepairManager;
 use super::target_manager::{CombatEvent, TargetEnv, TargetList, TargetManager};
@@ -309,6 +310,7 @@ impl SystemManager {
         p: &Personality,
         content_callback: bool,
         directive: [i32; 3],
+        pathfind: &mut PathfindManager,
     ) {
         let leader = self
             .formation
@@ -322,8 +324,12 @@ impl SystemManager {
             directive,
             leader,
         };
-        self.targeting
-            .update_attack_target_override(&mut env, &mut self.targets, &mut self.events);
+        self.targeting.update_attack_target_override(
+            &mut env,
+            &mut self.targets,
+            &mut self.events,
+            pathfind,
+        );
     }
 
     /// `Targeting.GetScanResponse(Type)` (`IBehaviorManager::

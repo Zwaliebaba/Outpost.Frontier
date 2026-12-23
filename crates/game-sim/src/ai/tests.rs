@@ -532,6 +532,58 @@ fn a_flee_to_a_dock_gives_the_dock_directive_back() {
     assert_eq!(object(&m), Some(7));
 }
 
+/// A ship bound to an object (`StayInRange = <object>`) chooses among its
+/// enemies while it is with the object; once the object is gone it chooses
+/// none (PT179). On its way back to the object it is not asked.
+#[test]
+fn a_ship_whose_place_is_gone_chooses_no_target() {
+    use super::pathfind::UserZone;
+    let mut world = OneShip::new();
+    let view = |id: u32, x: f32| ObjectView {
+        id,
+        class: class::SHIP,
+        type_flags: 0x1_0000,
+        position: Vector::new(x, 0.0, 0.0),
+        center: Vector::new(x, 0.0, 0.0),
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    };
+    world.others = vec![view(8, 300.0), view(9, 10.0)];
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut choose = |world: &mut OneShip, zone: Option<UserZone>| {
+        world.ship.target = None;
+        let state = &mut m.state;
+        state.sys.targets.reset();
+        state.sys.targeting = super::target_manager::TargetManager::default();
+        state.pathfind.user_zone = zone;
+        let p = state.personality;
+        state
+            .sys
+            .update_attack_target_override(world, 7, &p, false, [0; 3], &mut state.pathfind);
+        world.ship.target
+    };
+    let zone = |key: u32, radius: f32, invert: i32| {
+        Some(UserZone {
+            mode: 2,
+            invert,
+            target_point: Vector::ZERO,
+            radius,
+            box_rotation: Matrix::IDENTITY,
+            box_center: Vector::ZERO,
+            box_half_extent: Vector::ZERO,
+            target_key: key,
+        })
+    };
+    let free = choose(&mut world, None);
+    assert!(free.is_some());
+    // With the object, 10 away of 100; 10 away of 5, going back; without
+    // the object, the zone turned round or not.
+    assert_eq!(choose(&mut world, zone(9, 100.0, 0)), free);
+    assert_eq!(choose(&mut world, zone(9, 5.0, 0)), free);
+    assert_eq!(choose(&mut world, zone(77, 100.0, 0)), None);
+    assert_eq!(choose(&mut world, zone(77, 100.0, 1)), None);
+}
+
 /// A behaviour that answers `value`, or what its peer `next` answers.
 struct Relay {
     base: super::behavior::BehaviorBase,
