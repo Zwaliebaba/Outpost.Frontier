@@ -10,6 +10,8 @@
 //! [`update_client_frame`] and [`enter_next_state`]. What the frame does
 //! outside the state machine goes through [`FrameHost`].
 
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
+
 use crate::client_state::{ClientStateId, ClientStates, EnvironmentKind, StateHost};
 
 /// The text id of the "connection lost" box (`NnErrorRunModal(0x737, ...)`).
@@ -220,8 +222,11 @@ fn after_oracle<C: FrameHost>(
         }
     }
 
-    states.before_interface_current(cx);
-    cx.update_interface(dt);
+    {
+        let _profile = tick_profile::scope(ClientTickSection::Ui);
+        states.before_interface_current(cx);
+        cx.update_interface(dt);
+    }
     // A prompt's modal loop raised by the update (a caption's click): the
     // rest of this frame waits for it.
     if cx.prompt_modal() {
@@ -254,9 +259,15 @@ fn prompt_loop_frame<C: FrameHost>(
     if let Some(id) = cx.take_pending_state() {
         states.set_pending(id);
     }
-    cx.update_interface(dt);
-    #[allow(clippy::cast_possible_truncation)]
-    let _ = states.update_current(cx, dt as f32);
+    {
+        let _profile = tick_profile::scope(ClientTickSection::Ui);
+        cx.update_interface(dt);
+    }
+    {
+        let _profile = tick_profile::scope(ClientTickSection::Game);
+        #[allow(clippy::cast_possible_truncation)]
+        let _ = states.update_current(cx, dt as f32);
+    }
     cx.finish_prompt();
     if cx.prompt_modal() {
         cx.end_client_frame();
@@ -293,12 +304,18 @@ fn finish_frame<C: FrameHost>(
     if let Some((id, auto_save)) = cx.take_queued_load() {
         states.queue_load_game_character(cx, &id, auto_save);
     }
-    states.after_interface_current(cx);
+    {
+        let _profile = tick_profile::scope(ClientTickSection::Ui);
+        states.after_interface_current(cx);
+    }
     // `(float)dt`: the C++ narrows the frame time for the server and the
     // states.
     #[allow(clippy::cast_possible_truncation)]
     let dt32 = dt as f32;
-    cx.tick_local_server(dt32, states.space_app());
+    {
+        let _profile = tick_profile::scope(ClientTickSection::Server);
+        cx.tick_local_server(dt32, states.space_app());
+    }
 
     let mut next = 0;
     let mut force_intro = false;
@@ -316,6 +333,7 @@ fn finish_frame<C: FrameHost>(
             if cx.quit_requested() {
                 force_intro = true;
             } else {
+                let _profile = tick_profile::scope(ClientTickSection::Game);
                 next = states.update_current(cx, dt32);
                 frame.undrawn = false;
             }
