@@ -40,6 +40,11 @@ pub const MAX_QUERIES: usize = 5;
 pub const MAX_TRIES: u32 = 5;
 /// A try lasts at least this long, in milliseconds, before the next one.
 pub const TRY_MS: u64 = 1000;
+/// A server that gave no answer is asked again this many milliseconds
+/// after it was asked last, as long as the list is pumped. The C++ did it
+/// for the servers on the LAN alone, by an enumeration without an end
+/// (`CDPClient::EnumerateHosts`); the time is the port's own (PT144).
+pub const ASK_AGAIN_MS: u64 = 5000;
 /// The list is redrawn at most once in this many milliseconds.
 pub const REFRESH_MS: u64 = 1000;
 /// The entries a book holds.
@@ -260,7 +265,8 @@ pub enum AddError {
 #[derive(Debug)]
 struct Flight<Q> {
     id: EntryId,
-    /// The entry's tries, this one included.
+    /// The entry's tries, this one included; more than [`MAX_TRIES`] for a
+    /// silent server that is asked again.
     tries: u32,
     started: u64,
     /// None when it could not start or has failed: the try's second runs
@@ -278,6 +284,9 @@ pub struct AddressBook<Q> {
     waiting: Vec<(EntryId, u32)>,
     /// `Field_0x170`.
     retry: Vec<(EntryId, u32)>,
+    /// The servers that gave no answer, each with the time it is asked
+    /// again ([`ASK_AGAIN_MS`]), the first one due in front.
+    silent: Vec<(EntryId, u64)>,
     flights: Vec<Flight<Q>>,
     /// `Field_0x238`: a row changed since the last refresh.
     changed: bool,
@@ -296,6 +305,7 @@ impl<Q> Default for AddressBook<Q> {
             next_id: 0,
             waiting: Vec::new(),
             retry: Vec::new(),
+            silent: Vec::new(),
             flights: Vec::new(),
             changed: false,
             refreshed: None,
@@ -383,6 +393,7 @@ impl<Q> AddressBook<Q> {
         let entry = self.entries.remove(at);
         self.waiting.retain(|w| w.0 != id);
         self.retry.retain(|w| w.0 != id);
+        self.silent.retain(|w| w.0 != id);
         self.flights.retain(|f| f.id != id);
         self.changed = true;
         self.unsaved |= entry.saved;
@@ -406,6 +417,7 @@ impl<Q> AddressBook<Q> {
     pub fn reset(&mut self) {
         self.flights.clear();
         self.retry.clear();
+        self.silent.clear();
         self.waiting = self.entries.iter().map(|e| (e.id, 0)).collect();
         for e in &mut self.entries {
             e.state = State::Unknown;
@@ -459,6 +471,10 @@ impl<Q> AddressBook<Q> {
     fn settle(&mut self, id: EntryId, state: State) {
         let mut renamed = false;
         if let Some(e) = self.entry_mut(id) {
+            // Still silent: the row stays as it is.
+            if e.state == state {
+                return;
+            }
             if let State::Online(a) = &state
                 && !a.status.name.is_empty()
                 && a.status.name != e.name
@@ -473,8 +489,9 @@ impl<Q> AddressBook<Q> {
     }
 
     /// The tries whose second is over without an answer: back for another,
-    /// or given up after [`MAX_TRIES`]. A query still under way keeps its
-    /// place (a slow handshake is not cut off).
+    /// or given up after [`MAX_TRIES`] until [`ASK_AGAIN_MS`] are over. A
+    /// query still under way keeps its place (a slow handshake is not cut
+    /// off).
     fn end_tries(&mut self, now: u64) {
         let mut given_up = Vec::new();
         let retry = &mut self.retry;
@@ -485,22 +502,32 @@ impl<Q> AddressBook<Q> {
             if flight.tries < MAX_TRIES {
                 retry.push((flight.id, flight.tries));
             } else {
-                given_up.push(flight.id);
+                given_up.push((flight.id, flight.started + ASK_AGAIN_MS));
             }
             false
         });
-        for id in given_up {
+        for (id, due) in given_up {
+            self.silent.push((id, due));
             self.settle(id, State::Unreachable);
         }
+        self.silent.sort_by_key(|s| s.1);
     }
 
     /// The queries due: the retries once every entry had its turn, then the
-    /// waiting entries, [`MAX_QUERIES`] at once.
+    /// waiting entries, [`MAX_QUERIES`] at once. With none of these left
+    /// the silent servers whose time has come, all but one place at most: a
+    /// server the player adds finds that one free.
     fn start_queries<S: StatusSource<Query = Q>>(&mut self, source: &mut S, now: u64) {
-        if self.waiting.is_empty() && self.flights.is_empty() {
+        // A silent server's query does not hold the retries up.
+        if self.waiting.is_empty() && self.flights.iter().all(|f| f.tries > MAX_TRIES) {
             self.waiting.append(&mut self.retry);
         }
         let free = MAX_QUERIES.saturating_sub(self.flights.len());
+        if self.waiting.is_empty() && self.retry.is_empty() {
+            let due = self.silent.iter().take_while(|s| s.1 <= now).count();
+            let again = self.silent.drain(..due.min(free.saturating_sub(1)));
+            self.waiting.extend(again.map(|(id, _)| (id, MAX_TRIES)));
+        }
         let due = self.waiting.len().min(free);
         for (id, tries) in self.waiting.drain(..due) {
             let Some(entry) = self.entries.iter().find(|e| e.id == id) else {

@@ -230,8 +230,8 @@ fn spaceobj_getters_over_he01() {
     assert_eq!(so::object_type(&cx, unknown), Err(PubError::BAD_ID));
 
     // Atmosphere: the planet's range less its radius; a station has none.
-    let planet_radius = cx.world.get(planet).unwrap().engine.radius;
-    let sun_radius = cx.world.get(sun).unwrap().engine.radius;
+    let [planet_radius, sun_radius] = [planet, sun].map(|h| cx.world.centered_radius(h).unwrap().0);
+    assert_eq!(planet_radius, 4000.0, "a dedicated server's planet");
     assert_eq!(
         so::atmosphere_range(&cx, planet_id),
         Ok((4200.0f64 - f64::from(planet_radius)) as f32)
