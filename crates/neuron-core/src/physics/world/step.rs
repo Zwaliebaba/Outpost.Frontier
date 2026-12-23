@@ -548,7 +548,14 @@ impl PhysicsWorld {
             reach: f64,
         }
         let mut candidates = Vec::new();
-        for index in self.bodies.indices() {
+        let mut bodies: Vec<_> = self
+            .bodies
+            .indices()
+            .into_iter()
+            .filter_map(|i| Some((self.bodies.get(i)?.made, i)))
+            .collect();
+        bodies.sort_unstable();
+        for (_, index) in bodies {
             let handle = BodyHandle(index);
             let Some(body) = self.collidable(handle) else {
                 continue;
@@ -600,8 +607,15 @@ impl PhysicsWorld {
                 }
             }
         }
+        // IVP's impacts are events of its time queue, the earliest first
+        // (`IVP_Event_Manager::simulate_time_events`); those of one moment
+        // stay in the order the bodies were made. A projectile leaves the
+        // simulation in its first (`event_pre_collision`) and has no other.
+        impacts.sort_by(|a, b| a.time.total_cmp(&b.time));
         for impact in impacts {
-            self.resolve(impact, clock);
+            if self.collidable(impact.a).is_some() && self.collidable(impact.b).is_some() {
+                self.resolve(impact, clock);
+            }
         }
         for index in self.cores.indices() {
             if let Some(slot) = self.cores.get_mut(index) {
