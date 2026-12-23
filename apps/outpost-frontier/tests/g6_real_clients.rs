@@ -217,7 +217,8 @@ fn sessions() -> [String; 2] {
     let shots = "command USER_FIRE_FORWARD\nwait 10\n".repeat(12);
     let (hello, secret) = (typed("hello"), typed("secret"));
     let ann = format!(
-        "players launch 200
+        "players launch 400
+wait 410
 meet space 1800
 players rest 90
 wait 100
@@ -229,11 +230,16 @@ wait 760
 meet flown 600
 players flown 60
 wait 70
+dump contacts
 clickat ShipsFilterButton
 wait 40
+dump ships
 clickat ContactListIcon0
 wait 40
 dump target
+select #8
+wait 40
+dump bob
 players goto 900
 command USER_MANEUVER_GOTO
 wait 910
@@ -256,12 +262,12 @@ key 13
 wait 60
 dump chat
 meet dock 600
-players dock 1800
-{DOCK}waitscreen client 3 1800
+players dock 2700
+{DOCK}waitscreen client 3 2700
 wait 60
 dump docked
 wait 200
-meet docked 2400
+meet docked 3600
 {LAUNCH}players again 400
 wait 410
 dump again
@@ -269,7 +275,8 @@ meet again 2400
 {LEAVE}"
     );
     let bob = format!(
-        "players launch 200
+        "players launch 400
+wait 410
 meet space 1800
 players rest 90
 wait 100
@@ -295,7 +302,7 @@ meet flown 600
 players flown 60
 wait 70
 players goto 900
-meet fight 1800
+meet fight 2400
 players fight 300
 wait 310
 dump fought
@@ -303,8 +310,8 @@ meet chat 900
 wait 200
 dump chat
 meet dock 900
-players dock 1800
-meet docked 2400
+players dock 2700
+meet docked 3600
 contactview docked
 dump docked
 wait 60
@@ -419,15 +426,18 @@ fn floats(line: &str, key: &str) -> Vec<f32> {
         .collect()
 }
 
-fn wall(line: &str) -> f64 {
-    let bits = field(line, "wall").and_then(|w| u64::from_str_radix(w, 16).ok());
+fn double(line: &str, key: &str) -> f64 {
+    let bits = field(line, key).and_then(|w| u64::from_str_radix(w, 16).ok());
     f64::from_bits(bits.unwrap_or(0))
 }
 
+fn wall(line: &str) -> f64 {
+    double(line, "wall")
+}
+
 /// What a client recorded, in short: its screens, the lines that failed,
-/// the ships it had contacts of and where the other player's name stands in
-/// its trees.
-fn report(client: &Client, other: &str) {
+/// the ships it had contacts of, its chat and the texts it showed.
+fn report(client: &Client) {
     println!("--- {}: screens and failed lines", client.name);
     for line in client.records("session.jsonl") {
         let rec = field(&line, "rec");
@@ -442,11 +452,41 @@ fn report(client: &Client, other: &str) {
             println!("  {line}");
         }
     }
-    println!("--- {}: {other} in the trees", client.name);
+    println!("--- {}: chat and the texts of its trees", client.name);
+    for line in client.records("iclient.jsonl") {
+        if field(&line, "m").is_some_and(|m| m.starts_with("IChatClient")) {
+            println!("  {line}");
+        }
+    }
+    let shown = [
+        "rest",
+        "contacts",
+        "ships",
+        "target",
+        "bob",
+        "beside",
+        "secret",
+        "chat",
+        "docked",
+        "alone",
+        "pause",
+        "disconnect",
+        "left",
+    ];
+    let mut texts = None;
     for line in client.records("tree.jsonl") {
-        let small = line.to_ascii_lowercase();
-        if line.contains(other) || small.contains("hello") || small.contains("secret") {
-            println!("  {}", line.chars().take(400).collect::<String>());
+        if let Some(label) = field(&line, "label") {
+            texts = shown.contains(&label).then(|| label.to_owned());
+            if let Some(label) = &texts {
+                println!("  [{label}]");
+            }
+        }
+        let text = field(&line, "text").filter(|t| !t.is_empty() && *t != "null");
+        if texts.is_some()
+            && field(&line, "vis") == Some("true")
+            && let Some(text) = text
+        {
+            println!("    {}: {text}", field(&line, "name").unwrap_or_default());
         }
     }
 }
@@ -458,6 +498,9 @@ struct Seen {
     pos: Vec<f32>,
     speed: f32,
     health: Vec<f32>,
+    launching: bool,
+    /// The samples so far, the newest one's time and place.
+    sample: Option<(u32, f64, Vec<f32>)>,
 }
 
 fn length(v: impl Iterator<Item = f32>) -> f32 {
@@ -475,10 +518,11 @@ fn compare_ships(watcher: &Client, flown: &Client) {
             .collect()
     };
     let (seen, own) = (ships(watcher), ships(flown));
-    // A launch gives the ship an id of its own; the player stays.
+    // A launch gives the ship an id of its own; the player stays. The own
+    // ship is the one that takes no samples.
     let Some(player) = own
         .iter()
-        .find(|l| field(l, "label") == Some("launch"))
+        .find(|l| field(l, "samples").is_none())
         .and_then(|l| field(l, "player"))
         .map(str::to_owned)
     else {
@@ -498,6 +542,11 @@ fn compare_ships(watcher: &Client, flown: &Client) {
                     .iter()
                     .flat_map(|k| floats(l, k))
                     .collect(),
+                launching: field(l, "launching") == Some("true"),
+                sample: field(l, "samples").map(|count| {
+                    let time = double(l, "time");
+                    (count.parse().unwrap_or(0), time, floats(l, "sample"))
+                }),
             })
             .collect()
     };
@@ -509,10 +558,26 @@ fn compare_ships(watcher: &Client, flown: &Client) {
         seen.len(),
         own.len(),
     );
-    let mut last = (String::new(), 0.0);
     let start = own.first().map_or(0.0, |o| o.wall);
+    let mut had = None;
     for s in &seen {
-        if last.0 == s.label && s.wall - last.1 < 1000.0 {
+        let Some((count, time, place)) = &s.sample else {
+            continue;
+        };
+        if had != Some(*count) {
+            had = Some(*count);
+            println!(
+                "  sample {count} at {:7.3} s: time {time:.4}, {place:?}; seen {:?}",
+                (s.wall - start) / 1000.0,
+                s.pos
+            );
+        }
+    }
+    let mut last = (String::new(), 0.0);
+    for s in &seen {
+        // The launch five times a second, the rest once.
+        let every = if s.label == "launch" { 200.0 } else { 1000.0 };
+        if last.0 == s.label && s.wall - last.1 < every {
             continue;
         }
         last = (s.label.clone(), s.wall);
@@ -522,7 +587,7 @@ fn compare_ships(watcher: &Client, flown: &Client) {
         let Some(o) = nearest else { continue };
         let apart = length(s.pos.iter().zip(&o.pos).map(|(a, b)| a - b));
         println!(
-            "  {} {:7.2} s ({:+5.0} ms): {apart:8.2} m apart; seen {:?} at {:.1} m/s, {:?}; own {:?} at {:.1} m/s, {:?}",
+            "  {} {:7.2} s ({:+5.0} ms): {apart:8.2} m apart; seen {:?} at {:.1} m/s, {:?}; own {:?} at {:.1} m/s, {:?}{}",
             s.label,
             (s.wall - start) / 1000.0,
             o.wall - s.wall,
@@ -532,6 +597,7 @@ fn compare_ships(watcher: &Client, flown: &Client) {
             o.pos,
             o.speed,
             o.health,
+            if o.launching { ", launching" } else { "" },
         );
     }
 }
@@ -563,8 +629,8 @@ fn two_real_clients_play_on_the_server() {
     server.quit();
     println!("--- the server\n{}", server.log.join("\n"));
 
-    report(&ann, "Bob");
-    report(&bob, "Ann");
+    report(&ann);
+    report(&bob);
     compare_ships(&ann, &bob);
     compare_ships(&bob, &ann);
 }

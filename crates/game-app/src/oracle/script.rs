@@ -536,6 +536,12 @@ pub struct PlayerShipView {
     /// `get_relative_health` and the shields' ratio, 0 to 1.
     pub hull: f32,
     pub shield: f32,
+    /// The ship is on a dock's launch path (`CShip::is_launching`).
+    pub launching: bool,
+    /// The samples another player's ship has had since it was made, the
+    /// newest one's place and its time on its owner's clock (`PhySys::
+    /// RCSet`); none for a ship that takes none, as the own one.
+    pub sample: Option<(u32, [f32; 3], f64)>,
 }
 
 /// What a `players` record shows of the client's objects (the port's, Gate
@@ -1027,7 +1033,13 @@ impl OracleScript {
                 .float_array("orient", &v.orient)
                 .float_array("vel", &v.vel)
                 .float("hull", v.hull)
-                .float("shield", v.shield);
+                .float("shield", v.shield)
+                .bool("launching", v.launching);
+            if let Some((count, place, time)) = v.sample {
+                j.uint("samples", count)
+                    .float_array("sample", &place)
+                    .double("time", time);
+            }
             self.ai.push(j.finish());
         }
     }
@@ -1840,6 +1852,7 @@ mod tests {
                     player: 2,
                     arch: 5,
                     hull: 1.0,
+                    sample: Some((3, [1.0, 0.0, 0.0], 1.0)),
                     ..PlayerShipView::default()
                 }],
             });
@@ -1857,7 +1870,7 @@ mod tests {
             "{}",
             s.ai()[1]
         );
-        assert!(s.ai()[1].ends_with(r#""hull":"3f800000","shield":"00000000"}"#));
+        assert!(s.ai()[1].ends_with(r#""shield":"00000000","launching":false,"samples":3,"sample":["3f800000","00000000","00000000"],"time":"3ff0000000000000"}"#));
         assert!(!s.watching_players());
     }
 

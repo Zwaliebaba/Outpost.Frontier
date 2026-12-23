@@ -162,6 +162,11 @@ pub fn players_view(world: &World, objects: &ClientObjects, wall_ms: f64) -> Pla
             vel: v(world.velocity(h)),
             hull: gauges.hull,
             shield: gauges.shield,
+            launching: world.is_launching(h),
+            sample: world.rc_simulation(h).map(|sim| {
+                let time = sim.position_drv.timestamps[0];
+                (sim.sample_count(), v(sim.latest_update()), time)
+            }),
         });
     }
     PlayersView {
