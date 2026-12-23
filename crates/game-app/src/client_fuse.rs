@@ -719,28 +719,14 @@ fn trigger(
     }
 }
 
-/// `StartCameraParticlesAction::Trigger`'s work:
-/// `CliCreateEffectWorldOneShotOn` with the camera-particles factory at the
-/// object's frame, no sound or companion. With the `[EFFECTS]` and
-/// `PARTICLES` options and a named visual effect, the flash starts
-/// ([`crate::camera_particles`]).
+/// `StartCameraParticlesAction::Trigger`'s work: the camera-particles
+/// factory at the object's frame, with no companion
+/// ([`crate::camera_particles::world_one_shot`]).
 fn start_camera_particles(effect: u32, h: ObjHandle, cx: &mut FuseCx<'_>) {
-    if effect == 0 || !cx.options.effects || !cx.options.particles {
-        return;
-    }
-    let Some(arch) = cx.db.find(effect) else {
-        return;
-    };
-    let visual = arch
-        .vis_effect
-        .as_deref()
-        .and_then(|n| cx.db.vis_effect(n))
-        .is_some_and(|v| !v.nickname.is_empty());
-    if !visual {
-        return;
-    }
     let at = cx.world.get(h).map_or(Vector::ZERO, |o| o.engine.position);
-    cx.flashes.start(at, cx.camera);
+    crate::camera_particles::world_one_shot(
+        effect, at, cx.db, cx.options, cx.flashes, cx.camera, cx.fx,
+    );
 }
 
 /// An action's `UnTrigger` for one sub-object. The `start_*` actions

@@ -558,7 +558,7 @@ pub fn particle_arch(db: &EffectArchDb, arch: &EffectArch) -> ParticleArch {
 
 /// The factory's slot 0 condition: the `PARTICLES` option and a visual
 /// effect with a name.
-fn wants_particle(db: &EffectArchDb, arch: &EffectArch, options: SpawnOptions) -> bool {
+pub(crate) fn wants_particle(db: &EffectArchDb, arch: &EffectArch, options: SpawnOptions) -> bool {
     options.particles
         && arch
             .vis_effect
