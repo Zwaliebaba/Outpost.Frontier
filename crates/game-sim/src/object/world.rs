@@ -1116,6 +1116,30 @@ impl World {
         h
     }
 
+    /// `GetRoot(Object)`: the object at the top of the instance tree `h`
+    /// hangs in. An item with a body of its own stands for the ship that
+    /// carries it, and so does a damage cap, the model that covers the place
+    /// a part came off (`CArchGroup::AttachDamageObjs`); any other object is
+    /// its own root.
+    #[must_use]
+    pub fn root_object(&self, h: ObjHandle) -> ObjHandle {
+        let Some(o) = self.objects.get(h) else {
+            return h;
+        };
+        if let super::KindData::EquipmentObject {
+            owner: Some(owner), ..
+        } = o.data
+        {
+            return owner;
+        }
+        let mut top = o.engine.instance;
+        while let Some(parent) = self.scene.instance_parent(top) {
+            top = Some(parent);
+        }
+        top.and_then(|i| self.instances.get(&i).copied())
+            .unwrap_or(h)
+    }
+
     /// Marks an object dead; it stays readable until the end of the tick
     /// (decision record 0001, point 5). The physics body gives no contacts
     /// from then on; the ray and sphere queries find it until it is freed,
@@ -1465,6 +1489,17 @@ impl World {
         }
         self.always_update.retain(|x| *x != h);
         self.behavior_managers.remove(&h);
+        // `~CArchGroup`: the pieces a server's separations split off, which
+        // nobody took over (D1083).
+        let pieces: Vec<ObjHandle> = obj
+            .equipped
+            .iter()
+            .flat_map(|eq| &eq.arch_groups)
+            .filter_map(|g| g.destroyed_obj)
+            .collect();
+        for piece in pieces {
+            self.remove_now(piece);
+        }
     }
 
     // ---- assets -----------------------------------------------------------------------------

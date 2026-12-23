@@ -461,6 +461,23 @@ fn messages_travel_both_ways_and_batch() {
         [Sample::Ping(10), Sample::Ping(11), Sample::Ping(12)]
     );
 
+    // The answers to messages that wait together share a batch: it goes
+    // once none is left.
+    rt.block_on(peer.send_raw(&encoded));
+    assert!(matches!(
+        next_event(&rt, &mut host),
+        TransportEvent::Message { .. }
+    ));
+    host.send(id, Sample::Ping(13)).unwrap();
+    assert!(matches!(host.poll(), Some(TransportEvent::Message { .. })));
+    host.send(id, Sample::Ping(14)).unwrap();
+    assert_eq!(host.link_stats(id).unwrap().queued_messages, 2);
+    assert!(host.poll().is_none());
+    assert_eq!(
+        rt.block_on(peer.messages()),
+        [Sample::Ping(13), Sample::Ping(14)]
+    );
+
     // 0x400 message bytes close a batch; a larger message goes alone,
     // compressed when that is smaller.
     let half = Sample::Blob(vec![1; 0x200 - 8]);
