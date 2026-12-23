@@ -139,15 +139,10 @@ pub fn docking_target_caption(
 
 /// `FindPlayerNonMissionEquipbaseline(arch)->Count`: the first entry of
 /// the player's equipment list with the archetype that is not a mission
-/// item, `None` without one. The list the server sends
-/// (`SendServerSetEquipment`) carries no mission flag, so every entry
-/// counts.
+/// item, `None` without one.
 #[must_use]
 pub fn non_mission_count(equipment: &[EquipRecord], arch: u32) -> Option<i32> {
-    equipment
-        .iter()
-        .find(|e| e.arch_id == arch)
-        .map(|e| e.count)
+    crate::receiver::player_equipment::first_non_mission(equipment, arch).map(|e| e.count)
 }
 
 #[cfg(test)]

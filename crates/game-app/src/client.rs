@@ -3577,8 +3577,7 @@ impl RequestParts<'_> {
 
     /// The scan notice's Drop Cargo: the scanned good's archetype
     /// (`Good2Arch`, nothing for 0), the player's first non-mission item of
-    /// it (`FindPlayerNonMissionEquipbaseline`; the client's list holds no
-    /// mission items) when it is not mounted, with the player's ship:
+    /// it (`FindPlayerNonMissionEquipbaseline`) when it is not mounted, with the player's ship:
     /// `IServer::JettisonCargo` of the whole item.
     fn drop_scanned_cargo(&mut self) {
         let (Some(link), Some(session)) = (self.link.as_mut(), self.session.as_deref_mut()) else {
@@ -3593,7 +3592,9 @@ impl RequestParts<'_> {
             return;
         }
         let player = &link.receiver.player;
-        let Some(item) = player.equipment.iter().find(|e| e.arch_id == arch) else {
+        let Some(item) =
+            crate::receiver::player_equipment::first_non_mission(&player.equipment, arch)
+        else {
             return;
         };
         if item.equipped != 0 || link.receiver.objects.find(player.character_id, 1).is_none() {

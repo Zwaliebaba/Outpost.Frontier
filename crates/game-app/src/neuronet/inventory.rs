@@ -231,7 +231,8 @@ pub struct ShipPurchase {
 impl Eq for ShipPurchase {}
 
 /// A window's row as the server's record: the hardpoint's name with its
-/// terminator, empty in the cargo bay.
+/// terminator, empty in the cargo bay. The request's records carry no
+/// mission flag (`RpcEquipHandleFromList` leaves `Field_0x0f` 0).
 #[must_use]
 pub fn loadout_record(row: &LoadoutRow) -> game_sim::protocol::records::EquipRecord {
     game_sim::protocol::records::EquipRecord {
@@ -442,8 +443,7 @@ pub struct InventoryInput {
     /// (`Archetype::Ship +0x140`, `+0x144`), `None` without one.
     pub packed_limits: Option<(i32, i32)>,
     /// Of each archetype the player's list carries, the count of its
-    /// `find_matching_cargo(arch, 0, 1.0f)` item (the list's records carry
-    /// no mission flag: none is a mission item).
+    /// `find_matching_cargo(arch, 0, 1.0f)` item, never a mission's.
     pub carried: std::collections::BTreeMap<u32, i32>,
     /// The player's list (`GetPlayerEquipDescListbaseline`), in its order,
     /// with what the rows read of each item.
@@ -477,7 +477,7 @@ pub struct LoadoutRow {
     pub count: i32,
     pub health: f32,
     pub equipped: bool,
-    /// `bMission`; the client's records carry none.
+    /// `bMission`: a mission gave the item.
     pub mission: bool,
     /// `NnListHasLauncherFor(list, arch)`: a launcher of the list fires it.
     pub has_launcher: bool,
@@ -492,8 +492,8 @@ pub struct LoadoutRow {
 /// items whose good has an attachment model (`Attach` loads it; the
 /// model's load is taken to succeed, D1143).
 /// `EquipDescList::find_matching_cargo(arch, 0, 1.0f)` over a window's
-/// list: a combinable good's first item; otherwise the unmounted item
-/// whose health is closest to 1 (the first of equal ones; the difference
+/// list, a mission's items left out: a combinable good's first item;
+/// otherwise the unmounted item whose health is closest to 1 (the first of equal ones; the difference
 /// is compared unrounded with the best so far, which starts at 2 and is
 /// stored as a float).
 fn find_matching_cargo(rows: &[LoadoutRow], arch: u32) -> Option<&LoadoutRow> {
@@ -503,12 +503,14 @@ fn find_matching_cargo(rows: &[LoadoutRow], arch: u32) -> Option<&LoadoutRow> {
         .and_then(|r| r.view.arch_good.as_ref())
         .is_some_and(|g| g.combinable);
     if combinable {
-        return rows.iter().find(|r| r.view.arch_id == arch && r.count >= 0);
+        return rows
+            .iter()
+            .find(|r| r.view.arch_id == arch && !r.mission && r.count >= 0);
     }
     let mut best = None;
     let mut best_diff = 2.0f32;
     for r in rows {
-        if r.view.arch_id != arch || r.equipped {
+        if r.view.arch_id != arch || r.mission || r.equipped {
             continue;
         }
         let diff = 1.0 - f64::from(r.health);
@@ -4634,8 +4636,10 @@ impl NnInventory {
             let quantity_shown = self.quantity_controls[0]
                 .and_then(|q| ui.node(q))
                 .is_some_and(|n| n.flags & VISIBLE != 0);
+            let mission = self.selected_loadout_item(ui).is_some_and(|item| item.mission);
             let show = self.mode == 4
                 && self.selected_index != -1
+                && !mission
                 && !self.no_trade_route
                 && !quantity_shown;
             hide(ui, self.trade_route_button, !show);

@@ -1052,7 +1052,7 @@ pub fn apply_panel_commands(
                 }
             }
             // The nanobots and shield batteries: the first entry of the
-            // archetype in the client's list used (`IObjAffect::use_item`)
+            // archetype in the client's list that no mission gave used (`IObjAffect::use_item`)
             // unless the hull or every shield is whole, with its UI sound.
             status::ShipCommand::UseRepair | status::ShipCommand::UseBattery => {
                 let repair = command == status::ShipCommand::UseRepair;
@@ -1061,7 +1061,8 @@ pub fn apply_panel_commands(
                 } else {
                     status::SHIELD_BATTERY_ARCH
                 });
-                let item = equipment.iter().find(|e| e.arch_id == arch);
+                let item =
+                    crate::receiver::player_equipment::first_non_mission(equipment, arch);
                 let request = match (item, ship) {
                     (Some(item), Some(ship)) => use_item(world, ship, item, repair),
                     _ => None,

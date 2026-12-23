@@ -2134,8 +2134,8 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerSetAddItem` (slot 26): the item rpclocal
     /// builds (`DeliverSetAddItem`: the id's low word, the cargo bay for no
-    /// hardpoint) added to the player's list (`AddPlayerEquipbaseline`),
-    /// folded by the goods' `arch_is_combinable`.
+    /// hardpoint, a mission's item marked) added to the player's list
+    /// (`AddPlayerEquipbaseline`), folded by the goods' `arch_is_combinable`.
     fn set_add_item(&mut self, world: Option<&World>, client_id: u32, info: &SetAddItem) {
         let item = EquipRecord {
             count: info.count,
@@ -2143,7 +2143,7 @@ impl ClientReceiver {
             arch_id: info.arch_id,
             id: (info.id & 0xffff) as u16,
             equipped: info.equipped,
-            field_0f: 0,
+            field_0f: u8::from(info.mission != 0),
             hardpoint: info.hardpoint.clone(),
         };
         let add_result = info.field_0c as i32;
@@ -4069,6 +4069,8 @@ mod tests {
             (r.player.equipment[0].id, r.player.equipment[0].count),
             (3, 1)
         );
+        // The mission's mark stays with it.
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert_eq!(r.player.equip_generation, 2);
         assert_eq!(r.player.credits, 900);
         // Only the rise plays the UI sound (`PlayOrRewindUiSoundSlot(0x26)`).
