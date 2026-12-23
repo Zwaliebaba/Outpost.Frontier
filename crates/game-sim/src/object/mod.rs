@@ -54,7 +54,7 @@ use crate::equip::EquipManager;
 pub use arena::{Arena, ObjHandle};
 pub use damage::{ArchGroup, DamageCause, DamageEntry, DamageList};
 pub use inspect::{Command, CommandResult, Inspect};
-pub use world::{World, WorldEvent};
+pub use world::{DoorNotice, World, WorldEvent};
 
 /// The class masks (`CObject::Class`, `include/common_cobject.h:165`). An
 /// "is-a" test is `(class & mask) == mask`.

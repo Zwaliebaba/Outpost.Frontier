@@ -1081,6 +1081,49 @@ pub fn draw_clouds(
     app.effects.cloud_fans = (fans, Some(fog));
 }
 
+/// The tractor beams' lines for the frame's draw
+/// ([`crate::tractor_beam::beam`]), with their draws from the shared
+/// `rand`, which the reference makes in the effects' walk after the rest of
+/// the scene. A beam whose reach (its tractor's `max_length`) is out of the
+/// camera's view is not drawn; its type exists off screen, so it goes on.
+pub fn draw_tractor_beams(app: &mut SpaceApp, world: &World, rand: &mut neuron_core::rng::CrtRand) {
+    app.effects.tractor_beams.clear();
+    let data = app.weapon_data.clone();
+    let Some(camera) = app.cameras.active_camera_mut() else {
+        return;
+    };
+    let camera = &mut camera.camera;
+    let view = camera.view_transform();
+    let eye = camera.world_pos.to_words();
+    for (h, id) in app.equip_fx.beams() {
+        let Some(tractor) = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| eq.equipment.by_id(id))
+        else {
+            continue;
+        };
+        let game_sim::equip::EquipKind::Tractor(state) = &tractor.kind else {
+            continue;
+        };
+        let Some(source) = world.tractor_source_pos(h, id) else {
+            continue;
+        };
+        let centre = neuron_core::math::transform_xform(&view, source).to_words();
+        if camera.classify_sphere(centre, state.max_length) < 3 {
+            continue;
+        }
+        let color = match data.cli.equipment(tractor.arch_id) {
+            Some(crate::cli_arch::EqCompanion::Tractor { color, .. }) => *color,
+            _ => continue,
+        };
+        let color = crate::tractor_beam::beam_color(color);
+        app.effects
+            .tractor_beams
+            .extend(crate::tractor_beam::beam(world, h, id, color, eye, rand));
+    }
+}
+
 /// Each `puff_shape` of the clouds as the shared shape database finds it
 /// (`+0x28`, a name not found keeping its slot).
 fn puff_shapes(
@@ -2298,6 +2341,8 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The jump gates' glow rings (D1425).
+    pub gate_rings: crate::doors::GateRings,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
@@ -2508,6 +2553,7 @@ impl SpaceApp {
             audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            gate_rings: crate::doors::GateRings::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
@@ -3080,13 +3126,18 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
+        let (requests, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             local,
             dt,
         );
+        let mut reports = requests.messages;
+        link.receiver
+            .player
+            .nn_voice_requests
+            .extend(requests.voices);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -3868,23 +3919,21 @@ pub fn delivered<T>(
     }
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+    hear_doors(app, link, world, weapons);
 }
 
-/// What the local server's pump did to the objects the client shares with
-/// it, heard before the server's frame: a shield the pump's damage took
-/// down plays its collapse sound, whose random pitch the reference draws
-/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
-/// ahead of the server's shots (dr1 f307). Nothing without an active
-/// camera, as [`delivered`].
-pub fn server_pumped<T>(
+/// The doors that moved since the last call, heard by the client's ships
+/// and solars ([`crate::doors::hear`], PT108): after the delivery, after the
+/// local server's pump and its frame, and after the client's own updates.
+/// Nothing without an active camera, as [`delivered`].
+pub fn hear_doors<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
-    world: &World,
+    world: &mut World,
     weapons: WeaponsFrame<'_>,
-) where
-    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
-{
-    if app.cameras.active().is_none() {
+) {
+    let notices = world.take_door_notices();
+    if notices.is_empty() || app.cameras.active().is_none() {
         return;
     }
     let data = app.weapon_data.clone();
@@ -3901,7 +3950,47 @@ pub fn server_pumped<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
-    app.equip_fx.hear_shields(None, &mut cx);
+    crate::doors::hear(
+        &notices,
+        &mut app.gate_rings,
+        &link.receiver.jumps.descs,
+        &mut cx,
+    );
+}
+
+/// What the local server's pump did to the objects the client shares with
+/// it, heard before the server's frame: a shield the pump's damage took
+/// down plays its collapse sound, whose random pitch the reference draws
+/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
+/// ahead of the server's shots (dr1 f307). Nothing without an active
+/// camera, as [`delivered`].
+pub fn server_pumped<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active().is_none() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut cx = crate::equip_fx::EquipFxCx {
+        world: &*world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        options: weapons.options,
+        fx: &mut *weapons.fx,
+        dt: 0.0,
+        player_id: link.receiver.player.character_id,
+        voices: &mut link.receiver.player.nn_voice_requests,
+        audio: app.audio_option,
+    };
+    app.equip_fx.hear_damage(None, &mut cx);
+    hear_doors(app, link, world, weapons);
 }
 
 /// The objects the server's reap handed over (O64) since the last frame:
@@ -3961,7 +4050,7 @@ fn delivered_destruction<T>(
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
                 d.receive_damage(*key, list, cx, &mut |h, cx| {
-                    equip_fx.hear_shields(
+                    equip_fx.hear_damage(
                         Some(h),
                         &mut crate::equip_fx::EquipFxCx {
                             world: &*cx.world,
@@ -4716,7 +4805,19 @@ pub fn sweep_weapons<T, S>(
         if !session.world_ref().config().single_player {
             app.weapons.update_sparks(&mut cx);
         }
+        // `FClientSolarGameobj::update`: a gate's rings after its items.
+        app.gate_rings.update(&mut cx);
     }
+    // The doors the client's own update of its objects moved.
+    hear_doors(
+        app,
+        link,
+        session.world(),
+        WeaponsFrame {
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        },
+    );
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;
