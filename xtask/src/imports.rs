@@ -16,6 +16,10 @@
 //! - from `gdi32` and `user32`, only the GDI text functions fail;
 //! - `imm32` (IME input) is allowed and printed.
 //!
+//! `OutpostFrontier` must also be a window program (the header's subsystem),
+//! as the original is: a console program gets a console window beside the
+//! game, which can take the keyboard and the mouse from it.
+//!
 //! Library names compare without case and without the `.dll` suffix. The
 //! reader is a small PE parser over the file's bytes (PE32 and PE32+), with
 //! no unsafe code and no dependency.
@@ -173,6 +177,26 @@ pub fn read_imports(bytes: &[u8]) -> Result<Vec<Library>, String> {
     Ok(libraries)
 }
 
+/// The game's executable, by its name without `.exe`, and the subsystem it
+/// must have.
+const WINDOW_PROGRAM: &str = "outpostfrontier";
+/// `IMAGE_SUBSYSTEM_WINDOWS_GUI`.
+const SUBSYSTEM_WINDOWS: u16 = 2;
+
+/// The finding of the PE image `bytes` of the file `path` when it is the
+/// game's executable and no window program.
+///
+/// # Errors
+/// When `bytes` is not a PE image this reader can follow.
+pub fn subsystem_finding(path: &Path, bytes: &[u8]) -> Result<Option<String>, String> {
+    let subsystem = Image::parse(bytes)?.subsystem;
+    let game = path
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case(WINDOW_PROGRAM));
+    Ok((game && subsystem != SUBSYSTEM_WINDOWS)
+        .then(|| format!("subsystem {subsystem}: the game must be a window program (2)")))
+}
+
 struct Section {
     virtual_address: u32,
     virtual_size: u32,
@@ -184,6 +208,7 @@ struct Image<'a> {
     bytes: &'a [u8],
     pe32_plus: bool,
     image_base: u64,
+    subsystem: u16,
     directories: Vec<(u32, u32)>,
     sections: Vec<Section>,
 }
@@ -267,6 +292,8 @@ impl<'a> Image<'a> {
             bytes,
             pe32_plus,
             image_base,
+            // At the same place in both formats.
+            subsystem: u16_at(bytes, optional + 68)?,
             directories,
             sections,
         })
@@ -394,11 +421,11 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut problems = 0;
     for arg in args {
         let path = Path::new(arg);
-        let libraries = match std::fs::read(path)
+        let read = std::fs::read(path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| read_imports(&bytes))
-        {
-            Ok(libraries) => libraries,
+            .and_then(|bytes| Ok((read_imports(&bytes)?, subsystem_finding(path, &bytes)?)));
+        let (libraries, subsystem) = match read {
+            Ok(read) => read,
             Err(error) => {
                 eprintln!("check-imports: {}: {error}", path.display());
                 problems += 1;
@@ -420,7 +447,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 );
             }
         }
-        for finding in findings(&libraries) {
+        for finding in findings(&libraries).into_iter().chain(subsystem) {
             eprintln!("check-imports: {}: {finding}", path.display());
             problems += 1;
         }
@@ -673,6 +700,21 @@ mod tests {
                 "imports USER32.dll!DrawTextW: GDI text is replaced by DirectWrite",
             ]
         );
+    }
+
+    #[test]
+    fn the_game_must_be_a_window_program() {
+        for pe32_plus in [true, false] {
+            let mut image = sample(pe32_plus, false).build();
+            // The builder's PE signature is at 0x80.
+            let subsystem = 0x80 + 24 + 68;
+            let of = |path: &str, image: &[u8]| subsystem_finding(Path::new(path), image).unwrap();
+            image[subsystem] = 3;
+            assert!(of("release/OutpostFrontier.exe", &image).is_some());
+            assert!(of("release/OutpostServer.exe", &image).is_none());
+            image[subsystem] = 2;
+            assert!(of("release/OutpostFrontier.exe", &image).is_none());
+        }
     }
 
     #[test]

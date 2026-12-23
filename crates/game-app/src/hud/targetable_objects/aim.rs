@@ -59,8 +59,8 @@ pub struct CameraRayHit {
 /// `CameraRayPickTo(camera, to, ignore, skip_cloaked)`: the first of at
 /// most eight hits from the camera to `to` in the active system that is not
 /// `ignore`, not a shield part and, with `skip_cloaked`, not on a ship
-/// cloaked to at least 1. The world keys bodies by their root object, so a
-/// hit's object is its root.
+/// cloaked to at least 1. The answer is the root of the object hit
+/// ([`World::root_object`]) with the part it hit.
 #[must_use]
 pub fn camera_ray_pick_to(
     world: &World,
@@ -76,17 +76,19 @@ pub fn camera_ray_pick_to(
     };
     for hit in physics.find_ray_collisions(from, to, RAY_HITS) {
         let h = ObjHandle::from_key(hit.user_key);
-        if Some(h) == ignore {
+        let root = world.root_object(h);
+        if Some(h) == ignore || Some(root) == ignore {
             continue;
         }
         let Some(o) = world.get(h) else { continue };
         if o.is_shield_part(hit.part_id) {
             continue;
         }
-        if skip_cloaked
-            && o.is(game_sim::object::class::SHIP)
-            && o.as_equipped().is_some_and(|q| q.cloak_percent >= 1.0)
-        {
+        let cloaked = |o: &game_sim::object::Object| {
+            o.is(game_sim::object::class::SHIP)
+                && o.as_equipped().is_some_and(|q| q.cloak_percent >= 1.0)
+        };
+        if skip_cloaked && world.get(root).is_some_and(cloaked) {
             continue;
         }
         let dx = e(hit.point.x) - e(from.x);
@@ -94,7 +96,7 @@ pub fn camera_ray_pick_to(
         let dz = e(hit.point.z) - e(from.z);
         let instance = o.part_to_inst(hit.part_id).or(o.engine.instance);
         return CameraRayHit {
-            object: Some(h),
+            object: Some(root),
             instance,
             point: hit.point,
             distance: r((dz * dz + dy * dy + dx * dx).sqrt()),
