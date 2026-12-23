@@ -1050,7 +1050,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let skipped = std::mem::take(&mut cx.core.skip_frame_draw);
             if skipped || !frame_state.drawn() {
                 frame::enter_next_state(&mut frame_state, &mut states, &mut cx);
-                drop(profile_frame);
+                profile_frame.stop();
                 note_particle_rand(&mut cx, &mut particle_draws);
                 let counters = cx.interface.device().backend.counters();
                 let presented = cx.core.loading_screen.presented;
@@ -1264,11 +1264,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             // `UpdateSpaceState`'s end: the objects done go after the draw.
             states.after_draw_current(&mut cx);
-            drop(game_profile);
+            game_profile.stop();
             // The rest of `TickClientFrame`: the state the frame asked for,
             // entered after the last frame of the one before it.
             frame::enter_next_state(&mut frame_state, &mut states, &mut cx);
-            drop(profile_frame);
+            profile_frame.stop();
             note_particle_rand(&mut cx, &mut particle_draws);
             // The audio device's failed calls, the first of each (the console
             // is the only place they show).

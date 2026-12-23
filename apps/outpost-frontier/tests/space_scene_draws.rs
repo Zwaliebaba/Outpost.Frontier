@@ -361,9 +361,9 @@ fn a_new_game_draws_the_station_and_ships() {
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
         states.after_draw_current(&mut cx);
-        drop(game_profile);
+        game_profile.stop();
         enter_next_state(&mut frame, &mut states, &mut cx);
-        drop(profile_frame);
+        profile_frame.stop();
         if cx.core.frame.is_multiple_of(100)
             && let Some(profile) = tick_profile::current()
         {

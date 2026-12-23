@@ -586,7 +586,7 @@ impl<B: Backend + 'static> Engine<B> {
             }
         }
         self.settle_fx_meshes();
-        drop(world_fx);
+        world_fx.stop();
         // The client's sound tick (`TickClientSoundMixer`, which the game
         // states run in their update; a state that ran it says so) and the
         // reverb the scripts set.
@@ -1531,7 +1531,7 @@ impl<B: Backend + 'static> Engine<B> {
         // `Win3DOnPresentFrame`: the cache follows the `LIKE_PETAL` option.
         self.win3d
             .on_present_frame(self.options.get(super::options::LIKE_PETAL));
-        drop(present);
+        present.stop();
         drop(side);
         apply_extents(&self.scene, &self.links);
         self.frames += 1;

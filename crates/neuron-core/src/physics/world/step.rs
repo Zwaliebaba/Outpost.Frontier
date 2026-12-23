@@ -138,7 +138,7 @@ impl PhysicsWorld {
         let _simulate = tick_profile::physics(PhysicsTickSection::Simulate);
         let units = tick_profile::physics(PhysicsTickSection::SimUnits);
         let paused = self.run_units(&mut psi, host, random);
-        drop(units);
+        units.stop();
         if paused {
             self.psi = Some(psi);
             return true;
@@ -386,7 +386,7 @@ impl PhysicsWorld {
                 );
             }
         }
-        drop(committing);
+        committing.stop();
         let _contacts = tick_profile::physics(PhysicsTickSection::Contacts);
         self.contacts(clock);
     }

@@ -453,31 +453,58 @@ pub fn current() -> Option<&'static TickProfile<InstantClock>> {
     ENABLED.then(|| CURRENT.with(|profile| *profile))
 }
 
+/// A guard of the thread's profile: a frame, a section or the physics
+/// block, which ends when it drops. Without the feature it holds nothing
+/// and has nothing to drop, as the C++'s scopes are empty classes then.
+#[must_use = "it ends when it drops"]
+#[derive(Debug)]
+pub struct Guard<T> {
+    #[cfg(feature = "tick-profile")]
+    _held: Option<T>,
+    #[cfg(not(feature = "tick-profile"))]
+    _held: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Guard<T> {
+    #[cfg(feature = "tick-profile")]
+    fn new(make: impl FnOnce(&'static TickProfile<InstantClock>) -> Option<T>) -> Self {
+        Self {
+            _held: current().and_then(make),
+        }
+    }
+
+    #[cfg(not(feature = "tick-profile"))]
+    fn new(_: impl FnOnce(&'static TickProfile<InstantClock>) -> Option<T>) -> Self {
+        Self {
+            _held: std::marker::PhantomData,
+        }
+    }
+
+    /// Ends it before the end of its block.
+    pub fn stop(self) {}
+}
+
 /// A frame of the thread's profile (`FClientTickProfileFrame`).
-#[must_use]
-pub fn frame() -> Option<TickFrame<'static, InstantClock>> {
-    current().map(TickProfile::frame)
+pub fn frame() -> Guard<TickFrame<'static, InstantClock>> {
+    Guard::new(|profile| Some(profile.frame()))
 }
 
 /// Times `section` in the thread's frame until the guard drops
 /// (`FClientTickScope`).
-#[must_use]
-pub fn scope(section: ClientTickSection) -> Option<TickScope<'static, InstantClock>> {
-    current().map(|profile| profile.scope(section))
+pub fn scope(section: ClientTickSection) -> Guard<TickScope<'static, InstantClock>> {
+    Guard::new(|profile| Some(profile.scope(section)))
 }
 
 /// The client physics block of the thread's frame
 /// (`FClientPhysicsProfileScope`).
-#[must_use]
-pub fn physics_block() -> Option<PhysicsBlock<'static, InstantClock>> {
-    current().map(TickProfile::physics_block)
+pub fn physics_block() -> Guard<PhysicsBlock<'static, InstantClock>> {
+    Guard::new(|profile| Some(profile.physics_block()))
 }
 
 /// Times a physics section in the thread's client physics block
 /// (`FPhysicsTickScope`).
-#[must_use]
-pub fn physics(section: PhysicsTickSection) -> Option<TickScope<'static, InstantClock>> {
-    current().and_then(|profile| profile.physics(section))
+pub fn physics(section: PhysicsTickSection) -> Guard<TickScope<'static, InstantClock>> {
+    Guard::new(|profile| profile.physics(section))
 }
 
 /// `BeginClientProfileRender`.
@@ -571,17 +598,42 @@ mod tests {
         assert_eq!(profile.interval_ms(), if ENABLED { 33.0 } else { 0.0 });
     }
 
+    /// The game's default build has no profile, so no clock to read, and
+    /// its guards are nothing.
     #[test]
     fn the_threads_profile_is_there_only_with_the_feature() {
         assert_eq!(current().is_some(), ENABLED);
-        {
-            let _frame = frame();
-            let _ui = scope(ClientTickSection::Ui);
-            assert_eq!(current().is_some_and(TickProfile::is_active), ENABLED);
-            assert!(physics(PhysicsTickSection::Simulate).is_none());
-            let _block = physics_block();
-            assert_eq!(physics(PhysicsTickSection::Simulate).is_some(), ENABLED);
-        }
+        assert_eq!(size_of_val(&frame()) > 0, ENABLED);
+        assert_eq!(size_of_val(&physics_block()) > 0, ENABLED);
+        assert_eq!(size_of_val(&scope(ClientTickSection::Ui)) > 0, ENABLED);
+        assert_eq!(
+            std::mem::needs_drop::<Guard<TickFrame<'static, InstantClock>>>(),
+            ENABLED
+        );
+    }
+
+    #[test]
+    fn the_threads_guards_time_its_frame() {
+        let ticks = |section| current().map(|profile| profile.ticks(section));
+        let whole = frame();
+        assert_eq!(current().is_some_and(TickProfile::is_active), ENABLED);
+        let spend = || std::thread::sleep(std::time::Duration::from_millis(1));
+        let outside = physics(PhysicsTickSection::Simulate);
+        spend();
+        outside.stop();
+        assert_eq!(
+            ticks(ClientTickSection::PhysicsSimulate),
+            ENABLED.then_some(0),
+            "no block"
+        );
+        let block = physics_block();
+        let inside = physics(PhysicsTickSection::Simulate);
+        spend();
+        inside.stop();
+        block.stop();
+        let simulate = ticks(ClientTickSection::PhysicsSimulate);
+        assert_eq!(simulate.is_some_and(|t| t > 0), ENABLED);
+        whole.stop();
         assert!(!current().is_some_and(TickProfile::is_active));
     }
 }

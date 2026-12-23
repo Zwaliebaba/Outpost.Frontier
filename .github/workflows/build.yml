@@ -105,6 +105,7 @@ jobs:
       - name: Test the tick profile
         # P6.5: the feature is off everywhere else; the client's sections over a run into space.
         run: |
+          cargo clippy --locked -p neuron-core -p neuron-client -p game-app -p outpost-frontier --features outpost-frontier/tick-profile --all-targets --target host-tuple -- -D warnings
           cargo test --locked -p neuron-core --features tick-profile --target host-tuple --lib tick_profile
           cargo test --locked -p game-app -p outpost-frontier --features outpost-frontier/tick-profile --target host-tuple --lib tick_log
           cargo test --locked -p outpost-frontier --features tick-profile --target host-tuple --test space_scene_draws -- --nocapture

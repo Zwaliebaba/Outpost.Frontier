@@ -3380,10 +3380,8 @@ where
             &mut hits,
             &mut reports,
         );
-        let hits_profile = (
-            tick_profile::scope(ClientTickSection::Physics),
-            tick_profile::scope(ClientTickSection::HitDispatch),
-        );
+        let physics_profile = tick_profile::scope(ClientTickSection::Physics);
+        let hits_profile = tick_profile::scope(ClientTickSection::HitDispatch);
         // What else the frame's physics left for the server, and its
         // `affect` notes, in this frame.
         session.serve_world_requests();
@@ -3406,7 +3404,8 @@ where
         for m in reports {
             link.send(m);
         }
-        drop(hits_profile);
+        hits_profile.stop();
+        physics_profile.stop();
         let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         speak_ship_reports(&mut link.receiver, world);
         update_jumps(app, link, world, &mut weapons, dt);
