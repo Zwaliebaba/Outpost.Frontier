@@ -25,8 +25,12 @@ for line in open(sys.argv[3], encoding="utf-8"):
     for f in range(last + 1):
         if len(p[f]) == len(c[f]):
             for x, y in zip(c[f], p[f]): meet[x][y] += 1
+back = defaultdict(Counter)
+for x, n in meet.items():
+    for y, k in n.items(): back[y][x] += k
 def odd(x, y):
-    n = meet[x]; return n[y] < 0.10 * n.most_common(1)[0][1]
+    n, m = meet[x], back[y]
+    return n[y] < 0.2 * n.most_common(1)[0][1] and m[x] < 0.2 * m.most_common(1)[0][1]
 short = lambda s: s.replace("game-app/src/", "app/").replace("game-sim/src/", "sim/").replace("game-logic/src/", "logic/").replace("`anonymous namespace'::", "")
 print("==== ORDER")
 for name, (p, c, last) in runs.items():
@@ -39,6 +43,3 @@ for name, (p, c, last) in runs.items():
         for i, (x, y) in enumerate(zip(c[first], p[first])):
             if odd(x, y) and k < 9:
                 k += 1; print(f"      {i}: C++ {short(x)} | port {short(y)}")
-print("==== SITES (C++ site: port sites)")
-for x, n in sorted(meet.items()):
-    if len(n) > 1: print(short(x), "::", "; ".join(f"{short(y)} {k}" for y, k in n.most_common(4)))
