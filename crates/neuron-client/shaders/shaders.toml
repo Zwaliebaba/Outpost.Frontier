@@ -61,3 +61,29 @@ file = "pass_test.hlsl"
 entry = "ps_volume"
 profile = "ps_6_1"
 output = "pass_test_volume_ps.cso"
+
+# The volumetric nebula (P6.4): the ray march into the low-resolution
+# target and the composite over the scene.
+[[shader]]
+file = "nebula_volume.hlsl"
+entry = "vs_main"
+profile = "vs_6_1"
+output = "nebula_volume_vs.cso"
+
+[[shader]]
+file = "nebula_volume.hlsl"
+entry = "ps_raymarch"
+profile = "ps_6_1"
+output = "nebula_volume_ps.cso"
+
+[[shader]]
+file = "nebula_composite.hlsl"
+entry = "vs_main"
+profile = "vs_6_1"
+output = "nebula_composite_vs.cso"
+
+[[shader]]
+file = "nebula_composite.hlsl"
+entry = "ps_composite"
+profile = "ps_6_1"
+output = "nebula_composite_ps.cso"

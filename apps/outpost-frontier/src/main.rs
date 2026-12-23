@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A window program, as the original's `WinMain` is: a console of its own would
+// open beside the game and could take the keyboard and the mouse from it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
 use game_logic::startup::LocalStartupInfo;
@@ -20,7 +23,12 @@ fn start(request: &LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientE
     match start_local_server(&info, clock) {
         Ok((session, client)) => Some((Box::new(session), client)),
         Err(e) => {
-            eprintln!("the in-process server did not start: {e}");
+            let text = format!("the in-process server did not start: {e}");
+            eprintln!("{text}");
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::ERROR,
+                &format!("*** ERROR: {text}\n"),
+            );
             None
         }
     }
