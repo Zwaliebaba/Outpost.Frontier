@@ -1247,11 +1247,14 @@ impl Widget for NnRepair {
         ui.base_update(id);
         self.rebuild_if_changed(ui);
     }
-    /// `NN_Repair::Draw` (`nn_repair.cpp:730`; `HudIsMousePickBlocked` is
-    /// false in a base): the buttons, the layers and the columns, then
+    /// `NN_Repair::Draw` (`nn_repair.cpp:730`): nothing while the HUD blocks
+    /// the mouse (the pause menu, a location on its way); the buttons, the layers and the columns, then
     /// `WinControl::Draw` (:770): the background mesh `Create` set (:157),
     /// then the children.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if crate::hud::contact_list::mouse_pick_blocked(ui) {
+            return;
+        }
         self.draw_state(ui, id);
         base::draw(ui, id, &self.control, host);
     }

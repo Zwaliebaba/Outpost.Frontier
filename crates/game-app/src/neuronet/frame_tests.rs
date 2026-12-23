@@ -165,6 +165,9 @@ fn the_bars_panels_draw_their_frame_under_their_children() {
 #[test]
 fn the_base_windows_draw_their_frame_under_their_children() {
     let (mut ui, _) = ui();
+    // In a base, with the cursor.
+    ui.services = Box::new(Docked(false));
+    ui.cursor_drawn = true;
     let id = repair::open(&mut ui).expect("the repair window");
     let path = ui.win_control(id).expect("a control").mesh_path.clone();
     assert_frame(&mut ui, id, &path, true);
@@ -860,6 +863,55 @@ fn the_inventory_shows_its_empty_mounts_and_its_hold() {
     assert_eq!(ui.property(id, asked), 1);
 }
 
+/// A string of a fixed number of lines, laid out only by a draw.
+struct Lines(usize, Vec<u16>);
+
+impl neuron_client::ui::controls::text_control::ControlText for Lines {
+    fn set_scale(&mut self, _: &mut Ui, _: f32, _: f32) {}
+    fn set_text(&mut self, _: &mut Ui, text: Option<&[u16]>) {
+        self.1 = text.unwrap_or_default().to_vec();
+    }
+    fn text(&self) -> Option<&[u16]> {
+        Some(&self.1)
+    }
+    fn set_number_text(&mut self, _: &mut Ui, _: &[u8]) {}
+    fn font(&self) -> Option<neuron_client::text::font::FontId> {
+        None
+    }
+    fn set_font(&mut self, _: &mut Ui, _: Option<neuron_client::text::font::FontId>) {}
+    fn find_font(&self, _: &Ui, _: &[u8]) -> Option<neuron_client::text::font::FontId> {
+        None
+    }
+    fn has_child_slots(&self) -> bool {
+        false
+    }
+    fn child_count(&mut self, _: &mut Ui, _: &mut dyn DrawHost) -> usize {
+        self.0
+    }
+    fn extent(&mut self, _: &mut Ui, _: Option<&mut dyn DrawHost>) -> (i32, i32) {
+        (0, 0)
+    }
+    fn draw_children(
+        &mut self,
+        _: &mut Ui,
+        _: &mut dyn DrawHost,
+        _: neuron_client::text::font::string::DrawOrigin,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    fn clear_contents(&mut self, _: &mut Ui) {}
+    fn set_draw_color(&mut self, _: &mut Ui, _: u32) {}
+    fn set_multi_line(&mut self, _: bool) {}
+    fn set_max_lines(&mut self, _: i32) {}
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 /// The news window of `count` items.
 fn news_window(ui: &mut Ui, count: i32) -> NodeId {
     use game_sim::protocol::base_props::NewsBroadcastProperties;
@@ -873,6 +925,27 @@ fn news_window(ui: &mut Ui, count: i32) -> NodeId {
         ticker_goods: Vec::new(),
     };
     news::open(ui, input).expect("the news")
+}
+
+/// A headline of two lines keeps its row's place from the window's first
+/// draw on, one of a single line stands 0.016 lower (PT199).
+#[test]
+fn a_headline_stands_by_its_lines_at_the_first_draw() {
+    use neuron_client::ui::controls::text_control::TextControlWidget;
+    let (mut ui, _) = ui();
+    let id = news_window(&mut ui, 2);
+    let headlines = ui.widget::<news::NnNews>(id).unwrap().headlines;
+    for (row, lines) in [(0, 2), (1, 1)] {
+        let text = ui
+            .widget_mut::<TextControlWidget>(headlines[row].unwrap())
+            .unwrap();
+        text.text.text = Box::new(Lines(lines, Vec::new()));
+    }
+    ui.draw_node(id, &mut MeshHost::default());
+    let places = ui.widget::<news::NnNews>(id).unwrap().headline_positions;
+    let y = |row: usize| ui.win_control(headlines[row].unwrap()).unwrap().offset.y;
+    assert_eq!(y(0), places[0].y);
+    assert_eq!(y(1), (f64::from(places[1].y) - 0.016) as f32);
 }
 
 /// The clicked headline's box lights as it is clicked, by the window's
@@ -896,4 +969,30 @@ fn a_clicked_headline_lights() {
         w.wire.activate(ui, clicked);
     });
     assert_eq!(lit(&ui), [false, true, false]);
+}
+
+/// A client in a base, with or without the server's tick held.
+struct Docked(bool);
+impl neuron_client::ui::services::UiServices for Docked {
+    fn docked(&mut self) -> bool {
+        true
+    }
+    fn server_tick_paused(&mut self) -> bool {
+        self.0
+    }
+}
+
+/// The repair window draws nothing while the HUD blocks the mouse, as
+/// under the pause menu (PT199).
+#[test]
+fn the_repair_window_hides_while_the_mouse_is_blocked() {
+    let (mut ui, _) = ui();
+    ui.cursor_drawn = true;
+    let id = repair::open(&mut ui).expect("the repair window");
+    for (paused, drawn) in [(true, false), (false, true)] {
+        ui.services = Box::new(Docked(paused));
+        let mut host = MeshHost::default();
+        ui.draw_node(id, &mut host);
+        assert_eq!(!host.meshes.is_empty(), drawn, "paused: {paused}");
+    }
 }
