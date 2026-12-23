@@ -1,7 +1,7 @@
 name: Real clients
 
 # Gate G6.2: two OutpostFrontier.exe on one OutpostServer.exe, driven by oracle scripts
-# (apps/outpost-frontier/tests/g6_real_clients.rs).
+# (apps/outpost-frontier/tests/g6_real_clients.rs and g6_real_clients_together.rs).
 on:
   # Every night on main, when it changed; a pull request runs it only when it changes the
   # session itself. By hand on any branch that has this file: "Run workflow" on the Actions
@@ -15,9 +15,6 @@ on:
       - "apps/outpost-frontier/tests/g6_real_clients_together.rs"
       - "apps/outpost-frontier/tests/support/real_clients.rs"
   workflow_dispatch:
-  # Until the pull request is open.
-  push:
-    branches: [claude/p6-stream-a-real-clients-2]
 
 permissions:
   contents: read
@@ -56,7 +53,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     runs-on: windows-2025-vs2026
-    timeout-minutes: 60
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v6
         with:
@@ -82,14 +79,15 @@ jobs:
         run: |
           try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
           catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
-      - name: Play the session
-        timeout-minutes: 30
+      - name: Play the sessions
+        # One after the other: each starts its own server and clients.
+        timeout-minutes: 40
         env:
           OUTPOST_G62: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
           OUTPOST_G62_OUT: ${{ runner.temp }}\g62
           # Each client prints where its frames' time went.
           OUTPOST_ORACLE_TIMING: "1"
-        run: cargo test --locked --release -p outpost-frontier --test g6_real_clients_together -- --nocapture
+        run: cargo test --locked --release -p outpost-frontier --no-fail-fast --test g6_real_clients --test g6_real_clients_together -- --nocapture
       - name: Upload the records and pictures
         # The clients' and the server's records, their scripts and the screenshots; the copied
         # INI files are left out.
