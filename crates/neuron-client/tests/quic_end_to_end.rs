@@ -417,3 +417,80 @@ fn a_kick_and_a_disconnect_deliver_what_was_sent_first() {
         }]
     );
 }
+
+/// What this program's connections wrote to its log.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// PT142: the player's log, open as the game opens it, has a line with the
+/// reason when a connection fails or ends, and none with the server's
+/// address, its certificate or the account. (The other tests of this
+/// program may write to it too; the same holds for them.)
+#[test]
+fn the_players_log_says_why_a_connection_ended_and_not_to_whom() {
+    use neuron_core::diag::channels::{ANY_LOG, LogChannels, Sink};
+    use neuron_core::diag::subscriber::ChannelSubscriber;
+    let log = Log::default();
+    let sink = log.clone();
+    let mut channels = LogChannels::new(Box::new(move |_: &[u8]| {
+        Some(Box::new(sink.clone()) as Sink)
+    }));
+    assert!(channels.new_log(b"FLSpew.txt", ANY_LOG, 7, false, false));
+    assert!(ChannelSubscriber::new(channels).install_global());
+
+    // A session with a kick at its end.
+    let mut host = host("");
+    let address = host.local_address();
+    let mut joined = client(address, "", ServerTrust::FirstUse);
+    let mut pump = Pump::new();
+    let id = connect(&mut host, &mut joined, &mut pump);
+    for cash in 0..20 {
+        host.send(id, ToClient::SetCash(cash)).unwrap();
+    }
+    host.flush();
+    pump.until(&mut host, &mut joined, |p| p.client_messages().len() == 20);
+    let certificate = joined.server_fingerprint().unwrap().to_string();
+    host.disconnect(id, DisconnectReason::Kicked).unwrap();
+    pump.until(&mut host, &mut joined, |p| {
+        matches!(
+            p.client_events.last(),
+            Some(TransportEvent::Disconnected { .. })
+        )
+    });
+
+    // A server that never answers.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let nobody = silent.local_addr().unwrap();
+    let mut config = ConnectConfig::new(vec![nobody], BUILD, ACCOUNT, "", ServerTrust::FirstUse);
+    config.timing.handshake_timeout = Duration::from_millis(300);
+    let mut waiting = Client::connect(config).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while waiting.poll().is_none() {
+        assert!(Instant::now() < deadline, "the attempt goes on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("the connection to the server ended: Kicked"),
+        "{text}"
+    );
+    assert!(text.contains("no connection to the server: "), "{text}");
+    let secrets = ["127.0.0.1", ACCOUNT, &certificate[..16]];
+    let ports = [address, nobody].map(|a| a.port().to_string());
+    for secret in secrets.into_iter().chain(ports.iter().map(String::as_str)) {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    assert!(text.lines().count() < 40, "{text}");
+}

@@ -4,8 +4,9 @@
 //! An event from [`super::dump`] carries its flags word and its whole line.
 //! Any other event is given the flags of its level in the general category
 //! and the line `"<file>(<line>) : <KIND>:General:<message>"`. A library's
-//! events below a warning are left out ([`super::is_for_the_log`]). Spans
-//! are accepted and ignored.
+//! events below a warning are left out ([`super::is_for_the_log`]), and the
+//! addresses in the others ([`super::without_addresses`]). Spans are
+//! accepted and ignored.
 
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -113,6 +114,9 @@ impl Subscriber for ChannelSubscriber {
         } else {
             let metadata = event.metadata();
             let severity = Severity::from_level(*metadata.level());
+            if !super::is_our_own(metadata) {
+                fields.message = super::without_addresses(&fields.message);
+            }
             let line = general_line(
                 metadata.file().unwrap_or("?"),
                 metadata.line().unwrap_or(0),
@@ -155,7 +159,7 @@ mod tests {
         }
     }
 
-    /// PT141: the network library's own notes stay out of the player's log,
+    /// PT142: the network library's own notes stay out of the player's log,
     /// its warnings and the workspace's events of any level come in.
     #[test]
     fn a_librarys_notes_stay_out_of_the_log() {
@@ -169,6 +173,8 @@ mod tests {
             tracing::trace!(target: "quinn_proto::connection", "got Data packet");
             tracing::info!(target: "quinn::endpoint", "a notice");
             tracing::warn!(target: "quinn::endpoint", "a warning");
+            let to = std::net::SocketAddr::from(([203, 0, 113, 7], 14041));
+            tracing::warn!(target: "quinn_udp", "destination: {to:?}, len");
             tracing::trace!(target: "neuron_client::net", "ours");
             dump(DumpFlags::TRACE_1, "a dump");
         });
@@ -177,7 +183,26 @@ mod tests {
             .lines()
             .map(|l| l.rsplit(':').next().unwrap())
             .collect();
-        assert_eq!(ends, ["a warning", "ours", "a dump"], "{text}");
+        assert_eq!(
+            ends,
+            ["a warning", " <address>, len", "ours", "a dump"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn addresses_are_left_out_of_a_line() {
+        use crate::diag::without_addresses as cut;
+        assert_eq!(cut("to 192.168.0.12:14041."), "to <address>.");
+        let two = "[2001:db8::1]:14041, from fe80::1";
+        assert_eq!(cut(two), "<address>, from <address>");
+        for same in [
+            "at 12:30:05 in a.b",
+            "quinn::endpoint 0.11.12: bad face",
+            "",
+        ] {
+            assert_eq!(cut(same), same);
+        }
     }
 
     #[test]
