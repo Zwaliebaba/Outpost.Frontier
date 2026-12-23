@@ -30,11 +30,11 @@
 //! run's judged dump (PT10's o1 in space), each difference then logged as
 //! its own item. A dump the C++ run lacks is skipped there.
 //!
-//! `the_draws_of_rand_are_counted` prints, for each port run, the first
-//! frame in which the two clients draw a different number of random numbers
-//! (`rand.jsonl`), with the callers: a missing effect or a missing decision
-//! shows there (D1421). Draws that only change places keep the number and
-//! are not seen (D852). It judges nothing.
+//! `the_draws_of_rand_are_counted` prints, for each port run, two first
+//! frames of the shared `rand()` (`rand.jsonl`, D1421), with the callers:
+//! the one in which the clients draw a different number, where a missing
+//! effect or decision shows, and the one in which a draw goes to another
+//! caller, where an order changed (D852). It judges nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -930,73 +930,152 @@ fn the_opening_shot_on_object_28_is_printed() {
     }
 }
 
-/// The callers of `rand()` in each frame of a `rand.jsonl`, in order: the
-/// port's place in the source, the C++'s function (its module and address
-/// without a name).
-fn draws_by_frame<'l>(lines: impl Iterator<Item = &'l str>) -> BTreeMap<u32, Vec<String>> {
-    let mut frames: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-    let text = |line: &str, name: &str| json_field(line, name).trim_matches('"').to_owned();
-    for line in lines.filter(|l| l.contains("\"rec\":\"rand\"")) {
-        let caller = match (text(line, "at"), text(line, "fn")) {
-            (at, _) if !at.is_empty() => at.replace("\\\\", "/"),
-            (_, name) if !name.is_empty() => name,
-            _ => format!(
-                "{}+{}",
-                text(line, "mod"),
-                field_int(line, "rva").unwrap_or_default()
-            ),
-        };
-        frames.entry(record_frame(line)).or_default().push(caller);
-    }
-    frames
+/// The callers of `rand()` as numbers, one list for all runs and both
+/// sides.
+#[derive(Default)]
+struct Callers {
+    numbers: BTreeMap<String, u32>,
+    names: Vec<String>,
 }
 
-/// The first frame up to the shorter run's last in which the two sides'
-/// counts differ, and how many do.
-fn first_other_count(
-    port: &BTreeMap<u32, Vec<String>>,
-    cpp: &BTreeMap<u32, Vec<String>>,
-) -> Option<(u32, usize)> {
-    let last = *port.keys().last()?.min(cpp.keys().last()?);
-    let count = |side: &BTreeMap<u32, Vec<String>>, f| side.get(&f).map_or(0, Vec::len);
-    let mut other = (0..=last).filter(|&f| count(port, f) != count(cpp, f));
+/// The callers of each frame's draws, in order.
+type Draws = BTreeMap<u32, Vec<u32>>;
+
+impl Callers {
+    /// A `rand.jsonl`'s draws. A caller is the port's place in the source,
+    /// or the C++'s module and address with its function's name.
+    fn read<'l>(&mut self, lines: impl Iterator<Item = &'l str>) -> Draws {
+        let mut frames = Draws::new();
+        let text = |line: &str, name: &str| json_field(line, name).trim_matches('"').to_owned();
+        for line in lines.filter(|l| l.contains("\"rec\":\"rand\"")) {
+            let at = text(line, "at").replace("\\\\", "/");
+            let caller = if at.is_empty() {
+                let rva = field_int(line, "rva").unwrap_or_default();
+                format!("{} [{}+{rva}]", text(line, "fn"), text(line, "mod"))
+            } else {
+                at
+            };
+            let next = self.names.len() as u32;
+            let number = *self.numbers.entry(caller.clone()).or_insert(next);
+            if number == next {
+                self.names.push(caller);
+            }
+            frames.entry(record_frame(line)).or_default().push(number);
+        }
+        frames
+    }
+
+    /// `draws` with each caller's number of times, in the order they first
+    /// come.
+    fn tally(&self, draws: &[u32]) -> String {
+        let mut seen: Vec<(u32, usize)> = Vec::new();
+        for &d in draws {
+            match seen.iter_mut().find(|(n, _)| *n == d) {
+                Some((_, count)) => *count += 1,
+                None => seen.push((d, 1)),
+            }
+        }
+        let parts: Vec<String> = seen
+            .iter()
+            .map(|&(n, c)| format!("{c}x {}", self.names[n as usize]))
+            .collect();
+        parts.join("; ")
+    }
+}
+
+/// The frames up to the shorter run's last.
+fn shared_frames(port: &Draws, cpp: &Draws) -> std::ops::Range<u32> {
+    let end = |d: &Draws| d.keys().last().map_or(0, |f| f + 1);
+    0..end(port).min(end(cpp))
+}
+
+fn draws_in(side: &Draws, frame: u32) -> &[u32] {
+    side.get(&frame).map_or(&[], Vec::as_slice)
+}
+
+/// The first frame in which the two sides' counts differ, and how many do.
+fn first_other_count(port: &Draws, cpp: &Draws) -> Option<(u32, usize)> {
+    let mut other =
+        shared_frames(port, cpp).filter(|&f| draws_in(port, f).len() != draws_in(cpp, f).len());
     let first = other.next()?;
     Some((first, 1 + other.count()))
 }
 
-/// `names` with each one's number of times, in the order they first come.
-fn tally(names: &[String]) -> String {
-    let mut seen: Vec<(&str, usize)> = Vec::new();
-    for name in names {
-        match seen.iter_mut().find(|(n, _)| *n == name.as_str()) {
-            Some((_, count)) => *count += 1,
-            None => seen.push((name, 1)),
+/// How often each caller of the one side draws the same number as each of
+/// the other's, over the frames with equal counts.
+#[derive(Default)]
+struct Partners(BTreeMap<u32, BTreeMap<u32, u32>>);
+
+impl Partners {
+    fn meet(&mut self, port: &Draws, cpp: &Draws) {
+        for f in shared_frames(port, cpp) {
+            let (p, c) = (draws_in(port, f), draws_in(cpp, f));
+            if p.len() == c.len() {
+                for (&p, &c) in p.iter().zip(c) {
+                    *self.0.entry(p).or_default().entry(c).or_default() += 1;
+                    *self.0.entry(c).or_default().entry(p).or_default() += 1;
+                }
+            }
         }
     }
-    let parts: Vec<String> = seen.iter().map(|(n, c)| format!("{c}x {n}")).collect();
-    parts.join("; ")
+
+    /// Whether `caller` meets `other` less than a fifth as often as the one
+    /// it meets most.
+    fn seldom(&self, caller: u32, other: u32) -> bool {
+        let met = &self.0[&caller];
+        5 * met.get(&other).copied().unwrap_or(0) < met.values().copied().max().unwrap_or(0)
+    }
+
+    /// The first frame with equal counts in which a draw goes to another
+    /// caller, and the draw's place in it: both callers there usually meet
+    /// someone else. One place of the C++ may be several of the port and the
+    /// other way round, so a caller that usually meets the other is no
+    /// change; a swap between two such places is therefore missed.
+    fn first_other_caller(&self, port: &Draws, cpp: &Draws) -> Option<(u32, usize)> {
+        shared_frames(port, cpp).find_map(|f| {
+            let (p, c) = (draws_in(port, f), draws_in(cpp, f));
+            let other = |(&p, &c): (&u32, &u32)| self.seldom(p, c) && self.seldom(c, p);
+            let at = p.iter().zip(c).position(other)?;
+            (p.len() == c.len()).then_some((f, at))
+        })
+    }
 }
 
 #[test]
-fn a_frame_with_another_number_of_draws_is_found() {
-    let port = [
-        r#"{"frame":7,"rec":"rand","i":0,"v":41,"at":"crates\\game-sim\\src\\a.rs:3","linked":true}"#,
-        r#"{"frame":9,"rec":"rand","i":1,"v":5,"at":"crates\\game-sim\\src\\b.rs:4","linked":true}"#,
-        r#"{"frame":12,"rec":"rand","i":2,"v":5,"at":"crates\\game-sim\\src\\b.rs:4","linked":true}"#,
-    ];
-    let cpp = [
-        r#"{"frame":7,"rec":"rand","i":0,"v":41,"mod":"Common.dll","rva":8,"fn":"RandomVector","off":2}"#,
-        r#"{"frame":9,"rec":"rand","i":1,"v":5,"mod":"Content.dll","rva":77,"fn":"","off":0}"#,
-        r#"{"frame":9,"rec":"rand","i":2,"v":6,"mod":"Content.dll","rva":77,"fn":"","off":0}"#,
-        r#"{"frame":9,"rec":"rand","i":3,"v":7,"mod":"Common.dll","rva":8,"fn":"RandomVector","off":2}"#,
-    ];
-    let (port, cpp) = (
-        draws_by_frame(port.into_iter()),
-        draws_by_frame(cpp.into_iter()),
+fn a_frame_with_other_draws_is_found() {
+    let port = |frame: u32, line: u32| {
+        format!(
+            r#"{{"frame":{frame},"rec":"rand","i":0,"v":41,"at":"crates\\game-sim\\src\\a.rs:{line}","linked":true}}"#
+        )
+    };
+    let cpp = |frame: u32, rva: u32| {
+        format!(
+            r#"{{"frame":{frame},"rec":"rand","i":0,"v":41,"mod":"Common.dll","rva":{rva},"fn":"F","off":2}}"#
+        )
+    };
+    let mut callers = Callers::default();
+    let mut read = |side: &dyn Fn(u32, u32) -> String, draws: &[(u32, u32)]| {
+        let lines: Vec<String> = draws.iter().map(|&(f, at)| side(f, at)).collect();
+        callers.read(lines.iter().map(String::as_str))
+    };
+    // Lines 1, 2 and 3 are the addresses 10, 20 and 30.
+    let mut usual: Vec<(u32, u32)> = (0..10).flat_map(|f| [(f, 1), (f, 2), (f, 3)]).collect();
+    let mut cpp_draws: Vec<(u32, u32)> = usual.iter().map(|&(f, n)| (f, 10 * n)).collect();
+    // f10: the last two in the other order. f11: one more in the C++. f12:
+    // the port alone.
+    usual.extend([(10, 1), (10, 2), (10, 3), (11, 1), (12, 1)]);
+    cpp_draws.extend([(10, 10), (10, 30), (10, 20), (11, 10), (11, 30), (11, 30)]);
+    let port = read(&port, &usual);
+    let cpp = read(&cpp, &cpp_draws);
+    let mut partners = Partners::default();
+    partners.meet(&port, &cpp);
+    assert_eq!(first_other_count(&port, &cpp), Some((11, 1)), "to f11 only");
+    assert_eq!(partners.first_other_caller(&port, &cpp), Some((10, 1)));
+    assert_eq!(callers.tally(&port[&11]), "1x crates/game-sim/src/a.rs:1");
+    assert_eq!(
+        callers.tally(&cpp[&11]),
+        "1x F [Common.dll+10]; 2x F [Common.dll+30]"
     );
-    assert_eq!(first_other_count(&port, &cpp), Some((9, 1)), "to f9 only");
-    assert_eq!(tally(&port[&9]), "1x crates/game-sim/src/b.rs:4");
-    assert_eq!(tally(&cpp[&9]), "2x Content.dll+77; 1x RandomVector");
     assert_eq!(first_other_count(&port, &port), None);
 }
 
@@ -1010,24 +1089,39 @@ fn the_draws_of_rand_are_counted() {
         return;
     };
     println!("(reported, not judged)");
+    let mut callers = Callers::default();
+    let mut partners = Partners::default();
+    let mut read = Vec::new();
     for run in runs.iter().filter(|run| selected(&run.name)) {
-        let read = |name: &str| fs::read_to_string(root.join(name).join("rand.jsonl")).ok();
-        let (Some(port), Some(cpp)) = (read(&run.name), read(&run.cpp)) else {
+        let text = |name: &str| fs::read_to_string(root.join(name).join("rand.jsonl")).ok();
+        let (Some(port), Some(cpp)) = (text(&run.name), text(&run.cpp)) else {
             println!("{}: draws: no rand.jsonl on both sides", run.name);
             continue;
         };
-        let (port, cpp) = (draws_by_frame(port.lines()), draws_by_frame(cpp.lines()));
-        let Some((frame, others)) = first_other_count(&port, &cpp) else {
-            println!("{}: draws: the same number in every frame", run.name);
-            continue;
-        };
-        println!(
-            "{}: draws: f{frame} is the first of {others} frames with another number",
-            run.name
-        );
-        for (side, draws) in [("port", &port), ("C++ ", &cpp)] {
-            let names = draws.get(&frame).map_or(&[][..], Vec::as_slice);
-            println!("  {side} {}: {}", names.len(), tally(names));
+        let (port, cpp) = (callers.read(port.lines()), callers.read(cpp.lines()));
+        partners.meet(&port, &cpp);
+        read.push((run.name.as_str(), port, cpp));
+    }
+    for (name, port, cpp) in &read {
+        match first_other_count(port, cpp) {
+            None => println!("{name}: draws: the same number in every frame"),
+            Some((frame, others)) => {
+                println!(
+                    "{name}: draws: f{frame} is the first of {others} frames with another number"
+                );
+                for (side, draws) in [("port", port), ("C++ ", cpp)] {
+                    let draws = draws_in(draws, frame);
+                    println!("  {side} {}: {}", draws.len(), callers.tally(draws));
+                }
+            }
+        }
+        if let Some((frame, at)) = partners.first_other_caller(port, cpp) {
+            let caller = |side: &Draws| &callers.names[draws_in(side, frame)[at] as usize];
+            println!(
+                "{name}: draws: f{frame} is the first with another caller (draw {at}): port {}, C++ {}",
+                caller(port),
+                caller(cpp)
+            );
         }
     }
 }
