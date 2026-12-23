@@ -3269,6 +3269,12 @@ where
         for m in app.own_updates.update(&link.receiver.objects, world, dt) {
             link.send(m);
         }
+        // `StarSysLeave`'s `CliAsteroidDestroyAll`: the old system's small
+        // rocks go, their effects left where they were.
+        if link.receiver.player.pending_jump_system != 0 {
+            fields.release_rocks(world);
+            rock_effects(app, link, world, fields, &mut weapons);
+        }
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             star_sys_leave(app, &mut weapons);
             app.system = system;

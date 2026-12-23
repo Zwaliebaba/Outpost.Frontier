@@ -206,3 +206,71 @@ fn the_rocks_are_placed_and_recycled_from_the_shared_rand() {
     m.update(false, &frame([0.0, 0.0, 0.0], false), &mut world, &mut rand);
     assert!(m.slots.is_none());
 }
+
+/// PT130: a system left (`StarSysLeave`'s `CliAsteroidDestroyAll`) takes its
+/// fields' small rocks out of the world and gives its fields' engine meshes
+/// up to be destroyed; the new system's fields come without any.
+#[test]
+fn a_left_systems_rocks_and_meshes_go_with_it() {
+    use game_app::environment::entry::EntryFields;
+    use game_app::objects::ClientObjects;
+    use neuron_client::engine::field_mesh::FieldMeshId;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    let mut enter = |world: &mut World, fields: &mut EntryFields, system: &[u8]| {
+        game_app::star_system::enter_system(world, &mut objects, fields, create_id(system))
+            .expect("the system's file")
+    };
+    enter(&mut world, &mut fields, LI01);
+
+    // Every manager's rocks about the camera, and a mesh for each field and
+    // manager, as the first drawn frame makes them.
+    let mut rand = CrtRand::with_seed(1);
+    let mut meshes = Vec::new();
+    let mut rocks = Vec::new();
+    let mut mesh = || {
+        meshes.push(FieldMeshId(meshes.len()));
+        Some(meshes.last().copied())
+    };
+    for field in &mut fields.fields {
+        field.cube_mesh = mesh();
+        for m in &mut field.dynamic {
+            m.mesh = mesh();
+            m.zone = None;
+            m.update(true, &frame([0.0; 3], false), &mut world, &mut rand);
+            rocks.extend(m.slots.iter().flatten().flatten().map(|r| r.handle));
+        }
+    }
+    assert!(!rocks.is_empty() && meshes.len() > fields.fields.len());
+    assert!(rocks.iter().all(|&h| world.get(h).is_some()));
+
+    fields.release_rocks(&mut world);
+    world.reap();
+    assert!(
+        rocks.iter().all(|&h| world.get(h).is_none()),
+        "none is left"
+    );
+    let released: usize = fields
+        .fields
+        .iter()
+        .flat_map(|f| &f.dynamic)
+        .map(|m| m.released.len())
+        .sum();
+    assert_eq!(released, rocks.len(), "their effects' owners are told");
+    assert!(fields.dropped_meshes.is_empty(), "still the fields'");
+    enter(&mut world, &mut fields, b"he03");
+    assert_eq!(fields.dropped_meshes, meshes);
+    assert!(fields.fields.iter().all(|f| f.cube_mesh.is_none()));
+}
