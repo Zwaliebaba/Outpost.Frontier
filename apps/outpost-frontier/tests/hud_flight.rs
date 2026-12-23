@@ -1717,6 +1717,7 @@ const COMM_WINDOWS: &[&str] = &[
 /// The scanner run's judged windows: the scanner and the HUD's.
 const SCANNER_WINDOWS: &[&str] = &[
     "NN_Scanner",
+    "NN_Help",
     "",
     "HUD_Waypoint",
     "HUD_Status",
@@ -2540,6 +2541,8 @@ struct ProbeOut {
     beams: Vec<usize>,
     /// The jettison run's frames from the first with the cargo aboard.
     holds: Vec<Hold>,
+    /// What the marks' run saw ([`follow_a_mark`]).
+    marks: Marks,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2656,6 +2659,7 @@ fn fly_probe_with(
             bullets: BulletCount::default(),
             beams: Vec::new(),
             holds: Vec::new(),
+            marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
         };
@@ -2671,6 +2675,7 @@ fn fly_probe_with(
     let mut bullets = BulletCount::default();
     let mut beams = Vec::new();
     let mut holds = Vec::new();
+    let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -2988,6 +2993,9 @@ fn fly_probe_with(
         if name.starts_with(HELD_RUN) {
             hold_a_ship(&mut cx, name);
         }
+        if name == MARKS_RUN {
+            follow_a_mark(&mut cx, &mut marks);
+        }
         if name == JETTISON_RUN {
             drop_cargo(&mut cx, &mut holds);
         }
@@ -3250,6 +3258,7 @@ fn fly_probe_with(
         bullets,
         beams,
         holds,
+        marks,
         autosave,
         listener,
     }
@@ -4998,6 +5007,158 @@ fn fly_scene(
     );
     let _ = fs::remove_dir_all(&dir);
     Some(out)
+}
+
+/// The marks' run ([`follow_a_mark`]).
+const MARKS_RUN: &str = "m01-marks";
+
+/// [`ProbeOut::marks`].
+#[derive(Debug, Default)]
+struct Marks {
+    /// The frames from the first with the marked ship among the contacts.
+    frames: u32,
+    /// The marked ship's id.
+    id: u32,
+    /// The frames near the player whose contact record and target
+    /// look of it had the mark, and those where either had none.
+    near: (u32, u32),
+    /// The frames beyond 10 km that ended with it as the target, and those
+    /// that ended without.
+    far: (u32, u32),
+    /// The frames after its mark was taken until the target was gone.
+    unmarked: Option<u32>,
+}
+
+/// Holds the ship the mission marked ahead of the player's: 40 frames at
+/// 800 m, about 40 more as the target 12 km away, then without its mark until the
+/// target is gone.
+fn follow_a_mark<C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, Engine<RecordingBackend>, C>,
+    marks: &mut Marks,
+) {
+    use game_app::hud::targetable_objects::looks::LookReader;
+    use game_app::hud::targetable_objects::{HudTargetableObjects, SECTION};
+    use neuron_core::math::{Matrix, Vector};
+    let Some(ui) = cx.interface.ui_mut() else {
+        return;
+    };
+    let hud = ui
+        .find_by_name(SECTION)
+        .and_then(|w| ui.widget::<HudTargetableObjects>(w));
+    let Some((contacts, scene, view)) = hud.and_then(|h| {
+        let scene = h.scene.clone().filter(|s| s.player.is_some())?;
+        Some((h.contacts.contacts.clone(), scene, h.pick_view.clone()?))
+    }) else {
+        return;
+    };
+    let Some(link) = cx.core.link.as_mut() else {
+        return;
+    };
+    let objects = &mut link.receiver.objects;
+    let Some(ship) = objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle)
+    else {
+        return;
+    };
+    if marks.id == 0 {
+        let marked = |id: &&u32| objects.find(**id, 1).is_some();
+        let Some(&id) = objects.watch_list.iter().find(marked) else {
+            return;
+        };
+        marks.id = id;
+    }
+    let Some(other) = objects.find(marks.id, 1).and_then(|(_, o)| o.handle) else {
+        return;
+    };
+    let Some(world) = cx.core.session.as_deref_mut().map(|s| s.world()) else {
+        return;
+    };
+    let Some(me) = world.inspect(ship) else {
+        return;
+    };
+    let target = me.ship.and_then(|s| s.target);
+    // Counted from the scanner's first sweep that has it.
+    let frame = marks.frames;
+    let record = contacts.iter().find(|r| r.object_id == marks.id);
+    if frame > 0 || record.is_some() {
+        marks.frames += 1;
+    }
+    match frame {
+        0..40 if marks.frames > 0 => {
+            // The target reticle's reading of the same ship.
+            let look = LookReader {
+                world,
+                ship: Some(ship),
+                listener: &view.listener,
+                surface: scene.surface,
+                objects,
+            }
+            .look(other);
+            if record.is_some_and(|r| r.watch_listed) && look.is_some_and(|l| l.watch_listed) {
+                marks.near.0 += 1;
+            } else {
+                marks.near.1 += 1;
+            }
+        }
+        0 => {}
+        40 => {
+            let _ = game_app::player_target::set_target_with_guns(
+                world,
+                ship,
+                Some(other),
+                game_app::player_target::SUBOBJ_ID_NONE,
+            );
+        }
+        41..80 => {
+            if target == Some(other) {
+                marks.far.0 += 1;
+            } else {
+                marks.far.1 += 1;
+            }
+        }
+        80 => objects.set_watch_listed(marks.id, 0),
+        _ => {
+            if target.is_none() && marks.unmarked.is_none() {
+                marks.unmarked = Some(frame - 80);
+            }
+        }
+    }
+    let ahead = if frame < 40 { 800.0 } else { 12_000.0 };
+    let (p, m) = (me.position, me.orientation.m);
+    let at = Vector::new(
+        p.x - ahead * m[0][2],
+        p.y - ahead * m[1][2],
+        p.z - ahead * m[2][2],
+    );
+    world.beam_object(other, at, Matrix::IDENTITY);
+}
+
+/// PT116: the ship Mission 2 marks at its save by Ashcroft's convoy
+/// (`Act_MarkObj = Transport1, 1`) has the mark on the space HUD, and stays the player's target
+/// beyond 10 km; without the mark it is dropped there.
+#[test]
+fn a_marked_ship_stays_the_target_beyond_ten_kilometres() {
+    let start = MissionStart::Space {
+        system: "he03",
+        pos: [-32678, 0, 37083],
+        rotate: [0, 0, 0],
+    };
+    let run = fly_scene(
+        MARKS_RUN,
+        (7, 2),
+        &start,
+        &["key_save_scan_ashcroft"],
+        &|s| s.to_owned(),
+        "wait 400\n",
+        u32::MAX,
+    );
+    let Some(out) = run else { return };
+    let marks = out.marks;
+    assert!(marks.frames > 90, "{marks:?} in {:#?}", out.mission);
+    assert_eq!(marks.near, (40, 0), "{marks:?}");
+    assert_eq!(marks.far, (39, 0), "{marks:?}");
+    assert!(marks.unmarked.is_some_and(|f| f <= 2), "{marks:?}");
 }
 
 /// `Act_DockRequest` (Mission 12): near the lair in ep02 the mission asks

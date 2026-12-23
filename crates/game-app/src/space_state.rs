@@ -4809,6 +4809,9 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        if !session.world_ref().config().single_player {
+            app.weapons.update_sparks(&mut cx);
+        }
         // `FClientSolarGameobj::update`: a gate's rings after its items.
         app.gate_rings.update(&mut cx);
     }

@@ -82,7 +82,7 @@ use game_logic::content::mission::nags::NagKind;
 use game_logic::content::mission::obj_list::{self, DirectiveKind, Goto, Idle, ObjListDirective};
 use game_logic::content::mission::runtime;
 use game_logic::content::mission::trace::{Trace, TraceRecord};
-use game_logic::content::mission::trigger::Trigger;
+use game_logic::content::mission::trigger::{self, Trigger};
 use game_logic::content::mission::{MissionScript, engine, object_save, rand_enc, spawn};
 use game_logic::content::npc_ships;
 use game_logic::content::players::{PlayerShip, PlayerState};
@@ -1697,6 +1697,194 @@ fn an_enable_enc_resets_the_encounters_populator_on_outdir() {
     assert!(checked.get(), "the probe ran at tick 3");
 }
 
+/// Adds a `[Trigger]` section to the live mission, not active yet.
+fn add_trigger(cx: &mut Cx<'_>, id: ControllerId, section: &[u8]) {
+    let Some(Instance::Mission(mut script)) = cx.logic.content.instances.remove(&id) else {
+        panic!("the mission");
+    };
+    let mut reader = IniReader::new();
+    reader.open_memory(section);
+    assert!(reader.read_header());
+    let mut triggers = std::mem::take(&mut script.triggers);
+    let mut initially_active = std::mem::take(&mut script.initially_active);
+    trigger::load_section(
+        cx,
+        &mut reader,
+        &mut script,
+        &mut triggers,
+        &mut initially_active,
+    );
+    script.triggers = triggers;
+    script.initially_active = initially_active;
+    cx.logic
+        .content
+        .instances
+        .insert(id, Instance::Mission(script));
+}
+
+/// What the missions switch, at tick 3 of `Mission_01a` on `outdir/`:
+/// - `Act_DisableFriendlyFire`: the player's hits on a ship of the label do
+///   not fail the mission until that ship is gone; hits on another do;
+/// - `Act_DisableEnc`: an encounter whose time has come makes no wave; turned
+///   on again it makes one, all of whose ships are counted whatever an
+///   earlier wave left in the count, so the mission hears of it;
+/// - `Act_RpopTLAttacksEnabled`: the lane attacks' switch;
+/// - `Act_SetOrient`: a ship turned where it is.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn the_switches_of_the_missions_on_outdir() {
+    let root = outdir();
+    let Some(file) = read_session() else {
+        println!("notice: CppSource/Oracle/mission_session.txt does not parse");
+        return;
+    };
+    let session = file.mission.1;
+    let checked = Cell::new(false);
+    let mut probe = |cx: &mut Cx<'_>, id: ControllerId, tick: u32| {
+        if tick != 3 {
+            return;
+        }
+        checked.set(true);
+        let ship_of = |cx: &Cx<'_>, name: &[u8]| {
+            npc_ships::space_obj(cx, npc_of(cx, id, name).expect("the escort"))
+        };
+        let (e1, e2) = (
+            ship_of(cx, b"fp7base_escort1"),
+            ship_of(cx, b"fp7base_escort2"),
+        );
+
+        // `Act_SetOrient`: half a turn about x.
+        let (place, _) = api::space_obj::location(cx, e2).expect("the escort");
+        assert!(run(
+            cx,
+            id,
+            Action::SetOrient(action::SetOrient {
+                label: b"fp7base_escort2".to_vec(),
+                orientation: neuron_core::math::Quaternion::new(0.0, 1.0, 0.0, 0.0),
+            })
+        ));
+        let (after, turned) = api::space_obj::location(cx, e2).expect("the escort");
+        assert_eq!(after, place);
+        let want = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+        assert_eq!(turned.m, want);
+
+        // `Act_RpopTLAttacksEnabled`.
+        for enabled in [true, false] {
+            let action = Action::RpopTlAttacksEnabled(action::RpopTlAttacksEnabled { enabled });
+            assert!(run(cx, id, action));
+            let clamps = &cx.logic.content.state.clamps;
+            assert_eq!(clamps.encounter_enabled, u8::from(enabled));
+        }
+
+        // `Act_DisableEnc` and `Act_EnableEnc`.
+        let enc = |cx: &Cx<'_>| {
+            let s = script_of(cx, id).expect("the mission");
+            let all = &s.object.rand_encs;
+            let e = all.iter().find(|e| e.nickname == b"spa_enc1");
+            e.cloned().expect("spa_enc1")
+        };
+        let attackers = api::reputation::reputation_group(cx, b"fc_n_grp")
+            .expect("the attackers")
+            .cast_signed();
+        let due = |cx: &mut Cx<'_>| {
+            if let Some(s) = runtime::script_mut(cx, id)
+                && let Some(e) = s
+                    .object
+                    .rand_encs
+                    .iter_mut()
+                    .find(|e| e.nickname == b"spa_enc1")
+            {
+                e.npc_count = 5;
+                let p = e.params.as_mut().expect("SP_Attack parameters");
+                // The attackers of Mission 13's waves: the shipped record's
+                // faction has no ship of its classes.
+                p.attacker_rep = attackers;
+                for choice in p.formations.iter_mut().flat_map(|f| &mut f.ship_choices) {
+                    choice.ship_classes = vec![create_id(b"fighters")];
+                }
+                p.cumulative_time = 1.0;
+                p.populator.elapsed = 2.0;
+            }
+        };
+        let name = || b"spa_enc1".to_vec();
+        // Ours beside the mission's: it hears of the encounter's wave.
+        let watcher = create_id(b"test_wave_there");
+        add_trigger(
+            cx,
+            id,
+            b"[Trigger]\nnickname = test_wave_there\nCnd_EncLaunched = spa_enc1\n",
+        );
+        engine::activate_trigger(cx, id, watcher);
+        let ships = |cx: &Cx<'_>| script_of(cx, id).map_or(0, |s| s.object.npc_objects.len());
+        assert!(run(
+            cx,
+            id,
+            Action::EnableEnc(action::EnableEnc { encounter: name() })
+        ));
+        assert!(run(
+            cx,
+            id,
+            Action::DisableEnc(action::DisableEnc { encounter: name() })
+        ));
+        due(cx);
+        let beat = |cx: &mut Cx<'_>| {
+            let mut message = ControllerMessage::Heartbeat { elapsed: 0.0 };
+            let _ = cx.dispatch(id, &mut message);
+        };
+        let there = ships(cx);
+        beat(cx);
+        assert_eq!(ships(cx), there, "it is off");
+        assert!(firings(cx, id, watcher).is_empty());
+        run(
+            cx,
+            id,
+            Action::EnableEnc(action::EnableEnc { encounter: name() }),
+        );
+        due(cx);
+        beat(cx);
+        let wave = enc(cx);
+        let made = wave.params.as_ref().map_or(0, |p| p.ships_spawned);
+        assert!(made > 0);
+        assert_eq!(ships(cx), there + made as usize);
+        assert_eq!((wave.enabled, wave.npc_count), (false, 0));
+        assert_eq!(firings(cx, id, watcher).len(), 1, "the mission hears of it");
+
+        // `Act_DisableFriendlyFire`.
+        let player_ship = session_ship(cx, session);
+        let hit = |cx: &mut Cx<'_>, victim: u32| {
+            let _ = cx.dispatch(
+                id,
+                &mut ControllerMessage::DamageReputation {
+                    provoked: true,
+                    attacker: player_ship,
+                    victim,
+                    system: 0,
+                },
+            );
+            script_of(cx, id).map(|s| s.mission_state)
+        };
+        if let Some(p) = cx.logic.content.state.players.get_mut(&session) {
+            p.live_mission = id.0;
+        }
+        let state = script_of(cx, id).map(|s| s.mission_state);
+        assert_ne!(state, Some(engine::MISSION_STATE_FAIL));
+        assert!(run(
+            cx,
+            id,
+            Action::DisableFriendlyFire(action::DisableFriendlyFire {
+                labels: vec![b"fp7base_escort1".to_vec()],
+            })
+        ));
+        assert_eq!(hit(cx, e1), state, "a ship of the label");
+        assert_eq!(hit(cx, e2), Some(engine::MISSION_STATE_FAIL), "another");
+    };
+    if run_session(&root, &root.join("data"), &file, &mut probe).is_none() {
+        println!("notice: outdir/ is missing or the session could not start; it was not run");
+        return;
+    }
+    assert!(checked.get(), "the probe ran at tick 3");
+}
+
 /// The `+oracle` client's `destroy <label>` (PT10, decision O73,
 /// `OracleDestroyMissionLabel`): at tick 3 a trigger waiting on
 /// `Cnd_Destroyed = lbl_fp7_convoy, -1, ALL_IGNORE_LANDING` is added to the
@@ -1705,7 +1893,7 @@ fn an_enable_enc_resets_the_encounters_populator_on_outdir() {
 /// the last `ObjectDestroyed`.
 #[test]
 fn an_oracle_destroy_ends_every_object_of_the_label_on_outdir() {
-    use game_logic::content::mission::{oracle, trigger};
+    use game_logic::content::mission::oracle;
 
     let root = outdir();
     let Some(file) = read_session() else {
@@ -1720,30 +1908,12 @@ fn an_oracle_destroy_ends_every_object_of_the_label_on_outdir() {
         checked.set(true);
         let label = create_id(b"lbl_fp7_convoy");
         let watcher = create_id(b"oracle_convoy_gone");
-        let Some(Instance::Mission(mut script)) = cx.logic.content.instances.remove(&id) else {
-            panic!("the mission");
-        };
-        let mut reader = IniReader::new();
-        reader.open_memory(
+        add_trigger(
+            cx,
+            id,
             b"[Trigger]\nnickname = oracle_convoy_gone\n\
               Cnd_Destroyed = lbl_fp7_convoy, -1, ALL_IGNORE_LANDING\n",
         );
-        assert!(reader.read_header());
-        let mut triggers = std::mem::take(&mut script.triggers);
-        let mut initially_active = std::mem::take(&mut script.initially_active);
-        trigger::load_section(
-            cx,
-            &mut reader,
-            &mut script,
-            &mut triggers,
-            &mut initially_active,
-        );
-        script.triggers = triggers;
-        script.initially_active = initially_active;
-        cx.logic
-            .content
-            .instances
-            .insert(id, Instance::Mission(script));
         engine::activate_trigger(cx, id, watcher);
         assert!(firings(cx, id, watcher).is_empty());
 

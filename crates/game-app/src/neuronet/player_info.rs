@@ -1064,9 +1064,9 @@ pub fn find(ui: &Ui) -> Option<NodeId> {
 
 /// `NnPlayerInfoOnPlayerStats` for each block the server answered with
 /// (`SendCommonRequestPlayerStats`, IClient slot 94), in order: an open
-/// sheet takes it (`OnPlayerStats`). Without one the reference hands the
-/// reputations to the dealer (`NnDealer::ApplyPlayerStatsFeeling`), which
-/// is the inventory's (D1148); a block shorter than its counts is dropped.
+/// sheet takes it (`OnPlayerStats`), else an open dealer its reputations
+/// ([`super::inventory::apply_player_stats_feeling`]); a block shorter than
+/// its counts is dropped.
 /// The number of blocks a sheet took.
 pub fn deliver_player_stats(ui: &mut Ui, blocks: &[Vec<u8>]) -> usize {
     let mut taken = 0;
@@ -1077,6 +1077,8 @@ pub fn deliver_player_stats(ui: &mut Ui, blocks: &[Vec<u8>]) -> usize {
         if let Some(id) = find(ui) {
             on_player_stats(ui, id, &stats);
             taken += 1;
+        } else {
+            super::inventory::apply_player_stats_feeling(ui, &stats.reputations);
         }
     }
     taken
@@ -1125,6 +1127,45 @@ mod tests {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
+    }
+
+    /// The statistics go to an open sheet; without one an open dealer takes
+    /// its base's group's feeling from them.
+    #[test]
+    fn a_dealer_takes_the_feeling_when_no_sheet_is_open() {
+        use crate::neuronet::inventory::NnInventory;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let make = |ui: &mut Ui, class: &[u8]| {
+            let parent = ui.alloc(None);
+            ui.create_by_class(Some(class), class, Some(parent), &mut Payload::None)
+                .expect("the window")
+        };
+        let dealer = make(&mut ui, b"NN_Dealer");
+        let set = |ui: &mut Ui, group| {
+            let w = ui.widget_mut::<NnInventory>(dealer).unwrap();
+            w.input.base_group = group;
+            w.base_feeling = 1.0;
+        };
+        let feeling = |ui: &Ui| ui.widget::<NnInventory>(dealer).unwrap().base_feeling;
+        let stats = [block(
+            &[],
+            &[(7, 0.25), (8, -0.5), (8, 0.75), (u32::MAX, 0.1)],
+        )];
+        for (group, expected) in [
+            (Some(8), -0.5),
+            (Some(9), 1.0),
+            (Some(u32::MAX), 1.0),
+            (None, 1.0),
+        ] {
+            set(&mut ui, group);
+            assert_eq!(deliver_player_stats(&mut ui, &stats), 0);
+            assert_eq!(feeling(&ui), expected, "{group:?}");
+        }
+        set(&mut ui, Some(8));
+        make(&mut ui, CLASS);
+        assert_eq!(deliver_player_stats(&mut ui, &stats), 1);
+        assert_eq!(feeling(&ui), 1.0, "the sheet's");
     }
 
     /// Each shown row darkens its bar past the attitude: below 0 the
