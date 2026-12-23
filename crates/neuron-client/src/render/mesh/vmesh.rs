@@ -18,6 +18,7 @@ use neuron_core::math::mul_transform;
 use neuron_core::mesh_data::fvf::Channel;
 use neuron_core::mesh_data::part;
 use neuron_core::mesh_data::vmesh::{VMeshData, VMeshError, VMeshFaceGroup, VMeshRef};
+use neuron_core::util::slots::Slots;
 use neuron_core::vfs::{ATTRIBUTE_DIRECTORY, FileSystem};
 
 use super::face::{FaceSource, MeshFace};
@@ -83,9 +84,9 @@ pub struct VMeshGroup {
 /// The `VMeshData` registry and the groups.
 #[derive(Clone, Debug, Default)]
 pub struct VMeshRegistry {
-    entries: Vec<Option<VMeshEntry>>,
+    entries: Slots<VMeshEntry>,
     by_crc: BTreeMap<u32, usize>,
-    groups: Vec<Option<VMeshGroup>>,
+    groups: Slots<VMeshGroup>,
 }
 
 /// What `VMeshLibrary::Load` returns: the meshes it holds a reference on,
@@ -114,17 +115,17 @@ impl VMeshRegistry {
     /// A mesh.
     #[must_use]
     pub fn entry(&self, id: usize) -> Option<&VMeshEntry> {
-        self.entries.get(id).and_then(Option::as_ref)
+        self.entries.get(id)
     }
 
     fn entry_mut(&mut self, id: usize) -> Option<&mut VMeshEntry> {
-        self.entries.get_mut(id).and_then(Option::as_mut)
+        self.entries.get_mut(id)
     }
 
     /// A group.
     #[must_use]
     pub fn group(&self, id: usize) -> Option<&VMeshGroup> {
-        self.groups.get(id).and_then(Option::as_ref)
+        self.groups.get(id)
     }
 
     /// The live meshes, by name CRC.
@@ -166,18 +167,17 @@ impl VMeshRegistry {
         if let Some(group) = group {
             self.group_remove(services, group, id);
         }
-        self.entries[id] = None;
+        self.entries.take(id);
         services.log_event("Memory_VMeshData", -size, 0x610);
     }
 
     fn new_group(&mut self) -> usize {
-        self.groups.push(Some(VMeshGroup::default()));
-        self.groups.len() - 1
+        self.groups.push(VMeshGroup::default())
     }
 
     /// `Fvf = 0` and both buffers destroyed (`VMeshGroupReleaseBuffers`).
     fn release_buffers<S: MeshServices + ?Sized>(&mut self, services: &mut S, group: usize) {
-        if let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) {
+        if let Some(g) = self.groups.get_mut(group) {
             g.fvf = 0;
             services.destroy_vb(g.vertex_buffer);
             g.vertex_buffer = 0;
@@ -189,7 +189,7 @@ impl VMeshRegistry {
     /// The group's buffers destroyed (`VMeshGroupDestroyVb`,
     /// `VMeshGroupDestroyIb`).
     fn destroy_buffers<S: MeshServices + ?Sized>(&mut self, services: &mut S, group: usize) {
-        if let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) {
+        if let Some(g) = self.groups.get_mut(group) {
             services.destroy_vb(g.vertex_buffer);
             g.vertex_buffer = 0;
             services.destroy_ib(g.index_buffer);
@@ -214,7 +214,7 @@ impl VMeshRegistry {
         }
         let header = entry.data.header;
         let old = entry.group;
-        let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) else {
+        let Some(g) = self.groups.get_mut(group) else {
             return false;
         };
         if g.fvf == 0 {
@@ -231,7 +231,7 @@ impl VMeshRegistry {
         if let Some(e) = self.entry_mut(id) {
             e.group = Some(group);
         }
-        if let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) {
+        if let Some(g) = self.groups.get_mut(group) {
             g.members.push(id);
         }
         true
@@ -251,7 +251,7 @@ impl VMeshRegistry {
             return -1;
         }
         let header = entry.data.header;
-        let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) else {
+        let Some(g) = self.groups.get_mut(group) else {
             return -1;
         };
         g.vertex_total = g.vertex_total.wrapping_sub(u32::from(header.vertex_count));
@@ -266,7 +266,7 @@ impl VMeshRegistry {
         }
         if count == 0 {
             self.release_buffers(services, group);
-            self.groups[group] = None;
+            self.groups.take(group);
         }
         i32::try_from(count).unwrap_or(i32::MAX)
     }
@@ -322,13 +322,13 @@ impl VMeshRegistry {
     }
 
     fn set_group_vb(&mut self, group: usize, vb: u32) {
-        if let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) {
+        if let Some(g) = self.groups.get_mut(group) {
             g.vertex_buffer = vb;
         }
     }
 
     fn set_group_ib(&mut self, group: usize, ib: u32) {
-        if let Some(g) = self.groups.get_mut(group).and_then(Option::as_mut) {
+        if let Some(g) = self.groups.get_mut(group) {
             g.index_buffer = ib;
         }
     }
@@ -421,13 +421,13 @@ impl VMeshRegistry {
         let size = i32::try_from(bytes.len()).unwrap_or(i32::MAX);
         let size_kib = (f64::from(size) * 0.000_976_562_5) as f32;
         let parsed = VMeshData::parse(&bytes);
-        let id = self.entries.len();
+        let id = self.entries.given();
         self.by_crc.insert(crc, id);
         services.log_event("Memory_VMeshData", size_kib, 0x610);
         match parsed {
             Ok(data) => {
                 let groups = data.face_groups.len();
-                self.entries.push(Some(VMeshEntry {
+                self.entries.push(VMeshEntry {
                     name: name.to_vec(),
                     crc,
                     data,
@@ -440,7 +440,7 @@ impl VMeshRegistry {
                     group: None,
                     refs: 1,
                     size_kib,
-                }));
+                });
                 Some(id)
             }
             Err(error) => {
@@ -449,7 +449,7 @@ impl VMeshRegistry {
                     services.dump(dump::WARNING, file::VMESH_DATA, 0x3A, &message);
                 }
                 self.by_crc.remove(&crc);
-                self.entries.push(None);
+                self.entries.skip();
                 services.log_event("Memory_VMeshData", -size_kib, 0x610);
                 None
             }
@@ -495,7 +495,7 @@ impl VMeshRegistry {
             if !self.group_add(services, current, id) {
                 if self.group(current).is_some_and(|g| g.members.is_empty()) {
                     self.release_buffers(services, current);
-                    self.groups[current] = None;
+                    self.groups.take(current);
                 }
                 let fresh = self.new_group();
                 group = Some(fresh);
@@ -514,7 +514,7 @@ impl VMeshRegistry {
             && self.group(current).is_some_and(|g| g.members.is_empty())
         {
             self.release_buffers(services, current);
-            self.groups[current] = None;
+            self.groups.take(current);
         }
         list
     }
@@ -863,7 +863,7 @@ impl VMeshPart {
 }
 
 /// The parts of a `VMesh` plugin, shared with the faces it hands out.
-pub type SharedParts = Rc<RefCell<Vec<Option<Rc<VMeshPart>>>>>;
+pub type SharedParts = Rc<RefCell<Slots<Rc<VMeshPart>>>>;
 
 /// The `VMesh` render plugin (`FVMeshPlugin`): parts by handle and the part
 /// the last `BindMeshInstance` chose, which every `RenderInstance` draws.
@@ -880,7 +880,7 @@ impl VMeshPlugin {
     pub fn new(registry: SharedRegistry) -> VMeshPlugin {
         VMeshPlugin {
             registry,
-            parts: Rc::new(RefCell::new(Vec::new())),
+            parts: SharedParts::default(),
             bound: None,
         }
     }
@@ -904,7 +904,7 @@ impl VMeshPlugin {
 /// A part of a shared table by handle (handles are 1 and up).
 fn part_of(parts: &SharedParts, handle: Handle) -> Option<Rc<VMeshPart>> {
     let index = usize::try_from(handle).ok()?.checked_sub(1)?;
-    parts.borrow().get(index).and_then(Clone::clone)
+    parts.borrow().get(index).cloned()
 }
 
 /// The `IMesh` faces of a `VMesh` plugin's parts
@@ -940,8 +940,7 @@ impl<S: MeshServices + ?Sized> RenderComponent<S> for VMeshPlugin {
         let part = VMeshPart::new(claimed.mesh_ref);
         part.hook_up(&mut self.registry.borrow_mut(), services);
         let mut parts = self.parts.borrow_mut();
-        parts.push(Some(Rc::new(part)));
-        u32::try_from(parts.len()).unwrap_or(HANDLE_NONE)
+        u32::try_from(parts.push(Rc::new(part)) + 1).unwrap_or(HANDLE_NONE)
     }
 
     fn clone_handle(&mut self, services: &mut S, _handle: Handle) -> Handle {
@@ -961,11 +960,7 @@ impl<S: MeshServices + ?Sized> RenderComponent<S> for VMeshPlugin {
         let Some(index) = usize::try_from(handle).ok().and_then(|h| h.checked_sub(1)) else {
             return;
         };
-        let part = self
-            .parts
-            .borrow_mut()
-            .get_mut(index)
-            .and_then(Option::take);
+        let part = self.parts.borrow_mut().take(index);
         if let Some(part) = part {
             part.destroy(&mut self.registry.borrow_mut(), services);
         }

@@ -407,10 +407,6 @@ pub struct PlayerState {
     /// `SetFadeImmediate(level)`'s level, for the client to apply to its
     /// fade (`FadeToBlack::set_immediate`) when the delivery returns.
     pub fade_immediate: Option<f32>,
-    /// The base's gameflow messages (characters, script behaviours,
-    /// ambient scripts, mission computers, the mission vendor, news), in
-    /// order, for the bases (P5.9) to take.
-    pub gameflow: Vec<ServerMessage>,
     /// The story star's messages and mission-log loads, in order, for the
     /// client's data model (`StoryStarOnMissionMessage`,
     /// `StoryStarLoadHistory`).
@@ -925,7 +921,7 @@ impl ClientReceiver {
         }
         // `EquippedObjRebuildEquipFx` (slot 92 of both kinds): its active
         // lights' blink init.
-        if let (Some(world), Some(h)) = (world.as_deref(), handle) {
+        if let (Some(world), Some(h)) = (world, handle) {
             let _ = self.objects.activate_lights(world, h, key);
         }
     }
@@ -2211,7 +2207,7 @@ impl ClientReceiver {
     }
 
     /// The gameflow slots 29 to 45: each logged with the C++ proxy's
-    /// arguments and kept for the bases (P5.9) in delivery order.
+    /// arguments and handed to the base's location.
     fn gameflow(&mut self, c: u32, m: ServerMessage) {
         use ServerMessage as M;
         match &m {
@@ -2313,7 +2309,6 @@ impl ClientReceiver {
             _ => {}
         }
         self.location_forward(&m);
-        self.player.gameflow.push(m);
     }
 
     /// `IClientImpl::SendServerSetMusic` (slot 122): the system's music
@@ -4036,7 +4031,6 @@ mod tests {
             r.deliver(None, 1, ToClient::Server(m));
         }
         assert_eq!(r.player.start_room, Some((2_882_678_595, 2_695_128_518)));
-        assert_eq!(r.player.gameflow.len(), 2);
         // single_player.txt's lines at frames 2175 to 2178 (seq renumbered).
         assert_eq!(
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),

@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use crate::equip_light::LightSeed;
 use game_sim::data::spatial::{self, BspPartition};
 use game_sim::data::zone::query::Sphere;
 use game_sim::object::{ObjHandle, ObjectKind, World};
@@ -699,7 +700,7 @@ pub struct ClientObjects {
     pub attitude_cache: AttitudeCache,
     /// The running lights each object's light wrappers made
     /// ([`ClientObjects::activate_lights`]).
-    pub light_seeds: BTreeMap<GameobjKey, Vec<crate::equip_light::LightSeed>>,
+    pub light_seeds: BTreeMap<GameobjKey, Vec<LightSeed>>,
     /// The objects `Slot15c(true)` marked ([`ClientObjects::mark_done`]).
     done: std::collections::BTreeSet<GameobjKey>,
 }
@@ -776,15 +777,17 @@ impl ClientObjects {
     /// hardpoint's frame on the instance it was found on, and
     /// `CliEquipLightInit` draws the blink period's jitter, then its phase
     /// (`client_equip_fx.cpp`); its seed is kept for the space effects
-    /// ([`crate::equip_light`]). The number of lights is returned.
+    /// ([`crate::equip_light`]). From then on the wrappers hear their items
+    /// ([`ClientObjects::follow_lights`]). The number of lights is returned.
     #[track_caller]
     pub fn activate_lights(
         &mut self,
-        world: &game_sim::object::World,
+        world: &mut game_sim::object::World,
         object: ObjHandle,
         key: GameobjKey,
     ) -> usize {
-        let lights: Vec<(u16, u32, Option<u32>, neuron_core::math::Transform)> = world
+        world.connect_client_lights(object);
+        let lights: Vec<LightSeed> = world
             .get(object)
             .and_then(|o| o.equipped.as_deref())
             .map(|eq| {
@@ -793,35 +796,36 @@ impl ClientObjects {
                     .into_iter()
                     .filter_map(|slot| eq.equipment.get(slot))
                     .filter(|e| e.is_active())
-                    .filter_map(|e| {
-                        let mount = e.mount.as_ref().filter(|m| m.connected)?;
-                        Some((
-                            e.id,
-                            e.arch_id,
-                            mount.instance.map(|i| i.index()),
-                            neuron_core::math::Transform::new(mount.orientation, mount.position),
-                        ))
-                    })
+                    .filter_map(LightSeed::at_mount)
                     .collect()
             })
             .unwrap_or_default();
         let count = lights.len();
-        for (equip, arch, instance, local) in lights {
-            let period_rand = self.rand.rand();
-            let phase_rand = self.rand.rand();
-            self.light_seeds
-                .entry(key)
-                .or_default()
-                .push(crate::equip_light::LightSeed {
-                    equip,
-                    arch,
-                    instance,
-                    local,
-                    period_rand,
-                    phase_rand,
-                });
+        for mut seed in lights {
+            seed.period_rand = self.rand.rand();
+            seed.phase_rand = self.rand.rand();
+            self.light_seeds.entry(key).or_default().push(seed);
         }
         count
+    }
+
+    /// `FCliLightEquipFx::notify` for the lights switched since the last
+    /// call ([`game_sim::object::World::take_light_switches`]): one that
+    /// goes off leaves the object's effects, one that goes on joins them at
+    /// the end. An object, or an item's part, that went since then takes
+    /// its lights along.
+    pub fn follow_lights(&mut self, world: &mut game_sim::object::World) {
+        for switch in world.take_light_switches() {
+            let key = world.get(switch.object).and_then(|o| {
+                let (key, object) = self.find(o.simple.id, 0)?;
+                (object.handle == Some(switch.object)).then_some(key)
+            });
+            let Some(key) = key else { continue };
+            let seeds = self.light_seeds.entry(key).or_default();
+            seeds.retain(|s| s.equip != switch.equip);
+            seeds.extend(switch.lit);
+            self.sweep_lights(world, key);
+        }
     }
 
     /// `FCliLightEquipFx::notify(EquipDestroying)`: the lights of `key`
@@ -1179,6 +1183,7 @@ impl ClientObjects {
             list.retain(|(k, _)| keep.contains(k));
         }
         self.attitude_cache.retain(keep);
+        self.light_seeds.retain(|k, _| keep.contains(k));
         self.done.retain(|k| keep.contains(k));
         self.large_solars.clear();
         self.free_spatial();
