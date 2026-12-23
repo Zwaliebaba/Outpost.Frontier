@@ -67,9 +67,9 @@ port-b1    nn_bar.txt             b1  nn-help-closed  base,nn-navmap,nn-navmap-c
 port-m1    menu_flash.txt         m1  options  -  fade
 port-bp1   basic_play.txt         bp1 main-menu  main-menu  iclient,fade
 port-bp1o  basic_play.txt         bp1o main-menu  main-menu  iclient,fade
-# port-neb1 is Gate G5.4's nebula (screenshot_set.txt): environment_visit.txt from the save
+# port-neb1 is Gate G5.4's nebula (screenshot_set.txt): nebula_visit.txt from the save
 # SpaceSave puts inside he01's Badlands nebula, judged as port-e1 is.
-port-neb1  environment_visit.txt  neb1  space  space,space-later  fade
+port-neb1  nebula_visit.txt       neb1  space  space,space-later  fade
 # port-neb2 is the same nebula's fringe, looking out (nebula_edge.txt, D1724): the fog overlay at
 # about half the fog. Judged to the main menu only; its space dumps are reported first
 # (port_run_reports.txt, screenshot_set.txt).
@@ -206,3 +206,7 @@ port-af1   after_fight.txt        o1b  loaded      -
 # port-ast1 is PT97: a shot at a rock of he01's Badlands field (asteroid_shot.txt), at the owner's
 # options. The session is judged to the menu; the flight is printed (port_run_reports.txt).
 port-ast1  asteroid_shot.txt      ast1  main-menu  main-menu  fade
+# port-neb4 is environment_visit.txt in fc06, at the centre of an asteroid field inside a nebula: the
+# field's billboards in its fog (D1724), judged as port-ast1 is, and its `bblight` records by
+# tests/port_runs_data.rs (a_fields_billboards_have_the_cpp_clients_light_and_fog).
+port-neb4  environment_visit.txt  neb4  main-menu  main-menu  fade
