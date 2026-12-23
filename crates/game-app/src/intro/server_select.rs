@@ -769,7 +769,7 @@ impl PageServerSelect {
                 self.rebuild_table(ui);
             }
             Err(why) => {
-                let _ = crate::neuronet::error::open_message(ui, why.as_bytes());
+                crate::neuronet::error::run_modal_message(ui, why.as_bytes());
             }
         }
     }
@@ -1170,7 +1170,7 @@ impl Widget for PageServerSelect {
                 .as_ref()
                 .and_then(|l| l.borrow_mut().take_notice());
             if let Some(notice) = notice {
-                let _ = crate::neuronet::error::open_message(ui, notice.as_bytes());
+                crate::neuronet::error::run_modal_message(ui, notice.as_bytes());
             }
         }
 

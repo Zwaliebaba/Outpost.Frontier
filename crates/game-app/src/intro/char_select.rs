@@ -267,26 +267,17 @@ impl PageCharacterSelect {
         set_content(ui, w.motd, &nodes);
     }
 
-    /// `DestroyCharacter`'s answer: 1 deleted, with the list that is left;
-    /// 2 leaves for the server page; anything else shows the error box
-    /// 0x73b, over the list asked for again (`relisted`), or 0x73c and the
-    /// server page without one.
-    pub fn deleted(&mut self, ui: &mut Ui, answer: i32, relisted: Option<Vec<CharacterRow>>) {
-        match answer {
-            1 => {
-                self.selected = None;
-                self.set_characters(ui, relisted.unwrap_or_default());
-            }
-            2 => self.result = 5,
-            _ => {
-                let failed = if relisted.is_some() { 0x73b } else { 0x73c };
-                let _ = crate::neuronet::error::open(ui, failed, None);
-                match relisted {
-                    Some(list) => self.set_characters(ui, list),
-                    None => self.result = 5,
-                }
-            }
-        }
+    /// `DestroyCharacter`'s answer 1: the selection dropped and the list
+    /// that is left.
+    pub fn deleted(&mut self, ui: &mut Ui, left: Vec<CharacterRow>) {
+        self.selected = None;
+        self.set_characters(ui, left);
+    }
+
+    /// The page left for the server page: `DestroyCharacter` answered 2, or
+    /// after a failed one the list did not come either.
+    pub fn leave_for_servers(&mut self) {
+        self.result = 5;
     }
 
     /// `SetCell`.
