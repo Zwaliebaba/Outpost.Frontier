@@ -17,7 +17,7 @@ use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
-use crate::login::wait_for_server_response_refreshing;
+use crate::login::wait_in_entry;
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
@@ -45,7 +45,9 @@ pub enum SpaceEntry {
 /// `refresh` is `RefreshLoadingProgress` at the time it is given: called
 /// where `InitSpaceState` and `LoadSpaceSceneSlice` call it, and after
 /// each of the waits' server ticks (the server's `Update` refreshes the
-/// loading screen itself, D1305).
+/// loading screen itself, D1305). On a remote server `look` is asked in
+/// the waits whether to go on ([`crate::login::wait_in_entry`]).
+#[allow(clippy::too_many_arguments)]
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
@@ -53,6 +55,7 @@ pub fn enter_space<T, S>(
     fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
     refresh: &mut dyn FnMut(f64),
+    look: &mut dyn FnMut(f64) -> bool,
 ) -> SpaceEntry
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -66,12 +69,13 @@ where
     )));
     link.receiver.player.create_ship_answered = false;
     link.receiver.player.create_ship_result = 0;
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session.as_deref_mut(),
         |r| r.player.create_ship_answered,
         now,
         refresh,
+        look,
     );
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
@@ -126,12 +130,13 @@ where
     });
     refresh(now());
 
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session,
         |r| r.player.launch_acknowledged,
         now,
         refresh,
+        look,
     );
     // The launch's beam (`SendServerLaunch`, delivered in the wait) is the
     // caller's to apply ([`apply_launch_placement`]): the C++ installs and

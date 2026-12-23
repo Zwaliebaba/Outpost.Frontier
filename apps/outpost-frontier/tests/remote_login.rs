@@ -27,6 +27,7 @@ use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
+use game_app::neuronet::trade::{self, book::Side};
 use game_app::neuronet::{self, error, network_operation, prompt};
 use game_app::objects::ClientObjectKind;
 use game_app::session::{LocalServerRequest, Session};
@@ -34,9 +35,11 @@ use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
 use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
+use game_logic::trade::TradeOffer;
 use game_sim::data::config::GameData;
 use game_sim::object::world::{Assets, WorldConfig};
 use game_sim::object::{ObjectKind, World};
+use game_sim::protocol::common::{CommonMessage, PlayerTrade};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
@@ -57,7 +60,7 @@ use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
-    LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
+    ConnectionId, LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
 };
 use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
@@ -162,6 +165,8 @@ struct Remote {
     left: u32,
     /// The characters of the account.
     characters: Vec<CharacterRecord>,
+    /// The server keeps the connection and does nothing more.
+    silent: bool,
 }
 
 impl Remote {
@@ -187,6 +192,7 @@ impl Remote {
             logins: Vec::new(),
             left: 0,
             characters: Vec::new(),
+            silent: false,
         }
     }
 
@@ -229,6 +235,9 @@ impl Remote {
     }
 
     fn pump(&mut self) {
+        if self.silent {
+            return;
+        }
         if let Some(logic) = &mut self.logic {
             logic.frame(1.0 / 30.0, 1.0 / 30.0);
             return;
@@ -317,6 +326,8 @@ struct Game<'g, 'a> {
     remote: Rc<RefCell<Option<Remote>>>,
     /// How many seconds the client's waits count for a second.
     pace: Rc<Cell<f64>>,
+    /// The seconds they have counted.
+    clock: Rc<Cell<f64>>,
 }
 
 impl Game<'_, '_> {
@@ -495,10 +506,67 @@ impl Game<'_, '_> {
         assert!(chat.table.name(chat.own()).is_some(), "the player listed");
     }
 
+    /// A trade with a ship nearby: the server begins it, takes the offer of
+    /// a credit and the acceptance, and the closed window ends it.
+    fn trade(&mut self) {
+        let (player, other) = {
+            let receiver = &self.cx.core.link.as_ref().unwrap().receiver;
+            let own = receiver.player.character_id;
+            let ships = receiver.objects.bucket(ClientObjectKind::Ship);
+            let other = ships.map(|(_, o)| o.id).find(|&id| id != own).unwrap();
+            let remote = self.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let player = logic.logic.players.active_ids().next().unwrap();
+            (player, other)
+        };
+        let offer = |g: &Self| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            logic.logic.players.get(player).unwrap().trade_offer.clone()
+        };
+        {
+            let mut remote = self.remote.borrow_mut();
+            let remote = remote.as_mut().unwrap();
+            let logic = &mut remote.logic.as_mut().unwrap().logic;
+            logic.players.get_mut(player).unwrap().trade_offer = Some(TradeOffer {
+                source: player,
+                ..TradeOffer::default()
+            });
+            let begin = CommonMessage::PlayerTrade(PlayerTrade {
+                action: 0x01,
+                target_player: other,
+                ..PlayerTrade::default()
+            });
+            let begin = MultiplayerToClient(ToClient::Common(begin));
+            let mut host = remote.host.borrow_mut();
+            host.send(ConnectionId::new(player), begin).unwrap();
+        }
+        self.until("trade", |g| {
+            trade::book(g.ui()).is_some_and(|b| b.my_room.is_some())
+        });
+        let book = trade::book(self.ui()).unwrap();
+        assert!(book.their_room.is_some(), "the other ship is in the world");
+        assert!(book.pick(Side::Mine, (0, 0)), "the credits");
+        book.set_quantity(1);
+        book.accept_quantity();
+        self.until("offer", |g| offer(g).is_some_and(|o| o.money == 1));
+        trade::book(self.ui()).unwrap().accept();
+        self.until("acceptance", |g| offer(g).is_some_and(|o| o.accepted));
+        let book = trade::book(self.ui()).unwrap();
+        book.outbox.push(trade::book::terminate());
+        self.until("end of the trade", |g| trade::find(g.ui()).is_none());
+        assert!(offer(self).is_none());
+    }
+
     /// The remote server ends while the client is on it: the box, and once
     /// it is closed the server page.
     fn lose_the_server(&mut self) {
         *self.remote.borrow_mut() = None;
+        self.back_to_the_server_page();
+    }
+
+    /// The box of a lost connection, and the server page after it.
+    fn back_to_the_server_page(&mut self) {
         // (The test's interface has no texts.)
         self.until("lost connection", |g| {
             let pending = g.cx.core.pending_error;
@@ -509,6 +577,52 @@ impl Game<'_, '_> {
         assert_eq!(self.states.current(), Some(EnvironmentKind::IntroFocus));
         assert!(self.cx.core.link.is_none());
         self.until("page's list", |g| g.find::<UiFastTable>().is_some());
+    }
+
+    /// The server joined and its first character loaded into its base; one
+    /// is made for a new account.
+    fn load_into_the_base(&mut self) {
+        self.until("page's list", |g| g.find::<UiFastTable>().is_some());
+        self.choose_server();
+        self.click(server_select::CMD_CONNECT);
+        let page = self.character_page();
+        if self.characters(page).0.is_empty() {
+            self.create_character("Juni", &["Juni"]);
+        }
+        let table = self.find::<UiFastTable>().unwrap();
+        self.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 1);
+        });
+        self.click(char_select::CMD_LOAD);
+        self.until("base", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+    }
+
+    /// The base's own load, which its first frame does, answered.
+    fn stand_in_the_base(&mut self) {
+        self.until("base's room", |g| {
+            let core = &g.cx.core;
+            let intro = create_id(core.intro_config.intro_base().as_bytes());
+            core.location.current_base != intro && core.location.current_room != 0
+        });
+    }
+
+    /// `state` entered while the server says nothing more; the seconds the
+    /// client waited.
+    fn enter_in_silence(&mut self, state: ClientStateId) -> f64 {
+        self.remote.borrow_mut().as_mut().unwrap().silent = true;
+        self.pace.set(20.0);
+        let start = self.clock.get();
+        self.states.set_pending(state.raw());
+        self.until("end of the entry", |g| {
+            let link = g.cx.core.link.as_ref();
+            link.is_none_or(|l| l.receiver.login.server_disconnected)
+        });
+        let waited = self.clock.get() - start;
+        self.pace.set(1.0);
+        waited
     }
 
     /// The error box that comes up dismissed.
@@ -570,7 +684,8 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     let token = format!("-s{}", remote.host.borrow().local_address());
     let shared = Rc::new(RefCell::new(Some(remote)));
     let server = Rc::clone(&shared);
-    let (mut last, mut seconds, at) = (Instant::now(), 0.0, Rc::clone(&pace));
+    let clock = Rc::new(Cell::new(0.0));
+    let (mut last, seconds, at) = (Instant::now(), Rc::clone(&clock), Rc::clone(&pace));
     let mut cx = ClientContext::new(
         ui,
         ClientTiming::new(ManualClock::new(Some(1000))),
@@ -585,9 +700,9 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
             {
                 remote.pump();
             }
-            seconds += last.elapsed().as_secs_f64() * at.get();
+            seconds.set(seconds.get() + last.elapsed().as_secs_f64() * at.get());
             last = Instant::now();
-            seconds
+            seconds.get()
         }),
     );
     let source = NetStatusSource::new(GAME_BUILD, neuron_client::net::ClientTiming::default());
@@ -610,6 +725,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         frame: FrameState::default(),
         remote: shared,
         pace,
+        clock,
     };
     test(&mut game, &paths);
     let _ = fs::remove_dir_all(paths.root());
@@ -864,6 +980,7 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 game.compare_ships();
+                game.trade();
                 // The server goes away: the player is told, and goes back
                 // to the server page.
                 game.lose_the_server();
@@ -889,6 +1006,117 @@ fn the_real_server_takes_the_clients_login() {
             game.click(server_select::CMD_REFRESH);
         }
         assert_eq!(game.saved_logins(paths).records.len(), 1, "one account");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// A pump of the window that finds these keys pressed at every look.
+fn pressing(keys: &'static [u32]) -> game_app::entry_wait::WaitPump {
+    use neuron_client::input::keyboard::{KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP};
+    Box::new(move |wait| {
+        for &key in keys {
+            for message in [WM_KEYDOWN, WM_KEYUP] {
+                assert!(wait.key(&KeyEvent {
+                    kind: KeyEventKind::Key,
+                    key,
+                    down: message == WM_KEYDOWN,
+                    repeat: false,
+                    modifiers: Modifiers(0),
+                    message,
+                    wparam: key,
+                    lparam: 0,
+                }));
+            }
+        }
+        game_app::entry_wait::Pumped::default()
+    })
+}
+
+/// D1312: a server that stops answering while a base or space is entered.
+/// Escape after five seconds, the end of the 60 and the server's own end
+/// each lead back to the server page.
+#[test]
+fn an_entry_on_a_silent_server_leads_back_to_the_server_page() {
+    const ESCAPE: u32 = 0x1b;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-silent-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("entry", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        for (state, cancelled) in [
+            (ClientStateId::Base, true),
+            (ClientStateId::Space, true),
+            (ClientStateId::Base, false),
+            (ClientStateId::Space, false),
+        ] {
+            game.load_into_the_base();
+            if state == ClientStateId::Space {
+                game.stand_in_the_base();
+            }
+            // Any other key does nothing.
+            let keys: &[u32] = if cancelled { &[ESCAPE] } else { &[0x41, 0x0d] };
+            game.cx.core.entry_wait.pump = Some(pressing(keys));
+            let waited = game.enter_in_silence(state);
+            println!("{state:?}, cancelled {cancelled}: {waited:.1} s");
+            let expected = if cancelled { 5.0..15.0 } else { 60.0..80.0 };
+            assert!(expected.contains(&waited), "{state:?}: {waited} s");
+            let current = match state {
+                ClientStateId::Space => EnvironmentKind::Space,
+                _ => EnvironmentKind::Gameflow,
+            };
+            assert_eq!(game.states.current(), Some(current));
+            assert!(!game.cx.core.quit_posted);
+            game.remote.borrow_mut().as_mut().unwrap().silent = false;
+            game.back_to_the_server_page();
+        }
+        // The server ends in the middle of the wait.
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        let (remote, mut looks) = (Rc::clone(&game.remote), 0);
+        game.cx.core.entry_wait.pump = Some(Box::new(move |_| {
+            looks += 1;
+            if looks == 5 {
+                *remote.borrow_mut() = None;
+            }
+            game_app::entry_wait::Pumped::default()
+        }));
+        let waited = game.enter_in_silence(ClientStateId::Space);
+        println!("lost: {waited:.1} s");
+        assert!(waited < 60.0, "{waited} s");
+        game.back_to_the_server_page();
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// D1312: the window closed during an entry's wait ends the game.
+#[test]
+fn a_window_closed_during_an_entry_ends_the_game() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-closed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("closed", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        assert!(!game.cx.core.quit_posted);
+        let looks = Rc::new(Cell::new(0));
+        let count = Rc::clone(&looks);
+        game.cx.core.entry_wait.pump = Some(Box::new(move |_| {
+            count.set(count.get() + 1);
+            game_app::entry_wait::Pumped {
+                events: vec![neuron_client::window::WindowEvent::CloseRequested],
+                quit: false,
+            }
+        }));
+        game.enter_in_silence(ClientStateId::Space);
+        assert_eq!(looks.get(), 1, "the wait ends at once");
+        assert!(game.cx.core.quit_posted, "the client's loop ends");
     });
     let _ = fs::remove_dir_all(server);
 }

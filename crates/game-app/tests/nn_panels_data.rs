@@ -1218,11 +1218,29 @@ fn the_quit_raises_the_yes_no_box() {
     assert_eq!(confirm::click(ui, dialog, false), Some(0));
     assert!(confirm::find(ui).is_none() && ui.contains(menu));
     assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
+    // The answered box is gone: another click, key or deletion with the old
+    // handle does nothing (PT112).
+    assert_eq!(confirm::click(ui, dialog, true), None);
+    let _ = confirm::on_event(ui, dialog, 0x13);
+    ui.delete_tree(dialog);
+    assert!(!ui.widget::<pause::NnPause>(menu).unwrap().close_pending);
+    // The keys' no (0xf, 0x12) closes the box once as well.
+    for no in [0xf, 0x12] {
+        pause::click_row(ui, menu, 4);
+        let dialog = confirm::find(ui).expect("NN_Confirm");
+        assert!(confirm::on_event(ui, dialog, no));
+        assert!(confirm::find(ui).is_none() && ui.contains(menu));
+        let _ = confirm::on_event(ui, dialog, 0x13);
+        assert!(!ui.widget::<pause::NnPause>(menu).unwrap().close_pending);
+        assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
+    }
     // Yes: the menu's close is pending.
     pause::click_row(ui, menu, 4);
     let dialog = confirm::find(ui).expect("NN_Confirm");
     assert_eq!(confirm::click(ui, dialog, true), Some(1));
     assert!(ui.widget::<pause::NnPause>(menu).unwrap().close_pending);
+    assert!(confirm::find(ui).is_none());
+    assert_eq!((ui.modal_capture_count, ui.key_focus()), (0, None));
 }
 
 /// The notice's nodes (mode 1): the window, its frame, the text with its

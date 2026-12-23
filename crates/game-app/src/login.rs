@@ -72,10 +72,6 @@ impl LoginSettings {
 /// session ends, or `now` has moved past the limit since the start (an equal
 /// time keeps waiting, as the x87 test does). The single-player answer is
 /// always 1.
-///
-/// With a remote server the wait of a base's or the space state's entry
-/// blocks the frame as well, without the reference's window after five
-/// seconds (D1312).
 pub fn wait_for_server_response<T, S>(
     link: &mut ClientLink<T>,
     session: Option<&mut S>,
@@ -120,6 +116,40 @@ where
         }
     }
     1
+}
+
+/// The wait of a base's or the space state's entry: in single player
+/// [`wait_for_server_response_refreshing`]. On a remote server each look at
+/// the answer also asks `look`, with the seconds since the wait's start,
+/// whether to go on ([`crate::entry_wait::EntryWait::look`], D1312).
+pub fn wait_in_entry<T, S>(
+    link: &mut ClientLink<T>,
+    mut session: Option<&mut S>,
+    done: impl Fn(&ClientReceiver) -> bool,
+    now: &mut dyn FnMut() -> f64,
+    refresh: &mut dyn FnMut(f64),
+    look: &mut dyn FnMut(f64) -> bool,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+    S: Session + ?Sized,
+{
+    if link.receiver.single_player {
+        wait_for_server_response_refreshing(link, session, done, now, refresh);
+        return;
+    }
+    let start = now();
+    while !done(&link.receiver) && !link.receiver.login.server_disconnected {
+        let Some(s) = session.as_deref_mut() else {
+            break;
+        };
+        tick_modal_server(Some(s), true, |s| link.deliver_all(Some(s.world())));
+        let at = now();
+        refresh(at);
+        if SP_TIMEOUT < at - start || !look(at - start) {
+            break;
+        }
+        std::thread::sleep(REMOTE_POLL);
+    }
 }
 
 /// `CLoginMgr::Connect(true)` in single player: the notice, then the wait

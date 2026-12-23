@@ -5,8 +5,7 @@
 //! It shows the oldest invitation of the chat ([`super::group`]) with the
 //! buttons to accept or decline it, and the one to leave the group; the
 //! bar's group button lights up while an invitation waits. The bar opens
-//! it as panel 0x69. The trade requests come with the trade between
-//! players.
+//! it as panel 0x69. The requests for a trade are answered here too.
 
 use std::rc::Rc;
 
@@ -87,14 +86,33 @@ impl NnGroupControl {
     /// and neither; Leave active in a group; and the bar's group button
     /// while the window is hidden.
     pub fn refresh_request_display(&mut self, ui: &mut Ui, id: NodeId) {
-        let (from, name, in_group) = self.chat.as_ref().map_or((None, None, false), |chat| {
+        let (request, name, in_group) = self.chat.as_ref().map_or((None, None, false), |chat| {
             let chat = chat.borrow();
             self.shown = (chat.group_generation, chat.table.generation);
-            let from = chat.requests.front().map(|r| r.from);
-            let name = from.and_then(|f| chat.table.name(f).cloned());
-            (from, name, !chat.group.is_empty())
+            let request = chat.requests.front().copied();
+            let name = request.and_then(|r| chat.table.name(r.from).cloned());
+            (request, name, !chat.group.is_empty())
         });
-        let asked = from.is_some();
+        let asked = request.is_some();
+        let trade = request.is_some_and(|r| r.ship != 0);
+        let captions = if trade {
+            [text::ACCEPT_TRADE, text::DECLINE_TRADE]
+        } else {
+            [text::ACCEPT, text::DECLINE]
+        };
+        for (button, caption) in [self.btn_accept, self.btn_decline]
+            .into_iter()
+            .zip(captions)
+        {
+            let node = self.text_ref(caption);
+            let window = caption_of(ui, button);
+            with_rich_text(ui, window.filter(|_| asked), |r| {
+                r.clear_content();
+                if let Some(n) = &node {
+                    r.append_node(n);
+                }
+            });
+        }
         for button in [self.btn_accept, self.btn_decline] {
             set_flags(ui, button, |f| if asked { f | ACTIVE } else { f & !ACTIVE });
         }
@@ -103,7 +121,12 @@ impl NnGroupControl {
             RdlNode::Style(0x9ca4),
         ];
         if asked {
-            nodes.extend(self.text_ref(text::INVITE_FROM));
+            let from = if trade {
+                text::TRADE_FROM
+            } else {
+                text::INVITE_FROM
+            };
+            nodes.extend(self.text_ref(from));
             nodes.push(RdlNode::Paragraph);
             nodes.push(RdlNode::Justify(Justify::from_value(1)));
             nodes.push(RdlNode::Style(0xd5ec));
@@ -123,7 +146,7 @@ impl NnGroupControl {
             if in_group { f | ACTIVE } else { f & !ACTIVE }
         });
         if ui.node(id).is_some_and(|n| n.flags & VISIBLE == 0) {
-            main_button::set_group_request(ui, asked);
+            main_button::set_group_request(ui, asked.then_some(trade));
         }
     }
 
