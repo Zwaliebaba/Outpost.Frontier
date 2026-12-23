@@ -1072,6 +1072,14 @@ impl NnShipTrader {
         });
     }
 
+    /// The ship and the addons of row `r`'s package (`RowPackages[Row]`),
+    /// wherever the sort put it.
+    fn row_ship(&self, r: usize) -> Option<(u32, ViewItems)> {
+        let good = self.row_good_ids[r];
+        let row = self.input.rows.iter().find(|s| s.good_id == good)?;
+        Some((row.ship_arch_id, row.addons.clone()))
+    }
+
     /// `NN_ShipTrader::SelectRow` (`row` 0..2, or -2 for the current ship).
     pub fn select_row(&mut self, ui: &mut Ui, row: i32) {
         self.selected = row;
@@ -1110,11 +1118,7 @@ impl NnShipTrader {
         if self.selected != -2 {
             let r = usize::try_from(row).unwrap_or(0).min(ROWS - 1);
             if self.row_packages[r] {
-                shown = self
-                    .input
-                    .rows
-                    .get(r)
-                    .map(|s| (s.ship_arch_id, s.addons.clone()));
+                shown = self.row_ship(r);
                 let name = self.row_name_ids[r].cast_unsigned() as usize;
                 prop(ui, self.view_name, Property::Other(0x1e, name, 0));
                 let class = CLASS_IDS[self.row_ship_classes[r] as usize & 3];
@@ -1333,12 +1337,12 @@ impl Widget for NnShipTrader {
         // `HudMessageQueueRequestRankRefresh` in single player.
         if self.input.single_player {
             ui.request(crate::client::ClientRequest::RequestRankRefresh);
+            // The level is pending (-1) from here on, and locks no row.
+            self.input.rank_level = -1;
         }
         self.refresh_rows(ui);
         // The cancel handler, then `Win3D::Create`.
         ui.services.push_cancel_handler(id, 0);
-            // The level is pending (-1) from here on, and locks no row.
-            self.input.rank_level = -1;
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
@@ -1490,10 +1494,6 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     true
 }
 
-/// `WINFACTORY<NN_ShipTrader>`: the factory's window has no input, so its
-/// `Create` fails as the reference's does at a base without ships.
-pub fn register(factory: &mut Factory) {
-    factory.register(CLASS_NAME, || Box::new(NnShipTrader::default()));
 /// The open windows read the client's rank level each frame, as `Update`
 /// reads `GetPlayerRankLevel`: the server's answer to `Create`'s request
 /// refreshes the rows.
@@ -1509,6 +1509,10 @@ pub fn refresh_rank(ui: &mut Ui, level: i32) {
     }
 }
 
+/// `WINFACTORY<NN_ShipTrader>`: the factory's window has no input, so its
+/// `Create` fails as the reference's does at a base without ships.
+pub fn register(factory: &mut Factory) {
+    factory.register(CLASS_NAME, || Box::new(NnShipTrader::default()));
 }
 
 /// `WinFactoryCreate("NN_ShipTrader", "NN_ShipTrader", 0, 0)` with the
@@ -1588,6 +1592,34 @@ mod tests {
         assert_eq!(window.row_prices[..2], [200, 100]);
         assert_eq!(window.row_indices[..2], [1, 0]);
         assert_eq!(window.row_required_levels[..2], [0, 5]);
+    }
+
+    /// PT173: the view shows the ship of the row picked, also after a
+    /// locked row was sorted behind it.
+    #[test]
+    fn the_view_shows_the_sorted_rows_ship() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        neuron_client::ui::controls::register(&mut ui.factory);
+        super::super::register(&mut ui.factory);
+        let row = |good_id, min_level| ShipRow {
+            good_id,
+            package: true,
+            min_level,
+            ship_arch_id: 100 + good_id,
+            ..ShipRow::default()
+        };
+        let input = ShipTraderInput {
+            rows: vec![row(1, 5.0), row(2, 0.0)],
+            single_player: true,
+            ..ShipTraderInput::default()
+        };
+        let id = open(&mut ui, input).expect("the window");
+        refresh_rank(&mut ui, 1);
+        ui.with_widget(id, (), |w, ui| w.update(ui, id));
+        let w = ui.widget::<NnShipTrader>(id).unwrap();
+        assert_eq!(w.row_good_ids[..2], [2, 1]);
+        assert_eq!(w.row_ship(0).map(|(arch, _)| arch), Some(102));
+        assert_eq!(w.row_ship(1).map(|(arch, _)| arch), Some(101));
     }
 
     /// The cancel stack's pushes and removals.
