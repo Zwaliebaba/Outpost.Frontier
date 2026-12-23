@@ -479,6 +479,15 @@ fn a_failed_delete_goes_on_only_after_each_box() {
             assert_eq!(serve(cx, answer), (page_result, false));
             assert_eq!(cx.core.delete_failed, None);
         }
+
+        // The creation page's box for a taken name holds the frames too.
+        let ui = cx.interface.ui().expect("the interface");
+        let page = char_create::make_page(ui);
+        ui.with_widget(page, (), |w, ui| {
+            let p = w.as_any_mut().downcast_mut::<PageCharacterCreate>();
+            p.unwrap().created(ui, 4);
+        });
+        dismiss(cx);
     });
 }
 
