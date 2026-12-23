@@ -2987,6 +2987,9 @@ fn fly_probe_with(
         if name == FINALE_RUN {
             fly_at_the_hatch(&mut cx);
         }
+        if name.starts_with(FIGHT_JUMP_RUN) && cx.core.frame == 800 {
+            go_to_the_gate(&mut cx);
+        }
         if name.starts_with(HAIL_RUN) {
             target_a_ship(&mut cx);
         }
@@ -5528,6 +5531,104 @@ quit
         order.iter().all(Option::is_some) && order.is_sorted(),
         "{order:?} in {:#?}",
         out.mission
+    );
+}
+
+/// The runs of the jumps out of a fight.
+const FIGHT_JUMP_RUN: &str = "m01-jump-fight";
+
+/// Puts the player's ship 1200 m before the nearest jump gate or hole of
+/// its system, on its own side of it.
+fn go_to_the_gate<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) {
+    use neuron_core::math::{Matrix, Vector};
+    let ship = cx.core.link.as_ref().and_then(|l| {
+        let player = l.receiver.player.character_id;
+        l.receiver.objects.find(player, 1)?.1.handle
+    });
+    let world = cx.core.session.as_deref_mut().map(|s| s.world());
+    let (Some(ship), Some(world)) = (ship, world) else {
+        return;
+    };
+    let me = world.get(ship).expect("the player's ship");
+    let (p, system) = (me.engine.position, me.simple.system.unwrap_or(0));
+    let far = |q: Vector| (q.x - p.x).hypot(q.y - p.y).hypot(q.z - p.z);
+    let gate = world
+        .objects_in(system)
+        .into_iter()
+        .filter_map(|h| {
+            let o = world.get(h)?;
+            // The types of the jump gates and the jump holes.
+            (o.simple.type_bits & 0x840 != 0).then_some(o.engine.position)
+        })
+        .min_by(|&a, &b| far(a).total_cmp(&far(b)));
+    let q = gate.expect("a gate or hole in the system");
+    let k = 1200.0 / far(q).max(1.0);
+    let at = Vector::new(
+        q.x + (p.x - q.x) * k,
+        q.y + (p.y - q.y) * k,
+        q.z + (p.z - q.z) * k,
+    );
+    world.beam_object(ship, at, Matrix::IDENTITY);
+}
+
+/// A jump out of a fight of the story while shots fly: mission `number`
+/// (its `chapter`) from its save `trigger` at `pos` in the system `from`,
+/// through `gate` (PT126). The player arrives in the system `to`.
+fn jump_out_of_a_fight(
+    (chapter, number): (u32, u32),
+    trigger: &str,
+    (from, pos): (&'static str, [i32; 3]),
+    gate: &str,
+    to: &str,
+) {
+    let start = MissionStart::Space {
+        system: from,
+        pos,
+        rotate: [0, 0, 0],
+    };
+    // The step before the gate is at frame 800, 609 after the arrival.
+    let mut script =
+        format!("wait 635\nselect {gate}\nwait 5\ncommand USER_MANEUVER_DOCK\nwait 60\n");
+    for wait in [200, 100, 100, 100, 700] {
+        script += &format!("fire 100\nwait {wait}\n");
+    }
+    let run = fly_scene(
+        &format!("{FIGHT_JUMP_RUN}-{number}"),
+        (chapter, number),
+        &start,
+        &[trigger],
+        &|s| s.to_owned(),
+        &script,
+        u32::MAX,
+    );
+    let Some(out) = run else { return };
+    assert!(fired(&out.mission, trigger).is_some(), "{:?}", out.mission);
+    assert_eq!(saved(&out.autosave, "system"), Some(to));
+}
+
+/// PT126: the client crashed at the switch, before Mission 5's gate to ve03.
+#[test]
+fn the_player_jumps_out_of_mission_5s_fight() {
+    jump_out_of_a_fight(
+        (16, 5),
+        "key_fr01_05_spe",
+        ("fr01", [-32304, 0, 5510]),
+        "fr01_to_ve03",
+        "ve03",
+    );
+}
+
+/// PT126: the same at Mission 7's battle of the fleets.
+#[test]
+fn the_player_jumps_out_of_mission_7s_battle() {
+    jump_out_of_a_fight(
+        (22, 7),
+        "spe_key_save_at_fleet_battle",
+        ("fr09", [-22237, -50, -16394]),
+        "fr09_to_fr10_hole",
+        "fr10",
     );
 }
 
