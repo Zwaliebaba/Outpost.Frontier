@@ -91,6 +91,10 @@ pub struct PlayerRequests {
     /// The voice lines the player's tractor asked for (`NnVoiceEnqueue(id,
     /// 0)`), in order.
     pub voices: Vec<(u32, bool)>,
+    /// The counter-measure droppers that saw a missile come at the ship
+    /// (`FCliCmDropperFx::notify`, `Event_0x19`), in order: each is fired
+    /// along its barrel (PT181).
+    pub droppers: Vec<SubObjId>,
 }
 
 /// `FCliTractorEquipFx::notify`'s lines of the player's tractor: loot
@@ -125,6 +129,11 @@ impl ServerHooks for PlayerRequests {
             && world.get(h).is_some_and(|o| o.as_ship().is_some())
         {
             self.voices.push((neuron_core::id::create_id(line), false));
+        }
+        // Only an object of this client is updated with its scanner on, so
+        // the dropper is the player's. The server fires the others'.
+        if event == EquipEvent::IncomingMissile {
+            self.droppers.push(equip);
         }
         if world.config().single_player {
             world.leave_equip_event(h, equip, event);

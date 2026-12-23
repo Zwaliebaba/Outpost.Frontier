@@ -3543,6 +3543,18 @@ where
             .player
             .nn_voice_requests
             .extend(requests.voices);
+        // A missile near the player's ship makes its counter-measure
+        // droppers fire by themselves. The reference fires inside the
+        // object updates, the port right after them (PT181).
+        let droppers: Vec<crate::hud::fire::FireRequest> = requests
+            .droppers
+            .into_iter()
+            .map(|id| crate::hud::fire::FireRequest {
+                ids: vec![id],
+                target: None,
+            })
+            .collect();
+        player_fires(app, link, world, &mut weapons, single_player, &droppers);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -5189,13 +5201,39 @@ pub fn hud_fire<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     session: &mut S,
-    weapons: WeaponsFrame<'_>,
+    mut weapons: WeaponsFrame<'_>,
     fires: &[crate::hud::fire::FireRequest],
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     let single_player = session.single_player();
+    player_fires(
+        app,
+        link,
+        session.world(),
+        &mut weapons,
+        single_player,
+        fires,
+    );
+}
+
+/// `CliShipFireWeapons` of the player's ship with the player's connection
+/// for each request, and what it sends to the server. Nothing without the
+/// player's ship.
+fn player_fires<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+    fires: &[crate::hud::fire::FireRequest],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if fires.is_empty() {
+        return;
+    }
     let ship = link
         .receiver
         .objects
@@ -5207,12 +5245,12 @@ pub fn hud_fire<T, S>(
     let data = app.weapon_data.clone();
     let player_id = link.receiver.login.connection_id;
     let mut cx = crate::weapons_fx::FireCx {
-        world: session.world(),
+        world,
         objects: &mut link.receiver.objects,
         effects: &mut app.effects,
         db: &data.effects,
         cli: &data.cli,
-        fx: weapons.fx,
+        fx: &mut *weapons.fx,
         options: weapons.options,
         player: Some(ship),
         player_id,
