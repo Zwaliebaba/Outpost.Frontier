@@ -102,6 +102,13 @@ jobs:
           tool: cargo-nextest
       - name: Test workspace
         run: cargo nextest run --locked --workspace --all-targets --target host-tuple --profile ci
+      - name: Test the tick profile
+        # P6.5: the feature is off everywhere else; the client's sections over a run into space.
+        run: |
+          cargo clippy --locked -p neuron-core -p neuron-client -p game-app -p outpost-frontier --features outpost-frontier/tick-profile --all-targets --target host-tuple -- -D warnings
+          cargo test --locked -p neuron-core --features tick-profile --target host-tuple --lib tick_profile
+          cargo test --locked -p game-app -p outpost-frontier --features outpost-frontier/tick-profile --target host-tuple --lib tick_log
+          cargo test --locked -p outpost-frontier --features tick-profile --target host-tuple --test space_scene_draws -- --nocapture
       - name: Check the synthetic render traces
         # Record 0004, point 15: the committed traces are what the generator writes.
         run: python3 crates/neuron-client/tests/fixtures/render/make_render_traces.py --check
