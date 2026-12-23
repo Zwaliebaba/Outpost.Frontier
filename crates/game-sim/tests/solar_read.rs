@@ -158,8 +158,9 @@ fn a_single_player_worlds_solars_carry_their_vmesh_spheres() {
     // solar's root instance gets its `VMeshRef`'s sphere
     // (`FVMeshPlugin::CreateMeshInstance`), which the solars' spatial
     // partition and `GetRadius` read. A dedicated server's has none
-    // (`NeuronComponentssrv.ini`, D1420), and a `.sph` planet is the same
-    // in both.
+    // (`NeuronComponentssrv.ini`, D1420). A `.sph` planet has its mesh's
+    // radius there, and in the client's process that times its atmosphere's
+    // scale, 1.025 (PT136).
     let server = WorldConfig::default();
     let single = WorldConfig {
         single_player: true,
@@ -184,5 +185,5 @@ fn a_single_player_worlds_solars_carry_their_vmesh_spheres() {
     let planet_mp = he01_extents(server, b"planet_earthgrncld_4000").unwrap_or_default();
     let planet_sp = he01_extents(single, b"planet_earthgrncld_4000").unwrap_or_default();
     assert_eq!(planet_mp, vec![4000.0]);
-    assert_eq!(planet_sp, planet_mp);
+    assert_eq!(planet_sp, vec![4100.0]);
 }

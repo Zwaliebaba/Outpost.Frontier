@@ -72,6 +72,7 @@ use neuron_core::scene::{Engine, HardpointData, Hardpoints, InstanceId};
 use neuron_core::sur::SurPart;
 use neuron_core::vfs::{FsDesc, Host, UtfFileSystem, create_file_system};
 
+use crate::data::archetype::root::Root;
 use crate::data::config::GameData;
 use crate::equip::{EquipEvent, SubObjId};
 
@@ -313,6 +314,16 @@ pub struct WorldConfig {
     /// the client under a new handle until it releases it. Off by default;
     /// the single-player client turns it on.
     pub client_hand_over: bool,
+}
+
+impl WorldConfig {
+    /// Whether the world is in a client's process, whose engine has the
+    /// client's plugins and materials: single player's, or a multiplayer
+    /// client's own (which steps its physics itself).
+    #[must_use]
+    pub fn in_client(&self) -> bool {
+        self.single_player || !self.server_physics
+    }
 }
 
 impl Default for WorldConfig {
@@ -641,10 +652,11 @@ impl World {
         let reputation = data.reputation.clone();
         let mut scene = Engine::new();
         scene.add_component(Box::new(Hardpoints::new()));
-        // A single-player server shares the client process's engine and its
-        // render manager (`NeuronComponents.ini`, with `VMesh`); a server
-        // on its own has the server's (`NeuronComponentssrv.ini`, D1420).
-        scene.add_component(Box::new(if config.single_player {
+        // A client's world, and the single-player server that shares its
+        // process, have the client's render manager (`NeuronComponents.ini`,
+        // with `VMesh`); a server on its own has the server's
+        // (`NeuronComponentssrv.ini`, D1420).
+        scene.add_component(Box::new(if config.in_client() {
             neuron_core::scene::mesh_sphere::MeshSpheres::client()
         } else {
             neuron_core::scene::mesh_sphere::MeshSpheres::server()
@@ -1628,6 +1640,38 @@ impl World {
             }
         }
         read
+    }
+
+    /// The materials of a planet's archetype loaded before its mesh
+    /// (`PreloadSystemObjectArchetypes`: `CliObjPreloadMaterials`, then the
+    /// archetype), for the scale its atmosphere gives its sphere. Only a
+    /// world in a client's process has them, and only a planet's file
+    /// (`.sph`) needs them.
+    pub(crate) fn load_atmosphere(&mut self, path: &[u8], root: &Root) {
+        if !self.config.in_client()
+            || !path.to_ascii_lowercase().ends_with(b".sph")
+            || matches!(self.scene.create_archetype_handle(path, None), Ok(Some(_)))
+        {
+            return;
+        }
+        let Some(assets) = self.assets.as_ref() else {
+            return;
+        };
+        for (file, _) in &root.material_paths {
+            let file = self.strings.get(*file);
+            let Ok(mut fs) = UtfFileSystem::open(
+                &assets.host,
+                &FsDesc::read(file).with_implementation(b"UTF"),
+            ) else {
+                continue;
+            };
+            if let Some(spheres) = self
+                .scene
+                .component_mut::<neuron_core::scene::mesh_sphere::MeshSpheres>()
+            {
+                spheres.add_materials(&mut fs);
+            }
+        }
     }
 
     /// The `.sur` parts of an archetype file (`PhyArch::LoadSurfaces` of the

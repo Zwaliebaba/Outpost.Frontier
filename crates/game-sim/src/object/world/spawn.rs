@@ -328,6 +328,7 @@ impl World {
     /// with its instance tree and part map.
     fn base_object(&mut self, kind: ObjectKind, root: &Root, data: KindData) -> Object {
         let path = self.strings.get(root.da_archetype).to_vec();
+        self.load_atmosphere(&path, root);
         let instance = self.create_scene_instance(&path);
         let mut physical = Physical::default();
         for i in self.instance_tree(instance) {
