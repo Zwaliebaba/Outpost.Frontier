@@ -1,0 +1,12 @@
+name: Guard the comparisons
+description: >
+  From here on cargo starts the job's test programs through run_test.py, which fails a test
+  program whose output says that a comparison's folder variable is not set. Use it after the
+  step that restores the Rust cache: its key takes in cargo's variables.
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $script = "$env:GITHUB_WORKSPACE\.github\actions\compare-guard\run_test.py" -replace '\\', '/'
+        "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=python $script" >> $env:GITHUB_ENV

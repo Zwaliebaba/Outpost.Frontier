@@ -1020,6 +1020,26 @@ impl AiWorld for World {
     }
 
     fn command(&mut self, h: ObjHandle, command: AiCommand<ObjHandle>) -> i32 {
+        // `IObjAffect`'s slots that only `Ship` has: on another object, such
+        // as a station whose behaviour ticks, `GameObject`'s bodies
+        // (`server_gameobject.cpp:913-916`, `:931-939`) do nothing.
+        let ships_only = matches!(
+            command,
+            AiCommand::SetThrottle(_)
+                | AiCommand::SetAxisThrottle(_)
+                | AiCommand::SetNudge(_)
+                | AiCommand::SetStrafe(_)
+                | AiCommand::SetTarget { .. }
+                | AiCommand::EngageCruise { .. }
+                | AiCommand::SetThrustersActive(_)
+                | AiCommand::Request { .. }
+                | AiCommand::CancelRequest { .. }
+                | AiCommand::GoTradeLane { .. }
+                | AiCommand::StopTradeLane
+        );
+        if ships_only && self.get(h).is_some_and(|o| o.as_ship().is_none()) {
+            return -3;
+        }
         let typed = match command {
             AiCommand::SetThrottle(t) => Command::SetThrottle(t),
             AiCommand::SetAxisThrottle(v) => Command::SetAxisThrottle(v),
