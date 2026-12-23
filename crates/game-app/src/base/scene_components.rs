@@ -758,7 +758,7 @@ impl Deformable {
                 twist: motion.heading,
             },
             locked,
-            &self.source,
+            Some(&self.source),
         );
     }
 

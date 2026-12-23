@@ -165,6 +165,9 @@ pub struct HudEvents {
     /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
     /// shared with the base's rooms.
     pub hotspots: crate::base::hotspot::SharedHotspots,
+    /// Walk mode's controller, shared with the base's rooms and the
+    /// engine's frame.
+    pub walk: crate::base::walk_mode::SharedWalk,
 }
 
 /// What the Gf script manager's face (`FGfScriptManager`'s

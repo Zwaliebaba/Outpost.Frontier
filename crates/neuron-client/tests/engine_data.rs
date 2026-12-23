@@ -130,11 +130,20 @@ fn frame_packets(engine: &mut Engine<RecordingBackend>) -> usize {
 #[derive(Default)]
 struct GameMouse {
     updates: Vec<u32>,
+    /// What the engine's look answered to a motion of 3, -2 with the left
+    /// button down.
+    taken: Option<(i32, i32)>,
 }
 
 impl FrameMouse for GameMouse {
-    fn frame_update(&mut self, frame_ms: u32) {
+    fn frame_update(&mut self, frame_ms: u32, take: neuron_client::input::mouse::MouseTaker<'_>) {
         self.updates.push(frame_ms);
+        self.taken = take(&neuron_client::input::mouse::MouseRead {
+            dx: 3,
+            dy: -2,
+            start: (512, 384),
+            buttons: 1,
+        });
     }
     fn cursor(&self) -> (i32, i32) {
         (512, 384)

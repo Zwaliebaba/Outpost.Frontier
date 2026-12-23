@@ -80,6 +80,21 @@ impl MouseEvent {
     }
 }
 
+/// What a frame's read of the mouse found, for a look that may take the
+/// motion ([`crate::engine::InterfaceLook`]): the cursor's motion, the
+/// cursor before it, and the buttons down after it (bit n for button n).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseRead {
+    pub dx: i32,
+    pub dy: i32,
+    pub start: (i32, i32),
+    pub buttons: u32,
+}
+
+/// A look at a frame's read: the cursor to put back when the look took the
+/// motion, which is then no move.
+pub type MouseTaker<'a> = &'a mut dyn FnMut(&MouseRead) -> Option<(i32, i32)>;
+
 /// One Raw Input mouse report, decoded by [`crate::input::raw`]: relative
 /// motion in device counts, the wheel in `WHEEL_DELTA` units (positive away
 /// from the user), the `RI_MOUSE_*` button transition flags, and the
@@ -590,6 +605,18 @@ impl Mouse {
     /// The C++ does nothing at all here until the cursors are loaded
     /// (`MouseInitCursors`); the caller keeps that gate.
     pub fn frame_update(&mut self, platform: &mut dyn MousePlatform, frame_ms: u32) {
+        self.frame_update_with(platform, frame_ms, &mut |_| None);
+    }
+
+    /// [`Mouse::frame_update`] with a look that may take the motion after
+    /// the read (walk mode's `BaseWalkMouseFrame`): then the cursor is
+    /// where the look puts it, and nothing moved.
+    pub fn frame_update_with(
+        &mut self,
+        platform: &mut dyn MousePlatform,
+        frame_ms: u32,
+        take: MouseTaker<'_>,
+    ) {
         let ready = self.active && self.take_exclusive(platform) && self.acquire(platform);
         if trace_enabled() {
             self.trace_frame_gate(platform);
@@ -625,7 +652,16 @@ impl Mouse {
         let dx = self.x.wrapping_sub(start_x);
         let dy = self.y.wrapping_sub(start_y);
         let mut wheel = self.z.wrapping_sub(start_z);
-        if dx == 0 && dy == 0 {
+        let taken = take(&MouseRead {
+            dx,
+            dy,
+            start: (start_x, start_y),
+            buttons: self.buttons,
+        });
+        if let Some((x, y)) = taken {
+            self.set_cursor(x, y);
+        }
+        if taken.is_some() || (dx == 0 && dy == 0) {
             self.moved = false;
         } else {
             self.moved = true;

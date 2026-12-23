@@ -167,7 +167,7 @@ pub fn leave_gameflow_base(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
-    // `BaseWalkLeaveBase()` (`gameflow.cpp:772`): walk mode's panel deleted.
+    // `BaseWalkLeaveBase()` (`gameflow.cpp:772`).
     host.base_walk_leave();
     controller.leave_base(server, host);
     // `G_GfScriptManager.Shutdown()` (`gameflow.cpp:777`): every sequence
@@ -415,10 +415,9 @@ pub(crate) fn tick_room_scene(
     host.update_scripts(ms, &*controller);
     let mission_briefing = stopped_sequences(controller, server, host);
     controller.tick(dt as f32, server, host);
-    // `BaseWalkTick(Dt)` (`gameflow.cpp:282`): walk mode's panel, in the
-    // GF state only.
+    // `BaseWalkTick(Dt)` (`gameflow.cpp:282`), in the GF state only.
     if gameflow {
-        host.base_walk_tick();
+        host.base_walk_tick(dt as f32, controller.current_room, &*controller);
     }
     // The room objects' updates (`FRoomRuntime::Update`).
     // The callbacks of the moves that ended: `NavBar::ScriptDone`.
@@ -433,6 +432,10 @@ pub(crate) fn tick_room_scene(
     update_room_buttons(dt as f32, controller, host);
     // Then the props, which register after their runtime.
     host.update_props(dt as f32);
+    // `BaseWalkAfterWorldUpdate()` (`gameflow.cpp:295`).
+    if gameflow {
+        host.base_walk_after_world(&*controller);
+    }
     host.update_cinema(controller.current_room, dt as f32);
     host.publish_room_scene(controller.current_room);
     send_obj_selects(server, host);
@@ -447,6 +450,9 @@ fn run_hotspot_events(
     host: &mut dyn LocationHost,
 ) {
     for (character, event) in host.take_hotspot_events() {
+        if event == super::hotspot::HotspotEvent::Click {
+            host.base_walk_interaction(&*controller);
+        }
         with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
             nav.character_hotspot_event(ui, &character, event, room, calls);
         });
@@ -461,6 +467,7 @@ pub fn base_click(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
+    host.base_walk_settle(&*controller);
     if let Some(click) = host.take_nav_click() {
         nav_button_clicked(&click, controller, server, host);
     }
@@ -485,6 +492,7 @@ pub fn base_input(
     server: &mut dyn LocationServer,
     host: &mut dyn LocationHost,
 ) {
+    host.base_walk_settle(&*controller);
     if let Some(click) = host.take_nav_click() {
         nav_button_clicked(&click, controller, server, host);
     }
@@ -636,7 +644,7 @@ mod tests {
     }
 
     impl LocationHost for Host {
-        fn base_walk_tick(&mut self) {
+        fn base_walk_tick(&mut self, _dt: f32, _room: u32, _rooms: &dyn RoomSource) {
             self.events.push("base walk".to_owned());
         }
         fn hold_requested(&self) -> bool {

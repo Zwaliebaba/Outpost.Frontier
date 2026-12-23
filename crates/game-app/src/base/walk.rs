@@ -5,11 +5,9 @@
 //! fades out while they look around.
 //!
 //! The panel with walk mode's toggle, and the toggle's place beside the
-//! room toolbar, are [`super::base_walk`]'s. Nothing calls this yet: the
-//! controller (`base_walk.cpp`), which takes the room's player character
-//! and camera, comes next.
-
-use neuron_core::num::trunc_to_i32;
+//! room toolbar, are [`super::base_walk`]'s, the controller
+//! (`base_walk.cpp`), which takes the room's player character and camera,
+//! [`super::walk_mode`]'s.
 
 fn e(v: f32) -> f64 {
     f64::from(v)
@@ -103,23 +101,6 @@ impl InterfaceFade {
         let t = e(self.elapsed);
         r(1.0 - t * t * (3.0 - 2.0 * t))
     }
-}
-
-/// `FBaseWalkInterfaceFade::FadeColor`: an ARGB colour at `opacity`: its
-/// alpha times it, and for an additive draw its channels too, which the
-/// alpha does not weaken there.
-#[must_use]
-pub fn fade_color(argb: u32, opacity: f32, additive: bool) -> u32 {
-    let faded = |shift: u32| {
-        let channel = f64::from((argb >> shift) & 0xff) * e(opacity);
-        trunc_to_i32(channel).cast_unsigned() << shift
-    };
-    let color = if additive {
-        faded(0) | faded(8) | faded(16)
-    } else {
-        argb & 0x00ff_ffff
-    };
-    color | faded(24)
 }
 
 /// The mouse look's radians for a pixel.
@@ -280,11 +261,6 @@ mod tests {
         assert_eq!(fade.opacity(), 0.0);
         fade.tick(0.1, false);
         assert_eq!(fade.opacity(), 1.0);
-
-        assert_eq!(fade_color(0x80ff_4020, 0.5, false), 0x40ff_4020);
-        assert_eq!(fade_color(0x80ff_4020, 0.5, true), 0x407f_2010);
-        assert_eq!(fade_color(0xffff_ffff, 1.0, true), 0xffff_ffff);
-        assert_eq!(fade_color(0xffff_ffff, 0.0, true), 0);
     }
 
     #[test]

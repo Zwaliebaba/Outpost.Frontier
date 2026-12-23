@@ -421,6 +421,32 @@ impl<'a, B: Backend + 'static> UiHost<'a, B> {
         }
     }
 
+    fn set_holder_floats(&mut self, instance: usize, floats: [f32; 5]) {
+        if let Some(f) = self.textures.0.user_floats.borrow().get(&instance) {
+            f.set(floats);
+        }
+    }
+
+    /// The alpha of `instance`'s tint times the pass's opacity; the floats
+    /// to put back, `None` when nothing fades.
+    fn fade_holder(&mut self, instance: usize) -> Option<[f32; 5]> {
+        let opacity = self.layer.opacity;
+        if opacity >= 1.0 {
+            return None;
+        }
+        let floats = self
+            .textures
+            .0
+            .user_floats
+            .borrow()
+            .get(&instance)
+            .map(|f| f.get())?;
+        let mut faded = floats;
+        faded[4] = (f64::from(floats[4]) * f64::from(opacity)) as f32;
+        self.set_holder_floats(instance, faded);
+        Some(floats)
+    }
+
     fn material_id(&self, index: u32) -> Option<crate::render::material::MaterialId> {
         self.appearance?.override_material(index).ok()
     }
@@ -434,6 +460,8 @@ impl<'a, B: Backend + 'static> UiHost<'a, B> {
         for (w, b) in words.iter_mut().zip(rgba) {
             *w = ((f64::from(b) * 0.003_921_568_627_450_98) as f32).to_bits();
         }
+        let alpha = f64::from(f32::from_bits(words[3])) * f64::from(self.layer.opacity);
+        words[3] = (alpha as f32).to_bits();
         let colour = PropertyValue {
             kind: 4,
             words,
@@ -863,7 +891,13 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
             } => {
                 self.set_holder_tint(instance, tint);
                 self.depth_pair(front_cull);
+                // `FBaseWalkInterfaceAlpha`: the tint's alpha at the pass's
+                // opacity for this draw.
+                let kept = self.fade_holder(instance);
                 self.render(instance, 0, scale, None);
+                if let Some(floats) = kept {
+                    self.set_holder_floats(instance, floats);
+                }
             }
             MeshPass::Holder { tint, flags } => {
                 self.set_holder_tint(instance, tint);

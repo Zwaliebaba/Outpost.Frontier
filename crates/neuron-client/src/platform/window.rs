@@ -584,8 +584,13 @@ impl Window {
     /// the frame's millisecond stamp. The C++ runs it only once the cursors
     /// are loaded.
     pub fn mouse_frame(&self, frame_ms: u32) {
+        self.mouse_frame_with(frame_ms, &mut |_| None);
+    }
+
+    /// [`Window::mouse_frame`] with a look that may take the motion.
+    pub fn mouse_frame_with(&self, frame_ms: u32, take: crate::input::mouse::MouseTaker<'_>) {
         apply_pending_mouse();
-        with_mouse(|m, p| m.frame_update(p, frame_ms));
+        with_mouse(|m, p| m.frame_update_with(p, frame_ms, take));
     }
 
     /// `MouseSetEnabled` from the game (after a display reset).
@@ -659,8 +664,8 @@ pub fn ask_yes_no(owner: Option<HWND>, caption: &[u16], text: &[u16]) -> bool {
 /// The window's mouse model as the engine frame's mouse: the input half of
 /// `MouseFrameUpdate` after the interface's draw, and the cursor there.
 impl crate::engine::FrameMouse for Window {
-    fn frame_update(&mut self, frame_ms: u32) {
-        self.mouse_frame(frame_ms);
+    fn frame_update(&mut self, frame_ms: u32, take: crate::input::mouse::MouseTaker<'_>) {
+        self.mouse_frame_with(frame_ms, take);
     }
 
     fn cursor(&self) -> (i32, i32) {

@@ -306,6 +306,14 @@ impl HotspotTracker {
         }
     }
 
+    /// `ReleaseHoveredHotspot`: no tracking, and the hovered hotspot left.
+    pub fn release_hover(&mut self) {
+        self.tracking = false;
+        if let Some(old) = self.hovered.take() {
+            self.events.push((old, HotspotEvent::Leave));
+        }
+    }
+
     /// The oracle's `clickchar key` (`DoClickChar`): the current room's
     /// first character with the key, its hotspot's centre as the cursor,
     /// then a button-down there (`OracleClickHotspotAt`). The point and

@@ -218,6 +218,9 @@ pub struct Win3dLayer {
     buffer_locked: bool,
     /// The current colour, `0xAARRGGBB` (0 before any colour call).
     pub colour: u32,
+    /// The interface pass's opacity, which the vertices' colours take
+    /// (`BaseWalkFadeInterfaceColor`); 1 outside it.
+    pub opacity: f32,
     u: f32,
     v: f32,
     texture_bound: bool,
@@ -262,6 +265,7 @@ impl Win3dLayer {
             primitive: -1,
             buffer_locked: false,
             colour: 0,
+            opacity: 1.0,
             u: 0.0,
             v: 0.0,
             texture_bound: false,
@@ -329,7 +333,7 @@ impl Win3dLayer {
             x,
             y,
             z,
-            diffuse: self.colour,
+            diffuse: super::fade::fade_color(self.colour, self.opacity, false),
             u: self.u,
             v: self.v,
         });

@@ -859,7 +859,8 @@ impl Widget for NavBar {
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let up = ui.cursor_drawn && !self.fading() && !ui.services.nn_screen_up();
-        let show = up;
+        // A look around in walk mode keeps the bar while it fades.
+        let show = up || (super::base_walk::draws_interface(ui) && !self.fading());
         if let Some(frame) = self.maneuver_frame {
             ui.property(frame, Property::Hidden(!show));
         }

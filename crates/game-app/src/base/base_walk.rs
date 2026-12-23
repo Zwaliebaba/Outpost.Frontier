@@ -9,9 +9,7 @@
 //! (`FBaseWalkPanel::SetProperty(0x26)`, `RefreshSelection`).
 //!
 //! The walk itself (the room camera, the player's character, the keys and
-//! the mouse look) is P6.3's; with no walk to stop, `ReleasePlayer` does
-//! nothing here and the interface is never drawn for a look
-//! (`BaseWalkShouldDrawInterface` answers false). The toggle's own tooltip
+//! the mouse look) is [`super::walk_mode`]'s. The toggle's own tooltip
 //! (`FBaseWalkButton::ShowToolTip`, "Walk mode: ON" / "OFF") is the
 //! button's caption tooltip.
 
@@ -23,6 +21,7 @@ use neuron_client::ui::tree::{NodeId, Payload, Property, Ui, Widget};
 use neuron_core::math::{Matrix, Vector};
 
 use super::nav_bar::NavBar;
+use super::walk_mode::SharedWalk;
 
 /// The panel's name and class.
 pub const NAME: &[u8] = b"BaseWalkPanel";
@@ -40,13 +39,13 @@ pub const ICON_SCALE: f32 = 0.022;
 /// float constant expression).
 pub const ICON_HALF_EXTENT: f32 = ICON_SCALE * 0.707_106_77;
 
-/// `FBaseWalkPanel`: the panel's control, its toggle and walk mode's flag
-/// (`G_BaseWalk.bEnabled`).
+/// `FBaseWalkPanel`: the panel's control, its toggle and walk mode's
+/// controller (`G_BaseWalk`).
 #[derive(Default)]
 pub struct BaseWalkPanel {
     pub control: WinControl,
     pub button: Option<NodeId>,
-    pub enabled: bool,
+    pub walk: SharedWalk,
 }
 
 /// Registers the "BaseWalkPanel" factory.
@@ -128,16 +127,21 @@ impl Widget for BaseWalkPanel {
         self.refresh_selection(ui);
         true
     }
-    /// `FBaseWalkPanel::SetProperty`: the toggle's click (0x26) flips walk
-    /// mode's flag (`ReleasePlayer(true)` first: no walk to release here)
-    /// and the selection; every other message is the control's.
+    /// `FBaseWalkPanel::SetProperty`: the toggle's click (0x26) lets a
+    /// walking player go (`ReleasePlayer(true)`), then flips walk mode's
+    /// flag and the selection; every other message is the control's.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         if let Property::FromChild {
             msg: 0x26, from, ..
         } = property
             && Some(from) == self.button
         {
-            self.enabled = !self.enabled;
+            {
+                let mut walk = self.walk.borrow_mut();
+                walk.release(ui);
+                walk.enabled = !walk.enabled;
+                walk.waiting_for_release = false;
+            }
             self.refresh_selection(ui);
             return 1;
         }
@@ -151,8 +155,9 @@ impl BaseWalkPanel {
     /// the label id -100002, else "Walk mode: OFF" with -100001).
     fn refresh_selection(&self, ui: &mut Ui) {
         if let Some(button) = self.button {
-            ui.property(button, Property::Other(0xc, usize::from(self.enabled), 0));
-            let (ids, caption) = if self.enabled {
+            let enabled = self.walk.borrow().enabled;
+            ui.property(button, Property::Other(0xc, usize::from(enabled), 0));
+            let (ids, caption) = if enabled {
                 (-100_002, "Walk mode: ON")
             } else {
                 (-100_001, "Walk mode: OFF")
@@ -289,20 +294,38 @@ fn update_placement(ui: &mut Ui, panel: NodeId) -> bool {
 /// `BaseWalkTick`'s panel part: the panel made on the first tick in the
 /// base (a failed one deleted), then placed and hidden with its children
 /// while it cannot be placed, a modal holds the capture, the letterbox is
-/// out (`letterbox_amount`) or the software cursor is off (no look draws
-/// the interface without walk mode's walk).
-pub fn tick(ui: &mut Ui, letterbox_amount: f32) {
+/// out (`letterbox_amount`) or the software cursor is off, unless a look
+/// hid it and the interface still fades.
+pub fn tick(ui: &mut Ui, walk: &SharedWalk, letterbox_amount: f32) {
     let panel = match ui.find_by_name(NAME) {
         Some(id) => id,
         None => match ui.create_by_class(Some(NAME), NAME, None, &mut Payload::None) {
-            Some(id) => id,
+            Some(id) => {
+                if let Some(panel) = ui.widget_mut::<BaseWalkPanel>(id) {
+                    panel.walk = walk.clone();
+                }
+                id
+            }
             None => return,
         },
     };
     let placed = update_placement(ui, panel);
-    let hide =
-        !placed || ui.modal_capture_count != 0 || letterbox_amount != 0.0 || !ui.cursor_drawn;
+    let hide = !placed
+        || ui.modal_capture_count != 0
+        || letterbox_amount != 0.0
+        || (!ui.cursor_drawn && !draws_interface(ui));
     base::set_hidden_with_children(ui, panel, hide);
+}
+
+/// `BaseWalkShouldDrawInterface`: a look hid the cursor and the base's
+/// interface still shows while it fades, with no NeuroNet screen, modal or
+/// pause and no location in transition.
+pub fn draws_interface(ui: &mut Ui) -> bool {
+    ui.look_shows_interface
+        && !ui.services.nn_screen_up()
+        && ui.modal_capture_count == 0
+        && !ui.services.skip_local_server_tick()
+        && !ui.services.location_in_transition()
 }
 
 /// `BaseWalkLeaveBase`'s panel part: walk mode off with the panel deleted.
@@ -351,7 +374,8 @@ mod tests {
     #[test]
     fn the_toggle_flips_walk_mode_and_its_selection() {
         let mut ui = ui(true);
-        tick(&mut ui, 0.0);
+        let walk = SharedWalk::default();
+        tick(&mut ui, &walk, 0.0);
         let panel = ui.find_by_name(NAME).expect("the panel");
         let node = ui.node(panel).expect("its node");
         assert_eq!((node.draw_layer, node.draw_sub_layer), (0x6c, 6));
@@ -385,13 +409,13 @@ mod tests {
             )
         };
         assert_eq!(click(&mut ui), 1);
-        assert!(ui.widget::<BaseWalkPanel>(panel).is_some_and(|p| p.enabled));
+        assert!(walk.borrow().enabled);
         assert!(selected(&ui));
         assert_eq!(tip(&ui), Some((-100_002, "Walk mode: ON".to_owned())));
         assert_eq!(click(&mut ui), 1);
-        assert!(!ui.widget::<BaseWalkPanel>(panel).is_some_and(|p| p.enabled));
+        assert!(!walk.borrow().enabled);
         assert!(!selected(&ui));
-        tick(&mut ui, 0.0);
+        tick(&mut ui, &walk, 0.0);
         assert_eq!(ui.find_by_name(NAME), Some(panel), "made once");
         leave(&mut ui);
         assert_eq!(ui.find_by_name(NAME), None);
@@ -402,7 +426,8 @@ mod tests {
     #[test]
     fn no_tile_makes_no_panel() {
         let mut ui = ui(false);
-        tick(&mut ui, 0.0);
+        let walk = SharedWalk::default();
+        tick(&mut ui, &walk, 0.0);
         assert_eq!(ui.find_by_name(NAME), None);
     }
 

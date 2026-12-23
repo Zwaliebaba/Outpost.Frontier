@@ -160,11 +160,19 @@ pub trait LocationHost {
     fn room_entered(&mut self, room: u32, data: Option<&RoomData>, db: &LocationDb);
     /// `NavBarDestroy`.
     fn nav_bar_destroy(&mut self);
-    /// `BaseWalkTick`'s panel: walk mode's toggle made, placed and shown
-    /// or hidden ([`super::base_walk::tick`]); nothing without an
-    /// interface.
-    fn base_walk_tick(&mut self) {}
-    /// `BaseWalkLeaveBase`'s panel: walk mode's toggle deleted
+    /// `BaseWalkTick`: walk mode's toggle made, placed and shown or hidden
+    /// ([`super::base_walk::tick`]), then the player of the room `_room`
+    /// walked; nothing without an interface.
+    fn base_walk_tick(&mut self, _dt: f32, _room: u32, _rooms: &dyn RoomSource) {}
+    /// `BaseWalkAfterWorldUpdate`: the walking player's body and the room
+    /// camera at the controller's pose.
+    fn base_walk_after_world(&mut self, _rooms: &dyn RoomSource) {}
+    /// A release of the walking player that a click or the toggle asked
+    /// for outside the base's steps.
+    fn base_walk_settle(&mut self, _rooms: &dyn RoomSource) {}
+    /// `BaseWalkBeforeInteraction` at a character's click.
+    fn base_walk_interaction(&mut self, _rooms: &dyn RoomSource) {}
+    /// `BaseWalkLeaveBase`: walk mode off, its toggle deleted
     /// ([`super::base_walk::leave`]); nothing without an interface.
     fn base_walk_leave(&mut self) {}
     /// `NnArrivalTextDestroy`.
