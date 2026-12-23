@@ -2210,6 +2210,7 @@ pub fn update_scene<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
     world: &World,
+    fields: &crate::environment::entry::EntryFields,
     models: &mut dyn crate::space_scene::SceneModels,
     options: crate::space_scene::SceneOptions,
     lighting: crate::scene_lights::LightingOptions,
@@ -2336,7 +2337,7 @@ pub fn update_scene<T>(
         .collect();
     app.effects.list_swept.clone_from(&app.scene.effect_swept);
     app.effects.light_db = Some(app.weapon_data.lights.clone());
-    update_suns(app, link, world, player, first_person, camera, dt);
+    update_suns(app, link, world, fields, player, first_person, camera, dt);
     // The end of `DrawScene`: the colour the next frame clears with. The
     // jump arm runs no `DrawScene`: its `JumpShipEffectColor`, when there is
     // one, is the clear colour, else the colour stays.
@@ -2393,18 +2394,40 @@ fn end_draw_pass(app: &mut SpaceApp) {
     }
 }
 
+/// `StarZoneOcclusionFactor`'s zones: whether the segment from the camera
+/// to the sun crosses a nebula's zone (`StarSysNebulaSegmentHits`) or an
+/// asteroid field's (`CliAsteroidForEach`).
+#[must_use]
+pub fn zone_hides_sun(
+    world: &World,
+    nebulae: &[SpaceNebula],
+    fields: &crate::environment::entry::EntryFields,
+    camera: neuron_core::math::Vector,
+    sun: neuron_core::math::Vector,
+) -> bool {
+    let mut reports = game_sim::data::Reports::default();
+    let zones = &world.data().universe.zones;
+    let fields = fields.fields.iter().filter_map(|f| zones.get(&f.zone));
+    nebulae
+        .iter()
+        .map(|n| &n.zone)
+        .chain(fields)
+        .any(|z| z.intersect(camera, sun, &mut reports).is_some())
+}
+
 /// The suns' effects for the frame: each star's kept state made from what
 /// it loaded (with the quality's level drop, as its constructor does),
 /// `UpdateIntensity(dt)` (the solar's update), and what the draw reads:
 /// the zone occlusion factor (`StarZoneOcclusionFactor`: the player in a
-/// trade lane, or a nebula's zone between the camera and the sun; the
-/// asteroid fields' zones are not tested, as the client's fields are not
-/// ported, D1428), the system the rays are cast in, the player's ship
-/// from the cockpit, and whether a field fully encloses the camera.
+/// trade lane, or [`zone_hides_sun`]), the system the rays are cast in,
+/// the player's ship from the cockpit, and whether a field fully encloses
+/// the camera.
+#[allow(clippy::too_many_arguments)]
 fn update_suns<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
     world: &World,
+    fields: &crate::environment::entry::EntryFields,
     player: Option<crate::objects::GameobjKey>,
     first_person: bool,
     camera: Option<neuron_core::math::Vector>,
@@ -2428,16 +2451,9 @@ fn update_suns<T>(
     for sun in &mut frame {
         let hidden = lane
             || camera.is_some_and(|cam| {
-                let mut reports = game_sim::data::Reports::default();
-                app.nebulae.iter().flatten().any(|n| {
-                    n.zone
-                        .intersect(
-                            cam,
-                            neuron_core::math::Vector::from_words(sun.position),
-                            &mut reports,
-                        )
-                        .is_some()
-                })
+                let sun = neuron_core::math::Vector::from_words(sun.position);
+                let nebulae = app.nebulae.as_deref().unwrap_or_default();
+                zone_hides_sun(world, nebulae, fields, cam, sun)
             });
         sun.zone_target = if hidden { 1.0 } else { 0.0 };
         if let Some(effect) = app.effects.suns.get_mut(&sun.id) {

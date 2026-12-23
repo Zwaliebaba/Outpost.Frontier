@@ -6121,11 +6121,16 @@ fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options:
     {
         app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
     }
-    // `ApplySunEffect`: the quality the suns' effects draw at.
+    // `ApplySunEffect`: the quality the suns' effects draw at, and each
+    // sun's level of detail with it.
     if let Some(value) = perf.applied(b"SunEffect")
         && value >= 0.0
     {
-        app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
+        let quality = crate::sun_effect::sun_effect_quality(value);
+        app.effects.sun_inputs.quality = quality;
+        for sun in app.effects.suns.values_mut() {
+            sun.apply_quality(quality);
+        }
     }
 }
 
@@ -7888,7 +7893,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
             let paused = core.clock.skip_local_server_tick(!core.multiplayer);
             interface.with_scene(&mut |models| {
-                space_state::update_scene(app, link, world, models, options, lighting, now, dt);
+                space_state::update_scene(
+                    app, link, world, fields, models, options, lighting, now, dt,
+                );
                 // The fields' update runs with the frame's simulation.
                 if !paused {
                     space_state::update_bands(app, fields, now);
