@@ -2049,6 +2049,14 @@ fn the_pause_menu_reads_whether_the_bases_scripts_can_be_skipped() {
     });
 }
 
+/// The player docked: the location's base and the selected character's.
+fn dock(cx: &mut Cx<'_>) {
+    let base = neuron_core::id::create_id(b"li01_01_base");
+    cx.core.location.current_base = base;
+    let login = &mut cx.core.link.as_mut().expect("the server").receiver.login;
+    login.selected.get_or_insert_default().base_id = base;
+}
+
 /// Without the oracle mode the frame still refreshes `NnPauseOpen`'s gates
 /// and the menu's input, so `USER_PAUSE` from the keys opens the pause
 /// menu in the shipped client (they were refreshed only in the oracle's
@@ -2060,8 +2068,13 @@ fn the_pause_gates_are_refreshed_without_the_oracle() {
     let mut start = starter(&calls);
     run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
         cx.core.oracle = None;
-        cx.core.events.borrow_mut().main.pause_gates_open = false;
+        cx.interface.ui().unwrap().cursor_drawn = true;
+        // The main menu's room is no base of the player's (PT186).
         cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        cx.core.events.borrow_mut().main.pause_gates_open = true;
+        cx.oracle_frame_tick(None);
+        assert!(!cx.core.events.borrow().main.pause_gates_open);
+        dock(cx);
         cx.oracle_frame_tick(None);
         let main = cx.core.events.borrow().main;
         assert!(main.pause_gates_open, "the gates read this frame");
@@ -2124,7 +2137,7 @@ fn the_pause_menus_save_window_closes_on_cancel() {
     let script = "wait 3\ncommand USER_PAUSE\nwait 5\nclickat PauseButtonBox1\nwait 5\n\
                   command USER_CANCEL\nwait 5\n";
     run_with(plain_ui(), script, &calls, &mut start, |states, cx| {
-        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        dock(cx);
         frames(states, cx, 11);
         let ui = cx.interface.ui().unwrap();
         assert!(

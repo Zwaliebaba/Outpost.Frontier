@@ -6491,3 +6491,23 @@ fn the_cockpit_camera_outlives_a_landing_and_a_load() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// PT186: the pause menu is the game's; its key does nothing in the main
+/// menu, whose room is no base of the player's.
+#[test]
+fn the_pause_key_does_nothing_in_the_main_menu() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let user = std::env::temp_dir().join(format!("outpost-menu-f1-{}", std::process::id()));
+    fs::create_dir_all(&user).expect("an empty user folder");
+    let script = "waitscreen menu 1 900\nwait 90\ncommand USER_PAUSE\nwait 30\ndump menu\nquit\n";
+    let run = run_client_script("menu-f1.txt", script, "menu-f1", &user, None);
+    let _ = fs::remove_dir_all(&user);
+    assert!(
+        run.tree.iter().any(|l| l.contains("TextMsgButton")),
+        "the menu"
+    );
+    assert!(!run.tree.iter().any(|l| l.contains("NN_Pause")));
+}

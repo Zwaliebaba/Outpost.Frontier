@@ -5506,7 +5506,9 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
             )
         });
     let core = &mut cx.core;
-    let docked = core.location.current_base != 0;
+    // `IsPlayerDockedbaseline`: the player's base, not the location's,
+    // which is the intro's room under the main menu (PT186).
+    let docked = core.player_base_id() & 0x3fff_ffff != 0;
     let pause = core.pause_input();
     let mut events = core.events.borrow_mut();
     events.main.pause_gates_open = !core.nn_screen_up
