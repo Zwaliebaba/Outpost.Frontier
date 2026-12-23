@@ -26,6 +26,7 @@ const OPTIONS: &[&str] = &[
     "OUTPOST_LOAD_",
     "OUTPOST_PORT_RUNS",
     "OUTPOST_SERVER_EXE",
+    "OUTPOST_VOLUME_",
 ];
 
 /// Test programs that are run by hand, and why.
