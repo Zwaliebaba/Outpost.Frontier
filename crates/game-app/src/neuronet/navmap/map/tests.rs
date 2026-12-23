@@ -525,6 +525,35 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     assert_eq!(no.0.meshes.len(), 1);
 }
 
+/// PT209: mode 4 draws the legend over the flat map, loaded on its first
+/// draw and stretched there; the base list's mode draws the flat map alone.
+#[test]
+fn the_legend_lies_over_the_flat_map() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState {
+        mesh_position: [0.1, 0.2, -0.7],
+        ..MapState::default()
+    };
+    state.load_resources(&mut ui);
+    state.update_camera(&ui.camera);
+    let mut drawn = |mode: i32| {
+        let mut host = Host::default();
+        state.draw(&mut ui, &mut host, mode, 1, false, true, 0);
+        let meshes: Vec<(u32, MeshPass)> = host.meshes.iter().map(|m| (m.0, m.1)).collect();
+        meshes
+    };
+    let map = MeshPass::Render { flags: MAP_FLAGS };
+    assert_eq!(drawn(7), [(0, map)]);
+    assert_eq!(loads.borrow().len(), 3, "no legend yet");
+    assert_eq!(drawn(4), [(0, map), (3, map)]);
+    assert_eq!(drawn(4), [(0, map), (3, map)]);
+    assert_eq!(loads.borrow().len(), 4, "loaded once");
+    assert!(loads.borrow()[3].0.ends_with(b"NAV_legend.3db"));
+    let t = state.legend.as_deref().unwrap().transform();
+    assert_eq!(t.translation, Vector::new(0.1, 0.2, -0.7));
+    assert_eq!((t.rotation.m[0][0], t.rotation.m[1][1]), (1.175, 1.5));
+}
+
 fn universe() -> crate::neuronet::navmap::NavMapUniverse {
     use crate::neuronet::navmap::{NavMapUniverse, NavMapUniverseSystem};
     let system = |id: u32, pos: [f32; 2], connections: Vec<(u32, u32, u8)>| NavMapUniverseSystem {

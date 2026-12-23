@@ -100,7 +100,8 @@ pub fn register(factory: &mut Factory) {
 #[derive(Clone, Debug, Default)]
 pub struct PanelInputs {
     pub navmap: navmap::NavMapInput,
-    pub navmap_statics: navmap::NavMapStatics,
+    /// Kept over the map's windows, as the reference's file statics are.
+    pub navmap_statics: navmap::SharedNavMapStatics,
     pub inventory: inventory::InventoryInput,
     pub story_star: story_star::StoryStarInput,
     pub player_info: player_info::PlayerInfoInput,
@@ -126,7 +127,7 @@ impl main_button::PanelMaker for SharedPanelMaker {
                 ui,
                 button,
                 inputs.navmap,
-                inputs.navmap_statics,
+                &inputs.navmap_statics,
                 &inputs.rand,
             ),
             0x66 => inventory::open_own(ui, button, &inputs.inventory),

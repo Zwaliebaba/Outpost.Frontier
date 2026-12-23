@@ -8795,7 +8795,7 @@ impl MissionBriefing {
         set_player_base(cx, base);
         let (mut input, statics) = {
             let inputs = cx.core.panel_inputs.borrow();
-            (inputs.navmap.clone(), inputs.navmap_statics)
+            (inputs.navmap.clone(), Rc::clone(&inputs.navmap_statics))
         };
         let rand = cx.core.rand_state.clone();
         input.briefing = true;
@@ -8807,7 +8807,7 @@ impl MissionBriefing {
             }
             // The map built inside the window, then its first show and
             // shown (no null test on the create in the reference).
-            if let Some(map) = crate::neuronet::navmap::make(ui, parent, input, statics, &rand) {
+            if let Some(map) = crate::neuronet::navmap::make(ui, parent, input, &statics, &rand) {
                 let _ = ui.with_widget(map, false, |w, ui| w.broadcast(ui, map, 0xef01, 0, 0));
                 if let Some(n) = ui.node_mut(map) {
                     n.flags |= 3;
