@@ -930,7 +930,10 @@ impl Widget for NnMainButton {
     /// children; then `NavMapPostPendingOpen`, which posts 0x63 while the
     /// map has a pending focus.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        if self.mouse_pick_blocked(ui) && !self.gates.nn_screen_up {
+        if self.mouse_pick_blocked(ui)
+            && !self.gates.nn_screen_up
+            && !crate::base::base_walk::draws_interface(ui)
+        {
             if self.open_button.is_some() && !self.mover.is_active() && !self.keep_panel_open {
                 self.close_panel(ui, id);
             }

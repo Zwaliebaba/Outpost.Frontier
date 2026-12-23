@@ -46,10 +46,12 @@
 //   cursor <x> <y>                     (PT81) SetClientSoftwareCursor(x, y): the software cursor
 //                                      at that surface pixel; it stays there while the mouse
 //                                      does not move (mouse flight reads it)
-//   key <virtual key>                  post WM_KEYDOWN and WM_KEYUP for the key (decimal or
+//   key <virtual key> [down|up]        post WM_KEYDOWN and WM_KEYUP for the key (decimal or
 //                                      0x hex) to the game window; the message pump routes
 //                                      them like a real key. Shift, Ctrl and Alt are read from
-//                                      the real keyboard, as for a real key
+//                                      the real keyboard, as for a real key. (P6.3) "down" or
+//                                      "up" posts only that half, so a held key can span
+//                                      frames (walk mode's keys)
 //   click <target>                     send a left-button press {-1, 2} and release {-1, 1}
 //                                      straight to the target's MouseEvent (Win3D slot 19).
 //                                      <target> is a widget name (first in dump order), `#<n>`
@@ -1237,8 +1239,18 @@ namespace
         return true;
     }
 
-    bool DoKey(std::string const& Arg, std::string* Note)
+    bool DoKey(std::string const& Line, std::string* Note)
     {
+        // Oracle instrumentation (P6.3): "down" or "up" after the key posts only that half.
+        std::string Half;
+        std::string const Arg = FirstWord(Line, &Half);
+        bool const bOnlyDown = Half == "down";
+        bool const bOnlyUp = Half == "up";
+        if (!Half.empty() && !bOnlyDown && !bOnlyUp)
+        {
+            *Note = "usage: key <virtual key> [down|up]";
+            return false;
+        }
         unsigned Vk = 0;
         if (!ParseUnsigned(Arg, &Vk) || Vk == 0 || Vk > 0xff)
         {
@@ -1248,8 +1260,10 @@ namespace
         unsigned const Scan = MapVirtualKeyA(Vk, 0 /* MAPVK_VK_TO_VSC */) & 0xffu;
         LPARAM const DownParam = static_cast<LPARAM>(1u | (Scan << 16));
         LPARAM const UpParam = static_cast<LPARAM>(1u | (Scan << 16) | 0xc0000000u);
-        bool const bDown = PostMessageA(g_client.window, WM_KEYDOWN, Vk, DownParam) != 0;
-        bool const bUp = PostMessageA(g_client.window, WM_KEYUP, Vk, UpParam) != 0;
+        bool const bDown =
+            bOnlyUp || PostMessageA(g_client.window, WM_KEYDOWN, Vk, DownParam) != 0;
+        bool const bUp =
+            bOnlyDown || PostMessageA(g_client.window, WM_KEYUP, Vk, UpParam) != 0;
         *Note = (bDown && bUp) ? "posted" : "post failed";
         return bDown && bUp;
     }
