@@ -85,10 +85,12 @@ jobs:
           cargo test --locked --release -p outpost-frontier --test g67_check -- --nocapture
           $code = $LASTEXITCODE
           Receive-Job $modules -Wait
-          $p.StandardInput.WriteLine('players'); $p.StandardInput.WriteLine('accounts'); $p.StandardInput.WriteLine('quit')
+          $p.StandardInput.WriteLine('accounts'); $p.StandardInput.WriteLine('quit')
+          if ((Wait-Line $p 'No accounts|[0-9a-f]{8}-[0-9a-f]{8}') -match 'No accounts') { throw 'nobody joined' }
           Wait-Line $p 'everybody is saved'
           $p.WaitForExit(); "guide exit $($p.ExitCode)"
           Get-ChildItem -Recurse "$user\Accts" | Format-Table Name, Length
+          if (-not (Get-ChildItem -Recurse "$user\Accts" -Filter *.fl)) { throw 'no character was saved' }
           # The second start asks nothing.
           $p = Start-Guide
           Wait-Line $p 'ready for log in'
