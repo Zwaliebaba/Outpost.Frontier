@@ -426,6 +426,71 @@ fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
     });
 }
 
+/// A delete the multiplayer server does not carry out: the character page
+/// shows the box 0x73b, asks for the list once it is gone, shows 0x73c when
+/// that fails too and goes to the server page after that box. While a box
+/// is up the frames are the modal loop's: no state update, no oracle tick.
+#[test]
+fn a_failed_delete_goes_on_only_after_each_box() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    let mut ui = plain_ui();
+    crate::neuronet::register(&mut ui.factory);
+    run_with(ui, "wait 1000\n", &calls, &mut start, |states, cx| {
+        frames(states, cx, 2);
+        cx.core.link = None;
+        let page = char_select::make_page(cx.interface.ui().expect("the interface"));
+        let serve = |cx: &mut Cx<'_>, answer| {
+            cx.core.character_answer = answer;
+            let ui = cx.interface.ui().expect("the interface");
+            cx.core.serve_characters(ui, page);
+            let result = ui.widget::<PageCharacterSelect>(page).unwrap().result;
+            (result, crate::neuronet::error::modal_up(ui))
+        };
+        let dismiss = |cx: &mut Cx<'_>| {
+            assert!(cx.modal_frame(1.0 / 30.0), "the box holds the frame");
+            let ui = cx.interface.ui().expect("the interface");
+            let error = crate::neuronet::error::find(ui).expect("the box");
+            assert!(crate::neuronet::error::click_okay(ui, error));
+            assert!(!cx.modal_frame(1.0 / 30.0), "the frames go on");
+        };
+
+        let answer = Some((WaitKind::Delete, 0));
+        assert_eq!(serve(cx, answer), (0, true), "0x73b");
+        assert_eq!(cx.core.delete_failed, Some(DeleteFailed::Shown));
+        let before = cx.core.oracle.as_ref().map(|o| o.script.frame());
+        frames(states, cx, 3);
+        assert_eq!(before, cx.core.oracle.as_ref().map(|o| o.script.frame()));
+        dismiss(cx);
+        assert_eq!(serve(cx, None), (0, false));
+        assert_eq!(cx.core.delete_failed, Some(DeleteFailed::Listing));
+        let answer = Some((WaitKind::Characters, 0));
+        assert_eq!(serve(cx, answer), (0, true), "0x73c");
+        dismiss(cx);
+        assert_eq!(serve(cx, None), (5, false), "the server page");
+        assert_eq!(cx.core.delete_failed, None);
+
+        // The list comes after all, or the connection is gone: no second box.
+        for (result, page_result) in [(1, 0), (2, 5)] {
+            let ui = cx.interface.ui().expect("the interface");
+            ui.widget_mut::<PageCharacterSelect>(page).unwrap().result = 0;
+            cx.core.delete_failed = Some(DeleteFailed::Listing);
+            let answer = Some((WaitKind::Characters, result));
+            assert_eq!(serve(cx, answer), (page_result, false));
+            assert_eq!(cx.core.delete_failed, None);
+        }
+
+        // The creation page's box for a taken name holds the frames too.
+        let ui = cx.interface.ui().expect("the interface");
+        let page = char_create::make_page(ui);
+        ui.with_widget(page, (), |w, ui| {
+            let p = w.as_any_mut().downcast_mut::<PageCharacterCreate>();
+            p.unwrap().created(ui, 4);
+        });
+        dismiss(cx);
+    });
+}
+
 /// The interface's update hands the engine's game options to the services
 /// the windows ask (`GetGameOption`, D1116 removed): a plain interface
 /// answers the startup defaults.
