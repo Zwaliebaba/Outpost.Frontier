@@ -587,7 +587,7 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             // The space effects' own walk steps theirs.
-            for live in self.effects.iter_mut().flatten() {
+            for live in self.effects.iter_mut().map(|(_, live)| live) {
                 if live.owner != FxOwner::Engine || scene.is_some() {
                     continue;
                 }
@@ -714,8 +714,7 @@ impl<B: Backend + 'static> Engine<B> {
             for q in &drain.panels {
                 buckets.push((q.pass, q.key, DrainEntry::Panels(&q.strip)));
             }
-            for (index, model) in self.models.iter().enumerate() {
-                let Some(model) = model else { continue };
+            for (index, model) in self.models.iter() {
                 let id = super::ModelId(index);
                 if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
@@ -941,7 +940,7 @@ impl<B: Backend + 'static> Engine<B> {
                             continue;
                         }
                     };
-                    let Some(model) = self.models[index].as_ref() else {
+                    let Some(model) = self.models.get(index) else {
                         continue;
                     };
                     if let Some(lighting) = &model.lighting {
@@ -1377,14 +1376,12 @@ impl<B: Backend + 'static> Engine<B> {
         let engine_owned = self
             .effects
             .iter()
-            .flatten()
-            .filter(|live| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
+            .filter(|(_, live)| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
             .count();
         let script_owned = self
             .effects
             .iter()
-            .flatten()
-            .filter(|live| live.owner == FxOwner::Script)
+            .filter(|(_, live)| live.owner == FxOwner::Script)
             .count();
         if scene.is_some() {
             report.unowned_effects = engine_owned;
@@ -1403,7 +1400,7 @@ impl<B: Backend + 'static> Engine<B> {
                 data: self.data.as_ref(),
                 meshes: Some(&mut self.fx_meshes),
             };
-            for live in self.effects.iter_mut().flatten() {
+            for live in self.effects.iter_mut().map(|(_, live)| live) {
                 if live.owner != FxOwner::Engine {
                     continue;
                 }
@@ -1415,7 +1412,7 @@ impl<B: Backend + 'static> Engine<B> {
             // (`Slot15`) or with them outside the view
             // (`MiscUtilSphereInView`).
             for id in &self.room_effects {
-                let Some(live) = self.effects.get_mut(id.0).and_then(Option::as_mut) else {
+                let Some(live) = self.effects.get_mut(id.0) else {
                     continue;
                 };
                 let mut sphere = [0.0; 4];
