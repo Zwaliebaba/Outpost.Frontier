@@ -18,6 +18,10 @@
 #define MAX_LIGHTS 4
 #define MAX_SPHERES 4
 #define MAX_GLOWS 3
+// The light the clouds scatter, of what the haze gets: in the open medium
+// and about a clearing the camera is in.
+#define CLOUD_LIGHT 1.5
+#define CLEARING_LIGHT 4.5
 // The strikes' light, of what the registers give.
 #define STRIKE 1.0
 // The large shapes seen from outside: the key light on them, of its light
@@ -194,6 +198,16 @@ struct Sample
     float blend;   // the puff colours' blend
 };
 
+// How far a point is in an exclusion zone: 0 at its surface, 1 past its edge.
+float in_exclusion(float3 p, int i)
+{
+    float3 e = p - ExclusionCentre[i].xyz;
+    float3 l = float3(dot(ExclusionRow0[i].xyz, e), dot(ExclusionRow1[i].xyz, e),
+                      dot(ExclusionRow2[i].xyz, e));
+    float inside = saturate((1.0 - length(l)) * ExclusionCentre[i].w);
+    return inside * inside * (3.0 - 2.0 * inside);
+}
+
 Sample medium(float3 p, float distance, float lod, float far, int exclusions)
 {
     Sample s;
@@ -223,11 +237,7 @@ Sample medium(float3 p, float distance, float lod, float far, int exclusions)
     float thin = 1.0;
     for (int i = 0; i < exclusions; ++i)
     {
-        float3 e = p - ExclusionCentre[i].xyz;
-        float3 l = float3(dot(ExclusionRow0[i].xyz, e), dot(ExclusionRow1[i].xyz, e),
-                          dot(ExclusionRow2[i].xyz, e));
-        float inside = saturate((1.0 - length(l)) * ExclusionCentre[i].w);
-        inside = inside * inside * (3.0 - 2.0 * inside);
+        float inside = in_exclusion(p, i);
         thin = min(thin, 1.0 + ExclusionRow0[i].w * inside);
         open *= 1.0 - inside;
     }
@@ -436,6 +446,7 @@ float4 ps_raymarch(VsOut i) : SV_Target
 
     // The exclusion zones the ray crosses are among the first of these.
     int exclusions = 0;
+    float clearing = 0.0;
     int zones = int(Counts.x + 0.5);
     for (int z = 0; z < zones; ++z)
     {
@@ -444,7 +455,10 @@ float4 ps_raymarch(VsOut i) : SV_Target
         float bound = ExclusionRow1[z].w;
         if (dot(off, off) < bound * bound)
             exclusions = z + 1;
+        clearing = max(clearing, in_exclusion(float3(0.0, 0.0, 0.0), z));
     }
+
+    float cloud_light = lerp(CLOUD_LIGHT, CLEARING_LIGHT, clearing);
 
     int lights = int(Counts.y + 0.5);
     float cosine = dot(dir, KeyDir.xyz);
@@ -499,10 +513,13 @@ float4 ps_raymarch(VsOut i) : SV_Target
                 float lit = dot(lobes, exp(-depth * float3(1.0, Scatter.y, Scatter.w)));
                 float powder = lerp(1.0, 1.0 - exp(-s.cloud * PuffColourA.w), CloudGlow.w);
                 float above = base_cloud(s.warped + OcclusionProbe.xyz, s.ramp) * s.mask;
-                float3 albedo = PuffColourA.rgb + PuffColourDelta.rgb * s.blend;
+                // Of both puff colours everywhere, more of the one here and
+                // of the other there.
+                float3 albedo = PuffColourA.rgb + PuffColourDelta.rgb * lerp(0.5, s.blend, 0.4);
                 source += cloud
                     * (CloudGlow.rgb * shade.y + sun * min(shade.x, 1.0)
                         + albedo
+                            * cloud_light
                             * (ambient * shade.y * exp(-above * Ambient.w)
                                 + KeyColour.rgb * (lit * powder * shade.x))
                         + whitened(albedo) * to_cloud);
