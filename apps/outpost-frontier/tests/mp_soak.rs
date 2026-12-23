@@ -94,14 +94,15 @@ impl Drop for Sampler {
 }
 
 impl Sampler {
-    /// Every ten seconds a line `milliseconds,program,private bytes` for
-    /// each of the programs that still runs.
+    /// Every ten seconds a line `milliseconds,program,private bytes,threads,
+    /// handles` for each of the programs that still runs.
     fn start(programs: &[u32], to: &Path) -> Self {
         let ids: Vec<String> = programs.iter().map(u32::to_string).collect();
         let script = format!(
             "while ($true) {{ $t = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); \
              foreach ($p in Get-Process -Id {} -ErrorAction SilentlyContinue) \
-             {{ \"$t,$($p.Id),$($p.PrivateMemorySize64)\" }}; Start-Sleep -Seconds 10 }}",
+             {{ \"$t,$($p.Id),$($p.PrivateMemorySize64),$($p.Threads.Count),$($p.HandleCount)\" }}; \
+             Start-Sleep -Seconds 10 }}",
             ids.join(",")
         );
         let child = Command::new("powershell")
@@ -163,6 +164,34 @@ fn figures(samples: &[(f64, f64)], from: f64, to: f64) -> Option<Figures> {
         peak: part.iter().map(|s| s.1).fold(0.0, f64::max),
         slope: along / across,
     })
+}
+
+/// What splits a client's rise between its owners: the `mem` lines of its
+/// run (`game_app::oracle::memory`), one a minute.
+fn split(client: &Client) {
+    println!(
+        "--- {}: frame, then MiB private, held, buffers, model textures; \
+         pipelines, live textures, live buffers, model textures, textures made",
+        client.name
+    );
+    for line in client.records("memory.jsonl").iter().step_by(6) {
+        let of = |key| field(line, key).and_then(|v| v.parse::<f64>().ok());
+        let mib = |key| of(key).unwrap_or(f64::NAN) / MIB;
+        let count = |key| of(key).unwrap_or(f64::NAN);
+        println!(
+            "{:7} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6}",
+            count("frame"),
+            mib("private"),
+            mib("held"),
+            mib("live_buffer_bytes"),
+            mib("model_texture_bytes"),
+            count("pipelines"),
+            count("live_textures"),
+            count("live_buffers"),
+            count("model_textures"),
+            count("textures"),
+        );
+    }
 }
 
 /// A log's lines, the numbers in them left out, and how often each comes.
@@ -262,8 +291,17 @@ fn two_clients_play_for_an_hour_on_a_server() {
         for (count, line) in lines(&client.user_file("FLSpew.txt")) {
             println!("{count:7} {line}");
         }
+        split(client);
     }
-    let of = samples(&std::fs::read_to_string(&memory).unwrap());
+    let text = std::fs::read_to_string(&memory).unwrap();
+    println!("--- samples: milliseconds, program, bytes, threads, handles");
+    // All three, every five minutes.
+    for (n, line) in text.lines().enumerate() {
+        if (n / programs.len()).is_multiple_of(30) {
+            println!("{line}");
+        }
+    }
+    let of = samples(&text);
     let mut over = Vec::new();
     for (name, id) in programs {
         let all = &of[&id];
