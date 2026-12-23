@@ -23,14 +23,16 @@ use std::time::Duration;
 
 #[path = "support/real_clients.rs"]
 mod real_clients;
-use real_clients::{Client, DOCK, LAUNCH, LEAVE, Server, install_dir, opening, typed};
+use real_clients::{
+    Client, DOCK, FROM_THE_DOCK, LAUNCH, LEAVE, Server, install_dir, opening, typed,
+};
 
 /// The single-player soak's script, whose cycle this one repeats.
 const SOAK: &str = include_str!("../../../CppSource/OutpostFrontier/oracle/soak.txt");
 
 /// The cycles between two lines of chat, and between two dockings.
 const CHAT_EVERY: u32 = 5;
-const DOCK_EVERY: u32 = 10;
+const DOCK_EVERY: u32 = 5;
 
 /// The first minutes, which are not judged: the loads and the caches.
 const WARM_UP: f64 = 10.0;
@@ -74,7 +76,7 @@ fn scripts(minutes: u32) -> [String; 2] {
         if minute % DOCK_EVERY == 0 {
             let _ = write!(
                 bob,
-                "{DOCK}waitscreen client 3 5400\nwait 300\n{LAUNCH}{STOP}"
+                "{DOCK}waitscreen client 3 5400\nwait 300\n{FROM_THE_DOCK}{LAUNCH}{STOP}"
             );
         }
     }
@@ -192,7 +194,7 @@ fn the_scripts_repeat_the_soaks_cycle() {
         assert!(!script.contains('\r') && script.ends_with("quit\n"));
     }
     assert_eq!(ann.matches("command USER_CHAT\n").count(), 4);
-    assert_eq!(bob.matches("command USER_MANEUVER_DOCK\n").count(), 2);
+    assert_eq!(bob.matches("command USER_MANEUVER_DOCK\n").count(), 4);
 }
 
 #[test]
@@ -291,6 +293,6 @@ fn two_clients_play_for_an_hour_on_a_server() {
         failed.is_empty(),
         "{} lines: {:#?}",
         failed.len(),
-        &failed[..failed.len().min(20)]
+        &failed[..failed.len().min(40)]
     );
 }

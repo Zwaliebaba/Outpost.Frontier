@@ -196,6 +196,14 @@ clickat RoomControl2
 waitscreen client 2 1800
 ";
 
+/// From the room a landing ends in to the one the login ends in, where
+/// [`LAUNCH`] begins.
+pub const FROM_THE_DOCK: &str = "clickat ButtonControl1
+wait 150
+clickat RoomControl2
+wait 200
+";
+
 /// The dock of the first base, whose ring takes the player in.
 pub const DOCK: &str = "select Dock_Ring_he01_01
 wait 5

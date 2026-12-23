@@ -3,8 +3,9 @@
 //!
 //! An event from [`super::dump`] carries its flags word and its whole line.
 //! Any other event is given the flags of its level in the general category
-//! and the line `"<file>(<line>) : <KIND>:General:<message>"`. Spans are
-//! accepted and ignored.
+//! and the line `"<file>(<line>) : <KIND>:General:<message>"`. A library's
+//! events below a warning are left out ([`super::is_for_the_log`]). Spans
+//! are accepted and ignored.
 
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,8 +90,8 @@ impl Visit for EventFields {
 }
 
 impl Subscriber for ChannelSubscriber {
-    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-        true
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        super::is_for_the_log(metadata)
     }
 
     fn new_span(&self, _span: &Attributes<'_>) -> Id {
@@ -152,6 +153,31 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// PT141: the network library's own notes stay out of the player's log,
+    /// its warnings and the workspace's events of any level come in.
+    #[test]
+    fn a_librarys_notes_stay_out_of_the_log() {
+        let out = Shared::default();
+        let sink = out.clone();
+        let mut channels = LogChannels::new(Box::new(move |_: &[u8]| {
+            Some(Box::new(sink.clone()) as Sink)
+        }));
+        assert!(channels.new_log(b"spew.txt", ANY_LOG, 7, false, false));
+        tracing::subscriber::with_default(ChannelSubscriber::new(channels), || {
+            tracing::trace!(target: "quinn_proto::connection", "got Data packet");
+            tracing::info!(target: "quinn::endpoint", "a notice");
+            tracing::warn!(target: "quinn::endpoint", "a warning");
+            tracing::trace!(target: "neuron_client::net", "ours");
+            dump(DumpFlags::TRACE_1, "a dump");
+        });
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        let ends: Vec<&str> = text
+            .lines()
+            .map(|l| l.rsplit(':').next().unwrap())
+            .collect();
+        assert_eq!(ends, ["a warning", "ours", "a dump"], "{text}");
     }
 
     #[test]

@@ -268,6 +268,18 @@ fn texts(client: &Client) {
     print(None, &mut shown);
 }
 
+/// The place of the control `name` in the tree dump `label`.
+fn place(client: &Client, label: &str, name: &str) -> Option<Vec<f32>> {
+    let tree = client.records("tree.jsonl");
+    let mut lines = tree
+        .iter()
+        .skip_while(|l| field(l, "rec") != Some("dump") || field(l, "label") != Some(label));
+    lines.next()?;
+    let mut nodes = lines.take_while(|l| field(l, "rec") != Some("dump"));
+    let node = nodes.find(|l| field(l, "name") == Some(name))?;
+    Some(floats(node, "pos"))
+}
+
 /// Where a client had both ships on the way, every five seconds: the own
 /// one's place and speed, and the other's distance from it.
 fn way(client: &Client) {
@@ -380,6 +392,18 @@ fn two_real_clients_travel_together() {
             println!("{} at {label}: the other {apart:?} m away", client.name);
             assert!(apart.is_some_and(|d| d < metres), "{label}: {apart:?}");
         }
+    }
+    // The trade window's columns (PT140): the player, the offer, the other.
+    for client in [&ann, &bob] {
+        let x = |name| place(client, "trade", name).map_or(f32::NAN, |p| p[0]);
+        let [mine, offer, theirs] = [
+            "PlayerName-000003",
+            "AcceptTradeText-000026",
+            "TargetName-000004",
+        ]
+        .map(x);
+        let apart = mine < offer - 0.3 && offer < theirs - 0.3;
+        assert!(apart, "{}: {mine} {offer} {theirs}", client.name);
     }
     // All of Ann's credits against all of Bob's batteries.
     let has = |save: &str, line: &str| save.lines().any(|l| l.starts_with(line));
