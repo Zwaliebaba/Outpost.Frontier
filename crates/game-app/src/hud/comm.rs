@@ -1020,15 +1020,23 @@ impl CommChannel {
         self.window_open = true;
         self.no_portrait = !host.dynamic_comm_head();
         // The head above detail level 0: the speaker's body, posed by its
-        // gender's offset (a male's for any other, which the reference
-        // warns of) and the speaker's rotation, its height the offset's.
+        // gender's offset (a male's for any other, with a warning) and the
+        // speaker's rotation, its height the offset's.
         if !self.no_portrait
             && let Some((body, gender)) = host.portrait_body(costume)
         {
             self.body = Some(body);
             let offset = match gender {
+                1 => self.pose.male,
                 2 => self.pose.female,
-                _ => self.pose.male,
+                _ => {
+                    neuron_core::diag::dump(
+                        neuron_core::diag::DumpFlags::WARNING,
+                        "Client\\Space\\HUD_Comm.cpp(1315) : *** WARNING: Invalid gender for comm \
+                         appearance\n",
+                    );
+                    self.pose.male
+                }
             };
             let m = self.pose.rotate.m;
             let orient = [
@@ -1532,6 +1540,24 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests;
+
+/// `HudCommPreloadCostume`: the body of each costume the server says will
+/// speak (`SendServerLoadHint`) made ahead, so that its first line does not
+/// wait for it; a costume without a body is reported.
+pub fn preload_costumes(host: &mut dyn CommHost, costumes: &[CommCostume]) {
+    for costume in costumes {
+        if host.portrait_body(costume).is_none() {
+            let [head, body, ..] = costume.parts.map(u32::cast_signed);
+            neuron_core::diag::dump(
+                neuron_core::diag::DumpFlags::WARNING,
+                &format!(
+                    "Client\\Space\\HUD_Comm.cpp(281) : *** WARNING: Failed to load costume \
+                     {body}/{head}\n"
+                ),
+            );
+        }
+    }
+}
 
 /// `FEngineCharacterBody::Advance(dt)`: the body walked by `dt` (its
 /// `AnimRate` 1); with nothing left on its list every slot emptied.

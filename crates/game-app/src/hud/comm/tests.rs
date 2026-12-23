@@ -23,6 +23,8 @@ struct Host {
     poses: Vec<([f32; 3], [f32; 9], f32)>,
     advances: Vec<f32>,
     animated: Vec<u32>,
+    /// The costumes a body was asked for.
+    costumes: Vec<CommCostume>,
 }
 
 impl Host {
@@ -51,8 +53,9 @@ impl CommHost for Host {
     }
     fn portrait_body(
         &mut self,
-        _costume: &CommCostume,
+        costume: &CommCostume,
     ) -> Option<(neuron_client::engine::DeformableId, i32)> {
+        self.costumes.push(costume.clone());
         self.body
     }
     fn pose_portrait(
@@ -472,4 +475,31 @@ fn a_talking_head_poses_its_speaker_s_body_and_advances_it() {
     slots.update(&mut host, &mut inboxes, 0.5, true);
     assert_eq!(slots.a.channel.body, None);
     assert!(host.poses.is_empty() && host.advances.is_empty() && host.animated.is_empty());
+}
+
+/// A speaker without a known gender stands at a male's offset; the hints'
+/// costumes are made ahead, one after the other.
+#[test]
+fn an_unknown_gender_takes_the_males_place_and_hints_load_ahead() {
+    let body = neuron_client::engine::DeformableId::from_index(3);
+    let mut host = Host::new();
+    host.body = Some((body, 0));
+    let mut inboxes = CommInboxes::default();
+    assert!(inboxes.send(Some(1), msg(50, 1, &[10])));
+    let mut slots = CommSlots::default();
+    slots.a.channel.pose = PortraitPose {
+        rotate: neuron_core::math::Matrix::IDENTITY,
+        male: Vector::new(0.0, -1.25, -2.15),
+        female: Vector::new(0.0, -1.15, -2.15),
+    };
+    slots.update(&mut host, &mut inboxes, 0.5, true);
+    assert_eq!(host.poses[0].0, [0.0, -1.25, -2.15]);
+
+    let hint = |head| CommCostume {
+        parts: [head, 2, 0, 0],
+        accessories: vec![7],
+    };
+    host.costumes.clear();
+    preload_costumes(&mut host, &[hint(1), hint(5)]);
+    assert_eq!(host.costumes, [hint(1), hint(5)]);
 }
