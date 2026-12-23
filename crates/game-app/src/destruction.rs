@@ -471,7 +471,9 @@ impl Destruction {
     /// separates answered as `notify(7)` does ([`Destruction::separate`]),
     /// and each one whose parts go in place as `notify(8)` does: the
     /// owner's effects on those parts are stopped where they stand
-    /// ([`crate::effect_spawn::EffectList::stop_on_parts`]).
+    /// ([`crate::effect_spawn::EffectList::stop_on_parts`]). Before its
+    /// group goes, a light, an attached effect or a nozzle's flame on it
+    /// ends (PT133), so that no piece takes it along.
     ///
     /// `heard` runs between an item's destruction and its debris: in the
     /// reference the items' wrappers hear at once what it does to the
@@ -502,6 +504,8 @@ impl Destruction {
                 ..list.clone()
             };
             let (separations, in_place) = cx.world.client_destroy_equipment(handle, &one);
+            // The lights of a group that goes, before it does.
+            cx.objects.sweep_lights(cx.world, key);
             // `notify(6)`: an item that goes without coming off.
             stop_effects_on(key, in_place, cx);
             heard(handle, cx);
@@ -523,7 +527,7 @@ impl Destruction {
         // `notify(8)`: a group whose parts go in place.
         stop_effects_on(key, in_place, cx);
         if !cx.world.config().single_player {
-            cx.world.client_clean_up(handle, &list);
+            cx.world.client_clean_up(handle);
         }
     }
 

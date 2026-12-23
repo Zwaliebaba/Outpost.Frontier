@@ -1430,8 +1430,8 @@ impl World {
     /// in the list's order: an item is destroyed (`CEquip::Destroy`), an
     /// attached one first taking the entry's fate, a separated one the
     /// health proxy's (it vanishes: no debris on a server), and disconnected
-    /// ([`World::disconnect_destroyed`]); a group's entry tells every engine
-    /// (`NotifyArchGroupDestroyed`: the nozzles on it go). Then
+    /// ([`World::disconnect_destroyed`]); a group's entry tells every item
+    /// ([`World::notify_arch_group_destroyed`]). Then
     /// `DestroyGroups`: each group an entry gives a fate is killed with it,
     /// and every killed group destroys its lower groups and itself
     /// ([`World::destroy_group_state`]). Then the destroyed items leave the
@@ -1477,18 +1477,8 @@ impl World {
                 if let (Some(fate), Some(attachment)) = (fate, attachment) {
                     self.disconnect_destroyed(h, attachment, fate);
                 }
-            } else if neuron_core::id::sub_object::is_arch_group_id(id)
-                && let Some(eq) = self
-                    .objects
-                    .get_mut(h)
-                    .and_then(|o| o.equipped.as_deref_mut())
-            {
-                for e in eq.equipment.iter_mut() {
-                    let crate::equip::Equip { kind, events, .. } = e;
-                    if let EquipKind::Engine(engine) = kind {
-                        engine.arch_group_destroyed(id, events);
-                    }
-                }
+            } else if neuron_core::id::sub_object::is_arch_group_id(id) {
+                self.notify_arch_group_destroyed(h, id);
             }
         }
         let _ = self.destroy_groups(h, list);
@@ -1527,12 +1517,10 @@ impl World {
     }
 
     /// The end of a remote client's damage list on its own object
-    /// (`CEqObj::destroy_sub_objs(Damage, true)`): every engine hears of
-    /// the groups the list destroyed (`NotifyArchGroupDestroyed`), and the
-    /// destroyed items leave the lists (`CEquipManager::CleanUp`), not on a
-    /// solar. In single player the object is the server's too, and keeps
-    /// them (D1429).
-    pub fn client_clean_up(&mut self, h: ObjHandle, list: &DamageList) {
+    /// (`CEqObj::destroy_sub_objs(Damage, true)`): the destroyed items leave
+    /// the lists (`CEquipManager::CleanUp`), not on a solar. In single
+    /// player the object is the server's too, and keeps them (D1429).
+    pub fn client_clean_up(&mut self, h: ObjHandle) {
         let Some(o) = self.objects.get_mut(h) else {
             return;
         };
@@ -1540,19 +1528,53 @@ impl World {
         let Some(eq) = o.equipped.as_deref_mut() else {
             return;
         };
-        let groups = list.entries.iter().filter(|entry| {
-            entry.fate != Fate::None
-                && neuron_core::id::sub_object::is_arch_group_id(entry.sub_obj_id)
-        });
-        for entry in groups {
-            for e in eq.equipment.iter_mut() {
-                let crate::equip::Equip { kind, events, .. } = e;
-                if let EquipKind::Engine(engine) = kind {
-                    engine.arch_group_destroyed(entry.sub_obj_id, events);
-                }
+        eq.equipment.clean_up(solar);
+    }
+
+    /// `CEquip::NotifyArchGroupDestroyed(group)` on every item, while the
+    /// group's parts are still in place: an engine loses the nozzles on it
+    /// (`CEEngine`), and a light or an attached effect whose hardpoint is on
+    /// one of its parts disconnects and tells its listener that it goes
+    /// (`CELightEquip`, `CEAttachedFX`), without being destroyed.
+    fn notify_arch_group_destroyed(&mut self, h: ObjHandle, group: SubObjId) {
+        let root = self.sub_obj_id_to_inst(h, group);
+        let Some(eq) = self.get(h).and_then(|o| o.equipped.as_deref()) else {
+            return;
+        };
+        let on_group: Vec<SubObjId> = eq
+            .equipment
+            .iter()
+            .filter(|e| matches!(e.type_bits, types::LIGHT | types::ATTACHED_FX))
+            .filter(|e| {
+                let mount = e.mount.as_ref().filter(|m| m.connected);
+                root.is_some() && mount.is_some_and(|m| self.is_descendant(root, m.instance))
+            })
+            .map(|e| e.id)
+            .collect();
+        let Some(eq) = self
+            .objects
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+        else {
+            return;
+        };
+        for e in eq.equipment.iter_mut() {
+            let gone = on_group.contains(&e.id);
+            let crate::equip::Equip {
+                kind,
+                events,
+                mount,
+                ..
+            } = e;
+            if let EquipKind::Engine(engine) = kind {
+                engine.arch_group_destroyed(group, events);
+            }
+            if gone && let Some(mount) = mount {
+                mount.connected = false;
+                mount.instance = None;
+                events.push(crate::equip::EquipEvent::Destroying);
             }
         }
-        eq.equipment.clean_up(solar);
     }
 
     /// The items' part of the client's damage list in single player
@@ -1562,7 +1584,9 @@ impl World {
     /// fate destroyed (the client and server share the object, decision
     /// O64) but left it on its owner; here each such attached item takes
     /// the entry's fate (with `true`, a separated one stays separated) and
-    /// disconnects ([`World::disconnect_attached`]), in the list's order.
+    /// disconnects ([`World::disconnect_attached`]), in the list's order. A
+    /// group's entry tells every item, as on a server
+    /// ([`World::notify_arch_group_destroyed`], PT133).
     /// The separations (`notify(5)`).
     pub fn client_destroy_equipment(
         &mut self,
@@ -1572,9 +1596,13 @@ impl World {
         self.in_place_sink = Some(Vec::new());
         let mut out = Vec::new();
         for entry in &list.entries {
-            if entry.fate == Fate::None
-                || !neuron_core::id::sub_object::is_equip_id(entry.sub_obj_id)
-            {
+            if entry.fate == Fate::None {
+                continue;
+            }
+            if neuron_core::id::sub_object::is_arch_group_id(entry.sub_obj_id) {
+                self.notify_arch_group_destroyed(h, entry.sub_obj_id);
+            }
+            if !neuron_core::id::sub_object::is_equip_id(entry.sub_obj_id) {
                 continue;
             }
             let Some(equip) = self

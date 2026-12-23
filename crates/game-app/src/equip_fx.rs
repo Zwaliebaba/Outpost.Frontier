@@ -339,6 +339,19 @@ impl EquipFx {
         }
         for (&(host, id), w) in heard {
             destroyed_events(cx, host, id, w);
+            attached_fx_events(cx, host, id, w);
+            // A nozzle's group goes with this damage: its flame before it.
+            if h.is_some()
+                && let EquipFxWrapper::Engine {
+                    host: watch,
+                    nozzles,
+                    destroyed,
+                    sounds,
+                    ..
+                } = w
+            {
+                engine_events(cx, host, id, *watch, nozzles, destroyed, sounds);
+            }
         }
     }
 
@@ -560,6 +573,21 @@ fn destroyed_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut 
         && let Some(mut companion) = companion.take()
     {
         remove_from_host(cx, host, &mut companion);
+    }
+}
+
+/// `FCliAttachedFxEquipFx::notify(EquipDestroying)`: the effect out of the
+/// host's list, for an item destroyed or one whose hardpoint's part came off
+/// (`CEAttachedFX::NotifyArchGroupDestroyed`, PT133).
+fn attached_fx_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut EquipFxWrapper) {
+    let EquipFxWrapper::AttachedFx { companion, host } = w else {
+        return;
+    };
+    let gone = item(cx.world, h, id).is_some_and(|e| {
+        e.is_destroyed() || e.mount.as_ref().is_some_and(|mount| !mount.connected)
+    });
+    if gone && let Some(mut companion) = companion.take() {
+        remove_from_host(cx, *host, &mut companion);
     }
 }
 
