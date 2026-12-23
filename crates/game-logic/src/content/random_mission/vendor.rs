@@ -20,7 +20,7 @@
 use game_sim::protocol::base_props::MissionVendorProperties;
 use neuron_server::controller::{ControllerId, Priority};
 
-use super::mission::{self, Loader, MissionRequest, result};
+use super::mission::{self, Loader, MissionRequest, ObjectiveSearch, result};
 use super::{RmDataKey, register_dest_system};
 use crate::api;
 use crate::content::bases::{BaseNpcKnow, BaseNpcMission, BaseNpcRumor, ContentBase};
@@ -76,6 +76,7 @@ pub fn create_bar_mission_offer(
         offer_group: group as i32,
         difficulty: 0.0,
     };
+    let mut search = ObjectiveSearch::default();
     let mut code = 0;
     for _ in 0..5 {
         request.difficulty = mission::pick_mission_difficulty(
@@ -87,7 +88,7 @@ pub fn create_bar_mission_offer(
         if request.difficulty == 0.0 {
             return (false, out);
         }
-        let (c, key) = out.loader.create_mission(cx, &request);
+        let (c, key) = out.loader.create_mission_with(cx, &request, &mut search);
         code = c;
         out.mission = Some(key);
         if code != result::NO_OFFER {
@@ -166,6 +167,7 @@ pub fn generate_vendor_missions(
         let doubled = count.wrapping_mul(2) as u32;
         let max_attempts = if doubled >= 0x14 { doubled } else { 0x14 };
         let mut attempt = 0u32;
+        let mut search = ObjectiveSearch::default();
         // The player's system record, which the C++ dereferences (D951).
         if let Some(system) = cx
             .logic
@@ -213,7 +215,7 @@ pub fn generate_vendor_missions(
                     offer_group: group as i32,
                     difficulty,
                 };
-                let (code, key) = offer.loader.create_mission(cx, &request);
+                let (code, key) = offer.loader.create_mission_with(cx, &request, &mut search);
                 offer.mission = Some(key);
                 if code == result::NO_OBJECTIVE {
                     reason = code;

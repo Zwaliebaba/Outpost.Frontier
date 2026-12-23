@@ -34,6 +34,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use neuron_core::hash::{c_str, stricmp};
 use neuron_core::ini::IniReader;
@@ -44,7 +45,7 @@ use super::patrol_paths::{PatrolPath, build_patrol_paths};
 use super::population;
 use super::solar_npcs::{SolarNpc, read_solar_npc};
 use super::tables::reputation_group;
-use super::zones::{SystemZone, enumerate_system_zones};
+use super::zones::{SystemZone, SystemZones, enumerate_system_zones};
 use super::{NoDispatch, data_source};
 use crate::api;
 use crate::server::Cx;
@@ -360,58 +361,27 @@ pub fn load_from_reader(
     if previous != 0 {
         return;
     }
-    let source = data_source(cx);
-    let mut own = IniReader::default();
-    let reader = match reader {
-        Some(r) => r,
-        None => {
-            if let Ok(r) = api::misc::build_system_reader(cx, source.as_ref(), record.system) {
-                own = r;
-            }
-            &mut own
+    let system = record.system;
+    let file = match (reader, load_encounters) {
+        (None, false) => kept_system_file(cx, system),
+        (Some(reader), _) => Arc::new(read_system_file(cx, system, reader, load_encounters)),
+        (None, true) => {
+            let source = data_source(cx);
+            let mut own =
+                api::misc::build_system_reader(cx, source.as_ref(), system).unwrap_or_default();
+            Arc::new(read_system_file(cx, system, &mut own, true))
         }
     };
-    record.local_faction = 0;
-    let mut rings: BTreeMap<u32, RingInfo> = BTreeMap::new();
-    let mut parameters = SystemEncounterParameters::new();
-    while reader.read_header() {
-        if reader.is_header(b"System") || reader.is_header(b"SystemInfo") {
-            while reader.read_value() {
-                if reader.is_value(b"local_faction") {
-                    record.local_faction = reputation_group(cx, &reader.value_string());
-                }
-            }
-        } else if load_encounters && reader.is_header(b"EncounterParameters") {
-            reader.read_value();
-            let id = neuron_core::id::create_id(c_str(&reader.value_string()));
-            reader.read_value();
-            let mut file = c_str(&reader.value_string()).to_vec();
-            file.truncate(0x103);
-            if let Some(mut file_reader) = game_sim::data::open_ini(source.as_ref(), &file) {
-                parameters.insert(
-                    id,
-                    EncounterParameters::new(&mut file_reader, id, record.system),
-                );
-            }
-        } else if reader.is_header(b"Object") {
-            read_object(cx, record, reader, &mut rings);
-        }
-    }
-    let mut zones = enumerate_system_zones(
-        cx,
-        source.as_ref(),
-        record.system,
-        load_encounters,
-        &parameters,
-    );
-    drop(parameters);
-    record.zones = zones.zones;
+    let mut file = Arc::unwrap_or_clone(file);
+    record.local_faction = file.local_faction;
+    record.jumps.append(&mut file.jumps);
+    record.zones = file.zones.zones;
     record.zone_by_id.clear();
     for (index, zone) in record.zones.iter().enumerate() {
         record.zone_by_id.insert(zone.zone_id, index);
     }
-    record.paths = build_patrol_paths(cx, record.system, &mut record.zones, &mut zones.path_labels);
-    record.trade_lanes = build_trade_lanes(rings);
+    record.paths = build_patrol_paths(cx, system, &mut record.zones, &mut file.zones.path_labels);
+    record.trade_lanes = build_trade_lanes(file.rings);
     if load_encounters {
         mark_draws(cx, "validate");
         for zone in &mut record.zones {
@@ -422,12 +392,79 @@ pub fn load_from_reader(
     }
 }
 
+/// What [`load_from_reader`] reads of a system's file, before the live world
+/// (the patrol paths' objects) and the generator take part.
+#[derive(Clone, Debug)]
+pub(crate) struct SystemFile {
+    local_faction: u32,
+    jumps: Vec<SystemJump>,
+    rings: BTreeMap<u32, RingInfo>,
+    zones: SystemZones,
+}
+
+/// The system's own file read without encounters. The random missions load
+/// and unload the same far systems at each visit of a base; without the
+/// encounters the file gives the same every time, so it is read once.
+fn kept_system_file(cx: &mut Cx<'_>, system: u32) -> Arc<SystemFile> {
+    if let Some(file) = cx.logic.content.system_files.get(&system) {
+        return Arc::clone(file);
+    }
+    let source = data_source(cx);
+    let reader = api::misc::build_system_reader(cx, source.as_ref(), system);
+    let file = read_system_file(cx, system, &mut reader.unwrap_or_default(), false);
+    let file = Arc::new(file);
+    let files = &mut cx.logic.content.system_files;
+    files.insert(system, Arc::clone(&file));
+    file
+}
+
+/// The header loop and the zones of [`load_from_reader`].
+fn read_system_file(
+    cx: &mut Cx<'_>,
+    system: u32,
+    reader: &mut IniReader,
+    load_encounters: bool,
+) -> SystemFile {
+    let source = data_source(cx);
+    let mut local_faction = 0;
+    let mut jumps = Vec::new();
+    let mut rings: BTreeMap<u32, RingInfo> = BTreeMap::new();
+    let mut parameters = SystemEncounterParameters::new();
+    while reader.read_header() {
+        if reader.is_header(b"System") || reader.is_header(b"SystemInfo") {
+            while reader.read_value() {
+                if reader.is_value(b"local_faction") {
+                    local_faction = reputation_group(cx, &reader.value_string());
+                }
+            }
+        } else if load_encounters && reader.is_header(b"EncounterParameters") {
+            reader.read_value();
+            let id = neuron_core::id::create_id(c_str(&reader.value_string()));
+            reader.read_value();
+            let mut file = c_str(&reader.value_string()).to_vec();
+            file.truncate(0x103);
+            if let Some(mut file_reader) = game_sim::data::open_ini(source.as_ref(), &file) {
+                parameters.insert(id, EncounterParameters::new(&mut file_reader, id, system));
+            }
+        } else if reader.is_header(b"Object") {
+            read_object(cx, &mut jumps, reader, &mut rings);
+        }
+    }
+    let zones = enumerate_system_zones(cx, source.as_ref(), system, load_encounters, &parameters);
+    SystemFile {
+        local_faction,
+        jumps,
+        rings,
+        zones,
+    }
+}
+
 /// One `[Object]` of the header loop (`:115-261`): a lane ring goes into
 /// `rings` by its id (a unique insert), a jump gate or hole into the
-/// record's jumps. Any other `archetype` ends the section's values.
+/// `jumps`. Any other `archetype` ends the section's values.
 fn read_object(
     cx: &mut Cx<'_>,
-    record: &mut SystemInfo,
+    jumps: &mut Vec<SystemJump>,
     reader: &mut IniReader,
     rings: &mut BTreeMap<u32, RingInfo>,
 ) {
@@ -496,7 +533,7 @@ fn read_object(
         });
     }
     if gate || hole {
-        record.jumps.push(SystemJump {
+        jumps.push(SystemJump {
             object,
             kind: if gate { 1 } else { 2 },
             position,

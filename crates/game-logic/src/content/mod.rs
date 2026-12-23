@@ -386,6 +386,9 @@ pub struct Content {
     rm_loaded: bool,
     /// The live globals.
     pub state: ContentState,
+    /// What a load without encounters reads of each system's file, kept for
+    /// the next one ([`systems::load`]); no part of the live globals.
+    system_files: BTreeMap<u32, Arc<systems::SystemFile>>,
     /// Each controller's own state, by controller id.
     pub instances: BTreeMap<ControllerId, Instance>,
     /// The Tier B traces of the missions the bus tore down while a session
@@ -405,6 +408,12 @@ impl Default for Content {
 }
 
 impl Content {
+    /// Reads each system's file again at its next load. Only tests need it:
+    /// the files don't change while the server runs.
+    pub fn forget_system_files(&mut self) {
+        self.system_files.clear();
+    }
+
     /// Content.dll as it loads: no tables, the load-time state, no
     /// controllers.
     #[must_use]
@@ -413,6 +422,7 @@ impl Content {
             tables: Arc::new(ContentTables::default()),
             rm: Arc::new(random_mission::RmData::default()),
             rm_loaded: false,
+            system_files: BTreeMap::new(),
             state: ContentState::load(),
             instances: BTreeMap::new(),
             finished_traces: Vec::new(),

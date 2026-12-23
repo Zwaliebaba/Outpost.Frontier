@@ -1,0 +1,57 @@
+# Scratch, never merged: PT141 measured on Windows, before and after the fix.
+name: Server close check
+on:
+  push:
+    branches: [claude/p6-stream-d-close-check]
+permissions:
+  contents: read
+jobs:
+  close:
+    name: The server's window closed
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: The server of main (expected to fail)
+        shell: pwsh
+        run: |
+          git fetch --depth 1 origin main
+          git checkout FETCH_HEAD -- Cargo.toml Cargo.lock apps/outpost-server/Cargo.toml apps/outpost-server/src
+          cargo test --release -p outpost-server --test g3_client the_closed_window -- --nocapture
+          Write-Host "BEFORE: exit $LASTEXITCODE"
+          git checkout HEAD -- Cargo.toml Cargo.lock apps/outpost-server/Cargo.toml apps/outpost-server/src
+          exit 0
+      - name: The server of the fix
+        shell: pwsh
+        run: |
+          (Get-ChildItem -Recurse apps/outpost-server/src) | ForEach-Object { $_.LastWriteTime = Get-Date }
+          cargo test --locked --release -p outpost-server --test g3_client the_closed_window -- --nocapture
+          Write-Host "AFTER: exit $LASTEXITCODE"
+          exit $LASTEXITCODE
+      - name: Is user32 loaded
+        shell: pwsh
+        run: |
+          $exe = 'target\x86_64-pc-windows-msvc\release\OutpostServer.exe'
+          "[paths]`ninstall_dir = '$PWD\outdir'`nuser_data = '$env:RUNNER_TEMP\u'`n" | Set-Content "$env:RUNNER_TEMP\s.toml"
+          $p = Start-Process $exe -ArgumentList '--config', "$env:RUNNER_TEMP\s.toml" -PassThru
+          Start-Sleep 20
+          "user32: $((Get-Process -Id $p.Id).Modules.ModuleName -match 'user32|gdi32' -join ' ')"
+          Get-NetUDPEndpoint -OwningProcess $p.Id | Format-Table LocalAddress, LocalPort
+          Get-NetFirewallRule -Direction Inbound -Enabled True | Where-Object DisplayName -match 'outpost' | Format-Table DisplayName, Action, Profile
+          taskkill /PID $p.Id
+          $p.WaitForExit(10000)
+          "exit $($p.ExitCode)"
+          exit 0
+      - name: 128 pilots aboard
+        shell: pwsh
+        env:
+          OUTPOST_LOAD_CLOSE: 1
+          OUTPOST_LOAD_PILOTS: 128
+          OUTPOST_LOAD_SECONDS: 30
+        run: |
+          cargo test --locked --release -p outpost-server --test load -- --nocapture
+          exit $LASTEXITCODE
