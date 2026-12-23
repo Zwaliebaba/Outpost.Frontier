@@ -280,6 +280,10 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
         steps,
         [
             JumpStep::PlayerCamera,
+            JumpStep::Effect(game_app::jump::JumpFx::Enter {
+                ship: id,
+                effect: 0
+            }),
             JumpStep::EnterTunnel { ship },
             JumpStep::FadeOut,
             JumpStep::PendingSystem(dest),
