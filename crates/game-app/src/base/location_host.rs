@@ -1686,7 +1686,7 @@ impl LocationHost for ClientLocationHost<'_> {
         self.runtimes.insert(room, runtime);
         // The runtime's tail (`room_control.cpp:2424-2440`): the fade
         // opened at its duration's speed, the letterbox away, the cursor
-        // drawn, the time held and the hotspots unlocked. A scene the
+        // drawn as the arrow, the time held and the hotspots unlocked. A scene the
         // room's entry starts after this can take the cursor away again.
         if let Some(c) = self.cinema.as_deref_mut() {
             let speed = (1.0 / f64::from(c.fade.duration)) as f32;
@@ -1698,6 +1698,7 @@ impl LocationHost for ClientLocationHost<'_> {
         self.effects.cursor_draw = None;
         if let Some(ui) = self.ui.as_deref_mut() {
             ui.cursor_drawn = true;
+            ui.set_mouse_cursor(b"arrow", false);
         }
         self.effects.hold = true;
         self.effects.hotspot_lock = Some(false);
@@ -2457,6 +2458,11 @@ impl LocationHost for ClientLocationHost<'_> {
             Vec::new()
         };
         self.publish_hotspots(room);
+    }
+    fn release_hovered_hotspot(&mut self) {
+        if let Some(events) = self.events {
+            events.borrow().hotspots.borrow_mut().release_hover();
+        }
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the

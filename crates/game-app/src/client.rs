@@ -7190,6 +7190,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
             crate::star_system::leave_own_system(session.world(), system);
         }
+        // The flight's cursor goes with it: the arrow, the default again
+        // (`space_state.cpp:1274`).
+        if let Some(ui) = cx.interface.ui() {
+            ui.set_mouse_cursor(b"Arrow", true);
+        }
         // Deleting the game objects lets go of the last references on the
         // objects the server handed over to the client (O64): the world
         // frees them, and the physics world of a system the server

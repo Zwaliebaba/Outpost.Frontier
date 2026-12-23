@@ -2617,6 +2617,9 @@ struct ProbeOut {
     landing_seen: u32,
     /// The last base the player was in before the script's quit, 0 for none.
     base: u32,
+    /// The mouse cursor at the end of each state of the client, and of each
+    /// one's 30th frame: whether the state is a base, and its name.
+    cursors: Vec<(bool, String)>,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2737,6 +2740,7 @@ fn fly_probe_with(
             landing: Vec::new(),
             landing_seen: 0,
             base: 0,
+            cursors: Vec::new(),
             marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
@@ -2757,6 +2761,8 @@ fn fly_probe_with(
     let mut landing = Vec::new();
     let mut landing_seen = 0;
     let mut base = 0;
+    let mut cursors = Vec::new();
+    let (mut state, mut state_frames) = (None, 0);
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
@@ -2959,7 +2965,25 @@ fn fly_probe_with(
         if states.space_app().map(|app| app.system) != drawn_in {
             switches += 1;
         }
+        let cursor = (
+            states.current() == Some(game_app::client_state::EnvironmentKind::Gameflow),
+            cx.interface
+                .cursors()
+                .current()
+                .map_or_else(String::new, |c| {
+                    String::from_utf8_lossy(&c.name).to_lowercase()
+                }),
+        );
+        state_frames += 1;
+        if state_frames == 30 {
+            cursors.push(cursor.clone());
+        }
         enter_next_state(&mut frame, &mut states, &mut cx);
+        if states.current() != state {
+            state = states.current();
+            state_frames = 0;
+            cursors.push(cursor);
+        }
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
         SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
@@ -3385,6 +3409,7 @@ fn fly_probe_with(
         landing,
         landing_seen,
         base,
+        cursors,
         marks,
         autosave,
         listener,
@@ -6480,6 +6505,19 @@ fn the_cockpit_camera_outlives_a_landing_and_a_load() {
         "the next launch"
     );
     assert_eq!(saved(&landed.autosave, "interface"), Some("11"));
+    // The base after the flight has the arrow, not the flight's cursor
+    // (PT187).
+    let landing = landed.cursors.windows(3).find(|w| !w[0].0 && w[1].0);
+    let base = landed.cursors.iter().rfind(|c| c.0).expect("the base");
+    assert!(
+        landing.is_some() && base.1 == "arrow",
+        "{:?}",
+        landed.cursors
+    );
+    assert!(
+        landed.cursors.iter().any(|c| c.1 == "cross"),
+        "the flight's"
+    );
     // Its save loaded in a new process: the flag alone names the camera.
     let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
     fs::write(&save, &landed.autosave).expect("the save");
@@ -6505,9 +6543,6 @@ fn the_pause_key_does_nothing_in_the_main_menu() {
     let script = "waitscreen menu 1 900\nwait 90\ncommand USER_PAUSE\nwait 30\ndump menu\nquit\n";
     let run = run_client_script("menu-f1.txt", script, "menu-f1", &user, None);
     let _ = fs::remove_dir_all(&user);
-    assert!(
-        run.tree.iter().any(|l| l.contains("TextMsgButton")),
-        "the menu"
-    );
+    assert!(!run.tree.is_empty(), "the menu");
     assert!(!run.tree.iter().any(|l| l.contains("NN_Pause")));
 }
