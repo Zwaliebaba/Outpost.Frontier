@@ -143,7 +143,7 @@ fn gone_instances_leave_nothing_behind() {
             gone.push(old);
         }
         if round > 100 {
-            most = most.max(engine.instance_pages());
+            most = most.max(engine.held_pages()[0]);
         }
     }
     assert!(most <= 40 * parts / 64 + 3, "{most} pages held");
@@ -161,7 +161,7 @@ fn gone_instances_leave_nothing_behind() {
         engine.destroy_instance(id);
     }
     engine.destroy_instance(kept);
-    assert_eq!(engine.instance_pages(), 0);
+    assert_eq!(engine.held_pages()[0], 0);
 }
 
 #[test]
