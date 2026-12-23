@@ -35,4 +35,4 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cpp"
           for t in "$RUNNER_TEMP"/tars/*.tar; do tar -xf "$t" -C "$RUNNER_TEMP/cpp" --wildcards '*.jsonl' || true; done
           find "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port" -name rand.jsonl | wc -l
-          python3 .github/scripts/order.py "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port" crates/game-app/tests/fixtures/port_runs.txt
+          python3 .github/scripts/dump.py "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port"
