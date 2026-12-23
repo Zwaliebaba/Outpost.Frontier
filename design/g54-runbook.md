@@ -60,9 +60,9 @@ The script:
 3. Runs the C++ client on CI's scenes:
    - `bp1` (`basic_play.txt`: the main menu and the opening's fight)
    - `l1` (`load_game.txt`: the first base's room)
-   - `e1` and `neb1` (`environment_visit.txt`, after CI's SpaceSave has moved
-     the save to he01: 2.5 km past the dock ring, and the centre of the
-     Badlands nebula).
+   - `e1` (`environment_visit.txt`) and `neb1` (`nebula_visit.txt`), after
+     CI's SpaceSave has moved the save to he01: 2.5 km past the dock ring,
+     and the centre of the Badlands nebula.
 
    Each run's starting user folder is kept.
 4. Runs the port's client on the same scripts from those user folders

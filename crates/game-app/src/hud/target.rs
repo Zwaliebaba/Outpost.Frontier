@@ -28,8 +28,7 @@
 //! ([`view_camera`]), and the update's clear of a cloaked target or one
 //! beyond 10 km. Still to come (divergence D1125): the target view's 3D
 //! draw itself (the wire sphere, the part cache, the scan sweep and the
-//! sub-target's bracket) and with it the rank line's text; other players'
-//! display names are D2004's, multiplayer's group and trades P6.1's.
+//! sub-target's bracket) and with it the rank line's text.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, TextInit, create_button_control, create_static_control,
@@ -266,6 +265,15 @@ pub struct HudTarget {
     /// `USER_TRACTOR_BEAM` asked the ship's tractor on the ship's target
     /// (`RequestTractor`), for the client to apply (`hud::apply_commands`).
     pub pending_tractor: bool,
+    /// `USER_GROUP_INVITE` asked the owner of the ship's target invited to
+    /// the player's group, for the client to send (`hud::apply_commands`).
+    pub pending_invite: bool,
+    /// `USER_TRADE_REQUEST` asked the owner of the ship's target for a
+    /// trade, for the client to send.
+    pub pending_trade: bool,
+    /// The view changed or the target left the trade's range: a trade asked
+    /// for or open is given up by the client (`WithdrawTrade`).
+    pub withdraw_trade: bool,
     /// `USER_FIRE_FORWARD` asked every active launcher fired along its
     /// barrels (`IObjAffect` slot 13 without a list or a point), for the
     /// client to fire (`hud::apply_commands`, D1287).
@@ -664,9 +672,7 @@ const SCAN_DEFAULT_DISTANCE: f32 = 999_999.0;
 impl HudTarget {
     /// `HudTarget::OnEvent` (the `Event::Handler` face), for a player
     /// ship in space (`gates`): the panel's mode commands, the clear and
-    /// the enemy commands (applied by the client). The sub-targets, the
-    /// tractor, the group invite and the trade request answer false here
-    /// (D2002).
+    /// the enemy commands (applied by the client).
     pub fn on_event(&mut self, ui: &mut Ui, msg: u32, gates: super::EventGates) -> bool {
         if gates.mouse_pick_blocked || !gates.player_ship {
             return false;
@@ -736,6 +742,18 @@ impl HudTarget {
             // (applied by the client, `RequestTractor`).
             0x8b => {
                 self.pending_tractor = true;
+                true
+            }
+            // The group invite: the target's owner invited (sent by the
+            // client, `NnGroupSendWireMessage`).
+            0xc9 => {
+                self.pending_invite = true;
+                true
+            }
+            // The trade request: the target's owner asked (sent by the
+            // client, `IServer::RequestTrade`).
+            0xca => {
+                self.pending_trade = true;
                 true
             }
             // USER_FIRE_FORWARD: every active launcher fired along its
@@ -1468,20 +1486,21 @@ impl HudTarget {
         other(ui, c.ship_name, 0x50, 1, 0x14);
         other(ui, c.subtarget_name, 0x50, 1, 0x14);
         self.sub_target_count = view.map_or(0, sub_target_total);
+        self.withdraw_trade = true;
     }
 
     /// `UpdateTradeButton`: the button shown for another player's ship
     /// within 1500 of the player while no trade window is open. Out of
-    /// range (or without a ship view) a requested or open trade would be
-    /// withdrawn (`WithdrawTrade`); single player has neither, as the
-    /// request (`G_bTradeRequested`, `OnEvent` 0xca) needs another
-    /// player's ship and the trade window opens only for multiplayer's
-    /// trades (P6.1).
-    fn update_trade_button(&self, ui: &mut Ui) {
+    /// range, or without a ship view, a requested or open trade is given up
+    /// (`WithdrawTrade`).
+    fn update_trade_button(&mut self, ui: &mut Ui) {
         let view = self.player_target.as_ref().and_then(Option::as_ref);
         let ship = view.filter(|v| v.ship);
         let distance = ship.map_or(SCAN_DEFAULT_DISTANCE, |v| v.distance);
-        let trade_open = ui.find_by_name(b"NN_Trade").is_some();
+        if ship.is_none() || distance > TRADE_RANGE {
+            self.withdraw_trade = true;
+        }
+        let trade_open = crate::neuronet::trade::find(ui).is_some();
         let enable = !trade_open
             && distance <= TRADE_RANGE
             && ship.is_some_and(|v| {

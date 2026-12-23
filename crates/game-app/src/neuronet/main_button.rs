@@ -14,9 +14,7 @@
 //! `WinFactoryCreate` reads the client's globals in each window's
 //! `Create`), `OnEvent` 0x6e's objective requeue and the icons' and the
 //! dealer's posted commands (`HudPostCommand`, the client's dispatch as
-//! the call returns, decision O70). Still out: `Draw`'s
-//! `NavMapPostPendingOpen`, whose request the navigation map's focus sets
-//! (D1240, D1170), and the multiplayer trade's end (P6.1, D1135).
+//! the call returns, decision O70).
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
@@ -326,6 +324,45 @@ pub fn panel_slot(panel_id: i32) -> usize {
     }
 }
 
+/// The group button's meshes, by `SetGroupButtonMesh`'s mode: none waits, a
+/// request for a trade, an invitation to a group.
+const GROUP_MESHES: [&[u8]; 3] = [
+    b"interface\\NeuroNet\\icons\\NN_request.3db",
+    b"interface\\NeuroNet\\icons\\NN_traderequest.3db",
+    b"interface\\NeuroNet\\icons\\NN_grouprequest.3db",
+];
+
+/// `SetGroupButtonAlert` and `SetGroupButtonMesh`: the group button and its
+/// root red with the request's icon while one waits (`Some`, true for a
+/// trade's), plain otherwise.
+/// Nothing without the buttons (single player).
+pub fn set_group_request(ui: &mut Ui, waits: Option<bool>) {
+    let mesh = GROUP_MESHES[match waits {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }];
+    for name in [&b"NNGroupButton"[..], b"NNGroupButtonRoot"] {
+        let Some(id) = ui.find_by_name(name) else {
+            continue;
+        };
+        let red = neuron_client::ui::pulse::palette::RED.to_le_bytes();
+        ui.property(id, Property::Colour(red, waits.is_some()));
+        ui.with_widget(id, (), |w, ui| {
+            let Some(control) = w.win_control_mut() else {
+                return;
+            };
+            // The mesh keeps the old one's place, turn and scale.
+            let transform = control.mesh.as_ref().map(|m| m.transform());
+            if base::set_mesh(ui, id, control, mesh, b"")
+                && let (Some(mesh), Some(transform)) = (control.mesh.as_mut(), transform)
+            {
+                mesh.set_transform(transform);
+            }
+        });
+    }
+}
+
 /// `NnMainButtonCreatePair`: the plain button at (x, 0.459, -1.25) with
 /// no tool tip and no command, its rest offset there, hidden; then the
 /// root with the tool tip and the command, spinning (property 0x36 = 1).
@@ -526,7 +563,11 @@ impl NnMainButton {
         if self.animating() {
             return;
         }
-        // The trade's end is multiplayer's (P6).
+        // An open trade ends: the server told, its window closed.
+        if let Some(trade) = super::trade::find(ui) {
+            ui.request(crate::client::ClientRequest::TerminateTrade);
+            super::trade::close(ui, trade);
+        }
         if Some(button) == self.open_button {
             return;
         }

@@ -916,6 +916,58 @@ fn scanner_lists_and_tractor_pulls() {
     assert!(c > r + 25, "the tip holds the loot about a second");
 }
 
+/// PT117: at the centre of a zone with a physical effect the immersion is
+/// 1, but a scanner loses only the zone's `interference` of its range: all
+/// of it stays in a zone that only does damage (he04's radioactive area),
+/// 0.3 of it in fc06's Reppu cloud, so ships in there still see each other.
+#[test]
+fn a_scanner_in_a_zone_loses_its_interference_only() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    for (system, zone, kept) in [
+        (
+            &b"he04"[..],
+            &b"Zone_he04_East_Dallas_radioactive_area"[..],
+            1.0,
+        ),
+        (b"fc06", b"Zone_fc06_Reppu_cloud", 1.0 - f64::from(0.7f32)),
+    ] {
+        let (system, zone) = (create_id(system), create_id(zone));
+        world.load_system(system);
+        let centre = world
+            .data()
+            .universe
+            .system_zones(system)
+            .find(|z| z.nickname == zone)
+            .expect("the zone")
+            .pos;
+        let ahead = |z: f32| Vector::new(centre.x, centre.y, centre.z + z);
+        let ship = fighter(&mut world, system, centre);
+        let near = fighter(&mut world, system, ahead(1000.0));
+        for _ in 0..15 {
+            world.step(system, 1.0 / 30.0);
+        }
+        let o = world.get(ship).expect("the ship");
+        assert_eq!(o.simple.zone, Some(zone));
+        assert!(o.simple.zone_immersion > 0.99, "at the centre");
+        let (id, range) = o
+            .as_equipped()
+            .and_then(|eq| eq.equipment.first(types::SCANNER))
+            .and_then(|e| match &e.kind {
+                EquipKind::Scanner(s) => Some((e.id, s.range)),
+                _ => None,
+            })
+            .expect("a scanner");
+        let reach = f64::from(world.radar_range(ship, id).expect("a range"));
+        println!("range {range}, in the zone {reach}");
+        assert!((reach / f64::from(range) - kept).abs() < 0.01);
+        assert!(world.scan_list(ship).contains(&near), "the ship 1 km off");
+        assert!(world.scan_list(near).contains(&ship), "and the other way");
+    }
+}
+
 #[test]
 fn a_gate_opens_and_closes_and_a_bay_cycles() {
     use game_sim::object::KindData;
@@ -2725,6 +2777,164 @@ fn a_bay_door_moves_with_its_dock_animation() {
         world.step(system, dt);
     }
     assert!(moved(closed, at(&world)) < 0.01, "and back");
+}
+
+/// A gate of `archetype` at the origin of an empty he01 in a single-player
+/// world, kept updated, with a ship at `ship`.
+fn gate_with_ship(
+    archetype: &[u8],
+    ship: Vector,
+) -> Option<(
+    game_sim::object::World,
+    game_sim::object::ObjHandle,
+    game_sim::object::ObjHandle,
+)> {
+    use game_sim::object::world::SolarSpawn;
+    let mut world = support::world::world(WorldConfig {
+        single_player: true,
+        step_mode: StepMode::SinglePlayer,
+        ..WorldConfig::default()
+    })?;
+    let system = create_id(b"he01");
+    world.load_system_solars_where(system, |_| false);
+    let spawn = SolarSpawn {
+        archetype: create_id(archetype),
+        nickname: create_id(b"test_gate"),
+        position: Vector::ZERO,
+        orientation: Matrix::IDENTITY,
+        dest_system: create_id(b"he02"),
+        ..SolarSpawn::default()
+    };
+    let gate = world.spawn_solar(system, &spawn).expect("the gate spawns");
+    world.set_always_update(gate, true);
+    let ship = fighter(&mut world, system, ship);
+    Some((world, gate, ship))
+}
+
+/// `frames` frames of single player, whose client runs the animations.
+fn play(world: &mut game_sim::object::World, frames: usize) {
+    for _ in 0..frames {
+        world.step(create_id(b"he01"), 1.0 / 30.0);
+        world.update_anim(1.0 / 30.0);
+    }
+}
+
+/// The gate's free parts' poses.
+fn leaves(world: &game_sim::object::World, gate: game_sim::object::ObjHandle) -> Vec<Matrix> {
+    let physics = world.physics(create_id(b"he01")).expect("he01's physics");
+    let parts = &world.get(gate).expect("the gate").physical.free_parts;
+    parts
+        .iter()
+        .map(|p| physics.transform(p.body).expect("the leaf's body").1)
+        .collect()
+}
+
+/// The largest angle between two poses of a leaf.
+fn turned(a: &[Matrix], b: &[Matrix]) -> f64 {
+    let angle = |(a, b): (&Matrix, &Matrix)| {
+        let mut trace = 0.0;
+        for (x, y) in a.m.iter().flatten().zip(b.m.iter().flatten()) {
+            trace += f64::from(*x) * f64::from(*y);
+        }
+        ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos()
+    };
+    a.iter().zip(b).map(angle).fold(0.0, f64::max)
+}
+
+/// PT105: a gate's opening animation moves its leaves, bodies and all
+/// (`CSolar::update_system_gate`'s `EvalPlayback` and `AnimDB::Add`). The
+/// Dyson sphere's hatch turns its ten leaves out of the way and back; a
+/// ship among them is pushed aside.
+#[test]
+fn a_gates_leaves_open_and_close() {
+    // The leaves of the hatch swing down through the ship's place.
+    let among = Vector::new(0.0, -14.0, 64.0);
+    for (archetype, count) in [(&b"dyson_airlock"[..], 10), (b"jumpgate", 5)] {
+        let name = String::from_utf8_lossy(archetype).into_owned();
+        let Some((mut world, gate, ship)) = gate_with_ship(archetype, among) else {
+            println!("outdir/ is missing: no gates");
+            return;
+        };
+        play(&mut world, 1);
+        let closed = leaves(&world, gate);
+        assert_eq!(closed.len(), count, "{name}");
+        assert_eq!(world.activate_gate(gate, true), Some(true));
+        play(&mut world, 200);
+        let open = turned(&closed, &leaves(&world, gate));
+        let at = world.get(ship).expect("the ship").engine.position;
+        println!("{name}: turned {open}, the ship at {at:?}");
+        assert!(open > 0.5, "{name} opens");
+        if archetype == b"dyson_airlock" {
+            let away = (at.y - among.y).hypot(at.z - among.z);
+            assert!((20.0..200.0).contains(&away), "pushed aside by {away}");
+        }
+        // It closes 5 s after it is told to.
+        assert_eq!(world.activate_gate(gate, false), Some(true));
+        play(&mut world, 500);
+        let back = turned(&closed, &leaves(&world, gate));
+        println!("{name}: closed again {back}");
+        assert!(back < 0.01, "{name} closes");
+    }
+}
+
+/// The playbacks of a system's gates, stations and rings go with their
+/// objects (`CEqObj::flush_animations`, `~CSolar`), whether they ever moved
+/// or not: he01 leaves none behind, loaded and unloaded twice.
+#[test]
+fn a_systems_playbacks_go_with_it() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        step_mode: StepMode::SinglePlayer,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no gates");
+        return;
+    };
+    let system = create_id(b"he01");
+    for round in 0..2 {
+        let solars = world.load_system_solars_where(system, |_| true);
+        let loaded = world.playback_count();
+        // One gate opens; the others never do.
+        let mut gates = solars.into_iter().filter(|&h| {
+            let archetype = world.get(h).map(|o| o.archetype);
+            archetype == Some(create_id(b"jumpgate"))
+        });
+        let gate = gates.next().expect("a gate");
+        world.set_always_update(gate, true);
+        assert_eq!(world.activate_gate(gate, true), Some(true));
+        play(&mut world, 30);
+        world.unload_system(system);
+        println!("round {round}: {loaded}, then {}", world.playback_count());
+        assert!(loaded > 5, "he01 has gates and docks: {loaded}");
+        assert_eq!(world.playback_count(), 0);
+    }
+}
+
+/// The gates without an opening animation answer as before and have nothing
+/// to move.
+#[test]
+fn a_gate_without_leaves_only_tells() {
+    let Some((mut world, gate, _)) =
+        gate_with_ship(b"veilborn_gate", Vector::new(0.0, 5000.0, 0.0))
+    else {
+        println!("outdir/ is missing: no gates");
+        return;
+    };
+    assert!(leaves(&world, gate).is_empty());
+    assert_eq!(world.activate_gate(gate, true), Some(true));
+    let mut codes = Vec::new();
+    for tick in 0..800 {
+        if tick == 400 {
+            assert_eq!(world.activate_gate(gate, false), Some(true));
+        }
+        play(&mut world, 1);
+        for event in world.take_events() {
+            if let WorldEvent::Gate { code, .. } = event {
+                codes.push(code);
+            }
+        }
+    }
+    assert_eq!(codes, [0, 1, 2, 3]);
 }
 
 /// A single-player world's instances carry their meshes' spheres

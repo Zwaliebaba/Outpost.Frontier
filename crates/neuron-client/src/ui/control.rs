@@ -270,6 +270,10 @@ pub struct WinControl {
     pub attach_orientation: Matrix,
     pub attach_position: Vector,
     pub attached: bool,
+    /// The window's own slot 36 (`NnTrade::GetHardpointTransform`): its
+    /// hardpoints lie at depth 0, and one the mesh lacks is the identity
+    /// without the offset.
+    pub flat_hardpoints: bool,
 }
 
 impl Default for WinControl {
@@ -312,6 +316,7 @@ impl WinControl {
             attach_orientation: Matrix::IDENTITY,
             attach_position: Vector::ZERO,
             attached: false,
+            flat_hardpoints: false,
         }
     }
 
@@ -833,7 +838,13 @@ impl WinControl {
         if let Some(found) = self.mesh.as_ref().and_then(|m| m.hardpoint(name)) {
             let mut t = found;
             t.translation = add3(self.offset, t.translation);
+            if self.flat_hardpoints {
+                t.translation.z = 0.0;
+            }
             return (true, t);
+        }
+        if self.flat_hardpoints {
+            return (false, Transform::IDENTITY);
         }
         (
             false,

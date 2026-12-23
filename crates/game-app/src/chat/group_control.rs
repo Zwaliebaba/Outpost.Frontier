@@ -2,17 +2,14 @@
 //! "NN_GroupControl"): the "attention required" box of multiplayer group
 //! invitations and trade requests, made hidden by `ChatInit`.
 //!
-//! The port so far: the construction (`NnGroupControl::Create`: the mesh,
-//! the 25 texts, the request display, the Accept, Decline and Leave wire
-//! buttons, the close button and the title, the half extents from the
-//! mesh) and `RefreshRequestDisplay` with no request outstanding. The
-//! request list, its expiry in `UpdateInactive`, the channel table and the
-//! messages (`Slot23`, `SetProperty`, `HandleInviteMessage`) come with
-//! multiplayer chat.
+//! It shows the oldest invitation of the chat ([`super::group`]) with the
+//! buttons to accept or decline it, and the one to leave the group; the
+//! bar's group button lights up while an invitation waits. The bar opens
+//! it as panel 0x69. The requests for a trade are answered here too.
 
 use std::rc::Rc;
 
-use neuron_client::text::rdl::{Justify, RdlNode, RenderDisplayList, load_ids_text};
+use neuron_client::text::rdl::{Justify, RdlNode, RenderDisplayList};
 use neuron_client::ui::children::{
     ButtonInit, WireButtonInit, create_button_control, create_rich_text_win,
     create_rich_text_wire_button_control,
@@ -25,6 +22,10 @@ use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_core::math::{Matrix, Vector};
 
+use super::group::{load_texts, text};
+use super::state::ChatHandle;
+use crate::neuronet::main_button;
+
 /// The factory class and the window's name.
 pub const CLASS: &[u8] = b"NN_GroupControl";
 
@@ -33,96 +34,6 @@ pub const HUD_CHROME_COLOR: [u8; 4] = [0x87, 0xC3, 0xE0, 0xC0];
 
 /// `G_GroupBtnLeaveX`: never written.
 const LEAVE_X: f32 = 0.0;
-
-/// The texts, in `kNnGroupText` order: style (0 for none), IDS, the debug
-/// text of a missing entry. `Create` loads them in another order (the
-/// order of [`LOAD_ORDER`]).
-const TEXTS: [(u16, u32, &str); 25] = [
-    (0x828b, 0x60020, "DEBUG - Leave Group"),
-    (
-        0,
-        0x60064,
-        "DEBUG - You have received a group invitation from:",
-    ),
-    (
-        0,
-        0x6006f,
-        "DEBUG - You have received a trade request from:",
-    ),
-    (0x828b, 0x60013, "DEBUG - Accept"),
-    (0x828b, 0x6001a, "DEBUG - Decline"),
-    (0x828b, 0x60014, "DEBUG - Accept Trade"),
-    (0x828b, 0x6001b, "DEBUG - Decline Trade"),
-    (
-        0x9ca4,
-        0x6006d,
-        "DEBUG - There are no outstanding group invitations.",
-    ),
-    (0x3ea8, 0x60065, "DEBUG - Group invitation sent to:"),
-    (
-        0x3ea8,
-        0x60067,
-        "DEBUG - You have joined into a group with:",
-    ),
-    (0x3ea8, 0x60066, "DEBUG - New group member:"),
-    (0x3ea8, 0x60069, "DEBUG - You have left your group."),
-    (0x3ea8, 0x60068, "DEBUG - A group member has left:"),
-    (
-        0x3ea8,
-        0x60060,
-        "DEBUG - You must abort or complete your mission.",
-    ),
-    (
-        0x3ea8,
-        0x60061,
-        "DEBUG - A player failed to join your group due to already being involved in a mission: ",
-    ),
-    (
-        0x3ea8,
-        0x6005b,
-        "DEBUG - You cannot invite yourself to join a group.",
-    ),
-    (0x3ea8, 0x60059, "DEBUG - Your group is full."),
-    (
-        0x3ea8,
-        0x6005a,
-        "DEBUG - You cannot invite a player already in your group.",
-    ),
-    (0x3ea8, 0x6005e, "DEBUG - You cannot join your own group."),
-    (
-        0x3ea8,
-        0x60062,
-        "DEBUG - You have not received an invitation to this group:",
-    ),
-    (
-        0x3ea8,
-        0x6005d,
-        "DEBUG - You are already a member of this group:",
-    ),
-    (
-        0x3ea8,
-        0x6005c,
-        "DEBUG - Sorry, but this group is now full:",
-    ),
-    (
-        0x3ea8,
-        0x6005f,
-        "DEBUG - You cannot leave your group because you are not in a group.",
-    ),
-    (0x3ea8, 0x60051, "DEBUG - A player has died:"),
-    (0, 0x60012, "DEBUG - ATTENTION REQUIRED"),
-];
-
-/// `Create`'s loading order of the texts (indices into [`TEXTS`]).
-const LOAD_ORDER: [usize; 25] = [
-    1, 2, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-];
-
-const TEXT_LEAVE: usize = 0;
-const TEXT_ACCEPT: usize = 3;
-const TEXT_DECLINE: usize = 4;
-const TEXT_NO_INVITATIONS: usize = 7;
-const TEXT_ATTENTION: usize = 24;
 
 /// `NnGroupControl`.
 #[derive(Default)]
@@ -136,34 +47,16 @@ pub struct NnGroupControl {
     pub btn_decline: Option<NodeId>,
     pub request_display: Option<NodeId>,
     pub attention_title: Option<NodeId>,
-    /// `+0x340`: the group's members by chat id (filled by the chat's
-    /// messages, which come with multiplayer chat).
-    pub group_members: std::collections::BTreeSet<u32>,
+    /// The chat whose group and invitations it shows, once the client bound
+    /// it ([`bind`]).
+    chat: Option<ChatHandle>,
+    /// The chat's group and table generations last shown (`+0x330`).
+    shown: (i32, i32),
 }
 
 /// Registers the "NN_GroupControl" class.
 pub fn register(factory: &mut Factory) {
     factory.register("NN_GroupControl", || Box::new(NnGroupControl::default()));
-}
-
-/// `LoadGroupText`: the style node, if any, then the IDS text (or the
-/// debug text).
-fn load_group_text(ui: &Ui, style: u16, ids: u32, debug: &str) -> RenderDisplayList {
-    let mut list = RenderDisplayList::default();
-    if style != 0 {
-        list.push(RdlNode::Style(style));
-    }
-    let debug: Vec<u16> = debug.encode_utf16().collect();
-    match ui.catalogs.as_deref() {
-        Some(c) => {
-            load_ids_text(&mut list, c, ids, Some(&debug));
-        }
-        None => {
-            list.push(RdlNode::Justify(Justify::from_value(1)));
-            list.push(RdlNode::Text(debug));
-        }
-    }
-    list
 }
 
 fn with_rich_text(ui: &mut Ui, id: Option<NodeId>, f: impl FnOnce(&mut RichTextWin)) {
@@ -188,26 +81,103 @@ impl NnGroupControl {
         self.texts.get(index).map(|t| RdlNode::Ref(Rc::clone(t)))
     }
 
-    /// `RefreshRequestDisplay` with no request outstanding: Accept and
-    /// Decline inactive, the request display "no outstanding invitations",
-    /// centred; Leave active while the group has members. (The main
-    /// button's alert comes with the HUD.)
-    pub fn refresh_request_display(&mut self, ui: &mut Ui) {
-        set_flags(ui, self.btn_accept, |f| f & !ACTIVE);
-        set_flags(ui, self.btn_decline, |f| f & !ACTIVE);
-        let no_invitations = self.text_ref(TEXT_NO_INVITATIONS);
+    /// `RefreshRequestDisplay`: the oldest invitation with its player's
+    /// name, Accept and Decline active, or "no outstanding invitations"
+    /// and neither; Leave active in a group; and the bar's group button
+    /// while the window is hidden.
+    pub fn refresh_request_display(&mut self, ui: &mut Ui, id: NodeId) {
+        let (request, name, in_group) = self.chat.as_ref().map_or((None, None, false), |chat| {
+            let chat = chat.borrow();
+            self.shown = (chat.group_generation, chat.table.generation);
+            let request = chat.requests.front().copied();
+            let name = request.and_then(|r| chat.table.name(r.from).cloned());
+            (request, name, !chat.group.is_empty())
+        });
+        let asked = request.is_some();
+        let trade = request.is_some_and(|r| r.ship != 0);
+        let captions = if trade {
+            [text::ACCEPT_TRADE, text::DECLINE_TRADE]
+        } else {
+            [text::ACCEPT, text::DECLINE]
+        };
+        for (button, caption) in [self.btn_accept, self.btn_decline]
+            .into_iter()
+            .zip(captions)
+        {
+            let node = self.text_ref(caption);
+            let window = caption_of(ui, button);
+            with_rich_text(ui, window.filter(|_| asked), |r| {
+                r.clear_content();
+                if let Some(n) = &node {
+                    r.append_node(n);
+                }
+            });
+        }
+        for button in [self.btn_accept, self.btn_decline] {
+            set_flags(ui, button, |f| if asked { f | ACTIVE } else { f & !ACTIVE });
+        }
+        let mut nodes = vec![
+            RdlNode::Justify(Justify::from_value(1)),
+            RdlNode::Style(0x9ca4),
+        ];
+        if asked {
+            let from = if trade {
+                text::TRADE_FROM
+            } else {
+                text::INVITE_FROM
+            };
+            nodes.extend(self.text_ref(from));
+            nodes.push(RdlNode::Paragraph);
+            nodes.push(RdlNode::Justify(Justify::from_value(1)));
+            nodes.push(RdlNode::Style(0xd5ec));
+        } else {
+            nodes.extend(self.text_ref(text::NO_INVITATIONS));
+        }
         with_rich_text(ui, self.request_display, |r| {
             r.clear_content();
-            r.append_node(&RdlNode::Justify(Justify::from_value(1)));
-            r.append_node(&RdlNode::Style(0x9ca4));
-            if let Some(n) = &no_invitations {
-                r.append_node(n);
+            for node in &nodes {
+                r.append_node(node);
+            }
+            if let Some(name) = &name {
+                r.append_content(name);
             }
         });
-        let in_group = !self.group_members.is_empty();
         set_flags(ui, self.btn_leave, |f| {
             if in_group { f | ACTIVE } else { f & !ACTIVE }
         });
+        if ui.node(id).is_some_and(|n| n.flags & VISIBLE == 0) {
+            main_button::set_group_request(ui, asked.then_some(trade));
+        }
+    }
+
+    /// The display follows what changed: the invitations and the group, and
+    /// in an open window (`table`) also the players' names.
+    fn follow(&mut self, ui: &mut Ui, id: NodeId, table: bool) {
+        let Some(chat) = self.chat.as_ref() else {
+            return;
+        };
+        let now = {
+            let chat = chat.borrow();
+            (chat.group_generation, chat.table.generation)
+        };
+        if now.0 != self.shown.0 || (table && now.1 != self.shown.1) {
+            self.refresh_request_display(ui, id);
+        }
+    }
+
+    /// Accept or Decline: the oldest invitation answered; with none left
+    /// the bar's panel closes.
+    fn answer(&mut self, ui: &mut Ui, id: NodeId, accept: bool) {
+        let Some(chat) = self.chat.clone() else {
+            return;
+        };
+        if !chat.borrow_mut().answer_request(accept) {
+            return;
+        }
+        self.refresh_request_display(ui, id);
+        if chat.borrow().requests.is_empty() {
+            ui.lend(id, self, main_button::on_modal_open);
+        }
     }
 }
 
@@ -272,21 +242,21 @@ impl Children {
             b"BtnAccept",
             &wire(Vector::new(-0.11, -0.03, 0.0), 0x1b80),
         );
-        append_caption(ui, c.btn_accept, text_ref(TEXT_ACCEPT));
+        append_caption(ui, c.btn_accept, text_ref(text::ACCEPT));
         c.btn_decline = create_rich_text_wire_button_control(
             ui,
             id,
             b"BtnDecline",
             &wire(Vector::new(0.12, -0.03, 0.0), 0x1b81),
         );
-        append_caption(ui, c.btn_decline, text_ref(TEXT_DECLINE));
+        append_caption(ui, c.btn_decline, text_ref(text::DECLINE));
         c.btn_leave = create_rich_text_wire_button_control(
             ui,
             id,
             b"BtnLeave",
             &wire(Vector::new(LEAVE_X, -0.1, 0.0), 0x1b82),
         );
-        append_caption(ui, c.btn_leave, text_ref(TEXT_LEAVE));
+        append_caption(ui, c.btn_leave, text_ref(text::LEAVE));
 
         c.btn_close = create_button_control(
             ui,
@@ -313,7 +283,7 @@ impl Children {
             Vector::new(-0.23, title_y, 0.0),
             false,
         );
-        let attention = text_ref(TEXT_ATTENTION);
+        let attention = text_ref(text::ATTENTION);
         with_rich_text(ui, c.attention_title, |r| {
             r.append_node(&RdlNode::Style(0x9ca4));
             r.append_node(&RdlNode::Style(0x1df5));
@@ -384,19 +354,14 @@ impl Widget for NnGroupControl {
             b"",
         );
         self.control.field_2d2 = true;
-        let mut texts: Vec<Option<Rc<RenderDisplayList>>> = vec![None; TEXTS.len()];
-        for &i in &LOAD_ORDER {
-            let (style, ids, debug) = TEXTS[i];
-            texts[i] = Some(Rc::new(load_group_text(ui, style, ids, debug)));
-        }
-        self.texts = texts.into_iter().flatten().collect();
+        self.texts = load_texts(ui.catalogs.as_deref());
         // The children are made with the window back in its node, so that
         // they find it as their parent control; their ids come out after.
         let mut made = Children::default();
         let texts = self.texts.clone();
         ui.lend(id, self, |ui| made = Children::create(ui, id, &texts));
         made.store(self);
-        self.refresh_request_display(ui);
+        self.refresh_request_display(ui, id);
         let _ = self.control.half_extents_from_mesh();
         true
     }
@@ -406,16 +371,83 @@ impl Widget for NnGroupControl {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    fn update(&mut self, ui: &mut Ui, id: NodeId) {
+        self.follow(ui, id, true);
+        ui.base_update(id);
+    }
+    /// `UpdateInactive`: the invitations of a hidden window grow old.
+    fn update_inactive(&mut self, ui: &mut Ui, id: NodeId) {
+        if ui.node(id).is_some_and(|n| n.flags & VISIBLE == 0)
+            && let Some(chat) = self.chat.as_ref()
+        {
+            chat.borrow_mut().expire_requests();
+        }
+        self.follow(ui, id, false);
+        ui.base_update_inactive(id);
+    }
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `Slot23`: 0xEF01 places the window at the bar's button, 0xEF02 takes
+    /// it from the bar and hides it; both refresh the display.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
-        base::broadcast(ui, id, self, msg)
+        match msg {
+            0xEF01 => {
+                let parent = ui.parent(id).and_then(|p| ui.node(p));
+                if let Some(position) = parent.map(|n| n.position) {
+                    self.set_position(ui, id, position);
+                }
+            }
+            0xEF02 => {
+                if ui.parent(id).is_some() {
+                    ui.lend(id, self, |ui| ui.reparent(id, None));
+                }
+                set_flags(ui, Some(id), |f| f & !(ACTIVE | VISIBLE));
+            }
+            _ => return base::broadcast(ui, id, self, msg),
+        }
+        self.refresh_request_display(ui, id);
+        true
     }
+    /// `SetProperty`: the four buttons.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
+        if let Property::FromChild {
+            msg: 0x26, from, ..
+        } = property
+        {
+            let from = Some(from);
+            if from == self.btn_accept {
+                self.answer(ui, id, true);
+                return 0;
+            }
+            if from == self.btn_leave {
+                if let Some(chat) = self.chat.as_ref() {
+                    chat.borrow_mut().leave_group();
+                }
+                return 0;
+            }
+            if from == self.btn_decline {
+                self.answer(ui, id, false);
+            } else if from == self.btn_close {
+                ui.lend(id, self, main_button::on_modal_open);
+            }
+        }
         base::property(ui, id, self, property)
     }
+}
+
+/// The window shows `chat`'s group and invitations from now on.
+pub fn bind(ui: &mut Ui, chat: &ChatHandle) {
+    let Some(id) = ui.find_by_name(CLASS) else {
+        return;
+    };
+    ui.with_widget(id, (), |w, ui| {
+        if let Some(w) = w.as_any_mut().downcast_mut::<NnGroupControl>() {
+            w.chat = Some(Rc::clone(chat));
+            w.refresh_request_display(ui, id);
+        }
+    });
 }

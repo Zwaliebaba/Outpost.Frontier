@@ -3,14 +3,23 @@
 //! items (`EquippedObjCreateEquipFx`), their per-frame update and their
 //! end. The launchers' wrappers are `game-app::weapons_fx`'s.
 //!
-//! Here so far: the attached-FX item (`FCliAttachedFxEquipFx`: its
+//! Here: the attached-FX item (`FCliAttachedFxEquipFx`: its
 //! `particles` effect on the hardpoint, its intensity following a ship's
 //! throttle with `use_throttle`), the internal-FX item
 //! (`FCliInternalFxEquipFx`: a looping 3D voice on the host playing its
 //! `use_sound`) and the thruster (`FCliThrusterEquipFx`: its exhaust on
 //! `hp_particles`, at full intensity while the thruster is active), the
-//! engine, the cloak and the shield (`FCliShieldEquipFx`: its collapse
-//! and rebuilt sounds). The other wrappers come with later increments.
+//! engine, the cloak, the shield (`FCliShieldEquipFx`: its collapse and
+//! rebuilt sounds and its lines), its generator
+//! (`FCliShieldGenEquipFx`: the line of its end) and the tractor
+//! (`FCliTractorEquipFx`: its beam, operating effect and sound).
+//!
+//! That is every kind of `EquippedObjCreateEquipFx` but these: the lights
+//! are `game-app::equip_light`'s, the trade lanes' effects
+//! `game-app::tradelane`'s. Not ported are the turning of a lane ring's
+//! `TLR_Left` and `TLR_Right` parts (`FTradeLaneRingChannel`: no model of
+//! the data has them) and the repair droid's wrapper
+//! (`FCliRepairDroidEquipFx`: the data has no `[RepairDroid]`).
 //!
 //! The reference's wrappers hear their item's events at once
 //! (`CEquip::Notify`); here each frame compares the item's state with
@@ -50,6 +59,8 @@ pub enum EquipFxWrapper {
         /// The item's active flag as last seen, for its `Activating` and
         /// `Deactivating` edges (D1417).
         active: bool,
+        /// The item read as destroyed once (its `EquipDestroying`, D1417).
+        destroyed: bool,
     },
     /// `FCliEngineEquipFx`: one slot per exhaust nozzle with its flame and
     /// cruise effects, and the engine's sounds ([`crate::engine_sound`]).
@@ -74,8 +85,9 @@ pub enum EquipFxWrapper {
         active: bool,
     },
     /// `FCliShieldEquipFx` (0x18 bytes): the shield's collapse and rebuilt
-    /// sounds, and its going offline (D1417: seen as the item's
-    /// `offline_end_time` moving on, and its online flag rising).
+    /// sounds, its going offline (D1417: seen as the item's
+    /// `offline_end_time` moving on, and its online flag rising) and the
+    /// lines of its switching.
     Shield {
         /// The dominant generator whose companion gave the sounds.
         generator: Option<u32>,
@@ -87,6 +99,33 @@ pub enum EquipFxWrapper {
         offline_end: f64,
         /// The item's online flag as last seen.
         online: bool,
+        /// The item's active flag as last seen.
+        active: bool,
+    },
+    /// `FCliShieldGenEquipFx` (0x10 bytes): the generator's end.
+    ShieldGenerator {
+        /// The item read as destroyed once (its `EquipDestroying`, D1417).
+        destroyed: bool,
+    },
+    /// `FCliTractorEquipFx` (0x38 bytes): the beam and the operating effect
+    /// while the tractor is on, and the sound of its switching off. Its
+    /// failure lines are the player's update's
+    /// ([`crate::space_frame::update_all`]).
+    Tractor {
+        /// The host's watch, whose effect list holds the operating effect.
+        host: u32,
+        /// The item's active flag as last seen (D1417).
+        active: bool,
+        /// The item read as destroyed once (its `EquipDestroying`, D1417).
+        destroyed: bool,
+        /// +0x10 the beam ([`crate::tractor_beam`]) while it is on: which
+        /// of the client's beams it is, the last started being drawn first
+        /// (its bucket's order).
+        beam: Option<u64>,
+        /// +0x20 the operating effect's companion.
+        operating: Option<Companion>,
+        /// +0x34 `tractor_complete_snd`, acquired.
+        complete_sound: Option<u32>,
     },
     /// `FCliInternalFxEquipFx` (0x14 bytes).
     InternalFx {
@@ -148,6 +187,8 @@ pub struct EquipFx {
     /// hands over to the client (decision O64) is found again under its
     /// new handle by it (PT62).
     hosts: BTreeMap<ObjHandle, u32>,
+    /// The tractor beams started so far.
+    beams_started: u64,
 }
 
 impl EquipFx {
@@ -180,6 +221,8 @@ impl EquipFx {
                             EquipKind::Engine(_) => Some((e.id, Item::Engine)),
                             EquipKind::Cloak(_) => Some((e.id, Item::Cloak)),
                             EquipKind::Shield(_) => Some((e.id, Item::Shield)),
+                            EquipKind::Tractor(_) => Some((e.id, Item::Tractor)),
+                            EquipKind::ShieldGenerator(_) => Some((e.id, Item::ShieldGenerator)),
                             _ => None,
                         })
                         .collect()
@@ -199,6 +242,10 @@ impl EquipFx {
                         active: item(cx.world, h, id).is_some_and(|e| e.active),
                     },
                     Item::Shield => shield(cx, h, id),
+                    Item::Tractor => tractor(cx, h, id, watch),
+                    Item::ShieldGenerator => EquipFxWrapper::ShieldGenerator {
+                        destroyed: item(cx.world, h, id).is_some_and(|e| e.is_destroyed()),
+                    },
                 };
                 self.wrappers.insert((h, id), wrapper);
                 if let Some(o) = cx.world.get(h) {
@@ -273,19 +320,25 @@ impl EquipFx {
         }
     }
 
-    /// The shield wrappers of `h`, of every object without one, hear what
-    /// was just done to their items (`FCliShieldEquipFx::notify`): a damage
-    /// list the client delivers, before the pieces' debris and their
-    /// draws, and the damage the local server's pump wrote to the shared
-    /// shields, before the server's frame and its draws. The frame's
-    /// update would hear both too late (D1417).
-    pub fn hear_shields(&mut self, h: Option<ObjHandle>, cx: &mut EquipFxCx<'_>) {
-        for (&(host, id), w) in &mut self.wrappers {
-            if h.is_none_or(|h| h == host)
-                && let EquipFxWrapper::Shield { .. } = w
-            {
-                shield_events(cx, host, id, w);
-            }
+    /// The shields', their generators' and the thrusters' wrappers of `h`,
+    /// of every object without one, hear what was just done to their items
+    /// (`FCliShieldEquipFx::notify`): a damage list the client delivers,
+    /// before the pieces' debris and their draws, and the damage the local
+    /// server's pump wrote to the shared shields, before the server's frame
+    /// and its draws. The frame's update would hear both too late (D1417).
+    pub fn hear_damage(&mut self, h: Option<ObjHandle>, cx: &mut EquipFxCx<'_>) {
+        let mut heard: Vec<_> = self
+            .wrappers
+            .iter_mut()
+            .filter(|(k, _)| h.is_none_or(|h| h == k.0))
+            .collect();
+        // `CEShieldGenerator::Destroy` leaves its shield, which goes offline
+        // without generators, before it tells of its own end.
+        for (key, w) in &mut heard {
+            shield_events(cx, key.0, key.1, w);
+        }
+        for (&(host, id), w) in heard {
+            destroyed_events(cx, host, id, w);
         }
     }
 
@@ -342,10 +395,9 @@ impl EquipFx {
         for (_, h, id, host, now) in edges {
             cloak_edge(cx, h, id, host, now);
         }
+        self.hear_damage(None, cx);
         for (&(h, id), w) in &mut self.wrappers {
-            if let EquipFxWrapper::Shield { .. } = w {
-                shield_events(cx, h, id, w);
-            }
+            tractor_events(cx, h, id, w, &mut self.beams_started);
         }
         for (&(h, id), w) in &mut self.wrappers {
             if let EquipFxWrapper::Engine {
@@ -401,6 +453,24 @@ impl EquipFx {
     }
 }
 
+impl EquipFx {
+    /// The tractors whose beam is on, the last started first (the order of
+    /// the effects' bucket).
+    #[must_use]
+    pub fn beams(&self) -> Vec<(ObjHandle, SubObjId)> {
+        let mut on: Vec<_> = self
+            .wrappers
+            .iter()
+            .filter_map(|(&key, w)| match w {
+                EquipFxWrapper::Tractor { beam: Some(at), .. } => Some((*at, key)),
+                _ => None,
+            })
+            .collect();
+        on.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
+        on.into_iter().map(|(_, key)| key).collect()
+    }
+}
+
 /// The kinds of item this module wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
@@ -410,18 +480,103 @@ enum Item {
     Engine,
     Cloak,
     Shield,
+    ShieldGenerator,
+    Tractor,
 }
 
-/// The shield item's state the wrapper follows: its dominant generator,
-/// `offline_end_time` and online flag.
-fn shield_state(
-    cx: &EquipFxCx<'_>,
-    h: ObjHandle,
-    id: SubObjId,
-) -> Option<(Option<u32>, f64, bool)> {
-    match &item(cx.world, h, id)?.kind {
-        EquipKind::Shield(s) => Some((s.dominant.map(|(g, _)| g), s.offline_end_time, s.online)),
+/// What a wrapper follows of its shield item.
+#[derive(Clone, Copy, Default)]
+struct ShieldNow {
+    /// The dominant generator.
+    generator: Option<u32>,
+    /// `offline_end_time`.
+    offline_end: f64,
+    /// The online flag.
+    online: bool,
+    /// `IsActive`.
+    active: bool,
+}
+
+/// The shield item's state now.
+fn shield_state(cx: &EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> Option<ShieldNow> {
+    let equip = item(cx.world, h, id)?;
+    match &equip.kind {
+        EquipKind::Shield(s) => Some(ShieldNow {
+            generator: s.dominant.map(|(g, _)| g),
+            offline_end: s.offline_end_time,
+            online: s.online,
+            active: equip.active,
+        }),
         _ => None,
+    }
+}
+
+/// `GetPlayerObjRW()` is the host (a pointer compare).
+fn host_is_player(cx: &EquipFxCx<'_>, h: ObjHandle) -> bool {
+    cx.world.get(h).is_some_and(|o| o.simple.id == cx.player_id)
+}
+
+/// `CliEquipHostIsLivePlayer`: the player's host, not dead, with hit points
+/// left.
+fn host_is_live_player(cx: &EquipFxCx<'_>, h: ObjHandle) -> bool {
+    cx.world
+        .get(h)
+        .is_some_and(|o| o.simple.id == cx.player_id && !o.dead && o.simple.hit_pts > 0.0)
+}
+
+/// `NnVoiceEnqueue(CreateID(line), 0)`.
+fn voice(cx: &mut EquipFxCx<'_>, line: &[u8]) {
+    cx.voices.push((neuron_core::id::create_id(line), false));
+}
+
+/// `EquipDestroying` of a shield generator (`FCliShieldGenEquipFx::notify`)
+/// and of a thruster (`FCliThrusterEquipFx::notify`), once: the live
+/// player's line, and the thruster's exhaust out of its host's list.
+fn destroyed_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut EquipFxWrapper) {
+    let (line, seen, exhaust) = match w {
+        EquipFxWrapper::ShieldGenerator { destroyed } => {
+            (b"shield_destroyed".as_slice(), destroyed, None)
+        }
+        EquipFxWrapper::Thruster {
+            companion,
+            host,
+            destroyed,
+            ..
+        } => (
+            b"thruster_destroyed".as_slice(),
+            destroyed,
+            Some((companion, *host)),
+        ),
+        _ => return,
+    };
+    if *seen || !item(cx.world, h, id).is_some_and(|e| e.is_destroyed()) {
+        return;
+    }
+    *seen = true;
+    if host_is_live_player(cx, h) {
+        voice(cx, line);
+    }
+    if let Some((companion, host)) = exhaust
+        && let Some(mut companion) = companion.take()
+    {
+        remove_from_host(cx, host, &mut companion);
+    }
+}
+
+/// `CliEffectListRemove` of a wrapper's companion from its host's list.
+fn remove_from_host(cx: &mut EquipFxCx<'_>, host: u32, companion: &mut Companion) {
+    let objects_host = ObjectEffects {
+        objects: cx.objects,
+        view: cx.world,
+        lod: None,
+        fields: None,
+    };
+    let fx = &mut *cx.fx;
+    let removed = cx.effects.with_object_list(host, |effects, list| {
+        list.remove(companion, effects, &objects_host, fx)
+    });
+    if !removed {
+        companion.clear(cx.effects, cx.fx);
     }
 }
 
@@ -444,7 +599,12 @@ fn shield_sounds(cx: &mut EquipFxCx<'_>, generator: Option<u32>) -> (Option<u32>
 /// `CliShieldEquipFxConstruct`: the wrapper with its sounds loaded, and
 /// the item's state as it is now (D1417: what came before is not heard).
 fn shield(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> EquipFxWrapper {
-    let (generator, offline_end, online) = shield_state(cx, h, id).unwrap_or((None, 0.0, false));
+    let ShieldNow {
+        generator,
+        offline_end,
+        online,
+        active,
+    } = shield_state(cx, h, id).unwrap_or_default();
     let (collapse_sound, rebuilt_sound) = shield_sounds(cx, generator);
     EquipFxWrapper::Shield {
         generator,
@@ -452,6 +612,7 @@ fn shield(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> EquipFxWrapper 
         rebuilt_sound,
         offline_end,
         online,
+        active,
     }
 }
 
@@ -466,11 +627,16 @@ fn shield_world_frame(cx: &EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> Transfo
 }
 
 /// `FCliShieldEquipFx::notify` as the frame sees the item (D1417):
+/// `EquipActivating` and `EquipDeactivating` (the active flag's edges)
+/// voice `shield_activated` and, off a launch, `shield_deactivated` for
+/// the player (the cargo bay's doors switch the shields);
 /// `ShieldGeneratorSetChanged` (a new dominant generator) releases and
 /// reloads the sounds; `ShieldWentOffline` (the `offline_end_time` moved
 /// on) on a host not dead voices `nnv_shield_failed` for the live player,
 /// starts the companion's `collapse_particle` in the world at the shield's
 /// frame with the host's velocity and plays the collapse sound there;
+/// `ShieldCanReactivate` (the online flag rose with the shield switched on
+/// all along) voices `shield_restored` for the live player;
 /// `ShieldOfflineStateChanged(true)` (the online flag rose) plays the
 /// rebuilt sound there.
 fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut EquipFxWrapper) {
@@ -480,13 +646,23 @@ fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut Equ
         rebuilt_sound,
         offline_end,
         online,
+        active,
     } = w
     else {
         return;
     };
-    let Some((now_generator, now_offline_end, now_online)) = shield_state(cx, h, id) else {
+    let Some(now) = shield_state(cx, h, id) else {
         return;
     };
+    let (now_generator, now_offline_end) = (now.generator, now.offline_end);
+    let was_active = std::mem::replace(active, now.active);
+    if now.active != was_active && host_is_player(cx, h) {
+        if now.active {
+            voice(cx, b"shield_activated");
+        } else if !cx.world.is_launching(h) {
+            voice(cx, b"shield_deactivated");
+        }
+    }
     // `RemGen` tells of a new dominant generator, not of the last one's end.
     if now_generator.is_some() && now_generator != *generator {
         for sound in [collapse_sound.take(), rebuilt_sound.take()]
@@ -543,11 +719,98 @@ fn shield_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut Equ
             let _ = cx.fx.play_positioned(sound, frame.translation.to_words());
         }
     }
-    let rose = now_online && !*online;
-    *online = now_online;
+    let rose = now.online && !*online;
+    *online = now.online;
+    if rose && was_active && host_is_live_player(cx, h) {
+        voice(cx, b"shield_restored");
+    }
     if rose && let Some(sound) = *rebuilt_sound {
         let frame = shield_world_frame(cx, h, id);
         let _ = cx.fx.play_positioned(sound, frame.translation.to_words());
+    }
+}
+
+/// `CliTractorEquipFxConstruct`: the wrapper with its complete sound looked
+/// up and acquired. The reference has made it before its tractor can switch
+/// on; a tractor found on gets its beam in the next update.
+fn tractor(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> EquipFxWrapper {
+    let equip = item(cx.world, h, id);
+    let sound = match equip.and_then(|e| cx.cli.equipment(e.arch_id)) {
+        Some(EqCompanion::Tractor { complete_sound, .. }) => *complete_sound,
+        _ => 0,
+    };
+    EquipFxWrapper::Tractor {
+        host: watch,
+        active: false,
+        destroyed: equip.is_some_and(|e| e.is_destroyed()),
+        beam: None,
+        operating: None,
+        complete_sound: (sound != 0 && cx.fx.preload(sound)).then_some(sound),
+    }
+}
+
+/// `FCliTractorEquipFx::notify` as the frame sees the item (D1417):
+/// `EquipActivating` starts the beam and the companion's
+/// `operating_effect` on the host at its root; `EquipDeactivating` plays
+/// the complete sound at the beam's source and ends both;
+/// `EquipDestroying` only ends both.
+fn tractor_events(
+    cx: &mut EquipFxCx<'_>,
+    h: ObjHandle,
+    id: SubObjId,
+    w: &mut EquipFxWrapper,
+    started: &mut u64,
+) {
+    let EquipFxWrapper::Tractor {
+        host,
+        active,
+        destroyed,
+        beam,
+        operating,
+        complete_sound,
+    } = w
+    else {
+        return;
+    };
+    let Some((now, gone, arch)) =
+        item(cx.world, h, id).map(|e| (e.active, e.is_destroyed(), e.arch_id))
+    else {
+        return;
+    };
+    let was = std::mem::replace(active, now);
+    let ended = gone && !std::mem::replace(destroyed, gone);
+    if now && !was && !gone {
+        *started += 1;
+        *beam = Some(*started);
+        let effect = match cx.cli.equipment(arch) {
+            Some(EqCompanion::Tractor {
+                operating_effect, ..
+            }) => *operating_effect,
+            _ => 0,
+        };
+        if effect != 0 {
+            // `GetIndex` of the host.
+            let root = cx
+                .world
+                .get(h)
+                .and_then(|o| o.engine.instance)
+                .and_then(|i| i32::try_from(i.index()).ok())
+                .unwrap_or(-1);
+            *operating = spawn_on_host(cx, effect, *host, root, Transform::IDENTITY);
+        }
+    }
+    let off = was && !now;
+    if off
+        && let Some(sound) = *complete_sound
+        && let Some(source) = cx.world.tractor_source_pos(h, id)
+    {
+        let _ = cx.fx.play_positioned(sound, source.to_words());
+    }
+    if off || ended {
+        *beam = None;
+        if let Some(mut companion) = operating.take() {
+            remove_from_host(cx, *host, &mut companion);
+        }
     }
 }
 
@@ -630,6 +893,7 @@ fn thruster(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, watch: u32) -> E
         companion: None,
         host: watch,
         active,
+        destroyed: item(cx.world, h, id).is_some_and(|e| e.is_destroyed()),
     };
     let Some(equip) = item(cx.world, h, id) else {
         return wrapper;
@@ -1199,19 +1463,7 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
             host,
             ..
         } => {
-            let objects_host = ObjectEffects {
-                objects: cx.objects,
-                view: cx.world,
-                lod: None,
-                fields: None,
-            };
-            let fx = &mut *cx.fx;
-            let removed = cx.effects.with_object_list(host, |effects, list| {
-                list.remove(&mut companion, effects, &objects_host, fx)
-            });
-            if !removed {
-                companion.clear(cx.effects, cx.fx);
-            }
+            remove_from_host(cx, host, &mut companion);
         }
         EquipFxWrapper::AttachedFx {
             companion: None, ..
@@ -1237,7 +1489,7 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         }
         // `~FCliCloakEquipFx`'s `RemoveAppearanceInstanceValue` is the
         // space scene's: the value goes with the cloak or the model.
-        EquipFxWrapper::Cloak { .. } => {}
+        EquipFxWrapper::Cloak { .. } | EquipFxWrapper::ShieldGenerator { .. } => {}
         EquipFxWrapper::Shield {
             collapse_sound,
             rebuilt_sound,
@@ -1245,6 +1497,25 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         } => {
             for sound in [collapse_sound, rebuilt_sound].into_iter().flatten() {
                 cx.fx.release_arch(sound);
+            }
+        }
+        // `~FCliTractorEquipFx`: the sound released, the effects' references
+        // dropped; the host's list goes with the host.
+        EquipFxWrapper::Tractor {
+            host,
+            operating,
+            complete_sound,
+            ..
+        } => {
+            if let Some(sound) = complete_sound {
+                cx.fx.release_arch(sound);
+            }
+            if let Some(mut companion) = operating {
+                if host_present {
+                    remove_from_host(cx, host, &mut companion);
+                } else {
+                    companion.clear(cx.effects, cx.fx);
+                }
             }
         }
         EquipFxWrapper::InternalFx { voice } => {

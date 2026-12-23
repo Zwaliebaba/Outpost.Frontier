@@ -60,7 +60,7 @@ fn equipment(world: &mut World, records: &[CreateEquip]) -> Vec<EquipDesc> {
 }
 
 /// `EquipDesc`s of the records of a cargo list (`EquipDescVector`).
-pub(super) fn descriptions(world: &mut World, records: &[EquipRecord]) -> Vec<EquipDesc> {
+pub(crate) fn descriptions(world: &mut World, records: &[EquipRecord]) -> Vec<EquipDesc> {
     records
         .iter()
         .map(|r| {

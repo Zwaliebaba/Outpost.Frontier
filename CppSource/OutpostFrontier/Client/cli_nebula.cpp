@@ -335,6 +335,7 @@ namespace
         // not lit -> GameLight vt+4 (enable).
         if ((Light->Flags & 0x08) == 0)
             GameLightEnable(Light);
+        OracleNoteNebulaFlash(Red, Green, Blue); // Oracle instrumentation (D1724)
     }
 
 

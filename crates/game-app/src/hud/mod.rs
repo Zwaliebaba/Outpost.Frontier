@@ -554,11 +554,16 @@ pub struct PlayerView<'a> {
     /// The route state (the player's waypoints, the best path and its base
     /// watch), `None` without the client's.
     pub nav: Option<crate::best_path::NavView<'a>>,
-    /// The single-player world (`None` in multiplayer, whose own world is
-    /// P5.10's).
+    /// The client's world: single player's shared one, or the one of a
+    /// remote server's client.
     pub world: Option<&'a mut game_sim::object::World>,
     /// The player's ship there.
     pub ship: Option<game_sim::object::ObjHandle>,
+    /// The ships of the player's group in formation, as a remote server
+    /// lists them.
+    pub group: &'a [u32],
+    /// The player's character's name (`GetPlayerCharacterNamebaseline`).
+    pub name: &'a [u16],
     /// The game session flags (`TestGameSessionFlags`).
     pub session_flags: u32,
     /// The status panel's mouse-flight latches the client keeps (the
@@ -757,12 +762,11 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             })
         });
         target::set_player_target(ui, window, target);
-        // The session flags, the formation (single player's test of the
-        // player's ship) and the connection for the trade button.
-        let formation = player
-            .world
-            .as_deref()
-            .is_some_and(|world| crate::player_behavior::formation_available(world, ship));
+        // The session flags, the formation and the connection for the
+        // trade button.
+        let formation = player.world.as_deref().is_some_and(|world| {
+            crate::player_behavior::formation_available(world, ship, player.objects, player.group)
+        });
         target::set_client_state(
             ui,
             window,
@@ -777,7 +781,6 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
         let paused = ui.services.skip_local_server_tick();
         let empty = std::collections::BTreeMap::new();
         let visited = player.visited.unwrap_or(&empty);
-        let single_player = player.world.is_some();
         let ids = match (player.world.as_deref(), ship) {
             (Some(world), Some(h)) => {
                 let id = world.get(h).map_or(0, |o| o.simple.id);
@@ -811,7 +814,6 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             ui,
             window,
             player.frame_time,
-            single_player,
             player.hud_renders,
             ids,
             targets,
@@ -819,7 +821,12 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             || match world {
                 Some(world) => {
                     let contacts = contact_list::source::WorldContacts::read(
-                        world, objects, visited, ship, paused,
+                        world,
+                        objects,
+                        visited,
+                        ship,
+                        player.group,
+                        paused,
                     );
                     match nav {
                         Some(nav) => contacts
@@ -844,7 +851,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             let looks =
                 contact_list::source::read_looks(world, ship, &rows, visited, system, &mut names);
             let system = target_view::caption_system(world, system);
-            contact_list::set_looks(ui, window, looks, system);
+            contact_list::set_looks(ui, window, looks, system, player.name);
             contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
         }
     }
@@ -1253,6 +1260,27 @@ pub fn apply_panel_commands(
             .and_then(|s| s.target);
         for message in crate::player_tractor::request_tractor(world, ship, target) {
             common(&mut out, message);
+        }
+    }
+    // The target panel's group invite: the owner of the ship's target, when
+    // a player flies it (`NnGroupSendWireMessage`, command 0).
+    let invite = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_invite));
+    if invite && let Some(ship) = ship {
+        let target = world
+            .inspect(ship)
+            .and_then(|i| i.ship)
+            .and_then(|s| s.target)
+            .and_then(|t| world.get(t))
+            .filter(|t| t.as_equipped().is_some() && t.simple.owner_player != 0);
+        if let Some(target) = target {
+            use crate::chat::group::{command, message};
+            common(
+                &mut out,
+                message(command::INVITE, target.simple.owner_player),
+            );
         }
     }
     // The target panel's `USER_FIRE_FORWARD`: every active launcher along

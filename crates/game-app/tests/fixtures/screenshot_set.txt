@@ -32,6 +32,9 @@
 # 0.110 %) and from 1500 to 1560 (0.073 to 0.369 %) are judged since run 51071988850: the white
 # flash in its own frame, the effects drifting with the piece they began on and drawn with the
 # models' far plane.
+# The explosion's 1480 and 1490 are judged since run 51172226097 (0.055 and 0.200 %), when the
+# solars' fuses began to burn in the client's update order and the cloaks' effects to start in the
+# order the cloaks were switched.
 # The nebula's edge and its later shot are judged since run 50990913056 (0.262 % both, the sun's
 # glow at the right edge equal, D1427).
 # scene       port       cpp   label       verdict
@@ -70,8 +73,8 @@ explosion-1450 port-bp1   bp1   explosion-1450  judged
 explosion-1455 port-bp1   bp1   fight-explosion judged
 explosion-1460 port-bp1   bp1   explosion-1460  judged
 explosion-1470 port-bp1   bp1   explosion-1470  judged
-explosion-1480 port-bp1   bp1   explosion-1480  D1438
-explosion-1490 port-bp1   bp1   explosion-1490  D1438
+explosion-1480 port-bp1   bp1   explosion-1480  judged
+explosion-1490 port-bp1   bp1   explosion-1490  judged
 explosion-1500 port-bp1   bp1   explosion-1500  judged
 explosion-1515 port-bp1   bp1   fight-debris    judged
 explosion-1530 port-bp1   bp1   explosion-1530  judged
@@ -92,6 +95,8 @@ explosion-1920 port-bp1   bp1   explosion-1920  D1438
 explosion-1950 port-bp1   bp1   explosion-1950  judged
 explosion-1980 port-bp1   bp1   explosion-1980  judged
 nebula        port-neb1  neb1  space       judged
+# The same with the nebula's lightning light lit (D1724), judged since run 51189811868 (0.284 %).
+nebula-flash  port-neb1  neb1  space-flash judged
 # The Badlands' fringe, the camera partly in the field (the fog overlay, D1724): compare each
 # shot's fog amount and enclosure (layout.jsonl's spacefields) before its picture.
 nebula-edge   port-neb2  neb2  nebula-edge        judged
@@ -111,6 +116,10 @@ ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
 rock-hit      port-ast1  ast1  rock-hit           D1724
 rock-hit-later port-ast1 ast1  rock-hit-later     D1724
+# An asteroid field's rocks and billboards in a nebula's fog (fc06), reported while the C++
+# client's player alone is attacked there (PT117).
+fog-field     port-neb4  neb4  space              D1724
+fog-field-later port-neb4 neb4 space-later        D1724
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
 # the offer dialog, whose text differs (D1731).

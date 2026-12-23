@@ -31,7 +31,7 @@ pub fn reputation_colour(attitude: Option<f32>, same_group_player: bool) -> u32 
 }
 
 /// `HudReputationColor(player, other)` over the world: white without
-/// either; a player's ship (the client's ship bucket holds every ship)
+/// either; a ship whose player asks for a trade purple; a player's ship (the client's ship bucket holds every ship)
 /// with a non-zero group the player's ship shares is pink; else
 /// [`reputation_colour`] of the other's attitude towards the player.
 #[must_use]
@@ -44,6 +44,13 @@ pub fn hud_reputation_colour(
     let (Some(player), Some(other)) = (player.filter(exists), other.filter(exists)) else {
         return palette::WHITE;
     };
+    if world
+        .get(other)
+        .and_then(Object::as_ship)
+        .is_some_and(|s| s.asks_for_trade)
+    {
+        return palette::PURPLE;
+    }
     let group = |h: ObjHandle| {
         world
             .get(h)

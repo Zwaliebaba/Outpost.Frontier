@@ -16,6 +16,14 @@ pub const CONNECTION_LOST_IDS: u32 = 0x737;
 /// `MenuNavSetIntroModeRequest(3)`: back to the server list.
 pub const INTRO_MODE_SERVER_SELECT: i32 = 3;
 
+/// `MenuNavSetIntroModeRequest(2)`: the menu goes back to the character
+/// page of the server the client is on.
+pub const INTRO_MODE_CHARACTERS: i32 = 2;
+
+/// `MenuNavSetIntroModeRequest(4)`: the character played last goes straight
+/// back into the game.
+pub const INTRO_MODE_RESPAWN: i32 = 4;
+
 /// What `TickClientFrame` does outside the state machine.
 pub trait FrameHost: StateHost {
     /// `OracleFrameTick` (oracle instrumentation, P0.5): the port's oracle

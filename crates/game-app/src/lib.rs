@@ -26,10 +26,12 @@ pub mod cockpit_pass;
 pub mod debris;
 pub mod debris_arch;
 pub mod destruction;
+pub mod doors;
 pub mod effect_arch;
 pub mod effect_spawn;
 pub mod engine_instance;
 pub mod engine_sound;
+pub mod entry_wait;
 pub mod environment;
 pub mod equip_fx;
 pub mod equip_light;
@@ -98,6 +100,7 @@ pub mod table_layouts;
 #[cfg(test)]
 mod test_fonts;
 pub mod timing;
+pub mod tractor_beam;
 pub mod tradelane;
 pub mod ui_sounds;
 pub mod weapons_fx;
@@ -684,6 +687,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 
     let mut camera = cameras::StillCamera::new(mode.back_buffer());
     let mut window = Some(window);
+    cx.core.entry_wait.pump = Some(entry_wait::window_pump());
     let mut frame_state = frame::FrameState::default();
     // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
@@ -691,6 +695,8 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     let mut screen_shots = screen_shot::ScreenShots::default();
     // The phase timer (`OUTPOST_ORACLE_TIMING`, a measurement only).
     let mut timer = oracle::timing::PhaseTimer::from_env();
+    // The particles' random numbers drawn at the last `pfxrand` record.
+    let mut particle_draws = 0;
     let mark = |timer: &mut Option<oracle::timing::PhaseTimer>, phase: usize| {
         if let Some(t) = timer.as_mut() {
             t.mark(phase);
@@ -847,7 +853,14 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         wheel,
                     )
                     .serving(&mut serve);
-                    let pumped = w.pump_routed(&mut router);
+                    // What the window said during an entry's waits (D1312).
+                    for event in cx.core.entry_wait.take_events() {
+                        router.window_event(&event);
+                    }
+                    let pumped = w.pump_routed(&mut entry_wait::AfterWait {
+                        wait: &mut cx.core.entry_wait,
+                        router: &mut router,
+                    });
                     let events = match &pumped {
                         Pump::Events(events) | Pump::Quit(_, events) => events,
                     };
@@ -1127,6 +1140,18 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
             cx.interface.device().rasterize = true;
+            // `OracleParticleRand`: the particles' random generator as the
+            // next frame begins (`pfxrand`).
+            let particle_rand = cx.interface.particles.rand;
+            if particle_rand.counter != particle_draws
+                && let Some(run) = cx.core.oracle.as_mut()
+            {
+                particle_draws = particle_rand.counter;
+                run.effects.push(oracle::environment::particle_rand_line(
+                    run.script.frame() + 1,
+                    &particle_rand,
+                ));
+            }
             // `OracleOnEffectWalk`: the walk's particle effects join the
             // scene's records the next dump writes (D2036).
             let draws = cx

@@ -340,7 +340,7 @@ impl World {
         let EquipKind::Scanner(s) = &equip.kind else {
             return None;
         };
-        Some(r((1.0 - e(o.simple.scanner_interference)) * e(s.range)))
+        Some(r((1.0 - e(o.simple.scanner_interference())) * e(s.range)))
     }
 
     /// `ScanList::add_in_range` with `CEScanner::add_obj` as the filter
@@ -360,7 +360,7 @@ impl World {
         };
         let pos = o.engine.position;
         let owner_id = o.simple.id;
-        let owner_interference = o.simple.scanner_interference;
+        let owner_interference = o.simple.scanner_interference();
         let Some(arch_range) = o
             .equipped
             .as_deref()
@@ -382,7 +382,7 @@ impl World {
             if co.simple.id == owner_id || !co.is_targetable() || co.dead {
                 return false;
             }
-            let target_interference = co.simple.scanner_interference;
+            let target_interference = co.simple.scanner_interference();
             if !(e(owner_interference) < e(target_interference)) {
                 return true;
             }
@@ -840,7 +840,11 @@ impl World {
             return code;
         };
         if code != TractorFailure::Ok {
-            equip.notify(EquipEvent::TractorRefused(code));
+            let arms = match &equip.kind {
+                EquipKind::Tractor(t) => t.active_arms(),
+                _ => 0,
+            };
+            equip.notify(EquipEvent::TractorRefused { code, arms });
             return code;
         }
         if let EquipKind::Tractor(t) = &mut equip.kind {
@@ -923,6 +927,7 @@ impl World {
                     let crate::equip::Equip { kind, events, .. } = equip;
                     if let EquipKind::Tractor(t) = kind {
                         let reach = t.reach_speed;
+                        let arms = t.active_arms();
                         let a = &mut t.arms[i];
                         if code == TractorFailure::Ok {
                             let target = a.target;
@@ -933,7 +938,7 @@ impl World {
                             }
                         } else {
                             a.error = code;
-                            events.push(EquipEvent::TractorArmLost(code));
+                            events.push(EquipEvent::TractorArmLost { code, arms });
                             a.turn_off();
                         }
                     }

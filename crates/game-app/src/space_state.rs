@@ -17,7 +17,7 @@ use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
-use crate::login::wait_for_server_response_refreshing;
+use crate::login::wait_in_entry;
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
@@ -45,7 +45,9 @@ pub enum SpaceEntry {
 /// `refresh` is `RefreshLoadingProgress` at the time it is given: called
 /// where `InitSpaceState` and `LoadSpaceSceneSlice` call it, and after
 /// each of the waits' server ticks (the server's `Update` refreshes the
-/// loading screen itself, D1305).
+/// loading screen itself, D1305). On a remote server `look` is asked in
+/// the waits whether to go on ([`crate::login::wait_in_entry`]).
+#[allow(clippy::too_many_arguments)]
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
@@ -53,6 +55,7 @@ pub fn enter_space<T, S>(
     fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
     refresh: &mut dyn FnMut(f64),
+    look: &mut dyn FnMut(f64) -> bool,
 ) -> SpaceEntry
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -66,12 +69,13 @@ where
     )));
     link.receiver.player.create_ship_answered = false;
     link.receiver.player.create_ship_result = 0;
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session.as_deref_mut(),
         |r| r.player.create_ship_answered,
         now,
         refresh,
+        look,
     );
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
@@ -126,12 +130,13 @@ where
     });
     refresh(now());
 
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session,
         |r| r.player.launch_acknowledged,
         now,
         refresh,
+        look,
     );
     // The launch's beam (`SendServerLaunch`, delivered in the wait) is the
     // caller's to apply ([`apply_launch_placement`]): the C++ installs and
@@ -778,12 +783,16 @@ pub fn sweep_dynamic_rocks(
 /// `particle_effect` as a one-shot on its instance with an identity frame
 /// (`CliCreateEffectOneShot`), in the order the update placed them. The
 /// effects draw nothing from the shared `rand`, so making them after the
-/// update keeps its draws. A rock that is gone has its list cleared.
+/// update keeps its draws. The effect follows its rock
+/// ([`crate::space_effects::rock_watch`]); the dropped one stays in the
+/// world where the rock was before it was placed again, and runs out there
+/// (PT102). A rock that is gone has its companion released and its list
+/// cleared, each effect left where the rock was.
 fn rock_effects<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
     world: &World,
-    fields: &crate::environment::entry::EntryFields,
+    fields: &mut crate::environment::entry::EntryFields,
     weapons: &mut WeaponsFrame<'_>,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -796,17 +805,37 @@ fn rock_effects<T>(
         lod: None,
         fields: None,
     };
+    let released: Vec<_> = fields
+        .fields
+        .iter_mut()
+        .flat_map(|f| &mut f.dynamic)
+        .flat_map(|m| std::mem::take(&mut m.released))
+        .collect();
+    for rock in released {
+        let Some((mut list, mut companion)) = app.rock_effects.remove(&rock.handle) else {
+            continue;
+        };
+        rock.leave(
+            list.nodes.iter().filter_map(|n| n.particle),
+            &mut app.effects,
+        );
+        companion.clear(&mut app.effects, weapons.fx);
+        list.clear(None, &mut app.effects, &host, weapons.fx);
+    }
     for manager in fields.fields.iter().flat_map(|f| &f.dynamic) {
         let effect = manager
             .archetype
             .and_then(|a| data.cli.dynamic_asteroid_effect(a))
             .and_then(|e| data.effects.find(e));
-        for &rock in &manager.placed {
+        for was in &manager.placed {
+            let rock = was.handle;
+            if let Some((_, companion)) = app.rock_effects.get(&rock) {
+                was.leave(companion.particle, &mut app.effects);
+            }
             let (list, companion) = app
                 .rock_effects
                 .entry(rock)
                 .or_insert_with(|| (EffectList::default(), Default::default()));
-            list.detach_unwatched(&mut app.effects);
             list.remove(companion, &mut app.effects, &host, weapons.fx);
             let Some(arch) = effect else {
                 continue;
@@ -820,7 +849,7 @@ fn rock_effects<T>(
                 &data.effects,
                 arch,
                 Placement::Attached {
-                    owner: None,
+                    owner: crate::space_effects::rock_watch(engine_index),
                     engine_index,
                     local: neuron_core::math::Transform::IDENTITY,
                 },
@@ -832,10 +861,6 @@ fn rock_effects<T>(
             ) {
                 *companion = made;
             }
-            // Unwatched, it never follows the instance: off it at once, so
-            // no kill (a re-placement, the walk's end, the system's leave)
-            // freezes it without an object.
-            list.detach_unwatched(&mut app.effects);
         }
     }
     let gone: Vec<_> = app
@@ -845,8 +870,15 @@ fn rock_effects<T>(
         .filter(|&h| world.get(h).is_none())
         .collect();
     for h in gone {
-        if let Some((mut list, _)) = app.rock_effects.remove(&h) {
-            list.detach_unwatched(&mut app.effects);
+        if let Some((mut list, mut companion)) = app.rock_effects.remove(&h) {
+            for id in list.nodes.iter().filter_map(|n| n.particle) {
+                if let Some(p) = app.effects.particles.get_mut(id)
+                    && p.base.instance != -1
+                {
+                    p.base.detach_at_last_world();
+                }
+            }
+            companion.clear(&mut app.effects, weapons.fx);
             list.clear(None, &mut app.effects, &host, weapons.fx);
         }
     }
@@ -911,7 +943,10 @@ fn star_sys_nebulae(
         for n in nebulae.iter_mut() {
             n.update_fog(pos, cut, dt);
             n.update_clouds(&transform, pos, rand);
-            n.tick_ambient_light(pos, rand);
+            if let Some(color) = n.tick_ambient_light(pos, rand) {
+                let byte = color.into_iter().max().unwrap_or(0);
+                app.nebula_flash = Some(app.nebula_flash.map_or(byte, |b| b.max(byte)));
+            }
             n.light_scene(&mut app.effects.game_lights);
             // `NebulaDrawBolts`' sort: back to front while `+0x54` is
             // above 1.15, then `+0x54` cleared (the reference sorts in
@@ -1047,6 +1082,49 @@ pub fn draw_clouds(
     }
     let fog = nebula_fog(n);
     app.effects.cloud_fans = (fans, Some(fog));
+}
+
+/// The tractor beams' lines for the frame's draw
+/// ([`crate::tractor_beam::beam`]), with their draws from the shared
+/// `rand`, which the reference makes in the effects' walk after the rest of
+/// the scene. A beam whose reach (its tractor's `max_length`) is out of the
+/// camera's view is not drawn; its type exists off screen, so it goes on.
+pub fn draw_tractor_beams(app: &mut SpaceApp, world: &World, rand: &mut neuron_core::rng::CrtRand) {
+    app.effects.tractor_beams.clear();
+    let data = app.weapon_data.clone();
+    let Some(camera) = app.cameras.active_camera_mut() else {
+        return;
+    };
+    let camera = &mut camera.camera;
+    let view = camera.view_transform();
+    let eye = camera.world_pos.to_words();
+    for (h, id) in app.equip_fx.beams() {
+        let Some(tractor) = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| eq.equipment.by_id(id))
+        else {
+            continue;
+        };
+        let game_sim::equip::EquipKind::Tractor(state) = &tractor.kind else {
+            continue;
+        };
+        let Some(source) = world.tractor_source_pos(h, id) else {
+            continue;
+        };
+        let centre = neuron_core::math::transform_xform(&view, source).to_words();
+        if camera.classify_sphere(centre, state.max_length) < 3 {
+            continue;
+        }
+        let color = match data.cli.equipment(tractor.arch_id) {
+            Some(crate::cli_arch::EqCompanion::Tractor { color, .. }) => *color,
+            _ => continue,
+        };
+        let color = crate::tractor_beam::beam_color(color);
+        app.effects
+            .tractor_beams
+            .extend(crate::tractor_beam::beam(world, h, id, color, eye, rand));
+    }
 }
 
 /// Each `puff_shape` of the clouds as the shared shape database finds it
@@ -2266,6 +2344,8 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The jump gates' glow rings (D1425).
+    pub gate_rings: crate::doors::GateRings,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
@@ -2300,6 +2380,9 @@ pub struct SpaceApp {
     /// options on and nebulae listed): the camera position, its cut and
     /// `dt`, for the oracle's `nebulaupdate` record.
     pub nebula_update_note: Option<([f32; 3], bool, f32)>,
+    /// The brightest byte of the lightning light's colour in a frame that
+    /// lit it, for the oracle's `waitflash` command.
+    pub nebula_flash: Option<u8>,
     /// The dynamic asteroid managers' `dynast` notes of the frame's update.
     pub dynast_notes: Vec<crate::environment::dynamic_asteroids::DynastNote>,
     /// Each dynamic asteroid's effect list and the companion its last
@@ -2476,6 +2559,7 @@ impl SpaceApp {
             audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            gate_rings: crate::doors::GateRings::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
@@ -2490,6 +2574,7 @@ impl SpaceApp {
             dust_background: true,
             dust_note: None,
             nebula_update_note: None,
+            nebula_flash: None,
             dynast_notes: Vec::new(),
             rock_effects: std::collections::BTreeMap::new(),
             music_scan_note: None,
@@ -3048,13 +3133,18 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (mut reports, mut paused) = crate::space_frame::begin_simulation(
+        let (requests, mut paused) = crate::space_frame::begin_simulation(
             world,
             &link.receiver.objects,
             app.system,
             local,
             dt,
         );
+        let mut reports = requests.messages;
+        link.receiver
+            .player
+            .nn_voice_requests
+            .extend(requests.voices);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -3836,23 +3926,21 @@ pub fn delivered<T>(
     }
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+    hear_doors(app, link, world, weapons);
 }
 
-/// What the local server's pump did to the objects the client shares with
-/// it, heard before the server's frame: a shield the pump's damage took
-/// down plays its collapse sound, whose random pitch the reference draws
-/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
-/// ahead of the server's shots (dr1 f307). Nothing without an active
-/// camera, as [`delivered`].
-pub fn server_pumped<T>(
+/// The doors that moved since the last call, heard by the client's ships
+/// and solars ([`crate::doors::hear`], PT108): after the delivery, after the
+/// local server's pump and its frame, and after the client's own updates.
+/// Nothing without an active camera, as [`delivered`].
+pub fn hear_doors<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
-    world: &World,
+    world: &mut World,
     weapons: WeaponsFrame<'_>,
-) where
-    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
-{
-    if app.cameras.active().is_none() {
+) {
+    let notices = world.take_door_notices();
+    if notices.is_empty() || app.cameras.active().is_none() {
         return;
     }
     let data = app.weapon_data.clone();
@@ -3869,7 +3957,47 @@ pub fn server_pumped<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
-    app.equip_fx.hear_shields(None, &mut cx);
+    crate::doors::hear(
+        &notices,
+        &mut app.gate_rings,
+        &link.receiver.jumps.descs,
+        &mut cx,
+    );
+}
+
+/// What the local server's pump did to the objects the client shares with
+/// it, heard before the server's frame: a shield the pump's damage took
+/// down plays its collapse sound, whose random pitch the reference draws
+/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
+/// ahead of the server's shots (dr1 f307). Nothing without an active
+/// camera, as [`delivered`].
+pub fn server_pumped<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active().is_none() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut cx = crate::equip_fx::EquipFxCx {
+        world: &*world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        options: weapons.options,
+        fx: &mut *weapons.fx,
+        dt: 0.0,
+        player_id: link.receiver.player.character_id,
+        voices: &mut link.receiver.player.nn_voice_requests,
+        audio: app.audio_option,
+    };
+    app.equip_fx.hear_damage(None, &mut cx);
+    hear_doors(app, link, world, weapons);
 }
 
 /// The objects the server's reap handed over (O64) since the last frame:
@@ -3929,7 +4057,7 @@ fn delivered_destruction<T>(
         run_destruction(app, link, world, weapons, |d, cx| {
             for (key, list) in &damages {
                 d.receive_damage(*key, list, cx, &mut |h, cx| {
-                    equip_fx.hear_shields(
+                    equip_fx.hear_damage(
                         Some(h),
                         &mut crate::equip_fx::EquipFxCx {
                             world: &*cx.world,
@@ -4528,7 +4656,6 @@ fn rock_hit<T>(
             lod: None,
             fields: None,
         };
-        list.detach_unwatched(&mut app.effects);
         list.remove(companion, &mut app.effects, &host, weapons.fx);
     }
     let arch = manager
@@ -4648,7 +4775,7 @@ pub fn sweep_weapons<T, S>(
     S: Session + ?Sized,
 {
     let data = app.weapon_data.clone();
-    app.weapons.sweep(
+    let spent = app.weapons.sweep(
         session.world_ref(),
         &mut link.receiver.objects,
         &mut app.effects,
@@ -4658,6 +4785,12 @@ pub fn sweep_weapons<T, S>(
         weapons.fx,
         dt,
     );
+    // `Slot1b0`'s `Slot15c(true)` on a bullet that hit: its client object is
+    // gone, so no update would end it, and the world's next reap takes it
+    // (PT104).
+    for bullet in spent {
+        session.world().retire_client_object(bullet);
+    }
     {
         // The other items' equip-FX wrappers follow the equipment and
         // update (`FClientEquippedObj::update`'s list walk).
@@ -4676,7 +4809,19 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        // `FClientSolarGameobj::update`: a gate's rings after its items.
+        app.gate_rings.update(&mut cx);
     }
+    // The doors the client's own update of its objects moved.
+    hear_doors(
+        app,
+        link,
+        session.world(),
+        WeaponsFrame {
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        },
+    );
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;
@@ -4716,9 +4861,7 @@ pub fn follow_sounds(
     use neuron_core::scene::InstanceId;
     frames.update(sounds, &|instance, owner| {
         if let Some(watch) = owner
-            && !objects
-                .iter()
-                .any(|(k, o)| k.watch() == watch && view.pose(o).is_some())
+            && !crate::space_effects::watch_lives(watch, objects, view)
         {
             return None;
         }
@@ -4945,6 +5088,7 @@ mod tests {
             any_visible: true,
             note: None,
             placed: Vec::new(),
+            released: Vec::new(),
         };
         let mut fields = crate::environment::entry::EntryFields {
             fields: vec![crate::environment::billboards::ClientAsteroidField {
