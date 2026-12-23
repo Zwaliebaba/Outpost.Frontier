@@ -1,0 +1,116 @@
+# Scratch, never merged: design/play-together.md's lines run on Windows.
+name: Play together check
+on:
+  push:
+    branches: [claude/p6-stream-d-play-check]
+permissions:
+  contents: read
+jobs:
+  guide:
+    name: The guide's lines on Windows
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Prepare the runner
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+      - name: It stops on another branch and with changes
+        shell: powershell
+        run: |
+          git switch -c elsewhere
+          powershell -ExecutionPolicy Bypass -File design\scripts\play-together.ps1
+          if ($LASTEXITCODE -ne 1) { throw "on another branch: exit $LASTEXITCODE" }
+          git switch -C main
+          Add-Content README.md 'a change'
+          powershell -ExecutionPolicy Bypass -File design\scripts\play-together.ps1
+          if ($LASTEXITCODE -ne 1) { throw "with a change: exit $LASTEXITCODE" }
+          git checkout -- README.md
+          if (Test-Path target) { throw 'it built something' }
+          powershell -ExecutionPolicy Bypass -File design\scripts\play-together.ps1 -Report
+          if ($LASTEXITCODE -ne 1) { throw "nothing to report: exit $LASTEXITCODE" }
+          exit 0
+      - name: The folder for another PC
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File design\scripts\play-together.ps1 -Copy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem target\play-together\OutpostFrontier | Format-Table Name, Length
+          "size: $((Get-ChildItem -Recurse target\play-together\OutpostFrontier | Measure-Object Length -Sum).Sum / 1MB) MB"
+          New-Item -ItemType Directory C:\Elsewhere | Out-Null
+          Move-Item target\play-together\OutpostFrontier 'C:\Elsewhere\The game'
+          git status --short
+          cargo test --locked --release -p outpost-frontier --test g67_check --no-run
+          exit $LASTEXITCODE
+      - name: The server's first start, the copied game joins, quit
+        shell: pwsh
+        env:
+          G67_GAME: C:\Elsewhere\The game
+          G67_OUT: ${{ runner.temp }}\g67
+        run: |
+          function Start-Guide {
+            $i = [Diagnostics.ProcessStartInfo]::new('powershell', '-ExecutionPolicy Bypass -File design\scripts\play-together.ps1')
+            $i.WorkingDirectory = "$PWD"; $i.UseShellExecute = $false
+            $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true
+            [Diagnostics.Process]::Start($i)
+          }
+          function Wait-Line($p, $pattern) {
+            while ($null -ne ($line = $p.StandardOutput.ReadLine())) { Write-Host "| $line"; if ($line -match $pattern) { return $line } }
+            throw "it ended before: $pattern"
+          }
+          $user = "$([Environment]::GetFolderPath('MyDocuments'))\My Games\OutpostFrontier"
+          $p = Start-Guide
+          Wait-Line $p 'first start'
+          $p.StandardInput.WriteLine('An "evening" with \ friends'); Start-Sleep 1
+          $p.StandardInput.WriteLine('abc1')
+          $line = Wait-Line $p 'another PC in this house'
+          $env:G67_SERVER = ($line -split '\s+')[-1]
+          Wait-Line $p 'ready for log in'
+          Get-Content "$user\OutpostServer.toml"
+          Get-NetFirewallProfile | Format-Table Name, Enabled, NotifyOnListen
+          Get-NetFirewallApplicationFilter -Program "$PWD\target\x86_64-pc-windows-msvc\release\OutpostServer.exe" -ErrorAction SilentlyContinue | Get-NetFirewallRule | Format-Table DisplayName, Action, Profile, Direction
+          $modules = Start-Job {
+            $until = (Get-Date).AddMinutes(5)
+            while ((Get-Date) -lt $until) {
+              $g = Get-Process OutpostFrontier -ErrorAction SilentlyContinue
+              if ($g) { Start-Sleep 5; $g.Refresh(); $g.Modules | Where-Object { $_.FileName -notmatch 'Windows\\(System32|SYSTEM32|WinSxS)' -or $_.ModuleName -match 'vcruntime' } | ForEach-Object FileName; break }
+              Start-Sleep 1
+            }
+          }
+          cargo test --locked --release -p outpost-frontier --test g67_check -- --nocapture
+          $code = $LASTEXITCODE
+          Receive-Job $modules -Wait
+          $p.StandardInput.WriteLine('players'); $p.StandardInput.WriteLine('accounts'); $p.StandardInput.WriteLine('quit')
+          Wait-Line $p 'everybody is saved'
+          $p.WaitForExit(); "guide exit $($p.ExitCode)"
+          Get-ChildItem -Recurse "$user\Accts" | Format-Table Name, Length
+          # The second start asks nothing.
+          $p = Start-Guide
+          Wait-Line $p 'ready for log in'
+          $p.StandardInput.WriteLine('quit')
+          Wait-Line $p 'everybody is saved'
+          $p.WaitForExit()
+          git status --short
+          exit $code
+      - name: The report
+        if: always()
+        shell: powershell
+        run: |
+          $user = "$([Environment]::GetFolderPath('MyDocuments'))\My Games\OutpostFrontier"
+          Copy-Item "$env:RUNNER_TEMP\g67\Ann\user\FLSpew.txt" "$user\FLSpew.txt" -ErrorAction SilentlyContinue
+          powershell -ExecutionPolicy Bypass -File design\scripts\play-together.ps1 -Report
+          $code = $LASTEXITCODE
+          Expand-Archive "$([Environment]::GetFolderPath('Desktop'))\play-together.zip" "$env:RUNNER_TEMP\report"
+          foreach ($f in Get-ChildItem "$env:RUNNER_TEMP\report") { "=== $($f.Name) $($f.Length)"; Get-Content $f.FullName -TotalCount 25; '...'; Get-Content $f.FullName -Tail 15 }
+          'left over:'
+          Select-String -Path "$env:RUNNER_TEMP\report\*" -Pattern '\d+\.\d+\.\d+\.\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{8}|([0-9A-F]{2}:){8}|runneradmin|abc1' | Select-Object -First 10
+          'the folder''s own report:'
+          Remove-Item "$([Environment]::GetFolderPath('Desktop'))\play-together.zip"
+          cmd /c '"C:\Elsewhere\The game\Report a problem.cmd" < nul'
+          Get-Item "$([Environment]::GetFolderPath('Desktop'))\play-together.zip"
+          exit $code
