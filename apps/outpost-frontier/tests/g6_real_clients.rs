@@ -215,6 +215,7 @@ quit
 /// because their frames do not keep to one clock.
 fn sessions() -> [String; 2] {
     let shots = "command USER_FIRE_FORWARD\nwait 10\n".repeat(12);
+    let aimed = "fire 110\nwait 10\n".repeat(12);
     let (hello, secret) = (typed("hello"), typed("secret"));
     let ann = format!(
         "players launch 400
@@ -231,8 +232,10 @@ meet flown 600
 players flown 60
 wait 70
 dump contacts
+contactview contacts
 clickat ShipsFilterButton
 wait 40
+contactview ships
 dump ships
 clickat ContactListIcon0
 wait 40
@@ -245,8 +248,11 @@ command USER_MANEUVER_GOTO
 wait 910
 dump beside
 meet fight 1200
-players fight 300
-{shots}wait 190
+players fight 600
+contactview fight
+{shots}wait 150
+log aimed
+{aimed}wait 210
 dump fought
 meet chat 600
 command USER_CHAT
@@ -266,12 +272,20 @@ players dock 2700
 {DOCK}waitscreen client 3 2700
 wait 60
 dump docked
-wait 200
 meet docked 3600
-{LAUNCH}players again 400
+wait 400
+dump room
+clickat ButtonControl1
+wait 200
+dump city
+clickat RoomControl2
+wait 200
+dump launch
+waitscreen client 2 1500
+players again 400
 wait 410
 dump again
-meet again 2400
+meet again 3600
 {LEAVE}"
     );
     let bob = format!(
@@ -303,8 +317,8 @@ players flown 60
 wait 70
 players goto 900
 meet fight 2400
-players fight 300
-wait 310
+players fight 600
+wait 610
 dump fought
 meet chat 900
 wait 200
@@ -315,8 +329,8 @@ meet docked 3600
 contactview docked
 dump docked
 wait 60
-players again 1200
-meet again 2400
+players again 2400
+meet again 3600
 dump again
 wait 400
 contactview alone
@@ -443,12 +457,14 @@ fn report(client: &Client) {
         let rec = field(&line, "rec");
         let failed =
             field(&line, "ok") == Some("false") || field(&line, "result") == Some("timeout");
-        if matches!(rec, Some("screen" | "meet")) || failed {
+        let text = field(&line, "text").unwrap_or_default();
+        let clicked = text.starts_with("click") || text == "log aimed";
+        if matches!(rec, Some("screen" | "meet")) || failed || clicked {
             println!("  {line}");
         }
     }
     for line in client.records("layout.jsonl") {
-        if field(&line, "rec") == Some("contactview") {
+        if matches!(field(&line, "rec"), Some("contactview" | "contactentry")) {
             println!("  {line}");
         }
     }
@@ -457,6 +473,19 @@ fn report(client: &Client) {
         if field(&line, "m").is_some_and(|m| m.starts_with("IChatClient")) {
             println!("  {line}");
         }
+    }
+    let mut calls = std::collections::BTreeMap::new();
+    for line in client.records("iclient.jsonl") {
+        let at = field(&line, "frame").and_then(|f| f.parse::<u32>().ok());
+        let m = field(&line, "m").unwrap_or_default().to_owned();
+        let (count, first, last) = calls.entry(m).or_insert((0, at, at));
+        *count += 1;
+        *first = (*first).min(at);
+        *last = at;
+    }
+    println!("  calls (count, first and last frame): {calls:?}");
+    for line in client.records("effects.jsonl").iter().take(20) {
+        println!("  {}", line.chars().take(300).collect::<String>());
     }
     let shown = [
         "rest",
@@ -468,6 +497,9 @@ fn report(client: &Client) {
         "secret",
         "chat",
         "docked",
+        "room",
+        "city",
+        "launch",
         "alone",
         "pause",
         "disconnect",
@@ -482,6 +514,13 @@ fn report(client: &Client) {
             }
         }
         let text = field(&line, "text").filter(|t| !t.is_empty() && *t != "null");
+        // The base's rooms are buttons without a text.
+        let room = matches!(
+            texts.as_deref(),
+            Some("docked" | "room" | "city" | "launch")
+        );
+        let button = field(&line, "class").filter(|c| room && c.contains("Button"));
+        let text = text.or(button);
         if texts.is_some()
             && field(&line, "vis") == Some("true")
             && let Some(text) = text
