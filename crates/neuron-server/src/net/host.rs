@@ -194,7 +194,7 @@ impl Connection {
 /// 1 to [`MAX_CLIENTS`] when its handshake passed, free again once the
 /// server thread has polled its [`TransportEvent::Disconnected`].
 /// Messages sent to a client wait in a batch until it is full, until
-/// [`Transport::flush`], or until the next [`Transport::poll`].
+/// [`Transport::flush`], or until a [`Transport::poll`] finds no event left.
 pub struct QuicServer<Out, In> {
     local_address: SocketAddr,
     fingerprint: CertificateFingerprint,
@@ -449,29 +449,31 @@ where
         Ok(())
     }
 
-    /// `CDPServer::DispatchMsgs`: flushes the batches, then the next event;
-    /// each call also lets every connection's governor take its sample
+    /// `CDPServer::DispatchMsgs`: the next event. Once none is left, the
+    /// batches are flushed, so that the answers to one frame's messages
+    /// share them, and every connection's governor takes its sample
     /// (`UpdateQueueHistory`).
     fn poll(&mut self) -> Option<TransportEvent<In>> {
+        loop {
+            if let Some(event) = self.take_event() {
+                return Some(event);
+            }
+            if self.io_gone {
+                break;
+            }
+            match self.events.try_recv() {
+                Ok(event) => self.receive(event),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.io_ended(),
+            }
+        }
         self.flush();
         let now = Instant::now();
         for connection in self.connections.values_mut() {
             let queued = connection.queued_bytes();
             connection.governor.update(now, queued);
         }
-        loop {
-            if let Some(event) = self.take_event() {
-                return Some(event);
-            }
-            if self.io_gone {
-                return None;
-            }
-            match self.events.try_recv() {
-                Ok(event) => self.receive(event),
-                Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => self.io_ended(),
-            }
-        }
+        None
     }
 
     /// `CDPClientProxy::Disconnect` and `ForceClientLogout`.
