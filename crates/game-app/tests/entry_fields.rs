@@ -209,10 +209,11 @@ fn he01s_rocks_and_clouds_draw_as_the_oracle_draws() {
     assert_eq!(port, cpp, "the rocks' and clouds' draws at system entry");
 }
 
-/// PT212: he01's sun (at the origin) from around Pittsburgh's debris field,
-/// an ellipsoid about (47675, 0, -63380). `StarZoneOcclusionFactor` hides
-/// it wherever the field's surface lies between, from beyond the field and
-/// from within it, and not above the sun, where no field is.
+/// PT216: he01's sun (at the origin) from around Pittsburgh's debris field,
+/// an ellipsoid about (47675, 0, -63380). `StarZoneOcclusionFactor` asks
+/// `ZONE::Intersect` of the field's zone alone: the sun is hidden from
+/// beyond the field, from within it, and from the planet, whose zone the
+/// field excludes; not above the sun, where no field is.
 #[test]
 fn an_asteroid_field_hides_the_sun() {
     let root = outdir();
@@ -245,6 +246,14 @@ fn an_asteroid_field_hides_the_sun() {
         "beyond the field"
     );
     assert!(hidden(&fields, 47675.0, 0.0, -63380.0), "within the field");
+    let planet = create_id(b"Zone_he01_005_Planet_he01_02");
+    let planet = world.data().universe.zones[&planet].pos;
+    let excluded = (planet.x, planet.y, planet.z);
+    assert_eq!(excluded, (54080.0, 0.0, -74878.0), "the excluded zone");
+    assert!(
+        hidden(&fields, planet.x, planet.y, planet.z),
+        "at the planet, which the field excludes"
+    );
     assert!(!hidden(&fields, 0.0, 20000.0, 0.0), "above the sun");
     fields.fields.clear();
     assert!(!hidden(&fields, 95350.0, 0.0, -126_760.0), "without fields");
