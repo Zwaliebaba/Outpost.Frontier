@@ -28,64 +28,64 @@ wait 450
 
 # The row under the cursor is what a press takes: the table swept from top to bottom.
 cursor 512 214
-wait 2
+wait 10
 click ServerTable
 cursor 512 229
-wait 2
+wait 10
 click ServerTable
 cursor 512 244
-wait 2
+wait 10
 click ServerTable
 cursor 512 259
-wait 2
+wait 10
 click ServerTable
 cursor 512 274
-wait 2
+wait 10
 click ServerTable
 cursor 512 289
-wait 2
+wait 10
 click ServerTable
 cursor 512 304
-wait 2
+wait 10
 click ServerTable
 cursor 512 319
-wait 2
+wait 10
 click ServerTable
 cursor 512 334
-wait 2
+wait 10
 click ServerTable
 cursor 512 349
-wait 2
+wait 10
 click ServerTable
 cursor 512 364
-wait 2
+wait 10
 click ServerTable
 cursor 512 379
-wait 2
+wait 10
 click ServerTable
 cursor 512 394
-wait 2
+wait 10
 click ServerTable
 cursor 512 409
-wait 2
+wait 10
 click ServerTable
 cursor 512 424
-wait 2
+wait 10
 click ServerTable
 cursor 512 439
-wait 2
+wait 10
 click ServerTable
 cursor 512 454
-wait 2
+wait 10
 click ServerTable
 cursor 512 469
-wait 2
+wait 10
 click ServerTable
 cursor 512 484
-wait 2
+wait 10
 click ServerTable
 cursor 512 499
-wait 2
+wait 10
 click ServerTable
 wait 30
 dump server-picked
@@ -112,85 +112,85 @@ waitscreen menu 9 3600
 wait 300
 dump characters-made
 cursor 642 200
-wait 2
+wait 10
 click CharacterTable
 cursor 642 214
-wait 2
+wait 10
 click CharacterTable
 cursor 642 228
-wait 2
+wait 10
 click CharacterTable
 cursor 642 242
-wait 2
+wait 10
 click CharacterTable
 cursor 642 256
-wait 2
+wait 10
 click CharacterTable
 cursor 642 270
-wait 2
+wait 10
 click CharacterTable
 cursor 642 284
-wait 2
+wait 10
 click CharacterTable
 cursor 642 298
-wait 2
+wait 10
 click CharacterTable
 cursor 642 312
-wait 2
+wait 10
 click CharacterTable
 cursor 642 326
-wait 2
+wait 10
 click CharacterTable
 cursor 642 340
-wait 2
+wait 10
 click CharacterTable
 cursor 642 354
-wait 2
+wait 10
 click CharacterTable
 cursor 642 368
-wait 2
+wait 10
 click CharacterTable
 cursor 642 382
-wait 2
+wait 10
 click CharacterTable
 cursor 642 396
-wait 2
+wait 10
 click CharacterTable
 cursor 642 410
-wait 2
+wait 10
 click CharacterTable
 cursor 642 424
-wait 2
+wait 10
 click CharacterTable
 cursor 642 438
-wait 2
+wait 10
 click CharacterTable
 cursor 642 452
-wait 2
+wait 10
 click CharacterTable
 cursor 642 466
-wait 2
+wait 10
 click CharacterTable
 cursor 642 480
-wait 2
+wait 10
 click CharacterTable
 cursor 642 494
-wait 2
+wait 10
 click CharacterTable
 cursor 642 508
-wait 2
+wait 10
 click CharacterTable
 cursor 642 522
-wait 2
+wait 10
 click CharacterTable
 cursor 642 536
-wait 2
+wait 10
 click CharacterTable
 cursor 642 550
-wait 2
+wait 10
 click CharacterTable
 cursor 642 564
-wait 2
+wait 10
 click CharacterTable
 wait 30
 dump character-picked
@@ -201,4 +201,11 @@ wait 300
 dump base
 wait 900
 dump base-later
+# The launch, as mission_offer.txt does it.
+clickat RoomControl2
+wait 300
+dump launch
+waitscreen client 2 1800
+wait 300
+dump space
 quit

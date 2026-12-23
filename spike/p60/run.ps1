@@ -24,6 +24,9 @@ public static class Win {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int n);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+  // A relative move of the real mouse, which DirectInput reports to the client.
+  public static void Nudge(int dx) { mouse_event(1, dx, 0, 0, UIntPtr.Zero); }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint ms, out IntPtr r);
   public static List<IntPtr> Of(uint pid) {
     var r = new List<IntPtr>();
@@ -165,7 +168,14 @@ $client = Start-Process "$run\OutpostFrontier.exe" -ArgumentList "+S${address}:$
 $fronted = $false
 $code = 'timeout'
 for ($t = 1; $t -le 600; $t++) {
-  if ($client.WaitForExit(1000)) { $code = $client.ExitCode; break }
+  # The script's `cursor` line puts the pointer somewhere, but the client's windows learn it
+  # from a mouse move only (win3d.cpp, event 5, sets the ray a table finds its row with): the
+  # real mouse goes two steps to and fro all the time.
+  for ($i = 0; $i -lt 10 -and -not $client.HasExited; $i++) {
+    if ($fronted) { [Win]::Nudge($(if ($i % 2) { -2 } else { 2 })) }
+    Start-Sleep -Milliseconds 100
+  }
+  if ($client.HasExited) { $code = $client.ExitCode; break }
   Answer $client 'client' 6, 1
   if ($server.HasExited) { Write-Host "the server ended after $t s of the client, exit code $($server.ExitCode)"; break }
   if (-not $fronted) {
@@ -197,7 +207,7 @@ if (Test-Path $tree) {
   $wanted = $false
   foreach ($line in Get-Content $tree) {
     if ($line -match '"rec":\s*"dump"') {
-      $wanted = $line -match '"label":\s*"(notice|lan-or-internet|servers-later|server-picked|characters|create|characters-made|character-picked|base|base-later)"'
+      $wanted = $line -match '"label":\s*"(notice|lan-or-internet|servers-later|launch|space|server-picked|characters|create|characters-made|character-picked|base|base-later)"'
       if ($wanted) { Write-Host "--- screen $($Matches[1])" }
     } elseif ($wanted -and $line -match '"name":\s*"(Connect|NewCharacter|LoadCharacter)".*?"flags":\s*(\d+)') { Write-Host "    button $($Matches[1]), flags $($Matches[2])"
     } elseif ($wanted -and $line -match '"text":\s*"([^"]+)"') { Write-Host "    $($Matches[1])" }
@@ -205,4 +215,5 @@ if (Test-Path $tree) {
 }
 Write-Host "STAGE 2: logged in on the server: $joined"
 Write-Host "STAGE 3: in a base's room: $base"
+Write-Host "beyond: in space: $([bool]($screens -match '"kind":\s*"client",\s*"id":\s*2\b'))"
 Finish $server $client ([int](-not ($joined -and $base)))
