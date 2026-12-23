@@ -24,6 +24,7 @@ use neuron_core::math::Vector;
 
 use super::aim::CameraRayHit;
 use super::targeting::{Projection, project_contact_writes};
+use crate::hud::known::is_watched_type;
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// The radius a waypoint without an object is projected with.
@@ -318,8 +319,8 @@ impl ContactScene {
                     position,
                     type_bits,
                     player_ship,
-                    // The client keeps no watch list yet.
-                    watch_listed: false,
+                    watch_listed: type_bits.is_some_and(is_watched_type)
+                        && objects.watch_listed.contains(&id),
                     projection,
                     parent,
                     hostile,
