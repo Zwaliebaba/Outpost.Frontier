@@ -49,6 +49,7 @@ pub mod hud_events;
 pub mod input_router;
 pub mod intro;
 pub mod jump;
+pub mod jump_effects;
 pub mod keymap;
 pub mod lane_effects;
 pub mod loading_screen;

@@ -35,6 +35,8 @@ on:
   push:
     paths:
       - ".github/workflows/client-oracle.yml"
+      - ".github/actions/download-runs/**"
+      - ".github/scripts/artifact_files.py"
       # All of the reference: the C++ runs are cached on CppSource's hash, so a change
       # anywhere in it is re-run and judged (owner, 2026-12-01).
       - "CppSource/**"
@@ -1086,6 +1088,11 @@ jobs:
           Write-Host "registry key exported: $(Test-Path "$stage\registry.reg")"
           # reg's exit code for a missing key is not the step's.
           $global:LASTEXITCODE = 0
+      - name: List the stage's files
+        # The downloads check their files against this list (.github/actions/download-runs).
+        if: ${{ always() }}
+        shell: pwsh
+        run: python .github/scripts/artifact_files.py list "$env:RUNNER_TEMP\stage" client-oracle-stage
       - name: Upload the port runs' stage
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -1094,6 +1101,11 @@ jobs:
           path: ${{ runner.temp }}/stage
           retention-days: 1
           if-no-files-found: warn
+      - name: List the runs' files
+        # The downloads check their files against this list (.github/actions/download-runs).
+        if: ${{ always() }}
+        shell: pwsh
+        run: python .github/scripts/artifact_files.py list "$env:RUNNER_TEMP\oracle-out" client-oracle-runs
       - name: Upload the C++ runs and the port's client
         # The whole run output so far, which the compare job adds the shards' runs to.
         if: ${{ always() }}
@@ -1191,9 +1203,9 @@ jobs:
           (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
           Select-String -Path $intro -Pattern 'bDrawScripts' | ForEach-Object { Write-Host $_.Line }
       - name: Download the C++ runs and the port's client
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-runs
+          artifact: client-oracle-runs
           path: ${{ runner.temp }}/oracle-out
       - name: Download the C++ runs with their times
         uses: actions/download-artifact@v4
@@ -1401,9 +1413,9 @@ jobs:
           Write-Host "Screen now $($screen.Width)x$($screen.Height)"
 
       - name: Download the port runs' stage
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-stage
+          artifact: client-oracle-stage
           path: ${{ runner.temp }}/stage
       - name: Prepare the run folder
         # The build job's run folder with its data junction and intro.ini's value made again
@@ -1533,6 +1545,11 @@ jobs:
           $keep = "$env:RUNNER_TEMP\shard"
           New-Item -ItemType Directory -Force $keep | Out-Null
           Get-ChildItem "$env:RUNNER_TEMP\oracle-out" -Directory -Filter 'port-*' | Copy-Item -Destination $keep -Recurse
+      - name: List the shard's files
+        # The downloads check their files against this list (.github/actions/download-runs).
+        if: ${{ always() }}
+        shell: pwsh
+        run: python .github/scripts/artifact_files.py list "$env:RUNNER_TEMP\shard" client-oracle-port-runs-${{ matrix.shard }}
       - name: Upload the shard's runs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -1576,9 +1593,9 @@ jobs:
           Write-Host "Screen now $($screen.Width)x$($screen.Height)"
 
       - name: Download the port runs' stage
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-stage
+          artifact: client-oracle-stage
           path: ${{ runner.temp }}/stage
       - name: Prepare the run folder
         # The build job's run folder with its data junction and intro.ini's value made again
@@ -1696,16 +1713,16 @@ jobs:
           $intro = 'outdir\data\INTERFACE\intro.ini'
           (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
       - name: Download the C++ runs
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-runs
+          artifact: client-oracle-runs
           path: ${{ runner.temp }}/oracle-out
       - name: Download the port's run folder
         # The port runs' stage: the build job's run folder with the port's executable
         # (OutpostFrontierPort.exe) and the registry key the C++ runs left.
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-stage
+          artifact: client-oracle-stage
           path: ${{ runner.temp }}/stage
       - name: Prepare Rust
         run: rustup toolchain install
@@ -1877,12 +1894,18 @@ jobs:
             Write-Host "y-$cpp ($point): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\y-$cpp-stdout.txt", "$env:RUNNER_TEMP\y-$cpp-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host
           }
+      - name: List the files of the runs on the port's saves
+        # The downloads check their files against this list (.github/actions/download-runs).
+        if: ${{ always() }}
+        shell: pwsh
+        run: python .github/scripts/artifact_files.py list "$env:RUNNER_TEMP\oracle-out" client-oracle-save-interchange 'x-*' 'y-*' 'cut-*.txt' '*/user-port'
       - name: Upload the runs on the port's saves
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: client-oracle-save-interchange
           path: |
+            ${{ runner.temp }}/oracle-out/files-client-oracle-save-interchange.csv
             ${{ runner.temp }}/oracle-out/x-*
             ${{ runner.temp }}/oracle-out/y-*
             ${{ runner.temp }}/oracle-out/cut-*.txt
@@ -1903,22 +1926,23 @@ jobs:
         with:
           persist-credentials: false
       - name: Download the C++ runs and the port's client
-        uses: actions/download-artifact@v4
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-runs
+          artifact: client-oracle-runs
           path: ${{ runner.temp }}/oracle-out
       - name: Download the shards' runs
-        uses: actions/download-artifact@v4
+        if: ${{ always() }}
+        uses: ./.github/actions/download-runs
         with:
-          pattern: client-oracle-port-runs-*
-          merge-multiple: true
+          artifact: client-oracle-port-runs-*
+          numbers: ${{ needs.client.outputs.shards }}
           path: ${{ runner.temp }}/oracle-out
       - name: Download the runs on the port's saves
         # Gate G5.2's direction 2 (the save-interchange job): oracle-out\x-<cpp> and the saves.
-        continue-on-error: true
-        uses: actions/download-artifact@v4
+        if: ${{ always() }}
+        uses: ./.github/actions/download-runs
         with:
-          name: client-oracle-save-interchange
+          artifact: client-oracle-save-interchange
           path: ${{ runner.temp }}/oracle-out
       - name: Prepare Rust
         if: ${{ always() }}

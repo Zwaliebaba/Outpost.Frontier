@@ -4495,13 +4495,15 @@ fn a_gate_takes_the_player_there_and_back() {
 }
 
 /// A jump hole ends as a gate does: the ship arrives in he03 at the hole's
-/// other end, and the server's autosave there says he03.
+/// other end, and the server's autosave there says he03. Read soon
+/// after the arrival: ships fight among drifting rocks there, and a
+/// ship that waits is pushed off its place in time.
 #[test]
 fn a_jump_hole_takes_the_player_to_the_next_system() {
     let out = jump_through(
         "m01-rt-hole",
         [-55281, 0, -60828],
-        &[("he01_to_he03_hole", 2400)],
+        &[("he01_to_he03_hole", 800)],
     );
     if !outdir().join("data").is_dir() {
         return;

@@ -17,9 +17,8 @@
 //! In single player the watched ship is the shared world's object (record
 //! 0002); the behaviour manager the solver levels through is the one
 //! `GetBehaviorManager` answers, made on first use as for the flight
-//! commands. The client ship game-object's state (+0x158, the jump) and
-//! its hit flags (+0x18c) are not ported yet: they read as zero, so the
-//! jump's up override and the hit shake do not happen.
+//! commands. The client ship game-object's jump state (+0x158) and its hit
+//! flags (+0x18c) come with the frame ([`ShakeHits`]).
 //!
 //! [`SpaceCameraMode::ThirdPerson`]: crate::space_camera::SpaceCameraMode::ThirdPerson
 
@@ -332,6 +331,9 @@ pub struct ShakeHits {
     pub shield: bool,
     /// `FJumpShipEffect::ShakeAmplitude` while the ship jumps.
     pub jump: Option<f64>,
+    /// The ship is in the jump tunnel (+0x158 is 2 or 3), where the chase
+    /// camera levels to the world's up.
+    pub tunnel: bool,
 }
 
 /// `G_CameraShakeAmount`: the HUD cameras' shake.
@@ -415,6 +417,7 @@ struct ShipView {
     position: Vector,
     velocity: Vector,
     axis_throttle: Vector,
+    in_tunnel: bool,
 }
 
 /// `FThirdPersonCamera` +0x100 to +0x214: the chase camera's own state.
@@ -688,6 +691,7 @@ impl ThirdPersonCamera {
             position: o.engine.position,
             velocity: inspect.velocity,
             axis_throttle: inspect.ship.map_or(Vector::ZERO, |s| s.axis_throttle),
+            in_tunnel: cx.hits.tunnel,
         };
         // The reference's normalised velocity and heading for a speed over
         // 1 are overwritten on every path before they are read.
@@ -799,7 +803,10 @@ impl ThirdPersonCamera {
                 m = mec;
             } else {
                 // The jump states (game object +0x158 2 or 3) force the
-                // ship's up to (0, 1, 0); that state is not ported.
+                // ship's up to (0, 1, 0).
+                if ship.in_tunnel {
+                    state.ship_up = Vector::new(0.0, 1.0, 0.0);
+                }
                 let mut v14 = state.ship_up;
                 let mut mb8 = orient_from_forward_and_up(&m, v14);
                 let mut dot = r(dot_zyx(v14, self.up_axis));
@@ -968,6 +975,16 @@ mod tests {
         shake.amount = 0.001;
         shake.update(true, shield);
         assert_eq!(shake.amount, 0.005);
+        // A jump raises the amplitude to its own, a stronger hit stays.
+        let jump = ShakeHits {
+            jump: Some(0.0125),
+            ..ShakeHits::default()
+        };
+        shake.update(true, jump);
+        assert_eq!(shake.amount, 0.0125);
+        shake.update(true, hull);
+        shake.update(true, jump);
+        assert!(shake.amount > 0.018);
         // Without a watched object only the decay runs.
         shake.amount = 0.00105;
         shake.update(false, hull);
