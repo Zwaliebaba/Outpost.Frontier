@@ -17,12 +17,14 @@ time down (P6.5).
 
    It does what the start entry "OutpostFrontier (release)" in Visual
    Studio Code does, and adds the measurement. It is the normal game, with
-   your settings and saves. The next normal build replaces it.
+   your settings and saves, and shows the times at the top left as you
+   play. The next normal build replaces it.
 2. Play for about ten minutes at your usual options: a base with its bar, a
    launch, a trade lane, a fight, and an asteroid field or a nebula if one is
    near. Nothing special needs doing for the measurement.
-3. Quit the game. The numbers are in
-   `Documents\My Games\OutpostFrontier\tick_profile.jsonl`.
+3. Quit the game from its menu. The numbers are in
+   `Documents\My Games\OutpostFrontier\tick_profile.jsonl`. The next start
+   of this build writes the file anew, so take it before you play again.
 4. Send that file, and say which graphics card and which screen resolution
    you played with. The file holds a line of numbers for each frame, no name
    and no path.

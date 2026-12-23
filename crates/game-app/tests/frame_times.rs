@@ -14,12 +14,12 @@
 //! named by the client's state (`state`, carried to the next one): the
 //! menu, space or a base.
 //!
-//! In a script's run a line's `scene` begins a scene, which lasts to the next one. The frame
-//! that carries it is left out, as it holds the script's own work (a
-//! screenshot), and so are the frames of a loading screen (`loading`) and
-//! those that drew nothing (`"drawn":false`). `since`, the time from the
-//! last frame's start, holds the wait for the frame rate; it only counts the
-//! minutes.
+//! In a script's run a line's `scene` begins a scene, which lasts to the
+//! next one. The frame that carries it is left out, as it holds the script's
+//! own work (a screenshot). So are the frame of a change of state (its
+//! load), the frames of a loading screen (`loading`) and those that drew
+//! nothing (`"drawn":false`). `since`, the time from the last frame's start,
+//! holds the wait for the frame rate; it only counts the minutes.
 //!
 //! The file is to hold no name and no path of the player's: a line with any
 //! text but a script's labels is refused.
@@ -38,14 +38,17 @@ const NOT_SECTIONS: [&str; 8] = [
 ];
 const MINUTE_MS: f64 = 60_000.0;
 
-/// The client's states a player is in, by number (`ClientStateId`).
+/// The client's state by its number in the file (P6.5's: the state after the
+/// frame).
 fn state_name(state: &str) -> String {
     match state {
-        "2" | "5" => "space".to_owned(),
-        "3" | "4" => "base".to_owned(),
-        "6" => "menu".to_owned(),
-        other => format!("state {other}"),
+        "0" => "space",
+        "1" => "base",
+        "2" => "menu",
+        "3" => "briefing",
+        _ => "no state",
     }
+    .to_owned()
 }
 
 /// The first field of the file that is a text and no script's label.
@@ -120,6 +123,10 @@ fn scenes(file: &str) -> Vec<Scene> {
                 }
                 state = next;
                 out.push(named(format!("{state}, minute {minute}")));
+            }
+            // The frame that changed the state holds the new one's load.
+            if field("state").is_some() {
+                continue;
             }
         }
         if field("loading").is_some() || field("drawn") == Some("false") {
@@ -251,13 +258,16 @@ fn the_minutes_of_play_are_named_by_the_state() {
             "{{\"frame\":1,\"rec\":\"tick-profile\",{more}\"since\":{since},\"Tick\":{tick},\"Ui\":1.0}}\n"
         )
     };
-    let mut file = line("\"state\":6,", 20_000.0, 2.0);
-    file += &line("\"state\":2,", 20_000.0, 3.0);
-    file += &line("", 19_000.0, 4.0);
+    let mut file = line("\"state\":2,", 19_000.0, 700.0);
+    file += &line("", 1000.0, 2.0);
+    file += &line("\"state\":0,", 20_000.0, 800.0);
+    file += &line("", 18_000.0, 3.0);
+    file += &line("", 1000.0, 4.0);
     // Over two minutes at the end of one long frame: a load.
     file += &line("\"loading\":9,", 62_000.0, 900.0);
     file += &line("", 100.0, 5.0);
-    file += &line("\"state\":3,", 100.0, 6.0);
+    file += &line("\"state\":1,", 100.0, 600.0);
+    file += &line("", 100.0, 6.0);
     let found = scenes(&file);
     let names: Vec<(&str, usize)> = found
         .iter()
