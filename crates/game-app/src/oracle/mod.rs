@@ -374,7 +374,7 @@ pub struct ClientHost<'a> {
     /// The HUD command dispatcher's registry.
     pub events: &'a RefCell<HudEvents>,
     /// The `fire` command's distance, for the space state's next update.
-    pub fire: &'a mut Option<u32>,
+    pub fire: &'a mut Option<crate::weapons_fx::FireAim>,
     /// The `rock` command's distance, for the same update.
     pub rock: &'a mut Option<u32>,
     /// `G_bNnScreenUp`, for the `cmdgates` record.
@@ -732,13 +732,14 @@ impl script::OracleHost for ClientHost<'_> {
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
     /// frame's simulation (the C++ fires at once, from the script).
+    /// `target`, the port's only, is the player's target.
     fn fire(&mut self, arg: &str) -> Result<String, String> {
-        let distance = if arg.is_empty() {
-            1000
-        } else {
-            script::parse_unsigned(arg).ok_or("bad distance")?
-        };
-        *self.fire = Some(distance);
+        use crate::weapons_fx::FireAim;
+        *self.fire = Some(match arg {
+            "" => FireAim::Ahead(1000),
+            "target" => FireAim::Target,
+            _ => FireAim::Ahead(script::parse_unsigned(arg).ok_or("bad distance")?),
+        });
         Ok(String::new())
     }
     /// The distance (80 when none is given) handed to the space state,
@@ -930,6 +931,23 @@ mod tests {
             (instance.index() == 7)
                 .then_some(([57.44, 4.24, -62.57], [1., 0., 0., 0., 1., 0., 0., 0., 1.]))
         }
+    }
+
+    #[test]
+    fn the_fire_line_names_a_distance_or_the_target() {
+        use crate::weapons_fx::FireAim;
+        with_host(&mut PoseDevice, &std::env::temp_dir(), |host| {
+            for (arg, aim) in [
+                ("", FireAim::Ahead(1000)),
+                ("110", FireAim::Ahead(110)),
+                ("target", FireAim::Target),
+            ] {
+                assert_eq!(script::OracleHost::fire(host, arg), Ok(String::new()));
+                assert_eq!(host.fire.take(), Some(aim));
+            }
+            assert!(script::OracleHost::fire(host, "far").is_err());
+            assert_eq!(*host.fire, None);
+        });
     }
 
     #[test]

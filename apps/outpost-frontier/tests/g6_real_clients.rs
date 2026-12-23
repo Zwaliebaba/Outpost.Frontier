@@ -17,9 +17,10 @@ use real_clients::{
 };
 
 /// How long Ann fires at Bob, in shots of both guns as fast as they load:
-/// his shield, which fills again meanwhile, goes down after about 100, and
-/// his hull takes the rest.
-const SHOTS: usize = 130;
+/// his shield, which fills again meanwhile, goes down after about 87, and
+/// his hull takes the rest, which must not destroy it: a shot takes 0.03 of
+/// it.
+const SHOTS: usize = 105;
 
 /// Both players' sessions after the launch: Ann watches Bob fly, flies to
 /// him, shoots his shield down and damages his hull, writes to the system
@@ -28,8 +29,9 @@ const SHOTS: usize = 130;
 /// not keep her from launching. The scripts meet between the steps, because
 /// their frames do not keep to one clock.
 fn sessions() -> [String; 2] {
-    // At the point Bob's ship is at: the ships stop some 110 m apart.
-    let shots = "fire 110\nwait 4\n".repeat(SHOTS);
+    // At Bob's ship, her target: ahead of hers the shots reach his shield's
+    // bubble but may pass beside his hull.
+    let shots = "fire target\nwait 4\n".repeat(SHOTS);
     let (hello, secret) = (typed("hello"), typed("secret"));
     let ann = format!(
         "players launch 400

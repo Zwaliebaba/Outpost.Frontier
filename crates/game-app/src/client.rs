@@ -682,7 +682,7 @@ pub struct ClientCore<'a, C: Clock> {
     /// once, at the first space entry with a server's data.
     weapon_data: Option<crate::weapons_fx::WeaponData>,
     /// The oracle's `fire` command, for the space state's next update.
-    pub oracle_fire: Option<u32>,
+    pub oracle_fire: Option<crate::weapons_fx::FireAim>,
     /// The oracle's `rock` command (PT94), served before the fire.
     pub oracle_rock: Option<u32>,
     /// The HUD's fire commands (`hud::apply_commands`), for the space
@@ -7185,7 +7185,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let line = space_state::oracle_rock(link, session, &core.entry_fields, distance, at);
             run.effects.extend(line);
         }
-        if let Some(distance) = core.oracle_fire.take()
+        if let Some(aim) = core.oracle_fire.take()
             && let Some(session) = core.session.as_deref_mut()
         {
             let at = core.oracle.as_ref().map_or(0, |r| r.script.frame());
@@ -7197,7 +7197,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     link,
                     session,
                     space_state::WeaponsFrame { options, fx },
-                    distance,
+                    aim,
                     at,
                 ));
             });
