@@ -67,6 +67,8 @@
 
 use std::rc::Rc;
 
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
+
 use crate::input::mouse::{MousePlatform, MouseRead, MouseTaker};
 use crate::render::appearance::{AppearanceServices, Camera, MeshView};
 use crate::render::ff::device::{Backend, ClearFlags};
@@ -562,6 +564,7 @@ impl<B: Backend + 'static> Engine<B> {
         self.apply_ime_texts();
 
         // 3. The world tick.
+        let world_fx = tick_profile::scope(ClientTickSection::WorldFx);
         let step = (dt * 1000.0).round() as i32;
         for player in self.scripts.iter_mut().flatten() {
             player.tick(step);
@@ -597,6 +600,7 @@ impl<B: Backend + 'static> Engine<B> {
             }
         }
         self.settle_fx_meshes();
+        world_fx.stop();
         // The client's sound tick (`TickClientSoundMixer`, which the game
         // states run in their update; a state that ran it says so) and the
         // reverb the scripts set.
@@ -608,6 +612,7 @@ impl<B: Backend + 'static> Engine<B> {
         let mut side = self.render.borrow_mut();
 
         // 4. BeginClientRenderFrame: TryBeginFrame's two states.
+        tick_profile::begin_render();
         let device = &mut side.stack.shading.device;
         // Dithering is on only for a 16-bit back buffer; the back buffer is
         // always 32-bit here (D455).
@@ -1537,6 +1542,9 @@ impl<B: Backend + 'static> Engine<B> {
 
         // 7. EndClientRenderScene and PresentClientRenderFrame.
         side.stack.flush_all(1);
+        let mut ui = self.ui.take();
+        self.draw_tick_profile(&mut side, ui.as_mut());
+        self.ui = ui;
         {
             let shading = &mut side.stack.shading;
             let mut pipe = FfPipeline {
@@ -1545,10 +1553,13 @@ impl<B: Backend + 'static> Engine<B> {
             };
             end_scene(&mut self.win3d, &mut pipe);
         }
+        tick_profile::end_render();
+        let present = tick_profile::scope(ClientTickSection::Present);
         side.stack.shading.device.present();
         // `Win3DOnPresentFrame`: the cache follows the `LIKE_PETAL` option.
         self.win3d
             .on_present_frame(self.options.get(super::options::LIKE_PETAL));
+        present.stop();
         drop(side);
         apply_extents(&self.scene, &self.links);
         self.frames += 1;

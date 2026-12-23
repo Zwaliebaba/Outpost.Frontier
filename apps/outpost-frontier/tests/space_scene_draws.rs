@@ -16,6 +16,9 @@
 //!   (no face group found its material), and the script camera's view was
 //!   left stale.
 //!
+//!   With the feature `tick-profile` the same run checks the profile's
+//!   sections (P6.5).
+//!
 //! Without the data it prints a notice.
 
 use std::fs;
@@ -39,6 +42,7 @@ use neuron_client::ui::services::UiServices;
 use neuron_client::ui::tree::Ui;
 use neuron_client::window::DisplayMode;
 use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
 use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
 use outpost_frontier::local_server::{RealClock, start_local_server};
@@ -194,6 +198,58 @@ impl KeyMapFiles for KeyMapData<'_> {
     }
 }
 
+/// The sections of the last frame, a drawn frame of space: every one was
+/// entered, the ones inside another add up to no more than it, and the
+/// interface, the server and the game leave little of the tick out.
+fn check_profile() {
+    use ClientTickSection as S;
+    let Some(profile) = tick_profile::current() else {
+        return;
+    };
+    let ms = |section| profile.completed_ms(section);
+    let sum = |sections: &[S]| sections.iter().map(|&s| ms(s)).sum::<f64>();
+    for section in S::ALL {
+        assert!(ms(section) > 0.0, "{section:?} was never entered");
+    }
+    for (whole, parts) in [
+        (S::Tick, &[S::Ui, S::Server, S::Game][..]),
+        (
+            S::Game,
+            &[
+                S::Objects,
+                S::Physics,
+                S::WorldFx,
+                S::Sound,
+                S::Render,
+                S::Present,
+            ],
+        ),
+        (
+            S::Physics,
+            &[S::PhysicsStep, S::MoveBeams, S::BeamHits, S::HitDispatch],
+        ),
+        (S::PhysicsStep, &[S::PhysicsSimulate, S::PhysicsSync]),
+        (
+            S::PhysicsSimulate,
+            &[
+                S::PhysicsPsiPrepare,
+                S::PhysicsSimUnits,
+                S::PhysicsCommitHulls,
+                S::PhysicsContacts,
+            ],
+        ),
+    ] {
+        assert!(
+            sum(parts) <= ms(whole),
+            "{whole:?}: {} of {} ms",
+            sum(parts),
+            ms(whole)
+        );
+    }
+    let covered = sum(&[S::Ui, S::Server, S::Game]) / ms(S::Tick);
+    assert!(covered > 0.8, "the sections cover {covered} of the tick");
+}
+
 #[test]
 fn a_new_game_draws_the_station_and_ships() {
     if !outdir().join("data").join("SHIPS").is_dir() {
@@ -268,7 +324,9 @@ fn a_new_game_draws_the_station_and_ships() {
     let mut frame = FrameState::default();
     let mut judged = None;
     while !cx.core.quit_posted && cx.core.frame < JUDGED_FRAME {
+        let profile_frame = tick_profile::frame();
         update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        let game_profile = tick_profile::scope(ClientTickSection::Game);
         // The engine's frame as `run` draws it.
         let mut scene_camera = states.scene_camera();
         let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
@@ -303,7 +361,21 @@ fn a_new_game_draws_the_station_and_ships() {
                 .frame_scene(input, &mut Viewer, None, space.as_mut()),
         };
         states.after_draw_current(&mut cx);
+        game_profile.stop();
         enter_next_state(&mut frame, &mut states, &mut cx);
+        profile_frame.stop();
+        if cx.core.frame.is_multiple_of(100)
+            && let Some(profile) = tick_profile::current()
+        {
+            let line = game_app::oracle::tick_log::Frame {
+                frame: cx.core.frame,
+                state: states.current(),
+                scene: cx.core.oracle.as_mut().and_then(|r| r.script.take_label()),
+                loading: 0,
+                drawn: true,
+            };
+            println!("{}", game_app::oracle::tick_log::line(&line, None, profile));
+        }
         if cx.core.frame == JUDGED_FRAME {
             let draws = cx.interface.device().backend.draws.len() - before;
             judged = Some((
@@ -314,6 +386,7 @@ fn a_new_game_draws_the_station_and_ships() {
         }
     }
     let _ = fs::remove_dir_all(&user);
+    check_profile();
     let (camera, models, scene_draws) = judged.expect("the run reached the judged frame");
     println!("frame {JUDGED_FRAME}: {models} models, {scene_draws} scene draws");
     assert!(camera, "the space state's camera draws the frame");

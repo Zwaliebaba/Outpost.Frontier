@@ -97,6 +97,14 @@ impl OracleJson {
         self
     }
 
+    /// Milliseconds with three decimals, a plain number: the port's own
+    /// measurements, which nothing compares.
+    pub fn millis(&mut self, name: &str, value: f64) -> &mut Self {
+        self.sep(Some(name));
+        let _ = write!(self.text, "{value:.3}");
+        self
+    }
+
     /// `Str` and `StrN`: a narrow string, byte by byte, up to its first NUL.
     pub fn str_bytes(&mut self, name: &str, value: &[u8]) -> &mut Self {
         self.sep(Some(name));
