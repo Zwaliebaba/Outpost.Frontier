@@ -5324,6 +5324,7 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        app.weapons.destroyed_events(&mut cx);
         if !session.world_ref().config().single_player {
             app.weapons.update_sparks(&mut cx);
         }

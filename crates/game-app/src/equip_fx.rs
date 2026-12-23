@@ -531,7 +531,7 @@ fn host_is_player(cx: &EquipFxCx<'_>, h: ObjHandle) -> bool {
 
 /// `CliEquipHostIsLivePlayer`: the player's host, not dead, with hit points
 /// left.
-fn host_is_live_player(cx: &EquipFxCx<'_>, h: ObjHandle) -> bool {
+pub(crate) fn host_is_live_player(cx: &EquipFxCx<'_>, h: ObjHandle) -> bool {
     cx.world
         .get(h)
         .is_some_and(|o| o.simple.id == cx.player_id && !o.dead && o.simple.hit_pts > 0.0)
