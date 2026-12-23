@@ -4,11 +4,15 @@
 # `fire` shoots at that point, 24 times, at fixed frames. Fifteen rocks drift about the ship
 # there; a crate in the line of fire takes the next shots (a hit on loot is compared too), so nine
 # lines are spare and the last finds no rock (slot -1).
+# Then the tractor beam (PT110): USER_COLLECT_LOOT takes in every crate within 1000 m. A beam and its
+# five sparks are up from the arm to each crate for about a second (30 frames): beam-1 and beam-2 are
+# dumped in it, beam-in after it, with the crates in the hold.
 # Run from FreeSave's space save (.github/workflows/client-oracle.yml, step "Run the oracle
 # scripts") at the owner's options, which show the shots' hit effects. No save is committed: it is
 # made from the game data (AGENTS.md, decision O15).
 # What is compared: rand.jsonl's draws with their callers (the explosion, the loot's two, the
-# shot's splash), the server's SendServerCreateLoot in iclient.jsonl, and effects.jsonl.
+# shot's splash, the beam's points), the server's SendServerCreateLoot in iclient.jsonl, and
+# effects.jsonl.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\mine_rock.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
@@ -100,5 +104,13 @@ wait 20
 
 wait 60
 dump mined
+
+command USER_COLLECT_LOOT
+wait 8
+dump beam-1
+wait 12
+dump beam-2
+wait 60
+dump beam-in
 
 quit

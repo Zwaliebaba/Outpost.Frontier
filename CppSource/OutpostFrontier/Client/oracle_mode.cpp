@@ -114,6 +114,8 @@
 //                  optlist.ini, the HUD element list
 //   iclient.jsonl  every IClient / IChatClient call (oracle_iclient_args.h)
 //   server.jsonl   the in-process server's clock (pub::GetRwTime) at the start of each frame
+//   gunanim.jsonl  the joints of a gun's use_animation for 12 frames after the fire command
+//                  shot it (PT119)
 //   effects.jsonl  the fire command's records and the bolts CliLauncherFireProjectiles makes
 //   ai.jsonl       every ship's behaviour manager ("ai", PT31), every 15 frames and on change;
 //                  the shipview command's records
@@ -284,6 +286,11 @@ namespace
         // Oracle instrumentation (PT48, debrisview): the last frame whose start records the
         // kind-10 objects, 0 for none.
         unsigned DebrisViewUntil;
+        // Oracle instrumentation (PT119): a `fire` command is shooting, the launcher playback
+        // gunanim.jsonl follows, and the last frame whose start records it (0 for none).
+        bool bScriptFires;
+        int GunAnimation;
+        unsigned GunAnimationUntil;
         // Oracle instrumentation (PT10, psitrace): the first and last frame whose physics the
         // psiunit records cover (0 for none), and the next record's number in its frame.
         unsigned PsiFrom;
@@ -1363,8 +1370,10 @@ namespace
             J.FloatArray("barreldir", BarrelDir3, 3);
             OracleWriteRecord(kOracleEffects, J.Finish());
         }
+        G.bScriptFires = true;
         CliShipFireWeapons(static_cast<IObjAffect*>(Host), nullptr, 0u, &Aim,
                            static_cast<int>(GetPlayerConnectionId()));
+        G.bScriptFires = false;
         return true;
     }
 
@@ -2698,6 +2707,67 @@ namespace
         OracleWriteRecord(kOracleEffects, J.Finish());
     }
 
+    // IAnimation2::EnumObjects' callback: every typed channel of the playback, into the vector.
+    unsigned char __cdecl CollectGunChannel(void* Channel, void* Context)
+    {
+        static_cast<std::vector<void*>*>(Context)->push_back(Channel);
+        return 1;
+    }
+
+    // Oracle instrumentation (PT119): the joints the followed launcher playback drives, read as
+    // they are now: one "gunanim" record in gunanim.jsonl per joint channel, with the playback,
+    // when ("fire" right after the shot started it, "frame" at a frame's start), the joint's
+    // instance, the instance at the top of its tree and the joint's first parameter.
+    void OracleGunAnimation(char const* When)
+    {
+        std::vector<void*> Channels;
+        NeuronRuntime::Anim->EnumObjects(reinterpret_cast<void*>(&CollectGunChannel),
+                                         static_cast<unsigned long>(G.GunAnimation), &Channels);
+        FILE* const File = fopen((G.OutDir + "\\gunanim.jsonl").c_str(), "ab");
+        if (File == nullptr)
+            return;
+        for (size_t Index = 0; Index < Channels.size(); ++Index)
+        {
+            // GetHeader: the bind's kind (0 a joint) first, its instance last.
+            unsigned long Header[4] = {};
+            NeuronRuntime::Channel->GetHeader(Header,
+                                              reinterpret_cast<unsigned long>(Channels[Index]));
+            if (Header[0] != 0)
+                continue;
+            void* const Instance = reinterpret_cast<void*>(Header[3]);
+            float Params[16] = {};
+            unsigned long const Read = NeuronRuntime::Engine->GetJointParams(Instance, 0, Params);
+            void* Top = Instance;
+            for (void* Up = NeuronRuntime::Engine->GetInstanceParent(Top);
+                 Up != reinterpret_cast<void*>(-1);
+                 Up = NeuronRuntime::Engine->GetInstanceParent(Top))
+            {
+                Top = Up;
+            }
+            FOracleJson J;
+            Head(J, "gunanim");
+            J.Int("playback", G.GunAnimation);
+            J.Str("when", When);
+            J.Uint("instance", static_cast<unsigned>(Header[3]));
+            J.Uint("top", static_cast<unsigned>(reinterpret_cast<unsigned long>(Top)));
+            J.Uint("read", static_cast<unsigned>(Read));
+            J.Float("value", Params[0]);
+            std::string const Line = J.Finish();
+            fprintf(File, "%s\n", Line.c_str());
+        }
+        fclose(File);
+    }
+
+    // The followed playback at the start of each frame after its shot (PT119).
+    void OracleGunAnimationFrame()
+    {
+        if (G.GunAnimationUntil == 0)
+            return;
+        OracleGunAnimation("frame");
+        if (G.Frame >= G.GunAnimationUntil)
+            G.GunAnimationUntil = 0;
+    }
+
     void OracleFade()
     {
         static bool bLogged = false;
@@ -2729,6 +2799,7 @@ void OracleFrameTick()
     OracleAi();          // every ship's behaviour manager (PT31)
     OracleShipViews();   // the watched ships' flight (PT10)
     OracleDebrisViews(); // the kind-10 objects (PT48)
+    OracleGunAnimationFrame(); // the last shot's gun animation (PT119)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
     OracleParticleRand(); // the particles' random generator as the previous frames left it
@@ -3252,6 +3323,17 @@ void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio)
     J.Uint("loc", LocationId);
     J.Bool("keep", bKeepAudio);
     OracleWriteRecord(kOracleAudio, J.Finish());
+}
+
+void OracleOnGunAnimation(int Id)
+{
+    // The first gun of a `fire` command only: the player's ship, which outlives the frames
+    // followed.
+    if (!G.bActive || !G.bScriptFires || G.GunAnimationUntil != 0)
+        return;
+    G.GunAnimation = Id;
+    G.GunAnimationUntil = G.Frame + 12;
+    OracleGunAnimation("fire");
 }
 
 void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float const* Pos3,

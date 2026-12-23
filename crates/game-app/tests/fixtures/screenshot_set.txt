@@ -140,5 +140,11 @@ opening-960   port-ng1   ng1   opening-960          judged
 # text of a RichTextWin, so its picture is compared; reported like the offer dialogs, as its
 # letters differ too (D1731).
 ship-info     port-n1    n1    nn-help-ship         D1731
-# The jump tunnel waits for stream B's jump stack (the jump hole and the tunnel's transit).
-jump-tunnel   -          -     -           pending
+# The jump through he01's gate to he03 (jump_gate.txt, D1425), reported until its first run is
+# read: the gate's rings as the jump starts, the tunnel twice before the switch of the system and
+# once after it, and the arrival in he03.
+jump-gate          port-jg1   jg1   jump-gate           D1425
+jump-tunnel        port-jg1   jg1   jump-tunnel         D1425
+jump-tunnel-later  port-jg1   jg1   jump-tunnel-later   D1425
+jump-tunnel-in     port-jg1   jg1   jump-tunnel-in      D1425
+jump-arrival       port-jg1   jg1   jump-arrival        D1425
