@@ -905,9 +905,6 @@ impl ClientReceiver {
             handle,
             remote_physics: false,
         };
-        let ship = (kind == ClientObjectKind::Ship)
-            .then_some(object.handle)
-            .flatten();
         let key = match world.as_deref() {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
@@ -926,8 +923,9 @@ impl ClientReceiver {
         {
             own_objects::lift_player_clear(world, solar, player);
         }
-        // The ship's equipment wrappers: its active lights' blink init.
-        if let (Some(world), Some(h)) = (world.as_deref(), ship) {
+        // `EquippedObjRebuildEquipFx` (slot 92 of both kinds): its active
+        // lights' blink init.
+        if let (Some(world), Some(h)) = (world.as_deref(), handle) {
             let _ = self.objects.activate_lights(world, h, key);
         }
     }
