@@ -506,6 +506,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// The comm's talking heads (`G_EngineCharacterCache`) and their
     /// animations.
     pub portraits: crate::hud::comm::PortraitBodies,
+    /// The new character's pilot on the creation page.
+    pilot_body: Option<neuron_client::engine::DeformableId>,
     /// The scene scripts' particle systems on the engine.
     pub script_psys: crate::base::script_psys::ScriptPsysRunner,
     /// The fade to black and the letterbox (`fade_to_black.cpp`,
@@ -735,9 +737,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// the menu's driver.
     /// The server's identity: a new number for every server started.
     server_count: u64,
-    /// The server whose CRT state the client's generators share
-    /// ([`Self::server_count`] when linked).
-    rand_linked: Option<u64>,
+    /// The thread's CRT state: every generator of the client draws from it,
+    /// and in single player the in-process server's world too (D1421).
+    rand_state: neuron_core::rng::SharedCrtState,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
     /// The interface's string tables, for each new receiver
@@ -796,6 +798,14 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
         // Win3D input handler and the main command handler).
         let events = Rc::new(RefCell::new(HudEvents::with_static_handlers()));
         let services = Rc::new(RefCell::new(ClientServiceState::default()));
+        let rand_state = neuron_core::rng::SharedCrtState::default();
+        interface.with_sound(&mut |s| s.link_rand(&rand_state));
+        let mut location_parts = crate::base::location_host::LocationParts::default();
+        location_parts.rand.link(&rand_state);
+        let panel_inputs = Rc::new(RefCell::new(crate::neuronet::PanelInputs {
+            rand: rand_state.clone(),
+            ..Default::default()
+        }));
         let text_catalogs = interface.ui().and_then(|ui| ui.catalogs.clone());
         // `ChatInit`'s state.
         let chat = Rc::new(RefCell::new(crate::chat::state::Chat::new(
@@ -833,8 +843,9 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 entry_wait: crate::entry_wait::EntryWait::default(),
                 services,
                 location: LocationController::new(),
-                location_parts: crate::base::location_host::LocationParts::default(),
+                location_parts,
                 portraits: crate::hud::comm::PortraitBodies::default(),
+                pilot_body: None,
                 script_psys: crate::base::script_psys::ScriptPsysRunner::default(),
                 cinema: crate::cinema::Cinema::default(),
                 video_modes: Vec::new(),
@@ -883,7 +894,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 space_color: space_state::SPACE_COLOR,
                 entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
-                panel_inputs: Rc::default(),
+                panel_inputs,
                 panel_sources: crate::neuronet::panel_sources::PanelSources::default(),
                 knowledge_map: None,
                 nn_arrival_text: None,
@@ -918,7 +929,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 account: None,
                 options_page: None,
                 server_count: 0,
-                rand_linked: None,
+                rand_state,
                 iclient_log: None,
                 text_catalogs,
                 chat,
@@ -937,6 +948,27 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
 }
 
 impl<C: Clock> ClientCore<'_, C> {
+    /// `srand` and the draws the start-up made before the client's state:
+    /// `rand`'s state becomes the thread's.
+    pub fn set_thread_rand(&mut self, mut rand: neuron_core::rng::CrtRand) {
+        rand.join(&self.rand_state);
+    }
+
+    /// A receiver whose game objects draw from the thread's CRT state.
+    fn new_receiver(&self) -> ClientReceiver {
+        let mut receiver = ClientReceiver::new(false);
+        receiver.objects.rand.link(&self.rand_state);
+        receiver
+    }
+
+    /// The client's own world beside a remote server, drawing from the
+    /// thread's CRT state as the client's Common.dll does.
+    fn remote_session(&self, data: Arc<GameData>, root: &std::path::Path) -> Box<dyn Session> {
+        let mut session = RemoteSession::new(data, root);
+        session.world().rng().link(&self.rand_state);
+        Box::new(session)
+    }
+
     /// `ChatShowMsgWin(false)` of the menu's multiplayer pages.
     fn hide_chat_window(&mut self) {
         if self.multiplayer {
@@ -1561,7 +1593,7 @@ impl<C: Clock> ClientCore<'_, C> {
             return false;
         };
         self.server_count += 1;
-        let mut receiver = ClientReceiver::new(false);
+        let mut receiver = self.new_receiver();
         receiver.catalogs.clone_from(&self.text_catalogs);
         receiver.chat = Rc::clone(&self.chat);
         // `InitGameflowData`'s `BuildClientLocationMaps` (gameflow.cpp:504
@@ -1585,6 +1617,9 @@ impl<C: Clock> ClientCore<'_, C> {
             })
         });
         receiver.startup(STARTUP.0, STARTUP.1);
+        // One CRT state per thread in the reference: the server's `srand`
+        // and its start-up's draws are the client's too (D1421).
+        session.world().rng().join(&self.rand_state);
         self.session = Some(session);
         let link = self.link.insert(ClientLink::new(client.into(), receiver));
         let result = login::connect(link, self.session.as_deref_mut(), &mut *self.now);
@@ -1604,7 +1639,7 @@ impl<C: Clock> ClientCore<'_, C> {
         }
         let made = self.between_servers.take().or_else(|| {
             let (data, root) = self.game_data.clone()?;
-            let mut receiver = ClientReceiver::new(false);
+            let mut receiver = self.new_receiver();
             receiver.single_player = false;
             receiver.catalogs.clone_from(&self.text_catalogs);
             receiver.chat = Rc::clone(&self.chat);
@@ -1613,7 +1648,7 @@ impl<C: Clock> ClientCore<'_, C> {
             let (end, _) = neuron_core::net::transport::loopback();
             let mut link = ClientLink::new(ClientEnd::Local(end), receiver);
             link.dropped = Some(DisconnectReason::Closed);
-            let session: Box<dyn Session> = Box::new(RemoteSession::new(data, &root));
+            let session = self.remote_session(data, &root);
             Some((session, link))
         });
         let Some((session, link)) = made else {
@@ -1666,7 +1701,7 @@ impl<C: Clock> ClientCore<'_, C> {
             }
         };
         self.server_count += 1;
-        let mut receiver = ClientReceiver::new(false);
+        let mut receiver = self.new_receiver();
         receiver.single_player = false;
         receiver.catalogs.clone_from(&self.text_catalogs);
         receiver.chat = Rc::clone(&self.chat);
@@ -1674,7 +1709,7 @@ impl<C: Clock> ClientCore<'_, C> {
             .build_maps(&data.bases, &data.goods, &mut receiver.location);
         receiver.log = self.iclient_log.take();
         receiver.startup(STARTUP.0, STARTUP.1);
-        self.session = Some(Box::new(RemoteSession::new(data, &root)));
+        self.session = Some(self.remote_session(data, &root));
         let end = ClientEnd::Remote(Box::new(client));
         self.link = Some(ClientLink::new(end, receiver));
         self.current_server = Some((server, target));
@@ -1884,11 +1919,17 @@ impl<C: Clock> ClientCore<'_, C> {
             )
         };
         let (base, package) = (first(&faction.bases), first(&faction.packages));
+        let pilot = first(&faction.pilots);
+        let look = data.new_char.pilots.get(&pilot);
         NewCharacter {
             faction: faction.nickname,
             base,
             package,
-            pilot: first(&faction.pilots),
+            pilot,
+            look: look.map(|p| crate::intro::pilot_preview::PilotLook {
+                body: p.body.clone(),
+                anims: p.body_anims.clone(),
+            }),
             base_name: data
                 .universe
                 .bases
@@ -5746,20 +5787,6 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         apply_sound_pauses(self);
     }
     fn tick_local_server(&mut self, dt: f32, mut space: Option<&mut space_state::SpaceApp>) {
-        // One CRT state per thread in the reference: in single player the
-        // client's generators draw from the in-process server's (D1421).
-        if let Some(session) = self.core.session.as_deref_mut()
-            && session.single_player()
-            && self.core.rand_linked != Some(self.core.server_count)
-        {
-            let shared = session.world().rng().share();
-            self.core.location_parts.rand.link(&shared);
-            if let Some(link) = self.core.link.as_mut() {
-                link.receiver.objects.rand.link(&shared);
-            }
-            self.interface.with_sound(&mut |s| s.link_rand(&shared));
-            self.core.rand_linked = Some(self.core.server_count);
-        }
         let skip = self.skip_local_server_tick();
         self.note_unexplained_pause(skip);
         let single = self.core.single_precision();
@@ -6107,6 +6134,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
                 ui.destroy(page);
             }
         }
+        serve_pilot_window(cx, false);
         cx.interface.release_logo();
     }
 
@@ -6147,6 +6175,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
         cx.core
             .loading_screen
             .finish_image_release(&mut cx.interface);
+        serve_pilot_window(cx, true);
         if std::mem::take(&mut cx.core.intro_base_leave) {
             self.leave_intro_base(cx);
         }
@@ -6363,6 +6392,7 @@ fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::
         .and_then(|n| ui.widget_mut::<crate::hud::receiver::HudReceiver>(n))
     {
         r.static_blend = hud.config.static_blend;
+        r.rand.link(&core.rand_state);
     }
     // What the panels' first updates read of the client: its session flags
     // and the status panel's mouse-flight latches.
@@ -6756,11 +6786,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if cx.core.multiplayer {
             cx.core.chat.borrow_mut().show_window(true);
         }
-        if let Some(session) = cx.core.session.as_deref_mut()
-            && session.single_player()
-        {
-            app.rand.link(&session.world().rng().share());
-        }
+        app.rand.link(&cx.core.rand_state);
         // The camera requests made during the entry (`enter_space` dropped
         // the earlier ones where `bCameraReady` rises): the opening's script
         // camera and the launch's docking camera (`LaunchFromDock`, after
@@ -7894,6 +7920,24 @@ fn nn_system_shutdown<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) 
     apply_sound_pauses(cx);
 }
 
+/// The creation page's pilot ([`crate::intro::pilot_preview::serve`]), while
+/// the menu is `up`; its body goes with it.
+fn serve_pilot_window<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>, up: bool) {
+    let core = &mut cx.core;
+    if core.create_page.is_none() && core.pilot_body.is_none() {
+        return;
+    }
+    let game = core.session.as_deref().map(|s| s.world_ref().data());
+    let (portraits, body) = (&mut core.portraits, &mut core.pilot_body);
+    cx.interface
+        .with_ui_sound_and_instances(&mut |mut ui, _, engine| {
+            let Some(engine) = engine else { return };
+            let dt = ui.as_deref().map_or(0.0, |ui| ui.frame_time as f32);
+            let ui = ui.as_deref_mut().filter(|_| up);
+            crate::intro::pilot_preview::serve(ui, engine, game, portraits, body, dt);
+        });
+}
+
 /// `StoryStarReset`: the queue (unless kept) and the banner.
 fn story_star_reset<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>) {
     let single = !cx.core.multiplayer;
@@ -8551,6 +8595,7 @@ impl MissionBriefing {
             let inputs = cx.core.panel_inputs.borrow();
             (inputs.navmap.clone(), inputs.navmap_statics)
         };
+        let rand = cx.core.rand_state.clone();
         input.briefing = true;
         if let Some(ui) = cx.interface.ui()
             && let Some(parent) = briefing_parent(ui)
@@ -8560,7 +8605,7 @@ impl MissionBriefing {
             }
             // The map built inside the window, then its first show and
             // shown (no null test on the create in the reference).
-            if let Some(map) = crate::neuronet::navmap::make(ui, parent, input, statics) {
+            if let Some(map) = crate::neuronet::navmap::make(ui, parent, input, statics, &rand) {
                 let _ = ui.with_widget(map, false, |w, ui| w.broadcast(ui, map, 0xef01, 0, 0));
                 if let Some(n) = ui.node_mut(map) {
                     n.flags |= 3;

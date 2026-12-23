@@ -686,6 +686,69 @@ fn queued_meshes_are_drawn_once_at_the_next_pass_with_their_matrices() {
     assert!(host.log.is_empty(), "drawn once");
 }
 
+/// Logs its two draws and the flush between them.
+#[derive(Default)]
+struct OrderLog {
+    quads: QuadBatcher,
+    log: Vec<String>,
+}
+
+impl DrawHost for OrderLog {
+    fn quads(&mut self) -> &mut QuadBatcher {
+        &mut self.quads
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn flush_before_overlay(&mut self) {
+        self.log.push("flush".into());
+    }
+}
+
+/// A window that logs its draws under its tag.
+struct Marker(&'static str);
+
+impl Widget for Marker {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn draw(&mut self, _: &mut Ui, _: NodeId, host: &mut dyn DrawHost) {
+        let host = host.as_any_mut().downcast_mut::<OrderLog>().unwrap();
+        host.log.push(format!("{} window", self.0));
+    }
+    fn draw_behind(&mut self, _: &mut Ui, _: NodeId, host: &mut dyn DrawHost) {
+        let host = host.as_any_mut().downcast_mut::<OrderLog>().unwrap();
+        host.log.push(format!("{} behind", self.0));
+    }
+}
+
+/// The space scene's own draws and their flush come before every window,
+/// whatever the windows' order; without its window nothing is flushed.
+#[test]
+fn the_first_draw_comes_before_every_window() {
+    let mut ui = Ui::new(Surface::new(800, 600));
+    let mut window = |tag| {
+        let widget = Box::new(Marker(tag));
+        ui.create(widget, None, None, &mut Payload::None)
+            .expect("a window")
+    };
+    let (_panel, marks) = (window("panel"), window("marks"));
+    ui.draw_first = Some(marks);
+    let mut host = OrderLog::default();
+    ui.draw_all(&mut host);
+    assert_eq!(
+        host.log,
+        ["marks behind", "flush", "panel window", "marks window"]
+    );
+    ui.delete(marks);
+    host.log.clear();
+    ui.draw_all(&mut host);
+    assert_eq!(host.log, ["panel window"]);
+}
+
 /// A window whose update logs itself and pushes its tag as a request.
 struct Asker {
     tag: &'static str,

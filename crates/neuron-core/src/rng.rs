@@ -65,8 +65,15 @@ pub fn take_draws() -> Vec<Draw> {
 pub const RAND_MAX: i32 = 0x7FFF;
 
 /// A CRT state that several generators draw from (one thread's state).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SharedCrtState(Arc<AtomicU32>);
+
+impl Default for SharedCrtState {
+    /// The state of a thread that never called `srand`.
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(1)))
+    }
+}
 
 /// The C runtime's linear congruential generator: its own state, or a
 /// state it shares with other generators once linked.
@@ -168,6 +175,14 @@ impl CrtRand {
         self.shared = Some(shared.clone());
     }
 
+    /// Its own state becomes `shared`'s, from which it draws from now on:
+    /// what a `srand` and the draws after it left in the thread's state.
+    pub fn join(&mut self, shared: &SharedCrtState) {
+        let state = self.current();
+        shared.0.store(state, Ordering::Relaxed);
+        self.link(shared);
+    }
+
     /// Whether the generator draws from a shared state.
     #[must_use]
     pub fn is_linked(&self) -> bool {
@@ -200,6 +215,20 @@ mod tests {
         assert_eq!(drawn, want);
         assert!(client.is_linked() && server.is_linked());
         assert_eq!(client, server);
+    }
+
+    #[test]
+    fn a_joining_generator_gives_the_thread_its_state() {
+        let thread = SharedCrtState::default();
+        let mut client = CrtRand::with_seed(5);
+        client.link(&thread);
+        assert_eq!(client, CrtRand::default(), "a thread without a srand");
+        let mut server = CrtRand::with_seed(7);
+        let _ = server.rand();
+        let mut expected = server.clone();
+        server.join(&thread);
+        let drawn = [client.rand(), server.rand()];
+        assert_eq!(drawn, [expected.rand(), expected.rand()]);
     }
 
     #[test]

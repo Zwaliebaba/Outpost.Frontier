@@ -376,6 +376,11 @@ fn add(a: f32, b: f32) -> f32 {
 }
 
 impl MapState {
+    /// The map's `rand()` draws from the client thread's CRT state.
+    pub(super) fn link_rand(&mut self, shared: &neuron_core::rng::SharedCrtState) {
+        self.rng.link(shared);
+    }
+
     /// `ZoomToClick`'s run (`nn_navmap_view.cpp:237`, without the object
     /// tools and the sound, which are the window's): the pan that puts the
     /// click (`ClickU`, `ClickV`, fractions of the map) at the centre less

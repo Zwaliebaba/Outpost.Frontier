@@ -195,6 +195,7 @@ fn the_navigation_map_draws_its_frame_between_its_panels_and_its_tools() {
         button,
         navmap::NavMapInput::default(),
         navmap::NavMapStatics::default(),
+        &neuron_core::rng::SharedCrtState::default(),
     )
     .expect("the navigation map");
     let control = ui.win_control(id).expect("a control");
