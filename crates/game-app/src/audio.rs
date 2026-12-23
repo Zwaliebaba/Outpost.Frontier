@@ -6,7 +6,9 @@
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::streamed::Background;
-use neuron_client::audio::client::{ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey};
+use neuron_client::audio::client::{
+    ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey, SourceStart,
+};
 use neuron_core::scene::InstanceId;
 
 use crate::oracle::audio::AudioLog;
@@ -110,6 +112,12 @@ pub trait SoundCalls {
     /// The sound configuration (`[Ducking]`, the dialogue's pan).
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         neuron_client::audio::client::config::SoundConfig::default()
+    }
+    /// The sources' starts since the last call, for the oracle's
+    /// `sources.jsonl` ([`neuron_client::audio::client::ClientSound::
+    /// take_source_starts`]).
+    fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        Vec::new()
     }
     /// The source's `Stop` and `Release`.
     fn release_source(&mut self, _key: SourceKey) {}
@@ -837,6 +845,9 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
         self.sound.set_pan(&mut self.env, key, pan);
     }
+    fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        self.sound.take_source_starts()
+    }
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         self.sound.config
     }
@@ -913,6 +924,9 @@ impl SoundCalls for Logged<'_> {
     }
     fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
         self.inner.set_source_pan(key, pan);
+    }
+    fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        self.inner.take_source_starts()
     }
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         self.inner.sound_config()
