@@ -257,13 +257,14 @@ struct Streams {
     streams: BTreeMap<u32, Stream>,
 }
 
-/// A stream's bytes, looping, started, volume and destroyed.
+/// A stream's bytes, looping, started, volume, pan and destroyed.
 #[derive(Clone, Debug, PartialEq)]
 struct Stream {
     bytes: usize,
     looping: bool,
     started: bool,
     volume: i32,
+    pan: i32,
     destroyed: bool,
 }
 
@@ -275,6 +276,7 @@ impl streamed::ClientStreamer for Streams {
             looping,
             started: false,
             volume: 0,
+            pan: 0,
             destroyed: false,
         };
         self.streams.insert(self.next, stream);
@@ -292,7 +294,9 @@ impl streamed::ClientStreamer for Streams {
     fn set_volume(&mut self, stream: u32, volume: i32) {
         self.streams.get_mut(&stream).unwrap().volume = volume;
     }
-    fn set_pan(&mut self, _: u32, _: i32) {}
+    fn set_pan(&mut self, stream: u32, pan: i32) {
+        self.streams.get_mut(&stream).unwrap().pan = pan;
+    }
     fn status(&mut self, stream: u32) -> u32 {
         let s = &self.streams[&stream];
         if s.destroyed {
@@ -426,6 +430,39 @@ fn background_fades_and_no_streamer() {
     assert_eq!(streamed::stream_volume(-96.5), -9999);
     assert_eq!(streamed::stream_volume(0.5), 0);
     assert_eq!(streamed::stream_volume(-12.345), -1234);
+}
+
+/// PT157: a volume set on a streamed source ends its fade and reaches the
+/// stream at once (`FStreamedSource::SetAttenuation`), as a script's does
+/// on the room's music that still fades in; so does a pan.
+#[test]
+fn a_set_volume_ends_a_streams_fade() {
+    use streamed::Background::Music;
+    let (mut mixer, mut device, mut sound) = streaming();
+    let a = neuron_core::id::create_id(b"music_a");
+    assert!(sound.set_background(&mut env(&mut mixer, &mut device, 0), Music, a, 1, -1.0));
+    let key = sound.background(Music).unwrap();
+    let e = &mut env(&mut mixer, &mut device, 0);
+    sound.tick(e, None, 1.0, &NoAttachments);
+    sound.set_attenuation(e, key, -20.0);
+    sound.set_pan(e, key, -2500.7);
+    let heard = stream(&device, 1);
+    assert_eq!((heard.volume, heard.pan), (-2000, -2500));
+    for _ in 0..4 {
+        let e = &mut env(&mut mixer, &mut device, 0);
+        sound.tick(e, None, 1.0, &NoAttachments);
+    }
+    assert_eq!(sound.source(key).unwrap().attenuation_db, -20.0);
+    assert_eq!(stream(&device, 1).volume, -2000, "the fade is over");
+    // Beyond the limits, and on a source that is gone.
+    let e = &mut env(&mut mixer, &mut device, 0);
+    sound.set_attenuation(e, key, 6.0);
+    sound.set_pan(e, key, 20000.0);
+    sound.stop_all_except(e, None);
+    sound.set_attenuation(e, key, -20.0);
+    sound.set_pan(e, key, 0.0);
+    let heard = stream(&device, 1);
+    assert_eq!((heard.volume, heard.pan), (0, 10000));
 }
 
 /// `PauseAllClientSounds` and `ResumePausedClientSounds`: a paused source

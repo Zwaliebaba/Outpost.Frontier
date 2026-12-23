@@ -389,9 +389,7 @@ impl SoundSources for SoundLayer<'_, '_> {
         source_attach(self.sound, source)
     }
     fn set_attenuation(&mut self, source: SourceKey, db: f32) {
-        if let Some(s) = self.sound.source_mut(source) {
-            s.set_attenuation(db);
-        }
+        self.sound.set_attenuation(&mut self.env, source, db);
     }
     fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
         if let Some(s) = self.sound.source_mut(source) {
@@ -571,9 +569,7 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
         }
     }
     fn set_source_db(&mut self, source: SourceKey, db: f32) {
-        if let Some(s) = self.sound.source_mut(source) {
-            s.set_attenuation(db);
-        }
+        self.sound.set_attenuation(&mut self.env, source, db);
     }
     fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey> {
         let arch = self.sound.sound_by_id(sound_id)?;
@@ -683,10 +679,9 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
         }
     }
     fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]) {
-        if let Some(s) = self.sound.source_mut(source) {
-            s.set_attenuation(attenuation);
-            s.set_pan(pan);
-        }
+        self.sound
+            .set_attenuation(&mut self.env, source, attenuation);
+        self.sound.set_pan(&mut self.env, source, pan);
         self.set_source_position(source, position);
     }
     fn set_source_position(&mut self, source: SourceKey, position: [f32; 3]) {
@@ -826,14 +821,10 @@ impl SoundCalls for SoundLayer<'_, '_> {
         self.sound.source(key).map_or(0, |s| s.duration_ms())
     }
     fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
-        if let Some(s) = self.sound.source_mut(key) {
-            s.set_attenuation(db);
-        }
+        self.sound.set_attenuation(&mut self.env, key, db);
     }
     fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
-        if let Some(s) = self.sound.source_mut(key) {
-            s.set_pan(pan);
-        }
+        self.sound.set_pan(&mut self.env, key, pan);
     }
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         self.sound.config
