@@ -322,6 +322,23 @@ impl OracleDevice for NoDevice {
     }
 }
 
+/// The variable that gives an `+oracle` run a user folder of its own, so
+/// that two clients play on one machine as two players (Gate G6.2; the
+/// port's only).
+pub const USER_DIR_VARIABLE: &str = "OUTPOST_ORACLE_USER_DIR";
+
+/// The `+oracle` run's own user folder; `None` without the oracle mode or
+/// the variable.
+#[must_use]
+pub fn user_dir() -> Option<std::path::PathBuf> {
+    std::env::args_os()
+        .any(|a| a.eq_ignore_ascii_case("+oracle"))
+        .then(|| std::env::var_os(USER_DIR_VARIABLE))
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 /// The client's answers to the script for one frame: the tree of its
 /// interface, its screenshot, clicks on it, the key map's commands and the
 /// posted keys; the pending state it takes.

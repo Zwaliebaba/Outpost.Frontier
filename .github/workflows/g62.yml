@@ -1,0 +1,61 @@
+name: Real clients
+
+# Gate G6.2: two OutpostFrontier.exe on one OutpostServer.exe, driven by oracle scripts
+# (apps/outpost-frontier/tests/g6_real_clients.rs).
+on:
+  push:
+    branches: [claude/p6-stream-a-real-clients]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-clients-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  session:
+    name: Two clients and the server
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the executables and the test
+        run: |
+          cargo build --locked --release -p outpost-frontier -p outpost-server --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p outpost-frontier --test g6_real_clients --no-run
+      - name: Prepare the display
+        # Two windows of 1024x768 with their frames.
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
+          catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+      - name: Play the session
+        timeout-minutes: 30
+        env:
+          OUTPOST_G62: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
+          OUTPOST_G62_OUT: ${{ runner.temp }}\g62
+        run: cargo test --locked --release -p outpost-frontier --test g6_real_clients -- --nocapture
+      - name: Upload the records and pictures
+        # The clients' and the server's records, their scripts and the screenshots; the copied
+        # INI files are left out.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-clients
+          path: |
+            ${{ runner.temp }}/g62
+            !${{ runner.temp }}/g62/install
+          if-no-files-found: warn
+          retention-days: 7

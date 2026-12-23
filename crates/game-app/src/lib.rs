@@ -207,9 +207,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         neuron_client::ENGINE_VERSION
     )?;
 
-    let documents = known_folder::documents()
-        .ok_or_else(|| failure("the Documents folder could not be found".into()))?;
-    let paths = UserPaths::from_documents(&documents);
+    let paths = if let Some(dir) = oracle::user_dir() {
+        UserPaths::at(dir)
+    } else {
+        let documents = known_folder::documents()
+            .ok_or_else(|| failure("the Documents folder could not be found".into()))?;
+        UserPaths::from_documents(&documents)
+    };
     open_spew_log(paths.root());
     let (profile, origin) = profile::Profile::load_or_import(
         &paths,
