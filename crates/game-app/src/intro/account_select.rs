@@ -188,7 +188,7 @@ impl PageAccountSelect {
         if kept {
             self.begin_leave(ui, Leave::Servers);
         } else {
-            let _ = crate::neuronet::error::open(ui, IDS_BAD_KEY, None);
+            crate::neuronet::error::run_modal(ui, IDS_BAD_KEY);
             self.leaving = None;
         }
     }

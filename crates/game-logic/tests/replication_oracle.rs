@@ -1530,6 +1530,7 @@ fn the_record_and_the_port_read_alike() {
                     destroyed: 1,
                     cause: 5,
                     inflictor_id: 7,
+                    inflictor_owner: 0,
                     entries: vec![
                         DamageEntry {
                             sub_obj_id: 1,
