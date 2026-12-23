@@ -2600,6 +2600,8 @@ struct ProbeOut {
     rocks_down: usize,
     /// The bullets in the world after each frame.
     bullets: BulletCount,
+    /// The switches to another system made after a frame's draw.
+    switches: usize,
     /// The lines of the tractor's beam in each frame that had one.
     beams: Vec<usize>,
     /// The jettison run's frames from the first with the cargo aboard.
@@ -2729,6 +2731,7 @@ fn fly_probe_with(
             removed: Vec::new(),
             rocks_down: 0,
             bullets: BulletCount::default(),
+            switches: 0,
             beams: Vec::new(),
             holds: Vec::new(),
             landing: Vec::new(),
@@ -2748,6 +2751,7 @@ fn fly_probe_with(
     }
     let mut rocks_down = 0;
     let mut bullets = BulletCount::default();
+    let mut switches = 0;
     let mut beams = Vec::new();
     let mut holds = Vec::new();
     let mut landing = Vec::new();
@@ -2950,7 +2954,11 @@ fn fly_probe_with(
         } else {
             let _ = cx.interface.frame(input, &mut Viewer);
         }
+        let drawn_in = states.space_app().map(|app| app.system);
         states.after_draw_current(&mut cx);
+        if states.space_app().map(|app| app.system) != drawn_in {
+            switches += 1;
+        }
         enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
@@ -3371,6 +3379,7 @@ fn fly_probe_with(
         removed,
         rocks_down,
         bullets,
+        switches,
         beams,
         holds,
         landing,
@@ -4487,6 +4496,8 @@ fn a_gate_takes_the_player_there_and_back() {
         return;
     }
     assert_eq!(saved(&out.autosave, "system"), Some("he01"));
+    // Each switch waited for the draw of the frame that asked for it.
+    assert_eq!(out.switches, 2);
     let ([x, y, z], _) = out.last.expect("the player's ship");
     // `he01_to_he03` is at (-12831, 0, -81511): a ring of 500 m, 350 m
     // behind it.

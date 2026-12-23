@@ -6773,7 +6773,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
     }
 
-    /// `ClientObjDb_Reap` after the frame's draw.
+    /// `ClientObjDb_Reap` after the frame's draw, then a jump's switch to
+    /// the next system (`ProcessPendingSystemSwitch`).
     fn after_draw(&mut self, cx: &mut ClientContext<'_, I, C>) {
         let (interface, core) = (&mut cx.interface, &mut cx.core);
         let (Some(app), Some(link), Some(session)) = (
@@ -6787,14 +6788,39 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             effects: interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
         };
+        let mut switched = false;
         interface.with_fx(&mut |fx| {
             space_state::reap(
                 app,
                 link,
                 session.world(),
+                space_state::WeaponsFrame {
+                    options,
+                    fx: &mut *fx,
+                },
+            );
+            switched = space_state::switch_system(
+                app,
+                link,
+                session,
                 space_state::WeaponsFrame { options, fx },
+                &mut core.entry_fields,
             );
         });
+        // `StarSysLeave` and `StarSysEnter`: the old fields' meshes and the
+        // old system's preloads go, the new system's preloads are taken and
+        // its fields' files recorded.
+        if switched {
+            destroy_dropped_meshes(interface, &mut core.entry_fields);
+            let preloads = std::mem::take(&mut core.entry_fields.preloads);
+            let system_preloads = &mut core.system_preloads;
+            interface.with_sound(&mut |s| {
+                let mut sounds = crate::system_preloads::SoundPreloads(s);
+                system_preloads.leave(&mut sounds);
+                system_preloads.load(&preloads, &mut sounds);
+            });
+            write_field_files(&mut core.entry_fields, core.oracle.as_mut());
+        }
     }
 
     /// The controller's effects, walked in the engine's draw phase
@@ -7380,20 +7406,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
             );
         });
-        // A jump's `StarSysLeave` and `StarSysEnter` in the update: the old
-        // fields' meshes and the old system's preloads go, the new system's
-        // preloads are taken and its fields' files recorded.
-        if app.system_switched {
-            destroy_dropped_meshes(interface, &mut core.entry_fields);
-            let preloads = std::mem::take(&mut core.entry_fields.preloads);
-            let system_preloads = &mut core.system_preloads;
-            interface.with_sound(&mut |s| {
-                let mut sounds = crate::system_preloads::SoundPreloads(s);
-                system_preloads.leave(&mut sounds);
-                system_preloads.load(&preloads, &mut sounds);
-            });
-            write_field_files(&mut core.entry_fields, core.oracle.as_mut());
-        }
         // `TickMaterialAnimationPlayback(dt)` at the end of the world step
         // (`space_state.cpp:1089`), which runs with an active camera unless
         // the local server's tick is skipped.
