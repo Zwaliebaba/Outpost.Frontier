@@ -21,6 +21,7 @@ use game_app::boot_interface;
 use game_app::client::{ClientContext, ClientRequest, client_states};
 use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
+use game_app::hud::contact_list;
 use game_app::hud::receiver::HudReceiver;
 use game_app::hud::target::HudTarget;
 use game_app::hud_events::{USER_CHAT, USER_PAUSE, dispatch};
@@ -70,6 +71,9 @@ use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
 use neuron_server::machine::{ClockSeed, PortableMachine};
 use neuron_server::net::{HostConfig, HostSettings, HostTiming, QuicServer, ServerIdentity};
+
+#[path = "support/real_clients.rs"]
+mod real_clients;
 
 const WAIT: Duration = Duration::from_secs(20);
 const SIGNATURE: &str = "00010203-04050607-08090a0b-0c0d0e0f";
@@ -214,8 +218,14 @@ impl Remote {
     /// `OutpostServer` over `outdir/` in this process, as its `run` makes
     /// it, its accounts under `user_data`.
     fn real(user_data: PathBuf) -> Self {
+        Self::real_in(real_clients::outdir(), user_data)
+    }
+
+    /// [`Remote::real`] started in `install_dir`, whose INI files say what
+    /// it runs.
+    fn real_in(install_dir: PathBuf, user_data: PathBuf) -> Self {
         let info = StartupInfo {
-            install_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir"),
+            install_dir,
             user_data,
             max_players: 4,
             allow_new_players: true,
@@ -350,10 +360,56 @@ impl Game<'_, '_> {
             if let Some(remote) = &mut *self.remote.borrow_mut() {
                 remote.pump();
             }
-            tick_client_frame(&mut self.frame, self.states, self.cx, 1.0 / 30.0);
-            self.states.after_draw_current(self.cx);
+            self.tick();
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// The id of the player's ship.
+    fn ship(&self) -> u32 {
+        let link = self.cx.core.link.as_ref().unwrap();
+        link.receiver.player.character_id
+    }
+
+    /// How far the player's ship is from object `id`; `None` while the
+    /// client's world has no such object.
+    fn distance(&self, id: u32) -> Option<f32> {
+        let world = self.cx.core.session.as_ref()?.world_ref();
+        let at = |id: u32| Some(world.get(world.find(id)?)?.engine.position);
+        let (a, b) = (at(self.ship())?, at(id)?);
+        let [x, y, z] = [a.x - b.x, a.y - b.y, a.z - b.z];
+        Some((x * x + y * y + z * z).sqrt())
+    }
+
+    /// What the player's ship does (its behaviour's id).
+    fn behavior(&self) -> Option<i32> {
+        let world = self.cx.core.session.as_ref()?.world_ref();
+        let manager = world.behavior_manager(world.find(self.ship())?)?;
+        Some(manager.state.behavior)
+    }
+
+    /// The object chosen in the contact list, then the command `name`.
+    fn order(&mut self, target: u32, name: &str) {
+        let list = self.ui().find_by_name(contact_list::NAME).unwrap();
+        let list = self.ui().widget_mut::<contact_list::HudContactList>(list);
+        list.unwrap().pending_select = Some(target);
+        self.press(name);
+    }
+
+    /// The key of the command `name`, down and up.
+    fn press(&mut self, name: &str) {
+        let command = game_app::keymap::nickname_id(name.as_bytes());
+        let events = Rc::clone(&self.cx.core.events);
+        for down in [true, false] {
+            events.borrow_mut().record.down = down;
+            assert!(dispatch(self.ui(), &events, command, 1), "{name}");
+        }
+    }
+
+    /// One frame of the client alone.
+    fn tick(&mut self) {
+        tick_client_frame(&mut self.frame, self.states, self.cx, 1.0 / 30.0);
+        self.states.after_draw_current(self.cx);
     }
 
     fn find<W: Widget>(&mut self) -> Option<NodeId> {
@@ -741,12 +797,17 @@ impl Game<'_, '_> {
     /// The server joined and its first character loaded into its base; one
     /// is made for a new account.
     fn load_into_the_base(&mut self) {
+        self.load_into_the_base_as("Juni");
+    }
+
+    /// The base of a character `name`, made when the account has none.
+    fn load_into_the_base_as(&mut self, name: &str) {
         self.until("page's list", |g| g.find::<UiFastTable>().is_some());
         self.choose_server();
         self.click(server_select::CMD_CONNECT);
         let page = self.character_page();
         if self.characters(page).0.is_empty() {
-            self.create_character("Juni", &["Juni"]);
+            self.create_character(name, &[name]);
         }
         let table = self.find::<UiFastTable>().unwrap();
         self.ui().with_widget(table, (), |w, ui| {
@@ -863,6 +924,15 @@ impl Game<'_, '_> {
 /// The client at its main menu with a new player's files in a folder of
 /// its own and `remote` in the address book.
 fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPaths)) {
+    run_on(name, Rc::new(RefCell::new(Some(remote))), test);
+}
+
+/// A client beside the others of `shared`, the server.
+fn run_on(
+    name: &str,
+    shared: Rc<RefCell<Option<Remote>>>,
+    test: impl FnOnce(&mut Game<'_, '_>, &UserPaths),
+) {
     if !data_dir().join("INTERFACE").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
         return;
@@ -877,7 +947,12 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
     neuronet::register(&mut ui.factory);
 
     // The client's game data is its in-process server's.
-    let data = remote.logic.as_ref().map(|l| l.world.data_arc());
+    let (data, address) = {
+        let remote = shared.borrow();
+        let remote = remote.as_ref().unwrap();
+        let data = remote.logic.as_ref().map(|l| l.world.data_arc());
+        (data, remote.host.borrow().local_address())
+    };
     let data: Arc<GameData> = data.unwrap_or_default();
     let mut start = |_: &LocalServerRequest| {
         let (client, end) = loopback();
@@ -895,8 +970,7 @@ fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPat
         oracle: false,
     };
     let pace = Rc::new(Cell::new(1.0));
-    let token = format!("-s{}", remote.host.borrow().local_address());
-    let shared = Rc::new(RefCell::new(Some(remote)));
+    let token = format!("-s{address}");
     let server = Rc::clone(&shared);
     let clock = Rc::new(Cell::new(0.0));
     let (mut last, seconds, at) = (Instant::now(), Rc::clone(&clock), Rc::clone(&pace));
@@ -1684,4 +1758,126 @@ fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
         assert!(game.on_server_page());
         assert!(game.remote.borrow().as_ref().unwrap().logins.is_empty());
     });
+}
+
+/// Frames of two clients, their server's between them, until `done`; at
+/// most `limit` of them.
+fn both(
+    a: &mut Game<'_, '_>,
+    b: &mut Game<'_, '_>,
+    what: &str,
+    limit: u32,
+    mut done: impl FnMut(&Game<'_, '_>, &Game<'_, '_>) -> bool,
+) {
+    for _ in 0..limit {
+        if done(a, b) {
+            return;
+        }
+        a.remote.borrow_mut().as_mut().unwrap().pump();
+        a.tick();
+        b.tick();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let does = (a.behavior(), b.behavior());
+    panic!("no {what} in {limit} frames: {does:?}");
+}
+
+/// Two players on the server: Ann comes to Bob's ship and invites him to a
+/// group, flies in formation with him to the trade lane, and both go through
+/// it, at whose end each sees the other. (The jump to another system is in
+/// Gate G6.2's second session, `g6_real_clients_together.rs`.)
+#[test]
+fn two_players_fly_together_through_a_lane() {
+    const GO: &str = "USER_MANEUVER_GOTO";
+    const DOCK: &str = "USER_MANEUVER_DOCK";
+    /// `BEHAVIOR_FORMATION`.
+    const FORMATION: i32 = 10;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-together-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    // The lane beside the base, and a ring near its other end.
+    let entrance = create_id(b"he01_Trade_Lane_Ring_146");
+    let beyond = create_id(b"he01_Trade_Lane_Ring_16");
+    // No traffic and no pirates: a lane whose ring they shoot puts its ships
+    // out half way (`LaneAction::do_simulation_controller`).
+    let install = real_clients::install_dir(&server, false);
+    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            // Out of the ring, then to a stop: a ship that moves refuses
+            // the way to it (`GotoBehavior::evaluate`).
+            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                let mut left = count;
+                both(ann, bob, "wait", count + 1, |_, _| {
+                    left = left.wrapping_sub(1);
+                    left == 0
+                });
+            };
+            wait(ann, bob, 300);
+            let throttle = game_app::keymap::nickname_id(b"USER_DEC_THROTTLE");
+            for down in [true, false] {
+                let events = [&ann.cx.core.events, &bob.cx.core.events].map(Rc::clone);
+                for (g, events) in [ann.ui(), bob.ui()].into_iter().zip(events) {
+                    events.borrow_mut().record.down = down;
+                    assert!(dispatch(g, &events, throttle, 1));
+                }
+                wait(ann, bob, 100);
+            }
+            let (a, b) = (ann.ship(), bob.ship());
+            ann.order(b, GO);
+            wait(ann, bob, 2);
+            both(ann, bob, "way to Bob", 900, |ann, bob| {
+                let near = |d: Option<f32>| d.is_some_and(|d| d < 150.0);
+                near(ann.distance(b)) && near(bob.distance(a))
+            });
+
+            ann.press("USER_GROUP_INVITE");
+            let chat = Rc::clone(&bob.cx.core.chat);
+            both(ann, bob, "invitation", 90, |_, _| {
+                !chat.borrow().requests.is_empty()
+            });
+            assert!(chat.borrow_mut().answer_request(true));
+            both(ann, bob, "group", 90, |ann, bob| {
+                let in_group = |g: &Game<'_, '_>| !g.cx.core.chat.borrow().group.is_empty();
+                in_group(ann) && in_group(bob)
+            });
+            ann.press("USER_MANEUVER_FORMATION");
+            both(ann, bob, "formation", 90, |ann, _| {
+                ann.behavior() == Some(FORMATION)
+            });
+            bob.order(entrance, GO);
+            both(ann, bob, "lane's ring", 1200, |ann, bob| {
+                let near = |g: &Game<'_, '_>| g.distance(entrance).is_some_and(|d| d < 1500.0);
+                near(ann) && near(bob)
+            });
+            assert_eq!(ann.behavior(), Some(FORMATION));
+            assert!(ann.distance(b).unwrap() < 250.0, "{:?}", ann.distance(b));
+
+            ann.order(entrance, DOCK);
+            bob.order(entrance, DOCK);
+            both(ann, bob, "end of the lane", 1500, |ann, bob| {
+                let there = |g: &Game<'_, '_>| g.distance(beyond).is_some_and(|d| d < 2700.0);
+                there(ann) && there(bob)
+            });
+            both(ann, bob, "sight of each other", 150, |ann, bob| {
+                let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
+                near(ann.distance(b)) && near(bob.distance(a))
+            });
+        });
+    });
+    let _ = fs::remove_dir_all(server);
 }
