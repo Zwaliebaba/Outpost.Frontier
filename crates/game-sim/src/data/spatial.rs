@@ -24,6 +24,8 @@
 // when the reference takes that side, which needs negated comparisons.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::OnceLock;
+
 use neuron_core::hash::eq_ignore_case;
 use neuron_core::math::Vector;
 
@@ -1093,35 +1095,73 @@ impl BspPartition {
 /// The radius the smallest-zone queries start from (`kNoZoneRadius`).
 const NO_ZONE_RADIUS: f32 = 1.0e20;
 
+/// A system's zone tree (`SYSTEM::Spatial`): a BSP partition of its zones
+/// in their order, each `{zone, position, radius}`; the handle of a zone is
+/// its index in [`ZoneTree::zones`] plus one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneTree {
+    /// The partition.
+    pub partition: SpatialPartition,
+    /// The zones' ids by their handles.
+    pub zones: Vec<u32>,
+}
+
+/// Where a system keeps its zone tree once it is built. It follows from
+/// the system's zones, so it counts for nothing in a comparison.
+#[derive(Clone, Debug, Default)]
+pub struct ZoneTreeCell(OnceLock<ZoneTree>);
+
+impl PartialEq for ZoneTreeCell {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl Universe {
-    /// `SYSTEM::BuildZoneTree`: a BSP partition of the system's zones in
-    /// their order, each `{zone, position, radius}`; the handle of a zone is
-    /// its index in the system's zone list plus one. The C++ builds the tree
-    /// once and keeps it; the zones never change, so building it again gives
-    /// the same tree.
+    /// `SYSTEM::GetZoneTree`: the system's zone tree, built at the first
+    /// question and kept (`SYSTEM::BuildZoneTree`; the zones never change
+    /// once the universe is loaded). None for an unknown system.
     #[must_use]
-    pub fn zone_tree(&self, system: u32) -> (SpatialPartition, Vec<&Zone>) {
-        let zones: Vec<&Zone> = self.system_zones(system).collect();
-        let mut tree = SpatialPartition::Bsp(BspPartition::default());
-        for (index, zone) in zones.iter().enumerate() {
-            tree.add(SpatialEntry {
-                object: u32::try_from(index + 1).unwrap_or(u32::MAX),
-                position: zone.pos,
-                radius: zone.radius(),
-            });
-        }
-        (tree, zones)
+    pub fn zone_tree(&self, system: u32) -> Option<&ZoneTree> {
+        let cell = &self.systems.get(&system)?.zone_tree;
+        Some(cell.0.get_or_init(|| {
+            let mut partition = SpatialPartition::Bsp(BspPartition::default());
+            let mut zones = Vec::new();
+            for zone in self.system_zones(system) {
+                zones.push(zone.nickname);
+                partition.add(SpatialEntry {
+                    object: u32::try_from(zones.len()).unwrap_or(u32::MAX),
+                    position: zone.pos,
+                    radius: zone.radius(),
+                });
+            }
+            ZoneTree { partition, zones }
+        }))
+    }
+
+    /// The zones `query` finds in the system's zone tree, in its order.
+    pub fn zones_found(
+        &self,
+        system: u32,
+        query: impl FnOnce(&SpatialPartition, &mut QueryResult),
+    ) -> Vec<&Zone> {
+        let Some(tree) = self.zone_tree(system) else {
+            return Vec::new();
+        };
+        let mut result = QueryResult::default();
+        query(&tree.partition, &mut result);
+        let zone = |&handle: &u32| {
+            let index = usize::try_from(handle).ok()?.checked_sub(1)?;
+            self.zones.get(tree.zones.get(index)?)
+        };
+        result.items.iter().filter_map(zone).collect()
     }
 
     /// The zones of the system the zone tree finds for `sphere`, in order.
-    fn zones_near<'a>(tree: &(SpatialPartition, Vec<&'a Zone>), sphere: &Sphere) -> Vec<&'a Zone> {
-        let mut result = QueryResult::default();
-        tree.0.query_sphere(sphere, &mut result);
-        result
-            .items
-            .iter()
-            .filter_map(|&h| tree.1.get(usize::try_from(h).ok()? - 1).copied())
-            .collect()
+    fn zones_near(&self, system: u32, sphere: &Sphere) -> Vec<&Zone> {
+        self.zones_found(system, |tree, result| {
+            tree.query_sphere(sphere, result);
+        })
     }
 
     /// `GetSphereProperties`: the OR of the property flags of the zones
@@ -1129,10 +1169,9 @@ impl Universe {
     /// only the smallest counts.
     #[must_use]
     pub fn sphere_properties(&self, system: u32, sphere: &Sphere) -> u32 {
-        let tree = self.zone_tree(system);
         let mut combined = 0;
         let mut exclusive: Option<(u32, f32)> = None;
-        for zone in Self::zones_near(&tree, sphere) {
+        for zone in self.zones_near(system, sphere) {
             if zone.sphere_cull(sphere) {
                 continue;
             }
@@ -1153,8 +1192,7 @@ impl Universe {
     /// the sphere reaches.
     #[must_use]
     pub fn nested_properties(&self, system: u32, sphere: &Sphere) -> u32 {
-        let tree = self.zone_tree(system);
-        Self::zones_near(&tree, sphere)
+        self.zones_near(system, sphere)
             .iter()
             .filter(|z| !z.sphere_cull(sphere))
             .fold(0, |acc, z| acc | z.property_flags)
@@ -1171,14 +1209,13 @@ impl Universe {
         radius_first: bool,
         keep: impl Fn(&Zone) -> bool,
     ) -> Option<u32> {
-        let tree = self.zone_tree(system);
         let sphere = Sphere {
             center: point,
             radius: query_radius,
         };
         let mut best = None;
         let mut best_radius = NO_ZONE_RADIUS;
-        for zone in Self::zones_near(&tree, &sphere) {
+        for zone in self.zones_near(system, &sphere) {
             if !keep(zone) {
                 continue;
             }

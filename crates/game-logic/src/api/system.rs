@@ -431,27 +431,14 @@ fn zones_found(
     query: impl FnOnce(&SpatialPartition, &mut QueryResult),
     culled: impl Fn(&game_sim::data::zone::Zone) -> bool,
 ) -> Vec<u32> {
-    let data = cx.world.data();
-    let (tree, zones) = data.universe.zone_tree(system);
-    let mut hits = QueryResult::default();
-    query(&tree, &mut hits);
-    let mut out = Vec::new();
-    for item in hits.items {
-        if out.len() >= max as usize {
-            break;
-        }
-        let Some(zone) = usize::try_from(item)
-            .ok()
-            .and_then(|i| zones.get(i.checked_sub(1)?))
-        else {
-            continue;
-        };
-        if culled(zone) {
-            continue;
-        }
-        out.push(zone.nickname);
-    }
-    out
+    let universe = &cx.world.data().universe;
+    universe
+        .zones_found(system, query)
+        .into_iter()
+        .filter(|zone| !culled(zone))
+        .take(max as usize)
+        .map(|zone| zone.nickname)
+        .collect()
 }
 
 /// `InZones(position, radius)`: the zones the sphere reaches (the zone

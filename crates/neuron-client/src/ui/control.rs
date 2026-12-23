@@ -124,6 +124,9 @@ pub trait MeshLoader {
         let _ = (path, aux_path);
         false
     }
+    /// Loads the models a draw asked for, which the renderer it held kept
+    /// from loading; the engine calls it before the interface's draw.
+    fn load_late(&mut self) {}
     /// `MiscUtilLoadMaterialLibrary(path)`: the file's material library
     /// loaded as a group (`LoadFromFileSystem`), applied
     /// (`ApplyVerifyGroup`) and its textures resolved
