@@ -183,18 +183,28 @@ pub fn update_jumps<T>(
 ) {
     let player = link.receiver.player.character_id;
     let receiver = &mut link.receiver;
-    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = receiver
+    // `~FClientShipGameobj` takes the ship's jump with it.
+    let objects = &receiver.objects;
+    receiver
         .jumps
         .ships
-        .keys()
-        .filter_map(|&id| {
-            let h = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle)?;
-            Some((id, h))
-        })
+        .retain(|&id, _| objects.find(id, 1).is_some());
+    // The ships in their list's order; one marked done is not updated
+    // (`Slot158`).
+    let ships: Vec<(u32, Option<game_sim::object::ObjHandle>)> = objects
+        .bucket(crate::objects::ClientObjectKind::Ship)
+        .filter(|(key, _)| !objects.is_done(*key))
+        .map(|(_, o)| (o.id, o.handle))
+        .filter(|(id, _)| receiver.jumps.ships.contains_key(id))
+        .collect();
+    let order: Vec<u32> = ships.iter().map(|(id, _)| *id).collect();
+    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = ships
+        .into_iter()
+        .filter_map(|(id, h)| Some((id, h?)))
         .collect();
     let steps = receiver
         .jumps
-        .update(&mut receiver.objects.rand, dt, player, &|id| {
+        .update(&mut receiver.objects.rand, dt, player, &order, &|id| {
             handles.get(&id).copied()
         });
     run_jump_steps(app, link, world, weapons, steps);
@@ -3544,13 +3554,7 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (requests, mut paused) = crate::space_frame::begin_simulation(
-            world,
-            &link.receiver.objects,
-            app.system,
-            local,
-            dt,
-        );
+        let requests = crate::space_frame::update_objects(world, &link.receiver.objects, local, dt);
         let mut reports = requests.messages;
         link.receiver
             .player
@@ -3568,6 +3572,17 @@ where
             })
             .collect();
         player_fires(app, link, world, &mut weapons, single_player, &droppers);
+        // The rest of `FClientShipGameobj::update`, before the physics step
+        // too: a landing's clock (the ship's `ActionDB`), the bays, the jump.
+        {
+            let _profile = tick_profile::scope(ClientTickSection::Objects);
+            for (key, h) in update_lands(&mut link.receiver, world, dt) {
+                app.destruction.landed(key, h, &mut link.receiver.objects);
+            }
+            update_bays(&mut link.receiver, world, dt);
+            update_jumps(app, link, world, &mut weapons, dt);
+        }
+        let mut paused = crate::space_frame::begin_step(world, app.system, local, dt);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -3617,11 +3632,6 @@ where
         physics_profile.stop();
         let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         speak_ship_reports(&mut link.receiver, world);
-        update_jumps(app, link, world, &mut weapons, dt);
-        for (key, h) in update_lands(&mut link.receiver, world, dt) {
-            app.destruction.landed(key, h, &mut link.receiver.objects);
-        }
-        update_bays(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             let ship = link

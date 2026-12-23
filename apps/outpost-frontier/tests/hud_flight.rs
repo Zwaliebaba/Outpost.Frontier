@@ -2753,6 +2753,11 @@ struct ProbeOut {
     /// that is still there, had the landing ship among its contacts, or
     /// something could hit it.
     landing_seen: u32,
+    /// The landing's own speed, which its run adds to.
+    landing_speed: f32,
+    /// The player's ship's speed after each frame it was in a jump's
+    /// tunnel.
+    tunnel: Vec<f32>,
     /// The last base the player was in before the script's quit, 0 for none.
     base: u32,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
@@ -2874,6 +2879,8 @@ fn fly_probe_with(
             holds: Vec::new(),
             landing: Vec::new(),
             landing_seen: 0,
+            landing_speed: 0.0,
+            tunnel: Vec::new(),
             base: 0,
             marks: Marks::default(),
             autosave: String::new(),
@@ -2894,6 +2901,8 @@ fn fly_probe_with(
     let mut holds = Vec::new();
     let mut landing = Vec::new();
     let mut landing_seen = 0;
+    let mut landing_speed = 0.0;
+    let mut tunnel = Vec::new();
     let mut base = 0;
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
@@ -3223,6 +3232,17 @@ fn fly_probe_with(
         if let docked @ 1.. = cx.core.location.current_base {
             base = docked;
         }
+        if let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref()) {
+            let r = &link.receiver;
+            let ship = r.player.character_id;
+            if r.jumps.player_in_tunnel(ship).is_some()
+                && let Some(h) = r.objects.find(ship, 1).and_then(|(_, o)| o.handle)
+                && let Some(view) = session.world_ref().inspect(h)
+            {
+                let v = view.velocity;
+                tunnel.push(v.x.hypot(v.y).hypot(v.z));
+            }
+        }
         if let id @ 1.. = LANDED_SHIP.get()
             && let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref())
         {
@@ -3249,6 +3269,8 @@ fn fly_probe_with(
             if !landing.is_empty() && (target || solid || scanned) {
                 landing_seen += 1;
             }
+            let land = record.and_then(|(_, o)| world.land_state(o.handle?));
+            landing_speed = land.map_or(landing_speed, |l| l.speed);
             landing.push(record.map(|(_, o)| {
                 let ship = o.handle.and_then(|h| session.world_ref().get(h));
                 ship.map_or(neuron_core::math::Vector::ZERO, |o| o.engine.position)
@@ -3522,6 +3544,8 @@ fn fly_probe_with(
         holds,
         landing,
         landing_seen,
+        landing_speed,
+        tunnel,
         base,
         marks,
         autosave,
@@ -4713,6 +4737,15 @@ fn a_gate_takes_the_player_there_and_back() {
     assert_eq!(saved(&out.autosave, "system"), Some("he01"));
     // Each switch waited for the draw of the frame that asked for it.
     assert_eq!(out.switches, 2);
+    // The tunnel puts the ship at its place before the frame's physics step,
+    // whose engine then pushes: 48000 N on 100 t for a 30th of a second is
+    // 16 m/s (PT206; the reference's `shipview` in jump_gate.txt).
+    // In the frame of a switch it stands still: it enters its new system after
+    // the step.
+    let (stands, flies): (Vec<f32>, Vec<f32>) = out.tunnel.iter().partition(|v| **v == 0.0);
+    assert!(flies.len() > 300, "{} frames", flies.len());
+    assert!(flies.iter().all(|v| (v - 16.0).abs() < 0.001), "{flies:?}");
+    assert_eq!(stands.len(), out.switches);
     let ([x, y, z], _) = out.last.expect("the player's ship");
     // `he01_to_he03` is at (-12831, 0, -81511): a ring of 500 m, 350 m
     // behind it.
@@ -5562,6 +5595,18 @@ fn a_landing_ship_flies_into_the_ring() {
     let run = (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z);
     // 50 m/s more each second from the ship's own speed on, 100 at most.
     assert!((200.0..=300.0).contains(&run), "flew {run} m: {a:?} {b:?}");
+    // The first frame is the server's landing itself, the client's starts in
+    // the second. Its clock runs before the frame's physics step (PT206): in
+    // the first step one frame is on it.
+    let first = (seen[1].x - seen[0].x)
+        .hypot(seen[1].y - seen[0].y)
+        .hypot(seen[1].z - seen[0].z);
+    let speed = out.landing_speed + 50.0 / 30.0;
+    assert!(
+        (first * 30.0 - speed).abs() < 0.2,
+        "{} m/s, not {speed}",
+        first * 30.0
+    );
     assert!(landing[seen.len()..].iter().all(Option::is_none));
 }
 

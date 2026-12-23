@@ -345,7 +345,7 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     let mut steps = Vec::new();
     for _ in 0..30 * 20 {
         let mut rand = r.objects.rand.clone();
-        steps.extend(r.jumps.update(&mut rand, 1.0 / 30.0, id, &handle));
+        steps.extend(r.jumps.update(&mut rand, 1.0 / 30.0, id, &[id], &handle));
         r.objects.rand = rand;
     }
     assert_eq!(
