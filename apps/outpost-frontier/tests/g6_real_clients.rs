@@ -2,10 +2,9 @@
 //! `OutpostServer.exe`, driven by oracle scripts. The test starts the three
 //! programs, waits for them to end and reads what they recorded.
 //!
-//! It runs on Windows only, with a desktop, and only when `OUTPOST_G62` names
+//! The session runs on Windows only, with a desktop, and only when `OUTPOST_G62` names
 //! the folder of the two executables (its CI job does); otherwise it prints a
 //! notice. `OUTPOST_G62_OUT` is where the records and pictures go.
-#![cfg(windows)]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -512,13 +511,98 @@ fn place_at(own: &[Seen], wall: f64) -> Option<(Vec<f32>, &Seen)> {
     Some((between.collect(), b))
 }
 
+/// When each frame's newest update was sent, on the wall clock; none for the
+/// place the server made the ship at.
+///
+/// An update carries its time on the owner's clock, which starts at each
+/// launch and keeps to the wall clock (`realtime`). How far the two are
+/// apart is the middle of what the updates give that name a place the
+/// owner's ship had in one record only: in flight, while it recorded.
+fn sent(seen: &[Seen], own: &[Seen]) -> Vec<Option<f64>> {
+    let mut clocks: Vec<Vec<f64>> = vec![Vec::new()];
+    let mut newest = f64::MIN;
+    let mut times: Vec<Option<(usize, f64)>> = Vec::new();
+    for s in seen {
+        let Some((_, time, place)) = s.sample.as_ref().filter(|s| s.0 > 0) else {
+            times.push(None);
+            continue;
+        };
+        let time = time * 1000.0;
+        if time < newest {
+            clocks.push(Vec::new());
+        }
+        let flight = clocks.len() - 1;
+        #[allow(clippy::float_cmp)] // The same update, or another.
+        if time != newest {
+            newest = time;
+            let mut there = own
+                .iter()
+                .filter(|o| o.wall < s.wall + 100.0 && &o.pos == place);
+            if let (Some(o), None) = (there.next(), there.next()) {
+                clocks[flight].push(o.wall - time);
+            }
+        }
+        times.push(Some((flight, time)));
+    }
+    for clock in &mut clocks {
+        clock.sort_by(f64::total_cmp);
+    }
+    let at = |(flight, time): (usize, f64)| {
+        let clock = &clocks[flight];
+        Some(clock.get(clock.len() / 2)? + time)
+    };
+    times.into_iter().map(|t| t.and_then(at)).collect()
+}
+
+/// An update sent while the owner did not record, from a ship at rest.
+#[test]
+fn an_update_from_a_standing_ship_has_its_moment() {
+    // 30 frames a second, 90 m/s for 2 s, then at rest; nothing is recorded
+    // from frame 100 to 199. The owner's clock is 5 s behind the wall's.
+    let ship = |frame: i32| Seen {
+        label: "rest".into(),
+        frame: frame.into(),
+        wall: 5000.0 + f64::from(frame) * 1000.0 / 30.0,
+        pos: vec![
+            0.0,
+            0.0,
+            3.0 * f32::from(i16::try_from(frame.min(60)).unwrap()),
+        ],
+        speed: 0.0,
+        health: Vec::new(),
+        launching: false,
+        sample: None,
+        since: 0.0,
+    };
+    let own: Vec<Seen> = (0..100).chain(200..260).map(ship).collect();
+    // The updates of the frames, each seen 40 ms later.
+    let updates = [(0, 0), (1, 20), (2, 40), (3, 59), (4, 80), (5, 150)];
+    let seen: Vec<Seen> = updates
+        .iter()
+        .map(|&(count, frame)| {
+            let s = ship(frame);
+            Seen {
+                wall: s.wall + 40.0,
+                sample: Some((count, f64::from(frame) / 30.0, s.pos.clone())),
+                ..s
+            }
+        })
+        .collect();
+    let sent = sent(&seen, &own);
+    assert_eq!(sent[0], None, "the server's place");
+    for (at, (_, frame)) in sent.iter().zip(updates).skip(1) {
+        let at = at.expect("a moment");
+        assert!((at - ship(frame).wall).abs() < 0.01, "frame {frame}: {at}");
+    }
+}
+
 /// How `watcher` sees the ship of `flown`, beside what `flown` says of it.
 ///
 /// What the watcher should show follows from the owner's newest update: the
-/// place the owner's ship had as long after the one it sent as the watcher
-/// has moved it on since. That leaves the way of the update out, some
-/// hundredths of a second. The moment it was sent is the owner's record with
-/// the update's very place.
+/// place the owner's ship had as long after it sent that ([`sent`]) as the
+/// watcher has moved it on since. That leaves the way of the update out,
+/// some hundredths of a second. A ship without an update stands where the
+/// server made it, and is compared with the owner's at once.
 fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
     let (watched, flew) = (watcher.records("ai.jsonl"), flown.records("ai.jsonl"));
     let id = own_ship(flown);
@@ -555,10 +639,9 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
     }
     let mut had = None;
     let mut appeared = 0.0;
-    let mut sent: Option<&Seen> = None;
     let mut last = (String::new(), 0.0);
     let mut metres: Apart = Vec::new();
-    for s in &seen {
+    for (s, sent) in seen.iter().zip(sent(&seen, &own)) {
         let Some((count, time, place)) = &s.sample else {
             continue;
         };
@@ -567,21 +650,15 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
                 appeared = s.wall;
             }
             had = Some(*count);
-            sent = own
-                .iter()
-                .filter(|o| o.wall < s.wall + 100.0 && &o.pos == place)
-                .max_by(|a, b| a.wall.total_cmp(&b.wall));
             println!(
                 "  sample {count} at {:7.3} s, frame {}: time {time:.4}, {place:?}, sent {:?} ms before",
                 at(s.wall),
                 s.frame,
-                sent.map(|o| s.wall - o.wall),
+                sent.map(|sent| s.wall - sent),
             );
         }
-        let Some(update) = sent.map(|o| o.wall) else {
-            continue;
-        };
-        let Some((pos, o)) = place_at(&own, update + s.since) else {
+        let (update, now) = sent.map_or((s.wall, s.wall), |sent| (sent, sent + s.since));
+        let Some((pos, o)) = place_at(&own, now) else {
             continue;
         };
         let apart = length(s.pos.iter().zip(&pos).map(|(a, b)| a - b));
@@ -590,7 +667,7 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
                 .map(|ships| longest_frame(ships, update).max(longest_frame(ships, s.wall)));
             let recent = own
                 .iter()
-                .filter(|o| (s.wall - 1000.0..=s.wall).contains(&o.wall));
+                .filter(|o| (now - 1000.0..=now).contains(&o.wall));
             let speed = recent.map(|o| o.speed).fold(o.speed, f32::max);
             #[allow(clippy::cast_possible_truncation)]
             let way = (f64::from(speed) * (frames[0] + frames[1])) as f32;
