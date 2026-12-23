@@ -94,8 +94,9 @@ port-jg1   jump_gate.txt          jg1   main-menu  main-menu  fade
 # gate in Mission 5 (point_gate.txt, PT126) and through a hole near the story's end
 # (point_hole.txt), and the battle of the fleets in Mission 7 (point_battle.txt). THE PLACES OF sp5
 # AND sp13 ARE NOT THE MISSION'S: the player starts 2 km before the gate or hole, as the flight
-# there would take 1100 and 2400 frames more. Judged to the main menu until their first run is
-# read; their space dumps are reported.
+# there would take 1100 and 2400 frames more. Their DIFFICULTY_SCALE is 0.00, so nothing damages
+# the player: they prove nothing about the player surviving there. Judged to the main menu until
+# their first run is read; their space dumps are reported.
 port-sp3   point_landing.txt      sp3   main-menu  main-menu  fade
 port-sp5   point_gate.txt         sp5   main-menu  main-menu  fade
 port-sp7   point_battle.txt       sp7   main-menu  main-menu  fade

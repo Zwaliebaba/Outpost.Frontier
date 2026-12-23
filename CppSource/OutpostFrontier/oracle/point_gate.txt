@@ -6,7 +6,9 @@
 # (AGENTS.md, decision O15).
 # The mission's scene at the start gives the ship back in frame 565 and ends an autopilot
 # before that, so the dock command comes after it. In the port's client the server lets the ship go in
-# frame 1482, when the tunnel makes its draws, and it is in ve03 from frame 1738 on.
+# frame 1485, when the tunnel makes its draws, and it is in ve03 from frame 1741 on.
+# The options are the owner's with DIFFICULTY_SCALE = 0.00, so nothing damages the player's ship:
+# this run shows the pictures, it proves nothing about the player surviving here.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_gate.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
@@ -19,27 +21,27 @@ waitscreen menu 18 300
 wait 60
 row CharSelDesc 0
 click LoadCharacter
-waitscreen client 2 900
-# The mission's draws from the same number in both clients.
-waitframe 200
+# The same number in both clients before the player enters space, whose draws make the traffic
+# there (D1421).
 srand 1
-wait 100
+waitscreen client 2 900
+wait 109
 dump space
 
 waitframe 711
 select fr01_to_ve03
 wait 5
 command USER_MANEUVER_DOCK
-waitframe 1442
+waitframe 1445
 fire
 wait 20
 fire
 # The tunnel's draws.
-waitframe 1482
+waitframe 1485
 srand 1
-waitframe 1584
+waitframe 1587
 shot tunnel
-waitframe 1924
+waitframe 1927
 dump arrival
 
 quit

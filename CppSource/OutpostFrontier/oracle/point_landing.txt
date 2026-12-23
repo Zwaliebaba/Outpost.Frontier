@@ -4,8 +4,10 @@
 # and heading in he02. The ring is 588 m behind the player, so the shots are taken in the rear
 # view. (Turned round in the save, the player gets other traffic, and no ship lands.) No save is
 # committed: it is made from the game data (AGENTS.md, decision O15).
-# In the port's client the server lands the first of three ships in frame 623; the ship then flies
+# In the port's client the server lands the first of three ships in frame 556; the ship then flies
 # into the ring for 3 s. The shots lie at the start, the middle and the end of that flight.
+# The options are the owner's with DIFFICULTY_SCALE = 0.00, so nothing damages the player's ship:
+# this run shows the pictures, it proves nothing about the player surviving here.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_landing.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
@@ -18,20 +20,20 @@ waitscreen menu 18 300
 wait 60
 row CharSelDesc 0
 click LoadCharacter
+# The same number in both clients before the player enters space, whose draws make the traffic
+# there (D1421). With 13 a ship lands early; with 1 none lands in these frames.
+srand 13
 waitscreen client 2 900
-# The battle's draws from the same number in both clients.
-waitframe 200
-srand 1
-wait 100
+wait 109
 dump space
 
-waitframe 600
+waitframe 530
 command USER_REARVIEW_CAMERA_MODE down
-waitframe 626
+waitframe 559
 shot landing-start
-waitframe 665
+waitframe 598
 shot landing-middle
-waitframe 705
+waitframe 638
 shot landing-end
 wait 60
 dump landed

@@ -224,7 +224,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v9-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v10-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
       - name: Run the oracle scripts
         if: ${{ steps.cpp-runs.outputs.cache-hit != 'true' }}
@@ -298,7 +298,9 @@ jobs:
         #          point_hole.txt after FreeSave at a save point of Missions 3, 5, 7 and 13, at the
         #          owner's options: a ship landing at a ring (PT127), a jump with a fight behind
         #          (PT126), the battle of the fleets, a jump near the story's end. sp5 and sp13
-        #          start 2 km before the gate or hole, not at the mission's place
+        #          start 2 km before the gate or hole, not at the mission's place. DIFFICULTY_SCALE
+        #          is 0.00 in these four, so nothing damages the player: they show the pictures and
+        #          prove nothing about the player surviving there
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
         #          accepted (D1211)
@@ -826,10 +828,15 @@ jobs:
             FreeSave '-13278,0,-80576' 'commodity_water, 1' -Open
             $result += RunOracle 'jg1' 'jump_gate.txt' 'none'
           }
-          # The story's save points in space (sp3 to sp13), at the owner's options: FreeSave with the
+          # The story's save points in space (sp3 to sp13), at the owner's options but for the
+          # difficulty, 0.00 (the server damages nothing of the player's, whom these fights kill
+          # before the shots; it is no proof that the player survives there): FreeSave with the
           # mission, its chapter's number and the id of the save point's trigger. THE PLACES OF sp5
           # AND sp13 ARE NOT THE MISSION'S: the player is 2 km before the gate or hole the run jumps
           # through, as the flight there would take 1100 and 2400 frames more in every trial.
+          $pointFile = "$env:RUNNER_TEMP\point_perf_options.ini"
+          (Get-Content "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini") -replace '^DIFFICULTY_SCALE = .*', 'DIFFICULTY_SCALE = 0.00' | Set-Content -Encoding ascii $pointFile
+          if (-not (Select-String -Quiet -Path $pointFile -Pattern '^DIFFICULTY_SCALE = 0\.00$')) { throw 'point_perf_options.ini has no difficulty of 0.00' }
           foreach ($p in @(
               # spe_cap_battle: another ship lands at a docking ring (PT127).
               @('sp3', 'point_landing.txt', '3575,0,37267', 'he02', 'Mission_03', 10, -1321508032),
@@ -841,7 +848,7 @@ jobs:
               @('sp13', 'point_hole.txt', '45139,0,-11469', 'ep01', 'Mission_13', 40, -1665008818))) {
             if (-not (Want $p[0])) { continue }
             FreeSave $p[2] '' $p[3] -Mission $p[4] -Number $p[5] -Trigger $p[6]
-            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $script:perfFile = $pointFile
             $result += RunOracle $p[0] $p[1] 'none'
             $script:perfFile = $null
           }

@@ -4,8 +4,10 @@
 # MISSION'S: the player is moved from 25210,0,-19840 to 2 km before the hole ep01_to_ep03_hole, as
 # the way there would take 2400 frames more. No save is committed: it is made from the game data
 # (AGENTS.md, decision O15).
-# In the port's client the server lets the ship go in frame 1164, when the tunnel makes its
-# draws, and it is in ep03 from frame 1420 on.
+# In the port's client the server lets the ship go in frame 1165, when the tunnel makes its
+# draws, and it is in ep03 from frame 1421 on.
+# The options are the owner's with DIFFICULTY_SCALE = 0.00, so nothing damages the player's ship:
+# this run shows the pictures, it proves nothing about the player surviving here.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_hole.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
 
@@ -18,27 +20,27 @@ waitscreen menu 18 300
 wait 60
 row CharSelDesc 0
 click LoadCharacter
-waitscreen client 2 900
-# The mission's draws from the same number in both clients.
-waitframe 200
+# The same number in both clients before the player enters space, whose draws make the traffic
+# there (D1421).
 srand 1
-wait 100
+waitscreen client 2 900
+wait 109
 dump space
 
 waitframe 391
 select ep01_to_ep03_hole
 wait 5
 command USER_MANEUVER_DOCK
-waitframe 1124
+waitframe 1125
 fire
 wait 20
 fire
 # The tunnel's draws.
-waitframe 1164
+waitframe 1165
 srand 1
-waitframe 1266
+waitframe 1267
 shot tunnel
-waitframe 1606
+waitframe 1607
 dump arrival
 
 quit
