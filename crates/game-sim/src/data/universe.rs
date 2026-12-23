@@ -134,6 +134,9 @@ pub struct System {
     pub zones: Vec<u32>,
     /// `[Music] space`.
     pub space_music: u32,
+    /// `Spatial`, the tree over [`System::zones`] once it was asked for
+    /// ([`Universe::zone_tree`]).
+    pub zone_tree: super::spatial::ZoneTreeCell,
 }
 
 impl System {
@@ -151,6 +154,7 @@ impl System {
             connections: Vec::new(),
             zones: Vec::new(),
             space_music: 0,
+            zone_tree: super::spatial::ZoneTreeCell::default(),
         }
     }
 }

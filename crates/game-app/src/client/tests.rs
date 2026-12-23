@@ -2078,6 +2078,7 @@ fn a_zone_focus_takes_the_first_system_with_the_zone() {
         connections: Vec::new(),
         zones,
         space_music: 0,
+        zone_tree: Default::default(),
     };
     let mut universe = Universe::default();
     for (id, system_id, pos) in [(7, 20, (1.0, 2.0, 3.0)), (8, 30, (4.0, 5.0, 6.0))] {

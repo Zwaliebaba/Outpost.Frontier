@@ -415,13 +415,14 @@ fn a_group_member_is_drawn_at_its_place() {
     state.zoom_scale = 3.0;
     state.place_items(&mut ui, &|_| 0, false);
     let mut host = Host::default();
-    state.draw_group(&mut ui, &mut host, false);
+    state.draw_group(&mut host, false);
     assert!(host.meshes.is_empty(), "nobody in this system");
-    state.group = vec![crate::neuronet::navmap::GroupMember {
+    let member = crate::neuronet::navmap::GroupMember {
         position: [4000.0, 0.0, -9000.0],
         ..Default::default()
-    }];
-    state.draw_group(&mut ui, &mut host, false);
+    };
+    state.set_group(&mut ui, vec![member]);
+    state.draw_group(&mut host, false);
     let path = loads.borrow().last().unwrap().0.clone();
     assert!(path.ends_with(b"NAV_playership.3db"), "{path:?}");
     let [(_, pass, marker)] = &host.meshes[..] else {
