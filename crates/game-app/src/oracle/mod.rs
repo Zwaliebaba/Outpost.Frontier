@@ -273,6 +273,8 @@ impl OracleRun {
     }
 }
 
+pub use neuron_client::window::KeyHalf;
+
 /// What the oracle mode needs of the engine beside the interface: the
 /// renderer's screenshot and the window's posted keys.
 pub trait OracleDevice {
@@ -281,8 +283,9 @@ pub trait OracleDevice {
     /// or `name` names no format it writes.
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>>;
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
-    /// ...)`: false when either post failed (or there is no window).
-    fn post_key(&mut self, vk: u32) -> bool;
+    /// ...)`, those of `half`: false when a post failed (or there is no
+    /// window).
+    fn post_key(&mut self, vk: u32, half: KeyHalf) -> bool;
     /// `SetClientSoftwareCursor(x, y)` on the window's mouse (`DoClickAt`):
     /// the software cursor the frame draws and later motion starts from.
     /// False when there is no window to reach (the default).
@@ -318,7 +321,7 @@ impl OracleDevice for NoDevice {
     fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
         None
     }
-    fn post_key(&mut self, _: u32) -> bool {
+    fn post_key(&mut self, _: u32, _: KeyHalf) -> bool {
         false
     }
 }
@@ -563,13 +566,21 @@ impl script::OracleHost for ClientHost<'_> {
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
     }
-    /// `DoKey(arg)`: a virtual key from 1 to 0xff, its key down and key up
-    /// posted to the window ("posted", else "post failed").
-    fn key(&mut self, arg: &str) -> Result<String, String> {
+    /// `DoKey(line)`: a virtual key from 1 to 0xff, its key down and key up,
+    /// or only the half named after it, posted to the window ("posted",
+    /// else "post failed").
+    fn key(&mut self, line: &str) -> Result<String, String> {
+        let (arg, half) = line.split_once(' ').unwrap_or((line, ""));
+        let half = match half.trim() {
+            "" => KeyHalf::Both,
+            "down" => KeyHalf::Down,
+            "up" => KeyHalf::Up,
+            _ => return Err("usage: key <virtual key> [down|up]".into()),
+        };
         let vk = script::parse_unsigned(arg)
             .filter(|vk| (1..=0xff).contains(vk))
             .ok_or("bad virtual key")?;
-        if self.device.post_key(vk) {
+        if self.device.post_key(vk, half) {
             Ok("posted".into())
         } else {
             Err("post failed".into())
@@ -808,15 +819,15 @@ mod tests {
     struct FakeDevice {
         bytes: Option<Vec<u8>>,
         posted: bool,
-        keys: Vec<u32>,
+        keys: Vec<(u32, KeyHalf)>,
     }
 
     impl OracleDevice for FakeDevice {
         fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
             self.bytes.clone()
         }
-        fn post_key(&mut self, vk: u32) -> bool {
-            self.keys.push(vk);
+        fn post_key(&mut self, vk: u32, half: KeyHalf) -> bool {
+            self.keys.push((vk, half));
             self.posted
         }
     }
@@ -870,7 +881,7 @@ mod tests {
         fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
             None
         }
-        fn post_key(&mut self, _: u32) -> bool {
+        fn post_key(&mut self, _: u32, _: KeyHalf) -> bool {
             false
         }
         fn instance_pose(
@@ -992,15 +1003,34 @@ mod tests {
             with_host(&mut device, &out, |h| h.key("0x70")),
             Ok("posted".into())
         );
-        assert_eq!(device.keys, [27, 0x70]);
-        for bad in ["", "0", "256", "x", "27 ", "-1"] {
+        // A half alone (P6.3), for a key held over frames.
+        for line in ["0x57 down", "87 up"] {
+            assert_eq!(
+                with_host(&mut device, &out, |h| h.key(line)),
+                Ok("posted".into())
+            );
+        }
+        assert_eq!(
+            with_host(&mut device, &out, |h| h.key("87 held")),
+            Err("usage: key <virtual key> [down|up]".into())
+        );
+        assert_eq!(
+            device.keys,
+            [
+                (27, KeyHalf::Both),
+                (0x70, KeyHalf::Both),
+                (0x57, KeyHalf::Down),
+                (0x57, KeyHalf::Up)
+            ]
+        );
+        for bad in ["", "0", "256", "x", "-1"] {
             assert_eq!(
                 with_host(&mut device, &out, |h| h.key(bad)),
                 Err("bad virtual key".into()),
                 "{bad:?}"
             );
         }
-        assert_eq!(device.keys.len(), 2, "a bad key posts nothing");
+        assert_eq!(device.keys.len(), 4, "a bad key posts nothing");
         device.posted = false;
         assert_eq!(
             with_host(&mut device, &out, |h| h.key("13")),
