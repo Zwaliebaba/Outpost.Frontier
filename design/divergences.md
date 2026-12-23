@@ -1710,3 +1710,8 @@ decision O14 replaced that code, so the row is gone too.
 The reference's save writer was changed on purpose (decision O12): it
 writes plain text instead of `FLS1`. The port matches the changed
 reference, so that change is not a divergence here.
+
+A speech whose script moves bones the speaker's model lacks logs "failed to
+map JOINT" once per bone and play, as the C++ does (`BindTrackTarget`,
+`BindPlaybackTracks`, `SceneRuntime.cpp`): the data's mismatch (Rellan's
+`pi_pirate5_head`; the headless `buoy` and `timer`), not a divergence.
