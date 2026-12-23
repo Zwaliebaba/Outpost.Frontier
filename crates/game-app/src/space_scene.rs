@@ -1669,7 +1669,11 @@ impl SpaceScene {
                             ),
                             None => models.set_model_cloak(p.model, None, false),
                         }
-                        models.set_model_pass(p.model, pass);
+                        // `Slot188` draws the pilot before the hull, whose
+                        // cockpit glass writes depth: the next key above
+                        // the hull's, as a pass is drawn far to near.
+                        let before = pass.map(|(pass, key)| (pass, key.next_up()));
+                        models.set_model_pass(p.model, before);
                         let at = neuron_core::math::mul_transform(
                             &Transform::new(pose.orientation, pose.position),
                             &p.local,
