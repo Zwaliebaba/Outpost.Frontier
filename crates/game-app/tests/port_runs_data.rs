@@ -545,7 +545,8 @@ fn a_fields_billboards_have_the_cpp_clients_light_and_fog() {
     let mut fogged = 0;
     let mut differing = Vec::new();
     for (label, same_view) in [
-        ("space-early", true),
+        // The dump of the space screen's entry, f220.
+        ("client-2", true),
         ("space", false),
         ("space-later", false),
     ] {

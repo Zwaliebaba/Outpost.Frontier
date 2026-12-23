@@ -61,9 +61,9 @@ port-rg2   nebula_edge.txt        rg2   nebula-edge-later  nebula-edge,nebula-ed
 # PT97 (stream C, 2026-12-22): port-ast1 to the end of asteroid_shot.txt: the shot, the rock's
 # splash (each dump's fxobj and pfxdraw), and what the client sends.
 port-ast1  asteroid_shot.txt      ast1  rock-hit-later  space,rock-hit,rock-hit-later  iclient,fade
-# D1724 (stream C, 2026-12-22): port-neb4 to the end of fog_field.txt, in fc06's Reppu field. From
+# D1724 (stream C, 2026-12-22): port-neb4 to the end of environment_visit.txt, in fc06's Reppu field. From
 # `space` on the C++ client's player is under attack, the port's not (PT117).
-port-neb4  fog_field.txt          neb4  space-later  space-early,space,space-later  fade
+port-neb4  environment_visit.txt  neb4  space-later  space,space-later  fade
 # PT94 (stream D, 2026-12-22): port-dr1 to the end of mine_rock.txt, 24 shots at drifting
 # asteroids, with iclient.jsonl: the server's SendServerCreateLoot follows the client's loot roll.
 port-dr1   mine_rock.txt          dr1   mined  space,mined  iclient,fade
