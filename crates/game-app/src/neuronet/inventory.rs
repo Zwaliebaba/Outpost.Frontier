@@ -879,6 +879,8 @@ pub struct NnInventory {
     /// `+0x970` / `+0x96c`: the own window's trade-route button and label.
     pub trade_route_button: Option<NodeId>,
     pub trade_route_text: Option<NodeId>,
+    /// Slot 46: the window never offers a trade route (`NN_Scanner`'s).
+    pub no_trade_route: bool,
     pub filter_weapons: Option<NodeId>,
     pub filter_cargo_bay: Option<NodeId>,
     pub filter_equipment: Option<NodeId>,
@@ -4626,10 +4628,16 @@ impl NnInventory {
             }
         }
         // The own window's trade-route pair: shown for a selected commodity
-        // (the selection, a mission item, `Slot46` and the quantity
-        // controls out of a base are D1148's: nothing is selected).
+        // that no mission gave, not by the scanner (slot 46) and not beside
+        // the jettison's quantity panel.
         if self.trade_route_button.is_some() && self.trade_route_text.is_some() {
-            let show = self.mode == 4 && self.selected_index != -1;
+            let quantity_shown = self.quantity_controls[0]
+                .and_then(|q| ui.node(q))
+                .is_some_and(|n| n.flags & VISIBLE != 0);
+            let show = self.mode == 4
+                && self.selected_index != -1
+                && !self.no_trade_route
+                && !quantity_shown;
             hide(ui, self.trade_route_button, !show);
             hide(ui, self.trade_route_text, !show);
         }
