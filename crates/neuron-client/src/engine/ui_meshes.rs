@@ -442,7 +442,6 @@ impl<B: Backend + 'static> MeshLoader for EngineMeshLoader<B> {
             scene: Rc::clone(&self.scene),
             bounds,
             root,
-            archetype,
             floats,
             table,
         }))
@@ -473,7 +472,6 @@ pub struct EngineMesh {
     /// The renderer's box of the root's archetype.
     bounds: Box<dyn Fn(InstanceId) -> Option<[f32; 6]>>,
     root: InstanceId,
-    archetype: ArchetypeId,
     floats: UserFloats,
     table: UserFloatTable,
 }
@@ -512,9 +510,11 @@ impl ControlMesh for EngineMesh {
 
     fn hardpoint(&self, name: &[u8]) -> Option<Transform> {
         let scene = self.scene.try_borrow().ok()?;
+        // `GetInstanceArchetype` of the holder's instance: of a compound
+        // file its root part's, which has the file's hardpoints (PT140).
         let data = scene
             .component::<Hardpoints>()?
-            .get(self.archetype, name_crc32(name))?;
+            .get(scene.instance_archetype(self.root)?, name_crc32(name))?;
         Some(Transform::new(data.orientation(), data.position()))
     }
 
