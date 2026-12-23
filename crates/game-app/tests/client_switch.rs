@@ -366,7 +366,7 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     let mut app = game_app::space_state::SpaceApp::new(Default::default(), system);
     let _ = app.cameras.switch_mode(b"player");
     app.apply_camera_installs(&world);
-    app.request_docking_camera(&world, frame, 3.0);
+    app.request_docking_camera(&mut world, Some(ship), frame, 3.0);
     assert_eq!(
         app.cameras.active(),
         Some(game_app::space_camera::SpaceCameraMode::Docking)

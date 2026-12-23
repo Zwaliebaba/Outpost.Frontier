@@ -1054,9 +1054,9 @@ impl ClientReceiver {
     /// of the launch point's letter (`'A' + index`, `"%s%c"`), else its
     /// `HPDockCam` of that letter, as the docking camera's frame
     /// (`SetDockingCameraTransform`, which switches to `docking`); with
-    /// neither, `RequestSpaceCameraMode("player")`. The rear and turret
-    /// views' close (`CloseRearAndTurretViewsForDocking`) is the HUD's
-    /// (D1290). `None` without the dock (the C++ reads through it).
+    /// neither, `RequestSpaceCameraMode("player")`. Either closes the rear
+    /// and turret views (`CloseRearAndTurretViewsForDocking`) as it is
+    /// taken. `None` without the dock (the C++ reads through it).
     fn launch_camera(
         world: &World,
         dock: Option<game_sim::object::ObjHandle>,
