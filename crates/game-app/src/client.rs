@@ -5831,13 +5831,25 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         };
         let interface = &mut self.interface;
         session::run_local_server(core.session.as_deref_mut(), skip, dt, |s| {
-            if let Some(app) = space {
+            if let Some(app) = space.as_deref_mut() {
                 interface.with_fx(&mut |fx| {
                     let weapons = space_state::WeaponsFrame { options, fx };
                     space_state::server_pumped(app, link, s.world(), weapons);
                 });
             }
         });
+        // The doors the server's frame moved, in single player the solars'.
+        // Without a space state no one hears them.
+        if let Some(s) = core.session.as_deref_mut() {
+            if let Some(app) = space {
+                interface.with_fx(&mut |fx| {
+                    let weapons = space_state::WeaponsFrame { options, fx };
+                    space_state::hear_doors(app, link, s.world(), weapons);
+                });
+            } else {
+                let _ = s.world().take_door_notices();
+            }
+        }
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.
         if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut()) {
@@ -7578,6 +7590,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // objects' models, posed after the frame's simulation.
         if let Some(session) = core.session.as_deref_mut() {
             let options = crate::space_scene::SceneOptions::read(|i| interface.game_option(i));
+            let effects = interface.game_option(crate::space_effects::OPT_EFFECTS) != 0;
             let lighting = crate::scene_lights::LightingOptions {
                 lighting: interface.game_option(crate::scene_lights::OPT_LIGHTING) != 0,
                 ambient: interface.game_option(crate::scene_lights::OPT_AMBIENT),
@@ -7625,6 +7638,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.effects.exclusion_shell = None;
                     app.effects.asteroid_fields.clear();
                     app.effects.cloud_fans = (Vec::new(), None);
+                    app.effects.tractor_beams.clear();
                 } else {
                     space_state::load_field_meshes(fields, models);
                     space_state::billboard_fans(app, fields, models, lighting, now);
@@ -7633,6 +7647,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     space_state::field_cubes(app, fields, world, lighting, now);
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
+                    if effects {
+                        space_state::draw_tractor_beams(app, world, &mut rng);
+                    }
                 }
             });
             link.receiver.objects.rand = rng;
