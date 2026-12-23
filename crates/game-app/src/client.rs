@@ -4394,6 +4394,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .as_ref()
             .map(|link| link.receiver.player.character_id)
             .filter(|&id| id != 0);
+        let player_flies = core.link.as_ref().zip(player_ship).is_some_and(|(l, id)| {
+            let ship = l.receiver.objects.find(id, 1);
+            ship.is_some_and(|(_, o)| o.handle.is_some())
+        });
         let out = run.out.clone();
         let oracle_frame = core.frame;
         // The IClient log's frame is the new one from here on
@@ -4459,6 +4463,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                player_flies,
             };
             if resume {
                 run.script.resume_after_modal(&mut host);
