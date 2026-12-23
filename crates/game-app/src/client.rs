@@ -1847,8 +1847,8 @@ impl<C: Clock> ClientCore<'_, C> {
 
     /// `MenuNavStartSinglePlayer`: single player, the connection and the
     /// login, the login manager reset, then the character list; the chat's
-    /// window goes. The new game's factions (`ReloadFactions`) have no
-    /// state yet.
+    /// window goes. (The new game's factions, `ReloadFactions`, are read from
+    /// the game's data where a character is made, [`Self::new_character`].)
     fn start_single_player(&mut self, nav: &mut MenuNav) -> bool {
         nav.flag_22d = false;
         self.restart_single()
@@ -3676,7 +3676,7 @@ impl PageLogin for PageLoginMgr<'_> {
     fn destroy_character(&mut self, id: &[u8]) -> i32 {
         login::destroy_character(self.link, self.session.as_deref_mut(), id, self.now)
     }
-    /// The factions only the multiplayer character page reads (P6.1).
+    /// Nothing: [`ClientCore::new_character`] reads the game's data.
     fn reload_factions(&mut self) {}
     fn request_character_info(&mut self) -> i32 {
         login::request_character_info(self.link, self.session.as_deref_mut(), self.now)
@@ -6025,6 +6025,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for IntroFocus
     fn init(&mut self, cx: &mut ClientContext<'_, I, C>, _param: i32) -> bool {
         let core = &mut cx.core;
         core.shutdown_server_connection();
+        // `ResetMissionOfferAnswer`, where the link stays.
+        if let Some(link) = core.link.as_mut() {
+            link.receiver.player.group_mission = (0, 0);
+            link.receiver.player.group_mission_news = false;
+        }
         core.reset_login();
         self.nav.flag_20c = false;
         self.nav.prev = 0;
@@ -8022,6 +8027,19 @@ fn location_host_step<I: Interface, C: Clock, R>(
         .link
         .as_ref()
         .map_or(0, |l| l.receiver.login.connection_id);
+    // A group's mission on a server (slot 114).
+    if let Some(player) = core.link.as_mut().map(|l| &mut l.receiver.player) {
+        let (answered, acceptor) = player.group_mission;
+        let offer = crate::base::script_sequence::GroupOffer {
+            multiplayer: !single_player,
+            answered,
+            acceptor,
+            connection: player_connection,
+            news: std::mem::take(&mut player.group_mission_news),
+            ..Default::default()
+        };
+        core.location_parts.sequences.set_group_offer(offer);
+    }
     // `StartEngineSound`'s engines: each engine of the player's equipment,
     // its companion's loop and rumble sounds, and the ship's nozzles.
     let weapon_data = core.weapon_data();

@@ -12,6 +12,8 @@ use game_sim::object::{ObjHandle, World};
 use game_sim::protocol::common::SetTarget;
 use neuron_core::math::Vector;
 
+use crate::objects::ClientObjects;
+
 /// `SUBOBJ_ID_NONE`.
 pub const SUBOBJ_ID_NONE: u16 = game_sim::equip::SUBOBJ_ID_NONE;
 
@@ -147,21 +149,39 @@ pub fn previous_enemy(world: &World, ship: ObjHandle) -> Option<ObjHandle> {
 
 /// `FClientShipGameobj::PickNextTarget` (`USER_CLOSEST_ENEMY`): the
 /// nearest live enemy of the scanner's list; a simple object counts only
-/// with type bits in 0x7f0000 or watch-listed. The client objects'
-/// watch-list byte is not kept yet, so none is watch-listed (D2003).
+/// with type bits in 0x7f0000 or watch-listed (`bWatchListed`, a
+/// mission's mark), and the nearest watch-listed one goes before any
+/// other.
 #[must_use]
-pub fn pick_next_target(world: &World, ship: ObjHandle) -> Option<ObjHandle> {
+pub fn pick_next_target(
+    world: &World,
+    ship: ObjHandle,
+    objects: Option<&ClientObjects>,
+) -> Option<ObjHandle> {
+    nearest_enemy(world, ship, scans(world, ship)?, objects)
+}
+
+/// `PickNextTarget`'s search through the scanner's list `scans`.
+fn nearest_enemy(
+    world: &World,
+    ship: ObjHandle,
+    scans: Vec<ObjHandle>,
+    objects: Option<&ClientObjects>,
+) -> Option<ObjHandle> {
     let me = position(world, ship)?;
     let mut nearest = None;
     let mut nearest_dist = FAR;
-    for other in scans(world, ship)? {
+    let mut nearest_listed = None;
+    let mut nearest_listed_dist = FAR;
+    for other in scans {
         if !is_hostile(world, ship, other) || dying(world, other) {
             continue;
         }
         let Some(o) = world.get(other) else {
             continue;
         };
-        if o.simple.type_bits & 0x7f_0000 == 0 {
+        let listed = objects.is_some_and(|c| c.watch_listed.contains(&o.simple.id));
+        if o.simple.type_bits & 0x7f_0000 == 0 && !listed {
             continue;
         }
         let d = unrounded_distance(o.engine.position, me);
@@ -169,8 +189,12 @@ pub fn pick_next_target(world: &World, ship: ObjHandle) -> Option<ObjHandle> {
             nearest_dist = d as f32;
             nearest = Some(other);
         }
+        if listed && d < f64::from(nearest_listed_dist) {
+            nearest_listed_dist = d as f32;
+            nearest_listed = Some(other);
+        }
     }
-    nearest
+    nearest_listed.or(nearest)
 }
 
 /// `CliShipSetTarget(target, sub)` from the player (the ship's own
@@ -268,4 +292,55 @@ pub struct TargetChange {
     pub post_fire_weapons: bool,
     /// The `FLPACKET_COMMON_SETTARGET` packets, in order.
     pub packets: Vec<SetTarget>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player_behavior::formation_tests;
+
+    /// The nearest enemy's search with a mission's marks: a simple object
+    /// that is no ship counts only when marked, and a marked enemy goes
+    /// before a nearer one without a mark.
+    #[test]
+    fn a_marked_enemy_goes_before_a_nearer_one() {
+        let mut world = formation_tests::world();
+        let me = formation_tests::ship(&mut world, 1);
+        let mut enemy = |id: u32, z: f32, type_bits: u32| {
+            let h = formation_tests::ship(&mut world, id);
+            let o = world.get_mut(h).unwrap();
+            o.engine.position = Vector::new(0.0, 0.0, z);
+            o.simple.type_bits = type_bits;
+            o.as_equipped_mut().unwrap().vibe = id.cast_signed();
+            h
+        };
+        let platform = enemy(2, 100.0, 0x400);
+        let near = enemy(3, 200.0, 0x1_0000);
+        let far = enemy(4, 300.0, 0x1_0000);
+        let farther = enemy(5, 400.0, 0x1_0000);
+        world.get_mut(me).unwrap().as_equipped_mut().unwrap().vibe = 1;
+        for id in 1..=5 {
+            world.vibes().0.ensure_exists(id);
+        }
+        for id in 2..=5 {
+            let (vibes, reputation) = world.vibes();
+            let _ = vibes.adjust_attitude(id, 1, -1.0, reputation);
+        }
+        let scans = vec![farther, platform, far, near];
+        let pick = |objects: Option<&ClientObjects>| {
+            assert!(scans.iter().all(|&h| is_hostile(&world, me, h)));
+            nearest_enemy(&world, me, scans.clone(), objects)
+        };
+        let mut objects = ClientObjects::default();
+        assert_eq!(pick(None), Some(near));
+        assert_eq!(pick(Some(&objects)), Some(near));
+        // The platform is the nearest, but no ship: only its mark counts it.
+        objects.set_watch_listed(2, 1);
+        assert_eq!(pick(Some(&objects)), Some(platform));
+        objects.set_watch_listed(2, 0);
+        objects.set_watch_listed(5, 1);
+        assert_eq!(pick(Some(&objects)), Some(farther));
+        objects.set_watch_listed(4, 1);
+        assert_eq!(pick(Some(&objects)), Some(far));
+    }
 }

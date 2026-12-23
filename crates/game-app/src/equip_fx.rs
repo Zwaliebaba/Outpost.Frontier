@@ -1290,7 +1290,7 @@ fn update_engine(
 /// `CliCreateEffectOneShot(FindEffectArch(id), host, part, local,
 /// companion)`: the effect on the host's part, into the host's effect
 /// list; the companion when one was made.
-fn spawn_on_host(
+pub(crate) fn spawn_on_host(
     cx: &mut EquipFxCx<'_>,
     effect: u32,
     watch: u32,
@@ -1350,7 +1350,7 @@ fn spawn_on_host_in(
 }
 
 /// The host's item `id`.
-fn item(world: &World, h: ObjHandle, id: SubObjId) -> Option<&game_sim::equip::Equip> {
+pub(crate) fn item(world: &World, h: ObjHandle, id: SubObjId) -> Option<&game_sim::equip::Equip> {
     world.get(h)?.equipped.as_deref()?.equipment.by_id(id)
 }
 

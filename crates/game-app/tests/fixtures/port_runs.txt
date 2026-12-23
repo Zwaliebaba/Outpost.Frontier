@@ -179,7 +179,7 @@ port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-o
 # receiver's window in a new game's opening (hud_comm.txt); every dump's tree is compared and
 # the last ends the session comparison.
 port-h1    hud_panels.txt         h1   both-toggled  space,target-closed,target-open,target-view,formation-list,contact-list,status-closed,status-open,status-ship,status-weapons,both-toggled  iclient,fade
-port-n1    hud_scanner.txt        n1   scanner-closed  space,ships,target,scanner,scanner-closed  iclient,fade
+port-n1    hud_scanner.txt        n1   nn-help-ship-closed  space,ships,target,scanner,scanner-closed,nn-help-ship,nn-help-ship-closed  iclient,fade
 port-c1    hud_comm.txt           c1   comm-later  main-menu,space-start,comm-open,comm-later  iclient,fade
 # port-f1 and port-k1 (stream D, 2026-12-18, for streams B and A) put the two remaining scripts
 # without an executable port run through it: the player's guns fired twice from the space save

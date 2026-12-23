@@ -117,6 +117,7 @@ pub fn docking_target_caption(
     world: &mut World,
     ship: ObjHandle,
     names: &mut crate::hud::target_view::SolarNames,
+    known: crate::hud::known::Known<'_>,
     ui: &neuron_client::ui::tree::Ui,
 ) -> Option<Vec<u16>> {
     let target = world.inspect(ship)?.ship?.target?;
@@ -126,7 +127,7 @@ pub fn docking_target_caption(
     }
     let me = world.get(ship)?.engine.position;
     let system = world.get(ship)?.simple.system.unwrap_or(0);
-    let object = crate::hud::target_view::caption_object(world, target, me, system, names)?;
+    let object = crate::hud::target_view::caption_object(world, target, me, system, names, known)?;
     let place = crate::hud::target_view::caption_system(world, system);
     crate::hud::caption::build(
         &object,

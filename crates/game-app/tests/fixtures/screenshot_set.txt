@@ -136,6 +136,10 @@ bar-talk-10   port-bk1   bk1   know-10-offer        D1731
 # The opening's torpedo flash (PT47), judged since run 51122036016 (0.001 %): the C++ shot reads the
 # back buffer, so both show the same frame (D2047).
 opening-960   port-ng1   ng1   opening-960          judged
+# The information window over a ship in flight, with its pilot's name (PT115): the tree has no
+# text of a RichTextWin, so its picture is compared; reported like the offer dialogs, as its
+# letters differ too (D1731).
+ship-info     port-n1    n1    nn-help-ship         D1731
 # The jump through he01's gate to he03 (jump_gate.txt, D1425), reported until its first run is
 # read: the gate's rings as the jump starts, the tunnel twice before the switch of the system and
 # once after it, and the arrival in he03.

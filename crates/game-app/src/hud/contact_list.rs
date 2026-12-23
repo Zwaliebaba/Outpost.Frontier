@@ -15,8 +15,7 @@
 //! ([`take_selection`]), the rows' clicks, `UpdateInactive`, and the
 //! draw's names, labels and colours over the rows' objects as the client
 //! reads them each frame ([`label`], [`source::read_looks`]). The comm's
-//! chat icon is D1126's; the data the client does not keep yet
-//! (waypoints, the watch list, multiplayer's group) D2003's.
+//! chat icon is D1126's.
 //!
 use neuron_client::ui::children::{
     ButtonInit, TextInit, create_button_control, create_text_control,

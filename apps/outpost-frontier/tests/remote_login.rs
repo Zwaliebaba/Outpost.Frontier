@@ -18,7 +18,7 @@ use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
 use game_app::boot_interface;
-use game_app::client::{ClientContext, client_states};
+use game_app::client::{ClientContext, ClientRequest, client_states};
 use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
 use game_app::hud::target::HudTarget;
@@ -655,6 +655,39 @@ impl Game<'_, '_> {
         }
     }
 
+    /// The navigation map's best path to a place of another system: the
+    /// server answers with the way there, or that there is none.
+    fn ask_for_the_best_path(&mut self) {
+        let core = &mut self.cx.core;
+        let own = core.link.as_ref().unwrap().receiver.player.character_id;
+        let world = core.session.as_mut().unwrap().world();
+        let ship = world.get(world.find(own).unwrap()).unwrap();
+        let (here, from) = (ship.simple.system.unwrap(), ship.engine.position);
+        for (name, reached) in [(b"he03", true), (b"none", false)] {
+            let there = create_id(name);
+            assert_ne!(here, there);
+            self.ui().request(ClientRequest::NavMapRequestBestPath {
+                from,
+                to: Vector::new(1000.0, 0.0, 2000.0),
+                tag: 7,
+                system: there,
+                player_system: here,
+            });
+            self.until("best path", |g| {
+                let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+                (player.waypoints.count() != 0) == reached
+                    && (player.nav_map_no_best_path == 0) == reached
+            });
+            let player = &self.cx.core.link.as_ref().unwrap().receiver.player;
+            let ways = (0..).map_while(|i| player.waypoints.get(i));
+            let systems: Vec<u32> = ways.map(|w| w.system_id).collect();
+            if reached {
+                let ends = (systems.first(), systems.last());
+                assert_eq!(ends, (Some(&here), Some(&there)), "{systems:?}");
+            }
+        }
+    }
+
     /// A panel of the bar opened over a trade ends it.
     fn open_a_panel_in_a_trade(&mut self) {
         self.begin_trade();
@@ -1122,6 +1155,7 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 game.compare_ships();
+                game.ask_for_the_best_path();
                 game.trade();
                 game.lose_the_trade_partner();
                 game.open_a_panel_in_a_trade();
