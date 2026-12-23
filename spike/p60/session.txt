@@ -22,9 +22,12 @@ waitscreen menu 5 900
 wait 300
 dump servers
 wait 600
-dump servers-later
+shot servers-first
 click Refresh
 wait 450
+cursor 20 20
+wait 30
+dump servers-later
 
 # The row under the cursor is what a press takes: the table swept from top to bottom.
 cursor 512 214

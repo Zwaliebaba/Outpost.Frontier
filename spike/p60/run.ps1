@@ -197,6 +197,35 @@ $screens | ForEach-Object { Write-Host "  $_" }
 Write-Host '--- the script''s lines that did not succeed, and the last ones'
 Get-Content $session | Select-String '"timeout"|"ok":\s*false' | ForEach-Object { Write-Host "  $($_.Line)" }
 Get-Content $session -Tail 12 | ForEach-Object { Write-Host "  $_" }
+# The server table before and after the click, as text: per band of 8 lines of the shot the
+# bright pixels and their mean colour. A server is a band of text under the headers; a selected
+# row's text has another colour (page_server_select.cpp, SetCell's styles 0x3343 and 0x69f5).
+function Bands($path) {
+  $b = [System.IO.File]::ReadAllBytes($path)
+  $at = [BitConverter]::ToInt32($b, 10); $width = [BitConverter]::ToInt32($b, 18); $height = [BitConverter]::ToInt32($b, 22)
+  $size = [BitConverter]::ToInt16($b, 28) / 8; $stride = [math]::Ceiling($width * $size / 4) * 4
+  $up = $height -gt 0; $height = [math]::Abs($height)
+  $bands = @()
+  for ($top = 144; $top -lt 560; $top += 8) {
+    $n = 0; $sum = 0, 0, 0
+    for ($y = $top; $y -lt $top + 8; $y++) {
+      $line = $at + $stride * $(if ($up) { $height - 1 - $y } else { $y })
+      for ($x = 80; $x -lt 940; $x++) {
+        $i = $line + $x * $size
+        if ($b[$i] + $b[$i + 1] + $b[$i + 2] -gt 330) { $n++; $sum[0] += $b[$i + 2]; $sum[1] += $b[$i + 1]; $sum[2] += $b[$i] }
+      }
+    }
+    $bands += "y$top n=$n" + $(if ($n) { " rgb $([int]($sum[0] / $n)),$([int]($sum[1] / $n)),$([int]($sum[2] / $n))" })
+  }
+  $bands
+}
+$before = Get-ChildItem "$out\client\shot_*_servers-later.bmp" | Select-Object -First 1
+$after = Get-ChildItem "$out\client\shot_*_server-picked.bmp" | Select-Object -First 1
+if ($before -and $after) {
+  $one = Bands $before.FullName; $two = Bands $after.FullName
+  Write-Host '--- the server table before the click | after it'
+  for ($i = 0; $i -lt $one.Count; $i++) { Write-Host "  $($one[$i]) | $($two[$i])$(if ($one[$i] -ne $two[$i]) { '  differs' })" }
+}
 Get-Content $session | Select-String '"text":\s*"(click Connect|click SelectServer|clickat |click text)' | ForEach-Object { Write-Host "  $($_.Line)" }
 $joined = [bool]($screens -match '"kind":\s*"menu",\s*"id":\s*9\b')
 # The room of frame 0 is the menu's own intro base.
