@@ -464,6 +464,9 @@ pub enum JumpStep {
     /// Leaving state 5 on the player's ship: its control exclusion is
     /// cleared.
     Ended { ship: ObjHandle },
+    /// States 1 and 4: the ship drops its target (`CShip::set_target` with
+    /// none).
+    DropTarget { ship: u32 },
     /// State 2: the ship's `Action_JumpOut` comes off its list
     /// ([`World::end_jump_out`]).
     EnterTunnel { ship: ObjHandle },
@@ -564,6 +567,7 @@ impl Jumps {
             }
             self.queued.push(JumpStep::PlayerCamera);
         }
+        self.queued.push(JumpStep::DropTarget { ship });
         self.ships.insert(ship, jump);
     }
 
@@ -586,6 +590,7 @@ impl Jumps {
         if self.ships.insert(ship, ShipJump::arriving(exit)).is_some() {
             self.queued.push(JumpStep::Effect(JumpFx::End { ship }));
         }
+        self.queued.push(JumpStep::DropTarget { ship });
         true
     }
 
@@ -788,6 +793,7 @@ impl Jumps {
                             effect: effects.jump_in,
                         }));
                     }
+                    out.push(JumpStep::DropTarget { ship: id });
                 }
                 _ => {}
             }
@@ -898,6 +904,7 @@ mod tests {
             steps,
             [
                 JumpStep::PlayerCamera,
+                JumpStep::DropTarget { ship: 7 },
                 JumpStep::Effect(JumpFx::Enter { ship: 7, effect: 1 }),
                 JumpStep::EnterTunnel { ship },
                 JumpStep::FadeOut,
@@ -928,6 +935,7 @@ mod tests {
                     speed: 0.1
                 },
                 JumpStep::Effect(JumpFx::JumpIn { ship: 7, effect: 2 }),
+                JumpStep::DropTarget { ship: 7 },
                 JumpStep::Effect(JumpFx::Done { ship: 7, effect: 3 }),
                 JumpStep::ArrivalCaption,
                 JumpStep::Effect(JumpFx::End { ship: 7 }),
@@ -1001,7 +1009,8 @@ mod tests {
                     position: gate.0,
                     orientation: gate.1,
                 }),
-                JumpStep::PlayerCamera
+                JumpStep::PlayerCamera,
+                JumpStep::DropTarget { ship: 7 }
             ]
         );
         let handle = |id: u32| (id == 7).then_some(ship);
@@ -1045,7 +1054,7 @@ mod tests {
         // it takes its effects along as it leaves the client in the tunnel.
         jumps.begin_out(&mut rand, 8, false, 0, 0x40, 99, Some(gate));
         assert_eq!(jumps.ships[&8].tunnel, None);
-        assert!(jumps.queued.is_empty());
+        assert_eq!(jumps.queued, [JumpStep::DropTarget { ship: 8 }]);
         let effects = |steps: Vec<JumpStep>| -> Vec<JumpFx> {
             let fx = |s| match s {
                 JumpStep::Effect(fx) => Some(fx),
