@@ -233,16 +233,9 @@ players flown 60
 wait 70
 dump contacts
 contactview contacts
-clickat ShipsFilterButton
-wait 40
-contactview ships
-dump ships
 clickat ContactListIcon0
 wait 40
 dump target
-select #8
-wait 40
-dump bob
 players goto 900
 command USER_MANEUVER_GOTO
 wait 910
@@ -273,7 +266,13 @@ players dock 2700
 wait 60
 dump docked
 meet docked 3600
-wait 400
+log early
+wait 200
+clickat ButtonControl1
+wait 150
+clickat RoomControl2
+wait 200
+log room
 dump room
 clickat ButtonControl1
 wait 200
@@ -458,7 +457,7 @@ fn report(client: &Client) {
         let failed =
             field(&line, "ok") == Some("false") || field(&line, "result") == Some("timeout");
         let text = field(&line, "text").unwrap_or_default();
-        let clicked = text.starts_with("click") || text == "log aimed";
+        let clicked = text.starts_with("click") || text.starts_with("log ");
         if matches!(rec, Some("screen" | "meet")) || failed || clicked {
             println!("  {line}");
         }
@@ -489,10 +488,7 @@ fn report(client: &Client) {
     }
     let shown = [
         "rest",
-        "contacts",
-        "ships",
         "target",
-        "bob",
         "beside",
         "secret",
         "chat",
@@ -533,6 +529,7 @@ fn report(client: &Client) {
 /// One player's ship in one frame.
 struct Seen {
     label: String,
+    frame: i64,
     wall: f64,
     pos: Vec<f32>,
     speed: f32,
@@ -546,50 +543,55 @@ fn length(v: impl Iterator<Item = f32>) -> f32 {
     v.map(|c| c * c).sum::<f32>().sqrt()
 }
 
-/// How `watcher` sees the ship of `flown`, beside what `flown` says of it at
-/// the nearest time: a line per second and label.
-fn compare_ships(watcher: &Client, flown: &Client) {
-    let ships = |client: &Client| -> Vec<String> {
-        client
-            .records("ai.jsonl")
-            .into_iter()
-            .filter(|l| field(l, "rec") == Some("playership"))
-            .collect()
-    };
-    let (seen, own) = (ships(watcher), ships(flown));
-    // A launch gives the ship an id of its own; the player stays. The own
-    // ship is the one that takes no samples.
-    let Some(player) = own
+fn number(line: &str, key: &str) -> i64 {
+    field(line, key).and_then(|v| v.parse().ok()).unwrap_or(-1)
+}
+
+/// The records of the ship of the player `player`.
+fn ships_of(lines: &[String], player: &str) -> Vec<Seen> {
+    lines
         .iter()
-        .find(|l| field(l, "samples").is_none())
+        .filter(|l| field(l, "rec") == Some("playership") && field(l, "player") == Some(player))
+        .map(|l| Seen {
+            label: field(l, "label").unwrap_or_default().to_owned(),
+            frame: number(l, "frame"),
+            wall: wall(l),
+            pos: floats(l, "pos"),
+            speed: length(floats(l, "vel").into_iter()),
+            health: ["hull", "shield"]
+                .iter()
+                .flat_map(|k| floats(l, k))
+                .collect(),
+            launching: field(l, "launching") == Some("true"),
+            sample: field(l, "samples").map(|count| {
+                let time = double(l, "time");
+                (count.parse().unwrap_or(0), time, floats(l, "sample"))
+            }),
+        })
+        .collect()
+}
+
+/// How `watcher` sees the ship of `flown`, beside what `flown` says of it.
+///
+/// A client in the oracle mode steps 1/30 s a frame however long the frame
+/// took, so on a slow machine the two clients' game times drift from the
+/// wall clock and from each other. What the watcher should show follows
+/// from the owner's newest update instead: the place the owner's ship had
+/// as many frames after the one it sent as the watcher has had since it
+/// came. That frame of the owner's is the one with the update's very
+/// place.
+fn compare_ships(watcher: &Client, flown: &Client) {
+    let (watched, flew) = (watcher.records("ai.jsonl"), flown.records("ai.jsonl"));
+    // The own ship is the one that takes no samples.
+    let Some(player) = flew
+        .iter()
+        .find(|l| field(l, "rec") == Some("playership") && field(l, "samples").is_none())
         .and_then(|l| field(l, "player"))
-        .map(str::to_owned)
     else {
         println!("{} recorded no ship", flown.name);
         return;
     };
-    let of = |lines: &[String]| -> Vec<Seen> {
-        lines
-            .iter()
-            .filter(|l| field(l, "player") == Some(&player))
-            .map(|l| Seen {
-                label: field(l, "label").unwrap_or_default().to_owned(),
-                wall: wall(l),
-                pos: floats(l, "pos"),
-                speed: length(floats(l, "vel").into_iter()),
-                health: ["hull", "shield"]
-                    .iter()
-                    .flat_map(|k| floats(l, k))
-                    .collect(),
-                launching: field(l, "launching") == Some("true"),
-                sample: field(l, "samples").map(|count| {
-                    let time = double(l, "time");
-                    (count.parse().unwrap_or(0), time, floats(l, "sample"))
-                }),
-            })
-            .collect()
-    };
-    let (seen, own) = (of(&seen), of(&own));
+    let (seen, own) = (ships_of(&watched, player), ships_of(&flew, player));
     println!(
         "--- {} sees {}'s ship (player {player}) in {} frames ({} of its own)",
         watcher.name,
@@ -598,38 +600,79 @@ fn compare_ships(watcher: &Client, flown: &Client) {
         own.len(),
     );
     let start = own.first().map_or(0.0, |o| o.wall);
+    let at = |wall: f64| (wall - start) / 1000.0;
+    // When the watcher has the ship and when not.
+    let mut had = false;
+    let mut has: Option<&Seen> = None;
+    for line in watched
+        .iter()
+        .filter(|l| field(l, "rec") == Some("players"))
+    {
+        let frame = number(line, "frame");
+        let now = seen.iter().find(|s| s.frame == frame);
+        if now.is_some() != had {
+            had = now.is_some();
+            println!(
+                "  {} {:7.2} s, frame {frame}: {} {:?}",
+                field(line, "label").unwrap_or_default(),
+                at(wall(line)),
+                if had { "appears" } else { "gone, last" },
+                now.or(has).map(|s| (&s.pos, s.speed)),
+            );
+        }
+        has = now;
+    }
     let mut had = None;
+    let mut sent: Option<&Seen> = None;
+    let mut came = (0, 0.0);
+    let mut last = (String::new(), 0.0);
+    let mut largest: Vec<(String, usize, f32)> = Vec::new();
     for s in &seen {
         let Some((count, time, place)) = &s.sample else {
             continue;
         };
         if had != Some(*count) {
             had = Some(*count);
+            // The update is in the watcher's world since the frame before
+            // this record.
+            came = (s.frame - 1, s.wall);
+            sent = own
+                .iter()
+                .filter(|o| o.wall < s.wall + 100.0 && &o.pos == place)
+                .max_by(|a, b| a.wall.total_cmp(&b.wall));
             println!(
-                "  sample {count} at {:7.3} s: time {time:.4}, {place:?}; seen {:?}",
-                (s.wall - start) / 1000.0,
-                s.pos
+                "  sample {count} at {:7.3} s, frame {}: time {time:.4}, {place:?}, sent {:?} ms before",
+                at(s.wall),
+                s.frame,
+                sent.map(|o| s.wall - o.wall),
             );
         }
-    }
-    let mut last = (String::new(), 0.0);
-    for s in &seen {
+        let Some(o) = sent.and_then(|sent| {
+            let frame = sent.frame + s.frame - came.0;
+            own.binary_search_by_key(&frame, |o| o.frame)
+                .ok()
+                .map(|i| &own[i])
+        }) else {
+            continue;
+        };
+        let apart = length(s.pos.iter().zip(&o.pos).map(|(a, b)| a - b));
+        match largest.last_mut().filter(|l| l.0 == s.label) {
+            Some((_, frames, most)) => {
+                *frames += 1;
+                *most = most.max(apart);
+            }
+            None => largest.push((s.label.clone(), 1, apart)),
+        }
         // The launch five times a second, the rest once.
         let every = if s.label == "launch" { 200.0 } else { 1000.0 };
         if last.0 == s.label && s.wall - last.1 < every {
             continue;
         }
         last = (s.label.clone(), s.wall);
-        let nearest = own
-            .iter()
-            .min_by(|a, b| (a.wall - s.wall).abs().total_cmp(&(b.wall - s.wall).abs()));
-        let Some(o) = nearest else { continue };
-        let apart = length(s.pos.iter().zip(&o.pos).map(|(a, b)| a - b));
         println!(
-            "  {} {:7.2} s ({:+5.0} ms): {apart:8.2} m apart; seen {:?} at {:.1} m/s, {:?}; own {:?} at {:.1} m/s, {:?}{}",
+            "  {} {:7.2} s: {apart:8.2} m apart; seen {:?} at {:.1} m/s, {:?}; own {:?} at {:.1} m/s, {:?}{}",
             s.label,
-            (s.wall - start) / 1000.0,
-            o.wall - s.wall,
+            at(s.wall),
             s.pos,
             s.speed,
             s.health,
@@ -638,6 +681,32 @@ fn compare_ships(watcher: &Client, flown: &Client) {
             o.health,
             if o.launching { ", launching" } else { "" },
         );
+    }
+    println!("  the most apart (label, frames, m): {largest:?}");
+    // The frame rate of each part, which the runner gives.
+    for (name, lines) in [(watcher.name, &watched), (flown.name, &flew)] {
+        let mut rates: Vec<(&str, usize, f64, f64)> = Vec::new();
+        for line in lines.iter().filter(|l| field(l, "rec") == Some("players")) {
+            let label = field(line, "label").unwrap_or_default();
+            let now = wall(line);
+            match rates.last_mut().filter(|r| r.0 == label) {
+                Some(r) => {
+                    r.1 += 1;
+                    r.3 = now;
+                }
+                None => rates.push((label, 0, now, now)),
+            }
+        }
+        let shown: Vec<String> = rates
+            .iter()
+            .filter(|r| r.3 > r.2)
+            .map(|r| {
+                #[allow(clippy::cast_precision_loss)]
+                let frames = r.1 as f64;
+                format!("{} {:.0}", r.0, frames * 1000.0 / (r.3 - r.2))
+            })
+            .collect();
+        println!("  {name}'s frames a second: {}", shown.join(", "));
     }
 }
 
