@@ -185,7 +185,7 @@ pub fn icon_layout(
     let radius = ICON_HALF_EXTENT;
     let half_x = (e(radius) * e(x_scale)) as f32;
     let half_y = (e(radius) * -e(y_scale)) as f32;
-    let gap = (0.008 * e(x_scale)) as f32;
+    let gap = (e(0.008) * e(x_scale)) as f32;
     // `std::fmax` / `std::fmin` on their float arguments.
     let center_x = fmax(
         (e(half_x) + e(gap)) as f32,
@@ -324,7 +324,7 @@ pub fn draws_interface(ui: &mut Ui) -> bool {
     ui.look_shows_interface
         && !ui.services.nn_screen_up()
         && ui.modal_capture_count == 0
-        && !ui.services.skip_local_server_tick()
+        && !ui.services.server_tick_paused()
         && !ui.services.location_in_transition()
 }
 

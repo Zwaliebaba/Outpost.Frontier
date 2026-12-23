@@ -1022,6 +1022,12 @@ pub trait NavBarCalls {
     fn hud_post_command(&mut self, ui: &mut Ui, command: u32) {
         ui.post_command(command);
     }
+    /// `BaseWalkBeforeInteraction` at a character's click: a walking
+    /// player has its place and the room its camera at once, its idle
+    /// script when the step is done.
+    fn before_interaction(&mut self, ui: &mut Ui) {
+        let _ = ui;
+    }
     /// `RoomControlGetField1338`: the room's camera moves.
     fn camera_moving(&self) -> bool {
         false
@@ -1742,6 +1748,9 @@ struct BarCharacterHost<'a, 'r> {
 }
 
 impl CharacterClickHost for BarCharacterHost<'_, '_> {
+    fn before_interaction(&mut self) {
+        self.calls.before_interaction(self.ui);
+    }
     fn any_captured(&self) -> bool {
         self.ui.any_captured()
     }

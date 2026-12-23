@@ -17,7 +17,8 @@ use super::room_runtime::CharacterFind;
 use super::script_sequence::{RoomSource, SavedCamera};
 use super::walk::WalkPose;
 use super::walk_mode::{
-    SharedWalk, WALK_HALF_FOV, WALK_NEAR, WalkPlayer, apply_pose, restore_player, set_motion,
+    SharedWalk, WALK_HALF_FOV, WALK_NEAR, WalkPlayer, apply_pose, restore_camera, restore_player,
+    set_motion,
 };
 
 /// The costume of a player made for the walk.
@@ -94,35 +95,43 @@ impl ClientLocationHost<'_> {
         if how == Release::Restore {
             restore_player(&self.sequences.bodies, &player);
             if let Some(runtime) = self.runtimes.get_mut(&player.room) {
-                let camera = &mut runtime.camera;
-                camera.set_transform(&player.camera.transform);
-                camera.set_half_fov_x(player.camera.half_fov_x);
-                camera.set_z_near(player.camera.z_near);
+                restore_camera(&mut runtime.camera, &player.camera);
             }
         } else {
             self.sequences
                 .bodies
                 .stop_motion(super::walk_mode::WALK_MOTION);
         }
+        if how != Release::Drop
+            && let Some(rooms) = rooms
+        {
+            self.walk_resume(&player, rooms);
+        } else if player.own
+            && let Some(engine) = self.engine.as_deref_mut()
+        {
+            player.character.borrow_mut().destroy(engine);
+        }
+    }
+
+    /// `ReleasePlayer`'s end: a player of the room has its idle script
+    /// back, one made for the walk goes.
+    pub(super) fn walk_resume(&mut self, player: &WalkPlayer, rooms: &dyn RoomSource) {
         let character = &player.character;
+        if player.own {
+            if let Some(engine) = self.engine.as_deref_mut() {
+                character.borrow_mut().destroy(engine);
+            }
+            return;
+        }
         let idle = {
             let c = character.borrow();
             c.lod.body == Some(player.body) && c.script_state == 0 && c.own_script.is_none()
         };
-        if how != Release::Drop
-            && !player.own
-            && idle
-            && let Some(rooms) = rooms
-        {
+        if idle {
             self.with_script_cx(rooms, |sequences, cx| {
                 set_own_script(character, player.script.as_deref(), false, sequences, cx);
             });
             character.borrow_mut().no_update = player.no_update;
-        }
-        if player.own
-            && let Some(engine) = self.engine.as_deref_mut()
-        {
-            character.borrow_mut().destroy(engine);
         }
     }
 
@@ -134,18 +143,6 @@ impl ClientLocationHost<'_> {
         {
             self.walk_release(&walk, Release::Restore, Some(rooms));
         }
-    }
-
-    /// `BaseWalkBeforeInteraction` in the base's own step
-    /// (`FCharacterObject::Slot12`).
-    pub(super) fn walk_interaction(&mut self, rooms: &dyn RoomSource) {
-        let Some(walk) = self.walk() else {
-            return;
-        };
-        if let Some(ui) = self.ui.as_deref_mut() {
-            walk.borrow_mut().before_interaction(ui);
-        }
-        self.walk_settle(rooms);
     }
 
     /// `SuspendPlayer(bSameRoom)`: a fade in the same room keeps the

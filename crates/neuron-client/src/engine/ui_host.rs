@@ -882,7 +882,11 @@ impl<B: Backend + 'static> DrawHost for UiHost<'_, B> {
                 self.set_render_state(rs::ZFUNC, CMP_ALWAYS);
                 self.set_render_state(rs::ZWRITEENABLE, 1);
                 self.depth_pair(false);
+                let kept = self.fade_holder(instance);
                 self.render(instance, 0, 1.0, None);
+                if let Some(floats) = kept {
+                    self.set_holder_floats(instance, floats);
+                }
             }
             MeshPass::Body {
                 tint,

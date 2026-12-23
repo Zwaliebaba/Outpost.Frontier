@@ -170,8 +170,6 @@ pub trait LocationHost {
     /// A release of the walking player that a click or the toggle asked
     /// for outside the base's steps.
     fn base_walk_settle(&mut self, _rooms: &dyn RoomSource) {}
-    /// `BaseWalkBeforeInteraction` at a character's click.
-    fn base_walk_interaction(&mut self, _rooms: &dyn RoomSource) {}
     /// `BaseWalkLeaveBase`: walk mode off, its toggle deleted
     /// ([`super::base_walk::leave`]); nothing without an interface.
     fn base_walk_leave(&mut self) {}

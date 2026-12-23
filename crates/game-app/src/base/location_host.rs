@@ -1872,9 +1872,6 @@ impl LocationHost for ClientLocationHost<'_> {
     fn base_walk_settle(&mut self, rooms: &dyn RoomSource) {
         self.walk_settle(rooms);
     }
-    fn base_walk_interaction(&mut self, rooms: &dyn RoomSource) {
-        self.walk_interaction(rooms);
-    }
     fn base_walk_leave(&mut self) {
         self.walk_leave();
     }
@@ -2533,6 +2530,7 @@ impl LocationHost for ClientLocationHost<'_> {
             fade_duration,
             fades: Vec::new(),
             bodies: self.sequences.bodies.clone(),
+            released: None,
         };
         let needs_repair = self.player_needs_repair;
         ui.with_widget(bar, (), |w, ui| {
@@ -2550,8 +2548,13 @@ impl LocationHost for ClientLocationHost<'_> {
             visits,
             voices,
             fades,
+            released,
             ..
         } = calls;
+        // Before the click's own scripts, which take the character over.
+        if let Some(player) = released {
+            self.walk_resume(&player, rooms);
+        }
         for (target, speed) in fades {
             if let Some(c) = self.cinema.as_deref_mut() {
                 c.fade.set_target(target, speed);
@@ -3045,6 +3048,9 @@ struct NavCalls<'b> {
     fades: Vec<(f32, f32)>,
     /// The body calls, which `PlacePlayerAtSetpoint` makes.
     bodies: super::body_calls::SharedBodies,
+    /// A walking player a character's click let go: its idle script is
+    /// still to come back.
+    released: Option<super::walk_mode::WalkPlayer>,
 }
 
 /// A sequence a NavBar step started (D1721).
@@ -3069,6 +3075,19 @@ enum NavStart {
 }
 
 impl NavBarCalls for NavCalls<'_> {
+    fn before_interaction(&mut self, ui: &mut Ui) {
+        let Some(walk) = self.bodies.walk() else {
+            return;
+        };
+        let player = walk.borrow_mut().take_player(ui);
+        if let Some(player) = player {
+            super::walk_mode::restore_player(&self.bodies, &player);
+            if let Some(r) = self.runtime.as_deref_mut() {
+                super::walk_mode::restore_camera(&mut r.camera, &player.camera);
+            }
+            self.released = Some(player);
+        }
+    }
     /// `FindBehaviorNode`: the room's behaviour with the id.
     fn behavior_kind(&mut self, behavior: u32) -> Option<(bool, u32)> {
         let b = self
@@ -3678,6 +3697,7 @@ mod tests {
             setpoints: &[],
             fade_duration: 0.0,
             fades: Vec::new(),
+            released: None,
             bodies: crate::base::body_calls::SharedBodies::default(),
         };
         for (equipment, line) in [

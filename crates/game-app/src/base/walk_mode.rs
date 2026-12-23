@@ -153,7 +153,7 @@ impl WalkMode {
             && ui.modal_capture_count == 0
             && !focus
             && !ui.any_captured()
-            && !ui.services.skip_local_server_tick()
+            && !ui.services.server_tick_paused()
     }
 
     /// `BaseWalkShouldDrawInterface`'s part of the controller, for the
@@ -216,6 +216,16 @@ impl WalkMode {
             self.release(ui);
         }
         self.waiting_for_release = self.enabled;
+    }
+
+    /// `BaseWalkBeforeInteraction` in the base's own step
+    /// (`FCharacterObject::Slot12`): the player to give back, if one walks.
+    pub fn take_player(&mut self, ui: &mut Ui) -> Option<WalkPlayer> {
+        self.waiting_for_release = self.enabled;
+        self.release_due = false;
+        let player = self.player.take()?;
+        self.release_look(ui);
+        Some(player)
     }
 
     /// `BaseWalkHandleKey`: true for a walk's key, which goes no further.
@@ -426,7 +436,7 @@ fn restore_pose(bodies: &BodyCalls, player: &WalkPlayer) {
         player.body,
         Some(player.position),
         Some(player.orientation),
-        None,
+        Some(player.height),
         None,
     );
     player.character.borrow_mut().height = player.height;
@@ -435,8 +445,10 @@ fn restore_pose(bodies: &BodyCalls, player: &WalkPlayer) {
 
 /// `BaseWalkCharacterScriptStarting`: a script takes `character` over. A
 /// walking player of the room goes back to its place first, with the
-/// camera (queued before the script's own writes) and the cursor; its idle
-/// script stays away, as the take-over ends it anyway.
+/// camera (queued before the script's own writes) and the cursor. The C++
+/// also starts its idle script again, which the take-over ends at once: a
+/// script that leaves a character its own (`+0x55`) is only ever that own
+/// script itself (`CreateOwnScript`), and the character gets it.
 pub fn release_for_script(
     bodies: &BodyCalls,
     character: &SharedCharacter,
@@ -469,6 +481,16 @@ pub fn release_for_script(
 /// the script by the host.
 pub(super) fn restore_player(bodies: &BodyCalls, player: &WalkPlayer) {
     restore_pose(bodies, player);
+}
+
+/// The room camera's view back.
+pub(super) fn restore_camera(
+    camera: &mut neuron_client::engine::camera::ViewCamera,
+    saved: &SavedCamera,
+) {
+    camera.set_transform(&saved.transform);
+    camera.set_half_fov_x(saved.half_fov_x);
+    camera.set_z_near(saved.z_near);
 }
 
 /// A pose of the controller written to the player's body (`ApplyPose`):

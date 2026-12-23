@@ -3346,6 +3346,7 @@ impl RequestParts<'_> {
                 }
                 self.services.borrow_mut().skip_local_server_tick =
                     self.clock.skip_local_server_tick(!self.multiplayer);
+                self.services.borrow_mut().server_tick_paused = self.clock.server_tick_paused();
                 *self.cursor_drawn = ui.cursor_drawn;
             }
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
@@ -3563,6 +3564,7 @@ impl RequestParts<'_> {
             }
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
+            self.services.borrow_mut().server_tick_paused = self.clock.server_tick_paused();
         }
     }
 

@@ -194,6 +194,11 @@ pub trait UiServices {
     fn skip_local_server_tick(&mut self) -> bool {
         false
     }
+    /// `IsClientServerTickPaused`: the pause depth is above zero, in
+    /// multiplayer too, where no tick is skipped.
+    fn server_tick_paused(&mut self) -> bool {
+        false
+    }
     /// `G_bNnScreenUp`: a NeuroNet screen is up.
     fn nn_screen_up(&mut self) -> bool {
         false
