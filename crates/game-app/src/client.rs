@@ -4479,6 +4479,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .as_ref()
             .map(|link| link.receiver.player.character_id)
             .filter(|&id| id != 0);
+        let player_flies = core.link.as_ref().zip(player_ship).is_some_and(|(l, id)| {
+            let ship = l.receiver.objects.find(id, 1);
+            ship.is_some_and(|(_, o)| o.handle.is_some())
+        });
         let out = run.out.clone();
         let oracle_frame = core.frame;
         let frame_seconds = core.clock.last_step();
@@ -4546,6 +4550,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                player_flies,
                 frame_seconds,
                 realtime: &mut realtime,
             };
@@ -4567,6 +4572,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .as_deref_mut()
                 .map_or(-2, |s| s.oracle_destroy_label(&label));
             run.script.note_destroy(&label, count);
+        }
+        // `srand` (D1425), before anything of the frame draws.
+        if let (Some(seed), Some(link)) = (run.script.take_seed(), core.link.as_mut()) {
+            link.receiver.objects.rand.seed(seed);
         }
         let frame = run.script.frame();
         // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
