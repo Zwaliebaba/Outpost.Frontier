@@ -88,7 +88,8 @@ fn files(dir: &Path, extension: &str) -> Vec<std::path::PathBuf> {
 }
 
 /// The test programs of a package by name, each with its own source first
-/// and then its modules' (`support/`, or the files beside a `main.rs`).
+/// and then its modules' (`support/`, the folder of its name, or the files
+/// beside a `main.rs`).
 fn programs(tests: &Path) -> BTreeMap<String, Vec<String>> {
     let sources =
         |dir: &Path| -> Vec<String> { files(dir, "rs").iter().map(|p| read(p)).collect() };
@@ -97,6 +98,7 @@ fn programs(tests: &Path) -> BTreeMap<String, Vec<String>> {
     for path in files(tests, "rs") {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut all = vec![read(&path)];
+        all.extend(sources(&tests.join(&*name)));
         if all[0].contains("mod support;") {
             all.extend(support.iter().cloned());
         }

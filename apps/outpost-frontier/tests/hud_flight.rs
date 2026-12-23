@@ -1645,13 +1645,6 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
         return;
     };
     let run_dir = root.join("c1");
-    if !run_dir.join("tree.jsonl").exists() {
-        println!(
-            "notice: {} has no run c1; it was not compared",
-            root.display()
-        );
-        return;
-    }
     let menu_records = |lines: &[String]| -> Vec<String> {
         compare::session_records(lines)
             .lines
@@ -1696,13 +1689,7 @@ fn the_intro_scene_runs_behind_the_load_game_page() {
         return;
     };
     let (user, run_dir) = (root.join("s2").join("user"), root.join("l1"));
-    if !user.exists() || !run_dir.join("rand.jsonl").exists() {
-        println!(
-            "notice: {} has no runs s2 and l1; nothing was compared",
-            root.display()
-        );
-        return;
-    }
+    assert!(user.exists(), "{} has no run s2", root.display());
     neuron_core::rng::log_draws(true);
     let run = run_client("load_game.txt", "intro-load", &user);
     neuron_core::rng::log_draws(false);
