@@ -61,6 +61,12 @@ fn a_ship_counts_the_ships_that_target_it() {
     assert_eq!(world.targeted_enemy_count(d), 1);
     let _ = world.command(b, Command::SetTarget(None, 0));
     assert_eq!(world.targeted_enemy_count(a), 0);
+    // A jump drops the target; the sub-target's index stays (D1425).
+    let _ = world.command(c, Command::SetTarget(Some(d), 3));
+    world.drop_ship_target(c);
+    let ship = world.get(c).and_then(|o| o.as_ship()).expect("a ship");
+    assert_eq!((ship.target, ship.sub_target), (None, 3));
+    assert_eq!(world.targeted_enemy_count(d), 0);
 }
 
 /// `Equipment::get_loot_appearance`: a commodity, a repair kit, a shield
