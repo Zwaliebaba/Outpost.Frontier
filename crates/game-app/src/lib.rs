@@ -731,12 +731,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     .and_then(|dir| oracle::tick_log::TickLog::open(dir));
     let log_profile = |log: &mut Option<oracle::tick_log::TickLog>,
                        core: &mut client::ClientCore<'_, _>,
+                       state: Option<client_state::EnvironmentKind>,
                        loading: u32,
                        drawn: bool| {
         if let (Some(log), Some(profile)) = (log.as_mut(), tick_profile::current()) {
             let frame = oracle::tick_log::Frame {
                 frame: core.frame,
-                state: core.client_screen,
+                state,
                 scene: core.oracle.as_mut().and_then(|r| r.script.take_label()),
                 loading,
                 drawn,
@@ -1055,7 +1056,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                 let presented = cx.core.loading_screen.presented;
                 let loading_frames = presented.wrapping_sub(loading_frames_seen);
                 loading_frames_seen = presented;
-                log_profile(&mut profile_log, &mut cx.core, loading_frames, false);
+                log_profile(
+                    &mut profile_log,
+                    &mut cx.core,
+                    states.current(),
+                    loading_frames,
+                    false,
+                );
                 end_frame(
                     &mut timer,
                     &mut memory,
@@ -1275,7 +1282,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let presented = cx.core.loading_screen.presented;
             let loading_frames = presented.wrapping_sub(loading_frames_seen);
             loading_frames_seen = presented;
-            log_profile(&mut profile_log, &mut cx.core, loading_frames, true);
+            log_profile(
+                &mut profile_log,
+                &mut cx.core,
+                states.current(),
+                loading_frames,
+                true,
+            );
             end_frame(
                 &mut timer,
                 &mut memory,

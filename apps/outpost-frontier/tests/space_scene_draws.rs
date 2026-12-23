@@ -369,7 +369,7 @@ fn a_new_game_draws_the_station_and_ships() {
         {
             let line = game_app::oracle::tick_log::Frame {
                 frame: cx.core.frame,
-                state: cx.core.client_screen,
+                state: states.current(),
                 scene: cx.core.oracle.as_mut().and_then(|r| r.script.take_label()),
                 loading: 0,
                 drawn: true,

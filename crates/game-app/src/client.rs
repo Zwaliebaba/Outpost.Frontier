@@ -582,8 +582,6 @@ pub struct ClientCore<'a, C: Clock> {
     pub quit_posted: bool,
     /// The state the oracle's script queued (`G_PendingClientStateId`).
     pub pending_state: Option<u32>,
-    /// The id of the client state entered last, -1 before any.
-    pub client_screen: i32,
     /// `TickClientFrame` calls so far (the oracle's frame number).
     pub frame: u32,
     /// The frame's time (`TickClientFrame`'s `DeltaSeconds`, which is
@@ -886,7 +884,6 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 quit_requested: false,
                 quit_posted: false,
                 pending_state: None,
-                client_screen: -1,
                 frame: 0,
                 frame_dt: 0.0,
                 mouse_buttons: 0,
@@ -4234,7 +4231,6 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
 
 impl<I: Interface, C: Clock> StateHost for ClientContext<'_, I, C> {
     fn note_client_screen(&mut self, id: i32) {
-        self.core.client_screen = id;
         if let Some(run) = self.core.oracle.as_mut() {
             run.script.note_screen("client", id.cast_unsigned());
         }

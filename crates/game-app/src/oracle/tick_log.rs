@@ -6,9 +6,10 @@
 //!
 //! A line holds, times in milliseconds:
 //! - `frame`: the client frame's number, as the run's other files count;
-//! - `state`: the client state ([`crate::client_state::ClientStateId`]'s
-//!   number) after the frame, in the first line and whenever it changed:
-//!   the frame that entered it, with the entry's load;
+//! - `state`: the client state after the frame by its number
+//!   ([`EnvironmentKind`]: 0 space, 1 a base, 2 the menu, 3 the briefing;
+//!   -1 none), in the first line and whenever it changed: the frame that
+//!   entered it, with the entry's load;
 //! - `scene`: the name of the script's dump, shot or `log` line that ran in
 //!   the frame, if one did (a dump's own work is then in `Tick`, outside
 //!   `Ui`, `Server` and `Game`);
@@ -31,6 +32,7 @@ use neuron_core::diag::tick_profile::{self, ClientTickSection, TickProfile};
 use neuron_core::time::Clock;
 
 use super::json::OracleJson;
+use crate::client_state::EnvironmentKind;
 
 /// The log's file.
 pub const FILE: &str = "tick_profile.jsonl";
@@ -41,7 +43,7 @@ pub struct Frame {
     /// The client frame's number.
     pub frame: u32,
     /// The client state after it.
-    pub state: i32,
+    pub state: Option<EnvironmentKind>,
     /// The script's name for it.
     pub scene: Option<String>,
     /// The loading screen's frames presented in it.
@@ -53,11 +55,15 @@ pub struct Frame {
 /// The line of `profile`'s last finished frame, without its end; the state
 /// when it is not `last`'s.
 #[must_use]
-pub fn line<C: Clock>(frame: &Frame, last: Option<i32>, profile: &TickProfile<C>) -> String {
+pub fn line<C: Clock>(
+    frame: &Frame,
+    last: Option<Option<EnvironmentKind>>,
+    profile: &TickProfile<C>,
+) -> String {
     let mut j = OracleJson::new();
     j.uint("frame", frame.frame).str("rec", "tick-profile");
     if last != Some(frame.state) {
-        j.int("state", frame.state);
+        j.int("state", frame.state.map_or(-1, |kind| kind as i32));
     }
     if let Some(scene) = &frame.scene {
         j.str("scene", scene);
@@ -79,7 +85,7 @@ pub fn line<C: Clock>(frame: &Frame, last: Option<i32>, profile: &TickProfile<C>
 pub struct TickLog {
     out: Box<dyn Write>,
     /// The state the last line left.
-    state: Option<i32>,
+    state: Option<Option<EnvironmentKind>>,
 }
 
 impl std::fmt::Debug for TickLog {
@@ -131,11 +137,11 @@ mod tests {
         profile.finish(170);
         let plain = Frame {
             frame: 7,
-            state: 2,
+            state: Some(EnvironmentKind::Space),
             drawn: true,
             ..Frame::default()
         };
-        let text = line(&plain, Some(2), &profile);
+        let text = line(&plain, Some(Some(EnvironmentKind::Space)), &profile);
         assert!(
             text.starts_with(
                 r#"{"frame":7,"rec":"tick-profile","since":0.000,"Tick":17.000,"Ui":2.500,"Server":0.000,"#
@@ -148,13 +154,13 @@ mod tests {
         }
         let loading = Frame {
             frame: 8,
-            state: 6,
+            state: Some(EnvironmentKind::IntroFocus),
             scene: Some("entry \"a\"".into()),
             loading: 3,
             drawn: false,
         };
-        assert!(line(&loading, Some(2), &profile).starts_with(
-            r#"{"frame":8,"rec":"tick-profile","state":6,"scene":"entry \"a\"","loading":3,"drawn":false,"since":"#
+        assert!(line(&loading, Some(Some(EnvironmentKind::Space)), &profile).starts_with(
+            r#"{"frame":8,"rec":"tick-profile","state":2,"scene":"entry \"a\"","loading":3,"drawn":false,"since":"#
         ));
     }
 
@@ -170,10 +176,11 @@ mod tests {
             let profile = TickProfile::new(ManualClock::new(Some(1000)));
             let frame = |frame, state| Frame {
                 frame,
-                state,
+                state: Some(state),
                 ..Frame::default()
             };
-            for f in [frame(1, 1), frame(2, 1), frame(3, 2)] {
+            let (menu, space) = (EnvironmentKind::IntroFocus, EnvironmentKind::Space);
+            for f in [frame(1, menu), frame(2, menu), frame(3, space)] {
                 log.end_frame(&f, &profile).expect("the line");
             }
             drop(log);
