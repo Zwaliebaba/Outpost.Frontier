@@ -1,0 +1,71 @@
+# Temporary (on a branch of its own, never merged): design/scripts/frame-times.ps1 run once on Windows as the
+# guide design/frame-times.md has it, with the game closed by its window after a minute.
+name: Frame times check
+on:
+  push:
+    branches: [claude/p6-stream-c-nebula-check]
+permissions:
+  contents: read
+jobs:
+  guide:
+    name: The guide's line on Windows
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Prepare the runner
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+          try { Set-Service Audiosrv -StartupType Automatic; Start-Service AudioEndpointBuilder, Audiosrv; Write-Host 'Audio service: started' } catch { Write-Host "Audio service: $($_.Exception.Message)" }
+          # The runner's display adapter opens the low-machine warning, a modal box.
+          $user = "$([Environment]::GetFolderPath('MyDocuments'))\My Games\OutpostFrontier"
+          New-Item -ItemType Directory -Force $user | Out-Null
+          "[PerfVersion]`nversion=5`nSkipMachineWarnings=TRUE`n" | Set-Content -NoNewline "$user\PerfOptions.ini"
+      - name: It stops on another branch and with changes
+        shell: powershell
+        run: |
+          git switch -c elsewhere
+          powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1 -Nebula
+          if ($LASTEXITCODE -ne 1) { throw "on another branch: exit $LASTEXITCODE" }
+          git switch -C main
+          Add-Content README.md 'a change'
+          powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1 -Nebula
+          if ($LASTEXITCODE -ne 1) { throw "with a change: exit $LASTEXITCODE" }
+          git diff --stat
+          git checkout -- README.md
+          if (Test-Path target\frame-times) { throw 'it built something' }
+          exit 0
+      - name: The guide's line
+        shell: powershell
+        run: |
+          # Closes the game's window once it has measured for a minute.
+          $closer = Start-Job {
+            $log = "$([Environment]::GetFolderPath('MyDocuments'))\My Games\OutpostFrontier\tick_profile.jsonl"
+            $until = (Get-Date).AddMinutes(45)
+            while ((Get-Date) -lt $until -and -not ((Test-Path $log) -and (Get-Item $log).Length -gt 0)) { Start-Sleep 2 }
+            "the measurement's file is there: $(Test-Path $log)"
+            Start-Sleep 60
+            Get-Process OutpostFrontier -ErrorAction SilentlyContinue | ForEach-Object { "$($_.MainWindowTitle): closed $($_.CloseMainWindow())" }
+          }
+          powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1 -Nebula
+          $code = $LASTEXITCODE
+          Stop-Job $closer; Receive-Job $closer
+          git status --short
+          if ($code -ne 0) { exit $code }
+      - name: The zip file and its reader
+        shell: powershell
+        run: |
+          $zip = "$([Environment]::GetFolderPath('Desktop'))\frame-times-nebula.zip"
+          Expand-Archive $zip "$env:RUNNER_TEMP\frame-times"
+          Get-ChildItem "$env:RUNNER_TEMP\frame-times" | Format-Table Name, Length
+          Get-Content "$env:RUNNER_TEMP\frame-times\machine.txt"
+          Get-Content "$env:RUNNER_TEMP\frame-times\tick_profile.jsonl" -TotalCount 3
+          Get-Content "$env:RUNNER_TEMP\frame-times\tick_profile.jsonl" -Tail 1
+          $env:OUTPOST_FRAME_TIMES = "$env:RUNNER_TEMP\frame-times\tick_profile.jsonl"
+          cargo test --locked -p game-app --test frame_times -- --nocapture
+          exit $LASTEXITCODE
