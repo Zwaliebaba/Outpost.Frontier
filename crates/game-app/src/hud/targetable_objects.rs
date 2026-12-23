@@ -641,6 +641,28 @@ fn show_lag(ui: &mut Ui, icon: NodeId, (red, hidden): (bool, bool)) {
     ui.property(icon, Property::Hidden(hidden));
 }
 
+/// `HudTargetableObjectsHideAlertsInLetterbox`, before each frame's draw:
+/// no alert icon is seen behind the letterbox.
+pub fn hide_alerts_in_letterbox(ui: &mut Ui) {
+    if !ui.services.letterbox_visible() {
+        return;
+    }
+    let alerts = ui
+        .find_by_name(SECTION)
+        .and_then(|w| ui.widget::<HudTargetableObjects>(w))
+        .map(|t| {
+            [
+                t.missile_alert,
+                t.trail_alert,
+                t.radiation_alert,
+                t.lag_alert,
+            ]
+        });
+    for alert in alerts.into_iter().flatten().flatten() {
+        ui.property(alert, Property::Hidden(true));
+    }
+}
+
 /// The voice lines the element's alerts queued since the last call.
 pub fn take_voices(ui: &mut Ui, window: NodeId) -> Vec<u32> {
     ui.widget_mut::<HudTargetableObjects>(window)
@@ -1030,6 +1052,46 @@ mod tests {
         assert_eq!(second(Some(1201)), (false, red));
         assert_eq!(second(Some(1201)), (true, red), "blinking");
         assert_eq!(second(Some(80)), (false, amber));
+    }
+
+    /// PT190: the alerts go behind the letterbox, and a lit one is back at
+    /// its next blink after it.
+    #[test]
+    fn the_letterbox_hides_the_alerts() {
+        struct Letterbox(std::rc::Rc<std::cell::Cell<bool>>);
+        impl neuron_client::ui::services::UiServices for Letterbox {
+            fn letterbox_visible(&mut self) -> bool {
+                self.0.get()
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let up = std::rc::Rc::new(std::cell::Cell::new(false));
+        ui.services = Box::new(Letterbox(up.clone()));
+        let mut reader = IniReader::new();
+        let item = create(&mut reader, &mut ui).expect("an element");
+        let window = item.window().unwrap();
+        let icons = ui.children(window)[1..].to_vec();
+        let light = |ui: &mut Ui| {
+            for &icon in &icons {
+                ui.property(icon, Property::Hidden(false));
+            }
+        };
+        let lit = |ui: &Ui| {
+            icons
+                .iter()
+                .filter(|&&i| ui.node(i).unwrap().is(VISIBLE))
+                .count()
+        };
+        light(&mut ui);
+        hide_alerts_in_letterbox(&mut ui);
+        assert_eq!(lit(&ui), 4);
+        up.set(true);
+        hide_alerts_in_letterbox(&mut ui);
+        assert_eq!(lit(&ui), 0);
+        up.set(false);
+        light(&mut ui);
+        hide_alerts_in_letterbox(&mut ui);
+        assert_eq!(lit(&ui), 4);
     }
 
     /// The captions give their font pages back with the element.

@@ -7773,6 +7773,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.hud_camera.borrow_mut().aim_point = aim;
                 }
             }
+            crate::hud::targetable_objects::hide_alerts_in_letterbox(ui);
         }
         // The space camera's scene (P5.4c): the star sphere and the
         // objects' models, posed after the frame's simulation.

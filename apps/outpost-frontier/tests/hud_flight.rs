@@ -2624,6 +2624,23 @@ struct ProbeOut {
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
     listener: ListenerCheck,
+    /// Mission 1's frames with the letterbox up in space whose missile
+    /// alert was lit before the frame, and those that drew it (PT190).
+    letterboxed_alerts: [u32; 2],
+}
+
+/// Shows the HUD's missile alert icon, as its blink does, while the
+/// letterbox is up; the icon.
+fn light_the_missile_alert<I: game_app::client::Interface, C: neuron_core::time::Clock>(
+    cx: &mut ClientContext<'_, I, C>,
+) -> Option<neuron_client::ui::tree::NodeId> {
+    let ui = cx.interface.ui()?;
+    if !ui.services.letterbox_visible() {
+        return None;
+    }
+    let icon = ui.find_by_name(b"MissileAlert")?;
+    ui.property(icon, neuron_client::ui::tree::Property::Hidden(false));
+    Some(icon)
 }
 
 /// [`ProbeOut::bullets`].
@@ -2740,6 +2757,7 @@ fn fly_probe_with(
             marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
+            letterboxed_alerts: [0; 2],
         };
     }
     println!("probe {name}");
@@ -2890,6 +2908,7 @@ fn fly_probe_with(
     let mut frame = FrameState::default();
     let mut camera = (None, 0.0);
     let mut listener = ListenerCheck::default();
+    let mut letterboxed_alerts = [0; 2];
     let press_at = 3200;
     let mut pressed = Vec::new();
     let mut headings = Vec::new();
@@ -2903,7 +2922,20 @@ fn fly_probe_with(
         if let Some(seconds) = wall.map(|w| w(cx.core.frame + 1)) {
             std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
         }
+        let lit = (name == "m01")
+            .then(|| light_the_missile_alert(&mut cx))
+            .flatten();
         update_client_frame(&mut frame, &mut states, &mut cx, dt);
+        if let Some(icon) = lit
+            && let Some(ui) = cx.interface.ui_mut()
+            && ui.services.letterbox_visible()
+        {
+            let drawn = ui
+                .node(icon)
+                .is_some_and(|n| n.is(neuron_client::ui::tree::VISIBLE));
+            letterboxed_alerts[0] += 1;
+            letterboxed_alerts[1] += u32::from(drawn);
+        }
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let input = FrameInput {
             ui_updated: true,
@@ -3388,6 +3420,7 @@ fn fly_probe_with(
         marks,
         autosave,
         listener,
+        letterboxed_alerts,
     }
 }
 
@@ -3707,6 +3740,9 @@ fn mission_1s_first_launch_reaches_the_cockpit() {
         "the player's camera is back: {mode:?}"
     );
     assert_eq!(letterbox, 0.0, "the letterbox is gone");
+    let [lit, drawn] = out.letterboxed_alerts;
+    assert!(lit > 100, "the opening's letterbox was up: {lit} frames");
+    assert_eq!(drawn, 0, "an alert was drawn over the letterbox (PT190)");
     // PT73: the base frame ticks the mixer with the room camera
     // (`gameflow.cpp:373`) and space with its active camera
     // (`space_state.cpp:1101`), so the listener is at the camera each
