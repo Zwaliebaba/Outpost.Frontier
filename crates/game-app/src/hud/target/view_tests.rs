@@ -262,14 +262,7 @@ fn ship_at(world: &mut World, id: u32, position: Vector) -> ObjHandle {
 }
 
 fn view_of(world: &mut World, me: ObjHandle) -> Option<TargetView> {
-    let mut names = super::super::target_view::SolarNames::default();
-    super::super::target_view::read(
-        world,
-        me,
-        SYSTEM,
-        &mut names,
-        crate::hud::known::Known::default(),
-    )
+    super::super::target_view::read(world, me, SYSTEM, crate::hud::known::Known::default())
 }
 
 fn target(world: &mut World, me: ObjHandle, other: ObjHandle) {

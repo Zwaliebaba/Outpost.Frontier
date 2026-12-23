@@ -630,9 +630,27 @@ impl Window {
 /// Yes.
 #[must_use]
 pub fn ask_yes_no(owner: Option<HWND>, caption: &[u16], text: &[u16]) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW, ShowCursor,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNO};
+    message_box(owner, caption, text, MB_YESNO | MB_ICONWARNING) == IDYES
+}
+
+/// The box that says why the game ends (`ShowEngineFatalError`'s, flags
+/// 0x10030), in front of the other windows, with the system cursor showing.
+pub fn tell_fatal_error(caption: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND};
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let flags = MB_OK | MB_ICONWARNING | MB_SETFOREGROUND;
+    let _ = message_box(None, &wide(caption), &wide(text), flags);
+}
+
+/// A system message box with the system cursor showing, and its answer.
+fn message_box(
+    owner: Option<HWND>,
+    caption: &[u16],
+    text: &[u16],
+    flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE,
+) -> windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_RESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, ShowCursor};
     let terminated = |units: &[u16]| -> Vec<u16> {
         let mut out: Vec<u16> = units.iter().copied().take_while(|&u| u != 0).collect();
         out.push(0);
@@ -653,14 +671,14 @@ pub fn ask_yes_no(owner: Option<HWND>, caption: &[u16], text: &[u16]) -> bool {
             owner,
             PCWSTR(text.as_ptr()),
             PCWSTR(caption.as_ptr()),
-            MB_YESNO | MB_ICONWARNING,
+            flags,
         )
     };
     for _ in 0..=extra {
         // SAFETY: as above.
         unsafe { ShowCursor(false) };
     }
-    answer == IDYES
+    answer
 }
 
 /// The window's mouse model as the engine frame's mouse: the input half of

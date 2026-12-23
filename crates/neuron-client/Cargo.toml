@@ -30,6 +30,9 @@ rcgen.workspace = true
 default = ["render-trace"]
 # The renderer trace reader and model replay (record 0004, point 12).
 render-trace = []
+# The ray-marched nebula's renderer (decision O7, P6.4), off as in the
+# reference client's build.
+volumetric-nebula = []
 # Development only (record 0005, point 11): programs compiled from HLSL
 # files at run time through dxcompiler.dll, and reloaded. Release builds
 # use the blobs `cargo xtask shaders` compiles.

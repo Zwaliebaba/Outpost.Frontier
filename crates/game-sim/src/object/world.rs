@@ -892,6 +892,20 @@ impl World {
         }));
     }
 
+    /// The physics steps the world ran so far
+    /// ([`PhysicsSystems::steps`]).
+    #[must_use]
+    pub fn physics_steps(&self) -> u64 {
+        self.physics.steps()
+    }
+
+    /// The ships in the world, and all its objects.
+    #[must_use]
+    pub fn census(&self) -> (usize, usize) {
+        let ships = self.objects.iter().filter(|(_, o)| o.as_ship().is_some());
+        (ships.count(), self.objects.iter().count())
+    }
+
     /// The physics world of a system.
     #[must_use]
     pub fn physics(&self, system: u32) -> Option<&PhysicsWorld> {
@@ -1114,6 +1128,30 @@ impl World {
             .or_default()
             .push(h);
         h
+    }
+
+    /// `GetRoot(Object)`: the object at the top of the instance tree `h`
+    /// hangs in. An item with a body of its own stands for the ship that
+    /// carries it, and so does a damage cap, the model that covers the place
+    /// a part came off (`CArchGroup::AttachDamageObjs`); any other object is
+    /// its own root.
+    #[must_use]
+    pub fn root_object(&self, h: ObjHandle) -> ObjHandle {
+        let Some(o) = self.objects.get(h) else {
+            return h;
+        };
+        if let super::KindData::EquipmentObject {
+            owner: Some(owner), ..
+        } = o.data
+        {
+            return owner;
+        }
+        let mut top = o.engine.instance;
+        while let Some(parent) = self.scene.instance_parent(top) {
+            top = Some(parent);
+        }
+        top.and_then(|i| self.instances.get(&i).copied())
+            .unwrap_or(h)
     }
 
     /// Marks an object dead; it stays readable until the end of the tick
