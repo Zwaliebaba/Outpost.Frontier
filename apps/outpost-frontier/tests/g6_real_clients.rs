@@ -215,7 +215,9 @@ const SHOTS: usize = 75;
 
 /// Both players' sessions after the launch: Ann watches Bob fly, flies to
 /// him, shoots his shield down and damages his hull, writes to the system
-/// and to him, docks, launches again and leaves; Bob does the rest. The
+/// and to him, docks, launches again and leaves; Bob does the rest. After
+/// the docking Ann first clicks while the landing still plays, which must
+/// not keep her from launching. The
 /// scripts meet between the steps, because their frames do not keep to one
 /// clock.
 fn sessions() -> [String; 2] {
@@ -268,7 +270,11 @@ players dock 2700
 wait 60
 dump docked
 meet docked 3600
-wait 500
+wait 200
+clickat ButtonControl1
+wait 150
+clickat RoomControl2
+wait 200
 {LAUNCH}players again 400
 wait 410
 contactview again
@@ -337,6 +343,11 @@ struct Client {
 }
 
 impl Client {
+    /// The character's name, which the script types without the shift key.
+    fn character(&self) -> String {
+        self.name.to_ascii_lowercase()
+    }
+
     fn start(
         exe: &Path,
         install: &Path,
@@ -549,7 +560,7 @@ fn they_see_each_other(watcher: &Client, other: &Client) {
         .rev()
         .find(|l| field(l, "id") == Some(&id))
         .unwrap_or_else(|| panic!("{} does not see {}", watcher.name, other.name));
-    assert_eq!(field(ship, "name"), Some(other.name), "{ship}");
+    assert_eq!(field(ship, "name"), Some(&*other.character()), "{ship}");
     let layout = watcher.records("layout.jsonl");
     let listed = layout.iter().any(|l| {
         field(l, "rec") == Some("contactentry")
@@ -560,7 +571,8 @@ fn they_see_each_other(watcher: &Client, other: &Client) {
 }
 
 /// The save file of a player's character on the server.
-fn save_of(out: &Path, name: &str) -> String {
+fn save_of(out: &Path, player: &Client) -> String {
+    let name = player.character();
     let hex: String = name.encode_utf16().map(|c| format!("{c:04x}")).collect();
     let accounts = out
         .join("server")
@@ -821,12 +833,11 @@ fn two_real_clients_play_on_the_server() {
     bob.end();
     server.quit();
     println!("--- the server\n{}", server.log.join("\n"));
-    let saves = [save_of(&out, "Ann"), save_of(&out, "Bob")];
     compare_ships(&ann, &bob);
     compare_ships(&bob, &ann);
-    compare_health(&ann, &bob, &saves[1]);
 
     let failed = [report(&ann), report(&bob)];
+    compare_health(&ann, &bob, &save_of(&out, &bob));
     assert!(failed.iter().all(Vec::is_empty), "{failed:#?}");
     for client in [&ann, &bob] {
         let texts = chat(client);
