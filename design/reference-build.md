@@ -612,7 +612,11 @@ port's client and the stage) joins the groups' outputs. Each group's output trav
 as a tar, because an artifact does not keep the files' times and the tests that take a
 run's newest save go by them (v1 has `AutoSave.fl` without a ship and `Restart.fl` with
 one); `client-data` unpacks the tars over its copy of `client-oracle-runs` for the same
-reason. The port's data tests, which
+reason. The other artifacts carry a list of their files and sizes
+(`.github/scripts/artifact_files.py`), because a download can stop halfway and still
+count as passed (run 51283795954): `.github/actions/download-runs` checks each download
+against its list, downloads once more when it is not whole, and then fails and names
+the missing files and runs. The port's data tests, which
 took 14 minutes before the shards could start, run in their own job `client-data`
 beside the shards. The port runs go over six shards, balanced by the seconds of that
 main run. The same change removed runs b, c and d (run 6 above answered their
