@@ -112,6 +112,58 @@ fn compound_tree_and_release() {
     assert_eq!(engine.instance_transform(Some(root)), Transform::IDENTITY);
 }
 
+/// PT146: a server or a long session makes and drops models without an
+/// end. What is kept follows the models that exist, and an id never comes
+/// to mean another model.
+#[test]
+fn gone_instances_leave_nothing_behind() {
+    let mut engine = engine();
+    let mut fs = UtfFileSystem::from_bytes(fixture("nested.cmp"), b"nested.cmp")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let top = engine
+        .create_archetype_handle(b"nested.cmp", Some(&mut fs))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("no archetype"));
+    let make = |engine: &mut Engine| {
+        engine
+            .create_instance(top)
+            .unwrap_or_else(|| panic!("no instance"))
+    };
+    let kept = make(&mut engine);
+    let parts = engine.instances().count();
+    // Forty at once, as in a busy system; each lives for forty rounds.
+    let mut alive = std::collections::VecDeque::new();
+    let (mut gone, mut most) = (Vec::new(), 0);
+    for round in 0..5000 {
+        alive.push_back(make(&mut engine));
+        if alive.len() > 40
+            && let Some(old) = alive.pop_front()
+        {
+            engine.destroy_instance(old);
+            gone.push(old);
+        }
+        if round > 100 {
+            most = most.max(engine.instance_pages());
+        }
+    }
+    assert!(most <= 40 * parts / 64 + 3, "{most} pages held");
+    assert_eq!(engine.instances().count(), 41 * parts);
+    let ids: Vec<_> = engine.instances().map(|(id, _)| id).collect();
+    assert!(ids.is_sorted(), "in id order");
+    for &id in &gone {
+        assert!(engine.instance(id).is_none() && engine.instance_mut(id).is_none());
+        engine.destroy_instance(id);
+    }
+    assert!(gone.is_sorted_by(|a, b| a < b), "no id came twice");
+    assert_eq!(engine.instances().count(), 41 * parts, "none was hit");
+    assert!(engine.instance(kept).is_some());
+    for id in alive {
+        engine.destroy_instance(id);
+    }
+    engine.destroy_instance(kept);
+    assert_eq!(engine.instance_pages(), 0);
+}
+
 #[test]
 fn scripts_play_through_the_mixer() {
     let mut engine = engine();

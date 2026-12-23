@@ -279,12 +279,83 @@ impl Instance {
 
 const ANONYMOUS_LIMIT: u32 = u32::MAX;
 
+/// The instances of a page of [`Instances`].
+const PAGE: usize = 64;
+
+/// The instances by their id. An id is never given twice, so that a kept
+/// one can't mean a later instance; a page whose instances are all gone is
+/// freed, or a server's or a long session's memory would grow with every
+/// ship, part and shot (PT146).
+#[derive(Default)]
+struct Instances {
+    pages: Vec<Option<Box<Page>>>,
+    /// The ids given so far.
+    next: usize,
+}
+
+struct Page {
+    slots: [Option<Instance>; PAGE],
+    /// The instances that exist.
+    live: usize,
+}
+
+impl Instances {
+    fn push(&mut self, instance: Instance) -> usize {
+        let index = self.next;
+        self.next += 1;
+        if index.is_multiple_of(PAGE) {
+            self.pages.push(None);
+        }
+        let page = self.pages[index / PAGE].get_or_insert_with(|| {
+            Box::new(Page {
+                slots: [const { None }; PAGE],
+                live: 0,
+            })
+        });
+        page.slots[index % PAGE] = Some(instance);
+        page.live += 1;
+        index
+    }
+
+    fn get(&self, index: usize) -> Option<&Instance> {
+        let page = self.pages.get(index / PAGE)?.as_ref()?;
+        page.slots[index % PAGE].as_ref()
+    }
+
+    fn get_mut(&mut self, index: usize) -> Option<&mut Instance> {
+        let page = self.pages.get_mut(index / PAGE)?.as_mut()?;
+        page.slots[index % PAGE].as_mut()
+    }
+
+    fn take(&mut self, index: usize) -> Option<Instance> {
+        let place = self.pages.get_mut(index / PAGE)?;
+        let page = place.as_mut()?;
+        let gone = page.slots[index % PAGE].take()?;
+        page.live -= 1;
+        if page.live == 0 {
+            *place = None;
+        }
+        Some(gone)
+    }
+
+    /// The instances that exist, in id order.
+    fn iter(&self) -> impl Iterator<Item = (usize, &Instance)> {
+        let pages = self.pages.iter().enumerate();
+        pages
+            .filter_map(|(p, page)| Some((p, page.as_ref()?)))
+            .flat_map(|(p, page)| {
+                let slots = page.slots.iter().enumerate();
+                slots.filter_map(move |(i, a)| Some((p * PAGE + i, a.as_ref()?)))
+            })
+    }
+}
+
 /// The engine.
 #[derive(Default)]
 pub struct Engine {
     archetypes: Vec<Option<Archetype>>,
     by_crc: BTreeMap<u32, ArchetypeId>,
-    instances: Vec<Option<Instance>>,
+    instances: Instances,
     roots: BTreeSet<InstanceId>,
     components: Vec<Box<dyn EngineComponent>>,
     search_path: Option<Box<SearchPathFn>>,
@@ -295,7 +366,7 @@ impl core::fmt::Debug for Engine {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Engine")
             .field("archetypes", &self.archetypes.len())
-            .field("instances", &self.instances.len())
+            .field("instances", &self.instances.next)
             .field("components", &self.components)
             .finish_non_exhaustive()
     }
@@ -365,8 +436,7 @@ impl Engine {
     pub fn instances(&self) -> impl Iterator<Item = (InstanceId, &Instance)> {
         self.instances
             .iter()
-            .enumerate()
-            .filter_map(|(i, a)| Some((InstanceId(i as u32), a.as_ref()?)))
+            .map(|(i, a)| (InstanceId(i as u32), a))
     }
 
     /// The archetype `id`, while it exists.
@@ -676,12 +746,12 @@ impl Engine {
     /// The instance `id`, while it exists.
     #[must_use]
     pub fn instance(&self, id: InstanceId) -> Option<&Instance> {
-        self.instances.get(id.0 as usize)?.as_ref()
+        self.instances.get(id.0 as usize)
     }
 
     /// The instance `id`, while it exists.
     pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
-        self.instances.get_mut(id.0 as usize)?.as_mut()
+        self.instances.get_mut(id.0 as usize)
     }
 
     fn get(&self, id: InstanceId) -> &Instance {
@@ -694,10 +764,15 @@ impl Engine {
             .unwrap_or_else(|| unreachable!("live instance"))
     }
 
+    /// The pages of [`Instances`] that are held.
+    #[cfg(test)]
+    pub(super) fn instance_pages(&self) -> usize {
+        self.instances.pages.iter().flatten().count()
+    }
+
     fn alloc_instance(&mut self, archetype: ArchetypeId) -> InstanceId {
-        let id = InstanceId(u32::try_from(self.instances.len()).unwrap_or(u32::MAX));
-        self.instances.push(Some(Instance::new(archetype)));
-        id
+        let index = self.instances.push(Instance::new(archetype));
+        InstanceId(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     /// The roots of instance trees the engine keeps (`Instances`), in id
@@ -910,7 +985,7 @@ impl Engine {
             component.destroy_instance(id);
         }
         self.roots.remove(&id);
-        let Some(instance) = self.instances[id.0 as usize].take() else {
+        let Some(instance) = self.instances.take(id.0 as usize) else {
             return;
         };
         self.release_handle(instance.archetype);
