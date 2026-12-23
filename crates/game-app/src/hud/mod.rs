@@ -861,7 +861,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             let looks = contact_list::source::read_looks(world, ship, &rows, known);
             let system = target_view::caption_system(world, system);
             contact_list::set_looks(ui, window, looks, system, player.name);
-            contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
+            contact_list::prune_labels(ui, window, |id| world.find_for_client(id).is_some());
         }
     }
     // The targetable objects' waypoints: the player's and the best path's
@@ -1153,7 +1153,7 @@ pub fn apply_panel_commands(
         .and_then(|t| t.pending_sub_target.take());
     if let (Some((id, key)), Some(ship)) = (sub, ship)
         && !paused
-        && let Some(object) = world.find(id)
+        && let Some(object) = world.find_for_client(id)
     {
         let change = crate::player_target::set_target_with_guns(world, ship, Some(object), key);
         out.extend(targets(target::given(ui, change)));
@@ -1355,7 +1355,7 @@ pub fn apply_commands(
         .or_else(|| crate::neuronet::navmap::take_selection(ui));
     if let (Some(id), Some(ship)) = (selection, ship)
         && !paused
-        && let Some(target) = world.find(id)
+        && let Some(target) = world.find_for_client(id)
     {
         let change = crate::player_target::set_target_with_guns(
             world,
@@ -1372,7 +1372,7 @@ pub fn apply_commands(
         .and_then(|w| targetable_objects::take_pending_select(ui, w));
     if let (Some((id, sub)), Some(ship)) = (picked, ship)
         && !paused
-        && let Some(target) = world.find(id)
+        && let Some(target) = world.find_for_client(id)
     {
         let change = crate::player_target::set_target_with_guns(world, ship, Some(target), sub);
         out.extend(targets(target::given(ui, change)));

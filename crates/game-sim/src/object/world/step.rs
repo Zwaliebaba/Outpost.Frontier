@@ -1276,16 +1276,19 @@ impl World {
         }
         self.update_bay(h);
         // A target that cannot be targeted any more is dropped.
+        let players = self
+            .objects
+            .get(h)
+            .is_some_and(|o| o.simple.owner_player != 0);
         let target = self
             .objects
             .get(h)
             .and_then(|o| o.as_ship())
             .and_then(|s| s.target);
         if let Some(t) = target {
-            let keep = self
-                .objects
-                .get(t)
-                .is_some_and(|o| !o.dead && o.is_targetable());
+            let keep = self.objects.get(t).is_some_and(|o| {
+                (!o.dead || players && self.is_landing_for_client(t)) && o.is_targetable()
+            });
             if !keep {
                 // The lost target, when a ship, forgets this ship as a
                 // targeter (`notify_set_target(this, false)`).

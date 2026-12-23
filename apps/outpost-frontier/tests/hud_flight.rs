@@ -2611,10 +2611,10 @@ struct ProbeOut {
     /// The landed NPC's ship on the client in each frame from its landing
     /// on ([`land_a_ship`]): its place, `None` once its record is gone.
     landing: Vec<Option<neuron_core::math::Vector>>,
-    /// The frames of that landing in which the player's ship had a target
-    /// that is still there, had the landing ship among its contacts, or
-    /// something could hit it.
-    landing_seen: u32,
+    /// The frames of that landing in which it was the player's ship's
+    /// target, one of its contacts, a row's object of the contact list's
+    /// reading, and those in which something could hit it.
+    landing_seen: [usize; 4],
     /// The last base the player was in before the script's quit, 0 for none.
     base: u32,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
@@ -2752,7 +2752,7 @@ fn fly_probe_with(
             beams: Vec::new(),
             holds: Vec::new(),
             landing: Vec::new(),
-            landing_seen: 0,
+            landing_seen: [0; 4],
             base: 0,
             marks: Marks::default(),
             autosave: String::new(),
@@ -2773,7 +2773,7 @@ fn fly_probe_with(
     let mut beams = Vec::new();
     let mut holds = Vec::new();
     let mut landing = Vec::new();
-    let mut landing_seen = 0;
+    let mut landing_seen = [0; 4];
     let mut base = 0;
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
@@ -3128,7 +3128,9 @@ fn fly_probe_with(
                 .find(link.receiver.player.character_id, 1);
             let target = me
                 .and_then(|(_, o)| world.inspect(o.handle?)?.ship?.target)
-                .is_some_and(|t| world.get(t).is_some());
+                .and_then(|t| world.get(t))
+                .is_some_and(|o| o.simple.id == id);
+            let listed = world.find_for_client(id).is_some();
             let solid = record
                 .and_then(|(_, o)| world.body(o.handle?))
                 .and_then(|(system, body)| Some(world.physics(system)?.collision_state(body)));
@@ -3140,8 +3142,11 @@ fn fly_probe_with(
                 ship.is_some_and(|o| o.simple.id == id)
             });
             // The first frame is the server's landing itself.
-            if !landing.is_empty() && (target || solid || scanned) {
-                landing_seen += 1;
+            if !landing.is_empty() && record.is_some() {
+                let seen = [target, scanned, listed, solid];
+                for (count, seen) in landing_seen.iter_mut().zip(seen) {
+                    *count += usize::from(seen);
+                }
             }
             landing.push(record.map(|(_, o)| {
                 let ship = o.handle.and_then(|h| session.world_ref().get(h));
@@ -5519,11 +5524,15 @@ fn a_landing_ship_flies_into_the_ring() {
     }
     let out = land_before_manhattan("m01-land-ring", true, None);
     let landing = &out.landing;
-    assert_eq!(
-        out.landing_seen, 0,
-        "a target, a contact or solid as it lands"
-    );
     let seen: Vec<_> = landing.iter().map_while(|p| *p).collect();
+    // The client's list still has it, which the player's ship scans: it
+    // stays its contact and its target to the end, and nothing hits it.
+    let flown = seen.len() - 1;
+    println!(
+        "target, contact, found, solid: {:?} of {flown}",
+        out.landing_seen
+    );
+    assert_eq!(out.landing_seen, [flown, flown, flown, 0]);
     assert!((85..=100).contains(&seen.len()), "{} frames", seen.len());
     let (a, b) = (seen[2], seen[seen.len() - 1]);
     let run = (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z);

@@ -2111,6 +2111,71 @@ fn a_marked_ship_and_dock_are_handed_over_at_the_unload() {
     assert!(world.physics(system).is_none(), "gone with the last");
 }
 
+/// PT200: a ship whose landing the server announced is gone for the server
+/// and its NPCs at the server's destroy, but stays in the client's list,
+/// which the player's ship scans: that ship keeps it as contact and as
+/// target, over the reap, until the client lets go of it.
+#[test]
+fn a_landing_ship_stays_the_players_contact_and_target() {
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing lands");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let [me, npc, lander, other] = [0.0, 300.0, 600.0, 900.0].map(|x| {
+        fighter(
+            &mut world,
+            system,
+            Vector::new(15000.0 + x, 3000.0, -25000.0),
+        )
+    });
+    let id_of = |w: &game_sim::object::World, h| w.get(h).map(|o| o.simple.id);
+    let id = id_of(&world, lander).expect("the ship that lands");
+    world.get_mut(me).expect("the player's").simple.owner_player = 1;
+    for h in [me, npc] {
+        let ship = world.get_mut(h).and_then(|o| o.as_ship_mut());
+        ship.expect("a ship").target = Some(lander);
+    }
+    // What a ship has: the lander among its contacts, and its target.
+    let seen = |w: &mut game_sim::object::World, h| {
+        w.step(system, 1.0 / 30.0);
+        let contacts = w.scan_list(h).into_iter();
+        let contact = contacts.filter_map(|c| id_of(w, c)).any(|c| c == id);
+        let target = w.get(h).and_then(|o| o.as_ship()?.target);
+        (contact, target.and_then(|t| id_of(w, t)))
+    };
+    assert_eq!(seen(&mut world, me), (true, Some(id)));
+    assert_eq!(seen(&mut world, npc), (true, Some(id)));
+
+    world.hold_landing_for_client(lander);
+    world.destroy(lander, 0);
+    assert_eq!(seen(&mut world, me), (true, Some(id)), "before the reap");
+    world.reap();
+    assert_eq!(world.find(id), None, "gone for the server");
+    assert_eq!(world.find_for_client(id), world.held_handle(id));
+    for _ in 0..3 {
+        assert_eq!(seen(&mut world, me), (true, Some(id)));
+        assert_eq!(seen(&mut world, npc), (false, None));
+    }
+    let held = world.held_handle(id).expect("held for the client");
+    assert!(world.release_held(held));
+    assert_eq!(seen(&mut world, me), (false, None));
+
+    // A destroyed ship is neither, though the client holds it too.
+    let id = id_of(&world, other).expect("the other ship");
+    world.hold_for_client(other);
+    world.destroy(other, 0);
+    world.reap();
+    assert!(world.held_handle(id).is_some());
+    assert_eq!(world.find_for_client(id), None);
+}
+
 /// Single player's hand-over of a destroyed object to the client (decision
 /// O64). A fighter the server announced (`hold_for_client`) and destroyed
 /// is not freed by the reap: it leaves the server (its old handle and its

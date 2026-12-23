@@ -3307,7 +3307,7 @@ impl RequestParts<'_> {
                 let picked = crate::hud::targetable_objects::take_pending_select(ui, window);
                 if let (Some((id, sub)), Some(ship)) = (picked, ship)
                     && !ui.services.skip_local_server_tick()
-                    && let Some(target) = world.find(id)
+                    && let Some(target) = world.find_for_client(id)
                 {
                     let change =
                         crate::player_target::set_target_with_guns(world, ship, Some(target), sub);

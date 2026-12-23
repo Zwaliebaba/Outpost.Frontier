@@ -530,6 +530,10 @@ pub struct World {
     /// The destroyed objects whose death the client has begun
     /// ([`World::client_takes`]).
     client_taken: std::collections::BTreeSet<ObjHandle>,
+    /// The ships whose landing the server announced this tick, and those the
+    /// reap handed over since, until the client lets go of them
+    /// ([`World::hold_landing_for_client`]).
+    landing: Vec<ObjHandle>,
     /// The systems the server unloaded while it handed objects of theirs
     /// over ([`World::unload_system`]): their physics world stays until
     /// the client lets go of the last one ([`World::release_held`]).
@@ -698,6 +702,7 @@ impl World {
             handed_over: Vec::new(),
             held: BTreeMap::new(),
             client_taken: std::collections::BTreeSet::new(),
+            landing: Vec::new(),
             held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -1322,6 +1327,41 @@ impl World {
         }
     }
 
+    /// [`World::hold_for_client`] of a ship whose landing the server
+    /// announced (`SendServerLand`). The server's destroy without a packet
+    /// takes only its own game object; the client's stays in the client's
+    /// object list for the 3 s of `Action_Land`, and that list is the one a
+    /// single-player player's ship scans (`connect(GetClientObjDb())`,
+    /// `star_sys.cpp:884`). So the ship stays a contact of the player's ship,
+    /// and its target if it was that; to the server and its NPCs it is gone.
+    pub fn hold_landing_for_client(&mut self, h: ObjHandle) {
+        self.hold_for_client(h);
+        let ship = self
+            .objects
+            .get(h)
+            .is_some_and(|o| o.kind == super::ObjectKind::Ship);
+        if ship && self.hand_over.contains(&h) && !self.landing.contains(&h) {
+            self.landing.push(h);
+        }
+    }
+
+    /// Whether `h` is a ship that lands for the client
+    /// ([`World::hold_landing_for_client`]).
+    #[must_use]
+    pub fn is_landing_for_client(&self, h: ObjHandle) -> bool {
+        self.landing.contains(&h)
+    }
+
+    /// `ClientObjDb_FindObject(id, 0)` where it differs from the server's
+    /// [`World::find`]: a ship that lands for the client is there too.
+    #[must_use]
+    pub fn find_for_client(&self, id: u32) -> Option<ObjHandle> {
+        self.find(id).or_else(|| {
+            self.held_handle(id)
+                .filter(|&h| self.is_landing_for_client(h))
+        })
+    }
+
     /// The object with id `id` was announced to the single-player client
     /// and is to be handed over at the next reap ([`World::hold_for_client`],
     /// O64): until then [`World::held_handle`] has none.
@@ -1334,6 +1374,7 @@ impl World {
     /// (O64): it is no longer marked, so the reap frees it as any other.
     pub fn cancel_hand_over(&mut self, h: ObjHandle) {
         self.hand_over.remove(&h);
+        self.landing.retain(|&x| x != h);
     }
 
     /// The hand-overs the reaps made since the last call, each object's
@@ -1382,6 +1423,7 @@ impl World {
             return false;
         };
         self.held.remove(&id);
+        self.landing.retain(|&x| x != h);
         let system = self.objects.get(h).map(|o| o.physical.system);
         self.remove_now(h);
         if let Some(system) = system {
@@ -1482,6 +1524,23 @@ impl World {
         }
         if self.client_taken.remove(&h) {
             self.client_taken.insert(new);
+        }
+        if let Some(at) = self.landing.iter().position(|&x| x == h) {
+            self.landing[at] = new;
+            // The player's ship keeps it as target and in its scan.
+            let players: Vec<ObjHandle> = self
+                .objects
+                .iter()
+                .filter(|(_, o)| o.simple.owner_player != 0)
+                .map(|(p, _)| p)
+                .collect();
+            for p in players {
+                let ship = self.objects.get_mut(p).and_then(|o| o.as_ship_mut());
+                if let Some(s) = ship.filter(|s| s.target == Some(h)) {
+                    s.target = Some(new);
+                }
+                self.scan_as(p, h, new);
+            }
         }
         for owner in self.instances.values_mut() {
             if *owner == h {
