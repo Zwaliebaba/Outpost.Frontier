@@ -279,12 +279,7 @@ fn an_interrupt_stops_the_server_as_quit_does() {
 #[test]
 fn the_closed_window_stops_the_server_as_quit_does() {
     stops_as_quit_does("close", |server| {
-        // Without /F it asks the window to close, as its X does.
-        let sent = Command::new("taskkill")
-            .args(["/PID", &server.child.id().to_string()])
-            .status()
-            .expect("taskkill runs");
-        assert!(sent.success());
+        close_window(server.child.id());
     });
 }
 

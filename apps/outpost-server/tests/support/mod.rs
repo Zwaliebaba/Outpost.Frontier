@@ -219,6 +219,41 @@ fn start(dir: &Path, options: &str, mut command: Command) -> Server {
     }
 }
 
+/// Asks the console window of the process `id` to close, as its X does.
+/// This process shares its own console with the test's runner, so a
+/// PowerShell goes to the other console and sends the message.
+#[cfg(windows)]
+pub fn close_window(id: u32) {
+    const SCRIPT: &str = r#"
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern bool FreeConsole();
+[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint id);
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+'@
+[Win.Api]::FreeConsole() | Out-Null
+if (-not [Win.Api]::AttachConsole($env:OUTPOST_CLOSE_ID)) { exit 2 }
+$window = [Win.Api]::GetConsoleWindow()
+[Win.Api]::FreeConsole() | Out-Null
+if ($window -eq 0) { exit 3 }
+# WM_CLOSE
+if (-not [Win.Api]::PostMessageW($window, 0x10, 0, 0)) { exit 4 }
+exit 0
+"#;
+    let sent = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ])
+        .env("OUTPOST_CLOSE_ID", id.to_string())
+        .status()
+        .expect("powershell runs");
+    assert!(sent.success(), "{sent}");
+}
+
 pub fn toml_string(path: &Path) -> String {
     format!("{:?}", path.display().to_string())
 }

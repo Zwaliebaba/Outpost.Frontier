@@ -33,6 +33,7 @@ jobs:
           Write-Host "AFTER: exit $LASTEXITCODE"
           exit $LASTEXITCODE
       - name: Is user32 loaded
+        if: always()
         shell: pwsh
         run: |
           $exe = 'target\x86_64-pc-windows-msvc\release\OutpostServer.exe'
@@ -42,11 +43,14 @@ jobs:
           "user32: $((Get-Process -Id $p.Id).Modules.ModuleName -match 'user32|gdi32' -join ' ')"
           Get-NetUDPEndpoint -OwningProcess $p.Id | Format-Table LocalAddress, LocalPort
           Get-NetFirewallRule -Direction Inbound -Enabled True | Where-Object DisplayName -match 'outpost' | Format-Table DisplayName, Action, Profile
-          taskkill /PID $p.Id
+          "window: $($p.MainWindowHandle) $((Get-Process -Id $p.Id).MainWindowTitle)"
+          Get-Process | Where-Object Name -match 'conhost|terminal' | Format-Table Id, Name, StartTime
+          "close: $($p.CloseMainWindow())"
           $p.WaitForExit(10000)
           "exit $($p.ExitCode)"
           exit 0
       - name: 128 pilots aboard
+        if: always()
         shell: pwsh
         env:
           OUTPOST_LOAD_CLOSE: 1

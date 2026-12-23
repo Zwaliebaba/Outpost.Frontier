@@ -944,16 +944,12 @@ fn the_server_carries_its_pilots() {
     if std::env::var_os("OUTPOST_LOAD_CLOSE").is_some() {
         // Scratch: the window closed with all pilots aboard.
         let asked = Instant::now();
-        let pid = server.child.id().to_string();
         #[cfg(windows)]
-        let sent = std::process::Command::new("taskkill")
-            .args(["/PID", &pid])
-            .status();
+        support::close_window(server.child.id());
         #[cfg(unix)]
-        let sent = std::process::Command::new("kill")
-            .args(["-HUP", &pid])
+        let _ = std::process::Command::new("kill")
+            .args(["-HUP", &server.child.id().to_string()])
             .status();
-        println!("{sent:?}");
         println!(
             "CLOSE: saved: {}",
             server.wait_for("Players logged out and saved: ", STEP_WAIT)
