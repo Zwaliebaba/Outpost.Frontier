@@ -35,6 +35,9 @@ jobs:
           cargo build --locked --release -p outpost-frontier -p outpost-server --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p outpost-frontier --test g6_real_clients --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The interface's texts, beside the client (decision T21).
+          cargo xtask catalog --out target\x86_64-pc-windows-msvc\release
       - name: Prepare the display
         # Two windows of 1024x768 with their frames.
         shell: pwsh
@@ -46,6 +49,8 @@ jobs:
         env:
           OUTPOST_G62: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
           OUTPOST_G62_OUT: ${{ runner.temp }}\g62
+          # Each client prints where its frames' time went.
+          OUTPOST_ORACLE_TIMING: "1"
         run: cargo test --locked --release -p outpost-frontier --test g6_real_clients -- --nocapture
       - name: Upload the records and pictures
         # The clients' and the server's records, their scripts and the screenshots; the copied
