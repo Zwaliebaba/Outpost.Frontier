@@ -47,24 +47,19 @@ def fl(h):
     import struct
     try: return struct.unpack(">f", bytes.fromhex(h))[0]
     except Exception: return h
-print("==== sp5: ship 19 and 12, all ai, f195..f225")
-every("sp5", ["ai.jsonl"], 200, 226, lambda l: '"id":19,' in l or '"id":12,' in l)
-print("==== neb1 dynast")
-def dyn(root, run):
-    o = {}
-    for f, ls in rd(d(root, run) / "layout.jsonl").items():
-        v = [l for l in ls if '"rec":"dynast"' in l or '"rec":"dyncontact"' in l or '"rec":"dynplace"' in l]
-        if v: o[f] = v
-    return o
-c, p = dyn(cpp, "neb1"), dyn(port, "port-neb1")
-print(len(c), len(p))
-n = 0
-for f in sorted(set(c) | set(p)):
-    a = [l for l in c.get(f, []) if '"rec":"dynast"' in l]; b = [l for l in p.get(f, []) if '"rec":"dynast"' in l]
-    if a != b:
-        n += 1
-        if n <= 3 or f in (400, 480, 519, 520, 521):
-            for x, y in zip(a, b):
-                print(f, "C++ ", x[:3000]); print(f, "port", y[:3000])
-    for l in p.get(f, []):
-        if '"rec":"dyncontact"' in l and '"contacts":[]' not in l and f < 525 and n < 60: print(f, "port", l[:700])
+
+def brief(l):
+    r = json.loads(l)
+    return f'{r["i"]} v{r["v"]} ' + (r["at"].replace("\\", "/") if "at" in r else f'{r["fn"] or "?"}+{r["off"]} [{r["mod"]}+{r["rva"]}]')
+c, p = rd(d(cpp, "sp5") / "rand.jsonl"), rd(d(port, "port-sp5") / "rand.jsonl")
+print("==== sp5 rand f212..f219")
+for f in range(212, 220):
+    a, b = [brief(l) for l in c[f] if '"rec":"rand"' in l], [brief(l) for l in p[f] if '"rec":"rand"' in l]
+    print(f"f{f}: C++ {len(a)} port {len(b)}")
+    for i in range(max(len(a), len(b))):
+        print(f"   {i}: C++ {a[i] if i < len(a) else '-'}  |  port {b[i] if i < len(b) else '-'}")
+print("==== sp5 ship 19, every record f205..f220 in ai, effects, iclient, session, mission")
+for n in ("ai.jsonl", "effects.jsonl", "iclient.jsonl", "session.jsonl", "mission.jsonl"):
+    print("--", n); every("sp5", [n], 205, 220, lambda l: re.search(r'"(id|owner|ObjectId|ship|object)":19[,}]', l))
+print("==== recs in ai.jsonl")
+print(Counter(re.search(r'"rec":"([^"]*)"', l).group(1) for ls in rd(d(cpp, "sp5") / "ai.jsonl").values() for l in ls))
