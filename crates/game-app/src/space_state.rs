@@ -3508,6 +3508,19 @@ where
                     f.receive(&fuses, m, cx);
                 }
             });
+            let dying = std::mem::take(&mut app.fuses.dying);
+            let player = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle);
+            if let Some(player) = player
+                && let Some(packet) = crate::client_fuse::let_go_of_the_dying(world, player, &dying)
+            {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetTarget(packet),
+                ));
+            }
         }
         // `GetClientSoundListenerObject()`: the active camera, where the
         // last frame left it; the solars around it are updated.
