@@ -5,8 +5,10 @@
 //! multiplayer disconnect check, the interface update of every registered
 //! window root, the local server ([`crate::session::tick_local_server`]),
 //! and the state machine. Each state draws and presents inside its own
-//! update. What the frame does outside the state machine goes through
-//! [`FrameHost`].
+//! update, before the frame enters another state; the port's draw is the
+//! engine's, so the frame comes in two halves around it:
+//! [`update_client_frame`] and [`enter_next_state`]. What the frame does
+//! outside the state machine goes through [`FrameHost`].
 
 use crate::client_state::{ClientStateId, ClientStates, EnvironmentKind, StateHost};
 
@@ -84,8 +86,9 @@ pub trait FrameHost: StateHost {
     /// the current state's space controller for the delivery's client
     /// effects (`RpcClientPump`'s handlers, before the server's frame).
     fn tick_local_server(&mut self, dt: f32, space: Option<&mut crate::space_state::SpaceApp>);
-    /// After the states' update and any state change: what the frame's
-    /// scene sequences asked of the engine's effects. Nothing by default.
+    /// After the states' update, and again after a state change: what the
+    /// frame's scene sequences asked of the engine's effects. Nothing by
+    /// default.
     fn end_client_frame(&mut self) {}
     /// A NeuroNet prompt's modal loop runs (`PumpWhilePromptUp`: the prompt
     /// an entry point raised is up). False by default.
@@ -104,6 +107,22 @@ pub trait FrameHost: StateHost {
 pub struct FrameState {
     last_server: Option<u64>,
     suspended: Option<Suspended>,
+    /// The state the frame enters after its draw (`NextState`), 0 to stay.
+    next: i32,
+    /// The state machine ran without a state's update, which holds the
+    /// frame's draw.
+    undrawn: bool,
+}
+
+impl FrameState {
+    /// Whether the state's update, which holds the C++'s draw, ran in the
+    /// frame [`update_client_frame`] ran last. It didn't when a quit or a
+    /// lost server forced the intro, nor without a state; a modal loop's
+    /// frame draws.
+    #[must_use]
+    pub fn drawn(&self) -> bool {
+        !self.undrawn
+    }
 }
 
 /// A frame that raised a prompt's modal loop: the reference's
@@ -131,6 +150,21 @@ pub fn tick_client_frame<C: FrameHost>(
     cx: &mut C,
     dt: f64,
 ) {
+    update_client_frame(frame, states, cx, dt);
+    enter_next_state(frame, states, cx);
+}
+
+/// `TickClientFrame` up to the state's update, whose draw follows (the
+/// engine's frame); then [`enter_next_state`]. The state that asked for
+/// another one is still current, so its last frame is drawn with its own
+/// scene, as the C++ states draw inside their update.
+pub fn update_client_frame<C: FrameHost>(
+    frame: &mut FrameState,
+    states: &mut ClientStates<C>,
+    cx: &mut C,
+    dt: f64,
+) {
+    frame.undrawn = false;
     // A modal box's loop runs in place of the frame, as the reference's
     // nested loop stops `TickClientFrame` (the oracle's script waits).
     if cx.modal_frame(dt) {
@@ -197,7 +231,7 @@ fn after_oracle<C: FrameHost>(
         });
         return;
     }
-    finish_frame(states, cx, dt, server_changed);
+    finish_frame(frame, states, cx, dt, server_changed);
 }
 
 /// `PumpWhilePromptUp`'s iteration (`nn_prompt.cpp`), in place of the
@@ -242,14 +276,15 @@ fn prompt_loop_frame<C: FrameHost>(
             after_oracle(frame, states, cx, suspended.dt);
         }
         Stage::Interface { server_changed } => {
-            finish_frame(states, cx, suspended.dt, server_changed);
+            finish_frame(frame, states, cx, suspended.dt, server_changed);
         }
     }
 }
 
 /// The frame after its interface update: a queued load, the server's tick
-/// and the state machine.
+/// and the state's update.
 fn finish_frame<C: FrameHost>(
+    frame: &mut FrameState,
     states: &mut ClientStates<C>,
     cx: &mut C,
     dt: f64,
@@ -267,6 +302,7 @@ fn finish_frame<C: FrameHost>(
 
     let mut next = 0;
     let mut force_intro = false;
+    frame.undrawn = true;
     if server_changed
         && cx.server().is_none()
         && states.current() != Some(EnvironmentKind::IntroFocus)
@@ -281,6 +317,7 @@ fn finish_frame<C: FrameHost>(
                 force_intro = true;
             } else {
                 next = states.update_current(cx, dt32);
+                frame.undrawn = false;
             }
         }
         if !force_intro && cx.quit_requested() {
@@ -291,11 +328,26 @@ fn finish_frame<C: FrameHost>(
         next = ClientStateId::Intro.raw();
         cx.set_quit_requested(false);
     }
-    let next = states.consume_pending(next);
+    frame.next = states.consume_pending(next);
+    cx.end_client_frame();
+}
+
+/// The end of `TickClientFrame`, after the frame's draw: the state the
+/// frame asked for is entered (`EnterClientState`), and without a state the
+/// quit is posted. Nothing while a prompt's modal loop holds the frame.
+pub fn enter_next_state<C: FrameHost>(
+    frame: &mut FrameState,
+    states: &mut ClientStates<C>,
+    cx: &mut C,
+) {
+    if frame.suspended.is_some() {
+        return;
+    }
+    let next = std::mem::take(&mut frame.next);
     if next != 0 {
         states.enter(cx, next);
+        cx.end_client_frame();
     }
-    cx.end_client_frame();
     if states.current().is_none() {
         cx.post_quit();
     }
@@ -618,6 +670,37 @@ mod tests {
                 "IntroFocus update 0.5"
             ]
         );
+    }
+
+    /// The states draw inside their update, before `EnterClientState`: the
+    /// frame that asks for another state ends with the asking one current,
+    /// and only the second half enters the other.
+    #[test]
+    fn the_next_state_is_entered_after_the_frames_draw() {
+        let (mut f, mut s) = (FrameState::default(), states());
+        let mut h = Host {
+            single_player: true,
+            answer: 3,
+            ..Host::default()
+        };
+        s.enter(&mut h, 2);
+        update_client_frame(&mut f, &mut s, &mut h, 0.25);
+        assert!(f.drawn());
+        assert_eq!(s.current(), Some(EnvironmentKind::Space), "still drawn");
+        assert_eq!(h.log.last().map(String::as_str), Some("Space update 0.25"));
+        enter_next_state(&mut f, &mut s, &mut h);
+        assert_eq!(s.current(), Some(EnvironmentKind::Gameflow));
+        // Entered once.
+        h.log.clear();
+        enter_next_state(&mut f, &mut s, &mut h);
+        assert_eq!(h.log, [""; 0]);
+        // A quit forces the intro without the update, so without a draw.
+        h.quit = true;
+        update_client_frame(&mut f, &mut s, &mut h, 0.25);
+        assert!(!f.drawn());
+        assert_eq!(s.current(), Some(EnvironmentKind::Gameflow));
+        enter_next_state(&mut f, &mut s, &mut h);
+        assert_eq!(s.current(), Some(EnvironmentKind::IntroFocus));
     }
 
     #[test]

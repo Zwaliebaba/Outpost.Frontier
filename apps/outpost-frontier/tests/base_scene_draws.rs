@@ -39,7 +39,7 @@ use std::rc::Rc;
 
 use game_app::client::{ClientContext, client_states};
 use game_app::client_state::ClientStateId;
-use game_app::frame::{FrameState, tick_client_frame};
+use game_app::frame::{FrameState, enter_next_state, update_client_frame};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
 use game_app::oracle::OracleRun;
 use game_app::oracle::script::{FRAME_SECONDS, OracleScript, RAND_SEED};
@@ -319,7 +319,7 @@ fn drive_with(
 
     let mut frame = FrameState::default();
     while !cx.core.quit_posted && cx.core.frame < last_frame {
-        tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         // The engine's frame as `run` draws it.
         let mut scene_camera = states.scene_camera();
         let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
@@ -356,6 +356,7 @@ fn drive_with(
         let camera = scene_camera.is_some();
         let packets = cx.interface.device().backend.draws[before..].to_vec();
         states.after_draw_current(&mut cx);
+        enter_next_state(&mut frame, &mut states, &mut cx);
         if judge(
             &mut cx,
             Drawn {

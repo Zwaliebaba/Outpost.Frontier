@@ -7200,8 +7200,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             particles: interface.game_option(crate::space_effects::OPT_PARTICLES) != 0,
         };
         // `UpdateSpaceState` returns 6 at once without an active camera,
-        // before its loading screen reset.
+        // before its loading screen reset and its draw.
         let had_camera = app.cameras.active().is_some();
+        if !had_camera {
+            core.skip_frame_draw = true;
+        }
         app.dust_background = interface.game_option(crate::space_scene::OPT_BACKGROUND) != 0;
         app.audio_option = interface.game_option(crate::engine_sound::OPT_AUDIO);
         app.surface_hits = interface.game_option(crate::hit_effects::OPT_SURFACE_HIT_EFFECTS) != 0;
