@@ -390,6 +390,9 @@ pub struct PlayerState {
     pub best_paths: crate::best_path::BestPaths,
     /// `G_bNavMapNoBestPath`, the best-path answer's byte.
     pub nav_map_no_best_path: u8,
+    /// How many best-path answers came: the navigation map takes the byte
+    /// of an answer it has not seen, where the reference's map clears it.
+    pub best_path_answers: u32,
     /// `G_NavMapGroupPositions`: where the group's other members are, as
     /// the server's last answer gives them.
     pub group_positions: Vec<crate::neuronet::navmap::GroupPosition>,
@@ -3746,6 +3749,7 @@ impl ClientReceiver {
         });
         let (no_path, _cleared) = self.player.waypoints.apply_best_path_block(data);
         self.player.nav_map_no_best_path = no_path;
+        self.player.best_path_answers = self.player.best_path_answers.wrapping_add(1);
     }
 
     /// `IClientImpl::SendCommonRequestGroupPositions` (slot 96):
