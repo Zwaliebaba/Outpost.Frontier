@@ -1175,6 +1175,29 @@ mod tests {
         assert!(d.draws().is_empty());
     }
 
+    /// Under an opacity below 1 (walk mode's look) the drawn copy fades: an
+    /// opaque node blends by its alpha, an additive one by its colour too.
+    #[test]
+    fn a_faded_flush_blends_the_opaque_nodes_too() {
+        let mut b = QuadBatcher::new();
+        b.set_material_key(9);
+        b.begin_frame(Frame::texture_only(5), 0, false);
+        b.append_record(record(0.0, 0xFF80_4020));
+        b.begin_frame(Frame::texture_only(6), 1, false);
+        b.append_record(record(20.0, 0xFF80_4020));
+        b.opacity = 0.5;
+        let mut d = RecordingQuadDevice::default();
+        b.flush(&mut d, 9);
+        let draws = d.draws();
+        assert_eq!(draws[0].0[0].color, 0x7F80_4020);
+        assert_eq!(draws[1].0[0].color, 0x7F40_2010);
+        assert!(d.calls.contains(&DeviceCall::RenderState(RS_SRCBLEND, 5)));
+        assert!(
+            d.calls
+                .contains(&DeviceCall::RenderState(RS_ALPHABLENDENABLE, 1))
+        );
+    }
+
     #[test]
     fn the_current_list_flush_creates_it() {
         let mut b = QuadBatcher::new();

@@ -1028,6 +1028,33 @@ mod tests {
         assert_eq!(mouse.cursor(), (10, 20, 0));
     }
 
+    /// A look that takes the frame's motion (`BaseWalkMouseFrame`): it sees
+    /// the motion, the cursor before it and the buttons; the cursor is
+    /// where it puts it and no move is queued. The next frame's motion is
+    /// the mouse's again.
+    #[test]
+    fn a_look_takes_the_frames_motion() {
+        const RIGHT_DOWN: u16 = 0x0004;
+        let mut p = focused();
+        let mut mouse = acquired(windowed(800, 600), &mut p);
+        let (x, y, _) = mouse.cursor();
+        mouse.feed(&input(30, -20, 0, RIGHT_DOWN, 40));
+        let mut seen = None;
+        mouse.frame_update_with(&mut p, 33, &mut |read| {
+            seen = Some(*read);
+            Some(read.start)
+        });
+        let read = seen.expect("asked");
+        assert_eq!((read.start, read.buttons), ((x, y), 2));
+        assert!(read.dx > 0 && read.dy < 0, "{read:?}");
+        assert_eq!(mouse.cursor(), (x, y, 0));
+        assert!(!mouse.moved());
+        assert!(!mouse.drain_events().contains(&MouseEvent::Moved));
+        mouse.feed(&input(30, -20, 0, 0, 80));
+        mouse.frame_update(&mut p, 66);
+        assert!(mouse.moved() && mouse.cursor() != (x, y, 0));
+    }
+
     /// The oracle runs' start (design/reference-build.md section 8): the
     /// system pointer parked in the screen's top-left corner, above and to
     /// the left of a window placed by `CW_USEDEFAULT`, so its client

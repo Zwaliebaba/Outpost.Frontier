@@ -943,8 +943,8 @@ mod tests {
         );
         assert_eq!(held, 8);
         assert_eq!(host.events[0], "scripts 0");
-        // `BaseWalkTick` after the controller's tick, before the rooms
-        // (D1231).
+        // `BaseWalkTick` after the controller's tick, before the
+        // rooms.
         let at = |name: &str| host.events.iter().position(|e| e == name);
         assert_eq!(
             at("base walk"),

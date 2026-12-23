@@ -5,6 +5,12 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["walk-mode"]
+# Port-only walk mode in the base rooms (decision O7), on in the reference
+# client: the toggle beside the room toolbar and the walk behind it.
+walk-mode = []
+
 [dependencies]
 game-sim.workspace = true
 neuron-client.workspace = true

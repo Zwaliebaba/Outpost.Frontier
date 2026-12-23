@@ -30,6 +30,11 @@ use super::script_sequence::{SavedCamera, SequenceHost};
 use super::walk::{InterfaceFade, LookMode, MouseLook, WalkPose};
 use crate::hud_events::HudEvents;
 
+/// Whether the `walk-mode` feature is on (`OUTPOST_FRONTIER_WALK_MODE`).
+/// Without it the base makes no toggle, and with no toggle nothing here
+/// ever starts.
+pub const ENABLED: bool = cfg!(feature = "walk-mode");
+
 /// `WM_KEYDOWN`, `WM_KEYUP` and `WM_SYSKEYUP`.
 const WM_KEYDOWN: u32 = 0x100;
 const WM_KEYUP: u32 = 0x101;
@@ -477,4 +482,210 @@ pub(super) fn apply_pose(bodies: &BodyCalls, player: &WalkPlayer, pose: &WalkPos
         None,
     );
     bodies.place_root(player.root, pose.position, update);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::character_object::test_character;
+    use neuron_client::ui::widescreen::Surface;
+
+    const W: u32 = 0x57;
+    const D: u32 = 0x44;
+
+    fn ui() -> Ui {
+        Ui::new(Surface::new(1024, 768))
+    }
+
+    /// Walk mode on with a character that walks in an open room.
+    fn walking() -> WalkMode {
+        WalkMode {
+            enabled: true,
+            room_open: true,
+            player: Some(WalkPlayer {
+                room: 7,
+                character: test_character(7, 1, 0, u32::MAX, u32::MAX),
+                body: DeformableId::from_index(4),
+                root: InstanceId::from_index(9),
+                own: false,
+                position: [0.0; 3],
+                orientation: [0.0; 9],
+                height: 0.0,
+                camera: SavedCamera::default(),
+                script: None,
+                no_update: true,
+                motion: Some(0),
+            }),
+            ..WalkMode::default()
+        }
+    }
+
+    fn read(dx: i32, buttons: u32) -> MouseRead {
+        MouseRead {
+            dx,
+            dy: 0,
+            start: (300, 200),
+            buttons,
+        }
+    }
+
+    /// `BaseWalkHandleKey`: the walk's keys and no others, only while a
+    /// player walks and no window has the input; a release always counts.
+    #[test]
+    fn the_keys_walk_only_when_the_base_has_the_input() {
+        let mut ui = ui();
+        let mut off = WalkMode {
+            enabled: false,
+            ..walking()
+        };
+        assert!(!off.handle_key(WM_KEYDOWN, W, &mut ui, false));
+        let mut walk = walking();
+        assert!(walk.handle_key(WM_KEYDOWN, W, &mut ui, false));
+        assert!(walk.handle_key(WM_KEYDOWN, D, &mut ui, false));
+        assert!(walk.handle_key(WM_KEYDOWN, 0x10, &mut ui, false));
+        assert!(!walk.handle_key(WM_KEYDOWN, 0x1b, &mut ui, false), "Escape");
+        assert_eq!(walk.steps(), (1.0, 1.0, true));
+        // An edit box has the keys: W is its, and D's release is seen.
+        assert!(!walk.handle_key(WM_KEYDOWN, W, &mut ui, true));
+        assert!(!walk.handle_key(WM_KEYUP, D, &mut ui, true));
+        assert_eq!(walk.steps(), (1.0, 0.0, true));
+        // Under a modal the tick lets the keys go.
+        ui.modal_capture_count = 1;
+        walk.tick_input(&mut ui, false);
+        assert_eq!(walk.steps(), (0.0, 0.0, false));
+    }
+
+    /// `BaseWalkMouseFrame`: the right button looks around from the press,
+    /// with the cursor away and kept in place; the interface fades out in a
+    /// second and is back with the button's release. The keys stay held.
+    #[test]
+    fn a_held_button_looks_around_and_gives_the_cursor_back() {
+        let mut ui = ui();
+        let mut walk = walking();
+        let mut none = |_: &mut Ui| panic!("the right button asks for no target");
+        let mut left = 0;
+        let mut frame = |walk: &mut WalkMode, ui: &mut Ui, r: MouseRead| {
+            walk.mouse_frame(ui, false, &r, &mut none, &mut || left += 1)
+        };
+        assert_eq!(frame(&mut walk, &mut ui, read(5, 0)), None, "no button");
+        assert!(walk.handle_key(WM_KEYDOWN, W, &mut ui, false));
+        assert_eq!(frame(&mut walk, &mut ui, read(5, 2)), Some((300, 200)));
+        assert_eq!(walk.pose.yaw, 0.0, "no turn at the press");
+        assert!(!ui.cursor_drawn && ui.look_shows_interface && walk.looking());
+        assert_eq!(frame(&mut walk, &mut ui, read(50, 2)), Some((300, 200)));
+        assert!((walk.pose.yaw + 0.2).abs() < 1e-6, "{}", walk.pose.yaw);
+        assert!(walk.consume_mouse_event(true, &mut ui), "the look's own");
+        walk.tick_fade(0.5, &mut ui);
+        assert_eq!(walk.opacity(&mut ui, false), 0.5);
+        walk.tick_fade(0.6, &mut ui);
+        assert_eq!(walk.opacity(&mut ui, false), 0.0);
+        assert!(!ui.look_shows_interface, "nothing left to show");
+        // A modal over the look shows the interface whole.
+        ui.modal_capture_count = 1;
+        assert_eq!(walk.opacity(&mut ui, false), 1.0);
+        ui.modal_capture_count = 0;
+        assert_eq!(frame(&mut walk, &mut ui, read(9, 0)), Some((300, 200)));
+        assert!(ui.cursor_drawn && !walk.looking());
+        assert_eq!(walk.opacity(&mut ui, false), 1.0);
+        assert_eq!(walk.steps(), (1.0, 0.0, false));
+        assert!(
+            walk.consume_mouse_event(true, &mut ui),
+            "the release's event"
+        );
+        assert_eq!(frame(&mut walk, &mut ui, read(9, 0)), None);
+        assert!(!walk.consume_mouse_event(true, &mut ui));
+        assert_eq!(left, 1, "the hovered hotspot let go at the press");
+    }
+
+    /// A left press on something to click is a click; on the room it turns
+    /// the camera about the player, who keeps facing the same way. The
+    /// window's focus lost ends the look and the walk.
+    #[test]
+    fn a_left_press_orbits_unless_it_clicks() {
+        let mut ui = ui();
+        let mut walk = walking();
+        let frame = |walk: &mut WalkMode, ui: &mut Ui, r, on: bool| {
+            walk.mouse_frame(ui, false, &r, &mut |_| on, &mut || {})
+        };
+        assert_eq!(frame(&mut walk, &mut ui, read(0, 1), true), None);
+        assert_eq!(frame(&mut walk, &mut ui, read(9, 1), false), None);
+        assert_eq!(frame(&mut walk, &mut ui, read(0, 0), false), None);
+        assert!(frame(&mut walk, &mut ui, read(0, 1), false).is_some());
+        assert!(frame(&mut walk, &mut ui, read(50, 1), false).is_some());
+        assert_eq!(walk.pose.yaw, 0.0);
+        assert!((walk.pose.camera_yaw + 0.2).abs() < 1e-6);
+        walk.window_focus(false, &mut ui);
+        assert!(ui.cursor_drawn && !walk.looking());
+        assert_eq!(frame(&mut walk, &mut ui, read(5, 2), false), None);
+        walk.window_focus(true, &mut ui);
+        assert!(frame(&mut walk, &mut ui, read(5, 2), false).is_some());
+    }
+
+    /// `BaseWalkBeforeInteraction`: the player is to be let go in the
+    /// base's next step and not taken again while a button is down.
+    #[test]
+    fn an_interaction_lets_the_player_go_until_the_buttons_are_up() {
+        let mut ui = ui();
+        let mut walk = walking();
+        walk.before_interaction(&mut ui);
+        assert!(walk.release_due && walk.waiting_for_release && !walk.walking());
+        assert!(!walk.handle_key(WM_KEYDOWN, W, &mut ui, false));
+        let mut frame = |walk: &mut WalkMode, r| {
+            walk.mouse_frame(&mut ui, false, &r, &mut |_| false, &mut || {})
+        };
+        assert_eq!(frame(&mut walk, read(0, 1)), None);
+        assert!(walk.waiting_for_release);
+        assert_eq!(frame(&mut walk, read(0, 0)), None);
+        assert!(!walk.waiting_for_release);
+    }
+
+    /// `BaseWalkCharacterScriptStarting`: a script's take-over of the
+    /// walking player puts the camera and the cursor back at once; another
+    /// character's, or one made for the walk, changes nothing.
+    #[test]
+    fn a_script_takes_the_walking_player_over() {
+        #[derive(Default)]
+        struct Host {
+            cursor: Vec<bool>,
+            cameras: Vec<(u32, SavedCamera)>,
+        }
+        impl SequenceHost for Host {
+            fn cursor_draw(&mut self, on: bool) {
+                self.cursor.push(on);
+            }
+            fn restore_room_camera(&mut self, room: u32, camera: &SavedCamera) {
+                self.cameras.push((room, *camera));
+            }
+        }
+        let bodies = BodyCalls::default();
+        let mut walk = walking();
+        let mut ui = ui();
+        assert!(
+            walk.mouse_frame(&mut ui, false, &read(0, 2), &mut |_| false, &mut || {})
+                .is_some()
+        );
+        let camera = SavedCamera {
+            half_fov_x: 29.5,
+            ..SavedCamera::default()
+        };
+        let player = walk.player.as_mut().expect("the player");
+        player.camera = camera;
+        player.own = true;
+        let character = Rc::clone(&player.character);
+        let walk = Rc::new(RefCell::new(walk));
+        let mut host = Host::default();
+        release_for_script(&bodies, &character, &mut host);
+        bodies.set_walk(Some(Rc::clone(&walk)));
+        release_for_script(&bodies, &character, &mut host);
+        walk.borrow_mut().player.as_mut().expect("still there").own = false;
+        let other = test_character(7, 2, 0, u32::MAX, u32::MAX);
+        release_for_script(&bodies, &other, &mut host);
+        assert!(host.cameras.is_empty() && host.cursor.is_empty());
+        assert!(walk.borrow().looking());
+        release_for_script(&bodies, &character, &mut host);
+        assert_eq!(host.cameras, [(7, camera)]);
+        assert_eq!(host.cursor, [true]);
+        let walk = walk.borrow();
+        assert!(walk.player.is_none() && !walk.looking() && walk.waiting_for_release);
+    }
 }

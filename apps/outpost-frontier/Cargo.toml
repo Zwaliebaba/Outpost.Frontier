@@ -5,6 +5,11 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["walk-mode"]
+# Walk mode in the base rooms (`game-app`'s).
+walk-mode = ["game-app/walk-mode"]
+
 [dependencies]
 game-app.workspace = true
 game-logic.workspace = true

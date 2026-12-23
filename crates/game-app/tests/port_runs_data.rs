@@ -161,7 +161,7 @@ fn report_up_to(file: &str, port: &compare::Masked, cpp: &compare::Masked, shown
 /// divergence row: the C++ dump's root of that name and its subtree are
 /// taken out before the comparison (and counted), the later nodes'
 /// indices and the head's counts adjusted.
-/// None now: walk mode's panel (D1231) is made by the port too.
+/// None now.
 const ABSENT_ROOTS: &[(&str, &str)] = &[];
 
 /// The number after `"<key>":` in a record.

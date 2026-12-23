@@ -26,6 +26,8 @@
 //! - `the_trader_rooms_conversation_is_heard`: with the sound tables
 //!   `run` loads, a click on Li01's trader-room character plays his
 //!   conversation's voice lines through his voice profile.
+//! - `the_player_walks_the_room` (P6.3): walk mode through the client's
+//!   context, in the first base's city scene and its trader room.
 //! - `the_intro_scenes_particle_effects_are_drawn` (P6.8, D1107): in the
 //!   intro behind the menu (frame 60, the `GasMiner3.thn` scene) the
 //!   scene's PSYS entities have made their effects (the gas miner's
@@ -152,8 +154,9 @@ fn setup_ui(ui: &mut Ui) {
     ui.services = Box::new(DataFiles(outdir().join("data")));
     game_app::boot_interface::register(&mut ui.factory);
     game_app::neuronet::register(&mut ui.factory);
-    // `WINFACTORY<NavBar>`, as `run` registers it.
+    // `WINFACTORY<NavBar>` and walk mode's panel, as `run` registers them.
     game_app::base::nav_bar::register(&mut ui.factory);
+    game_app::base::base_walk::register(&mut ui.factory);
     game_app::boot_interface::create(ui);
 }
 
@@ -1416,9 +1419,11 @@ fn the_intro_scenes_particle_effects_are_drawn() {
 
 /// The last frame the walk may take: the bar's button is clicked at about
 /// 5920.
+#[cfg(feature = "walk-mode")]
 const WALK_LAST_FRAME: u32 = 7000;
 
 /// What the walk's judge has seen, step by step.
+#[cfg(feature = "walk-mode")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WalkStep {
     /// In the base's city scene, the opening over and the camera at rest.
@@ -1433,6 +1438,10 @@ enum WalkStep {
     Release,
     /// Into the trader room by the bar's button, the walk still on.
     Move,
+    /// That room's player taken out of it: the walk makes its own.
+    Alone,
+    /// The toggle's last click.
+    Gone,
     Done,
 }
 
@@ -1443,12 +1452,14 @@ enum WalkStep {
 /// turns it with the cursor away and the interface fading out; the toggle
 /// again gives the place, the idle script and the camera back. A walk that
 /// is on when the bar's button changes the room goes on with the next
-/// room's player.
+/// room's player; in a room without one it makes its own and deletes it.
+#[cfg(feature = "walk-mode")]
 #[test]
 #[allow(clippy::too_many_lines)]
 fn the_player_walks_the_room() {
     use game_app::base::base_walk;
     use game_app::base::walk_mode::{WALK_HALF_FOV, WALK_NEAR, WalkLook};
+    use game_app::engine_instance::InstanceEngine as _;
     use neuron_client::engine::InterfaceLook as _;
     use neuron_client::input::mouse::MouseRead;
     use neuron_client::ui::tree::Property;
@@ -1486,6 +1497,8 @@ fn the_player_walks_the_room() {
     let mut classic = None;
     let mut place = [0.0f32; 3];
     let mut first_room = 0;
+    let mut characters = 0;
+    let mut made = None;
     let mut registered = false;
     drive_with(
         "basic_play.txt",
@@ -1493,10 +1506,9 @@ fn the_player_walks_the_room() {
         false,
         &user,
         WALK_LAST_FRAME,
-        &mut |cx, _| {
+        &mut |cx, drawn| {
             if !registered {
                 registered = true;
-                base_walk::register(&mut cx.interface.ui_mut().expect("the interface").factory);
                 cx.interface.look = Some(Box::new(WalkLook(Rc::clone(&cx.core.events))));
             }
             let room = cx.core.location.current_room;
@@ -1651,6 +1663,53 @@ fn the_player_walks_the_room() {
                             .any(|c| taken.as_ref().is_some_and(|t| Rc::ptr_eq(c, t))),
                         "the new room's player"
                     );
+                    // A room without a player: its body, the shared one,
+                    // stays with the test.
+                    toggle(cx);
+                    (step, frames) = (WalkStep::Alone, 0);
+                }
+                WalkStep::Alone => {
+                    if frames == 2 {
+                        let runtime = cx
+                            .core
+                            .location_parts
+                            .runtimes
+                            .get_mut(&room)
+                            .expect("the room");
+                        for slot in &mut runtime.character_objects {
+                            if slot.as_ref().is_some_and(|c| c.borrow().shared) {
+                                *slot = None;
+                            }
+                        }
+                    }
+                    if frames == 3 {
+                        characters = drawn.report.room_characters;
+                        toggle(cx);
+                    }
+                    if frames < 6 {
+                        return false;
+                    }
+                    let w = walk.borrow();
+                    let player = w.player.as_ref().expect("a player made");
+                    assert!(player.own && player.motion == Some(0));
+                    println!(
+                        "frame {}: a player made at {:?}, {characters} characters without it",
+                        cx.core.frame, player.position
+                    );
+                    assert_eq!(drawn.report.room_characters, characters + 1, "drawn");
+                    let body = player.body;
+                    drop(w);
+                    if frames == 6 {
+                        toggle(cx);
+                        made = Some(body);
+                        (step, frames) = (WalkStep::Gone, 0);
+                    }
+                }
+                WalkStep::Gone => {
+                    assert!(walk.borrow().player.is_none());
+                    assert_eq!(drawn.report.room_characters, characters);
+                    let body = made.expect("the body");
+                    assert!(cx.interface.character_root(body).is_none(), "destroyed");
                     (step, frames) = (WalkStep::Done, 0);
                     return true;
                 }

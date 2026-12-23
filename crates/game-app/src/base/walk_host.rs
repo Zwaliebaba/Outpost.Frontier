@@ -304,6 +304,9 @@ impl ClientLocationHost<'_> {
     /// `BaseWalkTick(dt)` in the room `room`: the toggle's panel, then with
     /// walk mode on the player taken, let go or walked by the keys.
     pub(super) fn walk_tick(&mut self, dt: f32, room: u32, rooms: &dyn RoomSource) {
+        if !super::walk_mode::ENABLED {
+            return;
+        }
         let Some(walk) = self.walk() else {
             return;
         };
