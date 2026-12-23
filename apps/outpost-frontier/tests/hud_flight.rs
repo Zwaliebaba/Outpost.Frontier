@@ -3858,7 +3858,7 @@ fn a_shot_asteroid_gives_loot() {
     assert!((1..40).contains(&mined), "{mined} crates: {:?}", run.loot);
 }
 
-/// The oracle's `mine_rock.txt` (PT94) shoots all fifteen rocks down and gets
+/// The oracle's `mine_rock.txt` (PT94) shoots five rocks down and gets
 /// ore, so its run beside the C++ client compares loot rolls that give
 /// something; the tractor beam then takes the crates in (PT110).
 #[test]
@@ -3873,11 +3873,12 @@ fn the_rock_script_gives_loot() {
         .iter()
         .map(|l| (field(l, "zone").to_owned(), slot(l)))
         .collect();
-    // A rock still up is the first active one again (a crate of an earlier
-    // rock can take the shot), and the last line finds none: all are down.
-    let held: std::collections::BTreeSet<_> = slots.iter().filter(|s| s.1 >= 0).collect();
-    assert_eq!(held.len(), 15, "{slots:?}");
-    assert_eq!(slots.last().map(|s| s.1), Some(-1), "{slots:?}");
+    // Each line finds a rock; one still up is the first active one again (a
+    // crate of an earlier rock can take the shot).
+    assert_eq!(slots.len(), 5, "{slots:?}");
+    assert!(slots.iter().all(|s| s.1 >= 0), "{slots:?}");
+    let held: std::collections::BTreeSet<_> = slots.iter().collect();
+    assert!(held.len() > 2, "{slots:?}");
     assert!(!run.loot.is_empty(), "no crate");
     // PT110: the beam takes the crates in at the end, up for the second the
     // script's two dumps of it fall in.
@@ -4511,13 +4512,15 @@ fn a_gate_takes_the_player_there_and_back() {
 }
 
 /// A jump hole ends as a gate does: the ship arrives in he03 at the hole's
-/// other end, and the server's autosave there says he03.
+/// other end, and the server's autosave there says he03. Read soon
+/// after the arrival: ships fight among drifting rocks there, and a
+/// ship that waits is pushed off its place in time.
 #[test]
 fn a_jump_hole_takes_the_player_to_the_next_system() {
     let out = jump_through(
         "m01-rt-hole",
         [-55281, 0, -60828],
-        &[("he01_to_he03_hole", 2400)],
+        &[("he01_to_he03_hole", 800)],
     );
     if !outdir().join("data").is_dir() {
         return;

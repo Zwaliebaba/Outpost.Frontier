@@ -377,6 +377,9 @@ pub struct ClientHost<'a> {
     pub frame: u32,
     /// `GetPlayerShipId()`, for `shipview player` (PT81).
     pub player_ship: Option<u32>,
+    /// The client has the player's ship (`GetPlayerObjRW`): not once it is
+    /// destroyed.
+    pub player_flies: bool,
 }
 
 impl ClientHost<'_> {
@@ -682,24 +685,32 @@ impl script::OracleHost for ClientHost<'_> {
     }
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
-    /// frame's simulation (the C++ fires at once, from the script).
+    /// frame's simulation (the C++ fires at once, from the script). Without
+    /// the player's ship (it is destroyed) the line is refused.
     fn fire(&mut self, arg: &str) -> Result<String, String> {
         let distance = if arg.is_empty() {
             1000
         } else {
             script::parse_unsigned(arg).ok_or("bad distance")?
         };
+        if !self.player_flies {
+            return Err("no player ship".into());
+        }
         *self.fire = Some(distance);
         Ok(String::new())
     }
     /// The distance (80 when none is given) handed to the space state,
-    /// which moves the rock where it fires, before the shot.
+    /// which moves the rock where it fires, before the shot. Refused as
+    /// [`Self::fire`] is.
     fn rock(&mut self, arg: &str) -> Result<String, String> {
         let distance = if arg.is_empty() {
             80
         } else {
             script::parse_unsigned(arg).ok_or("bad distance")?
         };
+        if !self.player_flies {
+            return Err("no player ship".into());
+        }
         *self.rock = Some(distance);
         Ok(String::new())
     }
@@ -859,7 +870,25 @@ mod tests {
             layout: None,
             frame: 0,
             player_ship: None,
+            player_flies: false,
         })
+    }
+
+    /// `DoRock` and `DoFire` refuse without the player's ship, after a bad
+    /// distance.
+    #[test]
+    fn a_rock_and_a_shot_need_the_players_ship() {
+        let out = std::env::temp_dir();
+        with_host(&mut NoDevice, &out, |h| {
+            assert_eq!(h.rock("80"), Err("no player ship".into()));
+            assert_eq!(h.fire("80"), Err("no player ship".into()));
+            assert_eq!(h.fire("near"), Err("bad distance".into()));
+            assert_eq!((*h.rock, *h.fire), (None, None));
+            h.player_flies = true;
+            assert_eq!(h.rock(""), Ok(String::new()));
+            assert_eq!(h.fire("90"), Ok(String::new()));
+            assert_eq!((*h.rock, *h.fire), (Some(80), Some(90)));
+        });
     }
 
     /// A device whose engine holds one instance with a known pose.

@@ -128,6 +128,36 @@ impl Companion {
         }
     }
 
+    /// `AttachCompanionToShip` (`jump_effect.cpp`): the particle, the sound
+    /// and the light moved onto `owner`'s instance `engine_index` at
+    /// `local`, each when it is there.
+    pub fn attach(
+        &self,
+        owner: u32,
+        engine_index: i32,
+        local: Transform,
+        effects: &mut SpaceEffects,
+        host: &dyn EffectHost,
+        fx: &mut dyn FxHost,
+    ) {
+        if let Some(p) = self.particle.and_then(|id| effects.particles.get_mut(id)) {
+            p.base.attach(Some(owner), engine_index, local);
+        }
+        if let Some(s) = self.sound {
+            let index = u32::try_from(engine_index).ok();
+            let instance = index.map(neuron_core::scene::InstanceId::from_index);
+            fx.set_pose(s, instance, &local.to_words());
+            if let Some(index) = index {
+                effects.sound_frames.note(index, Some(owner), s);
+            }
+        }
+        if let Some(id) = self.light {
+            effects
+                .game_lights
+                .attach_local(id, engine_index, local, host);
+        }
+    }
+
     /// `CliEffectCompanionClear`: each reference released, the companion
     /// emptied.
     pub fn clear(&mut self, effects: &mut SpaceEffects, fx: &mut dyn FxHost) {
@@ -571,6 +601,9 @@ pub enum EffectFactory {
     /// `FTunnelCliEffectFactory`: the particle that follows the camera and
     /// a source without a place.
     Tunnel,
+    /// `FJumpCliEffectFactory`: the jump's particle, always shown, and a 3D
+    /// source.
+    Jump,
 }
 
 /// [`create_one_shot_with`] the standard factory.
@@ -630,7 +663,7 @@ pub fn create_one_shot_with(
     let mut particle = None;
     let make_particle = wants_particle(db, arch, options);
     let mut sound = arch.snd_effect.and_then(|_| match factory {
-        EffectFactory::Standard => fx.create_source_3d(),
+        EffectFactory::Standard | EffectFactory::Jump => fx.create_source_3d(),
         EffectFactory::Tunnel => fx.create_source_2d(),
     });
     // The factory's slot 2 for `lgt_radius` above 0, placed as the
@@ -675,6 +708,7 @@ pub fn create_one_shot_with(
         let mut effect = match factory {
             EffectFactory::Standard => ParticleEffect::new(0),
             EffectFactory::Tunnel => ParticleEffect::new_tunnel(),
+            EffectFactory::Jump => ParticleEffect::new_jump(),
         };
         match placement {
             Placement::Attached {
