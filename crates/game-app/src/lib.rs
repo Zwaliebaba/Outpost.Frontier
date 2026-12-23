@@ -185,8 +185,33 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// until it ends; its files are written then. Key-map commands go to the
 /// screens' event handlers; dumps take the renderer's screenshot and `key`
 /// posts to the window.
+///
+/// An error that ends it goes to `FLSpew.txt` and into a box, as
+/// `ShowEngineFatalError` shows one: the game has no console (PT139). An
+/// oracle run shows no box, which would hold it.
 #[cfg(windows)]
 pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
+    let ended = run_client(start_server);
+    if let Err(e) = &ended {
+        neuron_core::diag::dump(
+            neuron_core::diag::DumpFlags::ERROR,
+            &format!("*** ERROR: the game ended: {e}\n"),
+        );
+        if !std::env::args_os().any(|a| a.eq_ignore_ascii_case("+oracle")) {
+            neuron_client::platform::window::tell_fatal_error(
+                "OutpostFrontier Fatal Error",
+                &format!(
+                    "OutpostFrontier has encountered a fatal error and will now terminate.\n\n{e}"
+                ),
+            );
+        }
+    }
+    ended
+}
+
+/// [`run`] without its end.
+#[cfg(windows)]
+fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
     use neuron_client::platform::window::{Pump, Window, pump};
     use neuron_client::platform::{dpapi::Dpapi, known_folder, machine, registry};

@@ -250,6 +250,7 @@ impl Client {
             .current_dir(install)
             .env("OUTPOST_ORACLE_USER_DIR", dir.join("user"))
             .env("OUTPOST_ORACLE_MEET_DIR", out.join("meet"))
+            .env("RUST_BACKTRACE", "1")
             .stdout(log)
             .stderr(errors)
             .spawn()
@@ -269,26 +270,32 @@ impl Client {
     /// The client's end, killed after `wait`, and what it wrote.
     pub fn end_within(&mut self, wait: Duration) {
         let end = Instant::now() + wait;
-        let status = loop {
-            if let Some(status) = self.program.0.try_wait().unwrap() {
-                break Some(status);
-            }
-            if Instant::now() > end {
-                let _ = self.program.0.kill();
-                break None;
-            }
+        while self.running() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(500));
-        };
+        }
+        assert!(self.ended_well(), "{} ended", self.name);
+    }
+
+    /// Whether the program still runs.
+    pub fn running(&mut self) -> bool {
+        self.program.0.try_wait().unwrap().is_none()
+    }
+
+    /// What the client wrote, its slow frames left out; whether it ended
+    /// well. One that still runs is killed.
+    pub fn ended_well(&mut self) -> bool {
+        let status = self.program.0.try_wait().unwrap();
+        if status.is_none() {
+            let _ = self.program.0.kill();
+        }
         println!("{}: {status:?}", self.name);
         for file in ["stdout.txt", "stderr.txt"] {
             let text = std::fs::read(self.out.join(file)).unwrap_or_default();
-            println!(
-                "--- {} {file}\n{}",
-                self.name,
-                String::from_utf8_lossy(&text)
-            );
+            let text = String::from_utf8_lossy(&text);
+            let kept: Vec<&str> = text.lines().filter(|l| !l.contains("slow-frame")).collect();
+            println!("--- {} {file}\n{}", self.name, kept.join("\n"));
         }
-        assert!(status.is_some_and(|s| s.success()), "{} ended", self.name);
+        status.is_some_and(|s| s.success())
     }
 
     pub fn records(&self, file: &str) -> Vec<String> {
@@ -328,4 +335,124 @@ pub fn double(line: &str, key: &str) -> f64 {
 
 pub fn wall(line: &str) -> f64 {
     double(line, "wall")
+}
+
+/// What a client recorded, in short: its screens, the ships it had contacts
+/// of and its chat. The lines of its script that failed or waited in vain.
+pub fn report(client: &Client) -> Vec<String> {
+    println!("--- {}: screens", client.name);
+    let mut failed = Vec::new();
+    for line in client.records("session.jsonl") {
+        if field(&line, "ok") == Some("false") || field(&line, "result") == Some("timeout") {
+            failed.push(line.clone());
+        }
+        let commands = field(&line, "text")
+            .is_some_and(|t| t.starts_with("select ") || t.starts_with("command USER_MANEUVER"));
+        if matches!(field(&line, "rec"), Some("screen" | "meet" | "waitnear")) || commands {
+            println!("  {line}");
+        }
+    }
+    for line in client.records("layout.jsonl") {
+        if matches!(field(&line, "rec"), Some("contactview" | "contactentry")) {
+            println!("  {line}");
+        }
+    }
+    for line in client.records("iclient.jsonl") {
+        if field(&line, "m").is_some_and(|m| m.starts_with("IChatClient")) {
+            println!("  {line}");
+        }
+    }
+    println!("  chat: {:?}", chat(client));
+    failed
+}
+
+/// The client states entered, in order.
+pub fn states(client: &Client) -> Vec<String> {
+    let session = client.records("session.jsonl");
+    let entered = session
+        .iter()
+        .filter(|l| field(l, "rec") == Some("screen") && field(l, "kind") == Some("client"));
+    entered
+        .filter_map(|l| field(l, "id").map(str::to_owned))
+        .collect()
+}
+
+/// The chat lines a client got, each as the text in it.
+pub fn chat(client: &Client) -> Vec<String> {
+    let calls = client.records("iclient.jsonl");
+    let texts = calls
+        .iter()
+        .filter(|l| field(l, "m") == Some("IChatClient::SendCommonChatMsg"))
+        .filter_map(|l| field(l, "Data"));
+    texts
+        .map(|data| {
+            let bytes: Vec<u8> = (0..data.len() / 2)
+                .filter_map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).ok())
+                .collect();
+            let units = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b));
+            // The texts' characters among the records' lengths and styles.
+            let letters = units.filter(|u| (0x20..0x7f).contains(u));
+            letters.filter_map(|u| char::from_u32(u.into())).collect()
+        })
+        .collect()
+}
+
+/// The own ship's id: the one whose record takes no samples.
+pub fn own_ship(client: &Client) -> String {
+    let ai = client.records("ai.jsonl");
+    let own = ai
+        .iter()
+        .find(|l| field(l, "rec") == Some("playership") && field(l, "samples").is_none());
+    own.and_then(|l| field(l, "id"))
+        .unwrap_or_else(|| panic!("{} recorded no ship", client.name))
+        .to_owned()
+}
+
+/// The save file of a player's character on the server.
+pub fn save_of(out: &Path, player: &Client) -> String {
+    let name = player.character();
+    let hex: String = name.encode_utf16().map(|c| format!("{c:04x}")).collect();
+    let accounts = out
+        .join("server")
+        .join("user")
+        .join("Accts")
+        .join("MultiPlayer");
+    let accounts = std::fs::read_dir(accounts).expect("the accounts");
+    let files = accounts
+        .flatten()
+        .filter_map(|a| std::fs::read_dir(a.path()).ok())
+        .flat_map(Iterator::flatten)
+        .map(|f| f.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "fl"));
+    let saves = files.filter_map(|f| std::fs::read_to_string(f).ok());
+    let mut saves = saves.filter(|t| t.lines().any(|l| l == format!("name = {hex}")));
+    saves.next().unwrap_or_else(|| panic!("no save of {name}"))
+}
+
+/// Both clients to their end, at most `wait`; whether each ended well. When
+/// one ends badly the other has half a minute, as it would only wait for it.
+pub fn end_both(clients: [&mut Client; 2], wait: Duration) -> [bool; 2] {
+    let [a, b] = clients;
+    let mut end = Instant::now() + wait;
+    let mut one = false;
+    loop {
+        let run = [a.running(), b.running()];
+        if run == [false; 2] || Instant::now() > end {
+            return [a.ended_well(), b.ended_well()];
+        }
+        let left = [&mut *a, &mut *b].into_iter().zip(run).filter(|c| !c.1);
+        let failed = left.into_iter().any(|(c, _)| {
+            let status = c.program.0.try_wait().unwrap();
+            status.is_some_and(|s| !s.success())
+        });
+        if failed && !one {
+            one = true;
+            end = end.min(Instant::now() + Duration::from_secs(30));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }

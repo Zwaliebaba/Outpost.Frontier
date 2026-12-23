@@ -416,6 +416,11 @@ pub struct ClientHost<'a> {
     pub frame: u32,
     /// `GetPlayerShipId()`, for `shipview player` (PT81).
     pub player_ship: Option<u32>,
+    /// The first other player's ship, for `select player`.
+    pub other_player: Option<u32>,
+    /// How far the player's ship is from a `waitnear` line's object, taken
+    /// before the frame's lines.
+    pub distance: Option<f64>,
     /// The client has the player's ship (`GetPlayerObjRW`): not once it is
     /// destroyed.
     pub player_flies: bool,
@@ -715,6 +720,12 @@ impl script::OracleHost for ClientHost<'_> {
     fn frame_seconds(&mut self) -> f64 {
         self.frame_seconds
     }
+    fn shown(&mut self, target: &str) -> bool {
+        self.ui.as_deref().is_some_and(|ui| tree::shown(ui, target))
+    }
+    fn distance(&mut self) -> Option<f64> {
+        self.distance
+    }
     fn meet(&mut self, label: &str) -> Option<usize> {
         let dir = std::env::var_os(MEET_DIR_VARIABLE)?;
         meet_in(Path::new(&dir), label).ok()
@@ -732,6 +743,8 @@ impl script::OracleHost for ClientHost<'_> {
     fn select(&mut self, nickname: &str) -> Result<String, String> {
         let id = match nickname.strip_prefix('#') {
             Some(digits) => script::parse_unsigned(digits).ok_or("bad id")?,
+            // The port's only (Gate G6.2).
+            None if nickname == "player" => self.other_player.ok_or("no other player")?,
             None => neuron_core::id::create_id(nickname.as_bytes()),
         };
         let list = self.ui.as_deref_mut().and_then(|ui| {
@@ -933,6 +946,8 @@ mod tests {
             layout: None,
             frame: 0,
             player_ship: None,
+            other_player: None,
+            distance: None,
             player_flies: false,
             frame_seconds: script::FRAME_SECONDS,
             realtime: &mut false,
@@ -1047,6 +1062,15 @@ mod tests {
         });
         assert_eq!(answer, Ok(format!("id={id}")));
         assert_eq!(contact_list::take_selection(&mut ui, window), Some(id));
+        // `player` is another player's ship, when there is one.
+        let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| {
+            let nobody = h.select("player");
+            h.other_player = Some(8);
+            (nobody, h.select("player"))
+        });
+        assert_eq!(answer.0, Err("no other player".to_string()));
+        assert_eq!(answer.1, Ok("id=8".to_string()));
+        assert_eq!(contact_list::take_selection(&mut ui, window), Some(8));
         // `#<id>` names an id directly; a bad one is refused.
         let answer = with_ui_host(&mut NoDevice, &out, Some(&mut ui), |h| h.select("#13"));
         assert_eq!(answer, Ok("id=13".to_string()));
