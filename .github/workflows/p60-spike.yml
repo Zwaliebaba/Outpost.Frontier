@@ -1,0 +1,85 @@
+name: P6.0 spike
+
+# Work package P6.0: does a C++ multiplayer session run on the hosted runner? A trial on this
+# branch only, never merged. One server and one client, both on 127.0.0.1, in three stages:
+# the server reaches its running state; the client sees and joins it; a new character gets
+# into its base. Nothing is compared.
+on:
+  push:
+    branches: [claude/p6-stream-a-p60-spike]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p60-spike
+  cancel-in-progress: true
+
+jobs:
+  session:
+    name: One C++ client on the C++ server
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore the C++ build
+        # Main's Client oracle run saved it; this branch has main's CppSource.
+        uses: actions/cache/restore@v4
+        with:
+          key: client-bin-v1-${{ hashFiles('CppSource/**') }}
+          path: bin
+          fail-on-cache-miss: true
+
+      - name: Prepare the runner
+        shell: pwsh
+        run: |
+          DISM /Online /Enable-Feature /FeatureName:DirectPlay /All /NoRestart /Quiet
+          Write-Host "DISM DirectPlay: exit code $LASTEXITCODE"
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host 'Set-DisplayResolution: done' }
+          catch { Write-Host "Set-DisplayResolution: $($_.Exception.Message)" }
+          Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction -AutoSize | Out-String | Write-Host
+
+      - name: Prepare the run folder
+        # client-oracle.yml's run folder, with the list server's host this machine itself.
+        shell: pwsh
+        run: |
+          $run = "$env:RUNNER_TEMP\run"
+          New-Item -ItemType Directory -Force $run | Out-Null
+          Copy-Item bin\* $run -Recurse
+          Copy-Item outdir\*.ini, outdir\*.fl, outdir\flconfigdatabase.txt $run
+          $engine = "$run\NeuronComponents.ini"
+          (Get-Content $engine) -replace '^\[RenderPipeline\]', "[RenderPipeline]`nLOCKABLE_BACKBUFFER = true" | Set-Content $engine
+          New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null
+          $ini = "$run\OutpostFrontier.ini"
+          (Get-Content $ini) -replace '^(movie_file\s*=)', ';$1' -replace '^hostname\s*=.*', 'hostname = 127.0.0.1' | Set-Content $ini
+          $intro = 'outdir\data\INTERFACE\intro.ini'
+          (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
+
+      - name: Keep the server on this machine
+        # The C++ server has no bind address, so the firewall refuses it every sender but this
+        # machine: a block rule for the program and every address outside 127.0.0.0/8 and ::1.
+        shell: pwsh
+        run: |
+          Set-NetFirewallProfile -All -Enabled True
+          $exe = "$env:RUNNER_TEMP\run\OutpostServer.exe"
+          New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv4)' -Direction Inbound -Action Block -Program $exe -RemoteAddress '1.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255' | Out-Null
+          New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv6)' -Direction Inbound -Action Block -Program $exe -RemoteAddress '2000::/3', 'fc00::/7', 'fe80::/10' | Out-Null
+          $rules = @(Get-NetFirewallRule -DisplayName 'P6.0 server*' | Where-Object Enabled -eq 'True')
+          Write-Host "Block rules in force: $($rules.Count)"
+          if ($rules.Count -ne 2) { throw 'the firewall rules are missing' }
+
+      - name: Run the session
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./spike/p60/run.ps1
+
+      - name: Upload the session
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p60-session
+          path: ${{ runner.temp }}/p60
+          if-no-files-found: warn
+          retention-days: 7
