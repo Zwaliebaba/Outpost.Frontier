@@ -5572,6 +5572,41 @@ mod tests {
         assert_eq!(look(&mut ui, None), [idle, idle, idle, idle, amber]);
     }
 
+    /// PT208: the base list's scroll bar takes the rows along while its
+    /// arrow is held, to the last one it has.
+    #[test]
+    fn a_held_scroll_arrow_takes_the_bases_along() {
+        use neuron_client::ui::controls::scroll::UiScroll;
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        click(&mut ui, id, c.base_list_filter);
+        let entry = |base_index| NavMapBaseEntry {
+            system: 1,
+            pos: [0.0; 3],
+            base_index,
+            system_index: 0,
+        };
+        let list = NavMapBaseList {
+            entries: (0..20).map(entry).collect(),
+            base_names: (0..20).map(|i| w16(&format!("Base {i}"))).collect(),
+            system_names: vec![w16("New York")],
+        };
+        set_base_list(&mut ui, id, list);
+        let bar = c.base_list_scroll.expect("the bar");
+        assert!(shown(&ui, Some(bar)));
+        let hold = ui.widget_mut::<UiScroll>(bar).unwrap();
+        (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+        let first = |ui: &Ui| {
+            let text = node_text(ui, c.base_texts[0].unwrap());
+            text.map(String::from_utf16_lossy).unwrap_or_default()
+        };
+        assert_eq!(first(&ui), "Base 0");
+        for row in 1..=5 {
+            ui.draw_all(&mut neuron_client::ui::tree::QuadHost::default());
+            assert_eq!(first(&ui), format!("Base {row}"));
+        }
+    }
+
     /// The base list filter asks the client for the list once and shows
     /// it in filter mode 7; a row opens its system and zooms on its base.
     #[test]

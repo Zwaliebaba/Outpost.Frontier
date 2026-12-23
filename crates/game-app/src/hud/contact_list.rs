@@ -1541,6 +1541,46 @@ mod tests {
         assert_eq!(click(&mut ui, 0x27, c.scroll), 0);
     }
 
+    /// PT208: the scroll bar's arrow held down takes the list along, a row a
+    /// frame, to its last page.
+    #[test]
+    fn a_held_scroll_arrow_takes_the_list_along() {
+        use neuron_client::ui::controls::scroll::UiScroll;
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        ui.services = Box::new(InFlight);
+        ui.cursor_drawn = true;
+        ui.frame_time = 1.0 / 30.0;
+        let mut reader = IniReader::new();
+        let id = create(&mut reader, &mut ui).unwrap().window().unwrap();
+        let entry = |i: u32| rebuild::ContactEntry {
+            id: 100 + i,
+            kind: 4,
+            ..rebuild::ContactEntry::default()
+        };
+        let list = ui.widget_mut::<HudContactList>(id).unwrap();
+        list.entries = (0..30).map(entry).collect();
+        let bar = list.c.scroll.unwrap();
+        let mut host = neuron_client::ui::tree::QuadHost::default();
+        let mut draw = |ui: &mut Ui| {
+            ui.widget_mut::<HudContactList>(id).unwrap().drawn = true;
+            ui.draw_all(&mut host);
+            ui.widget::<HudContactList>(id).unwrap().scroll_pos
+        };
+        // The layout gives the bar its range.
+        assert_eq!(draw(&mut ui), 0);
+        let hold = ui.widget_mut::<UiScroll>(bar).unwrap();
+        (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+        let first_rows: Vec<u32> = (0..25).map(|_| draw(&mut ui)).collect();
+        assert_eq!(first_rows[..4], [1, 2, 3, 4]);
+        assert_eq!(first_rows[24], 22, "{first_rows:?}");
+    }
+
     /// PT82: the reference renders the HUD's elements (`HudElementListRender`)
     /// before `Win3DDrawAll` draws the list, so on the first frame the list
     /// draws, `Render`'s change of the target panel's mode joins the
