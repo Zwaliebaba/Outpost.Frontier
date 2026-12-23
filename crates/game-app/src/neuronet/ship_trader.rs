@@ -1337,6 +1337,8 @@ impl Widget for NnShipTrader {
         self.refresh_rows(ui);
         // The cancel handler, then `Win3D::Create`.
         ui.services.push_cancel_handler(id, 0);
+            // The level is pending (-1) from here on, and locks no row.
+            self.input.rank_level = -1;
         ui.base_create(id, parent)
     }
     fn destroy(&mut self, ui: &mut Ui, id: NodeId) {
@@ -1492,6 +1494,21 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
 /// `Create` fails as the reference's does at a base without ships.
 pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || Box::new(NnShipTrader::default()));
+/// The open windows read the client's rank level each frame, as `Update`
+/// reads `GetPlayerRankLevel`: the server's answer to `Create`'s request
+/// refreshes the rows.
+pub fn refresh_rank(ui: &mut Ui, level: i32) {
+    let windows: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NnShipTrader>(id).is_some())
+        .collect();
+    for id in windows {
+        if let Some(window) = ui.widget_mut::<NnShipTrader>(id) {
+            window.input.rank_level = level;
+        }
+    }
+}
+
 }
 
 /// `WinFactoryCreate("NN_ShipTrader", "NN_ShipTrader", 0, 0)` with the
