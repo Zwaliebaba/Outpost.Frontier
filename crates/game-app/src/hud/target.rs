@@ -727,7 +727,8 @@ impl HudTarget {
                 }
                 true
             }
-            // USER_TARGET, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            // USER_TARGET, USER_MINIMIZE_HUD (`HUD_Core` sends it): the
+            // panel toggled.
             0x5f | 0x6d => {
                 self.slot12(ui);
                 true
@@ -1837,8 +1838,8 @@ impl Widget for HudTarget {
     /// close button's and the toggle's clicks run `Slot12`; with a view
     /// object the sub-target arrows step its sub-targets and the comm
     /// button hails it, both served by the client as the click returns.
-    /// The group invite's and the trade's buttons show for another
-    /// player's ship only, which is multiplayer's (D2002). Nothing reaches
+    /// The group invite's and the trade's buttons, which show for another
+    /// player's ship, post their keys' commands (0xc9, 0xca). Nothing reaches
     /// `WinControl`'s handler.
     fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
         if let Property::FromChild {
@@ -1856,8 +1857,16 @@ impl Widget for HudTarget {
                 let next = Some(from) == self.c.next_button;
                 if next || Some(from) == self.c.previous_button {
                     self.step_sub_target(ui, next);
+                } else if Some(from) == self.c.request_group_button {
+                    if view.ship && view.caption.owner_player != 0 {
+                        ui.post_command(0xc9);
+                    }
+                    return 1;
                 } else if Some(from) == self.c.comm_button {
                     self.pending_hail = Some(view.id);
+                } else if Some(from) == self.c.trade_button {
+                    ui.post_command(0xca);
+                    return 1;
                 } else {
                     return 0;
                 }
