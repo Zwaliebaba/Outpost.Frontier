@@ -584,6 +584,26 @@ fn a_ship_whose_place_is_gone_chooses_no_target() {
     assert_eq!(choose(&mut world, zone(77, 100.0, 1)), None);
 }
 
+/// Slot 11 (PT180): a Go To leaves the mouse the player's ship
+/// (`IBehaviorManager`+0x168).
+#[test]
+fn the_mouse_steers_during_a_go_to() {
+    use super::behavior::{DirectiveOp, GotoOp};
+    let mut world = OneShip::new();
+    world.ship.is_player = true;
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let op = DirectiveOp::Goto(GotoOp {
+        kind: 1,
+        destination: Vector::new(0.0, 0.0, -50_000.0),
+        range: 100.0,
+        ..GotoOp::default()
+    });
+    assert!(m.set_current_behavior(&mut world, 7, ids::GOTO, true, Some(&op)));
+    m.update_behavior_tick(&mut world, 7, 0.1);
+    assert_eq!(m.state.behavior, ids::GOTO);
+    assert!(m.state.field_168);
+}
+
 /// A behaviour that answers `value`, or what its peer `next` answers.
 struct Relay {
     base: super::behavior::BehaviorBase,
