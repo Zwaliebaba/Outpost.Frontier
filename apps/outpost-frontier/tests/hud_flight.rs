@@ -4460,6 +4460,62 @@ fn a_landing_forgets_the_objective() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT209, PT210: each window of the NeuroNet's bar goes with its own close
+/// button, deleted, and comes back new. The map's labels and legend buttons
+/// work, and the next map starts from what they chose.
+#[test]
+fn the_bars_windows_close_by_their_own_button() {
+    use game_app::neuronet::navmap::NeuroNetNavMap;
+    use neuron_client::ui::tree::NodeId;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-close-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.load_the_first();
+        let windows = |g: &mut Played<'_, '_>, name: &str| {
+            let ui = g.ui();
+            let named = |id: &NodeId| ui.node(*id).is_some_and(|n| n.name() == name.as_bytes());
+            ui.registered().filter(named).collect::<Vec<_>>()
+        };
+        let statics = |g: &mut Played<'_, '_>| {
+            let id = windows(g, "NeuroNetNavMap")[0];
+            let map = g.ui().widget::<NeuroNetNavMap>(id).expect("the map");
+            (map.statics.filter_mode, map.statics.show_labels)
+        };
+        for (command, close, window) in [
+            (0x63, "NavMapCloseButton", "NeuroNetNavMap"),
+            (0x66, "Inventory_Close", "NN_Inventory"),
+            (0x67, "StoryStarCloseButton", "NeuroNetStoryStar"),
+            (0x65, "PlayerInfoCloseButton", "NN_PlayerInfo"),
+            (0x6a, "PlayerInfoCloseButton", "NN_Help"),
+        ] {
+            for round in 0..2 {
+                assert_eq!(windows(game, window), [], "{window}, {round}");
+                game.key(command);
+                game.until(window, |g| g.shows(window));
+                game.frames(60);
+                if command == 0x63 && round == 0 {
+                    assert_eq!(statics(game), (0, true));
+                    game.click("NavMapLabelButton");
+                    game.click("NavMapLegendFilter");
+                }
+                if command == 0x63 {
+                    assert_eq!(statics(game), (4, false), "{round}");
+                }
+                game.click(close);
+                game.frames(60);
+            }
+            assert_eq!(windows(game, window), [], "{window} at the end");
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The jettison run's name.
 const JETTISON_RUN: &str = "m01-jettison";
 /// The goods it drops: the first from the inventory, the second as the scan
