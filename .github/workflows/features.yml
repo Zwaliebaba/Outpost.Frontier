@@ -1,0 +1,87 @@
+name: Features
+
+# Gate G6.4: the port-only features (decision O7) in the combinations a pull request does not
+# build. Rust CI (build.yml) has the defaults, all off and all on.
+on:
+  # Every night on main, when it changed. By hand on any branch that has this file: "Run
+  # workflow" on the Actions page.
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: features-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changed:
+    name: Changed since the last green run
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.last.outputs.run }}
+    steps:
+      - id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/features.yml/runs
+        run: |
+          green=none
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            green=$(gh api "$RUNS?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // "none"')
+          fi
+          echo "the last green run: $green, now: $GITHUB_SHA"
+          if [ "$green" = "$GITHUB_SHA" ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
+
+  combination:
+    name: ${{ matrix.name }}
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tick profile
+            features: tick-profile
+          - name: Volumetric nebula
+            features: volumetric-nebula
+          - name: Tick profile, volumetric nebula
+            features: tick-profile,volumetric-nebula
+          - name: Walk mode, tick profile
+            features: walk-mode,tick-profile
+          - name: Walk mode, volumetric nebula
+            features: walk-mode,volumetric-nebula
+    env:
+      PACKAGES: -p neuron-core -p neuron-client -p game-app -p outpost-frontier
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Rust CI's Linux host job's, as its features job takes it.
+          shared-key: host
+          save-if: false
+      - name: Name the features
+        # Each is the client's own, which switches on the crates'. The trace reader, which is
+        # no extra, stays as by default.
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: echo "FEATURES=neuron-client/render-trace,outpost-frontier/${FEATURES//,/,outpost-frontier/}" >> "$GITHUB_ENV"
+      - name: Lint
+        run: cargo clippy --locked $PACKAGES --no-default-features --features "$FEATURES" --all-targets --target host-tuple -- -D warnings
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Test
+        run: cargo nextest run --locked $PACKAGES --no-default-features --features "$FEATURES" --all-targets --target host-tuple --profile ci
