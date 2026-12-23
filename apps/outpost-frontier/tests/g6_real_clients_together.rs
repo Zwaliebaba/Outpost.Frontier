@@ -11,9 +11,10 @@ use std::time::Duration;
 
 #[path = "support/real_clients.rs"]
 mod real_clients;
+use neuron_core::id::create_id;
 use real_clients::{
-    Client, LAUNCH, LEAVE, Server, end_both, field, floats, install_dir, opening, own_ship, report,
-    save_of, states, typed, wall,
+    Client, LAUNCH, LEAVE, Server, chat, end_both, field, floats, install_dir, opening, own_ship,
+    report, save_of, states, typed, wall,
 };
 
 /// How long a client may take: the way to the other system is long.
@@ -305,6 +306,24 @@ fn way(client: &Client) {
     }
 }
 
+/// How far the other player's ship was from the own one when a `players`
+/// line's record named `label` ended; `None` when it was not there.
+fn apart(client: &Client, label: &str) -> Option<f32> {
+    let own = own_ship(client);
+    let ships = client.records("ai.jsonl");
+    let mut ships = ships
+        .iter()
+        .rev()
+        .filter(|l| field(l, "rec") == Some("playership") && field(l, "label") == Some(label));
+    let last = ships.next()?;
+    let frame = field(last, "frame")?;
+    let next = ships.next().filter(|l| field(l, "frame") == Some(frame))?;
+    let ids = [last, next].map(|l| field(l, "id") == Some(&own));
+    let [a, b] = [last, next].map(|l| floats(l, "pos"));
+    let sum = a.iter().zip(&b).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
+    (ids[0] != ids[1]).then(|| sum.sqrt())
+}
+
 /// The money and the cargo of a save.
 fn goods(save: &str) -> Vec<&str> {
     let kept = |l: &&str| {
@@ -342,16 +361,42 @@ fn two_real_clients_travel_together() {
     println!("--- the server\n{}", server.log.join("\n"));
 
     let failed = [report(&ann), report(&bob)];
-    for client in [&ann, &bob] {
+    let saves = [&ann, &bob].map(|client| {
         texts(client);
         way(client);
         println!("--- {}: states {:?}", client.name, states(client));
-        println!(
-            "--- {}'s save: {:#?}",
-            client.name,
-            goods(&save_of(&out, client))
-        );
-    }
+        let save = save_of(&out, client);
+        println!("--- {}'s save: {:#?}", client.name, goods(&save));
+        save
+    });
     assert_eq!(ended, [true; 2], "Ann and Bob ended well");
     assert!(failed.iter().all(Vec::is_empty), "{failed:#?}");
+
+    for client in [&ann, &bob] {
+        let chat = chat(client);
+        assert!(chat.iter().any(|l| l == "ann: together"), "{chat:?}");
+        for (label, metres) in [("formation", 1000.0), ("there", 10_000.0)] {
+            let apart = apart(client, label);
+            println!("{} at {label}: the other {apart:?} m away", client.name);
+            assert!(apart.is_some_and(|d| d < metres), "{label}: {apart:?}");
+        }
+    }
+    // All of Ann's credits against all of Bob's batteries.
+    let has = |save: &str, line: &str| save.lines().any(|l| l.starts_with(line));
+    let [ann_save, bob_save] = &saves;
+    let batteries = format!("cargo = {}, ", create_id(b"ge_s_battery_01"));
+    assert!(has(ann_save, "money = 0"));
+    assert!(has(ann_save, &format!("{batteries}6,")));
+    assert!(has(bob_save, "money = 4000"));
+    assert!(!has(bob_save, &batteries));
+    // Ann stayed in the other system. Bob died there and came back in his
+    // base, left, logged in and launched again.
+    assert!(has(ann_save, "system = he03"));
+    assert!(has(bob_save, "system = he01"));
+    let entered = |client: &Client| {
+        let states = states(client);
+        ["3", "2"].map(|id| states.iter().filter(|s| *s == id).count())
+    };
+    assert_eq!(entered(&ann), [1, 1], "bases and spaces");
+    assert_eq!(entered(&bob), [3, 2], "bases and spaces");
 }

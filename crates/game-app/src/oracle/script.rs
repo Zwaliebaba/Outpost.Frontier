@@ -417,6 +417,9 @@ pub struct OracleScript {
     wait_for: Option<(String, u32, usize)>,
     /// `waitnear`'s object, distance, last frame and line.
     wait_near: Option<(u32, f64, u32, usize)>,
+    /// The frame its line ran in: the distance handed for that frame is
+    /// still the object's of the line before.
+    near_since: u32,
     /// `meet`'s label, last frame and line.
     wait_meet: Option<(String, u32, usize)>,
     /// The last frame a nebula's lightning light was lit in, with its
@@ -720,6 +723,7 @@ impl OracleScript {
             wait_flash: None,
             wait_for: None,
             wait_near: None,
+            near_since: 0,
             wait_meet: None,
             flash: (0, 0),
             done: false,
@@ -1362,6 +1366,7 @@ impl OracleScript {
                 };
                 let metres = parse_unsigned(metres).ok_or_else(usage)?;
                 let frames = parse_unsigned(frames).ok_or_else(usage)?;
+                self.near_since = self.frame;
                 self.wait_near = Some((
                     neuron_core::id::create_id(name.as_bytes()),
                     f64::from(metres),
@@ -1610,6 +1615,9 @@ impl OracleScript {
                 self.waited("waitfor", line, if shown { "shown" } else { "timeout" });
             }
             if let Some((_, metres, deadline, line)) = self.wait_near {
+                if self.near_since == self.frame {
+                    return;
+                }
                 let distance = host.distance();
                 let near = distance.is_some_and(|d| d <= metres);
                 if !near && self.time < deadline {
@@ -2075,6 +2083,26 @@ mod tests {
             }
         }
         assert_eq!(s.near_wanted(), None);
+        // The client measures before the script runs: a second wait does not
+        // end by the first one's distance.
+        let mut s = OracleScript::start("waitnear A 200 9\nwaitnear B 200 4", "s", "o");
+        let id = neuron_core::id::create_id;
+        for frame in 0..12 {
+            let far = s.near_wanted() == Some(id(b"B"));
+            let mut host = There(if far { 0 } else { 7 });
+            s.frame_tick(&mut host);
+            assert_eq!(s.near_wanted() == Some(id(b"B")), (1..5).contains(&frame));
+        }
+        assert!(
+            s.session()
+                .iter()
+                .any(|l| l.contains(r#""line":2,"result":"timeout""#))
+        );
+        let mut s = OracleScript::start(text, "s", "o");
+        let mut host = There(0);
+        for _ in 0..12 {
+            s.frame_tick(&mut host);
+        }
         let lines = s.session().iter();
         let waits: Vec<&String> = lines.filter(|l| !l.contains(r#""rec":"script""#)).collect();
         assert!(
