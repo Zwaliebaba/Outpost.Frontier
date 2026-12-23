@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 F = re.compile(r'"frame":(\d+)')
 cpp, port = Path(sys.argv[1]), Path(sys.argv[2])
-WANT = [("sp5", 191, 199), ("o1d", 2897, 2900)]
+WANT = []
 def d(root, run):
     h = [p for p in root.rglob("rand.jsonl") if p.parent.name == run]
     return h[0].parent if h else None
@@ -41,11 +41,30 @@ def every(run, names, a, b, keep):
             for side, ls in (("C++ ", x[f]), ("port", y[f])):
                 for l in ls:
                     if keep(l): print(f"  {run} f{f} {side} {l[:500]}")
-print("==== sp5: ship 19 and 12, all ai")
-every("sp5", ["ai.jsonl"], 191, 200, lambda l: '"id":19,' in l or '"id":12,' in l)
-print("==== sp5: iclient f188..f197")
-every("sp5", ["iclient.jsonl"], 191, 197, lambda l: True)
-print("==== neb1 rand f519..f522")
-every("neb1", ["rand.jsonl", "effects.jsonl"], 519, 522, lambda l: True)
-print("==== neb1 rocks")
-every("neb1", ["effects.jsonl"], 0, 641, lambda l: '"rec":"rock' in l)
+
+import json
+def fl(h):
+    import struct
+    try: return struct.unpack(">f", bytes.fromhex(h))[0]
+    except Exception: return h
+print("==== sp5: ship 19 and 12, all ai, f195..f225")
+every("sp5", ["ai.jsonl"], 200, 226, lambda l: '"id":19,' in l or '"id":12,' in l)
+print("==== neb1 dynast")
+def dyn(root, run):
+    o = {}
+    for f, ls in rd(d(root, run) / "layout.jsonl").items():
+        v = [l for l in ls if '"rec":"dynast"' in l or '"rec":"dyncontact"' in l or '"rec":"dynplace"' in l]
+        if v: o[f] = v
+    return o
+c, p = dyn(cpp, "neb1"), dyn(port, "port-neb1")
+print(len(c), len(p))
+n = 0
+for f in sorted(set(c) | set(p)):
+    a = [l for l in c.get(f, []) if '"rec":"dynast"' in l]; b = [l for l in p.get(f, []) if '"rec":"dynast"' in l]
+    if a != b:
+        n += 1
+        if n <= 3 or f in (400, 480, 519, 520, 521):
+            for x, y in zip(a, b):
+                print(f, "C++ ", x[:3000]); print(f, "port", y[:3000])
+    for l in p.get(f, []):
+        if '"rec":"dyncontact"' in l and '"contacts":[]' not in l and f < 525 and n < 60: print(f, "port", l[:700])
