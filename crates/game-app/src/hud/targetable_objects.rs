@@ -12,12 +12,9 @@
 //! recorded as draw calls ([`draw`]) the window replays on the interface
 //! pass (D1284), and the pick of a click (`OnEvent` 6, [`pick`]).
 //!
-//! The target's caption and toughness strings are [`labels`]', `Render`'s
-//! cursor (with the fire attitude of [`aim::update_aim`]) and object
-//! tooltip [`cursor`]'s.
-//!
-//! Not ported yet: the other players' name labels (P6.1) and the alerts'
-//! inputs the client does not keep (D2007).
+//! The target's caption and toughness strings and the other players' name
+//! labels are [`labels`]', `Render`'s cursor (with the fire attitude of
+//! [`aim::update_aim`]) and object tooltip [`cursor`]'s.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,
@@ -131,7 +128,7 @@ pub struct HudTargetableObjects {
     /// camera, the star system and the player's ship, which nothing
     /// changes between that draw and the next frame's dispatch.
     pub pick_view: Option<PickView>,
-    /// The waypoints the rebuild reads (none kept yet).
+    /// The waypoints the rebuild reads.
     pub nav: contacts::NavInputs,
     /// The comm's watched speakers (`HudCommIsWatchedObjectId`), set each
     /// frame from the receiver.

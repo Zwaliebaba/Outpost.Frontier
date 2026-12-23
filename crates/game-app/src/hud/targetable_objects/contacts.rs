@@ -12,8 +12,8 @@
 //! 6, which the C++ runs from the input dispatch) reads the scene the last
 //! `Render` read (D1283).
 //!
-//! The client keeps no player waypoint and no best path yet: [`NavInputs`]
-//! is empty, and the two records stay invalid until the waypoints feed it.
+//! The player's waypoints and the best path are [`NavInputs`], filled each
+//! frame ([`crate::best_path::nav_inputs`]).
 
 use std::cmp::Ordering;
 
@@ -190,8 +190,7 @@ pub struct BestPathWaypoint {
 
 /// The waypoints the rebuild reads: the player's (`GetPlayerWaypointCount`,
 /// `GetPlayerWaypoint`) and the best path's (`BestPathGetWaypointCount`,
-/// `BestPathGetWaypoint`, `None` for a null waypoint). Empty until the
-/// client keeps them.
+/// `BestPathGetWaypoint`, `None` for a null waypoint).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NavInputs {
     pub player_waypoints: Vec<PlayerWaypoint>,
