@@ -1109,6 +1109,7 @@ impl ClientObjects {
         }
         self.attitude_cache.retain(keep);
         self.done.retain(|k| keep.contains(k));
+        self.light_seeds.retain(|k, _| keep.contains(k));
         self.large_solars.clear();
         self.free_spatial();
     }

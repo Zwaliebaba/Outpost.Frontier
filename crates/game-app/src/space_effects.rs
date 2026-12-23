@@ -798,14 +798,19 @@ impl SpaceEffects {
         for mut light in gone {
             light.drop_game_light(&mut self.game_lights);
         }
-        if let Some(db) = self.light_db.clone() {
+        let seeds: usize = objects.light_seeds.values().map(Vec::len).sum();
+        if seeds != self.equip_lights.len()
+            && let Some(db) = self.light_db.clone()
+        {
+            // A system's solars have thousands of them.
+            let mut made: std::collections::HashSet<_> = self
+                .equip_lights
+                .iter()
+                .map(|l| (l.owner, l.equip))
+                .collect();
             for (&key, seeds) in &objects.light_seeds {
                 for seed in seeds {
-                    if !self
-                        .equip_lights
-                        .iter()
-                        .any(|l| l.owner == key && l.equip == seed.equip)
-                    {
+                    if made.insert((key, seed.equip)) {
                         let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
                         let mut light = EquipLight::new(key, *seed, arch);
                         light.make_game_light(self.player == Some(key), &mut self.game_lights);
