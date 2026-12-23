@@ -66,7 +66,14 @@ pub struct ParticleEffect {
     /// tunnel): shown in the flight views alone, whatever its place, and
     /// moved to the camera at each tick.
     pub tunnel: bool,
+    /// `FJumpParticleEffect` (`ParticleEffectCreateJump`, a jump's
+    /// effects): always shown.
+    pub jump: bool,
 }
+
+/// `ParticleEffectCreateJump`'s type, which the jump tunnel's draw asks for
+/// alone.
+pub const JUMP_TYPE: usize = 0x25;
 
 impl ParticleEffect {
     /// The constructor (`ParticleEffectCreate` passes type 0).
@@ -82,6 +89,7 @@ impl ParticleEffect {
             lod: 1.0,
             cruise: None,
             tunnel: false,
+            jump: false,
         }
     }
 
@@ -101,6 +109,16 @@ impl ParticleEffect {
         Self {
             tunnel: true,
             ..Self::new(0)
+        }
+    }
+
+    /// `ParticleEffectCreateJump`'s constructor: its own type, which the
+    /// archetype's does not replace.
+    #[must_use]
+    pub fn new_jump() -> Self {
+        Self {
+            jump: true,
+            ..Self::new(JUMP_TYPE)
         }
     }
 
@@ -364,11 +382,16 @@ impl SpaceEffect for ParticleEffect {
     /// saved blend was above 0 stays visible while the blend fades by
     /// `dt * 0.5` a tick (strictly below 0 clamped to 0). For a tunnel
     /// (`FParticleTunnel::UpdateVisibility`) bit 0 is whether the camera is
-    /// a flight view's.
+    /// a flight view's; a jump's effect sets it always
+    /// (`FJumpParticleEffect::UpdateVisibility`).
     fn update_visibility(&mut self, dt: f32, cam: &EffectCamera, frame: &WalkFrame<'_>) -> bool {
         if self.tunnel {
             self.flags = (self.flags & !VISIBLE) | u8::from(cam.flight_view);
             return self.visible();
+        }
+        if self.jump {
+            self.flags |= VISIBLE;
+            return true;
         }
         if self.cruise.is_none() {
             return self.plain_visibility(cam, frame);
