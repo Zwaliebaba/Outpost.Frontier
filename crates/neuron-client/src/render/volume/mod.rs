@@ -245,6 +245,9 @@ impl VolumeRenderer {
         let mut registers = draw.registers.clone();
         camera_registers(&mut registers, camera, full, low, no_depth);
         let tone = if resources.float16 {
+            // The composite maps the tone; the march leaves the light as is.
+            registers[register::COUNTS][2] = 0.0;
+            registers[register::COUNTS][3] = 1.0;
             draw.tone
         } else {
             registers[register::COUNTS][2] = draw.tone.mode;
@@ -414,7 +417,7 @@ pub(crate) mod tests {
         }
         assert_eq!(r[1], [0.0, 0.0, 1.0, 1.0], "the whole viewport");
         assert_eq!(r[36][..2], [320.0, 240.0]);
-        assert_eq!(r[register::COUNTS][2..], [0.0, 0.0], "no tone mapping yet");
+        assert_eq!(r[register::COUNTS][2..], [0.0, 1.0], "no tone mapping yet");
         assert_eq!(composite.target, PassTarget::Scene);
         assert_eq!(composite.target_size, (640, 480));
         assert!(composite.key.base.blend.is_some());
