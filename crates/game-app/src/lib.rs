@@ -563,6 +563,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         request,
         Box::new(move || started.elapsed().as_secs_f64()),
     );
+    cx.core.set_thread_rand(thread_rand);
     cx.core.loading_screen = loading;
     cx.core.hud_ini = hud_ini;
     cx.core.data_path.clone_from(&config.data_path);
@@ -784,6 +785,23 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
     };
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
         loop {
+            // The last frame posted the quit (`PostQuitMessage`, by the state
+            // machine): this pump would see WM_QUIT.
+            if cx.core.quit_posted {
+                report_timing(
+                    &timer,
+                    &mut out,
+                    cx.core.oracle.as_ref().map(|r| r.out.as_path()),
+                );
+                if let Some(line) = cx
+                    .interface
+                    .audio_device()
+                    .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
+                {
+                    writeln!(out, "{line}")?;
+                }
+                return finish(&mut states, &mut cx, &mut out);
+            }
             // UpdateClientTiming.
             cx.core.clock.update(true, 0, || {
                 std::thread::sleep(std::time::Duration::from_millis(1))
@@ -927,25 +945,11 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 
             // TickClientFrame: the oracle's tick, the interface update, the
             // local server and the state's update; the state's draw is the
-            // engine's frame after it (its interface update already ran).
+            // engine's frame after it (its interface update already ran),
+            // and the next state is entered after the draw.
             mark(&mut timer, 1);
-            frame::tick_client_frame(&mut frame_state, &mut states, &mut cx, dt);
+            frame::update_client_frame(&mut frame_state, &mut states, &mut cx, dt);
             mark(&mut timer, 2);
-            if cx.core.quit_posted {
-                report_timing(
-                    &timer,
-                    &mut out,
-                    cx.core.oracle.as_ref().map(|r| r.out.as_path()),
-                );
-                if let Some(line) = cx
-                    .interface
-                    .audio_device()
-                    .and_then(neuron_client::platform::audio::AudioDevice::failure_summary)
-                {
-                    writeln!(out, "{line}")?;
-                }
-                return finish(&mut states, &mut cx, &mut out);
-            }
             // `DestroyWindow(g_client.window)` from the frame (`NN_Exit`'s
             // quit): the window goes as on a close request, and the next pump
             // sees WM_QUIT.
@@ -1013,9 +1017,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             // The intro menu entered a state this frame: the C++ returns before
             // `BeginClientRenderFrame`, so the frame is neither drawn nor
-            // presented and the screen keeps the frame before it.
+            // presented and the screen keeps the frame before it. The same
+            // for a frame without a state's update.
             let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
-            if std::mem::take(&mut cx.core.skip_frame_draw) {
+            let skipped = std::mem::take(&mut cx.core.skip_frame_draw);
+            if skipped || !frame_state.drawn() {
+                frame::enter_next_state(&mut frame_state, &mut states, &mut cx);
+                note_particle_rand(&mut cx, &mut particle_draws);
                 let counters = cx.interface.device().backend.counters();
                 let presented = cx.core.loading_screen.presented;
                 let loading_frames = presented.wrapping_sub(loading_frames_seen);
@@ -1140,18 +1148,6 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             let report = cx.interface.frame_scene(input, frame_camera, mouse, scene);
             cx.interface.device().rasterize = true;
-            // `OracleParticleRand`: the particles' random generator as the
-            // next frame begins (`pfxrand`).
-            let particle_rand = cx.interface.particles.rand;
-            if particle_rand.counter != particle_draws
-                && let Some(run) = cx.core.oracle.as_mut()
-            {
-                particle_draws = particle_rand.counter;
-                run.effects.push(oracle::environment::particle_rand_line(
-                    run.script.frame() + 1,
-                    &particle_rand,
-                ));
-            }
             // `OracleOnEffectWalk`: the walk's particle effects join the
             // scene's records the next dump writes (D2036).
             let draws = cx
@@ -1229,6 +1225,10 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             }
             // `UpdateSpaceState`'s end: the objects done go after the draw.
             states.after_draw_current(&mut cx);
+            // The rest of `TickClientFrame`: the state the frame asked for,
+            // entered after the last frame of the one before it.
+            frame::enter_next_state(&mut frame_state, &mut states, &mut cx);
+            note_particle_rand(&mut cx, &mut particle_draws);
             // The audio device's failed calls, the first of each (the console
             // is the only place they show).
             if let Some(device) = cx.interface.audio_device_mut() {
@@ -1351,6 +1351,29 @@ fn oracle_held_bytes<C: neuron_core::time::Clock>(core: &client::ClientCore<'_, 
         .as_ref()
         .map_or(0, oracle::OracleRun::held_bytes)
         + core.iclient_held_bytes()
+}
+
+/// `OracleParticleRand`: the particles' random generator as the next frame
+/// begins (`pfxrand`), when it drew since `noted`. Not after the last frame.
+#[cfg(windows)]
+fn note_particle_rand<B, C>(
+    cx: &mut client::ClientContext<'_, neuron_client::engine::Engine<B>, C>,
+    noted: &mut u32,
+) where
+    B: neuron_client::render::ff::device::Backend + 'static,
+    C: neuron_core::time::Clock,
+{
+    let rand = cx.interface.particles.rand;
+    if !cx.core.quit_posted
+        && rand.counter != *noted
+        && let Some(run) = cx.core.oracle.as_mut()
+    {
+        *noted = rand.counter;
+        run.effects.push(oracle::environment::particle_rand_line(
+            run.script.frame() + 1,
+            &rand,
+        ));
+    }
 }
 
 /// Port only (P6.6): an oracle run's lines of the frame appended to their
