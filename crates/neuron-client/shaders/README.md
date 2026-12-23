@@ -49,3 +49,10 @@ for passes follow record 0005's register layout and blob names
 (`<stem>_vs.cso`, `<stem>[_<variant>]_ps.cso`). Its four blobs are
 committed empty until CI's shader check prints them; the WARP tests skip
 while they are empty.
+
+`nebula_volume.hlsl` and `nebula_composite.hlsl` are the volumetric nebula
+(work package P6.4, feature `volumetric-nebula`): the ray march into a
+target below the scene's size, and that target laid over the scene. The
+registers are `nebula_volume.cpp`'s, by number; `render::volume::register`
+names the ones the game fills. The C++ client's own shaders are not in the
+data (fact F12), so these are new (divergence D1733).

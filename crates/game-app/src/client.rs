@@ -4479,6 +4479,26 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .as_ref()
             .map(|link| link.receiver.player.character_id)
             .filter(|&id| id != 0);
+        let other_player = core.link.as_ref().and_then(|link| {
+            let world = core.session.as_deref()?.world_ref();
+            let ships = link
+                .receiver
+                .objects
+                .bucket(crate::objects::ClientObjectKind::Ship);
+            let mut others = ships.filter(|(_, o)| Some(o.id) != player_ship);
+            let owned = others.find(|(_, o)| {
+                let object = o.handle.and_then(|h| world.get(h));
+                object.is_some_and(|o| o.simple.owner_player != 0)
+            });
+            owned.map(|(_, o)| o.id)
+        });
+        let distance = run.script.near_wanted().and_then(|object| {
+            let world = core.session.as_deref()?.world_ref();
+            let at = |id: u32| Some(world.get(world.find(id)?)?.engine.position);
+            let (a, b) = (at(player_ship?)?, at(object)?);
+            let along = [a.x - b.x, a.y - b.y, a.z - b.z].map(f64::from);
+            Some(along.iter().map(|v| v * v).sum::<f64>().sqrt())
+        });
         let player_flies = core.link.as_ref().zip(player_ship).is_some_and(|(l, id)| {
             let ship = l.receiver.objects.find(id, 1);
             ship.is_some_and(|(_, o)| o.handle.is_some())
@@ -4550,6 +4570,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                other_player,
+                distance,
                 player_flies,
                 frame_seconds,
                 realtime: &mut realtime,
@@ -7756,10 +7778,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 .is_some();
             // `SelectFieldControllers` as the draw begins (PT77).
             space_state::select_draw_fields(app, in_tunnel);
+            #[cfg(feature = "volumetric-nebula")]
+            space_state::begin_volumes(app, in_tunnel, core.clock.elapsed());
             if !in_tunnel {
                 let mut rng = std::mem::take(&mut link.receiver.objects.rand);
                 space_state::regen_ring_dust(app, &mut core.entry_fields, &mut rng);
+                let planes = space_state::extend_billboards(app, &mut core.entry_fields);
                 place_space_billboards(app, Some(&*world), &mut core.entry_fields, &mut rng);
+                for (field, planes) in planes {
+                    if let Some(block) = core.entry_fields.fields[field].billboards.as_mut() {
+                        block.fade_planes = planes;
+                    }
+                }
                 link.receiver.objects.rand = rng;
                 let fields = &mut core.entry_fields;
                 interface.with_fx(&mut |fx| space_state::sweep_dynamic_rocks(app, fields, fx));
@@ -7793,7 +7823,18 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     space_state::billboard_fans(app, fields, models, lighting, now);
                     space_state::ring_pieces(app, fields, models);
                     space_state::ring_dust(app, fields, models);
-                    space_state::field_cubes(app, fields, world, lighting, now);
+                    let longest = space_state::field_cubes(app, fields, world, lighting, now);
+                    #[cfg(feature = "volumetric-nebula")]
+                    space_state::draw_volumes(
+                        app,
+                        longest.map(|(x, cube)| crate::environment::volume::AsteroidFade {
+                            end: x.fill as f32,
+                            band: x.band as f32,
+                            cube: cube as f32,
+                        }),
+                    );
+                    #[cfg(not(feature = "volumetric-nebula"))]
+                    let _ = longest;
                     space_state::exclusion_shell(app, models);
                     space_state::draw_clouds(app, models, cut, &mut rng);
                     if effects {
