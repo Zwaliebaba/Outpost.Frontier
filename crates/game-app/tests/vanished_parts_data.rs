@@ -329,7 +329,7 @@ fn what_hangs_on_a_vanished_part_goes_along() {
     let mut shown = Shown::new(&data, ClientObjectKind::Ship, ship, None).expect("the ship");
     shown
         .objects
-        .activate_lights(&shown.world, shown.handle, shown.key);
+        .activate_lights(&mut shown.world, shown.handle, shown.key);
     let _ = shown.parts(&mut engine);
     let lights = |s: &Shown| s.objects.light_seeds[&s.key].clone();
     let items = |s: &Shown| {
