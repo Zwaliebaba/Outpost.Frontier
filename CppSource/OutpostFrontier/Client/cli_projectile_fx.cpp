@@ -1113,6 +1113,7 @@ void CliLauncherPlayMuzzleFx(FCliLauncherFx* Launcher)
             static_cast<unsigned long>(Launcher->AnimJointIndex.Value), 0, 0.0f, 1.0f, nullptr,
             AsOpaqueDword(1.0f), AsOpaqueDword(1.0f), nullptr);
         AnimDB::Add(Launcher->AnimJointIndex.Value);
+        OracleOnGunAnimation(Launcher->AnimJointIndex.Value); // Oracle instrumentation (PT119)
     }
 
     // from the cockpit camera (the routine), the player's ship

@@ -61,9 +61,14 @@ port-rg2   nebula_edge.txt        rg2   nebula-edge-later  nebula-edge,nebula-ed
 # PT97 (stream C, 2026-12-22): port-ast1 to the end of asteroid_shot.txt: the shot, the rock's
 # splash (each dump's fxobj and pfxdraw), and what the client sends.
 port-ast1  asteroid_shot.txt      ast1  rock-hit-later  space,rock-hit,rock-hit-later  iclient,fade
-# D1724 (stream C, 2026-12-22): port-neb4 to the end of environment_visit.txt, in fc06's Reppu field. From
-# `space` on the C++ client's player is under attack, the port's not (PT117).
+# D1724 (stream C, 2026-12-22): port-neb4 to the end of environment_visit.txt, in fc06's Reppu field, where
+# three ships fight about the player (PT117); the order of two draws in frame 201 differs (D852).
 port-neb4  environment_visit.txt  neb4  space-later  space,space-later  fade
 # PT94 (stream D, 2026-12-22): port-dr1 to the end of mine_rock.txt, 24 shots at drifting
 # asteroids, with iclient.jsonl: the server's SendServerCreateLoot follows the client's loot roll.
-port-dr1   mine_rock.txt          dr1   mined  space,mined  iclient,fade
+# PT110 (stream D, 2026-12-23): on to the tractor beam taking the crates in, up in beam-1 and
+# beam-2. The beam's jitter hangs on its place in the shared rand's sequence (D513), so its two
+# shots are reported and not judged until their first run is read.
+port-dr1   mine_rock.txt          dr1   beam-in  space,mined,beam-1,beam-2,beam-in  iclient,fade
+# D1425 (stream B, 2026-12-22): port-jg1 to the end of jump_gate.txt, the jump from he01 to he03.
+port-jg1   jump_gate.txt          jg1   jump-arrival  space,jump-gate,jump-tunnel,jump-tunnel-later,jump-tunnel-in,jump-arrival  iclient,fade
