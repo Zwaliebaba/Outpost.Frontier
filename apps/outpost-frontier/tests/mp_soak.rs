@@ -6,7 +6,9 @@
 //!
 //! Every ten seconds the test reads what memory each of the three programs
 //! has for itself (its private bytes). After the warm-up they must stay
-//! under a ceiling and must not grow faster than a limit.
+//! under a ceiling and must not grow faster than a limit; the growth is that
+//! of the highest value of every five minutes, since a client in a base has
+//! far less than one in space.
 //!
 //! Windows only, with a desktop. `OUTPOST_MP_SOAK` names the folder of the
 //! executables with the text catalogs beside them, `OUTPOST_MP_SOAK_OUT` the
@@ -32,16 +34,24 @@ const SOAK: &str = include_str!("../../../CppSource/OutpostFrontier/oracle/soak.
 
 /// The cycles between two lines of chat, and between two dockings.
 const CHAT_EVERY: u32 = 5;
-const DOCK_EVERY: u32 = 5;
+const DOCK_EVERY: u32 = 1;
 
 /// The first minutes, which are not judged: the loads and the caches.
 const WARM_UP: f64 = 10.0;
 
-/// The private bytes' ceiling and their slope's limit, for each program, in
-/// MiB and MiB a minute. First values that catch a gross leak only; the
-/// measured hour's figures go to the owner for the ones that replace them.
-const CEILING: f64 = 1024.0;
-const SLOPE: f64 = 16.0;
+/// A program's name with the ceiling of its private bytes and the limit of
+/// their growth, in MiB and MiB a minute.
+type Bounds = (&'static str, f64, f64);
+/// Proposed on the hours before and after PT146's fix (2026-12-23), which
+/// they tell apart; the final ones are the owner's.
+const SERVER: Bounds = ("the server", 128.0, 0.1);
+/// Stays in space.
+const ANN: Bounds = ("Ann", 640.0, 0.25);
+/// Docks and launches.
+const BOB: Bounds = ("Bob", 1024.0, 16.0);
+
+/// The minutes whose highest value counts for the growth.
+const CREST: f64 = 5.0;
 
 const MIB: f64 = 1_048_576.0;
 
@@ -144,12 +154,24 @@ fn samples(text: &str) -> BTreeMap<u32, Vec<(f64, f64)>> {
 }
 
 /// The figures of the samples from minute `from` to `to`.
-#[allow(clippy::cast_precision_loss)]
 fn figures(samples: &[(f64, f64)], from: f64, to: f64) -> Option<Figures> {
     let part: Vec<_> = samples
         .iter()
+        .copied()
         .filter(|s| (from..to).contains(&s.0))
         .collect();
+    Some(Figures {
+        samples: part.len(),
+        first: part.first()?.1,
+        last: part.last()?.1,
+        peak: part.iter().map(|s| s.1).fold(0.0, f64::max),
+        slope: slope(&part),
+    })
+}
+
+/// The least squares' slope.
+#[allow(clippy::cast_precision_loss)]
+fn slope(part: &[(f64, f64)]) -> f64 {
     let n = part.len() as f64;
     let (at, of) = (
         part.iter().map(|s| s.0).sum::<f64>() / n,
@@ -157,21 +179,54 @@ fn figures(samples: &[(f64, f64)], from: f64, to: f64) -> Option<Figures> {
     );
     let across: f64 = part.iter().map(|s| (s.0 - at) * (s.0 - at)).sum();
     let along: f64 = part.iter().map(|s| (s.0 - at) * (s.1 - of)).sum();
-    Some(Figures {
-        samples: part.len(),
-        first: part.first()?.1,
-        last: part.last()?.1,
-        peak: part.iter().map(|s| s.1).fold(0.0, f64::max),
-        slope: along / across,
-    })
+    along / across
+}
+
+/// The highest sample of every whole [`CREST`] from minute `from` to `to`,
+/// at the window's middle.
+fn crests(samples: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let mut start = from;
+    while start + CREST <= to {
+        if let Some(f) = figures(samples, start, start + CREST) {
+            out.push((start + CREST / 2.0, f.peak));
+        }
+        start += CREST;
+    }
+    out
+}
+
+/// How many textures of each kind a client has more (or fewer) from its
+/// frame `from` to `to`, from its `tex` lines.
+fn kept_textures(lines: &[String], from: f64, to: f64) -> Vec<(i32, String)> {
+    let mut kept: BTreeMap<String, i32> = BTreeMap::new();
+    for line in lines {
+        let frame = field(line, "frame").and_then(|f| f.parse::<f64>().ok());
+        if !frame.is_some_and(|f| (from..to).contains(&f)) {
+            continue;
+        }
+        for (key, by) in [("added", 1), ("gone", -1)] {
+            let list = field(line, key).unwrap_or_default();
+            for kind in list.trim_matches(['[', ']']).split(',') {
+                let kind = kind.trim_matches('"');
+                if !kind.is_empty() {
+                    *kept.entry(kind.to_owned()).or_default() += by;
+                }
+            }
+        }
+    }
+    let mut out: Vec<_> = kept.into_iter().map(|(kind, n)| (n, kind)).collect();
+    out.retain(|(n, _)| *n != 0);
+    out.sort_by_key(|(n, _)| -n);
+    out
 }
 
 /// What splits a client's rise between its owners: the `mem` lines of its
 /// run (`game_app::oracle::memory`), one a minute.
 fn split(client: &Client) {
     println!(
-        "--- {}: frame, then MiB private, held, buffers, model textures; \
-         pipelines, live textures, live buffers, model textures, textures made",
+        "--- {}: frame, then MiB private, heap, the system's for the heap, held, \
+         buffers, model textures; pipelines, live textures, live buffers, model textures, textures made",
         client.name
     );
     for line in client.records("memory.jsonl").iter().step_by(6) {
@@ -179,9 +234,11 @@ fn split(client: &Client) {
         let mib = |key| of(key).unwrap_or(f64::NAN) / MIB;
         let count = |key| of(key).unwrap_or(f64::NAN);
         println!(
-            "{:7} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6}",
+            "{:7} {:7.1} {:7.1} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6}",
             count("frame"),
             mib("private"),
+            mib("heap"),
+            mib("heap_committed"),
             mib("held"),
             mib("live_buffer_bytes"),
             mib("model_texture_bytes"),
@@ -192,6 +249,9 @@ fn split(client: &Client) {
             count("textures"),
         );
     }
+    let (from, to) = (WARM_UP * 1800.0, f64::INFINITY);
+    let kept = kept_textures(&client.records("textures.jsonl"), from, to);
+    println!("textures kept since the warm-up: {kept:?}");
 }
 
 /// A log's lines, the numbers in them left out, and how often each comes.
@@ -223,7 +283,7 @@ fn the_scripts_repeat_the_soaks_cycle() {
         assert!(!script.contains('\r') && script.ends_with("quit\n"));
     }
     assert_eq!(ann.matches("command USER_CHAT\n").count(), 4);
-    assert_eq!(bob.matches("command USER_MANEUVER_DOCK\n").count(), 4);
+    assert_eq!(bob.matches("command USER_MANEUVER_DOCK\n").count(), 20);
 }
 
 #[test]
@@ -244,6 +304,24 @@ fn the_figures_and_the_lines_are_counted() {
     assert!((grown.slope - 2.0).abs() < 1e-9, "{grown:?}");
     assert_eq!(figures(&of[&9], 10.0, 20.0).unwrap().slope, 0.0);
     assert_eq!(figures(&of[&9], 30.0, 40.0), None);
+    // A stay in the base, with far less, does not count.
+    let docks: Vec<_> = (0..40)
+        .map(|n| {
+            let minute = f64::from(n);
+            let base = if n % 5 == 3 { 130.0 } else { 0.0 };
+            (minute, 500.0 + 0.5 * minute - base)
+        })
+        .collect();
+    let crests = crests(&docks, 10.0, 40.0);
+    assert_eq!((crests.len(), crests[0]), (6, (12.5, 507.0)));
+    assert!((slope(&crests) - 0.5).abs() < 1e-9);
+    let tex = [
+        r#"{"frame":10,"rec":"tex","live":1,"added":["8x8/21/4"],"removed":0,"gone":[]}"#,
+        r#"{"frame":30,"rec":"tex","live":3,"added":["8x8/21/4","9x9/21/1"],"removed":0,"gone":[]}"#,
+        r#"{"frame":40,"rec":"tex","live":2,"added":[],"removed":1,"gone":["9x9/21/1"]}"#,
+    ]
+    .map(str::to_owned);
+    assert_eq!(kept_textures(&tex, 20.0, 50.0), [(1, "8x8/21/4".into())]);
     assert_eq!(
         lines("ship 12 of 340\n\nend\nship 5 of 6\n"),
         [(2, "ship # of #".to_owned()), (1, "end".to_owned())]
@@ -271,11 +349,7 @@ fn two_clients_play_for_an_hour_on_a_server() {
     std::thread::sleep(Duration::from_secs(5));
     let mut bob = Client::start(&exe, &install, &out, &address, ("Bob", &bob));
 
-    let programs = [
-        ("the server", server.id()),
-        ("Ann", ann.id()),
-        ("Bob", bob.id()),
-    ];
+    let programs = [(SERVER, server.id()), (ANN, ann.id()), (BOB, bob.id())];
     let memory = out.join("memory.csv");
     let sampler = Sampler::start(&programs.map(|p| p.1), &memory);
     // Half an hour more than the scripts, for slow frames.
@@ -303,7 +377,7 @@ fn two_clients_play_for_an_hour_on_a_server() {
     }
     let of = samples(&text);
     let mut over = Vec::new();
-    for (name, id) in programs {
+    for ((name, ceiling, limit), id) in programs {
         let all = &of[&id];
         for tenth in 0..=(minutes / 10) {
             let from = f64::from(tenth) * 10.0;
@@ -313,12 +387,21 @@ fn two_clients_play_for_an_hour_on_a_server() {
         }
         // The scripts' length: the clients' ends are not judged.
         let f = figures(all, WARM_UP, f64::from(minutes)).expect("samples after the warm-up");
+        let crests = crests(all, WARM_UP, f64::from(minutes));
+        let growth = slope(&crests);
         println!(
-            "{name}: {:.1} -> {:.1} MiB, peak {:.1} of {CEILING}, slope {:.3} of {SLOPE} MiB a minute, {} samples",
-            f.first, f.last, f.peak, f.slope, f.samples
+            "{name}: {:.1} -> {:.1} MiB, peak {:.1} of {ceiling}, growth {growth:.3} of {limit} \
+             MiB a minute (over all {} samples {:.3}); the highest of every five minutes: {:.1?}",
+            f.first,
+            f.last,
+            f.peak,
+            f.samples,
+            f.slope,
+            crests.iter().map(|c| c.1).collect::<Vec<_>>()
         );
-        if f.peak > CEILING || f.slope > SLOPE {
-            over.push(format!("{name}: {f:?}"));
+        // A run of less than half an hour has too few of them for a growth.
+        if f.peak > ceiling || (crests.len() >= 4 && growth > limit) {
+            over.push(format!("{name}: {growth:.3} MiB a minute, {f:?}"));
         }
     }
     assert!(over.is_empty(), "{over:#?}");
