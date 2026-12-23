@@ -6,6 +6,9 @@
 //!
 //! A line holds, times in milliseconds:
 //! - `frame`: the client frame's number, as the run's other files count;
+//! - `state`: the client state ([`crate::client_state::ClientStateId`]'s
+//!   number) after the frame, in the first line and whenever it changed:
+//!   the frame that entered it, with the entry's load;
 //! - `scene`: the name of the script's dump, shot or `log` line that ran in
 //!   the frame, if one did (a dump's own work is then in `Tick`, outside
 //!   `Ui`, `Server` and `Game`);
@@ -16,10 +19,15 @@
 //!   message pump and the frame timer's wait between the two;
 //! - every section by its name, `Tick` (the whole frame) first. They nest
 //!   as [`ClientTickSection`] says; one the frame never entered is 0.
+//!
+//! The line holds no other text. It is written after the frame's `Tick`
+//! has ended, into a buffer that goes to the disk every 64 KB and at the
+//! end; each start of the game begins the file anew.
 
 use std::io::{self, Write};
+use std::path::Path;
 
-use neuron_core::diag::tick_profile::{ClientTickSection, TickProfile};
+use neuron_core::diag::tick_profile::{self, ClientTickSection, TickProfile};
 use neuron_core::time::Clock;
 
 use super::json::OracleJson;
@@ -32,6 +40,8 @@ pub const FILE: &str = "tick_profile.jsonl";
 pub struct Frame {
     /// The client frame's number.
     pub frame: u32,
+    /// The client state after it.
+    pub state: i32,
     /// The script's name for it.
     pub scene: Option<String>,
     /// The loading screen's frames presented in it.
@@ -40,11 +50,15 @@ pub struct Frame {
     pub drawn: bool,
 }
 
-/// The line of `profile`'s last finished frame, without its end.
+/// The line of `profile`'s last finished frame, without its end; the state
+/// when it is not `last`'s.
 #[must_use]
-pub fn line<C: Clock>(frame: &Frame, profile: &TickProfile<C>) -> String {
+pub fn line<C: Clock>(frame: &Frame, last: Option<i32>, profile: &TickProfile<C>) -> String {
     let mut j = OracleJson::new();
     j.uint("frame", frame.frame).str("rec", "tick-profile");
+    if last != Some(frame.state) {
+        j.int("state", frame.state);
+    }
     if let Some(scene) = &frame.scene {
         j.str("scene", scene);
     }
@@ -62,7 +76,11 @@ pub fn line<C: Clock>(frame: &Frame, profile: &TickProfile<C>) -> String {
 }
 
 /// Writes the lines, buffered; what is left goes out at the end.
-pub struct TickLog(Box<dyn Write>);
+pub struct TickLog {
+    out: Box<dyn Write>,
+    /// The state the last line left.
+    state: Option<i32>,
+}
 
 impl std::fmt::Debug for TickLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -71,14 +89,18 @@ impl std::fmt::Debug for TickLog {
 }
 
 impl TickLog {
-    /// A log in `dir`.
-    ///
-    /// # Errors
-    ///
-    /// The file cannot be made.
-    pub fn create(dir: &std::path::Path) -> io::Result<Self> {
-        let file = std::fs::File::create(dir.join(FILE))?;
-        Ok(Self(Box::new(io::BufWriter::with_capacity(1 << 16, file))))
+    /// A log in `dir`; none, and no file, without the feature or when the
+    /// file cannot be made.
+    #[must_use]
+    pub fn open(dir: &Path) -> Option<Self> {
+        if !tick_profile::ENABLED {
+            return None;
+        }
+        let file = std::fs::File::create(dir.join(FILE)).ok()?;
+        Some(Self {
+            out: Box::new(io::BufWriter::with_capacity(1 << 16, file)),
+            state: None,
+        })
     }
 
     /// The line of `profile`'s last finished frame.
@@ -91,7 +113,8 @@ impl TickLog {
         frame: &Frame,
         profile: &TickProfile<C>,
     ) -> io::Result<()> {
-        writeln!(self.0, "{}", line(frame, profile))
+        let last = self.state.replace(frame.state);
+        writeln!(self.out, "{}", line(frame, last, profile))
     }
 }
 
@@ -108,10 +131,11 @@ mod tests {
         profile.finish(170);
         let plain = Frame {
             frame: 7,
+            state: 2,
             drawn: true,
             ..Frame::default()
         };
-        let text = line(&plain, &profile);
+        let text = line(&plain, Some(2), &profile);
         assert!(
             text.starts_with(
                 r#"{"frame":7,"rec":"tick-profile","since":0.000,"Tick":17.000,"Ui":2.500,"Server":0.000,"#
@@ -124,12 +148,39 @@ mod tests {
         }
         let loading = Frame {
             frame: 8,
+            state: 6,
             scene: Some("entry \"a\"".into()),
             loading: 3,
             drawn: false,
         };
-        assert!(line(&loading, &profile).starts_with(
-            r#"{"frame":8,"rec":"tick-profile","scene":"entry \"a\"","loading":3,"drawn":false,"since":"#
+        assert!(line(&loading, Some(2), &profile).starts_with(
+            r#"{"frame":8,"rec":"tick-profile","state":6,"scene":"entry \"a\"","loading":3,"drawn":false,"since":"#
         ));
+    }
+
+    /// The game's default build makes no file.
+    #[test]
+    fn a_log_and_its_file_are_made_only_with_the_feature() {
+        let dir = std::env::temp_dir().join(format!("outpost-tick-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the scratch directory");
+        let log = TickLog::open(&dir);
+        assert_eq!(log.is_some(), tick_profile::ENABLED);
+        assert_eq!(dir.join(FILE).exists(), tick_profile::ENABLED);
+        if let Some(mut log) = log {
+            let profile = TickProfile::new(ManualClock::new(Some(1000)));
+            let frame = |frame, state| Frame {
+                frame,
+                state,
+                ..Frame::default()
+            };
+            for f in [frame(1, 1), frame(2, 1), frame(3, 2)] {
+                log.end_frame(&f, &profile).expect("the line");
+            }
+            drop(log);
+            let text = std::fs::read_to_string(dir.join(FILE)).expect("the file");
+            let states: Vec<bool> = text.lines().map(|l| l.contains("\"state\":")).collect();
+            assert_eq!(states, [true, false, true], "the first and the change");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -369,11 +369,12 @@ fn a_new_game_draws_the_station_and_ships() {
         {
             let line = game_app::oracle::tick_log::Frame {
                 frame: cx.core.frame,
+                state: cx.core.client_screen,
                 scene: cx.core.oracle.as_mut().and_then(|r| r.script.take_label()),
                 loading: 0,
                 drawn: true,
             };
-            println!("{}", game_app::oracle::tick_log::line(&line, profile));
+            println!("{}", game_app::oracle::tick_log::line(&line, None, profile));
         }
         if cx.core.frame == JUDGED_FRAME {
             let draws = cx.interface.device().backend.draws.len() - before;

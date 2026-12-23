@@ -727,8 +727,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         (Some(run), _) => Some(&run.out),
         (None, dir) => dir,
     }
-    .filter(|_| tick_profile::ENABLED)
-    .and_then(|dir| oracle::tick_log::TickLog::create(dir).ok());
+    .and_then(|dir| oracle::tick_log::TickLog::open(dir));
     let log_profile = |log: &mut Option<oracle::tick_log::TickLog>,
                        core: &mut client::ClientCore<'_, _>,
                        loading: u32,
@@ -736,6 +735,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         if let (Some(log), Some(profile)) = (log.as_mut(), tick_profile::current()) {
             let frame = oracle::tick_log::Frame {
                 frame: core.frame,
+                state: core.client_screen,
                 scene: core.oracle.as_mut().and_then(|r| r.script.take_label()),
                 loading,
                 drawn,
