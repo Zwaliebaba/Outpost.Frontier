@@ -406,8 +406,6 @@ pub fn read_looks(
     ship: Option<ObjHandle>,
     ids: &[u32],
     known: Known<'_>,
-    system: u32,
-    names: &mut crate::hud::target_view::SolarNames,
 ) -> BTreeMap<u32, RowLook> {
     use crate::hud::target_view;
     let mut looks = BTreeMap::new();
@@ -442,19 +440,19 @@ pub fn read_looks(
                 is_player,
                 short_name,
                 names: vibe.and_then(|v| target_view::vibe_names(world, v)),
-                ids_name: target_view::object_ids_name(world, h, system, names).unwrap_or(0),
+                ids_name: target_view::object_ids_name(world, h),
                 type_bits,
             })
         } else if simple {
             let caption = if type_bits & 0x80 != 0 {
-                target_view::caption_object(world, h, me, system, names, known)
+                target_view::caption_object(world, h, me, known)
             } else {
                 None
             };
             NameSource::Simple(SimpleName {
                 type_bits,
                 unvisited,
-                ids_name: target_view::object_ids_name(world, h, system, names).unwrap_or(0),
+                ids_name: target_view::object_ids_name(world, h),
                 caption,
             })
         } else {

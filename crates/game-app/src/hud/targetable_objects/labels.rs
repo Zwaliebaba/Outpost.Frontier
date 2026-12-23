@@ -21,7 +21,7 @@ use crate::hud::caption::{
     self, CaptionObject, CaptionSystem, CaptionText, ids_into, object_type_ids,
 };
 use crate::hud::known::Known;
-use crate::hud::target_view::{SolarNames, caption_object};
+use crate::hud::target_view::caption_object;
 
 /// The captions' scale (`FontStringSetScale(.., 0.171, -1.0)`).
 const LABEL_WIDTH: f32 = 0.171;
@@ -54,17 +54,10 @@ pub struct LabelObject {
 
 impl LabelObject {
     /// The object `h` of the shared world as the labels read it, the
-    /// player at `me` in `system`; `None` when the world has no such
+    /// player at `me`; `None` when the world has no such
     /// object.
-    pub fn read(
-        world: &mut World,
-        h: ObjHandle,
-        me: Vector,
-        system: u32,
-        names: &mut SolarNames,
-        known: Known<'_>,
-    ) -> Option<Self> {
-        let mut caption = caption_object(world, h, me, system, names, known)?;
+    pub fn read(world: &mut World, h: ObjHandle, me: Vector, known: Known<'_>) -> Option<Self> {
+        let caption = caption_object(world, h, me, known)?;
         let toughness = world.toughness(h);
         let o = world.get(h)?;
         let id = o.simple.id;
@@ -72,10 +65,6 @@ impl LabelObject {
             KindData::Loot(l) if o.is(class::LOOT) => l.units.cast_signed(),
             _ => 1,
         };
-        if o.is(class::LOOT) {
-            // `HudCaptionAppendLootCount` reads the same units.
-            caption.loot_units = Some(loot_units.cast_unsigned());
-        }
         let unvisited = known.is_unvisited_solar(o);
         Some(Self {
             id,
