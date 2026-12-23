@@ -783,6 +783,12 @@ impl Game<'_, '_> {
             t.select_row(ui, table, 1);
         });
         self.click(char_select::CMD_LOAD);
+        // The page's request leaves the menu's scene before the character is
+        // asked for.
+        self.until("the scene left", |g| g.cx.core.location.current_base == 0);
+        let page = self.find::<PageCharacterSelect>().unwrap();
+        let page = self.ui().widget::<PageCharacterSelect>(page).unwrap();
+        assert_eq!((page.load_requested, page.result), (true, 0));
         self.until("base", |g| {
             g.states.current() == Some(EnvironmentKind::Gameflow)
         });
