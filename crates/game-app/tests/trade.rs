@@ -197,6 +197,39 @@ impl Window {
         found
     }
 
+    /// The shown controls that stand on one spot, by twos. Left out are the
+    /// scroll bars, whose parts have the places, and an item's icon, which
+    /// lies on its frame.
+    fn at_one_place(&mut self) -> Vec<String> {
+        let mut places: Vec<([f32; 2], String)> = Vec::new();
+        let mut double = Vec::new();
+        for id in self.all("") {
+            let ui = self.ui();
+            let node = ui.node(id).unwrap();
+            let name = String::from_utf8_lossy(node.name()).into_owned();
+            if node.flags & VISIBLE == 0
+                || name.contains("ScrollBar")
+                || name.starts_with("IconMesh")
+            {
+                continue;
+            }
+            let Some(control) = ui.win_control(id) else {
+                continue;
+            };
+            let at = [
+                node.position.x + control.offset.x,
+                node.position.y + control.offset.y,
+            ];
+            let same = |p: &[f32; 2]| (p[0] - at[0]).hypot(p[1] - at[1]) < 0.001;
+            if let Some((_, other)) = places.iter().find(|(p, _)| same(p)) {
+                double.push(format!("{other} and {name}"));
+            }
+            places.push((at, name));
+        }
+        assert!(places.len() > 20, "{} controls", places.len());
+        double
+    }
+
     fn one(&mut self, name: &str) -> NodeId {
         self.all(name)[0]
     }
@@ -347,4 +380,41 @@ fn the_controls_stand_at_the_backgrounds_hardpoints() {
     );
     let y = |w: &mut Window, n: usize| w.ui().win_control(frames[n]).unwrap().offset.y;
     assert!(y(&mut w, 7) < y(&mut w, 6) - 0.05, "a row below the other");
+}
+
+/// PT140 again, in each state of the window: the lists, the quantity's
+/// question, an offer on each side, and a card.
+#[test]
+fn no_two_controls_share_a_place() {
+    let Some(data) = game_data() else { return };
+    let Some(mut w) = Window::open(&data) else {
+        return;
+    };
+    let none: [String; 0] = [];
+    assert_eq!(w.at_one_place(), none, "the lists");
+    let mine = w.all("IconFrame")[7];
+    w.click(mine);
+    w.frame();
+    assert_eq!(w.at_one_place(), none, "the quantity");
+    let accept = w.one("QuantAccept");
+    w.click(accept);
+    let theirs = PlayerTrade {
+        action: 0x08,
+        equip_arch_id: create_id(GOOD),
+        equip_count: 4,
+        equip_health: 1.0,
+        equip_id: 7,
+        ..PlayerTrade::default()
+    };
+    trade::change(w.ui(), |b| b.their_item(&theirs));
+    w.frame();
+    assert_eq!(w.at_one_place(), none, "the offers");
+    let accept = w.one("AcceptTradeFrame");
+    w.click(accept);
+    w.frame();
+    assert_eq!(w.at_one_place(), none, "accepted");
+    let question = w.all("InfoCard")[0];
+    w.click(question);
+    w.frame();
+    assert_eq!(w.at_one_place(), none, "the card");
 }

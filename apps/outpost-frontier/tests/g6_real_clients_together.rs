@@ -268,16 +268,57 @@ fn texts(client: &Client) {
     print(None, &mut shown);
 }
 
-/// The place of the control `name` in the tree dump `label`.
-fn place(client: &Client, label: &str, name: &str) -> Option<Vec<f32>> {
+/// The places of the trade window's shown controls in the tree dump
+/// `label`. Left out are the scroll bars, whose parts have the places, and
+/// an item's icon, which lies on its frame.
+fn trade_controls(client: &Client, label: &str) -> Vec<(String, [f32; 2])> {
     let tree = client.records("tree.jsonl");
-    let mut lines = tree
+    let is_dump = |l: &String| field(l, "rec") == Some("dump");
+    let nodes: Vec<_> = tree
         .iter()
-        .skip_while(|l| field(l, "rec") != Some("dump") || field(l, "label") != Some(label));
-    lines.next()?;
-    let mut nodes = lines.take_while(|l| field(l, "rec") != Some("dump"));
-    let node = nodes.find(|l| field(l, "name") == Some(name))?;
-    Some(floats(node, "pos"))
+        .skip_while(|l| !is_dump(l) || field(l, "label") != Some(label))
+        .skip(1)
+        .take_while(|l| !is_dump(l))
+        .collect();
+    let name = |l: &str| field(l, "name").unwrap_or_default().to_owned();
+    let Some(title) = nodes.iter().find(|l| name(l) == "PlayerName-000003") else {
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .filter(|l| field(l, "p") == field(title, "p") && field(l, "vis") == Some("true"))
+        .map(|l| {
+            let (at, offset) = (floats(l, "pos"), floats(l, "offset"));
+            let sum = |n: usize| at[n] + offset.get(n).unwrap_or(&0.0);
+            (name(l), [sum(0), sum(1)])
+        })
+        .filter(|(name, _)| !name.contains("ScrollBar") && !name.starts_with("IconMesh"))
+        .collect()
+}
+
+/// The trade window in the states a dump surely finds it in (it closes as
+/// soon as both have accepted): no two controls on one spot (PT140), and
+/// the player, the other and the closing button side by side.
+fn check_trade_window(client: &Client) {
+    for label in ["trade", "quantity", "offers"] {
+        let controls = trade_controls(client, label);
+        let who = format!("{} at {label}", client.name);
+        assert!(controls.len() > 15, "{who}: {controls:?}");
+        for (n, (name, a)) in controls.iter().enumerate() {
+            for (other, b) in &controls[..n] {
+                let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
+                assert!(apart > 0.001, "{who}: {other} and {name} at {a:?}");
+            }
+        }
+        let x = |name: &str| {
+            let control = controls.iter().find(|c| c.0.starts_with(name));
+            control.map_or(f32::NAN, |c| c.1[0])
+        };
+        let [mine, close, theirs] = ["PlayerName", "TradeClose", "TargetName"].map(x);
+        let apart = mine < theirs - 0.3 && theirs < close - 0.3;
+        assert!(apart, "{who}: {mine} {theirs} {close}");
+        println!("{who}: {} controls, each in its place", controls.len());
+    }
 }
 
 /// Where a client had both ships on the way, every five seconds: the own
@@ -393,17 +434,8 @@ fn two_real_clients_travel_together() {
             assert!(apart.is_some_and(|d| d < metres), "{label}: {apart:?}");
         }
     }
-    // The trade window's columns (PT140): the player, the offer, the other.
     for client in [&ann, &bob] {
-        let x = |name| place(client, "trade", name).map_or(f32::NAN, |p| p[0]);
-        let [mine, offer, theirs] = [
-            "PlayerName-000003",
-            "AcceptTradeText-000026",
-            "TargetName-000004",
-        ]
-        .map(x);
-        let apart = mine < offer - 0.3 && offer < theirs - 0.3;
-        assert!(apart, "{}: {mine} {offer} {theirs}", client.name);
+        check_trade_window(client);
     }
     // All of Ann's credits against all of Bob's batteries.
     let has = |save: &str, line: &str| save.lines().any(|l| l.starts_with(line));
