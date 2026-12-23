@@ -50,6 +50,7 @@ use neuron_client::render::ff::device::Backend;
 use neuron_client::ui::page::PageDesc;
 use neuron_client::ui::tree::{NodeId, Ui};
 use neuron_client::ui::widescreen::Surface;
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
 use neuron_core::time::Clock;
 
 use game_sim::protocol::common::PopUpDialog;
@@ -289,11 +290,11 @@ impl<B: Backend + 'static> crate::oracle::OracleDevice for EngineOracleDevice<'_
         ))
     }
     #[cfg(windows)]
-    fn post_key(&mut self, vk: u32) -> bool {
-        neuron_client::platform::window::post_key(vk)
+    fn post_key(&mut self, vk: u32, half: crate::oracle::KeyHalf) -> bool {
+        neuron_client::platform::window::post_key(vk, half)
     }
     #[cfg(not(windows))]
-    fn post_key(&mut self, _: u32) -> bool {
+    fn post_key(&mut self, _: u32, _: crate::oracle::KeyHalf) -> bool {
         false
     }
     #[cfg(windows)]
@@ -3346,6 +3347,7 @@ impl RequestParts<'_> {
                 }
                 self.services.borrow_mut().skip_local_server_tick =
                     self.clock.skip_local_server_tick(!self.multiplayer);
+                self.services.borrow_mut().server_tick_paused = self.clock.server_tick_paused();
                 *self.cursor_drawn = ui.cursor_drawn;
             }
             ClientRequest::TimingPause(push) => self.clock.timing_pause(push),
@@ -3563,6 +3565,7 @@ impl RequestParts<'_> {
             }
             self.services.borrow_mut().skip_local_server_tick =
                 self.clock.skip_local_server_tick(!self.multiplayer);
+            self.services.borrow_mut().server_tick_paused = self.clock.server_tick_paused();
         }
     }
 
@@ -4457,6 +4460,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .as_ref()
             .map(|link| link.receiver.player.character_id)
             .filter(|&id| id != 0);
+        let player_flies = core.link.as_ref().zip(player_ship).is_some_and(|(l, id)| {
+            let ship = l.receiver.objects.find(id, 1);
+            ship.is_some_and(|(_, o)| o.handle.is_some())
+        });
         let out = run.out.clone();
         let oracle_frame = core.frame;
         // The IClient log's frame is the new one from here on
@@ -4522,6 +4529,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                player_flies,
             };
             if resume {
                 run.script.resume_after_modal(&mut host);
@@ -4538,6 +4546,10 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 .as_deref_mut()
                 .map_or(-2, |s| s.oracle_destroy_label(&label));
             run.script.note_destroy(&label, count);
+        }
+        // `srand` (D1425), before anything of the frame draws.
+        if let (Some(seed), Some(link)) = (run.script.take_seed(), core.link.as_mut()) {
+            link.receiver.objects.rand.seed(seed);
         }
         let frame = run.script.frame();
         // `USER_EXIT_GAME`'s quit request (`G_bClientQuitRequested`).
@@ -4900,6 +4912,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         let mut audio_log = core.oracle.as_mut().map(|r| &mut r.audio);
         let game = world.map(game_sim::object::World::data);
         let portraits = &mut core.portraits;
+        let hints = std::mem::take(&mut receiver.player.comm_costume_hints);
         interface.with_ui_sound_and_instances(&mut |ui, sound, mut instances| {
             let Some(ui) = ui else {
                 return;
@@ -4954,6 +4967,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     game,
                     portraits: &mut *portraits,
                 };
+                crate::hud::comm::preload_costumes(&mut host, &hints);
                 completed = slots.update(&mut host, &mut receiver.player.comm, dt, single_player);
                 dispatches = std::mem::take(&mut host.dispatches);
                 std::mem::take(&mut host.ui_sounds)
@@ -5591,11 +5605,10 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
     fn update_global_time(&mut self, dt: f64) {
         self.core.frame_dt = dt;
         self.core.clock.update_global_time(dt);
-        // One process-wide clock in the reference: in single player the
-        // server's objects (the shared world) read the same global time.
-        if let Some(session) = self.core.session.as_deref_mut()
-            && session.single_player()
-        {
+        // One process-wide clock in the reference: the objects read the same
+        // global time, the shared world's in single player and the client's
+        // own world's in multiplayer (PT131).
+        if let Some(session) = self.core.session.as_deref_mut() {
             session.world().update_global_time(dt);
         }
     }
@@ -7334,6 +7347,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // (`space_state.cpp:1089`), which runs with an active camera unless
         // the local server's tick is skipped.
         if had_camera && !skip {
+            let _profile = tick_profile::scope(ClientTickSection::WorldFx);
             interface.tick_material_animations(dt);
         }
         // The sound block (`space_state.cpp:1096-1101`): the active

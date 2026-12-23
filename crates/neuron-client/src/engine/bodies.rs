@@ -61,6 +61,10 @@ pub trait CharacterBodies {
     fn stop_aim(&self, body: DeformableId, node: u32);
     /// `FCharacterObject::Update`'s walk by `dt` seconds.
     fn walk(&self, body: DeformableId, dt: f32);
+    /// `UpdateInstance` of the body's root bone: the bones under it placed
+    /// again from where a write to the scene has left the root, and every
+    /// bone handed its new transform, which the body is drawn with.
+    fn update(&self, body: DeformableId);
     /// `IDeformable::GetFirstBone`.
     fn root(&self, body: DeformableId) -> Option<InstanceId>;
 }
@@ -296,6 +300,9 @@ impl<B: Backend + 'static> CharacterBodies for EngineBodies<B> {
     }
     fn walk(&self, body: DeformableId, dt: f32) {
         self.walk_model(body, dt);
+    }
+    fn update(&self, body: DeformableId) {
+        self.update_model(body);
     }
     fn root(&self, body: DeformableId) -> Option<InstanceId> {
         self.model(body, |i| i.first_bone())

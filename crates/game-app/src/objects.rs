@@ -753,6 +753,25 @@ impl ClientObjects {
         count
     }
 
+    /// `FCliLightEquipFx::notify(EquipDestroying)`: the lights of `key`
+    /// whose item is no longer connected end (its hardpoint's part came
+    /// off).
+    pub fn sweep_lights(&mut self, world: &game_sim::object::World, key: GameobjKey) {
+        let Some(h) = self.get(key).and_then(|o| o.handle) else {
+            return;
+        };
+        let Some(eq) = world.get(h).and_then(|o| o.equipped.as_deref()) else {
+            return;
+        };
+        if let Some(seeds) = self.light_seeds.get_mut(&key) {
+            seeds.retain(|seed| {
+                eq.equipment
+                    .by_id(seed.equip)
+                    .is_none_or(|e| e.mount.as_ref().is_some_and(|m| m.connected))
+            });
+        }
+    }
+
     /// `ClientObjDb_RegisterGameobj`: the object linked at the end of its
     /// bucket. A solar above [`LARGE_SOLAR_RADIUS`] whose type has bit 7
     /// clear also goes into the large-solar list; with the partition up, a

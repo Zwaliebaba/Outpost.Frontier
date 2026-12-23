@@ -38,7 +38,9 @@ use game_app::timing::ClientTiming;
 use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
 use game_logic::trade::TradeOffer;
+use game_logic::world::{MunitionHit, munition_collision};
 use game_sim::data::config::GameData;
+use game_sim::equip::{EquipKind, SubObjId};
 use game_sim::object::world::{Assets, WorldConfig};
 use game_sim::object::{ObjectKind, World};
 use game_sim::protocol::common::{CommonMessage, PlayerTrade};
@@ -1453,6 +1455,88 @@ fn a_dead_player_respawns_on_the_server() {
 }
 
 /// D1312: the window closed during an entry's wait ends the game.
+/// A ship's shield: its hit points and whether it is up.
+fn shield_of(world: &World, id: u32) -> (SubObjId, f32, bool) {
+    let ship = world.find(id).expect("the ship");
+    let equipped = world.get(ship).unwrap().equipped.as_deref().unwrap();
+    let mut shields = equipped.equipment.iter().filter_map(|e| match &e.kind {
+        EquipKind::Shield(s) => Some((e.id, s.hit_pts, s.online)),
+        _ => None,
+    });
+    shields.next().expect("a shield")
+}
+
+/// PT131: the client's own world has the frame's time in multiplayer too
+/// (`Timing::UpdateGlobalTime`, one clock per process), which the shield's
+/// generator and its rebuild time read. A shield that was hit fills again on
+/// the client as on the server, and one that went down comes back.
+#[test]
+fn a_clients_shield_recovers_as_the_servers_does() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-shield-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("shield", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        // Out of the ring, where nothing hits the ship.
+        game.frames(200);
+        let link = game.cx.core.link.as_ref().unwrap();
+        let id = link.receiver.player.character_id;
+        let client = |g: &Game<'_, '_>| {
+            let session = g.cx.core.session.as_ref().unwrap();
+            let (_, hit_pts, online) = shield_of(session.world_ref(), id);
+            (hit_pts, online)
+        };
+        let server = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let (_, hit_pts, online) = shield_of(&logic.world, id);
+            (hit_pts, online)
+        };
+        let hit = |g: &Game<'_, '_>, count: usize| {
+            let mut remote = g.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let (shield, _, _) = shield_of(&logic.world, id);
+            let mut cx = logic.cx();
+            let ship = cx.world.get(cx.world.find(id).unwrap()).unwrap();
+            let (system, position) = (ship.physical.system, ship.engine.position);
+            for _ in 0..count {
+                let hit = MunitionHit {
+                    munition: create_id(b"li_gun01_mark01_ammo"),
+                    shooter: 0,
+                    object: id,
+                    sub_obj: shield,
+                    position,
+                };
+                munition_collision(&mut cx, system, &hit);
+            }
+        };
+        let full = client(game);
+        assert_eq!((full, full.1), (server(game), true));
+
+        hit(game, 6);
+        game.until("the hit", |g| client(g).0 < full.0);
+        assert!(client(game).1, "the shield holds");
+        game.until("the server's full shield", |g| server(g) == full);
+        game.until("the client's full shield", |g| client(g) == full);
+
+        hit(game, 100);
+        assert!(!server(game).1, "the server's shield is down");
+        game.until("the client's shield down", |g| !client(g).1);
+        game.until("the server's shield up", |g| server(g).1);
+        game.until("the client's shield up", |g| client(g).1);
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
 #[test]
 fn a_window_closed_during_an_entry_ends_the_game() {
     if !data_dir().join("INTERFACE").is_dir() {

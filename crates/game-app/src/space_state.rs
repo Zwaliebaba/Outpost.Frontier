@@ -13,6 +13,7 @@
 use game_sim::object::World;
 use game_sim::protocol::to_server::{RequestCreateShip, RequestLaunch};
 use game_sim::protocol::{ClientMessage, ToClient, ToServer};
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
 use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
@@ -96,6 +97,12 @@ where
         .filter(|_| !tunnels.jump_effect_path.is_empty())
         .map(|src| crate::jump::load_jump_effects(src, &tunnels.jump_effect_path))
         .unwrap_or_default();
+    link.receiver.jumps.ship_desc = session
+        .as_deref_mut()
+        .and_then(|s| s.world().data_source())
+        .filter(|_| !tunnels.jump_effect_path.is_empty())
+        .map(|src| crate::jump::load_jump_ship_effect(src, &tunnels.jump_effect_path))
+        .unwrap_or_default();
     // The jumps run the loaded tunnels (`FJumpShipEffect`'s `Tunnel`).
     link.receiver.jumps.tunnels = std::mem::take(&mut tunnels.tunnels);
     // `LoadSpaceSceneSlice`'s own `RefreshLoadingProgress`, then the one
@@ -164,7 +171,16 @@ pub fn camera_ready(requests: &mut Vec<crate::space_camera_script::SpaceCameraRe
 /// [`crate::jump`]): the steps the jumps' state changes ask for, on the
 /// shared world. The player camera is taken here; the fades and the
 /// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
-pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World, dt: f32) {
+/// The effects of a jump that ended with its ship end too, and what the
+/// watched ship's jump does to the cameras is noted
+/// ([`SpaceApp::jump_views`]).
+pub fn update_jumps<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    dt: f32,
+) {
     let player = link.receiver.player.character_id;
     let receiver = &mut link.receiver;
     let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = receiver
@@ -181,8 +197,72 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
         .update(&mut receiver.objects.rand, dt, player, &|id| {
             handles.get(&id).copied()
         });
+    run_jump_steps(app, link, world, weapons, steps);
+    let jumps = &link.receiver.jumps;
+    let data = app.weapon_data.clone();
+    app.jump_effects.keep(
+        |id| jumps.ships.contains_key(&id),
+        &mut crate::jump_effects::JumpFxCx {
+            world,
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            fx: &mut *weapons.fx,
+            options: weapons.options,
+        },
+    );
+    app.jump_views = handles
+        .into_iter()
+        .filter_map(|(id, h)| {
+            let jump = jumps.ships.get(&id)?;
+            Some((h, (jump.shake_amplitude(), matches!(jump.state, 2 | 3))))
+        })
+        .collect();
+}
+
+/// What the deliveries asked of the jumps (`BeginJumpOut`, `BeginJumpIn`):
+/// the tunnel's effect, the player camera and the camera's cut, made after
+/// the messages, before the server's frame.
+fn delivered_jumps<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+) {
+    let steps = std::mem::take(&mut link.receiver.jumps.queued);
+    run_jump_steps(app, link, world, weapons, steps);
+}
+
+/// The jumps' steps in order.
+fn run_jump_steps<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    steps: Vec<crate::jump::JumpStep>,
+) {
+    let player = link.receiver.player.character_id;
     for step in steps {
         match step {
+            crate::jump::JumpStep::Effect(fx) => {
+                let data = app.weapon_data.clone();
+                app.jump_effects.play(
+                    fx,
+                    &mut crate::jump_effects::JumpFxCx {
+                        world: &*world,
+                        objects: &link.receiver.objects,
+                        effects: &mut app.effects,
+                        db: &data.effects,
+                        fx: &mut *weapons.fx,
+                        options: weapons.options,
+                    },
+                );
+            }
+            crate::jump::JumpStep::CameraCut => {
+                if let Some(camera) = app.cameras.active_camera_mut() {
+                    camera.cut = true;
+                }
+            }
             crate::jump::JumpStep::PendingSystem(system) => {
                 link.receiver.player.pending_jump_system = system;
             }
@@ -199,15 +279,19 @@ pub fn update_jumps<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
             crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
+            crate::jump::JumpStep::DropTarget { ship } => {
+                let ship = link.receiver.objects.find(ship, 1);
+                if let Some(h) = ship.and_then(|(_, o)| o.handle) {
+                    world.drop_ship_target(h);
+                }
+            }
             crate::jump::JumpStep::PlayerCamera => {
                 let ship = link
                     .receiver
                     .objects
                     .find(player, 1)
                     .and_then(|(_, o)| o.handle);
-                app.switch_mode(world, b"player", ship);
-                app.apply_camera_installs(world);
-                app.attach_camera(world, ship);
+                app.switch_attached(world, b"player", ship);
             }
             step @ (crate::jump::JumpStep::FadeOut
             | crate::jump::JumpStep::FadeIn
@@ -2401,6 +2485,12 @@ pub struct SpaceApp {
     pub equip_fx: crate::equip_fx::EquipFx,
     /// The jump gates' glow rings (D1425).
     pub gate_rings: crate::doors::GateRings,
+    /// The jumps' effects (PT123).
+    pub jump_effects: crate::jump_effects::JumpEffects,
+    /// Each jumping ship's shake (`FJumpShipEffect::ShakeAmplitude`) and
+    /// whether it is in the tunnel, as of the frame's update, for the
+    /// cameras.
+    pub jump_views: std::collections::BTreeMap<game_sim::object::ObjHandle, (f64, bool)>,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
@@ -2622,6 +2712,8 @@ impl SpaceApp {
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
             gate_rings: crate::doors::GateRings::default(),
+            jump_effects: crate::jump_effects::JumpEffects::default(),
+            jump_views: std::collections::BTreeMap::new(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
@@ -2689,7 +2781,8 @@ impl SpaceApp {
             return;
         };
         // `HudCameraUpdateShake`'s reads of the watched ship's hit bits,
-        // which it clears (the chase and cockpit cameras' shake).
+        // which it clears (the chase and cockpit cameras' shake), and of
+        // its jump.
         let hits = if matches!(
             mode,
             SpaceCameraMode::ThirdPerson
@@ -2701,7 +2794,14 @@ impl SpaceApp {
                 .camera_mut(mode)
                 .watched
                 .filter(|h| world.get(*h).is_some())
-                .map_or_else(ShakeHits::default, |h| self.hit_effects.take_ship_hits(h))
+                .map_or_else(ShakeHits::default, |h| {
+                    let jump = self.jump_views.get(&h);
+                    ShakeHits {
+                        jump: jump.map(|v| v.0),
+                        tunnel: jump.is_some_and(|v| v.1),
+                        ..self.hit_effects.take_ship_hits(h)
+                    }
+                })
         } else {
             ShakeHits::default()
         };
@@ -3207,6 +3307,8 @@ where
         .note_alive(&mut link.receiver.lanes, &app.effects, &*weapons.fx);
     take_script_requests(app, link, world);
     if !skip_local_server_tick {
+        // The client objects' own part of the profile's object updates.
+        let _profile = tick_profile::scope(ClientTickSection::Objects);
         // What a delivery outside the local server's pump queued (the
         // pump's own is run inside it, [`delivered`]).
         delivered_destruction(app, link, world, &mut weapons);
@@ -3269,6 +3371,7 @@ where
         // stop_tradelane`) inside the step, and what the missions and the
         // AI make of it is the ship's from then on (PT64, D731).
         while paused {
+            let _step = crate::space_frame::step_profile();
             session.serve_world_requests();
             crate::oracle::trace::note_all(session.take_affect_trace());
             world = session.world();
@@ -3283,6 +3386,8 @@ where
             &mut hits,
             &mut reports,
         );
+        let physics_profile = tick_profile::scope(ClientTickSection::Physics);
+        let hits_profile = tick_profile::scope(ClientTickSection::HitDispatch);
         // What else the frame's physics left for the server, and its
         // `affect` notes, in this frame.
         session.serve_world_requests();
@@ -3305,8 +3410,11 @@ where
         for m in reports {
             link.send(m);
         }
+        hits_profile.stop();
+        physics_profile.stop();
+        let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         speak_ship_reports(&mut link.receiver, world);
-        update_jumps(app, link, world, dt);
+        update_jumps(app, link, world, &mut weapons, dt);
         for (key, h) in update_lands(&mut link.receiver, world, dt) {
             app.destruction.landed(key, h, &mut link.receiver.objects);
         }
@@ -3360,6 +3468,7 @@ where
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
     if !skip_local_server_tick {
+        let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         // What the turret camera reads of the client (its mouse aim).
         app.turret_input = crate::space_camera_turret::TurretInput {
             left_button: flight_frame.mouse_buttons & 1 == 1,
@@ -4073,7 +4182,7 @@ where
 /// The client effects of the local server's delivery, made inside it
 /// (`IServerImpl::Update`'s `RpcClientPump`, whose handlers run before the
 /// server's `ElapseTime`): the shots it queued ([`remote_fire`],
-/// `IClientImpl::SendCommonFireWeapon`'s `slot_34`). Nothing without an
+/// `IClientImpl::SendCommonFireWeapon`'s `slot_34`), and the jumps'. Nothing without an
 /// active camera, which [`update`] needs to run at all; the shots then wait
 /// for it, as before.
 pub fn delivered<T>(
@@ -4088,6 +4197,7 @@ pub fn delivered<T>(
     if app.cameras.active().is_none() {
         return;
     }
+    delivered_jumps(app, link, world, &mut weapons);
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
     hear_doors(app, link, world, weapons);
@@ -5121,6 +5231,32 @@ mod tests {
             }
         );
         assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
+    }
+
+    /// The jump's request for the player camera (`SwitchSpaceCameraMode`
+    /// without a target, PT123): the chase camera is attached when the
+    /// switch installs it, from the rear view, whose view closes first
+    /// (D1290); already active, it keeps its state.
+    #[test]
+    fn a_switch_attaches_only_the_camera_it_installs() {
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        app.cameras.switch_mode(b"third_person");
+        app.cameras.switch_mode(b"rearview");
+        app.apply_camera_installs(&world);
+        app.hud_views.rear = true;
+        app.third_person.initialised = false;
+        app.switch_attached(&mut world, b"player", None);
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::ThirdPerson));
+        assert!(app.closed_views.rear, "the rear view closed");
+        assert!(app.third_person.initialised, "attached");
+        app.third_person.initialised = false;
+        app.switch_attached(&mut world, b"player", None);
+        assert!(!app.third_person.initialised, "not attached again");
     }
 
     /// The views the player's death closes: the rear view goes back to the

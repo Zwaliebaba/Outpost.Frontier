@@ -67,13 +67,16 @@
 
 use std::rc::Rc;
 
-use crate::input::mouse::MousePlatform;
+use neuron_core::diag::tick_profile::{self, ClientTickSection};
+
+use crate::input::mouse::{MousePlatform, MouseRead, MouseTaker};
 use crate::render::appearance::{AppearanceServices, Camera, MeshView};
 use crate::render::ff::device::{Backend, ClearFlags};
 use crate::render::mesh::manager::DRAW_PICK_SWITCH;
 use crate::render::stack::{StackAppearance, draw_deformable_counted};
 use crate::ui::message::Input;
 use crate::ui::quad_batch::{FfQuadDevice, QuadBatcher, QuadDevice};
+use crate::ui::tree::Ui;
 use crate::ui::win3d_immediate::{FfPipeline, Win3dLayer, capability, rs};
 
 use super::light::camera_rewrite;
@@ -256,10 +259,23 @@ impl FrameInput<'_> {
 /// events the update queues are the caller's to route before the next
 /// frame (`MouseDispatchEvents` at the start of `PumpMessages`).
 pub trait FrameMouse {
-    /// `MouseFrameUpdate`'s reads at the frame's millisecond stamp.
-    fn frame_update(&mut self, frame_ms: u32);
+    /// `MouseFrameUpdate`'s reads at the frame's millisecond stamp; `take`
+    /// may take the read's motion ([`InterfaceLook::mouse_frame`]).
+    fn frame_update(&mut self, frame_ms: u32, take: MouseTaker<'_>);
     /// The software cursor in surface pixels.
     fn cursor(&self) -> (i32, i32);
+}
+
+/// A look around that a held mouse button gives the game (walk mode's,
+/// `base_walk.cpp`), over the interface's pass of the frame and the
+/// mouse's.
+pub trait InterfaceLook {
+    /// `FBaseWalkInterfaceDraw`: the opacity `Win3DDrawAll` draws the
+    /// interface at, the cursor not included.
+    fn opacity(&mut self, ui: &mut Ui) -> f32;
+    /// `BaseWalkMouseFrame`: the look at the mouse's read; the cursor to
+    /// put back when it took the motion.
+    fn mouse_frame(&mut self, ui: &mut Ui, read: &MouseRead) -> Option<(i32, i32)>;
 }
 
 /// What one frame did.
@@ -548,6 +564,7 @@ impl<B: Backend + 'static> Engine<B> {
         self.apply_ime_texts();
 
         // 3. The world tick.
+        let world_fx = tick_profile::scope(ClientTickSection::WorldFx);
         let step = (dt * 1000.0).round() as i32;
         for player in self.scripts.iter_mut().flatten() {
             player.tick(step);
@@ -583,6 +600,7 @@ impl<B: Backend + 'static> Engine<B> {
             }
         }
         self.settle_fx_meshes();
+        world_fx.stop();
         // The client's sound tick (`TickClientSoundMixer`, which the game
         // states run in their update; a state that ran it says so) and the
         // reverb the scripts set.
@@ -594,6 +612,7 @@ impl<B: Backend + 'static> Engine<B> {
         let mut side = self.render.borrow_mut();
 
         // 4. BeginClientRenderFrame: TryBeginFrame's two states.
+        tick_profile::begin_render();
         let device = &mut side.stack.shading.device;
         // Dithering is on only for a 16-bit back buffer; the back buffer is
         // always 32-bit here (D455).
@@ -1432,6 +1451,13 @@ impl<B: Backend + 'static> Engine<B> {
             };
             self.win3d.set_depth_func(&mut pipe, 4);
         }
+        let opacity = match (self.look.as_mut(), self.ui.as_mut()) {
+            (Some(look), Some(ui)) => look.opacity(ui),
+            _ => 1.0,
+        };
+        self.win3d.opacity = opacity;
+        self.batchers.opacity = opacity;
+        self.quads.opacity = opacity;
         if let (Some(ui), Some(data)) = (self.ui.as_mut(), self.data.as_ref()) {
             let RenderSide { stack, manager } = &mut *side;
             let camera = ui.camera;
@@ -1470,11 +1496,18 @@ impl<B: Backend + 'static> Engine<B> {
             report.ui_montage_icons = host.montage_icons;
         }
         report.quad_lists = flush_quads(&mut self.quads, &mut side.stack.shading);
+        self.win3d.opacity = 1.0;
+        self.batchers.opacity = 1.0;
+        self.quads.opacity = 1.0;
         super::apply_cursor_requests(self.ui.as_mut(), &mut self.cursors);
         // MouseFrameUpdate: nothing at all until the cursors are loaded.
         let position = match frame_mouse {
             Some(mouse) => self.cursors.ready.then(|| {
-                mouse.frame_update(frame_ms);
+                let (look, ui) = (&mut self.look, &mut self.ui);
+                mouse.frame_update(frame_ms, &mut |read| {
+                    let (look, ui) = (look.as_mut()?, ui.as_mut()?);
+                    look.mouse_frame(ui, read)
+                });
                 mouse.cursor()
             }),
             None => self.mouse.as_ref().map(|m| {
@@ -1509,6 +1542,9 @@ impl<B: Backend + 'static> Engine<B> {
 
         // 7. EndClientRenderScene and PresentClientRenderFrame.
         side.stack.flush_all(1);
+        let mut ui = self.ui.take();
+        self.draw_tick_profile(&mut side, ui.as_mut());
+        self.ui = ui;
         {
             let shading = &mut side.stack.shading;
             let mut pipe = FfPipeline {
@@ -1517,10 +1553,13 @@ impl<B: Backend + 'static> Engine<B> {
             };
             end_scene(&mut self.win3d, &mut pipe);
         }
+        tick_profile::end_render();
+        let present = tick_profile::scope(ClientTickSection::Present);
         side.stack.shading.device.present();
         // `Win3DOnPresentFrame`: the cache follows the `LIKE_PETAL` option.
         self.win3d
             .on_present_frame(self.options.get(super::options::LIKE_PETAL));
+        present.stop();
         drop(side);
         apply_extents(&self.scene, &self.links);
         self.frames += 1;

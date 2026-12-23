@@ -17,6 +17,7 @@ pub mod memory;
 pub mod port_runs;
 pub mod room;
 pub mod script;
+pub mod tick_log;
 pub mod timing;
 pub mod trace;
 pub mod tree;
@@ -272,6 +273,8 @@ impl OracleRun {
     }
 }
 
+pub use neuron_client::window::KeyHalf;
+
 /// What the oracle mode needs of the engine beside the interface: the
 /// renderer's screenshot and the window's posted keys.
 pub trait OracleDevice {
@@ -280,8 +283,9 @@ pub trait OracleDevice {
     /// or `name` names no format it writes.
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>>;
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
-    /// ...)`: false when either post failed (or there is no window).
-    fn post_key(&mut self, vk: u32) -> bool;
+    /// ...)`, those of `half`: false when a post failed (or there is no
+    /// window).
+    fn post_key(&mut self, vk: u32, half: KeyHalf) -> bool;
     /// `SetClientSoftwareCursor(x, y)` on the window's mouse (`DoClickAt`):
     /// the software cursor the frame draws and later motion starts from.
     /// False when there is no window to reach (the default).
@@ -317,7 +321,7 @@ impl OracleDevice for NoDevice {
     fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
         None
     }
-    fn post_key(&mut self, _: u32) -> bool {
+    fn post_key(&mut self, _: u32, _: KeyHalf) -> bool {
         false
     }
 }
@@ -377,6 +381,9 @@ pub struct ClientHost<'a> {
     pub frame: u32,
     /// `GetPlayerShipId()`, for `shipview player` (PT81).
     pub player_ship: Option<u32>,
+    /// The client has the player's ship (`GetPlayerObjRW`): not once it is
+    /// destroyed.
+    pub player_flies: bool,
 }
 
 impl ClientHost<'_> {
@@ -562,13 +569,21 @@ impl script::OracleHost for ClientHost<'_> {
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
     }
-    /// `DoKey(arg)`: a virtual key from 1 to 0xff, its key down and key up
-    /// posted to the window ("posted", else "post failed").
-    fn key(&mut self, arg: &str) -> Result<String, String> {
+    /// `DoKey(line)`: a virtual key from 1 to 0xff, its key down and key up,
+    /// or only the half named after it, posted to the window ("posted",
+    /// else "post failed").
+    fn key(&mut self, line: &str) -> Result<String, String> {
+        let (arg, half) = line.split_once(' ').unwrap_or((line, ""));
+        let half = match half.trim() {
+            "" => KeyHalf::Both,
+            "down" => KeyHalf::Down,
+            "up" => KeyHalf::Up,
+            _ => return Err("usage: key <virtual key> [down|up]".into()),
+        };
         let vk = script::parse_unsigned(arg)
             .filter(|vk| (1..=0xff).contains(vk))
             .ok_or("bad virtual key")?;
-        if self.device.post_key(vk) {
+        if self.device.post_key(vk, half) {
             Ok("posted".into())
         } else {
             Err("post failed".into())
@@ -682,24 +697,32 @@ impl script::OracleHost for ClientHost<'_> {
     }
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
-    /// frame's simulation (the C++ fires at once, from the script).
+    /// frame's simulation (the C++ fires at once, from the script). Without
+    /// the player's ship (it is destroyed) the line is refused.
     fn fire(&mut self, arg: &str) -> Result<String, String> {
         let distance = if arg.is_empty() {
             1000
         } else {
             script::parse_unsigned(arg).ok_or("bad distance")?
         };
+        if !self.player_flies {
+            return Err("no player ship".into());
+        }
         *self.fire = Some(distance);
         Ok(String::new())
     }
     /// The distance (80 when none is given) handed to the space state,
-    /// which moves the rock where it fires, before the shot.
+    /// which moves the rock where it fires, before the shot. Refused as
+    /// [`Self::fire`] is.
     fn rock(&mut self, arg: &str) -> Result<String, String> {
         let distance = if arg.is_empty() {
             80
         } else {
             script::parse_unsigned(arg).ok_or("bad distance")?
         };
+        if !self.player_flies {
+            return Err("no player ship".into());
+        }
         *self.rock = Some(distance);
         Ok(String::new())
     }
@@ -807,15 +830,15 @@ mod tests {
     struct FakeDevice {
         bytes: Option<Vec<u8>>,
         posted: bool,
-        keys: Vec<u32>,
+        keys: Vec<(u32, KeyHalf)>,
     }
 
     impl OracleDevice for FakeDevice {
         fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
             self.bytes.clone()
         }
-        fn post_key(&mut self, vk: u32) -> bool {
-            self.keys.push(vk);
+        fn post_key(&mut self, vk: u32, half: KeyHalf) -> bool {
+            self.keys.push((vk, half));
             self.posted
         }
     }
@@ -859,7 +882,25 @@ mod tests {
             layout: None,
             frame: 0,
             player_ship: None,
+            player_flies: false,
         })
+    }
+
+    /// `DoRock` and `DoFire` refuse without the player's ship, after a bad
+    /// distance.
+    #[test]
+    fn a_rock_and_a_shot_need_the_players_ship() {
+        let out = std::env::temp_dir();
+        with_host(&mut NoDevice, &out, |h| {
+            assert_eq!(h.rock("80"), Err("no player ship".into()));
+            assert_eq!(h.fire("80"), Err("no player ship".into()));
+            assert_eq!(h.fire("near"), Err("bad distance".into()));
+            assert_eq!((*h.rock, *h.fire), (None, None));
+            h.player_flies = true;
+            assert_eq!(h.rock(""), Ok(String::new()));
+            assert_eq!(h.fire("90"), Ok(String::new()));
+            assert_eq!((*h.rock, *h.fire), (Some(80), Some(90)));
+        });
     }
 
     /// A device whose engine holds one instance with a known pose.
@@ -869,7 +910,7 @@ mod tests {
         fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
             None
         }
-        fn post_key(&mut self, _: u32) -> bool {
+        fn post_key(&mut self, _: u32, _: KeyHalf) -> bool {
             false
         }
         fn instance_pose(
@@ -991,15 +1032,34 @@ mod tests {
             with_host(&mut device, &out, |h| h.key("0x70")),
             Ok("posted".into())
         );
-        assert_eq!(device.keys, [27, 0x70]);
-        for bad in ["", "0", "256", "x", "27 ", "-1"] {
+        // A half alone (P6.3), for a key held over frames.
+        for line in ["0x57 down", "87 up"] {
+            assert_eq!(
+                with_host(&mut device, &out, |h| h.key(line)),
+                Ok("posted".into())
+            );
+        }
+        assert_eq!(
+            with_host(&mut device, &out, |h| h.key("87 held")),
+            Err("usage: key <virtual key> [down|up]".into())
+        );
+        assert_eq!(
+            device.keys,
+            [
+                (27, KeyHalf::Both),
+                (0x70, KeyHalf::Both),
+                (0x57, KeyHalf::Down),
+                (0x57, KeyHalf::Up)
+            ]
+        );
+        for bad in ["", "0", "256", "x", "-1"] {
             assert_eq!(
                 with_host(&mut device, &out, |h| h.key(bad)),
                 Err("bad virtual key".into()),
                 "{bad:?}"
             );
         }
-        assert_eq!(device.keys.len(), 2, "a bad key posts nothing");
+        assert_eq!(device.keys.len(), 4, "a bad key posts nothing");
         device.posted = false;
         assert_eq!(
             with_host(&mut device, &out, |h| h.key("13")),

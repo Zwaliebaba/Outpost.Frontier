@@ -228,7 +228,8 @@ fn resolve_character(
     pose: Frame,
     actor: Option<&[u8]>,
 ) -> Option<SharedCharacter> {
-    let take = |c: SharedCharacter| {
+    let take = |c: SharedCharacter, host: &mut dyn SequenceHost| {
+        super::walk_mode::release_for_script(bodies, &c, host);
         let letting_go = !keep_own && c.borrow().own_script.is_some();
         if letting_go {
             // The own script's DEFORMABLE `Stop` clears these before the take.
@@ -266,7 +267,7 @@ fn resolve_character(
                 "*** ERROR: Player hardpoint is missing, so script cannot connect to the player.",
             );
         }
-        return found.and_then(take);
+        return found.and_then(|c| take(c, cx.host));
     }
     if is_role {
         let name = actor.unwrap_or_default();
@@ -275,7 +276,7 @@ fn resolve_character(
                 cx.rooms
                     .room_character(r, CharacterFind::Name(name), cx.reports)
             })
-            .and_then(take);
+            .and_then(|c| take(c, cx.host));
     }
     let mut found = match bind_mode {
         0 => None,
@@ -337,7 +338,7 @@ fn resolve_character(
             .push((made.clone(), actor.map(<[u8]>::to_vec).unwrap_or_default()));
         found = Some(made);
     }
-    found.and_then(take)
+    found.and_then(|c| take(c, cx.host))
 }
 
 /// The source file the scripts' sounds' reports name (`GScriptSoundFile`).
