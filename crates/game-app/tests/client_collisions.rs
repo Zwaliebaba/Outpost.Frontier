@@ -664,6 +664,128 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     );
 }
 
+/// PT137: where a wing came off, a cap covers the ship
+/// (`AttachDamageObjs`), a model with a body of its own. What hits the cap
+/// hits the ship (`ResolveCollisionSide`: `GetRoot` of the part first): the
+/// report for the server names the ship and its hull, and the ship shows
+/// the hit. So the crosshair over the cap is on the ship.
+#[test]
+fn a_shot_at_a_lost_wings_cap_hits_the_ship() {
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let shooter = ship(&mut world, system, Vector::new(0.0, 0.0, 5000.0));
+    let shooter = world.get(shooter).expect("the shooter").simple.id;
+    let spawn = ShipSpawn::new(
+        create_id(b"dm_elite"),
+        create_id(b"MSN01a_Donau_Escort"),
+        Vector::ZERO,
+        Matrix::IDENTITY,
+    );
+    let target = world.spawn_ship(system, &spawn).expect("the target");
+    let target_id = world.get(target).expect("the target").simple.id;
+    // Its shield goes down and its parts come off.
+    let eq = world.get(target).unwrap().equipped.as_deref().unwrap();
+    let mut entries: Vec<DamageEntry> = eq
+        .equipment
+        .iter()
+        .filter(|e| matches!(e.kind, EquipKind::Shield(_)))
+        .map(|e| (e.id, Fate::None))
+        .chain(
+            eq.arch_groups
+                .iter()
+                .filter(|g| g.separable)
+                .map(|g| (g.id, Fate::Separated)),
+        )
+        .map(|(sub_obj_id, fate)| DamageEntry {
+            sub_obj_id,
+            hit_pts: 0.0,
+            fate,
+        })
+        .collect();
+    world.client_apply_damage_entries(target, &entries, false);
+    entries.retain(|e| e.fate != Fate::None);
+    let list = game_sim::object::damage::DamageList {
+        entries,
+        ..Default::default()
+    };
+    let before = world.objects_in(system);
+    let (pieces, _) = world.client_destroy_groups(target, &list);
+    assert!(!pieces.is_empty(), "parts come off");
+    let made = |h: &ObjHandle| !before.contains(h) && !pieces.iter().any(|p| p.piece == *h);
+    let caps: Vec<ObjHandle> = world.objects_in(system).into_iter().filter(made).collect();
+    let on_ship = |world: &World, h: ObjHandle| world.root_object(h) == target;
+    assert!(caps.iter().any(|&h| on_ship(&world, h)), "caps on the ship");
+    // The pieces out of the way.
+    for p in &pieces {
+        world.set_collisions(p.piece, false);
+    }
+
+    // A line that meets a cap before anything else.
+    let line = caps
+        .iter()
+        .filter(|&&h| on_ship(&world, h))
+        .find_map(|&cap| {
+            let at = world.get(cap)?.engine.position;
+            let steps = [-1.0_f32, 0.0, 1.0];
+            let ways = steps
+                .iter()
+                .flat_map(|&x| steps.iter().map(move |&y| (x, y)))
+                .flat_map(|(x, y)| steps.iter().map(move |&z| Vector::new(x, y, z)));
+            ways.filter(|w| (w.x, w.y, w.z) != (0.0, 0.0, 0.0))
+                .find_map(|w| {
+                    let k = 60.0 / (w.x * w.x + w.y * w.y + w.z * w.z).sqrt();
+                    let from = Vector::new(at.x + w.x * k, at.y + w.y * k, at.z + w.z * k);
+                    let hits = world.physics(system)?.find_ray_collisions(from, at, 1);
+                    let first = hits.first()?;
+                    (first.user_key == cap.to_key()).then_some((from, at))
+                })
+        });
+    let (from, at) = line.expect("a cap in the open");
+
+    let mut camera = neuron_client::ui::camera::Camera::default();
+    camera.world_pos = from;
+    let aimed_at = |ignore| {
+        use game_app::hud::targetable_objects::aim::camera_ray_pick_to;
+        camera_ray_pick_to(&world, &camera, system, at, ignore, false).object
+    };
+    assert_eq!(aimed_at(None), Some(target), "the crosshair is on the ship");
+    assert_ne!(
+        aimed_at(Some(target)),
+        Some(target),
+        "unless it is one's own"
+    );
+
+    let speed = 10.0;
+    world
+        .create_bullet(
+            system,
+            &ProjectileSpawn {
+                archetype: create_id(b"li_gun01_mark01_ammo"),
+                owner: shooter,
+                position: from,
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(
+                    (at.x - from.x) * speed,
+                    (at.y - from.y) * speed,
+                    (at.z - from.z) * speed,
+                ),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+    let (reports, hits) = run_hits(&mut world, system, 30);
+    let [ClientMessage::MunCollision(report)] = reports.as_slice() else {
+        panic!("one report: {reports:?}");
+    };
+    assert_eq!(report.object_id, target_id, "the ship is reported");
+    assert_eq!(report.field_0c, 1, "its hull");
+    let shown: Vec<_> = hits.iter().map(|h| (h.target, h.target_sub)).collect();
+    assert_eq!(shown, [(target, 1)], "the ship shows it");
+}
+
 /// The particle systems shown: each made and not yet cleaned up.
 #[derive(Default)]
 struct Shown(std::collections::BTreeSet<usize>);
