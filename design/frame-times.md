@@ -7,46 +7,42 @@ P6.6, decision O65 (4)).
 ## What to do
 
 You need nothing new: it works in the folder and with the tools with which
-Visual Studio Code builds the game for you. What is measured is a build of
-its own, which the first line makes and starts.
+Visual Studio Code builds the game for you.
 
-1. **Start.** Open the project in Visual Studio Code, on `main`, choose
-   *Terminal > New Terminal*, paste this line and press Enter. The first
-   time it builds for a while, then the game starts.
+1. **Start.** Open the project in Visual Studio Code, on the branch `main`
+   with its newest state. Choose *Terminal > New Terminal*, paste this line
+   and press Enter:
 
    ```powershell
-   git pull; if ($?) { cargo build --locked --release -p outpost-frontier --features tick-profile }; if ($?) { cargo xtask catalog --out target\x86_64-pc-windows-msvc\release }; if ($?) { Start-Process -FilePath "$PWD\target\x86_64-pc-windows-msvc\release\OutpostFrontier.exe" -WorkingDirectory "$PWD\outdir" }
+   powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1
    ```
 
-   It is the normal game, with your settings and your saves. Small columns
-   of numbers at the top left show that it measures. If you see none, stop
-   and tell us what the terminal says.
+   It builds a measuring game first, which takes a while the first time, and
+   then starts it. It is the normal game, with your settings and your saves.
+   Small columns of numbers at the top left show that it measures.
 2. **Play** for about ten minutes, with the settings you always use: a base
    and its bar, a launch, a trade lane, a fight, and an asteroid field or a
    nebula if one is near.
-3. **Quit** the game from its menu. Do not start it again before the next
-   step, as each start begins the file anew.
-4. **Pack the file.** Paste this line into the same terminal. It puts
+3. **Quit** the game from its menu. The terminal then puts
    `frame-times.zip` on your desktop.
+4. **Send** `frame-times.zip`.
 
-   ```powershell
-   Compress-Archive -Force -Path "$([Environment]::GetFolderPath('MyDocuments'))\My Games\OutpostFrontier\tick_profile.jsonl" -DestinationPath "$([Environment]::GetFolderPath('Desktop'))\frame-times.zip"
-   ```
+If something is not right, the line stops with a sentence that says what to
+do. It never changes your files or your branch.
 
-5. **Send** `frame-times.zip`, and say which graphics card you have, which
-   resolution you played in, and how often your monitor shows a picture
-   (60 Hz, 144 Hz; Windows: *Settings > System > Display > Advanced
-   display*).
+**What you send:** for each picture its number, how many milliseconds each
+part of the game took, and whether you were in space, in a base or in the
+menu; and your graphics card, the resolution and the monitor's refresh rate.
+No names, no saves and no folders of your computer.
 
-The file holds a line of numbers for each picture, no name and no path. The
-next time you start the game from Visual Studio Code, it is the normal build
-again.
+**Your normal game** stays as it is: start it as always. The measuring game
+is in the folder `target\frame-times`, which you can delete afterwards.
 
 ## What comes out
 
 For whoever reads the file: `cargo test -p game-app --test frame_times --
---nocapture`, with `OUTPOST_FRAME_TIMES` set to the unpacked file, prints a
-table with a line for each minute of play and one for all of it. The test
+--nocapture`, with `OUTPOST_FRAME_TIMES` set to `tick_profile.jsonl` from the
+zip file, prints a table with a line for each minute of play and one for all of it. The test
 refuses a file that holds any other text than numbers and a script's labels.
 
 The game shows each picture at the monitor's next refresh. The time from one
