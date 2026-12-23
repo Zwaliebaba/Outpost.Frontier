@@ -230,7 +230,8 @@ pub struct ArchGroup {
     pub debris_type: u32,
     /// `separation_explosion` (`ExplosionTypeName`).
     pub separation_explosion: u32,
-    /// +0x1c the object a separation split off (`RetreiveDestroyedObj`).
+    /// +0x1c the object a separation split off, while no client has taken it
+    /// over (`RetreiveDestroyedObj`); it goes with the group's owner.
     pub destroyed_obj: Option<crate::object::ObjHandle>,
     /// `dmg_hp` / `dmg_obj` (`ParentDamageObjs`): attached to the owner
     /// when the group is destroyed.

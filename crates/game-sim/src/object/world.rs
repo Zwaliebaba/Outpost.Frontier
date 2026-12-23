@@ -1489,6 +1489,17 @@ impl World {
         }
         self.always_update.retain(|x| *x != h);
         self.behavior_managers.remove(&h);
+        // `~CArchGroup`: the pieces a server's separations split off, which
+        // nobody took over (D1083).
+        let pieces: Vec<ObjHandle> = obj
+            .equipped
+            .iter()
+            .flat_map(|eq| &eq.arch_groups)
+            .filter_map(|g| g.destroyed_obj)
+            .collect();
+        for piece in pieces {
+            self.remove_now(piece);
+        }
     }
 
     // ---- assets -----------------------------------------------------------------------------
