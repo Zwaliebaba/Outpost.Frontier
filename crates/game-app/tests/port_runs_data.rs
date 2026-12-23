@@ -20,8 +20,7 @@
 //!   the C++ one's when the port's run has no such dump), with the stream
 //!   masks of `port_run_masks.txt`, each counted under its row.
 //! - each listed dump's `cursor` and `button` records in `session.jsonl`
-//!   (the software cursor and every button's state, `WriteButtons`):
-//!   reported side by side, not judged (D2034).
+//!   (the software cursor and every button's state, `WriteButtons`).
 //!
 //! A comparison that judges nothing fails: each C++ run must have its
 //! dumps and their nodes, and the list must name a run.
@@ -91,22 +90,20 @@ fn button_lines(session: &[String], dump: u32) -> Vec<String> {
         .collect()
 }
 
-/// Dump `label`'s cursor and button records of the two runs, reported and
-/// not judged (D2034): equal, or each differing record of both.
-fn report_buttons(label: &str, port: &[String], cpp: &[String]) {
+/// Dump `label`'s cursor and button records of the two runs, printed: how
+/// many are equal, or each differing record of both. True when they are
+/// equal and there are some.
+fn report_buttons(label: &str, port: &[String], cpp: &[String]) -> bool {
     if cpp.is_empty() {
-        println!("buttons {label}: the C++ run wrote no button records (a cached run)");
-        return;
+        println!("buttons {label}: the C++ run wrote no button records");
+        return false;
     }
     if port == cpp {
-        println!(
-            "buttons {label}: {} records equal (reported, D2034)",
-            cpp.len()
-        );
-        return;
+        println!("buttons {label}: {} records equal", cpp.len());
+        return true;
     }
     println!(
-        "buttons {label}: {} port and {} C++ records; the differing ones (reported, D2034):",
+        "buttons {label}: {} port and {} C++ records; the differing ones:",
         port.len(),
         cpp.len()
     );
@@ -117,6 +114,24 @@ fn report_buttons(label: &str, port: &[String], cpp: &[String]) {
             println!("    C++:  {}", c.map_or("-", String::as_str));
         }
     }
+    false
+}
+
+#[test]
+fn a_buttons_other_state_makes_a_dump_differ() {
+    let session = |state: u32| {
+        [
+            r#"{"frame":9,"rec":"dump","dump":2,"label":"space","tree":true}"#.to_owned(),
+            r#"{"frame":9,"rec":"cursor","dump":2,"name":"arrow"}"#.to_owned(),
+            format!(r#"{{"frame":9,"rec":"button","dump":2,"i":4,"name":"Close","bits":{state}}}"#),
+            r#"{"frame":12,"rec":"button","dump":3,"i":4,"name":"Close","bits":9}"#.to_owned(),
+        ]
+    };
+    let of = |state| button_lines(&session(state), 2);
+    assert_eq!(of(0).len(), 2);
+    assert!(report_buttons("space", &of(0), &of(0)));
+    assert!(!report_buttons("space", &of(1), &of(0)));
+    assert!(!report_buttons("space", &of(0), &[]));
 }
 
 /// The comparison of one file's records, printed with at most `shown`
@@ -399,7 +414,7 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask], judged: bool) 
         );
         let port_buttons = labelled_dump(&port_session, label)
             .map_or_else(Vec::new, |(_, n)| button_lines(&port_session, n));
-        report_buttons(label, &port_buttons, &button_lines(&cpp_session, cpp_dump));
+        equal &= report_buttons(label, &port_buttons, &button_lines(&cpp_session, cpp_dump));
     }
     equal
 }
