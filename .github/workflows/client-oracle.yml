@@ -560,6 +560,10 @@ jobs:
           $result += RunOracle 'mb1' 'mission_banner.txt' 'none'
           SpaceSave
           $result += RunOracle 'f1' 'weapons_fire.txt' 'none'
+          # Whether a fired gun's barrel moves in the C++ client (PT119).
+          if (Test-Path "$(Out 'f1')\gunanim.jsonl") {
+            Get-Content "$(Out 'f1')\gunanim.jsonl" | Select-Object -First 60 | Write-Host
+          }
           SpaceSave
           $result += RunOracle 'f2' 'hud_fire.txt' 'none'
           # The cockpit in the first-person view (D2046), at the owner's options: the runner's

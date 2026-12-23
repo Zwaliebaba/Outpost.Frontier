@@ -96,6 +96,11 @@ void OracleOnSoundCall(char const* Method, unsigned const* Uints, unsigned UintC
 // room's music and ambience the calls that follow set, and the keep-audio flag.
 void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio);
 
+// CliLauncherPlayMuzzleFx (PT119): a launcher's use_animation, the playback Id, was started and
+// given to AnimDB. gunanim.jsonl gets its joints as they are then and at the start of each of the
+// next frames.
+void OracleOnGunAnimation(int Id);
+
 // CliLauncherFireProjectiles (P5.6): one "bolt" record in effects.jsonl per barrel, with the
 // barrel, the owner's id, whether the bolt looks along the barrel, its position, orientation
 // (row-major) and velocity, and the beam's progress denominator (-1 without a beam).
