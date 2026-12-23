@@ -720,9 +720,9 @@ impl Widget for HudTargetableObjects {
         self.captions.release(ui);
         base::on_delete(ui, id, &mut self.control);
     }
-    /// The calls the last `Render` recorded, replayed once (D1284), then
-    /// the children.
-    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+    /// The calls the last `Render` recorded, replayed once before any
+    /// window is drawn (D1284): every panel lies over the marks.
+    fn draw_behind(&mut self, ui: &mut Ui, _id: NodeId, host: &mut dyn DrawHost) {
         let items = std::mem::take(&mut self.draw_list.items);
         draw::replay(
             ui,
@@ -731,7 +731,6 @@ impl Widget for HudTargetableObjects {
             self.reticle_range_text,
             &mut self.captions,
         );
-        ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -886,6 +885,7 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
         n.set_name(Some(SECTION));
         n.class_name = Some("Targetable_Objects");
     }
+    ui.draw_first = Some(id);
     let range = create_text_control(
         ui,
         id,
@@ -971,6 +971,7 @@ mod tests {
         assert_eq!(item.name(), b"Targetable_Objects");
         assert_eq!(item.type_name(), "class HudTargetableObjects");
         let id = item.window().unwrap();
+        assert_eq!(ui.draw_first, Some(id), "the marks lie under every panel");
         let node = ui.node(id).unwrap();
         assert_eq!(node.name(), b"Targetable_Objects");
         assert_eq!(node.class_name, Some("Targetable_Objects"));
