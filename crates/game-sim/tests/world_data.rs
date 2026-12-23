@@ -2379,45 +2379,207 @@ fn a_group_gone_in_place_is_reported_with_its_parts_where_they_stood() {
     assert!(again.is_empty() && none.is_empty());
 }
 
-/// Outside single player a group destroyed with the separated fate leaves
-/// its owner in place (D1083, until the server's split comes with P6): the
-/// server's list destroys it at once, its parts go, and no piece is made.
+/// On a server a ship's collision group destroyed with the separated fate
+/// comes off in the damage list itself (`CArchGroup::Destroy` from
+/// `CEqObj::destroy_sub_objs`, D1083): a piece of its own with the group's
+/// parts, both pushed apart, the ship too. Nobody takes the piece over, so
+/// it goes with the ship (`~CArchGroup`).
 #[test]
-fn outside_single_player_a_separated_group_goes_in_place() {
+fn a_servers_ship_is_pushed_by_the_wing_it_loses() {
     use game_sim::equip::Fate;
-    use game_sim::object::damage::{DamageEntry, DamageList};
-    use game_sim::object::world::SolarSpawn;
+    use game_sim::object::ObjectKind;
+    use game_sim::object::damage::{DamageEntry, DamageList, GroupState};
     let Some(mut world) = support::world::world(WorldConfig::default()) else {
-        println!("outdir/ is missing: no freeport");
+        println!("outdir/ is missing: no ship");
         return;
     };
-    let system = create_id(b"RELAYSEVEN_system");
+    let system = create_id(b"he01");
     world.load_system(system);
-    let station = world
-        .spawn_solar(
-            system,
-            &SolarSpawn {
-                archetype: create_id(b"freeport7"),
-                nickname: create_id(b"test_fp7"),
-                position: Vector::new(3600.0, 1000.0, -21000.0),
-                orientation: Matrix::IDENTITY,
-                ..SolarSpawn::default()
-            },
-        )
-        .expect("the freeport spawns");
-    let parts_before = world.get(station).unwrap().physical.part_map.len();
-    let objects_before = world.objects_in(system).len();
-    let list = DamageList {
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+    let wing = groups
+        .iter()
+        .find(|g| g.separable && g.root_instance.is_some() && g.parent_impulse > 0.0)
+        .expect("a wing")
+        .clone();
+    let parts_before = world.get(ship).unwrap().physical.part_map.len();
+    let before = world.objects_in(system);
+    let list = |fate| DamageList {
         entries: vec![DamageEntry {
-            sub_obj_id: 5,
+            sub_obj_id: wing.id,
             hit_pts: 0.0,
-            fate: Fate::Separated,
+            fate,
         }],
         ..DamageList::default()
     };
-    world.apply_damage_list(station, &list);
-    assert!(world.get(station).unwrap().physical.part_map.len() < parts_before);
-    assert_eq!(world.objects_in(system).len(), objects_before, "no piece");
+    world.apply_damage_list(ship, &list(Fate::Separated));
+
+    let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+    let group = groups.iter().find(|g| g.id == wing.id).unwrap();
+    assert_eq!(group.state, GroupState::Destroyed);
+    // Beside the piece there are the damage caps of both sides.
+    let piece = group.destroyed_obj.expect("the piece");
+    assert!(!before.contains(&piece));
+    let p = world.get(piece).unwrap();
+    assert_eq!((p.kind, p.simple.id), (ObjectKind::Object, 0));
+    assert!(p.physical.body.is_some(), "the piece's body");
+    let moved = p.physical.part_map.len();
+    let o = world.get(ship).unwrap();
+    assert!(moved > 0);
+    assert_eq!(o.physical.part_map.len(), parts_before - moved);
+
+    // The pushes, opposite each other, from the next step on.
+    world.step(system, 1.0 / 30.0);
+    let (own, off) = (world.velocity(ship), world.velocity(piece));
+    println!("the ship {own:?}, the piece {off:?}");
+    assert!(speed(own) > 0.5 && speed(off) > 0.5, "{own:?} {off:?}");
+    let along = f64::from(own.x) * f64::from(off.x)
+        + f64::from(own.y) * f64::from(off.y)
+        + f64::from(own.z) * f64::from(off.z);
+    let apart = -along / (speed(own) * speed(off));
+    assert!(apart > 0.9, "opposite ways: {own:?} {off:?}");
+
+    // A second list for the same group makes no other piece.
+    let count = world.objects_in(system).len();
+    world.apply_damage_list(ship, &list(Fate::Separated));
+    assert_eq!(world.objects_in(system).len(), count);
+
+    // Well apart, a shot that meets the piece flies on: the server has no
+    // object for the piece and drops the contact.
+    for _ in 0..900 {
+        world.step(system, 1.0 / 30.0);
+    }
+    let at = world.get(piece).unwrap().engine.position;
+    let bullet = world
+        .create_bullet(
+            system,
+            &game_sim::object::world::ProjectileSpawn {
+                archetype: create_id(b"veilborn_torpedo01_rtc_ammo"),
+                owner: 77,
+                position: Vector::new(at.x, at.y + 50.0, at.z),
+                orientation: Matrix::IDENTITY,
+                velocity: Vector::new(0.0, -300.0, 0.0),
+                target: None,
+                angular_velocity: Vector::ZERO,
+            },
+        )
+        .expect("the bullet");
+    let _ = world.take_events();
+    let mut met = false;
+    for _ in 0..15 {
+        world.step(system, 1.0 / 30.0);
+        let met_now = world.physics(system).unwrap().collisions().to_vec();
+        met |= met_now
+            .iter()
+            .any(|c| [c.object_a, c.object_b].contains(&piece.to_key()));
+        let told = world.take_events();
+        let hit = |e: &WorldEvent| matches!(e, WorldEvent::MunitionHit { .. });
+        assert!(!told.iter().any(hit), "no hit is dealt");
+    }
+    assert!(met, "the shot meets the piece");
+    assert!(world.get(bullet).is_some_and(|b| !b.dead), "it flies on");
+
+    world.destroy(ship, 0);
+    assert!(world.get(piece).is_some(), "until the ship is freed");
+    world.reap();
+    assert!(world.get(ship).is_none() && world.get(piece).is_none());
+    let left = world.objects_in(system);
+    assert!(left.iter().all(|h| before.contains(h) || *h == bullet));
+}
+
+/// The client takes over a piece it splits off (`RetreiveDestroyedObj`), in
+/// single player and on a remote server's client: the wing flies on when
+/// its ship explodes and is freed, as no group holds it any more. The
+/// explosion itself splits no group off.
+#[test]
+fn a_clients_wing_outlives_its_ship() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    for single_player in [true, false] {
+        let Some(mut world) = support::world::world(WorldConfig {
+            single_player,
+            server_physics: false,
+            ..WorldConfig::default()
+        }) else {
+            println!("outdir/ is missing: no ship");
+            return;
+        };
+        let system = create_id(b"he01");
+        world.load_system(system);
+        let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+        let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+        let wing = groups
+            .iter()
+            .find(|g| g.separable && g.root_instance.is_some())
+            .expect("a wing")
+            .id;
+        let list = DamageList {
+            entries: vec![DamageEntry {
+                sub_obj_id: wing,
+                hit_pts: 0.0,
+                fate: Fate::Separated,
+            }],
+            ..DamageList::default()
+        };
+        let (separations, _) = world.client_destroy_groups(ship, &list);
+        let [separation] = separations.as_slice() else {
+            panic!("one wing: {separations:?}");
+        };
+        let piece = separation.piece;
+        let held = |world: &game_sim::object::World| {
+            let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+            groups.iter().filter_map(|g| g.destroyed_obj).count()
+        };
+        assert_eq!(held(&world), 0, "the client has the wing");
+
+        let _ = world.client_explode_equipped(ship);
+        assert_eq!(held(&world), 0, "the explosion splits no group off");
+        world.destroy(ship, 0);
+        world.reap();
+        assert!(world.get(ship).is_none(), "the ship is freed");
+        let o = world.get(piece).expect("the wing flies on");
+        assert!(o.physical.body.is_some(), "with its body");
+        assert!(world.objects_in(system).contains(&piece));
+    }
+}
+
+/// A system builds its zone tree at the first question and keeps it
+/// (`SYSTEM::BuildZoneTree`): the ships ask it in every step, and a player
+/// that enters a base some hundred times. The kept tree answers as one
+/// built anew.
+#[test]
+fn a_system_keeps_its_zone_tree() {
+    use game_sim::data::zone::query::Sphere;
+    let Some(world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    let universe = &world.data().universe;
+    let system = create_id(b"he01");
+    let tree = universe.zone_tree(system).expect("Cinderwell");
+    assert!(tree.zones.len() > 100, "{} zones", tree.zones.len());
+    assert!(std::ptr::eq(tree, universe.zone_tree(system).unwrap()));
+    assert!(universe.zone_tree(1).is_none(), "no such system");
+
+    let mut anew = universe.clone();
+    anew.systems.get_mut(&system).unwrap().zone_tree = Default::default();
+    let mut found = 0;
+    for i in 0..200_u16 {
+        let along = f32::from(i) * 700.0 - 70_000.0;
+        let sphere = Sphere {
+            center: Vector::new(along, 0.0, -along * 0.5),
+            radius: 3000.0,
+        };
+        let ask = |u: &game_sim::data::universe::Universe| -> Vec<u32> {
+            let zones = u.zones_found(system, |tree, hits| {
+                tree.query_sphere(&sphere, hits);
+            });
+            zones.iter().map(|z| z.nickname).collect()
+        };
+        assert_eq!(ask(universe), ask(&anew));
+        found += ask(universe).len();
+    }
+    assert!(found > 0);
 }
 
 /// `CEqObj::create_behavior_interface(Owner, GraphId)` (the local player's
