@@ -150,3 +150,19 @@ jump-tunnel        port-jg1   jg1   jump-tunnel         D1425
 jump-tunnel-later  port-jg1   jg1   jump-tunnel-later   D1425
 jump-tunnel-in     port-jg1   jg1   jump-tunnel-in      D1425
 jump-arrival       port-jg1   jg1   jump-arrival        D1425
+# The story's save points at the owner's options, reported until their first run is read: another
+# ship's landing at a ring in Mission 3, seen in the rear view (PT127), the jumps of Missions 5 and
+# 13 with the ship's own fire before them, from a place 2 km before the gate or hole that is not the
+# mission's, and the battle of the fleets in Mission 7. Nothing damages the player in them
+# (DIFFICULTY_SCALE 0.00). Which ships land and fight, and when, hangs on the shared rand (D1421),
+# which both clients seed before the player enters space.
+landing-start      port-sp3   sp3   landing-start       D1421
+landing-middle     port-sp3   sp3   landing-middle      D1421
+landing-end        port-sp3   sp3   landing-end         D1421
+sp5-tunnel         port-sp5   sp5   tunnel              D1425
+sp5-arrival        port-sp5   sp5   arrival             D1425
+battle-1           port-sp7   sp7   battle-1            D1421
+battle-2           port-sp7   sp7   battle-2            D1421
+battle-3           port-sp7   sp7   battle-3            D1421
+sp13-tunnel        port-sp13  sp13  tunnel              D1425
+sp13-arrival       port-sp13  sp13  arrival             D1425

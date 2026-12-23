@@ -43,6 +43,7 @@ fn world() -> (GameData, Files) {
             connections: Vec::new(),
             zones: Vec::new(),
             space_music: 0,
+            zone_tree: Default::default(),
         },
     );
     data.universe.bases.insert(

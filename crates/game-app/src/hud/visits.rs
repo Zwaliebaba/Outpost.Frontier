@@ -142,19 +142,15 @@ impl VisitScan {
         if let Some(system) = world.get(ship).map(|o| o.physical.system) {
             let marks: Vec<(u32, u8)> = {
                 let universe = &world.data().universe;
-                let tree = universe.zone_tree(system);
-                let mut found = game_sim::data::spatial::QueryResult::default();
-                tree.0.query_sphere(
-                    &game_sim::data::zone::query::Sphere {
-                        center: me,
-                        radius: ZONE_QUERY_RADIUS,
-                    },
-                    &mut found,
-                );
-                found
-                    .items
-                    .iter()
-                    .filter_map(|&h| tree.1.get(usize::try_from(h).ok()?.checked_sub(1)?))
+                let near = game_sim::data::zone::query::Sphere {
+                    center: me,
+                    radius: ZONE_QUERY_RADIUS,
+                };
+                universe
+                    .zones_found(system, |tree, found| {
+                        tree.query_sphere(&near, found);
+                    })
+                    .into_iter()
                     .filter(|zone| zone.visit & 0x81 == 0 && zone.in_zone(me, ZONE_QUERY_RADIUS))
                     .map(|zone| (zone.nickname, zone.visit | 0x29))
                     .collect()
@@ -281,6 +277,7 @@ mod tests {
             connections: Vec::new(),
             zones: Vec::new(),
             space_music: 0,
+            zone_tree: Default::default(),
         };
         // (nickname, x, visit)
         for (nickname, x, visit) in [
