@@ -685,7 +685,8 @@ impl World {
 
     /// `Timing::UpdateGlobalTime`: once per frame, whatever number of
     /// systems the frame steps (the executables' frame loops: the client's
-    /// frame in single player, the dedicated server's thread otherwise).
+    /// frame for its session's world, the dedicated server's thread for the
+    /// server's).
     pub fn update_global_time(&mut self, dt: f64) {
         self.time += dt;
     }

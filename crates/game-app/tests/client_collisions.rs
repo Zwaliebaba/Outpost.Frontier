@@ -24,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use game_app::hit_effects::MunitionHit;
-use game_app::objects::ClientObjects;
-use game_app::space_frame::{LocalPlayer, simulate};
+use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
+use game_app::space_frame::{FrameHits, LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
+use game_sim::equip::{Equip, EquipKind, Fate};
+use game_sim::object::damage::DamageEntry;
 use game_sim::object::world::{Assets, ProjectileSpawn, ShipSpawn, WorldConfig};
 use game_sim::object::{KindData, ObjHandle, World};
 use game_sim::protocol::{ClientMessage, ToServer};
@@ -48,12 +50,17 @@ fn outdir() -> PathBuf {
 /// A single-player world on the data with Cinderwell loaded, as the client
 /// steps it (no server physics); `None` without the data.
 fn world() -> Option<(World, u32)> {
+    world_of(true)
+}
+
+/// [`world`], or that of a remote server's client.
+fn world_of(single_player: bool) -> Option<(World, u32)> {
     let root = outdir();
     let config = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini")?;
     let mut data = GameData::new();
     data.load(&Host::new(root.join("data")), &config, None);
     let wc = WorldConfig {
-        single_player: true,
+        single_player,
         server_physics: false,
         ..WorldConfig::default()
     };
@@ -82,7 +89,7 @@ fn run(world: &mut World, system: u32, frames: u32) -> Vec<ClientMessage> {
 fn run_hits(world: &mut World, system: u32, frames: u32) -> (Vec<ClientMessage>, Vec<MunitionHit>) {
     let objects = ClientObjects::default();
     let mut all = Vec::new();
-    let mut hits = game_app::space_frame::FrameHits::default();
+    let mut hits = FrameHits::default();
     for _ in 0..frames {
         all.extend(
             simulate(world, &objects, system, PLAYER, 1.0 / 30.0, &mut hits)
@@ -222,7 +229,7 @@ fn a_collision_tells_both_ships_where_it_struck() {
     world.add_to_velocity(a, Vector::new(0.0, 0.0, -50.0));
     world.add_to_velocity(b, Vector::new(0.0, 0.0, 50.0));
     let objects = ClientObjects::default();
-    let mut hits = game_app::space_frame::FrameHits::default();
+    let mut hits = FrameHits::default();
     for _ in 0..30 {
         let reports = simulate(&mut world, &objects, system, PLAYER, 1.0 / 30.0, &mut hits);
         if !reports.is_empty() {
@@ -339,6 +346,86 @@ fn a_collision_tells_both_ships_where_it_struck() {
     );
 }
 
+/// PT131: which part of a ship a shot strikes hangs on its shield, as the
+/// shooter's client has it, and that is what the server books
+/// (`SPMunitionCollision`). A shield that went down lets the shots through
+/// to the hull until its rebuild time is over, which is counted on the
+/// world's clock: with a clock that stands still the hull would take them
+/// for good.
+#[test]
+fn a_shield_that_is_back_takes_the_shots_again() {
+    let Some((mut world, system)) = world_of(false) else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let shooter = ship(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let target = ship(&mut world, system, Vector::new(0.0, 0.0, -200.0));
+    let shooter = world.get(shooter).expect("shooter").simple.id;
+    let shield = {
+        let equipped = world.get(target).unwrap().equipped.as_deref().unwrap();
+        let is_shield = |e: &&Equip| matches!(e.kind, EquipKind::Shield(_));
+        let found = equipped.equipment.iter().find(is_shield);
+        found.expect("the target's shield").id
+    };
+    let mut objects = ClientObjects::default();
+    let ship = ClientObject {
+        id: world.get(target).unwrap().simple.id,
+        kind: ClientObjectKind::Ship,
+        archetype: world.get(target).unwrap().archetype,
+        handle: Some(target),
+        remote_physics: false,
+    };
+    objects.register(ship, &world);
+    let player = LocalPlayer {
+        ship: shooter,
+        ..PLAYER
+    };
+    let frame = |world: &mut World| {
+        let mut hits = FrameHits::default();
+        let sent = simulate(world, &objects, system, player, 1.0 / 30.0, &mut hits);
+        sent.into_iter().find_map(|m| match m {
+            ToServer::Client(ClientMessage::MunCollision(hit)) => Some(hit.field_0c),
+            _ => None,
+        })
+    };
+    // What the shooter's client tells the server its shot struck.
+    let struck = |world: &mut World| {
+        let bullet = ProjectileSpawn {
+            archetype: create_id(b"li_gun01_mark01_ammo"),
+            owner: shooter,
+            position: Vector::new(0.0, 0.0, -30.0),
+            orientation: Matrix::IDENTITY,
+            velocity: Vector::new(0.0, 0.0, -600.0),
+            target: None,
+            angular_velocity: Vector::ZERO,
+        };
+        world.create_bullet(system, &bullet).expect("the bullet");
+        let mut frames = 0..30;
+        frames.find_map(|_| frame(world)).expect("the shot strikes")
+    };
+    // 15 s of frames; the ship's shield takes 12 s.
+    let wait = |world: &mut World, clock: bool| {
+        for _ in 0..450 {
+            if clock {
+                world.update_global_time(1.0 / 30.0);
+            }
+            assert_eq!(frame(world), None);
+        }
+    };
+    assert_eq!(struck(&mut world), shield);
+    let down = DamageEntry {
+        sub_obj_id: shield,
+        hit_pts: 0.0,
+        fate: Fate::None,
+    };
+    world.client_apply_damage_entries(target, &[down], false);
+    assert_ne!(struck(&mut world), shield, "the shield is down");
+    wait(&mut world, false);
+    assert_ne!(struck(&mut world), shield, "no time has passed");
+    wait(&mut world, true);
+    assert_eq!(struck(&mut world), shield, "the shield is back");
+}
+
 /// D1423: the player's ship shows its own surface hit only with
 /// `SURFACE_HIT_EFFECTS` on and its splash only with `SPLASH_HIT_EFFECTS`
 /// on (off by default); another ship shows both, and the picks draw the
@@ -349,7 +436,6 @@ fn the_players_own_hits_follow_the_hit_effect_options() {
     use game_app::effect_arch::EffectArchDb;
     use game_app::effect_spawn::SpawnOptions;
     use game_app::hit_effects::{HitCx, HitEffects};
-    use game_app::objects::{ClientObject, ClientObjectKind, ClientObjects};
     use game_app::space_effects::SpaceEffects;
     let Some((mut world, system)) = world() else {
         println!("notice: outdir/ has no data; nothing was run");
