@@ -673,6 +673,47 @@ times, ids and positions in flight. Until then Gate G6.2 is planned without a
 C++ comparison: its scripts assert the outcomes
 ([migration-plan.md](migration-plan.md)).
 
+### Two real clients of the port (Gate G6.2)
+
+`apps/outpost-frontier/tests/g6_real_clients.rs`, run by the workflow "Real
+clients" (`.github/workflows/g62.yml`) on `windows-2025-vs2026`: two
+`OutpostFrontier.exe +oracle` and one `OutpostServer.exe` on one machine,
+without the server's traffic and pirates. Two players make characters,
+launch, fly, fight, write to each other, one docks and launches again, and
+both leave through the pause menu. The scripts wait for each other (`meet`)
+and record both players' ships (`players`). No C++ session stands beside it;
+the test asserts outcomes.
+
+**The two clients' clocks.** A client in the oracle mode steps 1/30 s a frame
+however long the frame took. Two clients on the runner's software renderer
+draw about 28 frames a second in space, and 12 to 17 where a ship docks or
+launches at the ring in view, so their game time falls behind the wall clock
+and apart. Positions are therefore compared on the owner's game time: the
+place the owner's ship had as many frames after its newest update as the
+watcher has moved it on since.
+
+**Where the original shows a ship in the wrong place too.** A client moves
+another player's ship by dead reckoning from its owner's updates
+(`CRemotePhysicsSimulation`), and takes the place the server made it at for
+the first sample, stamped time 0 (`PhySys::RCBegin`). Two cases follow:
+
+- *At a launch* the server makes the ship at the ring's launch point
+  (`Server_GetLaunchPosition`), but the launch path the owner's ship starts
+  on begins 233 m behind it (`LaunchAction`), and the owner's first update
+  comes with time 0.033 s. That reads as 7000 m/s: another player's ship
+  jumps up to about a kilometre away for a few frames (940 m measured in run
+  51280580159).
+- *A player who arrives while the other is flying* has the same first
+  sample at time 0, and then updates on the owner's clock, seconds later.
+  The curve through them bends wrongly, and the ship runs ahead of its place
+  (374 m over 8 s in run 51277396958) until the third update.
+
+The port does the same, on purpose, and no divergence is recorded. The
+evidence: the C++ of both sides was read, and its `CDeadReckonedVector`,
+compiled with g++ and fed the samples of run 51280580159, makes the same
+jump. No C++ client was watched doing it. The test's bounds on positions
+start 5 s after a launch and after the third update.
+
 ### Owner check (decision O53 (5))
 
 On 2026-11-26 the owner's machine repeated run 6's seven runs (w, a, b, c, d
