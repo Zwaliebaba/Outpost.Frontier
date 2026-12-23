@@ -14,6 +14,7 @@
 //!   run's from its first billboard draw to its first light draw
 //!   (`CliEquipLightInit`), and nothing else between them. A run without
 //!   any fails.
+//! - `the_first_cubes_take_the_clients_empty_cube_frequency` (PT122).
 //!
 //! The run's details are the oracle job's: its `PerfOptions.ini` applies
 //! the `Asteroids` and `Nebula` options at 0, so each field keeps a quarter
@@ -814,6 +815,69 @@ fn or03s_ring_dust_draws_as_the_oracle_draws() {
     );
     println!("or03: runs in the C++ run {cpp:?}");
     assert_eq!(port, cpp, "the draws at system entry");
+}
+
+/// PT122: in single player the fields the server walks are the client's
+/// (`SrvAsteroid_MapSystem`), so the cubes made about the ships in the first
+/// step already leave some empty at the client's float frequency. In `fc06`
+/// a ship near the place of run neb4's ship 12 looks along the cube at
+/// (-12200, -200, 11800), which is empty at the Reppu field's 0.3: its rock,
+/// which the server's truncated 0 would place, is not there.
+#[test]
+fn the_first_cubes_take_the_clients_empty_cube_frequency() {
+    use game_sim::object::world::ShipSpawn;
+    use neuron_core::math::{Matrix, Vector};
+
+    const EMPTY_CUBES_ROCK: u32 = 0x9060_214d;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let data = Arc::new(data);
+    let system = create_id(b"fc06");
+    // Whether that rock is there, and how many rocks are.
+    let rocks = |client: bool| {
+        let wc = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world =
+            World::new(Arc::clone(&data), wc).with_assets(Assets::new(root.join("data")));
+        if client {
+            let mut objects = ClientObjects::default();
+            let mut fields = EntryFields::default();
+            let _ =
+                game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
+        }
+        // The server's load after it keeps the client's fields.
+        world.load_asteroid_fields(system);
+        let spawn = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(-12380.0, -86.0, 12328.0),
+            Matrix::IDENTITY,
+        );
+        world.spawn_ship(system, &spawn).expect("the ship");
+        world.step(system, 1.0 / 30.0);
+        let field_rocks: usize = world
+            .asteroid_fields(system)
+            .iter()
+            .flat_map(|f| f.cubes.values())
+            .map(|c| c.rocks.len())
+            .sum();
+        (
+            world.find_field_rock(EMPTY_CUBES_ROCK).is_some(),
+            field_rocks,
+        )
+    };
+    let (server, client) = (rocks(false), rocks(true));
+    println!("the server's own load: {server:?}, the client's fields: {client:?}");
+    assert!(server.0, "the cube holds rocks at frequency 0");
+    assert!(!client.0, "the cube is empty at the client's");
+    assert!(client.1 > 0 && client.1 < server.1);
 }
 
 /// PT125: after a jump the new system's asteroid bands are baked in the
