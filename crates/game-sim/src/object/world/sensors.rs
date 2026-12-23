@@ -340,7 +340,7 @@ impl World {
         let EquipKind::Scanner(s) = &equip.kind else {
             return None;
         };
-        Some(r((1.0 - e(o.simple.scanner_interference)) * e(s.range)))
+        Some(r((1.0 - e(o.simple.scanner_interference())) * e(s.range)))
     }
 
     /// `ScanList::add_in_range` with `CEScanner::add_obj` as the filter
@@ -360,7 +360,7 @@ impl World {
         };
         let pos = o.engine.position;
         let owner_id = o.simple.id;
-        let owner_interference = o.simple.scanner_interference;
+        let owner_interference = o.simple.scanner_interference();
         let Some(arch_range) = o
             .equipped
             .as_deref()
@@ -382,7 +382,7 @@ impl World {
             if co.simple.id == owner_id || !co.is_targetable() || co.dead {
                 return false;
             }
-            let target_interference = co.simple.scanner_interference;
+            let target_interference = co.simple.scanner_interference();
             if !(e(owner_interference) < e(target_interference)) {
                 return true;
             }

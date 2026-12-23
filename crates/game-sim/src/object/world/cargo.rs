@@ -390,9 +390,9 @@ impl World {
         else {
             return none;
         };
-        let target_interference = t.simple.scanner_interference;
-        let mut interference = e(o.simple.scanner_interference);
-        if target_interference > o.simple.scanner_interference {
+        let target_interference = t.simple.scanner_interference();
+        let mut interference = e(o.simple.scanner_interference());
+        if e(target_interference) > interference {
             interference = e(target_interference);
         }
         let range = (1.0 - interference) * e(range);

@@ -646,7 +646,7 @@ fn a_ship_in_a_damaging_zone_takes_its_share_every_frame_after_the_first_second(
             Some(create_id(b"Zone_ve04_LD14_radioactive")),
             "step {step}"
         );
-        let immersion = o.simple.scanner_interference;
+        let immersion = o.simple.zone_immersion;
         assert!(immersion > 0.0);
         acc = (80.0 * f64::from(immersion) * f64::from(dt) + f64::from(acc)) as f32;
         time = (f64::from(dt) + f64::from(time)) as f32;
