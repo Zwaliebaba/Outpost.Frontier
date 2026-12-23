@@ -156,10 +156,10 @@ impl World {
     }
 
     /// The playbacks an object keeps of its own go with it, moving or not:
-    /// `CEqObj::flush_animations`' `DestroyScript` of each docking point's
-    /// and the destructor of a gate's `FAnimScriptRef`. (One that is in the
-    /// ambient map has gone with [`Self::end_ambient`]; its id is unknown
-    /// by now and nothing happens.)
+    /// `CEqObj::flush_animations`' `DestroyScript` of each docking point's,
+    /// `CShip::flush_animations`' of the bay's and the destructor of a
+    /// gate's `FAnimScriptRef`. (One that is in the ambient map has gone with
+    /// [`Self::end_ambient`]; its id is unknown by now and nothing happens.)
     pub(crate) fn end_playbacks(&mut self, obj: &mut Object) {
         let points = obj
             .equipped
@@ -169,8 +169,10 @@ impl World {
             .flatten()
             .filter_map(|p| p.mixer.take());
         let mut ids: Vec<u32> = points.collect();
-        if let KindData::Solar(s) = &mut obj.data {
-            ids.extend(s.gate_mixer.take());
+        match &mut obj.data {
+            KindData::Solar(s) => ids.extend(s.gate_mixer.take()),
+            KindData::Ship(s) => ids.extend(s.bay_mixer.take()),
+            _ => {}
         }
         for id in ids {
             self.animation.destroy_script(&self.scene, id);

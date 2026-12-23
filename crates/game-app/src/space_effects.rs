@@ -11,6 +11,8 @@
 //! near and far planes, the jump tunnel's two typed calls) is P5.4's and
 //! not ported (D1405).
 
+use std::collections::HashMap;
+
 use neuron_client::engine::{
     FanFog, FanRun, QueuedFans, SceneDrain, SceneDraw, SceneEffects, SceneFan,
 };
@@ -770,10 +772,50 @@ impl SpaceEffects {
         }
     }
 
+    /// The lights after the seeds of the objects: one whose owner or
+    /// wrapper is gone, or that was switched off, is dropped, and one is
+    /// made for each new seed, at the end and in the seeds' order. A
+    /// system's solars have thousands of them, so a new seed is looked for
+    /// among its owner's lights only (PT146).
+    fn follow_light_seeds(&mut self, objects: &ClientObjects) {
+        use crate::equip_light::EquipLight;
+        let seeds = &objects.light_seeds;
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.equip_lights)
+            .into_iter()
+            .partition(|l| seeds.get(&l.owner).is_some_and(|s| s.contains(&l.seed)));
+        self.equip_lights = kept;
+        for mut light in gone {
+            light.drop_game_light(&mut self.game_lights);
+        }
+        // No two lights have one seed: as many lights as seeds are all.
+        if self.equip_lights.len() == seeds.values().map(Vec::len).sum::<usize>() {
+            return;
+        }
+        let Some(db) = self.light_db.clone() else {
+            return;
+        };
+        let mut lit: HashMap<_, Vec<_>> = HashMap::new();
+        for light in &self.equip_lights {
+            lit.entry(light.owner).or_default().push(light.seed);
+        }
+        for (&key, seeds) in seeds {
+            let lit = lit.entry(key).or_default();
+            for seed in seeds {
+                if lit.contains(seed) {
+                    continue;
+                }
+                lit.push(*seed);
+                let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
+                let mut light = EquipLight::new(key, *seed, arch);
+                light.make_game_light(self.player == Some(key), &mut self.game_lights);
+                self.equip_lights.push(light);
+            }
+        }
+    }
+
     /// The running lights' part of the frame. The lights follow the
-    /// objects' light wrappers (one made for each new seed, one whose
-    /// owner or wrapper is gone dropped). Each light of an owner the frame
-    /// swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
+    /// objects' light wrappers ([`SpaceEffects::follow_light_seeds`]). Each
+    /// light of an owner the frame swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
     /// with the `FLASHLIGHTS` option at 1, draws its flare with the
     /// "shine" texture (`BuildGeometry`, `CliEquipLightDrawFlare`) at its
     /// world frame (its instance's transform times the hardpoint's), faded
@@ -785,35 +827,7 @@ impl SpaceEffects {
         view: &dyn ObjectView,
         fog: Option<neuron_client::engine::light::ModelFog>,
     ) {
-        use crate::equip_light::EquipLight;
-        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.equip_lights)
-            .into_iter()
-            .partition(|l| {
-                objects
-                    .light_seeds
-                    .get(&l.owner)
-                    .is_some_and(|seeds| seeds.iter().any(|s| s.equip == l.equip))
-            });
-        self.equip_lights = kept;
-        for mut light in gone {
-            light.drop_game_light(&mut self.game_lights);
-        }
-        if let Some(db) = self.light_db.clone() {
-            for (&key, seeds) in &objects.light_seeds {
-                for seed in seeds {
-                    if !self
-                        .equip_lights
-                        .iter()
-                        .any(|l| l.owner == key && l.equip == seed.equip)
-                    {
-                        let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
-                        let mut light = EquipLight::new(key, *seed, arch);
-                        light.make_game_light(self.player == Some(key), &mut self.game_lights);
-                        self.equip_lights.push(light);
-                    }
-                }
-            }
-        }
+        self.follow_light_seeds(objects);
         if self.swept.is_empty() {
             return;
         }
@@ -834,12 +848,13 @@ impl SpaceEffects {
                 continue;
             };
             let parent = light
+                .seed
                 .instance
                 .and_then(|i| {
                     view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
                 })
                 .unwrap_or(Transform::IDENTITY);
-            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            let world = neuron_core::math::mul_transform(&parent, &light.seed.local);
             let camera = scene.camera();
             let mut batch = light.flare(&world, camera, shine, self.flare_notes.as_mut());
             if let (Some(batch), Some(fog)) = (batch.as_mut(), fog.as_ref()) {
@@ -863,12 +878,13 @@ impl SpaceEffects {
                 continue;
             };
             let parent = light
+                .seed
                 .instance
                 .and_then(|i| {
                     view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
                 })
                 .unwrap_or(Transform::IDENTITY);
-            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            let world = neuron_core::math::mul_transform(&parent, &light.seed.local);
             self.game_lights.set_world(id, &world);
         }
     }
@@ -1683,6 +1699,82 @@ impl crate::environment::dust::DustEffects for DustFx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lights as they were followed before PT146, one search through
+    /// all of them for each seed: the same lights in the same order, over
+    /// seeds that come, go and are switched off and on.
+    #[test]
+    fn the_lights_follow_their_seeds_in_the_same_order() {
+        use crate::equip_light::{EquipLight, LightSeed};
+        use crate::objects::GameobjKey;
+        use neuron_core::rng::CrtRand;
+        let mut rand = CrtRand::default();
+        let mut pick = |n: usize| usize::try_from(rand.rand()).unwrap_or(0) % n;
+        let mut effects = SpaceEffects {
+            light_db: Some(std::rc::Rc::default()),
+            ..SpaceEffects::default()
+        };
+        let mut objects = ClientObjects::default();
+        let mut slow: Vec<EquipLight> = Vec::new();
+        let mut keys: Vec<GameobjKey> = Vec::new();
+        let ship = |id| crate::objects::ClientObject {
+            id,
+            kind: crate::objects::ClientObjectKind::Ship,
+            archetype: 0,
+            handle: None,
+            remote_physics: false,
+        };
+        for round in 0..200 {
+            if round % 3 == 0 {
+                keys.push(objects.register(ship(round), &()));
+            }
+            let key = keys[pick(keys.len())];
+            let seeds = objects.light_seeds.entry(key).or_default();
+            match pick(5) {
+                0 if !seeds.is_empty() => {
+                    seeds.remove(pick(seeds.len()));
+                }
+                1 => {
+                    objects.light_seeds.remove(&key);
+                }
+                2 if !seeds.is_empty() => {
+                    // Off and on again: at the end, with new draws.
+                    let mut again = seeds.remove(0);
+                    again.period_rand += 1;
+                    seeds.push(again);
+                }
+                _ => {
+                    for equip in 0..4 {
+                        seeds.push(LightSeed {
+                            equip,
+                            arch: 0,
+                            instance: None,
+                            local: Transform::IDENTITY,
+                            // Now and then one seed twice.
+                            period_rand: i32::try_from(pick(3)).unwrap_or(0),
+                            phase_rand: 0,
+                        });
+                    }
+                }
+            }
+            slow.retain(|l| {
+                let seeds = objects.light_seeds.get(&l.owner);
+                seeds.is_some_and(|s| s.contains(&l.seed))
+            });
+            for (&key, seeds) in &objects.light_seeds {
+                for seed in seeds {
+                    if !slow.iter().any(|l| l.owner == key && l.seed == *seed) {
+                        slow.push(EquipLight::new(key, *seed, Default::default()));
+                    }
+                }
+            }
+            effects.follow_light_seeds(&objects);
+            let lights =
+                |l: &[EquipLight]| -> Vec<_> { l.iter().map(|l| (l.owner, l.seed)).collect() };
+            assert_eq!(lights(&effects.equip_lights), lights(&slow), "{round}");
+        }
+        assert!(slow.len() > 100, "{}", slow.len());
+    }
 
     /// `GameobjSweepEffectList` on a swept object's list: its live particle
     /// effect gets the head flag and is linked; a dead one and an unswept

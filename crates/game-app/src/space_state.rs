@@ -413,6 +413,7 @@ where
         });
         let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
+        w.keep_client_lights(ship);
         crate::star_system::leave_own_system(w, left);
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
@@ -3624,6 +3625,8 @@ where
         // ship's own lane slots first.
         let slots = world.take_client_lane_slots();
         let receiver = &mut link.receiver;
+        // The lights the frame switched on or off, whoever did.
+        receiver.objects.follow_lights(world);
         let view = crate::tradelane::LaneView {
             world: &*world,
             objects: &receiver.objects,

@@ -47,16 +47,17 @@ combat        port-bp1   bp1   fight-hits  judged
 first-person  port-fp1   fp1   first-person  judged
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
-# decloaking (their fade is the cloak's draw, D1437 removed).
+# decloaking (their fade is the cloak's draw, D1437 removed). It and approach-o3 are judged since
+# trial 51272457070 (0.002 and 0.008 %).
 approach-1    port-bp1   bp1   approach-319   judged
 approach-2    port-bp1   bp1   approach-835   judged
-approach-3    port-bp1   bp1   approach-1035  D1435
+approach-3    port-bp1   bp1   approach-1035  judged
 approach-4    port-bp1   bp1   approach-1235  judged
 # The same approach at the owner's options (bp1o: every detail option at a new install's
 # default, the owner's view of D1435).
 approach-o1   port-bp1o  bp1o  approach-319   judged
 approach-o2   port-bp1o  bp1o  approach-835   judged
-approach-o3   port-bp1o  bp1o  approach-1035  D1435
+approach-o3   port-bp1o  bp1o  approach-1035  judged
 approach-o4   port-bp1o  bp1o  approach-1235  judged
 # The station explosion in the opening (the owner's play-test of 2026-12-04, D1438): the
 # bolts' approach, the blast and the debris, a shot every 30 frames (every 10 around the
@@ -127,7 +128,8 @@ fog-field     port-neb4  neb4  space              D1421
 fog-field-later port-neb4 neb4 space-later        D1421
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
-# the offer dialog, whose text differs (D1731).
+# the offer dialog, whose text differs (D1731): the tenth is judged since run 51363289602 (0.381 %, the
+# same in every run since 51141326089).
 bar-talk-1    port-bk1   bk1   know-1-offer         judged
 bar-talk-2    port-bk1   bk1   know-2-offer         judged
 bar-talk-3    port-bk1   bk1   know-3-offer         judged
@@ -137,7 +139,7 @@ bar-talk-6    port-bk1   bk1   know-6-offer         judged
 bar-talk-7    port-bk1   bk1   know-7-offer         judged
 bar-talk-8    port-bk1   bk1   know-8-offer         judged
 bar-talk-9    port-bk1   bk1   know-9-offer         D1731
-bar-talk-10   port-bk1   bk1   know-10-offer        D1731
+bar-talk-10   port-bk1   bk1   know-10-offer        judged
 # The opening's torpedo flash (PT47), judged since run 51122036016 (0.001 %): the C++ shot reads the
 # back buffer, so both show the same frame (D2047).
 opening-960   port-ng1   ng1   opening-960          judged

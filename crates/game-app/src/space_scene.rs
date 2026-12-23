@@ -163,6 +163,10 @@ pub trait SceneModels {
     /// joint parameters of the instances below the model's root, in the
     /// tree's depth-first order. Nothing by default.
     fn set_model_joint_params(&mut self, _model: usize, _params: &[Vec<f32>]) {}
+    /// [`neuron_client::engine::Engine::set_model_part_joints`]: the joint
+    /// parameters of the model's parts, by their name CRCs. Nothing by
+    /// default.
+    fn set_model_part_joints(&mut self, _model: usize, _parts: &[(u32, Vec<f32>)]) {}
     /// `LoadSolarStarArchIni`: the star sphere's shapes from `path`.
     fn load_star_shapes(&mut self, _path: &[u8]) -> bool {
         false
@@ -306,6 +310,13 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             self,
             neuron_client::engine::ModelId::from_index(model),
             lighting,
+        );
+    }
+    fn set_model_part_joints(&mut self, model: usize, parts: &[(u32, Vec<f32>)]) {
+        neuron_client::engine::Engine::set_model_part_joints(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            parts,
         );
     }
     fn set_model_joint_params(&mut self, model: usize, params: &[Vec<f32>]) {
@@ -452,6 +463,11 @@ struct ObjectModel {
     equipment: Vec<EquipmentDraw>,
     /// A ship's pilot mesh (`FClientShipGameobj` +0x108 and +0x118).
     pilot: Option<PilotDraw>,
+    /// How many of its parts that went in place are out of the model
+    /// ([`ObjectView::vanished_parts`]).
+    vanished: usize,
+    /// It has parts that move on joints ([`ObjectView::moving_parts`]).
+    moving: bool,
 }
 
 /// A ship's pilot (`FClientShipGameobj::AttachPilotMesh`): the model of
@@ -1018,6 +1034,62 @@ impl SpaceScene {
         }
     }
 
+    /// `DetachInstanceInPlace`: the parts that went in place since the last
+    /// update leave their object's model with all that hangs on them and
+    /// are destroyed, before the frame is drawn (PT149). It comes after the
+    /// frame's pieces took their parts from the models: a part that hung on
+    /// one of them is the piece's by then, a piece that hung on a part has
+    /// its own model. An object whose groups are whole again has its model
+    /// made anew in the next update.
+    fn take_vanished_parts(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        let mut whole = Vec::new();
+        let mut changed = Vec::new();
+        for (key, object) in frame.objects.iter() {
+            let Some(entry) = self.objects.get(&key) else {
+                continue;
+            };
+            let parts = frame.view.vanished_parts(object);
+            if parts.len() < entry.vanished {
+                whole.push(key);
+            } else if parts.len() > entry.vanished {
+                changed.push((key, parts));
+            }
+        }
+        for (key, parts) in changed {
+            let Some(entry) = self.objects.get_mut(&key) else {
+                continue;
+            };
+            entry.vanished = parts.len();
+            let (model, handle) = (entry.model, entry.handle);
+            let pieces: Vec<usize> = frame
+                .pieces
+                .iter()
+                .filter(|&&(_, owner, _)| handle == Some(owner))
+                .filter_map(|(piece, ..)| self.objects.get(piece)?.model)
+                .collect();
+            for part in parts {
+                let gone = model
+                    .into_iter()
+                    .chain(pieces.iter().copied())
+                    .find_map(|m| models.detach_part(m, part));
+                if let Some(gone) = gone {
+                    models.destroy_model(gone);
+                }
+            }
+        }
+        for key in whole {
+            if let Some(mut entry) = self.objects.remove(&key) {
+                if let Some(m) = entry.model {
+                    models.destroy_model(m);
+                }
+                if let Some(p) = entry.pilot.take() {
+                    models.destroy_model(p.model);
+                }
+                destroy_equipment(models, &mut entry.equipment);
+            }
+        }
+    }
+
     /// The object pass: ships (`[OBJECTS]` and `SHIPS`), the solars within
     /// the spatial query's range of the camera and every large solar
     /// (`[OBJECTS]` and `SOLAR`; with `PLANETS` off no large solar with
@@ -1134,6 +1206,8 @@ impl SpaceScene {
                         envmap: frame.view.envmap(object),
                         equipment: Vec::new(),
                         pilot: None,
+                        vanished: 0,
+                        moving: !frame.view.moving_parts(object).is_empty(),
                     },
                 );
             }
@@ -1193,6 +1267,8 @@ impl SpaceScene {
                     envmap: frame.view.envmap(object),
                     equipment: Vec::new(),
                     pilot,
+                    vanished: 0,
+                    moving: !frame.view.moving_parts(object).is_empty(),
                 }
             });
             let ival = entry.cloaked;
@@ -1454,6 +1530,11 @@ impl SpaceScene {
                     }
                 });
                 models.set_model_pass(model, pass);
+                // The reference draws the world's own instances, so a part
+                // stands where the animations moved its joint (PT150).
+                if entry.moving {
+                    models.set_model_part_joints(model, &frame.view.moving_parts(object));
+                }
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `EquippedObjSubmitDraw`: cloaked above 0, `1 - cloak` as the
                 // root's instance value (the Veilborn skin and the cloak
@@ -1589,7 +1670,11 @@ impl SpaceScene {
                             ),
                             None => models.set_model_cloak(p.model, None, false),
                         }
-                        models.set_model_pass(p.model, pass);
+                        // `Slot188` draws the pilot before the hull, whose
+                        // cockpit glass writes depth: the next key above
+                        // the hull's, as a pass is drawn far to near.
+                        let before = pass.map(|(pass, key)| (pass, key.next_up()));
+                        models.set_model_pass(p.model, before);
                         let at = neuron_core::math::mul_transform(
                             &Transform::new(pose.orientation, pose.position),
                             &p.local,
@@ -1626,6 +1711,7 @@ impl SpaceScene {
                 entry.visible = drawn;
             }
         }
+        self.take_vanished_parts(models, frame);
         self.objects.retain(|key, entry| {
             let keep = seen.contains(key);
             if !keep {
@@ -3026,6 +3112,72 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// A [`View`] whose object 1 lost these parts in place.
+    struct Broken(View, Vec<u32>);
+
+    impl ObjectView for Broken {
+        fn pose(&self, object: &ClientObject) -> Option<ObjectPose> {
+            self.0.pose(object)
+        }
+        fn model_file(&self, object: &ClientObject) -> Option<Vec<u8>> {
+            self.0.model_file(object)
+        }
+        fn vanished_parts(&self, object: &ClientObject) -> Vec<u32> {
+            if object.id == 1 {
+                self.1.clone()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    /// PT149: a part that goes in place leaves its owner's model once, after
+    /// the frame's debris took its own part; an object whose parts are back
+    /// gets its model anew.
+    #[test]
+    fn a_vanished_part_leaves_the_model_after_the_debris() {
+        use game_sim::object::ObjHandle;
+        let poses = || {
+            View(vec![
+                (1, pose(100.0, 50.0, 0), b"station.cmp"),
+                (2, pose(140.0, 5.0, 0), b""),
+            ])
+        };
+        let view = Broken(poses(), vec![0x43]);
+        let mut objects = ClientObjects::default();
+        let owner = ObjHandle::from_key(7);
+        let station = objects.register(
+            ClientObject {
+                handle: Some(owner),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, owner, 0x42)];
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        scene.update(&mut models, &f);
+        let model = scene.object_model(station).expect("the station");
+        assert_eq!(models.detached, [(model, 0x42), (model, 0x43)]);
+        assert_eq!(models.destroyed.len(), 1);
+        assert_eq!(models.made[models.destroyed[0]], b"part 0x43");
+        assert!(scene.object_drawn(station) && scene.object_drawn(piece));
+
+        let whole = Broken(poses(), Vec::new());
+        let mut f = frame(&objects, &whole, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert_eq!(models.destroyed[1..], [model]);
+        scene.update(&mut models, &f);
+        let anew = scene.object_model(station).expect("the station again");
+        assert_eq!(models.made[anew], b"station.cmp");
+        assert_ne!(anew, model);
     }
 
     /// PT48: a piece split off an object keeps its owner's archetype, whose
