@@ -987,6 +987,7 @@ fn wire_damage_list(list: &DamageList) -> WireDamageList {
         destroyed: u8::from(list.destroyed),
         cause: list.cause as u32,
         inflictor_id: list.inflictor_id,
+        inflictor_owner: list.inflictor_owner,
         entries: list
             .entries
             .iter()

@@ -473,6 +473,23 @@ pub struct PendingError {
     pub lost: bool,
 }
 
+/// The rest of a failed `DestroyCharacter` on the multiplayer character page
+/// (`page_character_select.cpp:836-848`), which the C++ runs in one call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeleteFailed {
+    /// The box 0x73b is up; the list is asked for once it is gone.
+    Shown,
+    /// The list is asked for again.
+    Listing,
+    /// The box 0x73c is up; the server page comes once it is gone.
+    NoList,
+}
+
+/// `NnErrorRunModal`'s ids of a failed delete and of the list that does not
+/// come after it.
+const IDS_DELETE_FAILED: u32 = 0x73b;
+const IDS_LIST_FAILED: u32 = 0x73c;
+
 /// Everything of the client but its interface.
 pub struct ClientCore<'a, C: Clock> {
     /// The client clock (`client_timing.cpp`), with the global time.
@@ -717,12 +734,11 @@ pub struct ClientCore<'a, C: Clock> {
     remote_answer: Option<bool>,
     /// The multiplayer character page (`G_PageCharacterSelect`), once made,
     /// the version of the message of the day it shows, the answer of its
-    /// last request and whether a delete failed before the list was asked
-    /// for again.
+    /// last request and where the rest of a failed delete stands.
     character_page: Option<NodeId>,
     motd_shown: u32,
     character_answer: Option<(WaitKind, i32)>,
-    delete_failed: bool,
+    delete_failed: Option<DeleteFailed>,
     /// The character creation page (`G_PageCharacterCreate`), once made, and
     /// whether the server refused the name before the list was asked for
     /// again.
@@ -922,7 +938,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 character_page: None,
                 motd_shown: 0,
                 character_answer: None,
-                delete_failed: false,
+                delete_failed: None,
                 create_page: None,
                 create_refused: false,
                 remote_selection: None,
@@ -3890,7 +3906,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         }
         self.motd_shown = 0;
         self.character_answer = None;
-        self.delete_failed = false;
+        self.delete_failed = None;
         self.ask_characters(ui);
         Some(page)
     }
@@ -3981,17 +3997,34 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .filter(|l| l.motd_version != self.motd_shown);
         let motd = motd.map(|l| (l.motd_version, String::from_utf16_lossy(&l.motd)));
         let answer = self.character_answer.take();
-        let failed = std::mem::take(&mut self.delete_failed);
         let rows = match answer {
-            Some((_, 1)) => Some(self.character_rows(ui)),
-            _ => None,
+            Some((_, 1)) => self.character_rows(ui),
+            _ => Vec::new(),
         };
-        if let Some((WaitKind::Delete, result)) = answer
-            && result != 1
-            && result != 2
-        {
-            self.delete_failed = true;
-            self.ask_characters(ui);
+        // `DestroyCharacter`'s other answers: the box 0x73b, then the list
+        // again, then the box 0x73c and the server page when that fails
+        // too, each once the box before it is gone (its frames are the
+        // modal ones, in which nothing is served).
+        let mut leave = false;
+        match (self.delete_failed.take(), answer) {
+            (_, Some((WaitKind::Delete, result))) if result != 1 && result != 2 => {
+                crate::neuronet::error::run_modal(ui, IDS_DELETE_FAILED);
+                self.delete_failed = Some(DeleteFailed::Shown);
+            }
+            (Some(DeleteFailed::Shown), _) => {
+                self.ask_characters(ui);
+                self.delete_failed = Some(DeleteFailed::Listing);
+            }
+            (Some(DeleteFailed::Listing), Some((WaitKind::Characters, result))) => match result {
+                1 => {}
+                2 => leave = true,
+                _ => {
+                    crate::neuronet::error::run_modal(ui, IDS_LIST_FAILED);
+                    self.delete_failed = Some(DeleteFailed::NoList);
+                }
+            },
+            (Some(DeleteFailed::NoList), _) => leave = true,
+            (step, _) => self.delete_failed = step,
         }
         let mut request = None;
         ui.with_widget(page, (), |w, ui| {
@@ -4003,11 +4036,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                 p.set_motd(ui, text);
             }
             match answer {
-                Some((WaitKind::Delete, result @ (1 | 2))) => p.deleted(ui, result, rows),
-                Some((WaitKind::Characters, 2)) if failed => p.deleted(ui, 2, None),
-                Some((WaitKind::Characters, _)) if failed => p.deleted(ui, 0, rows),
-                Some((WaitKind::Characters, 1)) => p.set_characters(ui, rows.unwrap_or_default()),
+                Some((WaitKind::Delete, 1)) => p.deleted(ui, rows),
+                Some((WaitKind::Delete, 2)) => p.leave_for_servers(),
+                Some((WaitKind::Characters, 1)) => p.set_characters(ui, rows),
                 _ => {}
+            }
+            if leave {
+                p.leave_for_servers();
             }
             request = p.request.take();
         });
@@ -5416,6 +5451,23 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// A frame of `NnErrorRunModal(ids, false, nullptr)`'s loop for a box a
+    /// page raised ([`crate::neuronet::error::run_modal`]): the interface
+    /// updated and drawn, with no state update and nothing asked of the
+    /// server. True while the box is up.
+    fn page_box_frame(&mut self, dt: f64) -> bool {
+        if !self
+            .interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::error::modal_up(ui))
+        {
+            return false;
+        }
+        self.update_interface(dt);
+        self.core.skip_frame_draw = false;
+        true
+    }
+
     /// A frame of `WaitForServerResponse` in multiplayer: the network's
     /// messages delivered, a look at the wait and, while it goes on, the
     /// interface's update. False when the client waits for nothing.
@@ -5595,7 +5647,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             return true;
         }
         let Some(pending) = self.core.pending_error else {
-            return false;
+            return self.page_box_frame(dt);
         };
         if !pending.opened {
             let opened = self

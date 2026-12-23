@@ -704,6 +704,24 @@ fn creators_tell_the_players_and_damage_waits_until_visible() {
     assert_eq!(damage.damage.entries[0].sub_obj_id, SUBOBJ_ID_ROOT);
     assert_eq!(damage.damage.entries[0].hit_points, hit);
     assert!(view(&cx, he01(), 1).pending_damage.is_empty());
+
+    // A hit it can see goes out at once with its inflictor and the
+    // inflictor's player, which single player's transport hands to the
+    // client (the wire leaves the player out).
+    let mut list = DamageList::new(2, own_id, 1);
+    list.add_damage_entry(SUBOBJ_ID_ROOT, hit * 0.5, Fate::None);
+    {
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        cx.world.apply_damage_list_hooked(solar, &list, &mut hooks);
+    }
+    let seen = sink.take().into_iter().find_map(|(c, m)| match m {
+        ToClient::Server(ServerMessage::DamageObject(d)) if c == 1 => Some(d.damage),
+        _ => None,
+    });
+    let seen = seen.expect("the hit in sight");
+    assert_eq!((seen.inflictor_id, seen.inflictor_owner), (own_id, 1));
 }
 
 #[test]

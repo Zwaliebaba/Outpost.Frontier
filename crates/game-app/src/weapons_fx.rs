@@ -1225,14 +1225,19 @@ impl WeaponsFx {
             // dead: a hit's `end_bullet` (`Slot1b0`, in the frame's
             // collision pass) or its lifetime, which the reference's
             // client acts on in that frame, before the world reaps the
-            // object (PT47: the trail was killed a frame late).
-            let alive = world.get(bolt.handle).is_some_and(|o| {
-                !o.dead
-                    && match &o.data {
-                        game_sim::object::KindData::Beam(b) => b.projectile.is_alive(),
-                        _ => true,
-                    }
-            });
+            // object (PT47: the trail was killed a frame late). So is one
+            // whose client object went with its system at a jump
+            // (`ClientObjDb_ClearExcept`), which the world may have still
+            // (PT126).
+            let known = objects.get(bolt.key).is_some();
+            let alive = known
+                && world.get(bolt.handle).is_some_and(|o| {
+                    !o.dead
+                        && match &o.data {
+                            game_sim::object::KindData::Beam(b) => b.projectile.is_alive(),
+                            _ => true,
+                        }
+                });
             if let Some(o) = world.get(bolt.handle) {
                 bolt.last = o.engine.instance.map(|i| {
                     (
@@ -1281,7 +1286,9 @@ impl WeaponsFx {
             let gone = GoneBolt {
                 inner: &inner,
                 watch: bolt.key.watch(),
-                last: bolt.last.filter(|_| world.get(bolt.handle).is_none()),
+                last: bolt
+                    .last
+                    .filter(|_| !known || world.get(bolt.handle).is_none()),
             };
             let host: &dyn EffectHost = &gone;
             if let Some(c) = bolt.one_shot.as_mut() {
