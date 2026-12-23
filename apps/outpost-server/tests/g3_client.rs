@@ -28,6 +28,7 @@
 
 mod support;
 
+#[cfg(unix)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,8 @@ use game_sim::protocol::to_server::RequestEvent;
 use neuron_core::id::create_id;
 use neuron_core::net::transport::{Transport, TransportEvent};
 
+#[cfg(windows)]
+use support::close_window;
 use support::{
     Pilot, STEP_WAIT, Server, data_root, expect, fresh_dir, join, save_files, send, send_common,
     start_server, start_server_with_console, trade, update_ship,
@@ -279,12 +282,7 @@ fn an_interrupt_stops_the_server_as_quit_does() {
 #[test]
 fn the_closed_window_stops_the_server_as_quit_does() {
     stops_as_quit_does("close", |server| {
-        // Without /F it asks the window to close, as its X does.
-        let sent = Command::new("taskkill")
-            .args(["/PID", &server.child.id().to_string()])
-            .status()
-            .expect("taskkill runs");
-        assert!(sent.success());
+        close_window(server.child.id());
     });
 }
 
