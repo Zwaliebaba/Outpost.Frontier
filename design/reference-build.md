@@ -617,6 +617,60 @@ main run. The same change removed runs b, c and d (run 6 above answered their
 question), l2, ng1t (PT9, fixed) and o2 and o3 with port-o2 and port-o3 (PT2,
 closed by the owner).
 
+### Multiplayer session (P6.0, the spike of 2026-12-23)
+
+The question of work package P6.0: can the C++ client and the C++ server
+play a scripted multiplayer session on the hosted runner? **Not shown: the
+two programs run and hear each other, but the server never came into the
+client's server list, so no client joined.** Four runs (51260176752,
+51262128874, 51264314309 and 51266739753) of a workflow on the branch
+`claude/p6-stream-a-p60-spike`, which is not merged; one client, nothing
+compared.
+
+What works on `windows-2025-vs2026`, after DISM has enabled DirectPlay:
+
+- **The server starts unattended**: `OutpostServer.exe /L<log> /C /P2302`.
+  `/C` accepts the saved configuration without its dialog when
+  `Documents\My Games\OutpostFrontier\Accts\MultiPlayer\OutpostServer.cfg`
+  exists: 369 bytes, as `CServerConfigDlg::OnOK` writes them (version 3, the
+  name, description and password as UTF-16 of 33, 129 and 17 characters,
+  new players allowed, reported to the list server, the player limit,
+  PvP). It logs "Server running, ready for log in." after 4 s and closes
+  by itself on `WM_CLOSE`.
+- **It listens on each adapter's own address, not on 127.0.0.1**: DirectPlay
+  binds UDP 2302 there and offers no choice. A client on the same machine
+  needs `+S<the machine's address>:2302`; a firewall rule keeps other
+  machines out. Where the firewall is on, both programs need an allow
+  rule.
+- **The client reaches its server page by script**: the online-play notice
+  and the LAN question answered through their prompts, the account page
+  with its generated key, then menu state 5. `+S` only adds a server to
+  that page's list; the C++ has no way past the list.
+- **The server answers the client's enumeration**: the firewall's log has
+  the packets from the server's port 2302 to the client's 2303, on both
+  adapters, and none refused.
+
+What does not: the page's table stays empty (its rows hold grid lines only
+in the screenshots before and after the click), and Connect stays off. Why
+the answer makes no entry is open. `CLoginMgr::OnAddHost` drops a malformed
+answer and one with the server id -1, and `CDPClient` one over IPv6; the
+logs do not say whether one of these happened. The runner's DirectPlay, the
+oracle mode and the client itself are all possible causes, so the runs do
+not show that the C++ cannot play over a network. Instrumentation in
+`OnAddHost`, or a try by hand on another machine, would tell.
+
+For a later attempt: the `cursor` line of a script moves the pointer but not
+the ray the interface's tables find their row with, which only a mouse move
+sets (`win3d.cpp`, event 5). The last run moved the real mouse for that; it
+is untested, since the table had no row.
+
+**What a comparison could judge**, should a session run one day: two
+processes on a real network never repeat, so whole logs cannot be equal.
+Tree dumps at rest and the client's calls can be compared without their
+times, ids and positions in flight. Gate G6.2 therefore has no C++
+comparison: its scripts assert the outcomes
+([migration-plan.md](migration-plan.md)).
+
 ### Owner check (decision O53 (5))
 
 On 2026-11-26 the owner's machine repeated run 6's seven runs (w, a, b, c, d
