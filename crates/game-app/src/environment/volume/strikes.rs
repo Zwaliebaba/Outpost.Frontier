@@ -616,6 +616,28 @@ impl Strikes {
         })
     }
 
+    /// The brightest strike the camera sees, as a byte, of those nearer than
+    /// `lightning_max_distance`.
+    pub fn seen(&self, eye: &Eye, entries: &[Entry]) -> Option<u8> {
+        let [right, up, back] = eye.axes;
+        self.strikes
+            .iter()
+            .filter(|strike| {
+                let to = sub(strike.position(), eye.position);
+                let ahead = -dot(to, back);
+                let farthest = entries
+                    .iter()
+                    .find(|entry| entry.nebula == strike.nebula)
+                    .map_or(0.0, |entry| e(entry.settings.lightning_max_distance));
+                ahead > 0.0
+                    && length(to) <= farthest
+                    && dot(to, right).abs() < ahead * eye.tangents[0]
+                    && dot(to, up).abs() < ahead * eye.tangents[1]
+            })
+            .map(|strike| (strike.level.clamp(0.0, 1.0) * 255.0) as u8)
+            .max()
+    }
+
     /// Every strike goes, and the schedules (`UnregisterNebula`).
     pub fn clear(&mut self) {
         self.strikes.clear();

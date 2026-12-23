@@ -136,6 +136,7 @@ fn every_nebula_draws_from_inside_and_outside() {
         position: [0.0, 0.0, 0.0],
         colour: [1.0, 0.9, 0.8],
     };
+    let mut flashes = Vec::new();
     for index in 0..sys.nebulae.len() {
         let zone = sys.nebulae[index].zone.clone();
         let file = String::from_utf8_lossy(&sys.nebulae[index].file).into_owned();
@@ -182,6 +183,7 @@ fn every_nebula_draws_from_inside_and_outside() {
             let mut lights = GameLights::default();
             // Some seconds, so that strikes come.
             let mut replaced = Default::default();
+            let mut brightest = 0;
             for frame in 0..400 {
                 replaced = volume.begin_frame(
                     &Frame {
@@ -194,6 +196,10 @@ fn every_nebula_draws_from_inside_and_outside() {
                     },
                     &mut lights,
                 );
+                brightest = brightest.max(volume.flash().unwrap_or(0));
+            }
+            if view == "in" {
+                flashes.push(brightest);
             }
             let notes = Notes {
                 glows: vec![Glow {
@@ -241,4 +247,7 @@ fn every_nebula_draws_from_inside_and_outside() {
             }
         }
     }
+    // `waitflash` (64 of 255) finds a strike in 13 seconds.
+    println!("the brightest strikes in view: {flashes:?}");
+    assert!(flashes.iter().any(|&f| f >= 64), "{flashes:?}");
 }

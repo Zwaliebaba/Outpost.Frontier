@@ -339,6 +339,13 @@ impl NebulaVolume {
         self.driven == Some(nebula)
     }
 
+    /// The brightest strike in view, not one of the far ones, as the byte
+    /// the oracle's `waitflash` compares; `None` without one.
+    #[must_use]
+    pub fn flash(&self) -> Option<u8> {
+        self.strikes.seen(&self.eye?, &self.entries)
+    }
+
     /// The frame's draws (`DrawBackground` and `Draw`) once the rest of the
     /// frame is known.
     #[must_use]

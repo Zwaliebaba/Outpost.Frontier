@@ -15,6 +15,10 @@ use crate::environment::fields::SpaceNebula;
 /// Each shadow step is this much longer than the one before
 /// (`kShadowStepGrowth`).
 const SHADOW_GROWTH: f64 = 1.6;
+/// The part of the key light the shaders' medium scatters. They are the
+/// port's own (D1733): a quarter makes the inside of he01's Badlands about as
+/// bright as the plain nebula there.
+const KEY_SHARE: f32 = 0.25;
 
 fn with(v: [f64; 3], w: f64) -> [f32; 4] {
     let [x, y, z] = narrow(v);
@@ -349,7 +353,7 @@ impl Scene<'_> {
         let s = &self.entry.settings;
         let (direction, tint) = self.key(puffs);
         out[reg::KEY_DIR] = with(direction, e(s.phase_g.clamp(0.0, 0.95)));
-        out[reg::KEY_COLOUR] = colour(tint, 1.0, s.phase_back_g.clamp(0.0, 0.95));
+        out[reg::KEY_COLOUR] = colour(tint, KEY_SHARE, s.phase_back_g.clamp(0.0, 0.95));
         out[reg::KEY_NOISE] = with(
             noise.stretched(direction),
             e(s.phase_back_weight.clamp(0.0, 1.0)),

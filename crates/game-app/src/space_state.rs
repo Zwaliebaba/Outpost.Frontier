@@ -1074,6 +1074,8 @@ pub fn begin_volumes(app: &mut SpaceApp, in_tunnel: bool, now: f64) {
         },
         &mut app.effects.game_lights,
     );
+    // `None` keeps the plain nebula's.
+    app.nebula_flash = app.nebula_flash.max(app.volume.flash());
     if let Some(frame) = app.effects.field_frame.as_mut() {
         if frame
             .fields

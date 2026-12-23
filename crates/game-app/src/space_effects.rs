@@ -1406,6 +1406,23 @@ pub enum Frame<'a> {
 }
 
 impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes(
+        &mut self,
+        camera: &mut dyn neuron_client::render::appearance::Camera,
+    ) -> Vec<neuron_client::render::volume::VolumeDraw> {
+        match self {
+            Frame::Free(effects) => SceneEffects::<B>::volumes(*effects, camera),
+            Frame::Objects(space) => SceneEffects::<B>::volumes(space, camera),
+        }
+    }
+    #[cfg(feature = "volumetric-nebula")]
+    fn volumes_refused(&mut self) {
+        match self {
+            Frame::Free(effects) => SceneEffects::<B>::volumes_refused(*effects),
+            Frame::Objects(space) => SceneEffects::<B>::volumes_refused(space),
+        }
+    }
     fn backdrop_fans(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,

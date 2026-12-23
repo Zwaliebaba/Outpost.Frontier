@@ -78,6 +78,9 @@ jobs:
       - name: Test the volumetric nebula
         # Off by default (P6.4): its shaders on the software device.
         run: cargo nextest run --locked -p neuron-client --lib --features volumetric-nebula --profile ci volum
+      - name: Test the volumetric nebula in the client
+        # The whole client in a nebula, its volumes measured on the software device.
+        run: cargo nextest run --locked -p outpost-frontier --features volumetric-nebula --test nebula_volume_draws --profile ci
 
   host:
     # Everything outside the Windows platform modules must build and test on

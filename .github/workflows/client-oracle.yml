@@ -1726,7 +1726,7 @@ jobs:
             @{ Name = 'inside'; Pos = '-7460,0,63000'; Turn = '0,0,0' },
             @{ Name = 'edge'; Pos = '-34000,0,32800'; Turn = '0,0,0' },
             @{ Name = 'pocket'; Pos = '-10844,0,79591'; Turn = '0,0,0' },
-            @{ Name = 'outside-lit'; Pos = '-7460,2000,-5000'; Turn = '0,180,0' },
+            @{ Name = 'outside-lit'; Pos = '-7460,2000,10000'; Turn = '0,180,0' },
             @{ Name = 'outside-backlit'; Pos = '-7460,2000,130000'; Turn = '0,0,0' },
             @{ Name = 'lightning'; Pos = '-7460,0,63000'; Turn = '0,0,0' })
           $failed = 0
@@ -1755,6 +1755,12 @@ jobs:
               [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
               $out = "$env:RUNNER_TEMP\oracle-out\$name"
               $script = "$PWD\CppSource\OutpostFrontier\oracle\nebula_edge.txt"
+              if ($place.Name -eq 'lightning') {
+                # Each shot is of the frame that drew a bright flash (waitflash).
+                $text = (Get-Content $script) -replace '^(dump nebula-edge.*)$', "waitflash 600`n`$1"
+                $script = "$env:RUNNER_TEMP\nebula_flash.txt"
+                $text -join "`n" | Set-Content -Encoding ascii $script
+              }
               $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\$name-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\$name-stderr.txt"
               if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
               if ("$code" -ne '0') { $failed++ }
