@@ -1,0 +1,38 @@
+# Scratch, never merged: both sides' rand.jsonl of a main run, counted (D1421).
+name: Draw counts
+on:
+  push:
+    branches: [claude/p6-stream-d-draw-counts]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            crates/game-app/tests/fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-oracle-cpp-*
+          run-id: 51365451801
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/tars
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-oracle-port-runs-*
+          run-id: 51365451801
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/port
+      - run: |
+          mkdir -p "$RUNNER_TEMP/cpp"
+          for t in "$RUNNER_TEMP"/tars/*.tar; do tar -xf "$t" -C "$RUNNER_TEMP/cpp" --wildcards '*rand.jsonl' || true; done
+          find "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port" -name rand.jsonl | wc -l
+          python3 .github/scripts/draw_counts.py "$RUNNER_TEMP/cpp" "$RUNNER_TEMP/port" crates/game-app/tests/fixtures/port_runs.txt
