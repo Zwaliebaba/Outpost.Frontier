@@ -2950,7 +2950,6 @@ impl RequestParts<'_> {
                 arch_id,
                 &flags,
             ),
-            docked: self.panel_inputs.borrow().inventory.market.is_some(),
         };
         let _ = crate::neuronet::commodity_by_base::open(ui, input);
     }
